@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
 use charliebot_services::backend::LaunchContext;
-use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed, bound_processes};
+use charliebot_services::midturn_delivery::{
+  EncodedInput, MidturnCodec, MidturnSignal, Observed, bound_processes,
+};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::{RAW_LOG_NAME, RunKind};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
@@ -70,7 +72,8 @@ impl ClaudeMidturnCodec {
 
   /// Whether a uuid names a first line this Run wrote: the Run id, or the first line of this process or an earlier one.
   fn is_first_line(&self, uuid: &str) -> bool {
-    uuid == self.run_id || (0..=self.process).any(|process| initial_line_uuid(&self.run_id, process) == uuid)
+    uuid == self.run_id
+      || (0..=self.process).any(|process| initial_line_uuid(&self.run_id, process) == uuid)
   }
 }
 
@@ -80,7 +83,11 @@ impl MidturnCodec for ClaudeMidturnCodec {
     Ok(EncodedInput { key: uuid.clone(), line: user_line(&uuid, prompt) })
   }
 
-  fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>> {
+  fn encode_input(
+    &mut self,
+    input_id: &str,
+    content: &str,
+  ) -> anyhow::Result<Option<EncodedInput>> {
     self.written.insert(input_id.to_string());
     Ok(Some(EncodedInput { key: input_id.to_string(), line: user_line(input_id, content) }))
   }
@@ -92,7 +99,10 @@ impl MidturnCodec for ClaudeMidturnCodec {
   fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed> {
     if raw.get("type").and_then(Value::as_str) == Some(event_types::RESULT) {
       let succeeded = raw.get(event_types::IS_ERROR) != Some(&Value::Bool(true));
-      return Ok(Observed { events: vec![raw.clone()], signals: vec![MidturnSignal::TurnEnded { succeeded }] });
+      return Ok(Observed {
+        events: vec![raw.clone()],
+        signals: vec![MidturnSignal::TurnEnded { succeeded }],
+      });
     }
     if raw.get("type").and_then(Value::as_str) != Some(event_types::USER)
       || raw.get(IS_REPLAY_FIELD) != Some(&Value::Bool(true))
@@ -117,7 +127,12 @@ impl MidturnCodec for ClaudeMidturnCodec {
     true
   }
 
-  fn resume(&mut self, logged_keys: &[String], transport_dir: &Path, _cursor: u64) -> anyhow::Result<()> {
+  fn resume(
+    &mut self,
+    logged_keys: &[String],
+    transport_dir: &Path,
+    _cursor: u64,
+  ) -> anyhow::Result<()> {
     self.written.extend(logged_keys.iter().cloned());
     // The first lines the Run's logs hold belong to earlier processes, so this one takes the first line after them.
     let held = replayed_user_uuids(transport_dir)?;
@@ -192,15 +207,22 @@ pub fn replayed_user_uuids(transport_dir: &Path) -> anyhow::Result<HashSet<Strin
     Ok(entries) => entries,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashSet::new()),
     Err(error) => {
-      return Err(error).with_context(|| format!("reading the run transport {}", transport_dir.display()));
+      return Err(error)
+        .with_context(|| format!("reading the run transport {}", transport_dir.display()));
     }
   };
   let mut raw_paths = Vec::<PathBuf>::new();
   for entry in entries {
-    let path = entry.with_context(|| format!("reading the run transport {}", transport_dir.display()))?.path();
-    let is_leg = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(RAW_LOG_NAME));
-    let is_file =
-      std::fs::metadata(&path).with_context(|| format!("reading the raw log {}", path.display()))?.is_file();
+    let path = entry
+      .with_context(|| format!("reading the run transport {}", transport_dir.display()))?
+      .path();
+    let is_leg = path
+      .file_name()
+      .and_then(|name| name.to_str())
+      .is_some_and(|name| name.starts_with(RAW_LOG_NAME));
+    let is_file = std::fs::metadata(&path)
+      .with_context(|| format!("reading the raw log {}", path.display()))?
+      .is_file();
     if is_leg && is_file {
       raw_paths.push(path);
     }
@@ -209,11 +231,14 @@ pub fn replayed_user_uuids(transport_dir: &Path) -> anyhow::Result<HashSet<Strin
   let mut replayed = HashSet::new();
   let mut line = Vec::new();
   for raw_path in raw_paths {
-    let raw_file = File::open(&raw_path).with_context(|| format!("reading the raw log {}", raw_path.display()))?;
+    let raw_file = File::open(&raw_path)
+      .with_context(|| format!("reading the raw log {}", raw_path.display()))?;
     let mut raw_lines = BufReader::new(raw_file);
     loop {
       line.clear();
-      raw_lines.read_until(b'\n', &mut line).with_context(|| format!("reading the raw log {}", raw_path.display()))?;
+      raw_lines
+        .read_until(b'\n', &mut line)
+        .with_context(|| format!("reading the raw log {}", raw_path.display()))?;
       let Some(complete) = line.strip_suffix(b"\n") else {
         break;
       };
@@ -241,7 +266,8 @@ pub fn launch_kwargs(
   run_kind: RunKind,
   run_id: Option<&str>,
 ) -> anyhow::Result<Map<String, Value>> {
-  let Some(run_id) = charliebot_services::midturn_delivery::launch_kwargs(meta, run_kind, run_id)? else {
+  let Some(run_id) = charliebot_services::midturn_delivery::launch_kwargs(meta, run_kind, run_id)?
+  else {
     return Ok(Map::new());
   };
   Ok(Map::from_iter([
@@ -251,7 +277,10 @@ pub fn launch_kwargs(
 }
 
 /// Insert the stream-json launch arguments into `backend_kwargs` when `ctx` is a gated Run, whatever its launch kind.
-pub fn insert_launch_kwargs(backend_kwargs: &mut Map<String, Value>, ctx: &LaunchContext) -> anyhow::Result<()> {
+pub fn insert_launch_kwargs(
+  backend_kwargs: &mut Map<String, Value>,
+  ctx: &LaunchContext,
+) -> anyhow::Result<()> {
   let meta = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned");
   let arguments = launch_kwargs(&meta, ctx.run_kind, ctx.run_id.as_deref())?;
   backend_kwargs.extend(arguments);
@@ -266,7 +295,9 @@ mod tests {
 
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::{AgentBackend, Env, LaunchArgs};
-  use charliebot_services::midturn_delivery::{DeliveryState, MidturnCodec, bind_process, offer, release_run};
+  use charliebot_services::midturn_delivery::{
+    DeliveryState, MidturnCodec, bind_process, offer, release_run,
+  };
   use serde_json::{Value, json};
 
   use super::{ClaudeMidturnCodec, initial_line_uuid};
@@ -308,12 +339,19 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let state = DeliveryState::new(run_id, Box::new(ClaudeMidturnCodec::new(run_id)));
     state.set_run_dir(dir.path()).unwrap();
-    state.write_prompt(Box::new(tokio::io::sink()), Arc::new(|| false), "Initial prompt").await.unwrap();
+    state
+      .write_prompt(Box::new(tokio::io::sink()), Arc::new(|| false), "Initial prompt")
+      .await
+      .unwrap();
     bind_process(Arc::clone(&state));
     offer(run_id, vec![(message_id.to_string(), "Continue.".to_string())]).await.unwrap();
-    assert_eq!(state.observe(&json!({"type": "user", "uuid": run_id, "isReplay": true})).unwrap(), Vec::<Value>::new());
+    assert_eq!(
+      state.observe(&json!({"type": "user", "uuid": run_id, "isReplay": true})).unwrap(),
+      Vec::<Value>::new()
+    );
 
-    let delivered = state.observe(&json!({"type": "user", "uuid": message_id, "isReplay": true})).unwrap();
+    let delivered =
+      state.observe(&json!({"type": "user", "uuid": message_id, "isReplay": true})).unwrap();
 
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0]["type"], "input_delivered");
@@ -338,7 +376,9 @@ mod tests {
     let input = codec.encode_input("message-1", "Not written").unwrap().unwrap();
     codec.write_failed(&input.key);
 
-    assert!(codec.observe(&json!({"type": "user", "uuid": "message-1", "isReplay": true})).is_err());
+    assert!(
+      codec.observe(&json!({"type": "user", "uuid": "message-1", "isReplay": true})).is_err()
+    );
   }
 
   #[ignore = "integration"]
@@ -366,21 +406,26 @@ mod tests {
         "printf '%s\\n' '{\"type\":\"result\",\"result\":\"second\",\"usage\":{}}'\n",
       ),
     );
-    let backend =
-      default_backend(LaunchArgs { log_dir: Some(root.path().join("run")), ..midturn_launch_kwargs(run_id) });
+    let backend = default_backend(LaunchArgs {
+      log_dir: Some(root.path().join("run")),
+      ..midturn_launch_kwargs(run_id)
+    });
     bind_process(backend.midturn_state().expect("a gated Claude run has delivery state"));
     let events = Arc::new(Mutex::new(Vec::<Value>::new()));
     std::fs::create_dir_all(root.path().join("cwd")).unwrap();
     let mut request = RunRequest::new(
       "Initial prompt".to_string(),
       root.path().join("cwd"),
-      AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &stub_path(&stub)) },
+      AgentBaseEnvironment {
+        values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &stub_path(&stub)),
+      },
       SessionCgroupConfig::disabled(),
       Arc::new(RuntimeHooks::new()),
     );
     request.post_result_timeout = Duration::from_millis(100);
     request.cleanup_timeout = Duration::from_secs(2);
-    request.environment_overlay = Env::from([("WAIT_MARKER".to_string(), marker.display().to_string())]);
+    request.environment_overlay =
+      Env::from([("WAIT_MARKER".to_string(), marker.display().to_string())]);
     let collected = Arc::clone(&events);
     request.on_event = Arc::new(move |event| {
       let collected = Arc::clone(&collected);
@@ -400,11 +445,17 @@ mod tests {
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !marker.exists() {
-      assert!(std::time::Instant::now() < deadline, "the fake CLI did not read the initial JSON user message");
+      assert!(
+        std::time::Instant::now() < deadline,
+        "the fake CLI did not read the initial JSON user message"
+      );
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    offer(run_id, vec![(message_id.to_string(), "Continue the answer.".to_string())]).await.unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), run_task).await.unwrap().unwrap().unwrap();
+    offer(run_id, vec![(message_id.to_string(), "Continue the answer.".to_string())])
+      .await
+      .unwrap();
+    let outcome =
+      tokio::time::timeout(Duration::from_secs(5), run_task).await.unwrap().unwrap().unwrap();
     assert_eq!(outcome.exit_code, Some(0));
     assert!(outcome.hang_diagnostics.is_none());
     let events = events.lock().expect("event mutex is not poisoned");
@@ -414,7 +465,11 @@ mod tests {
       .map(|event| event["result"].as_str().unwrap().to_string())
       .collect::<Vec<_>>();
     assert_eq!(results, ["first", "second"]);
-    assert!(events.iter().any(|event| event["type"] == "input_delivered" && event["input_event_id"] == message_id));
+    assert!(
+      events
+        .iter()
+        .any(|event| event["type"] == "input_delivered" && event["input_event_id"] == message_id)
+    );
     release_run(run_id);
   }
 
@@ -461,7 +516,9 @@ mod tests {
     let mut request = RunRequest::new(
       prompt.to_string(),
       root.join("cwd"),
-      AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root, &stub_path(stub)) },
+      AgentBaseEnvironment {
+        values: charliebot_agents::gh_wrapper::stub_environment(root, &stub_path(stub)),
+      },
       SessionCgroupConfig::disabled(),
       Arc::new(RuntimeHooks::new()),
     );
@@ -476,7 +533,9 @@ mod tests {
       Ok(outcome) => outcome.unwrap(),
       Err(_) => {
         let _ = runner.terminate().await;
-        panic!("the process produced no result; the CLI skipped its first line as a duplicate uuid");
+        panic!(
+          "the process produced no result; the CLI skipped its first line as a duplicate uuid"
+        );
       }
     }
   }
@@ -513,14 +572,27 @@ mod tests {
 
     let first = run_one_leg(root.path(), &stub, run_id, "Initial prompt", overlay.clone()).await;
     assert_eq!(first.exit_code, Some(0));
-    assert_eq!(received_line(root.path())["uuid"], run_id, "the first process received the Run id line");
+    assert_eq!(
+      received_line(root.path())["uuid"],
+      run_id,
+      "the first process received the Run id line"
+    );
     assert_eq!(received_line(root.path())["message"]["content"], "Initial prompt");
 
     // The relay binds the same Run again and hands the new process the continuation prompt, as the master loop does.
-    let second =
-      run_one_leg(root.path(), &stub, run_id, crate::drivers::claude_code::claude_relay::CONTINUATION_PROMPT, overlay)
-        .await;
-    assert_eq!(second.exit_code, Some(0), "the relayed process produced a result and the run finished");
+    let second = run_one_leg(
+      root.path(),
+      &stub,
+      run_id,
+      crate::drivers::claude_code::claude_relay::CONTINUATION_PROMPT,
+      overlay,
+    )
+    .await;
+    assert_eq!(
+      second.exit_code,
+      Some(0),
+      "the relayed process produced a result and the run finished"
+    );
     assert_eq!(
       received_line(root.path())["uuid"],
       initial_line_uuid(run_id, 1),
@@ -550,23 +622,32 @@ mod tests {
     assert_eq!(first.exit_code, Some(0));
 
     release_run(run_id);
-    let follow_up =
-      run_one_leg(root.path(), &stub, run_id, crate::drivers::claude_code::claude_relay::CONTINUATION_PROMPT, overlay)
-        .await;
+    let follow_up = run_one_leg(
+      root.path(),
+      &stub,
+      run_id,
+      crate::drivers::claude_code::claude_relay::CONTINUATION_PROMPT,
+      overlay,
+    )
+    .await;
     assert_eq!(follow_up.exit_code, Some(0), "the follow-up produced a result after the restart");
     assert_eq!(
       received_line(root.path())["uuid"],
       initial_line_uuid(run_id, 1),
       "the follow-up's first line is one the run's logs and transcript do not hold"
     );
-    assert!(!root.path().join("skipped").exists(), "the CLI ran the follow-up instead of skipping it");
+    assert!(
+      !root.path().join("skipped").exists(),
+      "the CLI ran the follow-up instead of skipping it"
+    );
     release_run(run_id);
   }
 
   /// The metadata of a worker work run whose task names an improve host.
   fn improve_round() -> SessionMetadata {
     let mut round = SessionMetadata::new("round", "Round", TaskProfile::Worker);
-    round.task = Some(TaskSpec { improve_host: Some("improve.example".to_string()), ..TaskSpec::default() });
+    round.task =
+      Some(TaskSpec { improve_host: Some("improve.example".to_string()), ..TaskSpec::default() });
     round
   }
 
@@ -574,7 +655,8 @@ mod tests {
   /// Claude command names no stream-json input.
   #[test]
   fn an_improve_round_builds_a_command_without_stream_json_input() {
-    let backend_kwargs = super::launch_kwargs(&improve_round(), RunKind::Work, Some("run-1")).unwrap();
+    let backend_kwargs =
+      super::launch_kwargs(&improve_round(), RunKind::Work, Some("run-1")).unwrap();
     let backend = default_backend(LaunchArgs {
       cgroup_session_id: Some("round".to_string()),
       backend_kwargs,
@@ -610,18 +692,22 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"d
     let mut request = RunRequest::new(
       "the round's prompt".to_string(),
       root.path().join("cwd"),
-      AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &stub_path(&stub)) },
+      AgentBaseEnvironment {
+        values: charliebot_agents::gh_wrapper::stub_environment(root.path(), &stub_path(&stub)),
+      },
       SessionCgroupConfig::disabled(),
       Arc::new(RuntimeHooks::new()),
     );
     request.cleanup_timeout = Duration::from_secs(2);
-    request.environment_overlay = Env::from([("STDIN_RECORD".to_string(), record.display().to_string())]);
+    request.environment_overlay =
+      Env::from([("STDIN_RECORD".to_string(), record.display().to_string())]);
     let runner = AgentRunner::new(
       "cc-claude",
       Box::new(backend),
       LaunchArgs { log_dir: Some(root.path().join("run")), ..Default::default() },
     );
-    let Ok(outcome) = tokio::time::timeout(Duration::from_secs(10), runner.run(request)).await else {
+    let Ok(outcome) = tokio::time::timeout(Duration::from_secs(10), runner.run(request)).await
+    else {
       let _ = runner.terminate().await;
       panic!("the child did not read EOF after its prompt");
     };

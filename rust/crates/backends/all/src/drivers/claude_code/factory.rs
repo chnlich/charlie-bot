@@ -5,7 +5,8 @@ use charliebot_core::accounts::CONFIG_DIR_FIELD;
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, CLAUDE_ACCOUNT_KWARG, CLAUDE_CONFIG_DIR_FIELD, EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs,
+  AgentBackend, BackendFactory, CLAUDE_ACCOUNT_KWARG, CLAUDE_CONFIG_DIR_FIELD,
+  EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs,
 };
 use serde_json::Value;
 
@@ -31,13 +32,22 @@ impl BackendFactory for ClaudeCodeFactory {
     let cgroup_config = SessionCgroupConfig::from_config(cfg);
     let enable_subagents = claude_config::enable_subagents(cfg);
     let backend = match option {
-      None => ClaudeCodeBackend::from_launch(None, None, false, enable_subagents, None, launch, cgroup_config)?,
+      None => ClaudeCodeBackend::from_launch(
+        None,
+        None,
+        false,
+        enable_subagents,
+        None,
+        launch,
+        cgroup_config,
+      )?,
       Some(option) => {
         let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
-        let effort = options::optional_text(&option.type_fields, options::EFFORT_KEY).map_err(anyhow::Error::msg)?;
+        let effort = options::optional_text(&option.type_fields, options::EFFORT_KEY)
+          .map_err(anyhow::Error::msg)?;
         let fast_mode = options::fast_mode(&option.type_fields).map_err(anyhow::Error::msg)?;
-        let context_window =
-          options::context_window(&option.type_fields, backend_types::CC_CLAUDE).map_err(anyhow::Error::msg)?;
+        let context_window = options::context_window(&option.type_fields, backend_types::CC_CLAUDE)
+          .map_err(anyhow::Error::msg)?;
         let config_dir = launch_config_dir(&launch)?;
         ClaudeCodeBackend::from_launch(
           Some(model),
@@ -59,7 +69,8 @@ impl BackendFactory for ClaudeCodeFactory {
 pub fn launch_with_kwargs(launch: LaunchArgs) -> anyhow::Result<LaunchArgs> {
   let mut launch = launch;
   if launch.extra_flags.is_empty()
-    && let Some(value) = launch.backend_kwargs.get(EXTRA_FLAGS_BACKEND_KWARG).filter(|value| !value.is_null())
+    && let Some(value) =
+      launch.backend_kwargs.get(EXTRA_FLAGS_BACKEND_KWARG).filter(|value| !value.is_null())
   {
     launch.extra_flags = value
       .as_array()
@@ -76,10 +87,12 @@ pub fn launch_with_kwargs(launch: LaunchArgs) -> anyhow::Result<LaunchArgs> {
 
 /// The account directory the launch names: `claude_config_dir`, else the `claude_account`'s `config_dir`.
 pub fn launch_config_dir(launch: &LaunchArgs) -> anyhow::Result<Option<String>> {
-  let value = launch
-    .backend_kwargs
-    .get(CLAUDE_CONFIG_DIR_FIELD)
-    .or_else(|| launch.backend_kwargs.get(CLAUDE_ACCOUNT_KWARG).and_then(|account| account.get(CONFIG_DIR_FIELD)));
+  let value = launch.backend_kwargs.get(CLAUDE_CONFIG_DIR_FIELD).or_else(|| {
+    launch
+      .backend_kwargs
+      .get(CLAUDE_ACCOUNT_KWARG)
+      .and_then(|account| account.get(CONFIG_DIR_FIELD))
+  });
   match value {
     None | Some(Value::Null) => Ok(None),
     Some(Value::String(value)) => Ok(Some(value.clone())),
@@ -127,7 +140,13 @@ mod tests {
   /// the declared window of each run kind.
   #[test]
   fn the_option_window_is_the_launch_window_of_every_run_kind() {
-    for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
+    for run_kind in [
+      RunKind::ManagerTurn,
+      RunKind::Work,
+      RunKind::Review,
+      RunKind::Iteration,
+      RunKind::ScheduledStep,
+    ] {
       assert_eq!(compact_window("context_window: 128000\n", run_kind), "128000", "{run_kind:?}");
       assert_eq!(compact_window("effort: high\n", run_kind), "433000", "{run_kind:?}");
     }

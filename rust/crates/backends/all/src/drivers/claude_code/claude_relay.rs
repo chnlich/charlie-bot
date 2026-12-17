@@ -11,9 +11,9 @@ use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
-  API_ERROR_STATUS, ASSISTANT, IS_ERROR, MESSAGE_CONTENT_POINTER, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
-  RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_ALLOWED_WARNING, RATE_LIMIT_STATUS_REJECTED, RESULT,
-  TOOL_RESULT, USER,
+  API_ERROR_STATUS, ASSISTANT, IS_ERROR, MESSAGE_CONTENT_POINTER, RATE_LIMIT_EVENT,
+  RATE_LIMIT_INFO, RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_ALLOWED_WARNING,
+  RATE_LIMIT_STATUS_REJECTED, RESULT, TOOL_RESULT, USER,
 };
 use charliebot_services::backend::{
   IMPROVE_TOKEN_MIN_SECONDS, LaunchRefused, LaunchWatch as LaunchWatchTrait, MemberFailure,
@@ -28,7 +28,8 @@ use super::claude_pool;
 use super::{claude_accounts, event_types};
 
 pub const MAX_RELAYS_PER_TURN: usize = 3;
-pub const RELAY_MIN_RESET_AHEAD: Duration = charliebot_services::usage::NEAR_EXHAUSTION_RESET_HORIZON;
+pub const RELAY_MIN_RESET_AHEAD: Duration =
+  charliebot_services::usage::NEAR_EXHAUSTION_RESET_HORIZON;
 pub const CONTINUATION_PROMPT: &str = "The previous process was interrupted right after a tool call completed. Continue from where it stopped; do not redo the steps that are already done.";
 pub const RELAY_REJECTED: &str = "rejected";
 pub const RELAY_WARNING: &str = "warning";
@@ -134,7 +135,8 @@ impl LaunchWatchTrait for RelayWatch {
         };
         let moment = claude_accounts::now_or(self.now);
         let model = Some(self.option.model.as_str());
-        let reading = claude_accounts::observe_rate_limit(&self.state, &self.label, info, Some(moment));
+        let reading =
+          claude_accounts::observe_rate_limit(&self.state, &self.label, info, Some(moment));
         if let Some(rejection) = claude_accounts::rejection_of(info, model) {
           claude_pool::record_rejection(
             &self.pool,
@@ -155,7 +157,9 @@ impl LaunchWatchTrait for RelayWatch {
           }
           Some(RATE_LIMIT_STATUS_ALLOWED_WARNING)
             if !self.keyed
-              && reading.is_some_and(|reading| reading.utilization >= claude_accounts::WARNING_UTILIZATION)
+              && reading.is_some_and(|reading| {
+                reading.utilization >= claude_accounts::WARNING_UTILIZATION
+              })
               && reset_far_enough(info, moment) =>
           {
             self.armed = true;
@@ -171,9 +175,15 @@ impl LaunchWatchTrait for RelayWatch {
       _ if self.armed && self.reason.is_none() && is_tool_result_event(event) => {
         let moment = claude_accounts::now_or(self.now);
         // A warning relay's destination is a login a usage reading has measured, below the line.
-        let destination =
-          claude_pool::relay_destination_tier(&self.pool, &self.cfg, &self.option, &self.used, moment, true)
-            .expect("validated Claude logins remain readable during a process");
+        let destination = claude_pool::relay_destination_tier(
+          &self.pool,
+          &self.cfg,
+          &self.option,
+          &self.used,
+          moment,
+          true,
+        )
+        .expect("validated Claude logins remain readable during a process");
         if destination != Some(Tier::Healthy) {
           // No measured login is below the line after the reservations: the run holds here instead of relaying.
           if !self.held_logged {
@@ -207,10 +217,9 @@ impl LaunchWatchTrait for RelayWatch {
 
 fn is_tool_result_event(event: &Value) -> bool {
   event.get("type").and_then(Value::as_str) == Some(USER)
-    && event
-      .pointer(MESSAGE_CONTENT_POINTER)
-      .and_then(Value::as_array)
-      .is_some_and(|blocks| blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some(TOOL_RESULT)))
+    && event.pointer(MESSAGE_CONTENT_POINTER).and_then(Value::as_array).is_some_and(|blocks| {
+      blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some(TOOL_RESULT))
+    })
 }
 
 fn is_lost_login_event(event: &Value) -> bool {
@@ -238,7 +247,8 @@ fn reset_far_enough(info: &Value, now: UtcDateTime) -> bool {
 fn timestamp(value: f64) -> UtcDateTime {
   let seconds = value.floor() as i64;
   let nanos = ((value - seconds as f64) * 1_000_000_000.0) as i64;
-  let date = OffsetDateTime::from_unix_timestamp(seconds).expect("rate-limit reset timestamp is in range")
+  let date = OffsetDateTime::from_unix_timestamp(seconds)
+    .expect("rate-limit reset timestamp is in range")
     + Duration::nanoseconds(nanos);
   let text = date.format(&Rfc3339).expect("timestamp formats as RFC3339");
   UtcDateTime::parse(&text).expect("RFC3339 timestamp parses")
@@ -264,7 +274,11 @@ pub fn token_short_message(short: &[ShortTokenLogin], now: UtcDateTime) -> Strin
 
 /// The refusal of a keyed round that access-token life and a spent quota both hold out. It names each login that
 /// access-token life excludes, with its token's expiry, and the selection's own exhaustion.
-pub fn keyed_pool_exhausted_message(exhaustion: &str, short: &[ShortTokenLogin], now: UtcDateTime) -> String {
+pub fn keyed_pool_exhausted_message(
+  exhaustion: &str,
+  short: &[ShortTokenLogin],
+  now: UtcDateTime,
+) -> String {
   format!(
     "{exhaustion}; access-token life short for this round: {}; {}.",
     claude_accounts::short_token_clause(short, now),
@@ -274,13 +288,19 @@ pub fn keyed_pool_exhausted_message(exhaustion: &str, short: &[ShortTokenLogin],
 
 /// The message a relay that the cap stops ends with.
 pub fn relay_limit_message(cap: usize, exhaustion: &str) -> String {
-  format!("Claude account relay limit reached ({cap} relays in one run; {exhaustion}); this run did not complete.")
+  format!(
+    "Claude account relay limit reached ({cap} relays in one run; {exhaustion}); this run did not complete."
+  )
 }
 
 /// The relay count at which the cap refuses the next relay for `decision`. A quota rejection walks the logins once, so
 /// its cap is the login count. The warning and login-failure decisions keep [`MAX_RELAYS_PER_TURN`].
 fn relay_cap(cfg: &CharlieBotConfig, decision: &str) -> anyhow::Result<usize> {
-  if decision == RELAY_REJECTED { Ok(claude_accounts::pool(cfg)?.len()) } else { Ok(MAX_RELAYS_PER_TURN) }
+  if decision == RELAY_REJECTED {
+    Ok(claude_accounts::pool(cfg)?.len())
+  } else {
+    Ok(MAX_RELAYS_PER_TURN)
+  }
 }
 
 /// The refusal the relay cap produces, or `None` when the cap does not stop this relay. A warning whose turn still has
@@ -311,7 +331,11 @@ pub fn relay_cap_refusal(
   Ok(Some(LaunchRefused {
     message: relay_limit_message(cap, &detail),
     failure: if exhausted { MemberFailure::Quota } else { MemberFailure::Other },
-    resets_at: if exhausted { selector.cooling_until(&option.id, &SelectionContext::new(now))? } else { None },
+    resets_at: if exhausted {
+      selector.cooling_until(&option.id, &SelectionContext::new(now))?
+    } else {
+      None
+    },
   }))
 }
 
@@ -446,8 +470,11 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let login = home.path().join("login");
     std::fs::create_dir_all(&login).unwrap();
-    std::fs::write(login.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-      .unwrap();
+    std::fs::write(
+      login.join(login_dirs::CREDENTIALS_FILE),
+      r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+    )
+    .unwrap();
     let fixture = owners(home.path(), &[("synthetic", login.as_path())]);
     let decision = Arc::new(Mutex::new(None));
     let mut watch = watch(&fixture, false, decision.clone());
@@ -463,7 +490,12 @@ mod tests {
     assert!(!watch.wants_next(1, ""));
     assert_eq!(decision.lock().unwrap().as_deref(), None);
     assert!(
-      fixture.pool.ledger().active(&account_bucket("synthetic", ALL_MODELS), UtcDateTime::now()).unwrap().is_none(),
+      fixture
+        .pool
+        .ledger()
+        .active(&account_bucket("synthetic", ALL_MODELS), UtcDateTime::now())
+        .unwrap()
+        .is_none(),
       "a refused request holds no login out"
     );
   }
@@ -501,7 +533,10 @@ mod tests {
       let (mut watch, decision) = watch_for(home.path(), false);
       assert!(!watch.observe(&rejected_event()));
       assert!(!watch.observe(&result_event(false)));
-      assert!(!watch.wants_next(exit_code, ""), "exit {exit_code} after a clean result is not relayed");
+      assert!(
+        !watch.wants_next(exit_code, ""),
+        "exit {exit_code} after a clean result is not relayed"
+      );
       assert_eq!(decision.lock().unwrap().as_deref(), None);
     }
   }
@@ -521,7 +556,11 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let (mut watch, _decision) = watch_for(home.path(), false);
     assert!(!watch.observe(&result_event(false)));
-    assert!(!watch.observe(&json!({"type":"assistant","message":{"content":[{"type":"text","text":"more"}]}})));
+    assert!(
+      !watch.observe(
+        &json!({"type":"assistant","message":{"content":[{"type":"text","text":"more"}]}})
+      )
+    );
     assert!(!watch.observe(&rejected_event()));
     assert!(watch.wants_next(1, ""));
   }

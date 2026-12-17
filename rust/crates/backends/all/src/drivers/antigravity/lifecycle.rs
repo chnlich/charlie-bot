@@ -1,7 +1,9 @@
 //! The antigravity lifecycle: a gated Run (a manager turn or a worker work run) names its Run to the process, which then
 //! takes live input from it.
 
-use charliebot_services::backend::{BackendLifecycle, Launch, LaunchContext, LaunchRefused, MemberFailure};
+use charliebot_services::backend::{
+  BackendLifecycle, Launch, LaunchContext, LaunchRefused, MemberFailure,
+};
 use charliebot_services::midturn_delivery::{RUN_ID_KWARG, launch_kwargs};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::RunKind;
@@ -14,8 +16,12 @@ impl BackendLifecycle for AntigravityLifecycle {
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       let meta = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned");
-      let backend_kwargs = self.midturn_launch_kwargs(&meta, ctx.run_kind, ctx.run_id.as_deref()).map_err(|error| {
-        LaunchRefused { message: error.to_string(), failure: MemberFailure::Other, resets_at: None }
+      let backend_kwargs = self
+        .midturn_launch_kwargs(&meta, ctx.run_kind, ctx.run_id.as_deref())
+        .map_err(|error| LaunchRefused {
+        message: error.to_string(),
+        failure: MemberFailure::Other,
+        resets_at: None,
       })?;
       Ok(Launch {
         backend_kwargs,

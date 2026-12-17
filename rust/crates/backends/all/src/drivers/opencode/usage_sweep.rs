@@ -45,7 +45,10 @@ pub fn sweep(db: &Path, proc_root: &Path, scope: &SweepScope) -> anyhow::Result<
 fn vacuum_store(db: &Path, proc_root: &Path, force: bool) -> anyhow::Result<()> {
   let writers = count_writers(proc_root)?;
   if writers > 0 && !force {
-    bail!("refusing to vacuum {}: {writers} live opencode writer(s); stop them or re-run with --force.", db.display());
+    bail!(
+      "refusing to vacuum {}: {writers} live opencode writer(s); stop them or re-run with --force.",
+      db.display()
+    );
   }
   if !db.exists() {
     return Ok(());
@@ -94,8 +97,8 @@ fn vacuum_db(connection: &Connection, force: bool) -> rusqlite::Result<()> {
 fn count_writers(proc_root: &Path) -> anyhow::Result<usize> {
   let own_pid = std::process::id();
   let mut count = 0;
-  let process_dirs =
-    proc_identity::list_process_dirs(proc_root).with_context(|| format!("listing {}", proc_root.display()))?;
+  let process_dirs = proc_identity::list_process_dirs(proc_root)
+    .with_context(|| format!("listing {}", proc_root.display()))?;
   for entry in process_dirs {
     let (pid, process_dir) = entry.with_context(|| format!("listing {}", proc_root.display()))?;
     if pid == own_pid {
@@ -139,7 +142,8 @@ fn freelist_bytes(db: &Path) -> u64 {
 
 /// One integer pragma of the store, or `None` after a logged failure.
 fn pragma_value(db: &Path, pragma: &str) -> Option<i64> {
-  match open_read_only(db).and_then(|connection| connection.query_row(pragma, [], |row| row.get(0))) {
+  match open_read_only(db).and_then(|connection| connection.query_row(pragma, [], |row| row.get(0)))
+  {
     Ok(value) => Some(value),
     Err(error) => {
       tracing::warn!(
@@ -175,7 +179,13 @@ mod tests {
     let messages: Vec<Message> = ids
       .iter()
       .enumerate()
-      .map(|(index, id)| Message { id, session: "sess-a", role: "assistant", updated: index as i64, data: &body })
+      .map(|(index, id)| Message {
+        id,
+        session: "sess-a",
+        role: "assistant",
+        updated: index as i64,
+        data: &body,
+      })
       .collect();
     create_store(db, &messages);
     clear_messages(db);
@@ -207,8 +217,11 @@ mod tests {
   /// which carries the writer argv and must not count.
   fn proc_tree(root: &Path) -> PathBuf {
     let proc_root = root.join("proc");
-    let processes =
-      [("4242", "opencode\0serve\0--port\0"), ("4243", "codex\0app-server\0"), ("notes", "opencode\0serve\0")];
+    let processes = [
+      ("4242", "opencode\0serve\0--port\0"),
+      ("4243", "codex\0app-server\0"),
+      ("notes", "opencode\0serve\0"),
+    ];
     for (name, cmdline) in processes {
       fs::create_dir_all(proc_root.join(name)).unwrap();
       fs::write(proc_root.join(name).join("cmdline"), cmdline).unwrap();
@@ -259,7 +272,9 @@ mod tests {
       let columns = statement.column_count();
       statement
         .query_map([], |row| {
-          (0..columns).map(|index| row.get::<_, rusqlite::types::Value>(index)).collect::<rusqlite::Result<Vec<_>>>()
+          (0..columns)
+            .map(|index| row.get::<_, rusqlite::types::Value>(index))
+            .collect::<rusqlite::Result<Vec<_>>>()
         })
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -288,7 +303,10 @@ mod tests {
 
     assert_eq!(
       error.to_string(),
-      format!("refusing to vacuum {}: 1 live opencode writer(s); stop them or re-run with --force.", db.display())
+      format!(
+        "refusing to vacuum {}: 1 live opencode writer(s); stop them or re-run with --force.",
+        db.display()
+      )
     );
     assert_eq!(freelist(&db, &proc_root, &scope(&cfg, false, false, false)), before);
     assert_eq!(freelist(&db, &proc_root, &scope(&cfg, true, false, true)), 0);

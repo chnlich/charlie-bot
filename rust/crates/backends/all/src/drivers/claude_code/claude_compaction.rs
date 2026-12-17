@@ -11,8 +11,9 @@ use std::time::Duration as StdDuration;
 use anyhow::Context;
 use charliebot_core::config::{BackendOption, CallClass, CharlieBotConfig};
 use charliebot_core::event_types::{
-  COMPACT_BOUNDARY, COMPACT_POST_TOKENS, COMPACT_PRE_TOKENS, COST_STATE, EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR,
-  MODEL_USAGE, NOTEBOOK_EDIT_TOOL, READ_TOOL, SHELL_TOOL, SKILL_TOOL, WRITE_TOOL,
+  COMPACT_BOUNDARY, COMPACT_POST_TOKENS, COMPACT_PRE_TOKENS, COST_STATE, EDIT_TOOL, GLOB_TOOL,
+  GREP_TOOL, IS_ERROR, MODEL_USAGE, NOTEBOOK_EDIT_TOOL, READ_TOOL, SHELL_TOOL, SKILL_TOOL,
+  WRITE_TOOL,
 };
 use charliebot_core::model_id;
 use charliebot_core::subagent::AGENT_TOOL;
@@ -32,12 +33,15 @@ use charliebot_agents::transport::kill;
 use charliebot_agents::transport::spawn::{ChildStdin, SpawnSetup, SpawnSpec, spawn_with_setup};
 use charliebot_core::proc_status;
 
-use super::{DISALLOWED_TOOLS_FLAG, HEADLESS_DISALLOWED_TOOLS, claude_accounts, claude_launch, login_dirs};
+use super::{
+  DISALLOWED_TOOLS_FLAG, HEADLESS_DISALLOWED_TOOLS, claude_accounts, claude_launch, login_dirs,
+};
 
 pub const CACHE_TTL: StdDuration = StdDuration::from_secs(60 * 60);
 pub const CLAUDE_COMPACTION_TIMEOUT: StdDuration = StdDuration::from_secs(900);
 const COMPACT_PROMPT: &[u8] = b"/compact\n";
-const USAGE_COUNTERS: [&str; 4] = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
+const USAGE_COUNTERS: [&str; 4] =
+  ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
 
 /// The quoted `COMPACT_BOUNDARY` word that selects a transcript line carrying a compaction boundary, so
 /// `read_transcript_rows` parses only those lines.
@@ -81,12 +85,9 @@ fn compaction_option(cfg: &CharlieBotConfig) -> Option<&BackendOption> {
 /// Whether the model's family is one `accounts.claude_compaction.families` lists. A configured compaction with no
 /// families list is an error that names the key, so no session is compacted on a guessed family.
 fn family_is_compacted(cfg: &CharlieBotConfig, model: Option<&str>) -> anyhow::Result<bool> {
-  let families = cfg
-    .accounts
-    .claude_compaction
-    .families
-    .as_ref()
-    .context("accounts.claude_compaction.families is unset while backends.calls.compaction is set")?;
+  let families = cfg.accounts.claude_compaction.families.as_ref().context(
+    "accounts.claude_compaction.families is unset while backends.calls.compaction is set",
+  )?;
   Ok(families.contains(&model_id::family(model)))
 }
 
@@ -115,7 +116,8 @@ pub fn expired_cache_compaction_wanted(
   }
   Ok(
     context_tokens.is_some_and(|tokens| {
-      u64::try_from(tokens).is_ok_and(|tokens| tokens >= cfg.accounts.claude_compaction.expired_cache_tokens)
+      u64::try_from(tokens)
+        .is_ok_and(|tokens| tokens >= cfg.accounts.claude_compaction.expired_cache_tokens)
     }) && cache_expired(last_request_at, now),
   )
 }
@@ -198,14 +200,25 @@ fn snake_case_keys(meta: &Map<String, Value>) -> Map<String, Value> {
 
 fn newest_boundary_compact_metadata(path: &Path) -> anyhow::Result<Option<Value>> {
   let rows = read_transcript_rows(path, &boundary_marker())?;
-  let Some(row) = rows.into_iter().rfind(|row| row.get("subtype").and_then(Value::as_str) == Some(COMPACT_BOUNDARY))
+  let Some(row) = rows
+    .into_iter()
+    .rfind(|row| row.get("subtype").and_then(Value::as_str) == Some(COMPACT_BOUNDARY))
   else {
     return Ok(None);
   };
-  Ok(row.get("compactMetadata").and_then(Value::as_object).map(|meta| Value::Object(snake_case_keys(meta))))
+  Ok(
+    row
+      .get("compactMetadata")
+      .and_then(Value::as_object)
+      .map(|meta| Value::Object(snake_case_keys(meta))),
+  )
 }
 
-pub fn compaction_command(session_id: &str, charliebot_session_id: &str, model: &str) -> Vec<String> {
+pub fn compaction_command(
+  session_id: &str,
+  charliebot_session_id: &str,
+  model: &str,
+) -> Vec<String> {
   let mut settings = Map::new();
   settings.insert(claude_launch::DISABLE_CONNECTOR_SETTINGS_KEY.to_string(), Value::Bool(true));
   settings.extend(claude_launch::compaction_context_hook_settings(charliebot_session_id));
@@ -259,7 +272,8 @@ fn models_that_grew(result: &Value, baseline: &Map<String, Value>) -> Vec<String
         .iter()
         .any(|counter| {
           let current = counters.get(*counter).and_then(Value::as_f64).unwrap_or(0.0);
-          let previous = restored.and_then(|values| values.get(*counter)).and_then(Value::as_f64).unwrap_or(0.0);
+          let previous =
+            restored.and_then(|values| values.get(*counter)).and_then(Value::as_f64).unwrap_or(0.0);
           current > previous
         })
         .then(|| name.clone())
@@ -280,10 +294,15 @@ fn cache_read_growth(result: &Value, baseline: &Map<String, Value>, models: &[St
   models
     .iter()
     .map(|name| {
-      let current =
-        result.pointer(&format!("/{MODEL_USAGE}/{name}/cacheReadInputTokens")).and_then(Value::as_i64).unwrap_or(0);
-      let previous =
-        baseline.get(name).and_then(|value| value.get("cacheReadInputTokens")).and_then(Value::as_i64).unwrap_or(0);
+      let current = result
+        .pointer(&format!("/{MODEL_USAGE}/{name}/cacheReadInputTokens"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+      let previous = baseline
+        .get(name)
+        .and_then(|value| value.get("cacheReadInputTokens"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
       current - previous
     })
     .sum()
@@ -311,7 +330,9 @@ pub fn judge(
     let detail = result
       .get("result")
       .filter(|value| is_truthy(value))
-      .map_or_else(String::new, |value| value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()))
+      .map_or_else(String::new, |value| {
+        value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+      })
       .trim()
       .chars()
       .take(200)
@@ -488,17 +509,21 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
     program,
     argv.iter().skip(1).map(OsString::from).collect(),
     Some(cwd.to_path_buf()),
-    env.into_iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect::<HashMap<_, _>>(),
+    env
+      .into_iter()
+      .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+      .collect::<HashMap<_, _>>(),
     session_cgroup_id.map(str::to_string),
     SessionCgroupConfig::from_config(cfg),
   );
-  let mut child = match spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideCgroup).await {
-    Ok(spawned) => spawned.child,
-    Err(error) => {
-      let error = format!("could not start {program}: {error}");
-      return fail(emit, &error, log_session_id, account_label, model, failure_trigger).await;
-    }
-  };
+  let mut child =
+    match spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideCgroup).await {
+      Ok(spawned) => spawned.child,
+      Err(error) => {
+        let error = format!("could not start {program}: {error}");
+        return fail(emit, &error, log_session_id, account_label, model, failure_trigger).await;
+      }
+    };
   let pid = child.id().expect("spawned compaction process has a pid");
   let mut stdin = child.stdin.take().expect("compaction stdin is piped");
   stdin.write_all(COMPACT_PROMPT).await?;
@@ -534,7 +559,8 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   if !outcome.ok {
     let stderr = String::from_utf8_lossy(&stderr);
     let stderr = stderr.trim();
-    let stderr_tail = stderr.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>();
+    let stderr_tail =
+      stderr.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>();
     let error = outcome.error.as_deref().expect("failed compaction has an error");
     tracing::warn!(
       target: AGENTS_LOG_TARGET,
@@ -557,12 +583,16 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   }
   let mut metadata = newest_boundary_compact_metadata(&transcript)?;
   if let Some(pre_tokens) = pre_tokens {
-    let object =
-      metadata.get_or_insert_with(|| Value::Object(Map::new())).as_object_mut().expect("compact metadata is an object");
+    let object = metadata
+      .get_or_insert_with(|| Value::Object(Map::new()))
+      .as_object_mut()
+      .expect("compact metadata is an object");
     object.insert(COMPACT_PRE_TOKENS.to_string(), json!(pre_tokens));
   }
-  outcome.post_tokens =
-    metadata.as_ref().and_then(|metadata| metadata.get(COMPACT_POST_TOKENS)).and_then(Value::as_i64);
+  outcome.post_tokens = metadata
+    .as_ref()
+    .and_then(|metadata| metadata.get(COMPACT_POST_TOKENS))
+    .and_then(Value::as_i64);
   tracing::info!(
     target: AGENTS_LOG_TARGET,
     cc_session_id = session_id,
@@ -575,7 +605,12 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
     trigger,
     "claude_compaction_done"
   );
-  emit(charliebot_agents::event_builders::make_context_compacted_event(trigger, metadata, Some(model))).await?;
+  emit(charliebot_agents::event_builders::make_context_compacted_event(
+    trigger,
+    metadata,
+    Some(model),
+  ))
+  .await?;
   Ok(outcome)
 }
 
@@ -588,7 +623,12 @@ async fn fail(
   trigger: Option<&str>,
 ) -> anyhow::Result<CompactionOutcome> {
   tracing::warn!(target: AGENTS_LOG_TARGET, error, session = %log_session_id, account = account_label, trigger, "claude_compaction_failed");
-  emit(charliebot_agents::event_builders::make_context_compact_failed_event(Some(error), Some(model), trigger)).await?;
+  emit(charliebot_agents::event_builders::make_context_compact_failed_event(
+    Some(error),
+    Some(model),
+    trigger,
+  ))
+  .await?;
   Ok(CompactionOutcome {
     ok: false,
     error: Some(error.to_string()),
@@ -612,7 +652,8 @@ mod tests {
   #[test]
   fn compaction_command_disables_skills_and_installs_the_compaction_context_hook() {
     let command = compaction_command("claude-session", "charlie-session", "claude-sonnet-5");
-    let disallowed_index = command.iter().position(|value| *value == DISALLOWED_TOOLS_FLAG).unwrap();
+    let disallowed_index =
+      command.iter().position(|value| *value == DISALLOWED_TOOLS_FLAG).unwrap();
     assert_eq!(
       command[disallowed_index + 1],
       concat!(
@@ -623,7 +664,8 @@ mod tests {
     );
     assert!(command[disallowed_index + 1].split(',').any(|tool| tool == "Skill"));
     assert_eq!(command.iter().filter(|value| **value == "--settings").count(), 1);
-    let settings = command[command.iter().position(|value| value == "--settings").unwrap() + 1].clone();
+    let settings =
+      command[command.iter().position(|value| value == "--settings").unwrap() + 1].clone();
     assert_eq!(
       settings,
       concat!(
@@ -642,21 +684,29 @@ mod tests {
       panic!("one SessionStart entry");
     };
     assert_eq!(session_start["matcher"], "compact");
-    let commands: Vec<&str> =
-      session_start["hooks"].as_array().unwrap().iter().map(|hook| hook["command"].as_str().unwrap()).collect();
-    let expected: Vec<String> =
-      (1..=6).map(|slot| format!("charliebot compaction-context --session charlie-session --slot {slot}")).collect();
+    let commands: Vec<&str> = session_start["hooks"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|hook| hook["command"].as_str().unwrap())
+      .collect();
+    let expected: Vec<String> = (1..=6)
+      .map(|slot| format!("charliebot compaction-context --session charlie-session --slot {slot}"))
+      .collect();
     assert_eq!(commands, expected);
   }
 
-  const SONNET_OPTION: &str = "  - {id: claude-sonnet, label: Sonnet, type: cc-claude, model: claude-sonnet-5}\n";
+  const SONNET_OPTION: &str =
+    "  - {id: claude-sonnet, label: Sonnet, type: cc-claude, model: claude-sonnet-5}\n";
 
   fn load(home: &Path, yaml: &str) -> CharlieBotConfig {
     fs::create_dir_all(home).unwrap();
     fs::write(home.join("config.yaml"), yaml).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .install_package("backends.claude_code", |hooks| {
+        crate::drivers::claude_code::register(hooks).map(|_| ())
+      })
       .unwrap();
     registry.load_config(home).unwrap()
   }
@@ -676,7 +726,10 @@ mod tests {
   fn an_unset_compaction_key_compacts_nothing_and_an_unset_families_list_names_its_key() {
     let root = tempfile::tempdir().unwrap();
     let fable = Some("claude-fable-5-2");
-    let unset = load(&root.path().join("unset"), "server:\n  session_memory_max_mb: 0\naccounts:\n  claude: []\n");
+    let unset = load(
+      &root.path().join("unset"),
+      "server:\n  session_memory_max_mb: 0\naccounts:\n  claude: []\n",
+    );
     assert!(!relay_compaction_wanted(&unset, fable, Some(200_000)).unwrap());
     assert!(!expired_cache_compaction_wanted(&unset, fable, Some(200_000), None, None).unwrap());
 
@@ -694,7 +747,10 @@ mod tests {
   fn a_fable_session_compacts_on_the_configured_option_and_other_families_do_not() {
     let root = tempfile::tempdir().unwrap();
     let cfg = config(root.path());
-    assert_eq!(compaction_option(&cfg).map(|option| option.model.as_str()), Some("claude-sonnet-5"));
+    assert_eq!(
+      compaction_option(&cfg).map(|option| option.model.as_str()),
+      Some("claude-sonnet-5")
+    );
     assert!(relay_compaction_wanted(&cfg, Some("claude-fable-5-2"), Some(100_000)).unwrap());
     assert!(!relay_compaction_wanted(&cfg, Some("claude-fable-5-2"), Some(99_999)).unwrap());
     assert!(!relay_compaction_wanted(&cfg, Some("claude-opus-5-5"), Some(200_000)).unwrap());
@@ -719,10 +775,16 @@ mod tests {
 
   /// Stages the fake `claude` for one run: it records its argv and stdin under `root`, then plays the steps of `mode`.
   fn stage_claude(bin: &Path, root: &Path, mode: Vec<Value>) {
-    let mut steps =
-      vec![json!({"record_argv": root.join("arguments.txt")}), json!({"record_stdin": root.join("prompt.txt")})];
+    let mut steps = vec![
+      json!({"record_argv": root.join("arguments.txt")}),
+      json!({"record_stdin": root.join("prompt.txt")}),
+    ];
     steps.extend(mode);
-    fs::write(bin.join(charliebot_core::paths::PROBE_FILE_NAME), json!({"claude": steps}).to_string()).unwrap();
+    fs::write(
+      bin.join(charliebot_core::paths::PROBE_FILE_NAME),
+      json!({"claude": steps}).to_string(),
+    )
+    .unwrap();
   }
 
   fn emit_sink() -> (EmitFn, Arc<Mutex<Vec<Value>>>) {
@@ -817,7 +879,10 @@ mod tests {
     stage_claude(
       &bin,
       root.path(),
-      vec![json!({"stdout": "{\"is_error\":true,\"result\":\"synthetic compaction failure\"}\n"}), json!({"exit": 7})],
+      vec![
+        json!({"stdout": "{\"is_error\":true,\"result\":\"synthetic compaction failure\"}\n"}),
+        json!({"exit": 7}),
+      ],
     );
     let failure_env = inherited.clone();
     let failed = compact_with_sonnet_inner(
@@ -827,7 +892,10 @@ mod tests {
     .await
     .unwrap();
     assert!(!failed);
-    assert_eq!(events.lock().unwrap()[1]["type"], charliebot_core::event_types::CONTEXT_COMPACT_FAILED);
+    assert_eq!(
+      events.lock().unwrap()[1]["type"],
+      charliebot_core::event_types::CONTEXT_COMPACT_FAILED
+    );
 
     fs::write(&transcript, "{\"type\":\"user\",\"message\":{}}\n").unwrap();
     stage_claude(&bin, root.path(), vec![json!({"sleep_ms": 5000}), json!({"exit": 0})]);
@@ -839,7 +907,10 @@ mod tests {
     .await
     .unwrap();
     assert!(!timed_out);
-    assert_eq!(events.lock().unwrap()[2]["type"], charliebot_core::event_types::CONTEXT_COMPACT_FAILED);
+    assert_eq!(
+      events.lock().unwrap()[2]["type"],
+      charliebot_core::event_types::CONTEXT_COMPACT_FAILED
+    );
   }
 
   #[ignore = "integration"]
@@ -884,7 +955,12 @@ mod tests {
     );
 
     let outcome = run_compaction(CompactionRun {
-      argv: vec!["claude".to_string(), "-p".to_string(), "--output-format".to_string(), "stream-json".to_string()],
+      argv: vec![
+        "claude".to_string(),
+        "-p".to_string(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+      ],
       env,
       cwd: &cwd,
       config_dir: &account,

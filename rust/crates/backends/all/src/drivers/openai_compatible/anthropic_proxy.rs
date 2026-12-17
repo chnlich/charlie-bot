@@ -87,15 +87,26 @@ fn upstream_failure(error: reqwest::Error) -> Refusal {
   unhandled(kind, error.to_string())
 }
 
-async fn messages(State(features): State<Arc<FeatureContext>>, Path(backend_id): Path<String>, body: Body) -> Response {
+async fn messages(
+  State(features): State<Arc<FeatureContext>>,
+  Path(backend_id): Path<String>,
+  body: Body,
+) -> Response {
   match forward(&features, &backend_id, body).await {
     Ok(response) => response,
     Err(refusal) => refusal.into_response(),
   }
 }
 
-async fn forward(features: &FeatureContext, backend_id: &str, body: Body) -> Result<Response, Refusal> {
-  let cfg = features.config.get().map_err(|error| unhandled(responses::CONFIG_ERROR_CLASS, error.to_string()))?;
+async fn forward(
+  features: &FeatureContext,
+  backend_id: &str,
+  body: Body,
+) -> Result<Response, Refusal> {
+  let cfg = features
+    .config
+    .get()
+    .map_err(|error| unhandled(responses::CONFIG_ERROR_CLASS, error.to_string()))?;
   let option = cfg
     .get_backend_option(backend_id)
     .ok_or_else(|| detail(StatusCode::NOT_FOUND, format!("unknown backend id: {backend_id}")))?;
@@ -112,22 +123,31 @@ async fn forward(features: &FeatureContext, backend_id: &str, body: Body) -> Res
   let fields = CcOpenAiOption::from_fields(&option.type_fields)
     .map_err(|error| unhandled(responses::CONFIG_ERROR_CLASS, error))?;
   if fields.api_base.is_empty() {
-    return Err(detail(StatusCode::BAD_REQUEST, format!("backend '{backend_id}' missing api_base")));
+    return Err(detail(
+      StatusCode::BAD_REQUEST,
+      format!("backend '{backend_id}' missing api_base"),
+    ));
   }
   if option.model.is_empty() {
     return Err(detail(StatusCode::BAD_REQUEST, format!("backend '{backend_id}' missing model")));
   }
 
-  let body = to_bytes(body, usize::MAX).await.map_err(|error| unhandled("ClientDisconnect", error.to_string()))?;
+  let body = to_bytes(body, usize::MAX)
+    .await
+    .map_err(|error| unhandled("ClientDisconnect", error.to_string()))?;
   let anthropic_payload = value_ops::loads_bytes(&body)?;
-  let rules = translate::stream_rules(&fields.api_base).map_err(|error| unhandled("ValueError", error))?;
-  let openai_payload = translate::anthropic_to_openai_chat_request(&anthropic_payload, &option.model)?;
+  let rules =
+    translate::stream_rules(&fields.api_base).map_err(|error| unhandled("ValueError", error))?;
+  let openai_payload =
+    translate::anthropic_to_openai_chat_request(&anthropic_payload, &option.model)?;
   let upstream_url = format!("{}/chat/completions", fields.api_base.trim_end_matches('/'));
   let authorization = match fields.credential.as_deref().filter(|section| !section.is_empty()) {
     None => None,
     Some(section) => {
-      let credentials =
-        features.credentials.get().map_err(|error| detail(StatusCode::BAD_REQUEST, error.to_string()))?;
+      let credentials = features
+        .credentials
+        .get()
+        .map_err(|error| detail(StatusCode::BAD_REQUEST, error.to_string()))?;
       let key = credentials
         .require(section, API_KEY_FIELD)
         .map_err(|error| detail(StatusCode::BAD_REQUEST, error.to_string()))?;
@@ -137,7 +157,8 @@ async fn forward(features: &FeatureContext, backend_id: &str, body: Body) -> Res
 
   // The shared client is built on the first proxy request, so a bad TLS setting fails that request rather than the
   // server's start.
-  let client = http_client::shared_client().map_err(|error| unhandled("ClientError", format!("{error:#}")))?;
+  let client =
+    http_client::shared_client().map_err(|error| unhandled("ClientError", format!("{error:#}")))?;
   let mut request = client
     .post(&upstream_url)
     .header(header::CONTENT_TYPE, APPLICATION_JSON)
@@ -155,7 +176,8 @@ async fn forward(features: &FeatureContext, backend_id: &str, body: Body) -> Res
   }
   let answer = upstream.bytes().await.map_err(upstream_failure)?;
   let upstream_json = value_ops::loads_bytes(&answer).map_err(answer_refusal)?;
-  let message = translate::openai_chat_response_to_anthropic(&upstream_json, &option.model).map_err(answer_refusal)?;
+  let message = translate::openai_chat_response_to_anthropic(&upstream_json, &option.model)
+    .map_err(answer_refusal)?;
   Ok(responses::json(StatusCode::OK, &message))
 }
 
@@ -193,10 +215,13 @@ fn stream_response(upstream: reqwest::Response, model: &str, rules: StreamRules)
 
 /// The SSE body of `events`, with the answer's headers: `text/event-stream` carries a charset, and `no-cache` is
 /// dropped.
-fn sse_response(events: impl Stream<Item = Result<sse::Event, io::Error>> + Send + 'static) -> Response {
+fn sse_response(
+  events: impl Stream<Item = Result<sse::Event, io::Error>> + Send + 'static,
+) -> Response {
   let mut response = Sse::new(events).into_response();
   let headers = response.headers_mut();
-  headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
+  headers
+    .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
   headers.remove(header::CACHE_CONTROL);
   response
 }
@@ -271,7 +296,12 @@ impl Relay {
       self.state = RelayState::Done;
       return Ok(());
     }
-    match self.upstream.chunk().await.map_err(|error| ("RequestError".to_string(), error.to_string()))? {
+    match self
+      .upstream
+      .chunk()
+      .await
+      .map_err(|error| ("RequestError".to_string(), error.to_string()))?
+    {
       Some(chunk) => {
         for line in self.framer.push(&chunk) {
           self.handle_line(&line)?;
@@ -303,8 +333,8 @@ impl Relay {
     if raw.is_empty() {
       return Ok(());
     }
-    let chunk: Value =
-      serde_json::from_slice(raw).map_err(|error| ("JSONDecodeError".to_string(), error.to_string()))?;
+    let chunk: Value = serde_json::from_slice(raw)
+      .map_err(|error| ("JSONDecodeError".to_string(), error.to_string()))?;
     let events = self.translator.events_for_chunk(&chunk).map_err(fault_failure)?;
     self.queue(events);
     Ok(())
@@ -387,7 +417,10 @@ mod tests {
     assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(put.headers()[header::ALLOW], "POST");
     let body = to_bytes(put.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({ "detail": "Method Not Allowed" }));
+    assert_eq!(
+      serde_json::from_slice::<Value>(&body).unwrap(),
+      json!({ "detail": "Method Not Allowed" })
+    );
 
     let post = send(&router, Method::POST, path).await;
     assert_eq!(post.status(), StatusCode::NOT_FOUND);

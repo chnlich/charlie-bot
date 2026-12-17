@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use crate::drivers::claude_code::claude_lifecycle::ClaudeCliLifecycle;
-use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle, ReviewImageReads};
+use charliebot_services::backend::{
+  BackendLifecycle, BackendTraits, ResumeStyle, ReviewImageReads,
+};
 use charliebot_services::usage::CLAUDE_READING_KIND;
 use charliebot_services::{HookError, RuntimeHooks};
 

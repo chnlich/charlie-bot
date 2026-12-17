@@ -66,10 +66,10 @@ pub(super) fn error_text(error: Option<&Value>) -> String {
     return "None".to_string();
   };
   if let Some(object) = error.as_object() {
-    let message = object
-      .get("message")
-      .filter(|value| charliebot_core::text_repr::is_truthy(value))
-      .or_else(|| object.get("data").and_then(Value::as_object).and_then(|data| data.get("message")));
+    let message =
+      object.get("message").filter(|value| charliebot_core::text_repr::is_truthy(value)).or_else(
+        || object.get("data").and_then(Value::as_object).and_then(|data| data.get("message")),
+      );
     if let Some(message) = message.filter(|value| charliebot_core::text_repr::is_truthy(value)) {
       return value_str(message);
     }
@@ -93,12 +93,21 @@ impl JsonObject for Map<String, Value> {
   }
 }
 
-pub(super) fn required_string<'a>(value: &'a impl JsonObject, key: &str) -> anyhow::Result<&'a str> {
-  value.get_field(key).and_then(Value::as_str).with_context(|| format!("OpenCode event has no string {key}"))
+pub(super) fn required_string<'a>(
+  value: &'a impl JsonObject,
+  key: &str,
+) -> anyhow::Result<&'a str> {
+  value
+    .get_field(key)
+    .and_then(Value::as_str)
+    .with_context(|| format!("OpenCode event has no string {key}"))
 }
 
 pub(super) fn required_i64(value: &impl JsonObject, key: &str) -> anyhow::Result<i64> {
-  value.get_field(key).and_then(Value::as_i64).with_context(|| format!("OpenCode event has no integer {key}"))
+  value
+    .get_field(key)
+    .and_then(Value::as_i64)
+    .with_context(|| format!("OpenCode event has no integer {key}"))
 }
 
 pub(super) fn object_or_empty(value: Option<&Value>) -> anyhow::Result<&Map<String, Value>> {

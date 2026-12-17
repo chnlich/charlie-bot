@@ -16,7 +16,9 @@ use charliebot_agents::foreground::devin_config::{
   devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
 };
 use charliebot_core::str_methods;
-use charliebot_services::backend::{FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind};
+use charliebot_services::backend::{
+  FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
+};
 use regex::Regex;
 use serde_json::Value;
 use time::{Date, Month, OffsetDateTime, Time};
@@ -29,10 +31,12 @@ const PROMPT_FILE_NAME: &str = "devin_prompt.md";
 /// The export file the CLI writes after the turn, in the run's log directory.
 const EXPORT_FILE_NAME: &str = "devin_export.json";
 static RETRYABLE_ERROR_KEY: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r#""cognition\.ai/retryable"\s*:\s*true\b"#).expect("the Devin retryable-key pattern is valid")
+  Regex::new(r#""cognition\.ai/retryable"\s*:\s*true\b"#)
+    .expect("the Devin retryable-key pattern is valid")
 });
 static RESET_SECONDS: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)\breset in\s+(\d+)\s+seconds\b").expect("the Devin reset-duration pattern is valid")
+  Regex::new(r"(?i)\breset in\s+(\d+)\s+seconds\b")
+    .expect("the Devin reset-duration pattern is valid")
 });
 static RESET_DAILY: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(
@@ -92,9 +96,19 @@ impl DevinBackend {
 
   /// The events and guard of a finished turn. A nonzero exit carries Devin's stderr, which holds its quota and login
   /// errors. A zero exit reads the export. Any failure there becomes the turn's guard error, which fails the run.
-  fn finish(&self, transport_dir: Option<&Path>, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
+  fn finish(
+    &self,
+    transport_dir: Option<&Path>,
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+  ) -> FinalStdoutOutcome {
     if exit_code != 0 {
-      return finished(vec![make_error_event(&nonzero_exit_message(stderr, exit_code))], exit_code, None);
+      return finished(
+        vec![make_error_event(&nonzero_exit_message(stderr, exit_code))],
+        exit_code,
+        None,
+      );
     }
     match self.turn_events(transport_dir, str_methods::strip(stdout)) {
       Ok(events) => finished(events, exit_code, None),
@@ -128,8 +142,9 @@ impl CliDriver for DevinBackend {
     let prompt_file = run_dir.join(PROMPT_FILE_NAME);
     fs::write(&prompt_file, framed_prompt(self.instructions_content.as_deref(), prompt))
       .with_context(|| format!("writing the devin prompt file {}", prompt_file.display()))?;
-    let config_file = session_devin_config_path(run_dir)
-      .with_context(|| format!("locating the Devin config for session run {}", run_dir.display()))?;
+    let config_file = session_devin_config_path(run_dir).with_context(|| {
+      format!("locating the Devin config for session run {}", run_dir.display())
+    })?;
     let user_config = self.user_config.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
     write_devin_config(&config_file, user_config)
       .with_context(|| format!("writing the devin config {}", config_file.display()))?;
@@ -248,7 +263,8 @@ mod tests {
   const SESSION_ID: &str = "devin-session-7f3a";
 
   fn backend(launch: LaunchArgs) -> DevinBackend {
-    let mut backend = DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", launch);
+    let mut backend =
+      DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", launch);
     backend.session_database = Ok(PathBuf::from("/synthetic/devin/sessions.db"));
     backend
   }
@@ -270,7 +286,11 @@ mod tests {
   /// The fake `devin` of a test: the stand-in script, linked as `devin` in `root`, with the files the test names
   /// staged beside it. The script records its argv there and reads the staged files it finds.
   fn stage_devin(root: &Path, files: &[(&str, &str)]) {
-    symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_devin.sh"), root.join("devin")).unwrap();
+    symlink(
+      Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_devin.sh"),
+      root.join("devin"),
+    )
+    .unwrap();
     for (name, text) in files {
       fs::write(root.join(name), text).unwrap();
     }
@@ -282,7 +302,11 @@ mod tests {
   }
 
   fn recorded_call_argv(root: &Path, call: usize) -> Vec<String> {
-    fs::read_to_string(root.join(format!("call-{call}-argv.txt"))).unwrap().lines().map(str::to_string).collect()
+    fs::read_to_string(root.join(format!("call-{call}-argv.txt")))
+      .unwrap()
+      .lines()
+      .map(str::to_string)
+      .collect()
   }
 
   /// The fake-program helper that cargo builds beside this test binary. The final-stdout supervisor is a separate
@@ -294,7 +318,9 @@ mod tests {
       .skip(1)
       .map(|directory| directory.join("fake_program"))
       .find(|candidate| candidate.is_file())
-      .expect("cargo builds the fake-program helper into the target directory that holds the test binary")
+      .expect(
+        "cargo builds the fake-program helper into the target directory that holds the test binary",
+      )
   }
 
   /// One turn run through the agent runner: what the runner returned, the events it emitted before it returned, and
@@ -309,7 +335,11 @@ mod tests {
     root.join("sessions/synthetic-session/data/runs").join(run_id)
   }
 
-  async fn run_turn(root: &Path, launch: LaunchArgs, cgroup_config: SessionCgroupConfig) -> TurnRun {
+  async fn run_turn(
+    root: &Path,
+    launch: LaunchArgs,
+    cgroup_config: SessionCgroupConfig,
+  ) -> TurnRun {
     let devin_bin = root.join("devin").display().to_string();
     let user_config = root.join("home/.config/devin/config.json");
     fs::create_dir_all(user_config.parent().unwrap()).unwrap();
@@ -317,11 +347,14 @@ mod tests {
     let mut backend = DevinBackend::from_launch(devin_bin, "swe-2-test", launch.clone());
     backend.user_config = Ok(user_config);
     backend.session_database = Ok(root.join("devin-sessions.db"));
-    let runner = AgentRunner::new("devin", Box::new(CliBackend::new(backend, launch.log_dir.clone())), launch);
+    let runner =
+      AgentRunner::new("devin", Box::new(CliBackend::new(backend, launch.log_dir.clone())), launch);
     let mut request = RunRequest::new(
       "Pick the number in number.txt.".into(),
       root.to_path_buf(),
-      AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(root, "/bin:/usr/bin") },
+      AgentBaseEnvironment {
+        values: charliebot_agents::gh_wrapper::stub_environment(root, "/bin:/usr/bin"),
+      },
       cgroup_config,
       Arc::new(RuntimeHooks::new()),
     );
@@ -393,9 +426,13 @@ mod tests {
 }"#;
     assert_eq!(retry_after_error(incident).map(|retry| retry.after), Some(Duration::from_secs(22)));
     assert_eq!(retry_after_error(r#"Reached free model rate limit. reset in 22 seconds."#), None);
-    assert_eq!(retry_after_error(r#"{"cognition.ai/retryable": true} Reached free model rate limit."#), None);
     assert_eq!(
-      retry_after_error(r#"{"cognition.ai/retryable": true} reset in 600 seconds."#).map(|retry| retry.after),
+      retry_after_error(r#"{"cognition.ai/retryable": true} Reached free model rate limit."#),
+      None
+    );
+    assert_eq!(
+      retry_after_error(r#"{"cognition.ai/retryable": true} reset in 600 seconds."#)
+        .map(|retry| retry.after),
       Some(Duration::from_secs(600))
     );
   }
@@ -426,17 +463,25 @@ mod tests {
     fs::create_dir_all(&run_dir).unwrap();
     let prompt_file = run_dir.join(PROMPT_FILE_NAME);
 
-    let mut instructed =
-      backend(LaunchArgs { instructions_content: Some("Build stuff.".to_string()), ..Default::default() });
+    let mut instructed = backend(LaunchArgs {
+      instructions_content: Some("Build stuff.".to_string()),
+      ..Default::default()
+    });
     let user_config = root.path().join("user_devin_config.json");
     instructed.user_config = Ok(user_config.clone());
     instructed.session_database = Ok(root.path().join("devin-sessions.db"));
     let argv = CliDriver::command(&instructed, "do the work", Some(&run_dir)).unwrap();
-    assert_eq!(fs::read_to_string(&prompt_file).unwrap(), frame_system_prompt("Build stuff.", "do the work"));
+    assert_eq!(
+      fs::read_to_string(&prompt_file).unwrap(),
+      frame_system_prompt("Build stuff.", "do the work")
+    );
     assert_eq!(argv[1], format!("--prompt-file={}", prompt_file.display()));
     assert_eq!(
       argv[5],
-      format!("--config={}", root.path().join("sessions/synthetic-session/devin_config.json").display())
+      format!(
+        "--config={}",
+        root.path().join("sessions/synthetic-session/devin_config.json").display()
+      )
     );
 
     let mut plain = backend(launch(None, None));
@@ -451,7 +496,8 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     stage_devin(root.path(), &[("export.json", FIXTURE), ("answer.txt", "The number is 41.\n")]);
     let logs = session_run_dir(root.path(), "run-1");
-    let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     assert_eq!(run.result.unwrap().exit_code, Some(0));
 
     let logs_text = logs.display();
@@ -477,7 +523,10 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     stage_devin(root.path(), &[("export.json", FIXTURE), ("answer.txt", ANSWER)]);
     let logs = session_run_dir(root.path(), "run-1");
-    run_turn(root.path(), launch(Some(&logs), Some(SESSION_ID)), SessionCgroupConfig::disabled()).await.result.unwrap();
+    run_turn(root.path(), launch(Some(&logs), Some(SESSION_ID)), SessionCgroupConfig::disabled())
+      .await
+      .result
+      .unwrap();
     assert!(recorded_argv(root.path()).contains(&format!("--resume={SESSION_ID}")));
   }
 
@@ -487,10 +536,14 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     stage_devin(root.path(), &[("answer.txt", ANSWER)]);
     let logs = session_run_dir(root.path(), "run-1");
-    let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     let error = run.result.unwrap_err().to_string();
     let export_path = logs.join(EXPORT_FILE_NAME);
-    assert!(error.contains(&export_path.display().to_string()), "the error names the export path: {error}");
+    assert!(
+      error.contains(&export_path.display().to_string()),
+      "the error names the export path: {error}"
+    );
     assert_eq!(run.events.len(), 1);
     assert_eq!(run.events[0]["type"], "error");
   }
@@ -502,9 +555,13 @@ mod tests {
     let without_session = FIXTURE.replace("\"session_id\": \"devin-session-7f3a\",", "");
     stage_devin(root.path(), &[("export.json", without_session.as_str()), ("answer.txt", ANSWER)]);
     let logs = session_run_dir(root.path(), "run-1");
-    let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     let error = run.result.unwrap_err().to_string();
-    assert!(error.contains("devin export has no session_id"), "the error names the missing field: {error}");
+    assert!(
+      error.contains("devin export has no session_id"),
+      "the error names the missing field: {error}"
+    );
   }
 
   #[ignore = "integration"]
@@ -514,14 +571,18 @@ mod tests {
     let without_user = FIXTURE.replace("\"source\": \"user\"", "\"source\": \"system\"");
     stage_devin(root.path(), &[("export.json", without_user.as_str()), ("answer.txt", ANSWER)]);
     let logs = session_run_dir(root.path(), "run-1");
-    let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     let error = run.result.unwrap_err().to_string();
     assert!(
       error.contains("devin export has no user step and no compaction summary"),
       "the error names the cause: {error}"
     );
     let export_path = logs.join(EXPORT_FILE_NAME);
-    assert!(error.contains(&export_path.display().to_string()), "the error names the export path: {error}");
+    assert!(
+      error.contains(&export_path.display().to_string()),
+      "the error names the export path: {error}"
+    );
   }
 
   #[ignore = "integration"]
@@ -534,24 +595,38 @@ mod tests {
     let without_metrics = export.to_string();
     stage_devin(root.path(), &[("export.json", without_metrics.as_str()), ("answer.txt", ANSWER)]);
     let logs = session_run_dir(root.path(), "run-1");
-    let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     let error = run.result.unwrap_err().to_string();
-    assert!(error.contains("an agent step without metrics"), "the error names the missing metrics: {error}");
+    assert!(
+      error.contains("an agent step without metrics"),
+      "the error names the missing metrics: {error}"
+    );
     let export_path = logs.join(EXPORT_FILE_NAME);
-    assert!(error.contains(&export_path.display().to_string()), "the error names the export path: {error}");
+    assert!(
+      error.contains(&export_path.display().to_string()),
+      "the error names the export path: {error}"
+    );
   }
 
   #[ignore = "integration"]
   #[tokio::test]
   async fn a_nonzero_exit_fails_the_turn_with_devins_stderr() {
     let root = tempfile::tempdir().unwrap();
-    stage_devin(root.path(), &[("stderr.txt", "Error: Usage limit reached. Try again later.\n"), ("exit_code", "1")]);
+    stage_devin(
+      root.path(),
+      &[("stderr.txt", "Error: Usage limit reached. Try again later.\n"), ("exit_code", "1")],
+    );
     let logs = session_run_dir(root.path(), "run-1");
-    let run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     assert_eq!(run.result.unwrap().exit_code, Some(1));
     assert_eq!(run.events.len(), 1);
     assert_eq!(run.events[0]["type"], "error");
-    assert_eq!(run.events[0]["message"], "devin exited 1: Error: Usage limit reached. Try again later.");
+    assert_eq!(
+      run.events[0]["message"],
+      "devin exited 1: Error: Usage limit reached. Try again later."
+    );
   }
 
   #[tokio::test]
@@ -570,13 +645,18 @@ mod tests {
     stage_devin(root.path(), &[]);
     let logs = session_run_dir(root.path(), "run-1");
 
-    let first_run = run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
+    let first_run =
+      run_turn(root.path(), launch(Some(&logs), None), SessionCgroupConfig::disabled()).await;
     assert_eq!(first_run.result.unwrap().exit_code, Some(1));
     let second_run =
-      run_turn(root.path(), launch(Some(&logs), Some(SESSION_ID)), SessionCgroupConfig::disabled()).await;
+      run_turn(root.path(), launch(Some(&logs), Some(SESSION_ID)), SessionCgroupConfig::disabled())
+        .await;
     assert_eq!(second_run.result.unwrap().exit_code, Some(0));
 
-    assert_eq!(recorded_call_argv(root.path(), 1).iter().filter(|arg| arg.starts_with("--resume=")).count(), 0);
+    assert_eq!(
+      recorded_call_argv(root.path(), 1).iter().filter(|arg| arg.starts_with("--resume=")).count(),
+      0
+    );
     assert!(recorded_call_argv(root.path(), 2).contains(&format!("--resume={SESSION_ID}")));
     assert!(recorded_argv(root.path()).contains(&format!("--resume={SESSION_ID}")));
   }
@@ -593,9 +673,14 @@ mod tests {
     fs::write(slice.join("cgroup.subtree_control"), "").unwrap();
     let session_cgroup = slice.join("charliebot-sess-devincgr");
     fs::create_dir_all(&session_cgroup).unwrap();
-    for name in
-      ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control", "memory.max", "memory.swap.max", "pids.max"]
-    {
+    for name in [
+      "cgroup.procs",
+      "cgroup.threads",
+      "cgroup.subtree_control",
+      "memory.max",
+      "memory.swap.max",
+      "pids.max",
+    ] {
       fs::write(session_cgroup.join(name), "").unwrap();
     }
     let config = SessionCgroupConfig {
@@ -614,7 +699,10 @@ mod tests {
     let run = run_turn(root.path(), cgroup_launch, config).await;
     run.result.unwrap();
     let pid = run.pid.expect("the spawn recorded the spawned process");
-    assert_eq!(fs::read_to_string(session_cgroup.join("cgroup.procs")).unwrap().trim(), pid.to_string());
+    assert_eq!(
+      fs::read_to_string(session_cgroup.join("cgroup.procs")).unwrap().trim(),
+      pid.to_string()
+    );
   }
 
   #[test]

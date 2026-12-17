@@ -34,7 +34,9 @@ pub struct RolloutUsage {
 
 /// The `token_count` payload an `event_msg` record wraps, or `None` for any other record. A payload that is not an
 /// object is not read as a token count.
-pub fn token_count_payload(event: &Map<String, Value>) -> anyhow::Result<Option<&Map<String, Value>>> {
+pub fn token_count_payload(
+  event: &Map<String, Value>,
+) -> anyhow::Result<Option<&Map<String, Value>>> {
   if text_of(event, "type") != Some(EVENT_MSG) {
     return Ok(None);
   }
@@ -48,7 +50,8 @@ type UsageParts = (Value, Value);
 /// The newest usage in one rollout, read backwards from its last line. `None` when no line carries a token count.
 pub fn extract_latest_rollout_usage(path: &Path) -> anyhow::Result<Option<RolloutUsage>> {
   // An empty file has no bytes, and no line either.
-  let Some(bytes) = fsutil::read_or_map_file(path).with_context(|| format!("reading rollout {}", path.display()))?
+  let Some(bytes) = fsutil::read_or_map_file(path)
+    .with_context(|| format!("reading rollout {}", path.display()))?
   else {
     return Ok(None);
   };
@@ -106,7 +109,8 @@ fn usage_of_event(event: &Map<String, Value>) -> anyhow::Result<Option<UsagePart
   let info = object_or_empty(payload, "info")?;
   let last = object_or_empty(info, usage_fields::LAST_TOKEN_USAGE)?;
   // Codex reports the active prompt window in last_token_usage.input_tokens.
-  let Some(input_tokens) = last.get(usage_fields::INPUT_TOKENS).filter(|value| !value.is_null()) else {
+  let Some(input_tokens) = last.get(usage_fields::INPUT_TOKENS).filter(|value| !value.is_null())
+  else {
     return Ok(None);
   };
   let Some(context_full) = info.get("model_context_window").filter(|value| !value.is_null()) else {
@@ -121,12 +125,22 @@ fn model_of_event(event: &Map<String, Value>) -> anyhow::Result<Option<String>> 
     return Ok(None);
   }
   let payload = object_or_empty(event, "payload")?;
-  Ok(payload.get("model").and_then(Value::as_str).filter(|model| !model.is_empty()).map(str::to_string))
+  Ok(
+    payload
+      .get("model")
+      .and_then(Value::as_str)
+      .filter(|model| !model.is_empty())
+      .map(str::to_string),
+  )
 }
 
 /// One line parsed as a record. A blank line and a line that is not JSON read as `None`. The latter is logged. A line
 /// that is JSON but not an object is an error.
-pub fn parse_event_line(line: &[u8], path: &Path, log_event: &str) -> anyhow::Result<Option<Map<String, Value>>> {
+pub fn parse_event_line(
+  line: &[u8],
+  path: &Path,
+  log_event: &str,
+) -> anyhow::Result<Option<Map<String, Value>>> {
   if line.iter().all(u8::is_ascii_whitespace) {
     return Ok(None);
   }
@@ -182,7 +196,8 @@ mod tests {
   #[test]
   fn latest_usage_reads_the_last_count_and_the_model_in_force() {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("rollout-2026-10-18T10-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+    let path =
+      root.path().join("rollout-2026-10-18T10-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
     let lines = [
       json!({"type": "turn_context", "payload": {"model": "gpt-5.5"}}),
       json!({"type": "event_msg", "payload": {"type": "token_count", "info": {

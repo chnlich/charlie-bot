@@ -6,8 +6,8 @@ use std::sync::Arc;
 use anyhow::{Context, anyhow};
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
-  PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
+  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -60,8 +60,10 @@ impl OpenCodeQuotaAccount {
       .await
       .context("the OpenCode credential read task failed")??;
     let client = usage_client("OpenCode Go usage")?;
-    let response = send_usage(client.get(USAGE_URL).bearer_auth(access), "OpenCode Go usage").await?;
-    let data: Value = response.json().await.map_err(|_| anyhow!("OpenCode Go response was not JSON"))?;
+    let response =
+      send_usage(client.get(USAGE_URL).bearer_auth(access), "OpenCode Go usage").await?;
+    let data: Value =
+      response.json().await.map_err(|_| anyhow!("OpenCode Go response was not JSON"))?;
     let entry = parse_usage(&data, UtcDateTime::now())?;
     self.state.install_reading(entry.clone());
     Ok(Some(entry))
@@ -118,8 +120,10 @@ pub(crate) fn plan_windows(
     .map(UtcDateTime::parse)
     .transpose()?
     .expect("a successful OpenCode Go reading carries its sample time");
-  let windows =
-    entry.get(PANEL_WINDOWS).and_then(Value::as_array).expect("a successful OpenCode Go reading carries its windows");
+  let windows = entry
+    .get(PANEL_WINDOWS)
+    .and_then(Value::as_array)
+    .expect("a successful OpenCode Go reading carries its windows");
   Ok(Some((windows.clone(), sampled)))
 }
 
@@ -130,7 +134,8 @@ fn read_access_token(db: &Path) -> anyhow::Result<String> {
     .optional()
     .context("reading the active OpenCode credential")?
     .ok_or_else(|| anyhow!("the active OpenCode credential is missing"))?;
-  let credential: Value = serde_json::from_str(&value).context("parsing the active OpenCode credential")?;
+  let credential: Value =
+    serde_json::from_str(&value).context("parsing the active OpenCode credential")?;
   credential
     .get("access")
     .and_then(Value::as_str)
@@ -140,15 +145,20 @@ fn read_access_token(db: &Path) -> anyhow::Result<String> {
 }
 
 fn parse_usage(data: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-  let usage =
-    data.get("usage").and_then(Value::as_object).ok_or_else(|| anyhow!("OpenCode Go response has no usage object"))?;
+  let usage = data
+    .get("usage")
+    .and_then(Value::as_object)
+    .ok_or_else(|| anyhow!("OpenCode Go response has no usage object"))?;
   // The calendar month has no fixed length, so it alone carries a name. The fixed windows are named from their minutes.
-  let windows = [("rolling", Some(300)), ("weekly", Some(WEEKLY_WINDOW_MINUTES)), ("monthly", None)];
+  let windows =
+    [("rolling", Some(300)), ("weekly", Some(WEEKLY_WINDOW_MINUTES)), ("monthly", None)];
   let windows = windows
     .into_iter()
     .map(|(key, minutes)| {
-      let reading =
-        usage.get(key).and_then(Value::as_object).ok_or_else(|| anyhow!("OpenCode usage has no {key} window"))?;
+      let reading = usage
+        .get(key)
+        .and_then(Value::as_object)
+        .ok_or_else(|| anyhow!("OpenCode usage has no {key} window"))?;
       let utilization = reading
         .get("percent")
         .and_then(Value::as_f64)
@@ -215,11 +225,16 @@ mod tests {
   async fn a_missing_credential_store_is_reported_once_with_its_reason_and_not_created() {
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("opencode/data/opencode/opencode.db");
-    let account = PanelAccount(OpenCodeQuotaAccount::new(db.clone(), Arc::new(OpenCodeQuotaState::default())));
+    let account =
+      PanelAccount(OpenCodeQuotaAccount::new(db.clone(), Arc::new(OpenCodeQuotaState::default())));
     let events = charliebot_core::test_support::RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(events.clone()));
     let reports = |events: &charliebot_core::test_support::RecordedEvents| {
-      events.events().iter().filter(|event| event.get("message").is_some_and(|text| text == POLL_ERROR_EVENT)).count()
+      events
+        .events()
+        .iter()
+        .filter(|event| event.get("message").is_some_and(|text| text == POLL_ERROR_EVENT))
+        .count()
     };
 
     for _ in 0..3 {
@@ -229,7 +244,10 @@ mod tests {
     assert_eq!(reports(&events), 1);
     assert_eq!(account.last_error(), "no credential store");
     let logged = events.events();
-    assert!(logged[0]["error"].contains(&format!("{} does not exist", db.display())), "the one report names the path");
+    assert!(
+      logged[0]["error"].contains(&format!("{} does not exist", db.display())),
+      "the one report names the path"
+    );
     assert!(!root.path().join("opencode").exists(), "the missing store is not created");
     // A successful read clears the reason, so the next absence is a new outage and is reported again.
     account.0.state.lock().last_error.clear();

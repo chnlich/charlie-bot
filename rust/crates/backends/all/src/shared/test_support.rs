@@ -10,7 +10,12 @@ pub fn at(text: &str) -> UtcDateTime {
 }
 
 /// A visible backend option named `id` of `backend_type`, running `model` under `billing`, with no type fields.
-pub fn backend_option(id: &str, backend_type: &str, model: &str, billing: Option<PoolBilling>) -> BackendOption {
+pub fn backend_option(
+  id: &str,
+  backend_type: &str,
+  model: &str,
+  billing: Option<PoolBilling>,
+) -> BackendOption {
   BackendOption {
     id: id.to_string(),
     label: id.to_string(),

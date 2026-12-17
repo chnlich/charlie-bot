@@ -28,11 +28,14 @@ impl BackendFactory for CharlieCodeFactory {
     cfg: &CharlieBotConfig,
     launch: LaunchArgs,
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
-    let option = option.context("the charlie-code backend type needs its backends.options entry")?;
+    let option =
+      option.context("the charlie-code backend type needs its backends.options entry")?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let fields = CharlieCodeOption::from_fields(&option.type_fields).map_err(anyhow::Error::msg)?;
     let api_key = match fields.credential.as_deref().filter(|section| !section.is_empty()) {
-      Some(section) => Some(credentials::load_credentials(&cfg.charliebot_home)?.require_api_key(section)?),
+      Some(section) => {
+        Some(credentials::load_credentials(&cfg.charliebot_home)?.require_api_key(section)?)
+      }
       None => None,
     };
     let transport_dir = launch.log_dir.clone();
@@ -64,7 +67,11 @@ mod tests {
     let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let host = CliHost { path: String::new(), home: home.path().to_path_buf() };
     let error = CharlieCodeFactory::new(host)
-      .build(Some(&option("api_base: http://test.invalid/v1\ncredential: endpoint\n")), &cfg, LaunchArgs::default())
+      .build(
+        Some(&option("api_base: http://test.invalid/v1\ncredential: endpoint\n")),
+        &cfg,
+        LaunchArgs::default(),
+      )
       .err()
       .map(|error| format!("{error:#}"))
       .expect("an empty key is refused");

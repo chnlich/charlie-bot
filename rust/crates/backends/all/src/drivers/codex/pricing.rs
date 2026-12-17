@@ -6,7 +6,10 @@ use serde_json::{Map, Value};
 use super::usage_fields;
 
 /// The cost of one usage object of `model`. A model the table cannot price is an error that names the model.
-pub fn calculate_codex_usage_cost_usd(model: &str, usage: &Map<String, Value>) -> anyhow::Result<f64> {
+pub fn calculate_codex_usage_cost_usd(
+  model: &str,
+  usage: &Map<String, Value>,
+) -> anyhow::Result<f64> {
   let input = number(usage, usage_fields::INPUT_TOKENS)?;
   let cached = number(usage, usage_fields::CACHED_INPUT_TOKENS)?;
   let output = number(usage, usage_fields::OUTPUT_TOKENS)?;
@@ -18,16 +21,22 @@ pub fn calculate_codex_usage_cost_usd(model: &str, usage: &Map<String, Value>) -
 pub fn cost_usd(model: &str, input: f64, cached: f64, output: f64) -> Result<f64, PriceError> {
   list_price::usd_of(
     model,
-    TokenCounts { input: input - cached, cache_read: cached, cache_write: 0.0, cache_write_1h: 0.0, output },
+    TokenCounts {
+      input: input - cached,
+      cache_read: cached,
+      cache_write: 0.0,
+      cache_write_1h: 0.0,
+      output,
+    },
   )
 }
 
 fn number(usage: &Map<String, Value>, key: &str) -> anyhow::Result<f64> {
   match usage.get(key) {
     None => Ok(0.0),
-    Some(Value::Number(number)) => {
-      number.as_f64().ok_or_else(|| anyhow::anyhow!("codex usage {key} must be a number, got {number}"))
-    }
+    Some(Value::Number(number)) => number
+      .as_f64()
+      .ok_or_else(|| anyhow::anyhow!("codex usage {key} must be a number, got {number}")),
     Some(other) => anyhow::bail!("codex usage {key} must be a number, got {other}"),
   }
 }
@@ -48,8 +57,10 @@ mod tests {
   fn a_request_over_272000_input_tokens_pays_the_long_tier() {
     // gpt-6.2-astra: 400,000 cached and 600,000 uncached input tokens at the long tier's $16 and $0.80, and 1,000,000
     // output tokens at its $60.
-    let usage = json!({"input_tokens": 1000000, "cached_input_tokens": 400000, "output_tokens": 1000000});
-    let astra = calculate_codex_usage_cost_usd("gpt-6.2-astra", usage.as_object().unwrap()).unwrap();
+    let usage =
+      json!({"input_tokens": 1000000, "cached_input_tokens": 400000, "output_tokens": 1000000});
+    let astra =
+      calculate_codex_usage_cost_usd("gpt-6.2-astra", usage.as_object().unwrap()).unwrap();
     assert!((astra - (600000.0 * 16.0 + 400000.0 * 0.80 + 1000000.0 * 60.0) / 1e6).abs() < 1e-9);
   }
 
@@ -57,11 +68,13 @@ mod tests {
   fn gpt_6_3_astra_prices_both_context_tiers_by_request_prompt() {
     // Standard: $8 input, $0.40 cached, $40 output. Long tier over 272,000 input tokens: $16, $0.80, $60.
     // Short request: 150,000 uncached at $8 = $1.20, 50,000 cached at $0.40 = $0.02, 1,000,000 output at $40 = $40.00.
-    let short = json!({"input_tokens": 200000, "cached_input_tokens": 50000, "output_tokens": 1000000});
+    let short =
+      json!({"input_tokens": 200000, "cached_input_tokens": 50000, "output_tokens": 1000000});
     let cost = calculate_codex_usage_cost_usd("gpt-6.3-astra", short.as_object().unwrap()).unwrap();
     assert!((cost - 41.22).abs() < 1e-9, "{cost}");
     // Long request: 300,000 uncached at $16 = $4.80, 100,000 cached at $0.80 = $0.08, 1,000,000 output at $60 = $60.00.
-    let long = json!({"input_tokens": 400000, "cached_input_tokens": 100000, "output_tokens": 1000000});
+    let long =
+      json!({"input_tokens": 400000, "cached_input_tokens": 100000, "output_tokens": 1000000});
     let cost = calculate_codex_usage_cost_usd("gpt-6.3-astra", long.as_object().unwrap()).unwrap();
     assert!((cost - 64.88).abs() < 1e-9, "{cost}");
   }

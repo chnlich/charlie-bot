@@ -47,7 +47,9 @@ use charliebot_agents::cli_base::apply_proxy_env;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity::{is_same_process, try_read_pid_stat};
 use charliebot_agents::transport::kill::kill_process_group;
-use charliebot_agents::transport::spawn::{SpawnSetup, SpawnSpec, SpawnedChild, spawn_detached_files};
+use charliebot_agents::transport::spawn::{
+  SpawnSetup, SpawnSpec, SpawnedChild, spawn_detached_files,
+};
 use charliebot_store::metadata::MetadataReadError;
 use charliebot_store::run_records::{RunRecord, read_run_record_file};
 
@@ -171,7 +173,10 @@ pub fn headless_config(options: &[BackendOption]) -> anyhow::Result<Value> {
     "default_agent": "charliebot",
     "agent": {"charliebot": {"mode": "primary"}}
   });
-  config.as_object_mut().expect("the headless config is a JSON object").extend(model_overrides_config(options)?);
+  config
+    .as_object_mut()
+    .expect("the headless config is a JSON object")
+    .extend(model_overrides_config(options)?);
   Ok(config)
 }
 
@@ -250,7 +255,9 @@ impl Turn {
   pub(crate) async fn next_event(&self) -> TurnEvent {
     loop {
       let notified = self.ready.notified();
-      if let Some(event) = self.events.lock().expect("opencode turn queue is not poisoned").pop_front() {
+      if let Some(event) =
+        self.events.lock().expect("opencode turn queue is not poisoned").pop_front()
+      {
         return event;
       }
       notified.await;
@@ -291,7 +298,8 @@ impl Turn {
       .await
     };
     server.unregister(self);
-    let release = if self.origin.holds_claim() { server.release_claim(&self.directory).await } else { Ok(()) };
+    let release =
+      if self.origin.holds_claim() { server.release_claim(&self.directory).await } else { Ok(()) };
     match (turn_steps, release) {
       (Err(error), Err(release_error)) => {
         tracing::error!(
@@ -328,7 +336,10 @@ impl ServerProcess {
   fn client(&self) -> anyhow::Result<(Client, String)> {
     let client = self.client.lock().expect("opencode HTTP client mutex is not poisoned").clone();
     let url = self.base_url.lock().expect("opencode server URL mutex is not poisoned").clone();
-    Ok((client.context("opencode server client is not ready")?, url.context("opencode server URL is not ready")?))
+    Ok((
+      client.context("opencode server client is not ready")?,
+      url.context("opencode server URL is not ready")?,
+    ))
   }
 
   fn tail_text(&self) -> String {
@@ -443,7 +454,13 @@ impl OpenCodeServer {
   }
 
   pub fn pid(&self) -> Option<u32> {
-    self.state.lock().expect("opencode server state mutex is not poisoned").process.as_ref().map(|process| process.pid)
+    self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .process
+      .as_ref()
+      .map(|process| process.pid)
   }
 
   pub(crate) fn record_name(&self) -> anyhow::Result<String> {
@@ -464,21 +481,25 @@ impl OpenCodeServer {
       return Some(reason);
     }
     match process.exit.borrow().clone() {
-      Some(Ok(code)) => Some(format!("opencode serve exited with code {code}: {}", process.tail_text())),
+      Some(Ok(code)) => {
+        Some(format!("opencode serve exited with code {code}: {}", process.tail_text()))
+      }
       Some(Err(error)) => Some(format!("opencode serve wait failed: {error}")),
       None => None,
     }
   }
 
   pub(crate) async fn failure_reason_after_stream_end(&self) -> Option<String> {
-    let process = self.state.lock().expect("opencode server state mutex is not poisoned").process.clone()?;
+    let process =
+      self.state.lock().expect("opencode server state mutex is not poisoned").process.clone()?;
     if !is_same_process(process.pid, &process.pid_start) {
       return match wait_exit(&process).await {
         Ok(_) => self.failure_reason(),
         Err(error) => Some(format!("opencode serve wait failed: {error}")),
       };
     }
-    let reader_done = self.state.lock().expect("opencode server state mutex is not poisoned").reader_done.clone();
+    let reader_done =
+      self.state.lock().expect("opencode server state mutex is not poisoned").reader_done.clone();
     if let Some(mut reader_done) = reader_done
       && reader_done.borrow().is_none()
     {
@@ -506,8 +527,10 @@ impl OpenCodeServer {
     env.insert(protocol::XDG_STATE_HOME_VAR.to_string(), host.state_dir().display().to_string());
     env.insert(protocol::XDG_CACHE_HOME_VAR.to_string(), host.cache_dir().display().to_string());
     env.insert("OPENCODE_SERVER_PASSWORD".to_string(), password.to_string());
-    env
-      .insert(protocol::CONFIG_CONTENT_VAR.to_string(), headless_config(&self.pool()?.recorded_options())?.to_string());
+    env.insert(
+      protocol::CONFIG_CONTENT_VAR.to_string(),
+      headless_config(&self.pool()?.recorded_options())?.to_string(),
+    );
     env.insert("OPENCODE_DISABLE_FFF".to_string(), "1".to_string());
     if let Some(proxy_url) = &self.proxy_url {
       apply_proxy_env(&mut env, proxy_url);
@@ -533,14 +556,24 @@ impl OpenCodeServer {
   #[cfg(test)]
   pub(crate) fn observe_claim_before_start_test(&self, directory: &str) -> Arc<Mutex<Vec<usize>>> {
     let observed = Arc::new(Mutex::new(Vec::new()));
-    self.state.lock().expect("opencode server state mutex is not poisoned").test_start_observation =
-      Some((directory.to_string(), Arc::clone(&observed)));
+    self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_start_observation = Some((directory.to_string(), Arc::clone(&observed)));
     observed
   }
 
   #[cfg(test)]
   pub(crate) fn claim_count_test(&self, directory: &str) -> usize {
-    self.state.lock().expect("opencode server state mutex is not poisoned").claims.get(directory).copied().unwrap_or(0)
+    self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .claims
+      .get(directory)
+      .copied()
+      .unwrap_or(0)
   }
 
   #[cfg(test)]
@@ -567,8 +600,11 @@ impl OpenCodeServer {
   pub(crate) fn pause_heavy_shutdown_test(&self) -> (Arc<AtomicBool>, Arc<Notify>) {
     let entered = Arc::new(AtomicBool::new(false));
     let release = Arc::new(Notify::new());
-    self.state.lock().expect("opencode server state mutex is not poisoned").test_heavy_shutdown_gate =
-      Some((Arc::clone(&entered), Arc::clone(&release)));
+    self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_heavy_shutdown_gate = Some((Arc::clone(&entered), Arc::clone(&release)));
     (entered, release)
   }
 
@@ -576,16 +612,22 @@ impl OpenCodeServer {
   pub(crate) fn pause_release_claim_test(&self) -> (Arc<Notify>, Arc<Notify>) {
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    self.state.lock().expect("opencode server state mutex is not poisoned").test_release_claim_gate =
-      Some((Arc::clone(&entered), Arc::clone(&release)));
+    self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_release_claim_gate = Some((Arc::clone(&entered), Arc::clone(&release)));
     (entered, release)
   }
 
   #[cfg(test)]
   pub(crate) fn observe_idle_release_lock_test(&self) -> Arc<Notify> {
     let waiting = Arc::new(Notify::new());
-    self.state.lock().expect("opencode server state mutex is not poisoned").test_idle_release_lock_waiting =
-      Some(Arc::clone(&waiting));
+    self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_idle_release_lock_waiting = Some(Arc::clone(&waiting));
     waiting
   }
 
@@ -602,7 +644,12 @@ impl OpenCodeServer {
 
   #[cfg(test)]
   async fn wait_heavy_shutdown_gate_test(&self) {
-    let gate = self.state.lock().expect("opencode server state mutex is not poisoned").test_heavy_shutdown_gate.clone();
+    let gate = self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_heavy_shutdown_gate
+      .clone();
     if let Some((entered, release)) = gate {
       entered.store(true, Ordering::Release);
       release.notified().await;
@@ -611,7 +658,12 @@ impl OpenCodeServer {
 
   #[cfg(test)]
   async fn wait_release_claim_gate_test(&self) {
-    let gate = self.state.lock().expect("opencode server state mutex is not poisoned").test_release_claim_gate.clone();
+    let gate = self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_release_claim_gate
+      .clone();
     if let Some((entered, release)) = gate {
       entered.notify_one();
       release.notified().await;
@@ -620,8 +672,12 @@ impl OpenCodeServer {
 
   #[cfg(test)]
   fn signal_idle_release_lock_waiting_test(&self) {
-    if let Some(waiting) =
-      self.state.lock().expect("opencode server state mutex is not poisoned").test_idle_release_lock_waiting.clone()
+    if let Some(waiting) = self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .test_idle_release_lock_waiting
+      .clone()
     {
       waiting.notify_one();
     }
@@ -651,7 +707,11 @@ pub(crate) async fn finish_active_turn(pid: u32) -> anyhow::Result<()> {
   Ok(())
 }
 
-async fn read_events(process: Arc<ServerProcess>, connected: Sender<bool>, server: Weak<OpenCodeServer>) -> String {
+async fn read_events(
+  process: Arc<ServerProcess>,
+  connected: Sender<bool>,
+  server: Weak<OpenCodeServer>,
+) -> String {
   let result = async {
     let (client, base_url) = process.client().context("opening opencode event stream client")?;
     let response = client
@@ -748,7 +808,9 @@ async fn abort_and_join(task: JoinHandle<()>, current: Option<Id>) {
 fn process_rss_mb(pid: u32) -> anyhow::Result<f64> {
   let process = Process::new(i32::try_from(pid).context("the process id fits a pid_t")?)
     .with_context(|| format!("reading resident memory for opencode process {pid}"))?;
-  let status = process.status().with_context(|| format!("reading resident memory for opencode process {pid}"))?;
+  let status = process
+    .status()
+    .with_context(|| format!("reading resident memory for opencode process {pid}"))?;
   let value_kb = status.vmrss.context("opencode process status has no VmRSS field")?;
   // `VmRSS` counts kilobytes.
   Ok(value_kb as f64 / 1024.0)
@@ -796,15 +858,24 @@ impl OpenCodeServerPool {
   pub fn server_for(self: &Arc<Self>, proxy_url: Option<String>) -> Arc<OpenCodeServer> {
     let mut servers = self.servers.lock().expect("opencode server pool mutex is not poisoned");
     Arc::clone(
-      servers.entry(proxy_url.clone()).or_insert_with(|| Arc::new(OpenCodeServer::new(Arc::clone(self), proxy_url))),
+      servers
+        .entry(proxy_url.clone())
+        .or_insert_with(|| Arc::new(OpenCodeServer::new(Arc::clone(self), proxy_url))),
     )
   }
 
   /// The stop of every server in this pool, run after its owner finishes the test or process.
   pub async fn stop_all(&self) -> anyhow::Result<()> {
-    let mut servers =
-      self.servers.lock().expect("opencode server pool mutex is not poisoned").values().cloned().collect::<Vec<_>>();
-    servers.extend(self.adopted.lock().expect("opencode adopted server mutex is not poisoned").values().cloned());
+    let mut servers = self
+      .servers
+      .lock()
+      .expect("opencode server pool mutex is not poisoned")
+      .values()
+      .cloned()
+      .collect::<Vec<_>>();
+    servers.extend(
+      self.adopted.lock().expect("opencode adopted server mutex is not poisoned").values().cloned(),
+    );
     for server in servers {
       server.stop().await?;
     }
@@ -813,13 +884,24 @@ impl OpenCodeServerPool {
 
   #[cfg(test)]
   pub(crate) fn adopted_servers_test(&self) -> Vec<Arc<OpenCodeServer>> {
-    self.adopted.lock().expect("opencode adopted server mutex is not poisoned").values().cloned().collect()
+    self
+      .adopted
+      .lock()
+      .expect("opencode adopted server mutex is not poisoned")
+      .values()
+      .cloned()
+      .collect()
   }
 
   #[cfg(test)]
   pub(crate) async fn abandon_for_restart_test(&self) {
-    let servers =
-      self.servers.lock().expect("opencode server pool mutex is not poisoned").values().cloned().collect::<Vec<_>>();
+    let servers = self
+      .servers
+      .lock()
+      .expect("opencode server pool mutex is not poisoned")
+      .values()
+      .cloned()
+      .collect::<Vec<_>>();
     for server in servers {
       let (tasks, idle) = {
         let mut state = server.state.lock().expect("opencode server state mutex is not poisoned");
@@ -851,7 +933,8 @@ impl OpenCodeServerPool {
 
   pub(super) fn adopt_live_servers(self: &Arc<Self>) -> anyhow::Result<()> {
     let profile_home = &self.host.profile_home;
-    let server_directory = profile_home.join(home::OPENCODE_DIR_NAME).join(relay::SERVER_DIRECTORY_NAME);
+    let server_directory =
+      profile_home.join(home::OPENCODE_DIR_NAME).join(relay::SERVER_DIRECTORY_NAME);
     let sessions_directory = sessions_dir_in(profile_home);
     let opencode_backend_ids = self
       .recorded_options()
@@ -885,7 +968,10 @@ impl OpenCodeServerPool {
         })?;
         if record.ended_at.is_some()
           || !record.backend.as_ref().is_some_and(|backend| opencode_backend_ids.contains(backend))
-          || !record.pid.zip(record.pid_start.as_deref()).is_some_and(|(pid, start)| is_same_process(pid, start))
+          || !record
+            .pid
+            .zip(record.pid_start.as_deref())
+            .is_some_and(|(pid, start)| is_same_process(pid, start))
         {
           continue;
         }
@@ -904,21 +990,19 @@ impl OpenCodeServerPool {
       relay::validate_server_record_name(&turn.server_record)?;
       let record_path = server_directory.join(&turn.server_record);
       let record = relay::read_server_record(&record_path).map_err(|error| match error {
-        ServerRecordReadError::Read(error) => {
-          anyhow::Error::new(error).context(format!("reading OpenCode server record {}", record_path.display()))
-        }
-        ServerRecordReadError::Decode(error) => {
-          anyhow::Error::new(error).context(format!("decoding OpenCode server record {}", record_path.display()))
-        }
+        ServerRecordReadError::Read(error) => anyhow::Error::new(error)
+          .context(format!("reading OpenCode server record {}", record_path.display())),
+        ServerRecordReadError::Decode(error) => anyhow::Error::new(error)
+          .context(format!("decoding OpenCode server record {}", record_path.display())),
       })?;
       if !is_same_process(record.pid, &record.pid_start) {
         continue;
       }
-      groups.entry(turn.server_record.clone()).or_insert_with(|| (record, record_path, Vec::new())).2.push((
-        run,
-        run_directory,
-        turn,
-      ));
+      groups
+        .entry(turn.server_record.clone())
+        .or_insert_with(|| (record, record_path, Vec::new()))
+        .2
+        .push((run, run_directory, turn));
     }
 
     let active_records = groups.keys().cloned().collect::<HashSet<_>>();
@@ -944,9 +1028,8 @@ impl OpenCodeServerPool {
         }
         let record = relay::read_server_record(&entry.path()).map_err(|error| match error {
           ServerRecordReadError::Read(error) => anyhow::Error::new(error),
-          ServerRecordReadError::Decode(error) => {
-            anyhow::Error::new(error).context(format!("decoding OpenCode server record {}", entry.path().display()))
-          }
+          ServerRecordReadError::Decode(error) => anyhow::Error::new(error)
+            .context(format!("decoding OpenCode server record {}", entry.path().display())),
         })?;
         if is_same_process(record.pid, &record.pid_start) {
           kill_process_group(record.pid, Signal::SIGTERM);
@@ -954,7 +1037,9 @@ impl OpenCodeServerPool {
         match fs::remove_file(entry.path()) {
           Ok(()) => {}
           Err(error) if error.kind() == ErrorKind::NotFound => {}
-          Err(error) => return Err(error).with_context(|| format!("removing {}", entry.path().display())),
+          Err(error) => {
+            return Err(error).with_context(|| format!("removing {}", entry.path().display()));
+          }
         }
       }
     }

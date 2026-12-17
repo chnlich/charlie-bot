@@ -58,7 +58,8 @@ impl Step {
     let Some(telemetry) = self.extra.as_ref().and_then(|extra| extra.telemetry.as_ref()) else {
       return false;
     };
-    telemetry.source.as_deref() == Some(COMPACTION_SOURCE) && telemetry.operation.as_deref() == Some(SUMMARY_OPERATION)
+    telemetry.source.as_deref() == Some(COMPACTION_SOURCE)
+      && telemetry.operation.as_deref() == Some(SUMMARY_OPERATION)
   }
 }
 
@@ -122,7 +123,8 @@ struct TurnUsage {
 /// before the compaction. The usage result has a null cost, because Devin bills in credits and reports no dollar
 /// figure.
 pub fn turn_events(export_text: &str, answer: &str) -> anyhow::Result<Vec<Value>> {
-  let export: Export = serde_json::from_str(export_text).context("the export is not the trajectory JSON")?;
+  let export: Export =
+    serde_json::from_str(export_text).context("the export is not the trajectory JSON")?;
   let session_id = match export.session_id {
     Some(session_id) if !session_id.is_empty() => session_id,
     _ => bail!("devin export has no session_id"),
@@ -132,7 +134,8 @@ pub fn turn_events(export_text: &str, answer: &str) -> anyhow::Result<Vec<Value>
   };
   let steps = &export.steps[turn_start + 1..];
   let usage = turn_usage(steps)?;
-  let final_message = steps.iter().rposition(|step| step.source == AGENT_SOURCE && !step.message.is_empty());
+  let final_message =
+    steps.iter().rposition(|step| step.source == AGENT_SOURCE && !step.message.is_empty());
 
   let mut events = vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": session_id})];
   let mut tool_names: HashMap<String, String> = HashMap::new();
@@ -163,8 +166,14 @@ pub fn turn_events(export_text: &str, answer: &str) -> anyhow::Result<Vec<Value>
   // translator does: `input_tokens` is the prompt sum with the cached part. `cache_read_input_tokens` carries the
   // cached count beside it. Devin's usage source is run-logs-only, and its ledger record takes that cached count out
   // of `input_tokens`, so each input token is counted once.
-  let mut result =
-    make_result_event(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens, 0, Value::Null, None);
+  let mut result = make_result_event(
+    usage.prompt_tokens,
+    usage.completion_tokens,
+    usage.cached_tokens,
+    0,
+    Value::Null,
+    None,
+  );
   // The run's final answer is the stdout text, which the export's last agent message repeats.
   result["result"] = json!(answer);
   events.push(result);
@@ -182,7 +191,9 @@ fn turn_usage(steps: &[Step]) -> anyhow::Result<TurnUsage> {
         usage.completion_tokens += metrics.completion_tokens.unwrap_or(0);
         usage.cached_tokens += metrics.cached_tokens.unwrap_or(0);
       }
-      (None, AGENT_SOURCE) => bail!("devin export has an agent step without metrics in the current turn"),
+      (None, AGENT_SOURCE) => {
+        bail!("devin export has an agent step without metrics in the current turn")
+      }
       (None, _) => {}
     }
   }
@@ -350,7 +361,8 @@ mod tests {
 
   #[test]
   fn an_observation_that_answers_no_call_of_the_turn_is_refused() {
-    let orphan = FIXTURE.replace("\"source_call_id\": \"call-1\"", "\"source_call_id\": \"call-9\"");
+    let orphan =
+      FIXTURE.replace("\"source_call_id\": \"call-1\"", "\"source_call_id\": \"call-9\"");
     let error = turn_events(&orphan, "x").unwrap_err();
     assert!(error.to_string().contains("call-9"), "the error names the call: {error}");
   }
@@ -361,6 +373,9 @@ mod tests {
     let last_step = export["steps"].as_array_mut().unwrap().last_mut().unwrap();
     last_step.as_object_mut().unwrap().remove("metrics");
     let error = turn_events(&export.to_string(), "x").unwrap_err();
-    assert_eq!(error.to_string(), "devin export has an agent step without metrics in the current turn");
+    assert_eq!(
+      error.to_string(),
+      "devin export has an agent step without metrics in the current turn"
+    );
   }
 }

@@ -27,7 +27,10 @@ pub const SCHEMA: &[OptionField] = &[
   OptionField::field(CONTEXT_WINDOW_KEY, OptionFieldDefault::Required),
   OptionField::field(CREDENTIAL_KEY, OptionFieldDefault::Null),
   OptionField::field(EFFORT_KEY, OptionFieldDefault::Null),
-  OptionField::field(ENABLE_REVIEW_IMAGE_READS_KEY, OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT)),
+  OptionField::field(
+    ENABLE_REVIEW_IMAGE_READS_KEY,
+    OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT),
+  ),
   OptionField::field(HEADERS, OptionFieldDefault::EmptyMap),
   OptionField::field(EXTRA_BODY_KEY, OptionFieldDefault::EmptyMap),
 ];
@@ -54,7 +57,12 @@ pub struct CcAnthropicCompatibleOption {
 
 impl CcAnthropicCompatibleOption {
   pub fn from_fields(fields: &Mapping) -> Result<Self, String> {
-    option_model::validate_field_names(fields, SCHEMA, TYPE_NAME, UnknownOptionFieldStyle::Unknown)?;
+    option_model::validate_field_names(
+      fields,
+      SCHEMA,
+      TYPE_NAME,
+      UnknownOptionFieldStyle::Unknown,
+    )?;
     let api_base = required_text(fields, TYPE_NAME, API_BASE_KEY)?;
     if api_base.is_empty() {
       return Err(format!("{TYPE_NAME} option api_base must not be empty"));
@@ -85,7 +93,15 @@ impl CcAnthropicCompatibleOption {
       Some(_) => return Err(format!("{TYPE_NAME} option headers must be a mapping of strings")),
     };
     let extra_body = shared_options::extra_body(fields, TYPE_NAME)?;
-    Ok(Self { api_base, context_window, credential, effort, enable_review_image_reads, headers, extra_body })
+    Ok(Self {
+      api_base,
+      context_window,
+      credential,
+      effort,
+      enable_review_image_reads,
+      headers,
+      extra_body,
+    })
   }
 }
 
@@ -99,7 +115,9 @@ mod tests {
   fn a_launcher_or_host_key_fails_the_option_model_by_name() {
     let base = "api_base: https://upstream.example\ncontext_window: 200000\n";
     for key in ["cli_binary", "host_auth_alias"] {
-      let error = CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!("{base}{key}: x\n"))).unwrap_err();
+      let error =
+        CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!("{base}{key}: x\n")))
+          .unwrap_err();
       assert!(error.contains(key), "{error}");
     }
   }
@@ -110,7 +128,9 @@ mod tests {
     let base = "api_base: https://upstream.example\n";
     let missing = CcAnthropicCompatibleOption::from_fields(&fixture_fields(base)).unwrap_err();
     assert_eq!(missing, "cc-anthropic-compatible option context_window is required");
-    let below = CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!("{base}context_window: 99999\n")));
+    let below = CcAnthropicCompatibleOption::from_fields(&fixture_fields(&format!(
+      "{base}context_window: 99999\n"
+    )));
     assert_eq!(
       below.unwrap_err(),
       "cc-anthropic-compatible option context_window must be an integer of at least 100000"

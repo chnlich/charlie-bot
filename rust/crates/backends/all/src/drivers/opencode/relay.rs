@@ -19,7 +19,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
 use super::protocol;
-use charliebot_agents::transport::identity::{ProcessIdentity, is_same_process, pin_process_identity};
+use charliebot_agents::transport::identity::{
+  ProcessIdentity, is_same_process, pin_process_identity,
+};
 
 pub const RELAY_ARG: &str = "--opencode-relay";
 pub const TURN_RECORD_NAME: &str = "opencode.turn.json";
@@ -60,7 +62,8 @@ pub fn run_args(args: &[OsString]) -> anyhow::Result<()> {
     bail!("OpenCode relay needs a run directory, parent pid, and parent pid start");
   };
   let directory = PathBuf::from(directory);
-  let parent_pid = parent_pid.to_string_lossy().parse::<u32>().context("parsing OpenCode relay parent pid")?;
+  let parent_pid =
+    parent_pid.to_string_lossy().parse::<u32>().context("parsing OpenCode relay parent pid")?;
   let parent_start = parent_start.to_string_lossy().into_owned();
   let runtime = Builder::new_current_thread().enable_all().build()?;
   runtime.block_on(run(&directory, parent_pid, &parent_start))
@@ -119,7 +122,8 @@ pub fn read_turn_record(directory: &Path) -> anyhow::Result<Option<TurnRecord>> 
   let path = directory.join(TURN_RECORD_NAME);
   match fs::read(&path) {
     Ok(bytes) => Ok(Some(
-      serde_json::from_slice(&bytes).with_context(|| format!("decoding OpenCode turn record {}", path.display()))?,
+      serde_json::from_slice(&bytes)
+        .with_context(|| format!("decoding OpenCode turn record {}", path.display()))?,
     )),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error.into()),
@@ -171,7 +175,12 @@ async fn run(directory: &Path, parent_pid: u32, parent_start: &str) -> anyhow::R
   }
 }
 
-async fn run_inner(directory: &Path, parent_pid: u32, parent_start: &str, raw_path: &Path) -> anyhow::Result<bool> {
+async fn run_inner(
+  directory: &Path,
+  parent_pid: u32,
+  parent_start: &str,
+  raw_path: &Path,
+) -> anyhow::Result<bool> {
   let mut terminate = signal(SignalKind::terminate())?;
   let turn = loop {
     tokio::select! {
@@ -198,10 +207,11 @@ async fn run_inner(directory: &Path, parent_pid: u32, parent_start: &str, raw_pa
   validate_server_record_name(&turn.server_record)?;
   let record_path = server_directory()?.join(&turn.server_record);
   let record: ServerRecord = serde_json::from_slice(
-    &fs::read(&record_path).with_context(|| format!("reading OpenCode server record {}", record_path.display()))?,
+    &fs::read(&record_path)
+      .with_context(|| format!("reading OpenCode server record {}", record_path.display()))?,
   )?;
-  let client =
-    charliebot_compat::http_client::client(&Settings::from_env()).context("building the OpenCode relay HTTP client")?;
+  let client = charliebot_compat::http_client::client(&Settings::from_env())
+    .context("building the OpenCode relay HTTP client")?;
   let event_url = format!("{}/api/event", record.base_url);
   let response = tokio::select! {
     response = client.get(event_url).basic_auth("opencode", Some(&record.password)).send() => {
@@ -246,7 +256,9 @@ async fn run_inner(directory: &Path, parent_pid: u32, parent_start: &str, raw_pa
 
   let mut interrupt_deadline = None;
   loop {
-    if visit_complete_lines(&mut pending, &mut search_from, |line| record_turn_event(line, &turn, raw_path))? {
+    if visit_complete_lines(&mut pending, &mut search_from, |line| {
+      record_turn_event(line, &turn, raw_path)
+    })? {
       return Ok(interrupt_deadline.is_some());
     }
     tokio::select! {
@@ -300,7 +312,12 @@ async fn interrupt_before_streaming(
   raw_path: &Path,
 ) -> anyhow::Result<()> {
   let url = format!("{}/api/session/{}/interrupt", record.base_url, turn.session_id);
-  client.post(url).basic_auth("opencode", Some(&record.password)).send().await?.error_for_status()?;
+  client
+    .post(url)
+    .basic_auth("opencode", Some(&record.password))
+    .send()
+    .await?
+    .error_for_status()?;
   append_end_record(raw_path, "OpenCode relay stopped before streaming events")
 }
 
@@ -321,7 +338,9 @@ fn record_turn_event(line: &[u8], turn: &TurnRecord, raw_path: &Path) -> anyhow:
   append_raw_event(raw_path, data)?;
   Ok(matches!(
     event.get("type").and_then(Value::as_str),
-    Some(protocol::EXECUTION_SUCCEEDED | protocol::EXECUTION_FAILED | protocol::EXECUTION_INTERRUPTED)
+    Some(
+      protocol::EXECUTION_SUCCEEDED | protocol::EXECUTION_FAILED | protocol::EXECUTION_INTERRUPTED
+    )
   ))
 }
 

@@ -32,15 +32,18 @@ const ACCOUNT: &str = "work (default)";
 
 const ASSISTANT_A: &str = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-10-01T00:00:01Z","message":{"id":"msg_a","model":"claude-fable-5-1","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":7}}}"#;
 const ASSISTANT_F: &str = r#"{"uuid":"u9","timestamp":"2026-10-01T00:00:09Z","message":{"id":"msg_f","model":"claude-fable-5-1","usage":{"input_tokens":6,"output_tokens":2}}}"#;
-const USER_LINE: &str = r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"usage of the tool"}}"#;
+const USER_LINE: &str =
+  r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"usage of the tool"}}"#;
 const SYNTHETIC: &str = r#"{"uuid":"u3","timestamp":"2026-10-01T00:00:02Z","message":{"id":"msg_b","model":"<synthetic>","usage":{"input_tokens":1}}}"#;
 const NO_MODEL: &str = r#"{"uuid":"u4","message":{"id":"msg_c","usage":{"input_tokens":3}}}"#;
 const NOT_JSON: &str = "not json, usage here";
 const REQUEST_ONLY: &str = r#"{"requestId":"req_d","uuid":"u5","timestamp":"2026-10-01T00:00:03Z","message":{"model":"claude-fable-5-1","usage":{"input_tokens":2,"output_tokens":1}}}"#;
-const UUID_ONLY: &str = r#"{"uuid":"u6","message":{"model":"claude-fable-5-1","usage":{"output_tokens":4}}}"#;
+const UUID_ONLY: &str =
+  r#"{"uuid":"u6","message":{"model":"claude-fable-5-1","usage":{"output_tokens":4}}}"#;
 const NO_KEY: &str = r#"{"message":{"model":"claude-fable-5-1","usage":{"output_tokens":9}}}"#;
 const NON_OBJECT_MESSAGE: &str = r#"{"uuid":"u7","message":"usage"}"#;
-const NON_OBJECT_USAGE: &str = r#"{"uuid":"u8","message":{"id":"msg_g","model":"claude-fable-5-1","usage":"usage"}}"#;
+const NON_OBJECT_USAGE: &str =
+  r#"{"uuid":"u8","message":{"id":"msg_g","model":"claude-fable-5-1","usage":"usage"}}"#;
 /// A line cut off before its newline: the scan skips it in both implementations.
 const TRAILING_FRAGMENT: &str =
   r#"{"uuid":"u10","message":{"id":"msg_h","model":"claude-fable-5-1","usage":{"output_tokens":2}"#;
@@ -61,7 +64,8 @@ fn golden_reference(mode: &str, data: &Value) -> Value {
     for (index, case) in indexed_cases {
       let path = Path::new(case["path"].as_str().unwrap());
       let metadata = fs::metadata(path).unwrap();
-      let modified_ns = i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
+      let modified_ns =
+        i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
       expected["cases"][index]["signature"] = json!(format!("{modified_ns}:{}", metadata.len()));
     }
   }
@@ -117,7 +121,8 @@ fn read_matches_the_usage_log_on_synthetic_transcripts() {
     Arc::new(quota_http()),
   );
   let (stored, _) = source.read(&resumed, ACCOUNT, None).unwrap();
-  fs::write(&resumed, transcript_text(&[ASSISTANT_A, REQUEST_ONLY, ASSISTANT_A, ASSISTANT_F])).unwrap();
+  fs::write(&resumed, transcript_text(&[ASSISTANT_A, REQUEST_ONLY, ASSISTANT_A, ASSISTANT_F]))
+    .unwrap();
 
   let cases = [(&plain, None), (&empty, None), (&resumed, Some(stored.clone()))];
   let mut rust_cases = Vec::new();
@@ -137,13 +142,21 @@ fn read_matches_the_usage_log_on_synthetic_transcripts() {
     }),
   );
 
-  assert_ne!(rust_cases[2]["signature"], json!(stored), "the resumed append must move the signature");
+  assert_ne!(
+    rust_cases[2]["signature"],
+    json!(stored),
+    "the resumed append must move the signature"
+  );
   assert_eq!(rust_cases.len(), python["cases"].as_array().unwrap().len());
   let indexed_rust_cases = rust_cases.iter().enumerate();
   for (index, rust_case) in indexed_rust_cases {
-    assert_eq!(rust_case, &python["cases"][index], "transcript case {index} differs from the Python read");
+    assert_eq!(
+      rust_case, &python["cases"][index],
+      "transcript case {index} differs from the Python read"
+    );
   }
-  let records: usize = rust_cases.iter().map(|case| case["records"].as_array().unwrap().len()).sum();
+  let records: usize =
+    rust_cases.iter().map(|case| case["records"].as_array().unwrap().len()).sum();
   eprintln!("claude usage read matrix: {} transcripts, {records} records", cases.len());
 }
 
@@ -178,7 +191,10 @@ fn transform_matches_the_usage_panel_on_synthetic_responses() {
     .iter()
     .map(|raw| {
       let mut panel = usage_quota::transform_response(raw, ACCOUNT, &quota).unwrap();
-      assert!(panel.remove("fetched_at").is_some_and(|stamp| stamp.is_string()), "the panel carries fetched_at");
+      assert!(
+        panel.remove("fetched_at").is_some_and(|stamp| stamp.is_string()),
+        "the panel carries fetched_at"
+      );
       Value::Object(panel)
     })
     .collect();
@@ -197,7 +213,9 @@ fn transform_matches_the_usage_panel_on_synthetic_responses() {
     .iter()
     .map(|panel| {
       let mut panel = panel.clone();
-      assert!(panel.as_object_mut().unwrap().remove("fetched_at").is_some_and(|stamp| stamp.is_string()));
+      assert!(
+        panel.as_object_mut().unwrap().remove("fetched_at").is_some_and(|stamp| stamp.is_string())
+      );
       panel
     })
     .collect();
@@ -205,7 +223,10 @@ fn transform_matches_the_usage_panel_on_synthetic_responses() {
   assert_eq!(rust_cases.len(), python_cases.len());
   let indexed_rust_cases = rust_cases.iter().enumerate();
   for (index, rust_case) in indexed_rust_cases {
-    assert_eq!(rust_case, &python_cases[index], "panel case {index} differs from the Python transform");
+    assert_eq!(
+      rust_case, &python_cases[index],
+      "panel case {index} differs from the Python transform"
+    );
   }
   eprintln!("claude usage transform matrix: {} responses", cases.len());
 }
@@ -244,7 +265,8 @@ fn sweep_spec() -> Value {
 
 /// Builds the spec's tree under `root`: returns each transcript directory by entry name.
 fn build_sweep_tree(root: &Path, spec: &Value) -> BTreeMap<String, PathBuf> {
-  let now = UtcDateTime::parse(spec["now"].as_str().unwrap()).unwrap().into_inner().unix_timestamp();
+  let now =
+    UtcDateTime::parse(spec["now"].as_str().unwrap()).unwrap().into_inner().unix_timestamp();
   for sid in spec["session_dirs"].as_array().unwrap() {
     fs::create_dir_all(root.join("home/sessions").join(sid.as_str().unwrap())).unwrap();
   }
@@ -263,8 +285,11 @@ fn build_sweep_tree(root: &Path, spec: &Value) -> BTreeMap<String, PathBuf> {
     };
     let cwd = root.join(entry["cwd"].as_str().unwrap());
     let directory = projects.join(usage_sweep::claude_project_dir_name(&cwd));
-    let stamp = UNIX_EPOCH + Duration::from_secs((now - entry["age_days"].as_i64().unwrap() * 86400) as u64);
-    for (relative, body) in [("transcript.jsonl", "claude-transcript"), ("subagents/agent.jsonl", "sub!")] {
+    let stamp =
+      UNIX_EPOCH + Duration::from_secs((now - entry["age_days"].as_i64().unwrap() * 86400) as u64);
+    for (relative, body) in
+      [("transcript.jsonl", "claude-transcript"), ("subagents/agent.jsonl", "sub!")]
+    {
       let path = directory.join(relative);
       fs::create_dir_all(path.parent().unwrap()).unwrap();
       fs::write(&path, body).unwrap();
@@ -294,8 +319,11 @@ fn tree_bytes(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn load_config(root: &Path) -> CharlieBotConfig {
   let home = root.join("home");
   fs::create_dir_all(&home).unwrap();
-  fs::write(home.join("config.yaml"), format!("paths:\n  worktree_dir: '{}'\n", root.join("worktrees").display()))
-    .unwrap();
+  fs::write(
+    home.join("config.yaml"),
+    format!("paths:\n  worktree_dir: '{}'\n", root.join("worktrees").display()),
+  )
+  .unwrap();
   let mut registry = RuntimeHooks::new();
   registry
     .install_package("backends.claude_code", |hooks| {
@@ -312,7 +340,11 @@ fn sweep_scope(cfg: &Arc<CharlieBotConfig>, spec: &Value, dry_run: bool) -> Swee
     .iter()
     .map(|session| {
       let id = session["id"].as_str().unwrap().to_string();
-      let facts = SessionFacts { id: id.clone(), cold: session["cold"].as_bool().unwrap(), cc_session_id: None };
+      let facts = SessionFacts {
+        id: id.clone(),
+        cold: session["cold"].as_bool().unwrap(),
+        cc_session_id: None,
+      };
       (id, facts)
     })
     .collect::<HashMap<_, _>>();
@@ -344,8 +376,10 @@ fn sweep_summary(sweep: &SourceSweep, directories: &BTreeMap<String, PathBuf>) -
 fn sweep_matches_the_sweep_dry_and_real_on_the_same_spec() {
   let spec = sweep_spec();
   let rust_root = TempDir::new().unwrap();
-  let host =
-    ClaudeHost { home: rust_root.path().to_path_buf(), claude_config_dir: rust_root.path().join("claude-home") };
+  let host = ClaudeHost {
+    home: rust_root.path().to_path_buf(),
+    claude_config_dir: rust_root.path().join("claude-home"),
+  };
   let directories = build_sweep_tree(rust_root.path(), &spec);
   let cfg = Arc::new(load_config(rust_root.path()));
 

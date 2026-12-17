@@ -70,7 +70,10 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
     protocol::XDG_STATE_HOME_VAR.to_string(),
     root.path().join(home::OPENCODE_XDG_STATE_DIR_NAME).display().to_string(),
   );
-  env.insert(protocol::XDG_CACHE_HOME_VAR.to_string(), root.path().join("cache").display().to_string());
+  env.insert(
+    protocol::XDG_CACHE_HOME_VAR.to_string(),
+    root.path().join("cache").display().to_string(),
+  );
   let mut config = json!({"permission": {"*": "deny"}});
   config.as_object_mut().expect("the one-shot config is a JSON object").extend(one_shot_context);
   env.insert(protocol::CONFIG_CONTENT_VAR.to_string(), config.to_string());
@@ -98,7 +101,8 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
     cgroup_session_id,
     cgroup_config,
   );
-  let mut spawned = spawn_one_shot(&spec, Some(Signal::SIGKILL)).await.context("spawning the opencode one-shot")?;
+  let mut spawned =
+    spawn_one_shot(&spec, Some(Signal::SIGKILL)).await.context("spawning the opencode one-shot")?;
   let pid = spawned.child.id().context("opencode one-shot did not expose its process id")?;
   let stdout = spawned.child.stdout.take().context("opencode one-shot stdout was not piped")?;
   let stderr = spawned.child.stderr.take().context("opencode one-shot stderr was not piped")?;
@@ -154,7 +158,9 @@ pub(crate) async fn collect_one_shot(stdout: impl AsyncRead + Unpin) -> anyhow::
       continue;
     };
     match event.get("type").and_then(Value::as_str) {
-      Some("error") => error = Some(format!("opencode run failed: {}", error_text(event.get("error")))),
+      Some("error") => {
+        error = Some(format!("opencode run failed: {}", error_text(event.get("error"))))
+      }
       Some("text") => parts.push(
         event
           .pointer("/part/text")
@@ -202,8 +208,16 @@ async fn wait_child_exit(exit: &mut Receiver<Option<Result<i32, String>>>) -> an
 #[test]
 fn oneshot_root_uses_the_prefix_and_is_removed_on_drop() {
   let root = oneshot_root().expect("creating the opencode one-shot root");
-  let name = root.path().file_name().and_then(|n| n.to_str()).expect("one-shot root has a file name").to_string();
-  assert!(name.starts_with("charliebot-opencode-oneshot-"), "unexpected one-shot root name: {name}");
+  let name = root
+    .path()
+    .file_name()
+    .and_then(|n| n.to_str())
+    .expect("one-shot root has a file name")
+    .to_string();
+  assert!(
+    name.starts_with("charliebot-opencode-oneshot-"),
+    "unexpected one-shot root name: {name}"
+  );
   let path = root.path().to_path_buf();
   assert!(path.exists());
   drop(root);

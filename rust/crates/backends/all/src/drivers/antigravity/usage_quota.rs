@@ -9,9 +9,9 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::usage::{
-  PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
-  PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES,
-  mark_expired_windows,
+  PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
+  WEEKLY_WINDOW_MINUTES, mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -63,7 +63,9 @@ impl AntigravityQuotaAccount {
       .backends
       .options
       .iter()
-      .filter(|option| option.backend_type == TYPE_NAME && option.billing == Some(PoolBilling::Subscription))
+      .filter(|option| {
+        option.backend_type == TYPE_NAME && option.billing == Some(PoolBilling::Subscription)
+      })
       .map(|option| option.model.clone())
       .collect();
     models.sort();
@@ -102,7 +104,8 @@ impl AntigravityQuotaAccount {
     if !output.status.success() {
       bail!("Antigravity usage command exited with {}", output.status);
     }
-    let response: Value = serde_json::from_slice(&output.stdout).context("parsing the Antigravity usage response")?;
+    let response: Value =
+      serde_json::from_slice(&output.stdout).context("parsing the Antigravity usage response")?;
     let (entry, readings) = parse_usage(&response, models, UtcDateTime::now())?;
     Ok((entry, readings))
   }
@@ -121,9 +124,11 @@ impl QuotaRound for AntigravityQuotaAccount {
   }
 
   fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
-    let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
+    let sampled =
+      entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
     let state = self.state.lock();
-    let group_error = state.last_error.starts_with("Antigravity model ") && !entry.contains_key("error");
+    let group_error =
+      state.last_error.starts_with("Antigravity model ") && !entry.contains_key("error");
     *entry = mark_expired_windows(entry, sampled, now);
     if group_error {
       entry.insert(
@@ -159,7 +164,13 @@ impl AntigravityUsageSource {
 
 impl UsageSourceImpl for AntigravityUsageSource {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: false, read: false, live_cli_sessions: false, quota_accounts: true, sweep: false }
+    UsageOps {
+      logs: false,
+      read: false,
+      live_cli_sessions: false,
+      quota_accounts: true,
+      sweep: false,
+    }
   }
 
   fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
@@ -173,15 +184,23 @@ impl UsageSourceImpl for AntigravityUsageSource {
 
 /// The model's reading for the account provider: `None` for a non-subscription option, or a model whose group no
 /// successful response has read yet.
-pub(crate) fn model_reading(state: &AntigravityQuotaState, option: &BackendOption) -> Option<ModelReading> {
+pub(crate) fn model_reading(
+  state: &AntigravityQuotaState,
+  option: &BackendOption,
+) -> Option<ModelReading> {
   if option.billing != Some(PoolBilling::Subscription) {
     return None;
   }
   state.lock().reading.readings.get(&option.model).cloned()
 }
 
-fn parse_usage(response: &Value, models: &[String], fetched_at: UtcDateTime) -> anyhow::Result<ParsedUsage> {
-  let status = envelope::status(response).ok_or_else(|| anyhow!("Antigravity response has no status"))?;
+fn parse_usage(
+  response: &Value,
+  models: &[String],
+  fetched_at: UtcDateTime,
+) -> anyhow::Result<ParsedUsage> {
+  let status =
+    envelope::status(response).ok_or_else(|| anyhow!("Antigravity response has no status"))?;
   if status != envelope::SUCCESS {
     bail!("Antigravity usage status is {status}");
   }
@@ -209,7 +228,10 @@ fn parse_usage(response: &Value, models: &[String], fetched_at: UtcDateTime) -> 
       .get("buckets")
       .and_then(Value::as_array)
       .ok_or_else(|| anyhow!("Antigravity quota group for model {model:?} has no buckets array"))?;
-    let windows = buckets.iter().map(|bucket| parse_bucket(bucket, group_name)).collect::<anyhow::Result<Vec<_>>>()?;
+    let windows = buckets
+      .iter()
+      .map(|bucket| parse_bucket(bucket, group_name))
+      .collect::<anyhow::Result<Vec<_>>>()?;
     if windows.is_empty() {
       bail!("Antigravity quota group for model {model:?} has no quota windows");
     }
@@ -217,7 +239,10 @@ fn parse_usage(response: &Value, models: &[String], fetched_at: UtcDateTime) -> 
     if seen_groups.insert((group_name.to_string(), description.to_string())) {
       panel_windows.extend(windows.iter().cloned());
     }
-    by_model.insert(model.clone(), ModelReading { group: group_name.to_string(), windows, sampled: fetched_at });
+    by_model.insert(
+      model.clone(),
+      ModelReading { group: group_name.to_string(), windows, sampled: fetched_at },
+    );
   }
 
   let entry = Map::from_iter([
@@ -272,8 +297,11 @@ fn parse_bucket(bucket: &Value, group_name: &str) -> anyhow::Result<Value> {
     .map(UtcDateTime::parse)
     .transpose()?
     .filter(|reset| reset.into_inner().unix_timestamp() != 0);
-  let display_name =
-    if group_name.is_empty() { duration_label.to_string() } else { format!("{duration_label} {group_name}") };
+  let display_name = if group_name.is_empty() {
+    duration_label.to_string()
+  } else {
+    format!("{duration_label} {group_name}")
+  };
   let mut window = Map::from_iter([
     (PANEL_WINDOW_MINUTES.to_string(), Value::Number(minutes.into())),
     (PANEL_WINDOW_NAME.to_string(), Value::String(display_name)),
@@ -328,12 +356,16 @@ mod tests {
       ]}
     ]}}});
 
-    let (entry, readings) =
-      parse_usage(&response, &["model-alpha-1-high".to_string()], UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap())
-        .unwrap();
+    let (entry, readings) = parse_usage(
+      &response,
+      &["model-alpha-1-high".to_string()],
+      UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap(),
+    )
+    .unwrap();
 
     assert_eq!(entry[PANEL_WINDOWS][0][PANEL_WINDOW_NAME], "7d Model Alpha");
-    let utilization = readings["model-alpha-1-high"].windows[0][PANEL_UTILIZATION].as_f64().unwrap();
+    let utilization =
+      readings["model-alpha-1-high"].windows[0][PANEL_UTILIZATION].as_f64().unwrap();
     assert!((utilization - 5.0).abs() < 1e-9);
   }
 
@@ -379,6 +411,9 @@ mod tests {
     let mut marked = entry.clone();
     account.annotate(&mut marked, UtcDateTime::now()).unwrap();
     assert_eq!(marked[PANEL_WINDOWS], json!([]));
-    assert_eq!(marked[PANEL_STATUS_ROWS][0]["message"], "Antigravity model \"unknown\" matched no quota group");
+    assert_eq!(
+      marked[PANEL_STATUS_ROWS][0]["message"],
+      "Antigravity model \"unknown\" matched no quota group"
+    );
   }
 }

@@ -5,7 +5,9 @@ use charliebot_core::config::{API_BASE_KEY, CREDENTIAL_KEY, OptionField, OptionF
 use charliebot_services::option_model::{self, UnknownOptionFieldStyle, optional_text};
 use serde_yaml::Mapping;
 
-use crate::drivers::claude_code::options::{self, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY};
+use crate::drivers::claude_code::options::{
+  self, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY,
+};
 use crate::shared::options::required_text;
 
 /// The `cc-openai-compatible` option's type-specific fields, in the order this crate declares them, each with the
@@ -13,7 +15,10 @@ use crate::shared::options::required_text;
 pub const SCHEMA: &[OptionField] = &[
   OptionField::field(API_BASE_KEY, OptionFieldDefault::Required),
   OptionField::field(CREDENTIAL_KEY, OptionFieldDefault::Null),
-  OptionField::field(ENABLE_REVIEW_IMAGE_READS_KEY, OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT)),
+  OptionField::field(
+    ENABLE_REVIEW_IMAGE_READS_KEY,
+    OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT),
+  ),
 ];
 
 /// The type-specific fields of one `cc-openai-compatible` backend option.
@@ -38,7 +43,8 @@ impl CcOpenAiOption {
     )?;
     let api_base = required_text(fields, backend_types::CC_OPENAI_COMPATIBLE, API_BASE_KEY)?;
     let credential = optional_text(fields, backend_types::CC_OPENAI_COMPATIBLE, CREDENTIAL_KEY)?;
-    let enable_review_image_reads = options::enable_review_image_reads(fields, backend_types::CC_OPENAI_COMPATIBLE)?;
+    let enable_review_image_reads =
+      options::enable_review_image_reads(fields, backend_types::CC_OPENAI_COMPATIBLE)?;
     Ok(Self { api_base, credential, enable_review_image_reads })
   }
 }
@@ -51,7 +57,9 @@ mod tests {
 
   #[test]
   fn api_base_is_required_and_credential_is_optional() {
-    let option = CcOpenAiOption::from_fields(&fixture_fields("api_base: https://upstream.example/v1\n")).unwrap();
+    let option =
+      CcOpenAiOption::from_fields(&fixture_fields("api_base: https://upstream.example/v1\n"))
+        .unwrap();
     assert_eq!(
       option,
       CcOpenAiOption {
@@ -60,10 +68,13 @@ mod tests {
         enable_review_image_reads: true,
       }
     );
-    let option = CcOpenAiOption::from_fields(&fixture_fields("api_base: x\ncredential: upstream\n")).unwrap();
-    assert_eq!(option.credential.as_deref(), Some("upstream"));
     let option =
-      CcOpenAiOption::from_fields(&fixture_fields("api_base: x\nenable_review_image_reads: false\n")).unwrap();
+      CcOpenAiOption::from_fields(&fixture_fields("api_base: x\ncredential: upstream\n")).unwrap();
+    assert_eq!(option.credential.as_deref(), Some("upstream"));
+    let option = CcOpenAiOption::from_fields(&fixture_fields(
+      "api_base: x\nenable_review_image_reads: false\n",
+    ))
+    .unwrap();
     assert!(!option.enable_review_image_reads);
     assert_eq!(
       CcOpenAiOption::from_fields(&fixture_fields("credential: upstream\n")).unwrap_err(),

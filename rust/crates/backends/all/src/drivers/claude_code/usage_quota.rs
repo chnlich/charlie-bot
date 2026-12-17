@@ -25,9 +25,10 @@ use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT,
-  PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
-  WEEKLY_WINDOW_MINUTES, as_utilization, mark_expired_windows,
+  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome, PANEL_FETCHED_AT, PANEL_PROVIDER,
+  PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+  QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT, WEEKLY_WINDOW_MINUTES, as_utilization,
+  mark_expired_windows,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -68,8 +69,10 @@ const PROVIDER_LABEL: &str = "Claude";
 const NO_DATA: &str = "no data";
 
 /// The plan windows the response names by field: `(camel name, snake name, window length in minutes)`.
-const CLAUDE_WINDOW_FIELDS: [(&str, &str, i64); 2] =
-  [("fiveHour", "five_hour", FIVE_HOUR_WINDOW_MINUTES as i64), ("sevenDay", "seven_day", WEEKLY_WINDOW_MINUTES)];
+const CLAUDE_WINDOW_FIELDS: [(&str, &str, i64); 2] = [
+  ("fiveHour", "five_hour", FIVE_HOUR_WINDOW_MINUTES as i64),
+  ("sevenDay", "seven_day", WEEKLY_WINDOW_MINUTES),
+];
 /// The response keys that are not plan windows and carry no shape the panel reads. The extra-usage bill is one.
 const IGNORED_USAGE_FIELDS: [&str; 2] = ["extra_usage", "extraUsage"];
 /// The window length of each `limits[].group` the response reports. Any other group is skipped with a warning.
@@ -111,7 +114,12 @@ struct Round {
 
 impl Default for Round {
   fn default() -> Self {
-    Self { last_error: NO_DATA.to_string(), backoff_seconds: 0.0, backoff_until: 0.0, refresh_failure: None }
+    Self {
+      last_error: NO_DATA.to_string(),
+      backoff_seconds: 0.0,
+      backoff_until: 0.0,
+      refresh_failure: None,
+    }
   }
 }
 
@@ -130,10 +138,18 @@ impl QuotaAccounts {
   /// The Claude logins in panel order, the default login first and then the pool. A login whose directory stays in
   /// the config keeps its account object, and a login the config dropped is forgotten. `quota_accounts` returns this
   /// list.
-  pub fn derive(&self, host: &ClaudeHost, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
+  pub fn derive(
+    &self,
+    host: &ClaudeHost,
+    cfg: &CharlieBotConfig,
+  ) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     let ledger = Arc::new(QuotaLedger::open(&cfg.charliebot_home));
-    let pool: Vec<(String, String)> =
-      cfg.accounts.claude.iter().map(|account| (account.label.clone(), account.config_dir.clone())).collect();
+    let pool: Vec<(String, String)> = cfg
+      .accounts
+      .claude
+      .iter()
+      .map(|account| (account.label.clone(), account.config_dir.clone()))
+      .collect();
     let mut pool_dirs = HashMap::new();
     for (label, raw) in &pool {
       pool_dirs.insert(label.clone(), abspath(&host.expand(raw))?.to_string_lossy().into_owned());
@@ -321,7 +337,11 @@ impl ClaudeQuotaAccount {
 
   /// A 5xx is transient: the account backs off on the 429 ladder and shows the status as its last error, and it keeps
   /// its last reading. Only the outage's first 5xx returns the error, which the poller logs once.
-  fn server_error(&self, response: Response, opens: bool) -> anyhow::Result<Option<Map<String, Value>>> {
+  fn server_error(
+    &self,
+    response: Response,
+    opens: bool,
+  ) -> anyhow::Result<Option<Map<String, Value>>> {
     let status = response.status();
     let error = raise_for_status(response).expect_err("a 5xx status is always an error");
     self.set_error(&format!("usage endpoint {}", status.as_u16()));
@@ -343,9 +363,10 @@ impl ClaudeQuotaAccount {
     }
     let http = Arc::clone(&self.http);
     let path = self.credentials_path.clone();
-    let renewal = tokio::task::spawn_blocking(move || http.renewal.renew(&path, UtcDateTime::now()))
-      .await
-      .context("the token renewal task failed")?;
+    let renewal =
+      tokio::task::spawn_blocking(move || http.renewal.renew(&path, UtcDateTime::now()))
+        .await
+        .context("the token renewal task failed")?;
     match renewal {
       Renewal::Renewed(access_token) => {
         self.set_refresh_failure(None);
@@ -375,7 +396,9 @@ impl ClaudeQuotaAccount {
         .into_iter()
         .filter(|(_, hold)| hold.reason == CooldownReason::QuotaError)
         .filter_map(|(key, hold)| match key {
-          QuotaBucketKey::Account { scope, .. } => Some(json!({"scope": scope, "until": hold.out_until.to_str()})),
+          QuotaBucketKey::Account { scope, .. } => {
+            Some(json!({"scope": scope, "until": hold.out_until.to_str()}))
+          }
           QuotaBucketKey::Option { .. } | QuotaBucketKey::Endpoint { .. } => None,
         })
         .collect(),
@@ -399,7 +422,10 @@ impl ClaudeQuotaAccount {
     let Some(event) = claude_accounts::event_reading(&self.state, &self.label) else {
       return;
     };
-    let fetched = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).and_then(|text| UtcDateTime::parse(text).ok());
+    let fetched = entry
+      .get(PANEL_FETCHED_AT)
+      .and_then(Value::as_str)
+      .and_then(|text| UtcDateTime::parse(text).ok());
     if fetched.is_some_and(|fetched| event.at <= fetched) {
       return;
     }
@@ -409,17 +435,21 @@ impl ClaudeQuotaAccount {
     let mut overlaid = false;
     for window in windows.iter_mut().filter_map(Value::as_object_mut) {
       let minutes = window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64);
-      let scope =
-        window.get(PANEL_SCOPE_LABEL).and_then(Value::as_str).map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase);
-      let live = event
-        .windows
-        .iter()
-        .find(|live| live.window_minutes.map(i64::from) == minutes && live.scope.to_lowercase() == scope);
+      let scope = window
+        .get(PANEL_SCOPE_LABEL)
+        .and_then(Value::as_str)
+        .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase);
+      let live = event.windows.iter().find(|live| {
+        live.window_minutes.map(i64::from) == minutes && live.scope.to_lowercase() == scope
+      });
       let Some(live) = live else {
         continue;
       };
       window.insert(PANEL_UTILIZATION.to_string(), json!(live.utilization * 100.0));
-      window.insert(PANEL_RESETS_AT.to_string(), json!(live.resets_at.map_or_else(String::new, UtcDateTime::to_str)));
+      window.insert(
+        PANEL_RESETS_AT.to_string(),
+        json!(live.resets_at.map_or_else(String::new, UtcDateTime::to_str)),
+      );
       overlaid = true;
     }
     if overlaid {
@@ -431,11 +461,15 @@ impl ClaudeQuotaAccount {
   /// whatever its age. Otherwise a reading older than [`STALE_AFTER`] is `stale`.
   fn stale_reason(&self, entry: &Map<String, Value>, now: UtcDateTime) -> Option<String> {
     if entry.contains_key(PANEL_WINDOWS)
-      && let Some(reason) = self.round.lock().expect("the account round is not poisoned").refresh_failure.clone()
+      && let Some(reason) =
+        self.round.lock().expect("the account round is not poisoned").refresh_failure.clone()
     {
       return Some(reason);
     }
-    let fetched = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).and_then(|text| UtcDateTime::parse(text).ok())?;
+    let fetched = entry
+      .get(PANEL_FETCHED_AT)
+      .and_then(Value::as_str)
+      .and_then(|text| UtcDateTime::parse(text).ok())?;
     (now.into_inner() - fetched.into_inner() > STALE_AFTER).then(|| "stale".to_string())
   }
 }
@@ -474,7 +508,10 @@ impl QuotaRound for ClaudeQuotaAccount {
   /// first, so the expiry marks judge the windows that the panel will show.
   fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     self.overlay_live_windows(entry);
-    let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).and_then(|text| UtcDateTime::parse(text).ok());
+    let sampled = entry
+      .get(PANEL_FETCHED_AT)
+      .and_then(Value::as_str)
+      .and_then(|text| UtcDateTime::parse(text).ok());
     *entry = mark_expired_windows(entry, sampled, now);
     let cooldowns = self.cooldowns(now)?;
     if !cooldowns.is_empty() {
@@ -485,8 +522,10 @@ impl QuotaRound for ClaudeQuotaAccount {
     {
       entry.insert("login_required".to_string(), Value::String(login_dir));
     }
-    let reserved =
-      self.state.reservations().map_or(0, |table| table.reserved_count(&account_bucket(&self.label, ALL_MODELS), now));
+    let reserved = self
+      .state
+      .reservations()
+      .map_or(0, |table| table.reserved_count(&account_bucket(&self.label, ALL_MODELS), now));
     if reserved > 0 {
       // Each run that holds headroom reserves 5% of the login's five-hour window.
       entry.insert("reserved_pct".to_string(), json!(reserved * 5));
@@ -501,7 +540,10 @@ impl QuotaRound for ClaudeQuotaAccount {
 /// The logins the quota panel lists: the default login directory under label `main`, then the pool entries under
 /// their labels. An entry that names a directory already listed is skipped, and a label already taken is logged and
 /// skipped.
-fn derive_login_dirs(host: &ClaudeHost, pool: &[(String, String)]) -> anyhow::Result<Vec<(String, PathBuf)>> {
+fn derive_login_dirs(
+  host: &ClaudeHost,
+  pool: &[(String, String)],
+) -> anyhow::Result<Vec<(String, PathBuf)>> {
   let default = abspath(&host.default_dir())?;
   let mut seen = HashSet::from([default.clone()]);
   let mut labels = HashSet::from([DEFAULT_ACCOUNT_LABEL.to_string()]);
@@ -573,24 +615,34 @@ fn read_credentials(quota: &QuotaState, path: &Path) -> anyhow::Result<Option<Cr
     return Ok(None);
   }
   let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-  let data: Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-  let data = data.as_object().with_context(|| format!("{} is not a JSON object", path.display()))?;
+  let data: Value =
+    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+  let data =
+    data.as_object().with_context(|| format!("{} is not a JSON object", path.display()))?;
   let no_oauth = Map::new();
   let oauth = match data.get("claudeAiOauth") {
     None => &no_oauth,
-    Some(value) => value.as_object().with_context(|| format!("{}: claudeAiOauth is not an object", path.display()))?,
+    Some(value) => value
+      .as_object()
+      .with_context(|| format!("{}: claudeAiOauth is not an object", path.display()))?,
   };
   let access_token = match oauth.get("accessToken") {
-    Some(value) if is_truthy(value) => {
-      value.as_str().with_context(|| format!("{}: accessToken is not a string", path.display()))?.to_string()
-    }
+    Some(value) if is_truthy(value) => value
+      .as_str()
+      .with_context(|| format!("{}: accessToken is not a string", path.display()))?
+      .to_string(),
     Some(_) | None => {
       warn_credentials_once(quota, "ext_usage_no_access_token", path);
       return Ok(None);
     }
   };
   // expiresAt is not read here. A keyed placement reads it in claude_accounts and renews a short login before it starts.
-  quota.warned.lock().expect("the warnings are not poisoned").credentials.retain(|(_, known)| known != path);
+  quota
+    .warned
+    .lock()
+    .expect("the warnings are not poisoned")
+    .credentials
+    .retain(|(_, known)| known != path);
   Ok(Some(Credentials { access_token }))
 }
 
@@ -617,8 +669,12 @@ fn raise_for_status(response: Response) -> anyhow::Result<Response> {
 
 /// Logs one credentials warning per event and path until a read of the path returns a token.
 fn warn_credentials_once(quota: &QuotaState, event: &'static str, path: &Path) {
-  let fresh =
-    quota.warned.lock().expect("the warnings are not poisoned").credentials.insert((event, path.to_path_buf()));
+  let fresh = quota
+    .warned
+    .lock()
+    .expect("the warnings are not poisoned")
+    .credentials
+    .insert((event, path.to_path_buf()));
   if !fresh {
     return;
   }
@@ -669,7 +725,9 @@ async fn probe_cli_version() -> Option<String> {
       return None;
     }
   };
-  let output = match tokio::time::timeout(EXT_USAGE_VERSION_PROBE_TIMEOUT, child.wait_with_output()).await {
+  let output = match tokio::time::timeout(EXT_USAGE_VERSION_PROBE_TIMEOUT, child.wait_with_output())
+    .await
+  {
     Ok(Ok(output)) => output,
     Ok(Err(error)) => {
       tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "ext_usage_version_probe_failed");
@@ -683,7 +741,9 @@ async fn probe_cli_version() -> Option<String> {
   if !output.status.success() {
     return None;
   }
-  CLI_VERSION.find(&String::from_utf8_lossy(&output.stdout)).map(|version| version.as_str().to_string())
+  CLI_VERSION
+    .find(&String::from_utf8_lossy(&output.stdout))
+    .map(|version| version.as_str().to_string())
 }
 
 /// The window length of a plan window, or of a scoped one, with the scope label it sorts by (empty for a plan window).
@@ -695,7 +755,11 @@ struct Window {
 
 /// The usage the panel stores, built from one response. The plan windows come first in their fixed order, then the
 /// scoped windows, all sorted by window length and scope label. A reading timestamp and the provider complete it.
-pub fn transform_response(raw: &Value, account: &str, quota: &QuotaState) -> anyhow::Result<Map<String, Value>> {
+pub fn transform_response(
+  raw: &Value,
+  account: &str,
+  quota: &QuotaState,
+) -> anyhow::Result<Map<String, Value>> {
   let raw = raw.as_object().context("the usage response is not a JSON object")?;
   let mut windows = Vec::new();
   for (camel, snake, window_minutes) in CLAUDE_WINDOW_FIELDS {
@@ -715,7 +779,10 @@ pub fn transform_response(raw: &Value, account: &str, quota: &QuotaState) -> any
   }
 
   let mut usage = Map::new();
-  usage.insert(PANEL_WINDOWS.to_string(), Value::Array(windows.into_iter().map(|window| window.entry).collect()));
+  usage.insert(
+    PANEL_WINDOWS.to_string(),
+    Value::Array(windows.into_iter().map(|window| window.entry).collect()),
+  );
   usage.insert(PANEL_FETCHED_AT.to_string(), json!(utc_now_iso()));
   usage.insert(PANEL_PROVIDER.to_string(), json!(PROVIDER_ID));
   Ok(usage)
@@ -723,7 +790,12 @@ pub fn transform_response(raw: &Value, account: &str, quota: &QuotaState) -> any
 
 /// One plan window, read from the `camel` key, or from `snake` when `camel` is absent. A falsy value reads as an
 /// empty object.
-fn plan_window(raw: &Map<String, Value>, camel: &str, snake: &str, window_minutes: i64) -> anyhow::Result<Window> {
+fn plan_window(
+  raw: &Map<String, Value>,
+  camel: &str,
+  snake: &str,
+  window_minutes: i64,
+) -> anyhow::Result<Window> {
   let no_bucket = Map::new();
   let bucket = match raw.get(camel).or_else(|| raw.get(snake)) {
     Some(value) if is_truthy(value) => {
@@ -744,7 +816,11 @@ fn plan_window(raw: &Map<String, Value>, camel: &str, snake: &str, window_minute
 
 /// The windows of the per-model `limits` entries. An entry without a scope is the plan-wide limit that the top-level
 /// fields cover, so it is skipped silently. An entry that cannot be identified is skipped with a warning.
-fn scoped_windows(raw: &Map<String, Value>, account: &str, quota: &QuotaState) -> anyhow::Result<Vec<Window>> {
+fn scoped_windows(
+  raw: &Map<String, Value>,
+  account: &str,
+  quota: &QuotaState,
+) -> anyhow::Result<Vec<Window>> {
   let entries = match raw.get("limits") {
     None | Some(Value::Null) => return Ok(Vec::new()),
     Some(Value::Array(entries)) => entries,
@@ -770,8 +846,10 @@ fn scoped_windows(raw: &Map<String, Value>, account: &str, quota: &QuotaState) -
       Some(scope) => scope,
     };
     let group = entry.get("group").and_then(Value::as_str);
-    let Some(window_minutes) =
-      LIMIT_GROUP_WINDOW_MINUTES.iter().find(|(known, _)| Some(*known) == group).map(|(_, minutes)| *minutes)
+    let Some(window_minutes) = LIMIT_GROUP_WINDOW_MINUTES
+      .iter()
+      .find(|(known, _)| Some(*known) == group)
+      .map(|(_, minutes)| *minutes)
     else {
       warn_limit_shape(quota, account, slot, "unknown limit group");
       continue;
@@ -800,7 +878,11 @@ fn scoped_windows(raw: &Map<String, Value>, account: &str, quota: &QuotaState) -
     scoped.insert(PANEL_SCOPE_LABEL.to_string(), json!(display_name));
     scoped.insert(PANEL_UTILIZATION.to_string(), json!(utilization));
     scoped.insert(PANEL_RESETS_AT.to_string(), resets_at);
-    windows.push(Window { window_minutes, scope_label: display_name.to_string(), entry: Value::Object(scoped) });
+    windows.push(Window {
+      window_minutes,
+      scope_label: display_name.to_string(),
+      entry: Value::Object(scoped),
+    });
   }
   Ok(windows)
 }
@@ -865,7 +947,10 @@ fn next_backoff_seconds(previous: f64) -> f64 {
 }
 
 fn now_seconds() -> f64 {
-  SystemTime::now().duration_since(UNIX_EPOCH).expect("the system clock is after the Unix epoch").as_secs_f64()
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .expect("the system clock is after the Unix epoch")
+    .as_secs_f64()
 }
 
 #[cfg(test)]

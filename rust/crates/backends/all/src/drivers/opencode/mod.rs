@@ -24,7 +24,8 @@ pub use entry::{PACKAGE, register, register_usage_source};
 pub use options::OpenCodeOption;
 pub use protocol::reject_permission;
 pub use server::{
-  OpenCodeHost, OpenCodeProgram, OpenCodeServer, OpenCodeServerPool, ServerTimeouts, Turn, headless_config,
+  OpenCodeHost, OpenCodeProgram, OpenCodeServer, OpenCodeServerPool, ServerTimeouts, Turn,
+  headless_config,
 };
 pub use usage_logs::USAGE_SOURCE;
 
@@ -99,18 +100,29 @@ pub(crate) mod tests {
     .unwrap();
     let mut registry = RuntimeHooks::new();
     registry.install_package("backends.opencode", register_synthetic).unwrap();
-    registry.install_package("backends.anthropic_compatible", anthropic_compatible::register).unwrap();
+    registry
+      .install_package("backends.anthropic_compatible", anthropic_compatible::register)
+      .unwrap();
     let cfg = registry.load_config(&home).unwrap();
     let extra_body = json!({"cache": {"no-store": true, "no-cache": true}});
 
-    let endpoint = cfg.backends.options.iter().find(|option| option.backend_type == "cc-anthropic-compatible").unwrap();
+    let endpoint = cfg
+      .backends
+      .options
+      .iter()
+      .find(|option| option.backend_type == "cc-anthropic-compatible")
+      .unwrap();
     let backend = anthropic_compatible::factory::AnthropicCompatibleFactory
       .build(Some(endpoint), &cfg, LaunchArgs::default())
       .unwrap();
     let env = backend.prepare_env(Env::new()).unwrap();
-    assert_eq!(serde_json::from_str::<JsonValue>(&env[GATEWAY_EXTRA_BODY_ENV]).unwrap(), extra_body);
+    assert_eq!(
+      serde_json::from_str::<JsonValue>(&env[GATEWAY_EXTRA_BODY_ENV]).unwrap(),
+      extra_body
+    );
 
-    let opencode = cfg.backends.options.iter().find(|option| option.backend_type == "opencode").unwrap();
+    let opencode =
+      cfg.backends.options.iter().find(|option| option.backend_type == "opencode").unwrap();
     let config = model_overrides_config(std::slice::from_ref(opencode)).unwrap();
     assert_eq!(config["providers"]["fakeprov"]["models"]["fake-model"]["body"], extra_body);
   }
@@ -128,7 +140,13 @@ pub(crate) mod tests {
     assert!(!source.run_logs_only);
     assert_eq!(
       source.implementation.as_ref().unwrap().ops(),
-      UsageOps { logs: true, read: true, live_cli_sessions: false, quota_accounts: true, sweep: true }
+      UsageOps {
+        logs: true,
+        read: true,
+        live_cli_sessions: false,
+        quota_accounts: true,
+        sweep: true
+      }
     );
   }
 

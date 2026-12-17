@@ -12,6 +12,8 @@ pub fn claude_reading_limits(option: &BackendOption, _run_kind: RunKind) -> Cont
     .expect("backend options are validated when the registry loads config");
   ContextLimits {
     declared_window: Some(fields.context_window),
-    compact_reserve: Some(claude_launch::COMPACT_OUTPUT_RESERVE + claude_launch::COMPACT_CONTEXT_RESERVE),
+    compact_reserve: Some(
+      claude_launch::COMPACT_OUTPUT_RESERVE + claude_launch::COMPACT_CONTEXT_RESERVE,
+    ),
   }
 }

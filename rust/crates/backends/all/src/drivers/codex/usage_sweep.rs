@@ -11,8 +11,8 @@ use std::sync::LazyLock;
 
 use charliebot_core::timefmt;
 use charliebot_services::usage::{
-  CODEX_ROLLOUTS_CATEGORY, FreelistResult, SWEEP_DIR_SCAN_FAILED_EVENT, SWEEP_FILE_STAT_FAILED_EVENT, SourceSweep,
-  SweepScope,
+  CODEX_ROLLOUTS_CATEGORY, FreelistResult, SWEEP_DIR_SCAN_FAILED_EVENT,
+  SWEEP_FILE_STAT_FAILED_EVENT, SourceSweep, SweepScope,
 };
 use charliebot_services::usage_sweep::SweepCounter;
 use regex::Regex;
@@ -57,7 +57,12 @@ pub fn sweep(codex_home: &Path, scope: &SweepScope) -> anyhow::Result<SourceSwee
 /// Applies the sweep rule to one rollout. A scoped run deletes only the named session's own record, and only when it is
 /// cold and no live session references it. A whole-host run deletes an unreferenced rollout once its own mtime is past
 /// the idle window, and a referenced one once every referencing session is cold.
-fn sweep_rollout(path: &Path, scope: &SweepScope, scoped_backends: &HashSet<String>, counter: &mut SweepCounter) {
+fn sweep_rollout(
+  path: &Path,
+  scope: &SweepScope,
+  scoped_backends: &HashSet<String>,
+  counter: &mut SweepCounter,
+) {
   let Some(backend_session) = rollout_session_id(path) else {
     return;
   };

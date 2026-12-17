@@ -21,10 +21,14 @@ impl BackendFactory for OpenAiCompatibleFactory {
     launch: LaunchArgs,
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let Some(option) = option else {
-      bail!("cc-openai-compatible has no translate fallback: it builds only from its backend option");
+      bail!(
+        "cc-openai-compatible has no translate fallback: it builds only from its backend option"
+      );
     };
-    let proxy_base_url =
-      format!("http://localhost:{}/api/anthropic-proxy/openai-compatible/{}", cfg.server.port, option.id);
+    let proxy_base_url = format!(
+      "http://localhost:{}/api/anthropic-proxy/openai-compatible/{}",
+      cfg.server.port, option.id
+    );
     let auth_token = credentials::load_credentials(&cfg.charliebot_home)?.require_access_key()?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let fields = CcOpenAiOption::from_fields(&option.type_fields).map_err(anyhow::Error::msg)?;

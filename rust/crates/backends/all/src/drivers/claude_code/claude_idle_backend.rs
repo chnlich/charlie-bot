@@ -27,7 +27,9 @@ pub fn backend_unchanged(
 #[cfg(test)]
 mod tests {
   use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
-  use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
+  use charliebot_core::config::{
+    BackendOption, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
+  };
   use charliebot_core::test_support::synthetic_config;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::json;
@@ -86,7 +88,8 @@ mod tests {
 
   /// A session on `backend`, recording `pool_member` when it is given, as a pool session does.
   fn session(backend: &str, pool_member: Option<&str>) -> SessionMetadata {
-    let mut metadata = SessionMetadata::new("synthetic-session", "Synthetic session", TaskProfile::Manager);
+    let mut metadata =
+      SessionMetadata::new("synthetic-session", "Synthetic session", TaskProfile::Manager);
     metadata.backend = backend.to_string();
     if let Some(member) = pool_member {
       metadata.set_extra(POOL_MEMBER_FIELD, json!(member));
@@ -104,14 +107,23 @@ mod tests {
   #[test]
   fn a_pure_login_pool_is_unchanged_on_its_recorded_member() {
     let cfg = config();
-    assert!(backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER)), OPUS_POOL, OPUS_MEMBER).unwrap());
-    assert!(backend_unchanged(&cfg, &session(FABLE_POOL, Some(FABLE_MEMBER)), FABLE_POOL, FABLE_MEMBER).unwrap());
+    assert!(
+      backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER)), OPUS_POOL, OPUS_MEMBER)
+        .unwrap()
+    );
+    assert!(
+      backend_unchanged(&cfg, &session(FABLE_POOL, Some(FABLE_MEMBER)), FABLE_POOL, FABLE_MEMBER)
+        .unwrap()
+    );
   }
 
   #[test]
   fn a_mixed_pool_is_unchanged_on_its_recorded_member() {
     let cfg = config();
-    assert!(backend_unchanged(&cfg, &session(MIXED_POOL, Some(OPUS_MEMBER)), MIXED_POOL, OPUS_MEMBER).unwrap());
+    assert!(
+      backend_unchanged(&cfg, &session(MIXED_POOL, Some(OPUS_MEMBER)), MIXED_POOL, OPUS_MEMBER)
+        .unwrap()
+    );
   }
 
   #[test]
@@ -131,14 +143,21 @@ mod tests {
   #[test]
   fn a_switch_between_a_pool_and_a_fixed_option_is_a_change() {
     let cfg = config();
-    assert!(!backend_unchanged(&cfg, &session(OTHER_BACKEND, None), OPUS_POOL, OPUS_MEMBER).unwrap());
-    assert!(!backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER)), FIXED, FIXED).unwrap());
+    assert!(
+      !backend_unchanged(&cfg, &session(OTHER_BACKEND, None), OPUS_POOL, OPUS_MEMBER).unwrap()
+    );
+    assert!(
+      !backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER)), FIXED, FIXED).unwrap()
+    );
   }
 
   #[test]
   fn a_member_change_inside_the_same_pool_is_a_change() {
     let cfg = config();
-    assert!(!backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER_TWO)), OPUS_POOL, OPUS_MEMBER).unwrap());
+    assert!(
+      !backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER_TWO)), OPUS_POOL, OPUS_MEMBER)
+        .unwrap()
+    );
   }
 
   #[test]
@@ -147,6 +166,9 @@ mod tests {
     assert!(backend_unchanged(&cfg, &session(OPUS_POOL, None), OPUS_POOL, OPUS_MEMBER).is_err());
 
     cfg.backends.pools = vec![pool(OPUS_POOL, &[OPUS_MEMBER_TWO])];
-    assert!(backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER)), OPUS_POOL, OPUS_MEMBER).is_err());
+    assert!(
+      backend_unchanged(&cfg, &session(OPUS_POOL, Some(OPUS_MEMBER)), OPUS_POOL, OPUS_MEMBER)
+        .is_err()
+    );
   }
 }

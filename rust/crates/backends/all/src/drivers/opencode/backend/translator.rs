@@ -8,13 +8,15 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::text_repr::value_str;
 use charliebot_services::backend::Translate;
 use charliebot_services::usage::{
-  SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT, SNAPSHOT_MODEL,
-  SNAPSHOT_OUTPUT_TOKENS, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
+  SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT,
+  SNAPSHOT_MODEL, SNAPSHOT_OUTPUT_TOKENS, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
 };
 
 use serde_json::{Map, Value, json};
 
-use crate::drivers::opencode::protocol::{self, error_text, object_or_empty, required_i64, required_string};
+use crate::drivers::opencode::protocol::{
+  self, error_text, object_or_empty, required_i64, required_string,
+};
 
 static UNHANDLED_TYPES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
@@ -86,7 +88,9 @@ impl OpenCodeTranslator {
       protocol::EXECUTION_INTERRUPTED => {
         self.terminal = Some(TurnTerminal::Interrupted);
         let reason = data.get("reason").map(value_str).unwrap_or_else(|| "None".to_string());
-        Ok(vec![event_builders::make_error_event(&format!("OpenCode execution interrupted (reason: {reason})"))])
+        Ok(vec![event_builders::make_error_event(&format!(
+          "OpenCode execution interrupted (reason: {reason})"
+        ))])
       }
       protocol::RELAY_ENDED => {
         self.terminal = Some(TurnTerminal::RelayEnded);
@@ -119,26 +123,40 @@ impl OpenCodeTranslator {
         Ok(if text.is_empty() { Vec::new() } else { vec![event_builders::make_text_event(text)] })
       }
       "session.reasoning.delta" => {
-        self
-          .streamed_parts
-          .insert((required_string(data, "assistantMessageID")?.to_string(), required_i64(data, "ordinal")?));
+        self.streamed_parts.insert((
+          required_string(data, "assistantMessageID")?.to_string(),
+          required_i64(data, "ordinal")?,
+        ));
         Ok(vec![json!({"type": event_types::THINKING, "content": required_string(data, "delta")?})])
       }
       "session.reasoning.ended" => {
-        let key = (required_string(data, "assistantMessageID")?.to_string(), required_i64(data, "ordinal")?);
+        let key = (
+          required_string(data, "assistantMessageID")?.to_string(),
+          required_i64(data, "ordinal")?,
+        );
         if self.streamed_parts.contains(&key) {
           return Ok(Vec::new());
         }
         let text = required_string(data, "text")?;
-        Ok(if text.is_empty() { Vec::new() } else { vec![json!({"type": event_types::THINKING, "content": text})] })
+        Ok(if text.is_empty() {
+          Vec::new()
+        } else {
+          vec![json!({"type": event_types::THINKING, "content": text})]
+        })
       }
       "session.tool.input.started" => {
-        self.tool_names.insert(required_string(data, "id")?.to_string(), required_string(data, "name")?.to_string());
+        self.tool_names.insert(
+          required_string(data, "id")?.to_string(),
+          required_string(data, "name")?.to_string(),
+        );
         Ok(Vec::new())
       }
       "session.tool.called" => {
         let id = required_string(data, "id")?;
-        let name = self.tool_names.get(id).context(format!("OpenCode tool call {id} arrived without a tool name"))?;
+        let name = self
+          .tool_names
+          .get(id)
+          .context(format!("OpenCode tool call {id} arrived without a tool name"))?;
         Ok(vec![json!({
           "type": event_types::ASSISTANT,
           "message": {"content": [{
@@ -151,8 +169,10 @@ impl OpenCodeTranslator {
       }
       "session.tool.success" => {
         let id = required_string(data, "id")?;
-        let parts =
-          data.get("content").and_then(Value::as_array).context("OpenCode tool success has no content array")?;
+        let parts = data
+          .get("content")
+          .and_then(Value::as_array)
+          .context("OpenCode tool success has no content array")?;
         let mut content = Vec::new();
         for part in parts {
           if part.get("type").and_then(Value::as_str) == Some("text") {
@@ -162,7 +182,9 @@ impl OpenCodeTranslator {
             content.push(part.get("name").map(value_str).unwrap_or(mime.to_string()));
           }
         }
-        Ok(vec![json!({"type": event_types::TOOL_RESULT, event_types::TOOL_USE_ID: id, "content": content.join("\n")})])
+        Ok(vec![
+          json!({"type": event_types::TOOL_RESULT, event_types::TOOL_USE_ID: id, "content": content.join("\n")}),
+        ])
       }
       "session.tool.failed" => Ok(vec![json!({
         "type": event_types::TOOL_RESULT,
@@ -174,9 +196,15 @@ impl OpenCodeTranslator {
         Ok(Vec::new())
       }
       "session.compaction.started" => {
-        let pre_tokens =
-          self.last_step_tokens.as_ref().and_then(|tokens| tokens.get(SNAPSHOT_INPUT_TOKENS)).and_then(Value::as_i64);
-        Ok(vec![event_builders::make_compact_boundary_event(required_string(data, "reason")?, pre_tokens)])
+        let pre_tokens = self
+          .last_step_tokens
+          .as_ref()
+          .and_then(|tokens| tokens.get(SNAPSHOT_INPUT_TOKENS))
+          .and_then(Value::as_i64);
+        Ok(vec![event_builders::make_compact_boundary_event(
+          required_string(data, "reason")?,
+          pre_tokens,
+        )])
       }
       "session.compaction.ended" => {
         self.accumulate_usage(data)?;
@@ -249,13 +277,22 @@ impl OpenCodeTranslator {
   }
 
   fn accumulate_usage(&mut self, data: &Map<String, Value>) -> anyhow::Result<()> {
-    let tokens = data.get("tokens").and_then(Value::as_object).context("OpenCode usage event has no tokens object")?;
-    let cache = tokens.get("cache").and_then(Value::as_object).context("OpenCode usage event has no cache object")?;
+    let tokens = data
+      .get("tokens")
+      .and_then(Value::as_object)
+      .context("OpenCode usage event has no tokens object")?;
+    let cache = tokens
+      .get("cache")
+      .and_then(Value::as_object)
+      .context("OpenCode usage event has no cache object")?;
     let input = required_i64(tokens, "input")?;
     let output = required_i64(tokens, "output")?;
     let cache_read = required_i64(cache, "read")?;
     let cache_write = required_i64(cache, "write")?;
-    let cost = data.get("cost").and_then(Value::as_f64).context("OpenCode usage event has no numeric cost")?;
+    let cost = data
+      .get("cost")
+      .and_then(Value::as_f64)
+      .context("OpenCode usage event has no numeric cost")?;
     self.usage_input += input;
     self.usage_output += output;
     self.usage_cache_read += cache_read;
@@ -288,7 +325,8 @@ impl OpenCodeTranslator {
       snapshot,
     );
     // The run's final answer is the text of its last assistant message; null when the run had no text.
-    result["result"] = json!(self.last_message_id.as_ref().and_then(|id| self.message_text.get(id)));
+    result["result"] =
+      json!(self.last_message_id.as_ref().and_then(|id| self.message_text.get(id)));
     result
   }
 

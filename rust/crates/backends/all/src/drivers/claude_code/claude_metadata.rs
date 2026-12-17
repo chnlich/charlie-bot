@@ -9,7 +9,10 @@ pub fn account_of(meta: &SessionMetadata) -> Option<String> {
 }
 
 pub fn set_account(meta: &mut SessionMetadata, label: Option<&str>) {
-  meta.set_extra(CLAUDE_ACCOUNT_FIELD, label.map_or(Value::Null, |value| Value::String(value.to_string())));
+  meta.set_extra(
+    CLAUDE_ACCOUNT_FIELD,
+    label.map_or(Value::Null, |value| Value::String(value.to_string())),
+  );
 }
 
 pub fn session_id_of(thread: &ThreadMetadata) -> Option<String> {

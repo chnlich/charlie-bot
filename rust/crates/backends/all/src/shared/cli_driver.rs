@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_services::backend::{AgentBackend, Env, FinalStdoutOutcome, RetryAfter, Translate, TransportKind};
+use charliebot_services::backend::{
+  AgentBackend, Env, FinalStdoutOutcome, RetryAfter, Translate, TransportKind,
+};
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -209,7 +211,12 @@ impl<D: CliDriver> AgentBackend for CliBackend<D> {
     self.driver.accept_uploads(uploaded_files)
   }
 
-  fn finish_final_stdout(&mut self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
+  fn finish_final_stdout(
+    &mut self,
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+  ) -> FinalStdoutOutcome {
     self.driver.finish_final_stdout(self.transport_dir.as_deref(), stdout, stderr, exit_code)
   }
 

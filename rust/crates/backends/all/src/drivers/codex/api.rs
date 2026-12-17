@@ -39,7 +39,9 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Resu
         review_image_reads: ReviewImageReads::ViewImage,
         restart_reattach: true,
         family_prefix: Some("codex"),
-        compact_hint: Some("codex only compacts automatically — tune model_auto_compact_token_limit"),
+        compact_hint: Some(
+          "codex only compacts automatically — tune model_auto_compact_token_limit",
+        ),
         ..default_traits(ResumeStyle::NativeId)
       },
       option_model: |fields| options::parse(fields).map(|_| ()),
@@ -48,7 +50,9 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Resu
       lifecycle: None,
       translate_fallback: false,
       account_provider: Some(Arc::new(SingleLoginProvider::new(CodexLogin::new(sessions_dir)))),
-      usage_resolver: Some(Arc::new(move |usage_host| resolver::usage_resolver(codex_home_dir.clone(), usage_host))),
+      usage_resolver: Some(Arc::new(move |usage_host| {
+        resolver::usage_resolver(codex_home_dir.clone(), usage_host)
+      })),
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
         id_prefixes: &["codex-"],

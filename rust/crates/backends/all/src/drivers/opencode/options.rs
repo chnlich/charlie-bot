@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 
 use anyhow::bail;
-use charliebot_core::config::{BackendOption, EXTRA_BODY_KEY, OptionField, OptionFieldDefault, PROXY_URL_KEY};
+use charliebot_core::config::{
+  BackendOption, EXTRA_BODY_KEY, OptionField, OptionFieldDefault, PROXY_URL_KEY,
+};
 use charliebot_core::text_repr;
 use charliebot_services::option_model::{self, UnknownOptionFieldStyle};
 
@@ -36,15 +38,26 @@ pub struct OpenCodeOption {
 
 impl OpenCodeOption {
   pub fn from_fields(fields: &Mapping) -> Result<Self, String> {
-    option_model::validate_field_names(fields, SCHEMA, "opencode", UnknownOptionFieldStyle::Unsupported)?;
+    option_model::validate_field_names(
+      fields,
+      SCHEMA,
+      "opencode",
+      UnknownOptionFieldStyle::Unsupported,
+    )?;
     let proxy_url = option_model::optional_text(fields, "opencode", PROXY_URL_KEY)?;
     let context_limit = match fields.get(CONTEXT_LIMIT) {
       None | Some(Value::Null) => None,
       Some(Value::Number(value)) => match value.as_u64() {
         Some(limit) if limit > 0 => Some(limit),
-        _ => return Err("opencode option context_limit must be an integer greater than 0".to_string()),
+        _ => {
+          return Err(
+            "opencode option context_limit must be an integer greater than 0".to_string(),
+          );
+        }
       },
-      Some(_) => return Err("opencode option context_limit must be an integer greater than 0".to_string()),
+      Some(_) => {
+        return Err("opencode option context_limit must be an integer greater than 0".to_string());
+      }
     };
     let extra_body = shared_options::extra_body(fields, "opencode")?;
     Ok(Self { proxy_url, context_limit, extra_body })
@@ -68,7 +81,8 @@ pub fn model_overrides_config(options: &[BackendOption]) -> anyhow::Result<Map<S
     let Some((provider, model)) = option.model.split_once('/') else {
       bail!("backend '{}' model {:?} must name a provider and a model", option.id, option.model);
     };
-    let provider_entry = providers.entry(provider.to_string()).or_insert_with(|| json!({"models": {}}));
+    let provider_entry =
+      providers.entry(provider.to_string()).or_insert_with(|| json!({"models": {}}));
     let models = provider_entry
       .get_mut("models")
       .and_then(JsonValue::as_object_mut)
@@ -129,18 +143,32 @@ mod tests {
   const MODEL: &str = "fakeprov/fake-model";
 
   fn option(id: &str, model: &str, type_fields: &str) -> BackendOption {
-    BackendOption { type_fields: fixture_fields(type_fields), ..backend_option(id, "opencode", model, None) }
+    BackendOption {
+      type_fields: fixture_fields(type_fields),
+      ..backend_option(id, "opencode", model, None)
+    }
   }
 
   #[test]
   fn option_model_accepts_proxy_url_and_rejects_other_fields() {
     assert_eq!(
-      OpenCodeOption::from_fields(&fixture_fields("proxy_url: http://proxy.test:8080\n")).unwrap().proxy_url,
+      OpenCodeOption::from_fields(&fixture_fields("proxy_url: http://proxy.test:8080\n"))
+        .unwrap()
+        .proxy_url,
       Some("http://proxy.test:8080".to_string())
     );
-    assert_eq!(OpenCodeOption::from_fields(&fixture_fields("proxy_url: null\n")).unwrap(), OpenCodeOption::default());
-    assert!(OpenCodeOption::from_fields(&fixture_fields("other: value\n")).unwrap_err().contains("other"));
-    assert!(OpenCodeOption::from_fields(&fixture_fields("proxy_url: 4\n")).unwrap_err().contains("proxy_url"));
+    assert_eq!(
+      OpenCodeOption::from_fields(&fixture_fields("proxy_url: null\n")).unwrap(),
+      OpenCodeOption::default()
+    );
+    assert!(
+      OpenCodeOption::from_fields(&fixture_fields("other: value\n")).unwrap_err().contains("other")
+    );
+    assert!(
+      OpenCodeOption::from_fields(&fixture_fields("proxy_url: 4\n"))
+        .unwrap_err()
+        .contains("proxy_url")
+    );
   }
 
   #[test]
@@ -162,10 +190,17 @@ mod tests {
       type_fields: Mapping::new(),
       visible: true,
     };
-    assert_eq!(model_overrides_config(&[other.clone(), option("oc", "provider/org/model", "{}")]).unwrap(), Map::new());
+    assert_eq!(
+      model_overrides_config(&[other.clone(), option("oc", "provider/org/model", "{}")]).unwrap(),
+      Map::new()
+    );
     assert_eq!(
       JsonValue::Object(
-        model_overrides_config(&[other, option("oc", "provider/org/model", "context_limit: 420000\n")]).unwrap()
+        model_overrides_config(&[
+          other,
+          option("oc", "provider/org/model", "context_limit: 420000\n")
+        ])
+        .unwrap()
       ),
       json!({"providers": {"provider": {"models": {"org/model": {"limit": {"context": 420000}}}}}})
     );
@@ -189,7 +224,8 @@ mod tests {
 
   #[test]
   fn model_overrides_config_carries_extra_body_at_the_model_body_key() {
-    let option = option("oc", MODEL, "extra_body:\n  cache:\n    no-store: true\n    no-cache: true\n");
+    let option =
+      option("oc", MODEL, "extra_body:\n  cache:\n    no-store: true\n    no-cache: true\n");
     let config = model_overrides_config(&[option]).unwrap();
     assert_eq!(
       config["providers"]["fakeprov"]["models"]["fake-model"]["body"],
@@ -200,7 +236,8 @@ mod tests {
   #[test]
   fn model_overrides_config_keeps_context_and_extra_body_of_two_options_on_one_model() {
     let limited = option("limited", MODEL, "context_limit: 420000\n");
-    let cached = option("cached", MODEL, "extra_body:\n  cache:\n    no-store: true\n    no-cache: true\n");
+    let cached =
+      option("cached", MODEL, "extra_body:\n  cache:\n    no-store: true\n    no-cache: true\n");
     let config = model_overrides_config(&[limited, cached]).unwrap();
     assert_eq!(
       config["providers"]["fakeprov"]["models"]["fake-model"],

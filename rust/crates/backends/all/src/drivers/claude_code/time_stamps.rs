@@ -8,7 +8,8 @@ use time::{Duration, OffsetDateTime};
 pub(super) fn unix_seconds(value: f64) -> UtcDateTime {
   let seconds = value.floor() as i64;
   let nanos = ((value - seconds as f64) * 1_000_000_000.0) as i64;
-  let datetime = OffsetDateTime::from_unix_timestamp(seconds).expect("rate-limit reset timestamp is in range")
+  let datetime = OffsetDateTime::from_unix_timestamp(seconds)
+    .expect("rate-limit reset timestamp is in range")
     + Duration::nanoseconds(nanos);
   to_utc_datetime(datetime)
 }

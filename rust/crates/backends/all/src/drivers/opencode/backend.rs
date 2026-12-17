@@ -25,8 +25,9 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::text_repr::value_str;
 use charliebot_services::backend::{
-  AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, BackendFactory, BackendLifecycle, Env, LaunchArgs, ServeProcessSpec,
-  ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, Translate, TransportKind,
+  AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, BackendFactory, BackendLifecycle, Env, LaunchArgs,
+  ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, Translate,
+  TransportKind,
 };
 use futures_util::future::BoxFuture;
 use reqwest::{Method, StatusCode};
@@ -94,7 +95,12 @@ impl OpenCodeBackend {
       pool: Arc::clone(&self.pool),
       instructions_content: self.launch.instructions_content.clone(),
       instructions_file: self.launch.instructions_file.clone(),
-      resume_session_id: self.launch.resume_session_id.as_ref().filter(|id| !id.is_empty()).cloned(),
+      resume_session_id: self
+        .launch
+        .resume_session_id
+        .as_ref()
+        .filter(|id| !id.is_empty())
+        .cloned(),
     })
   }
 
@@ -138,7 +144,11 @@ impl AgentBackend for OpenCodeBackend {
       .expect("opencode run plan map is not poisoned")
       .insert(id.clone(), self.run_plan());
     let executable = std::env::current_exe()?;
-    Ok(vec![executable.to_string_lossy().into_owned(), relay::RELAY_ARG.to_string(), format!("{RUN_PLAN_MARKER}{id}")])
+    Ok(vec![
+      executable.to_string_lossy().into_owned(),
+      relay::RELAY_ARG.to_string(),
+      format!("{RUN_PLAN_MARKER}{id}"),
+    ])
   }
 
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
@@ -234,7 +244,9 @@ pub(crate) struct OpenCodeRunPlan {
 
 pub(crate) fn take_run_plan(command: &[String]) -> anyhow::Result<Arc<OpenCodeRunPlan>> {
   let marker = command.get(2).context("the opencode serve command has no run plan")?;
-  let id = marker.strip_prefix(RUN_PLAN_MARKER).context("the opencode serve command has an invalid run plan")?;
+  let id = marker
+    .strip_prefix(RUN_PLAN_MARKER)
+    .context("the opencode serve command has an invalid run plan")?;
   RUN_PLANS
     .get_or_init(|| Mutex::new(HashMap::new()))
     .lock()
@@ -275,7 +287,11 @@ struct OpenCodeTurn {
 }
 
 impl ServeTurn for OpenCodeTurn {
-  fn identity_process(&self, command: &[String], run_directory: &Path) -> anyhow::Result<Option<ServeProcessSpec>> {
+  fn identity_process(
+    &self,
+    command: &[String],
+    run_directory: &Path,
+  ) -> anyhow::Result<Option<ServeProcessSpec>> {
     match fs::remove_file(run_directory.join(relay::TURN_RECORD_NAME)) {
       Ok(()) => {}
       Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -301,8 +317,11 @@ impl ServeTurn for OpenCodeTurn {
       (protocol::PARENT_START_VAR.to_string(), parent_start.clone()),
     ]);
     #[cfg(test)]
-    let args =
-      vec!["--exact".into(), "drivers::opencode::backend_tests::relay_subprocess_entry".into(), "--ignored".into()];
+    let args = vec![
+      "--exact".into(),
+      "drivers::opencode::backend_tests::relay_subprocess_entry".into(),
+      "--ignored".into(),
+    ];
     #[cfg(not(test))]
     let args = vec![
       relay::RELAY_ARG.into(),
@@ -314,21 +333,32 @@ impl ServeTurn for OpenCodeTurn {
     {
       env.insert("CHARLIEBOT_OPENCODE_RELAY_TEST".to_string(), "1".to_string());
     }
-    Ok(Some(ServeProcessSpec { program: program.clone().into(), args, env: std::mem::take(&mut env) }))
+    Ok(Some(ServeProcessSpec {
+      program: program.clone().into(),
+      args,
+      env: std::mem::take(&mut env),
+    }))
   }
 
-  fn run(self: Box<Self>, args: ServeTurnArgs) -> BoxFuture<'static, anyhow::Result<ServeTurnResult>> {
+  fn run(
+    self: Box<Self>,
+    args: ServeTurnArgs,
+  ) -> BoxFuture<'static, anyhow::Result<ServeTurnResult>> {
     Box::pin(run_turn(self.plan, args))
   }
 }
 
-pub(crate) async fn run_turn(plan: Arc<OpenCodeRunPlan>, mut args: ServeTurnArgs) -> anyhow::Result<ServeTurnResult> {
+pub(crate) async fn run_turn(
+  plan: Arc<OpenCodeRunPlan>,
+  mut args: ServeTurnArgs,
+) -> anyhow::Result<ServeTurnResult> {
   let server = plan.pool.server_for(plan.proxy_url.clone());
   let mut turn: Option<Arc<Turn>> = None;
   let mut unregistered_claim: Option<String> = None;
   let mut failed = false;
   let mut succeeded = false;
-  let body_result = run_turn_body(&plan, &server, &mut args, &mut turn, &mut unregistered_claim).await;
+  let body_result =
+    run_turn_body(&plan, &server, &mut args, &mut turn, &mut unregistered_claim).await;
   let mut result = match body_result {
     Ok(true) => {
       succeeded = true;
@@ -342,20 +372,29 @@ pub(crate) async fn run_turn(plan: Arc<OpenCodeRunPlan>, mut args: ServeTurnArgs
     Err(RunError::Backend(error)) => {
       failed = true;
       let detail = error.to_string();
-      emit(&args.on_event, event_builders::make_error_event(&format!("OpenCode backend failed: {detail}")))
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))
+      emit(
+        &args.on_event,
+        event_builders::make_error_event(&format!("OpenCode backend failed: {detail}")),
+      )
+      .await
+      .map_err(|error| anyhow::anyhow!(error.to_string()))
     }
     Err(RunError::Event(error)) => Err(error),
   };
   let turn_end = if let Some(turn) = turn { turn.finish().await } else { Ok(()) };
-  let claim_release =
-    if let Some(directory) = unregistered_claim { server.release_claim(&directory).await } else { Ok(()) };
+  let claim_release = if let Some(directory) = unregistered_claim {
+    server.release_claim(&directory).await
+  } else {
+    Ok(())
+  };
   if let Err(error) = turn_end.and(claim_release) {
     tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_turn_end_failed");
     failed = true;
-    if let Err(event_error) =
-      emit(&args.on_event, event_builders::make_error_event(&format!("OpenCode backend failed: {error}"))).await
+    if let Err(event_error) = emit(
+      &args.on_event,
+      event_builders::make_error_event(&format!("OpenCode backend failed: {error}")),
+    )
+    .await
       && result.is_ok()
     {
       result = Err(anyhow::anyhow!(event_error.to_string()));
@@ -383,24 +422,37 @@ async fn run_turn_body(
   server.claim(&directory).await;
   *unregistered_claim = Some(directory.clone());
   await_or_exit(server.ensure_running(), &mut args.exit).await?.map_err(RunError::Backend)?;
-  let session_id =
-    await_or_exit(open_session(plan, server, &args.cwd), &mut args.exit).await?.map_err(RunError::Backend)?;
-  let current = server.register_relay_claimed(&session_id, &directory, args.process_id).map_err(RunError::Backend)?;
+  let session_id = await_or_exit(open_session(plan, server, &args.cwd), &mut args.exit)
+    .await?
+    .map_err(RunError::Backend)?;
+  let current = server
+    .register_relay_claimed(&session_id, &directory, args.process_id)
+    .map_err(RunError::Backend)?;
   *unregistered_claim = None;
   *turn = Some(Arc::clone(&current));
-  emit(&args.on_event, json!({"type": event_types::SESSION_ATTACHED, "session_id": session_id})).await?;
-  let model_limit = match await_or_exit(fetch_model_limit(plan, server, &args.cwd), &mut args.exit).await? {
+  emit(&args.on_event, json!({"type": event_types::SESSION_ATTACHED, "session_id": session_id}))
+    .await?;
+  let model_limit = match await_or_exit(fetch_model_limit(plan, server, &args.cwd), &mut args.exit)
+    .await?
+  {
     Ok(limit) => limit,
     Err(error) => {
       tracing::warn!(target: AGENTS_LOG_TARGET, model = %plan.model, error = %error, "opencode_context_catalog_unavailable");
       None
     }
   };
-  await_or_exit(server.wait_interrupts_settled(&session_id), &mut args.exit).await?.map_err(RunError::Backend)?;
-  await_or_exit(put_environment(plan, server, &session_id, &args.env, args.cgroup_path.as_deref()), &mut args.exit)
+  await_or_exit(server.wait_interrupts_settled(&session_id), &mut args.exit)
     .await?
     .map_err(RunError::Backend)?;
-  if plan.instructions_file.is_none() && plan.instructions_content.as_ref().is_some_and(|content| !content.is_empty()) {
+  await_or_exit(
+    put_environment(plan, server, &session_id, &args.env, args.cgroup_path.as_deref()),
+    &mut args.exit,
+  )
+  .await?
+  .map_err(RunError::Backend)?;
+  if plan.instructions_file.is_none()
+    && plan.instructions_content.as_ref().is_some_and(|content| !content.is_empty())
+  {
     await_or_exit(reload_locations(server), &mut args.exit).await?.map_err(RunError::Backend)?;
   }
   let prompt = effective_prompt(plan, &args.prompt);
@@ -418,7 +470,8 @@ async fn run_turn_body(
   )
   .map_err(RunError::Backend)?;
 
-  let translator = Arc::new(Mutex::new(OpenCodeTranslator::with_model_limit(plan.model.clone(), model_limit)));
+  let translator =
+    Arc::new(Mutex::new(OpenCodeTranslator::with_model_limit(plan.model.clone(), model_limit)));
   let callback_failure = Arc::new(Mutex::new(None));
   let translate_state = Arc::clone(&translator);
   let event_state = Arc::clone(&translator);
@@ -431,7 +484,10 @@ async fn run_turn_body(
     &args.raw_log,
     move |event| {
       reject_permission(&event)?;
-      translate_state.lock().expect("OpenCode translator mutex is not poisoned").translate_event(&event)
+      translate_state
+        .lock()
+        .expect("OpenCode translator mutex is not poisoned")
+        .translate_event(&event)
     },
     move |event| {
       let handler = handler.clone();
@@ -453,10 +509,9 @@ async fn run_turn_body(
           object.insert("content".to_string(), json!(message));
         }
         if event.get("type").and_then(Value::as_str) == Some(event_types::ERROR)
-          && event
-            .get("message")
-            .and_then(Value::as_str)
-            .is_some_and(|message| message.starts_with("OpenCode execution interrupted (reason: user)"))
+          && event.get("message").and_then(Value::as_str).is_some_and(|message| {
+            message.starts_with("OpenCode execution interrupted (reason: user)")
+          })
         {
           wait_turn_process(&mut relay_exit).await;
           if process_exit_code(&relay_exit) == Some(-libc::SIGTERM) {
@@ -479,17 +534,24 @@ async fn run_turn_body(
     follow::TAIL_POLL_INTERVAL,
   )
   .await;
-  if let Some(error) = callback_failure.lock().expect("OpenCode event callback mutex is not poisoned").take() {
+  if let Some(error) =
+    callback_failure.lock().expect("OpenCode event callback mutex is not poisoned").take()
+  {
     return Err(RunError::Event(error));
   }
   let summary = follow_result.map_err(RunError::Backend)?;
-  let status = event_state.lock().expect("OpenCode translator mutex is not poisoned").terminal_status();
-  if status == Some(TurnTerminal::Interrupted) && process_exit_code(&args.exit) == Some(-libc::SIGTERM) {
+  let status =
+    event_state.lock().expect("OpenCode translator mutex is not poisoned").terminal_status();
+  if status == Some(TurnTerminal::Interrupted)
+    && process_exit_code(&args.exit) == Some(-libc::SIGTERM)
+  {
     return Err(RunError::TurnExited);
   }
   match (summary.saw_result, status) {
     (true, Some(TurnTerminal::Succeeded)) => Ok(true),
-    (_, Some(TurnTerminal::Failed | TurnTerminal::Interrupted | TurnTerminal::RelayEnded)) => Ok(false),
+    (_, Some(TurnTerminal::Failed | TurnTerminal::Interrupted | TurnTerminal::RelayEnded)) => {
+      Ok(false)
+    }
     _ => Err(RunError::Backend(anyhow::anyhow!("OpenCode relay exited without a terminal event"))),
   }
 }
@@ -557,9 +619,14 @@ fn process_exit_code(exit: &Receiver<Option<Result<i32, String>>>) -> Option<i32
   }
 }
 
-async fn open_session(plan: &OpenCodeRunPlan, server: &OpenCodeServer, cwd: &Path) -> anyhow::Result<String> {
+async fn open_session(
+  plan: &OpenCodeRunPlan,
+  server: &OpenCodeServer,
+  cwd: &Path,
+) -> anyhow::Result<String> {
   if let Some(session_id) = &plan.resume_session_id {
-    let response = server.client_request(Method::GET, &format!("/api/session/{session_id}"))?.send().await?;
+    let response =
+      server.client_request(Method::GET, &format!("/api/session/{session_id}"))?.send().await?;
     if response.status() == StatusCode::NOT_FOUND {
       bail!(
         "OpenCode session {session_id} is not in the opencode store at {}; the turn does not create a replacement session",
@@ -606,7 +673,11 @@ async fn fetch_model_limit(
   Ok(None)
 }
 
-pub(super) fn extract_model_limit(payload: &Value, provider_id: &str, model_id: &str) -> Option<Map<String, Value>> {
+pub(super) fn extract_model_limit(
+  payload: &Value,
+  provider_id: &str,
+  model_id: &str,
+) -> Option<Map<String, Value>> {
   let models = payload.get("data")?.as_array()?;
   models.iter().find_map(|model| {
     (model.get("providerID")?.as_str()? == provider_id && model.get("id")?.as_str()? == model_id)
@@ -633,7 +704,10 @@ async fn put_environment(
   if let Some(cgroup) = cgroup {
     variables.insert("BASH_ENV".to_string(), join_script.display().to_string());
     variables.insert(SESSION_CGROUP_ENV.to_string(), cgroup.display().to_string());
-    variables.insert("CHARLIEBOT_SESSION_OOM_SCORE_ADJ".to_string(), SESSION_CGROUP_OOM_SCORE_ADJ.to_string());
+    variables.insert(
+      "CHARLIEBOT_SESSION_OOM_SCORE_ADJ".to_string(),
+      SESSION_CGROUP_OOM_SCORE_ADJ.to_string(),
+    );
   }
   let response = server
     .client_request(Method::PUT, &format!("/api/session/{session_id}/environment"))?

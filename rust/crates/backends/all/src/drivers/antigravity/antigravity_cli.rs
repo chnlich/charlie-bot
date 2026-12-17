@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, bail};
 use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
 use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionStart};
-use charliebot_agents::cli_base::{SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys};
+use charliebot_agents::cli_base::{
+  SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys,
+};
 use charliebot_agents::foreground::agy_hooks::{agy_hooks_path, ensure_cap_hook};
 use charliebot_services::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
@@ -35,7 +37,12 @@ pub struct AntigravityBackend {
 
 impl AntigravityBackend {
   /// The backend of one launch. A launch with no Run id has no mid-turn offers, and its state binds to no Run.
-  pub fn from_launch(agy_bin: String, user_local_bin: String, model: &str, launch: LaunchArgs) -> anyhow::Result<Self> {
+  pub fn from_launch(
+    agy_bin: String,
+    user_local_bin: String,
+    model: &str,
+    launch: LaunchArgs,
+  ) -> anyhow::Result<Self> {
     let midturn_run_id = match launch.backend_kwargs.get(RUN_ID_KWARG) {
       None | Some(Value::Null) => None,
       Some(Value::String(run_id)) => Some(run_id.clone()).filter(|run_id| !run_id.is_empty()),
@@ -59,7 +66,8 @@ impl AntigravityBackend {
 
   /// The ACP command: `agy acp` with the permission flag that the turn's tool calls need, then the configured flags.
   fn argv(&self) -> Vec<String> {
-    let mut command = vec![self.agy_bin.clone(), "acp".to_string(), SKIP_PERMISSIONS_FLAG.to_string()];
+    let mut command =
+      vec![self.agy_bin.clone(), "acp".to_string(), SKIP_PERMISSIONS_FLAG.to_string()];
     command.extend(self.extra_flags.iter().cloned());
     command
   }
@@ -129,7 +137,9 @@ impl CliDriver for AntigravityBackend {
     let state = Arc::clone(&self.midturn);
     let prompt = prompt.to_string();
     Some(Box::pin(async move {
-      handshake::run(stdin.as_mut(), &raw_path, &exited, &session, &spec).await.context("the agy ACP handshake")?;
+      handshake::run(stdin.as_mut(), &raw_path, &exited, &session, &spec)
+        .await
+        .context("the agy ACP handshake")?;
       state.write_prompt(stdin, exited, &prompt).await
     }))
   }
@@ -153,20 +163,28 @@ mod tests {
   use super::*;
 
   fn backend(launch: LaunchArgs) -> AntigravityBackend {
-    AntigravityBackend::from_launch("/opt/agy".to_string(), "/home/u/.local/bin".to_string(), "m", launch).unwrap()
+    AntigravityBackend::from_launch(
+      "/opt/agy".to_string(),
+      "/home/u/.local/bin".to_string(),
+      "m",
+      launch,
+    )
+    .unwrap()
   }
 
   #[test]
   fn the_turn_runs_agy_acp_with_the_permission_flag_and_no_prompt_argument() {
-    let argv = backend(LaunchArgs { extra_flags: vec!["--verbose".to_string()], ..LaunchArgs::default() })
-      .command("hello", None)
-      .unwrap();
+    let argv =
+      backend(LaunchArgs { extra_flags: vec!["--verbose".to_string()], ..LaunchArgs::default() })
+        .command("hello", None)
+        .unwrap();
     assert_eq!(argv, ["/opt/agy", "acp", SKIP_PERMISSIONS_FLAG, "--verbose"]);
   }
 
   #[test]
   fn the_initial_prompt_is_framed_for_stdin() {
-    let launch = LaunchArgs { instructions_content: Some("Be brief.".to_string()), ..LaunchArgs::default() };
+    let launch =
+      LaunchArgs { instructions_content: Some("Be brief.".to_string()), ..LaunchArgs::default() };
     let framed = backend(launch).stdin_prompt("hello").unwrap();
     assert!(framed.ends_with("hello"), "{framed}");
     assert!(framed.contains("Be brief."), "{framed}");
@@ -176,7 +194,10 @@ mod tests {
   fn a_run_without_a_run_id_takes_no_offers_and_a_run_id_names_the_process() {
     assert_eq!(backend(LaunchArgs::default()).midturn_run_id(), None);
     let launch = LaunchArgs {
-      backend_kwargs: serde_json::Map::from_iter([(RUN_ID_KWARG.to_string(), Value::from("run-1"))]),
+      backend_kwargs: serde_json::Map::from_iter([(
+        RUN_ID_KWARG.to_string(),
+        Value::from("run-1"),
+      )]),
       ..LaunchArgs::default()
     };
     assert_eq!(backend(launch).midturn_run_id().as_deref(), Some("run-1"));
@@ -184,8 +205,10 @@ mod tests {
 
   #[test]
   fn the_child_env_loses_the_google_keys_and_gains_the_user_local_bin() {
-    let env =
-      Env::from([("GOOGLE_API_KEY".to_string(), "k".to_string()), ("PATH".to_string(), "/usr/bin".to_string())]);
+    let env = Env::from([
+      ("GOOGLE_API_KEY".to_string(), "k".to_string()),
+      ("PATH".to_string(), "/usr/bin".to_string()),
+    ]);
     let env = backend(LaunchArgs::default()).launch_env(env);
     assert!(!env.contains_key("GOOGLE_API_KEY"));
     assert!(env["PATH"].starts_with("/home/u/.local/bin"), "{}", env["PATH"]);

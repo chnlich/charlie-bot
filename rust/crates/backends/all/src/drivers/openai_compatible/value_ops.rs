@@ -3,8 +3,8 @@
 //! `serde_json` produced, and each error carries the text the route reports.
 
 use charliebot_core::text_repr::{
-  INDEX_ERROR, LIST_INDEX_OUT_OF_RANGE, STRING_INDEX_OUT_OF_RANGE, is_truthy, no_attribute, not_iterable,
-  not_subscriptable, type_name,
+  INDEX_ERROR, LIST_INDEX_OUT_OF_RANGE, STRING_INDEX_OUT_OF_RANGE, is_truthy, no_attribute,
+  not_iterable, not_subscriptable, type_name,
 };
 use serde_json::{Map, Value};
 
@@ -40,7 +40,12 @@ pub fn get<'a>(value: &'a Value, key: &str) -> ValueResult<Option<&'a Value>> {
 
 /// The member `key` when it is truthy, else an empty object. Used where a translation reads an optional object.
 pub fn get_or_empty(value: &Value, key: &str) -> ValueResult<Value> {
-  Ok(get(value, key)?.filter(|member| is_truthy(member)).cloned().unwrap_or_else(|| Value::Object(Map::new())))
+  Ok(
+    get(value, key)?
+      .filter(|member| is_truthy(member))
+      .cloned()
+      .unwrap_or_else(|| Value::Object(Map::new())),
+  )
 }
 
 /// The items of a value: a list yields its items, an object its keys, a string its characters, and other values raise.
@@ -48,7 +53,9 @@ pub fn iterate(value: &Value) -> ValueResult<Vec<Value>> {
   match value {
     Value::Array(items) => Ok(items.clone()),
     Value::Object(members) => Ok(members.keys().map(|key| Value::String(key.clone())).collect()),
-    Value::String(text) => Ok(text.chars().map(|character| Value::String(character.to_string())).collect()),
+    Value::String(text) => {
+      Ok(text.chars().map(|character| Value::String(character.to_string())).collect())
+    }
     other => raised("TypeError", not_iterable(type_name(other))),
   }
 }
@@ -104,10 +111,13 @@ mod tests {
 
   #[test]
   fn truthiness_follows_value_rules() {
-    for falsy in [json!(null), json!(false), json!(0), json!(0.0), json!(""), json!([]), json!({})] {
+    for falsy in [json!(null), json!(false), json!(0), json!(0.0), json!(""), json!([]), json!({})]
+    {
       assert!(!is_truthy(&falsy), "{falsy} is falsy");
     }
-    for truthy_value in [json!(true), json!(1), json!(-1), json!("0"), json!([0]), json!({"k": null})] {
+    for truthy_value in
+      [json!(true), json!(1), json!(-1), json!("0"), json!([0]), json!({"k": null})]
+    {
       assert!(is_truthy(&truthy_value), "{truthy_value} is truthy");
     }
   }
@@ -116,13 +126,19 @@ mod tests {
   fn misuses_raise_the_exception_class() {
     assert_eq!(
       get(&json!([1]), "k").unwrap_err(),
-      Fault::Raised { kind: "AttributeError", message: "'list' object has no attribute 'get'".to_string() }
+      Fault::Raised {
+        kind: "AttributeError",
+        message: "'list' object has no attribute 'get'".to_string()
+      }
     );
     assert_eq!(
       iterate(&json!(5)).unwrap_err(),
       Fault::Raised { kind: "TypeError", message: "'int' object is not iterable".to_string() }
     );
     assert_eq!(iterate(&json!("ab")).unwrap(), vec![json!("a"), json!("b")]);
-    assert_eq!(first_item(&json!({"0": 1})).unwrap_err(), Fault::Raised { kind: "KeyError", message: "0".into() });
+    assert_eq!(
+      first_item(&json!({"0": 1})).unwrap_err(),
+      Fault::Raised { kind: "KeyError", message: "0".into() }
+    );
   }
 }

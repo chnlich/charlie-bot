@@ -9,14 +9,18 @@ use anyhow::{Context, bail};
 use charliebot_core::paths;
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
 use charliebot_core::text_repr::float_repr;
-use charliebot_services::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind};
+use charliebot_services::backend::{
+  AGENTS_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind,
+};
 use serde_json::Value;
 
 use super::flags;
 use super::options::CharlieCodeOption;
 use super::translate::CharlieCodeTranslator;
 use crate::shared::cli_driver::{CliDriver, resolve_binary};
-use charliebot_agents::cli_base::{CliHost, apply_proxy_env, image_mime, prepend_path_dir, str_field};
+use charliebot_agents::cli_base::{
+  CliHost, apply_proxy_env, image_mime, prepend_path_dir, str_field,
+};
 
 /// The child env name that carries the configured API key.
 pub const API_KEY_ENV: &str = "CHARLIE_CODE_API_KEY";
@@ -99,8 +103,8 @@ impl CharlieCodeBackend {
   /// The command. It first writes the bare prompt to `task.md`, which the flags name, so the prompt carries no
   /// system frame.
   fn argv(&self, prompt: &str, transport_dir: Option<&Path>) -> anyhow::Result<Vec<String>> {
-    let transport_dir =
-      transport_dir.context("charlie-code backend: prepare_transport must run before build_command")?;
+    let transport_dir = transport_dir
+      .context("charlie-code backend: prepare_transport must run before build_command")?;
     let task_path = transport_dir.join(TASK_FILE_NAME);
     fs::write(&task_path, prompt).with_context(|| format!("writing {}", task_path.display()))?;
     let mut command = vec![
@@ -130,7 +134,8 @@ impl CharlieCodeBackend {
       command.extend([flags::RESUME.to_string(), session_id.clone()]);
     }
     if let Some(path) = &self.instructions_file {
-      let path_text = paths::utf8(path).context(format!("path is not valid Unicode: {}", path.display()))?;
+      let path_text =
+        paths::utf8(path).context(format!("path is not valid Unicode: {}", path.display()))?;
       command.extend([flags::INSTRUCTIONS_FILE.to_string(), path_text.to_string()]);
     }
     // A manager turn's rebuilt context opens with the session memo sentence, so the agent rereads its memo before it
@@ -142,8 +147,8 @@ impl CharlieCodeBackend {
     for image in &self.image_paths {
       command.extend([flags::IMAGE.to_string(), image.clone()]);
     }
-    let task_path_text =
-      paths::utf8(&task_path).context(format!("path is not valid Unicode: {}", task_path.display()))?;
+    let task_path_text = paths::utf8(&task_path)
+      .context(format!("path is not valid Unicode: {}", task_path.display()))?;
     command.extend([flags::TASK_FILE.to_string(), task_path_text.to_string()]);
     Ok(command)
   }
@@ -245,10 +250,15 @@ mod tests {
     CharlieCodeOption::from_fields(&serde_yaml::from_str(text).unwrap()).unwrap()
   }
 
-  fn backend(root: &Path, option: CharlieCodeOption, launch: LaunchArgs) -> CliBackend<CharlieCodeBackend> {
+  fn backend(
+    root: &Path,
+    option: CharlieCodeOption,
+    launch: LaunchArgs,
+  ) -> CliBackend<CharlieCodeBackend> {
     let transport_dir = launch.log_dir.clone();
     CliBackend::new(
-      CharlieCodeBackend::from_launch(&host(root), "charlie-code-test-model", option, None, launch).unwrap(),
+      CharlieCodeBackend::from_launch(&host(root), "charlie-code-test-model", option, None, launch)
+        .unwrap(),
       transport_dir,
     )
   }
@@ -257,7 +267,8 @@ mod tests {
   fn the_bare_prompt_goes_to_task_md_and_the_flags_name_it() {
     let root = tempfile::tempdir().unwrap();
     let instructions = root.path().join("AGENTS.md").to_string_lossy().into_owned();
-    let launch = LaunchArgs { instructions_file: Some(PathBuf::from(&instructions)), ..Default::default() };
+    let launch =
+      LaunchArgs { instructions_file: Some(PathBuf::from(&instructions)), ..Default::default() };
     let mut backend = backend(root.path(), option("api_base: http://test.invalid/v1\n"), launch);
     backend.prepare_transport(root.path()).unwrap();
 
@@ -289,15 +300,22 @@ mod tests {
   fn a_manager_turn_passes_the_session_memo_sentence_and_a_worker_run_does_not() {
     let manager_root = tempfile::tempdir().unwrap();
     let manager_launch = LaunchArgs { manager_turn: true, ..Default::default() };
-    let mut manager = backend(manager_root.path(), option("api_base: http://test.invalid/v1\n"), manager_launch);
+    let mut manager =
+      backend(manager_root.path(), option("api_base: http://test.invalid/v1\n"), manager_launch);
     manager.prepare_transport(manager_root.path()).unwrap();
     let command = manager.build_command("prompt").unwrap();
-    assert!(command.windows(2).any(|pair| pair[0] == flags::RESET_NOTE && pair[1] == SESSION_MEMO_NOTE), "{command:?}");
+    assert!(
+      command.windows(2).any(|pair| pair[0] == flags::RESET_NOTE && pair[1] == SESSION_MEMO_NOTE),
+      "{command:?}"
+    );
 
     let worker_root = tempfile::tempdir().unwrap();
-    let worker_launch =
-      LaunchArgs { instructions_file: Some(PathBuf::from("/synthetic/instructions.md")), ..Default::default() };
-    let mut worker = backend(worker_root.path(), option("api_base: http://test.invalid/v1\n"), worker_launch);
+    let worker_launch = LaunchArgs {
+      instructions_file: Some(PathBuf::from("/synthetic/instructions.md")),
+      ..Default::default()
+    };
+    let mut worker =
+      backend(worker_root.path(), option("api_base: http://test.invalid/v1\n"), worker_launch);
     worker.prepare_transport(worker_root.path()).unwrap();
     let command = worker.build_command("prompt").unwrap();
     assert!(!command.iter().any(|argument| argument == flags::RESET_NOTE), "{command:?}");
@@ -306,28 +324,42 @@ mod tests {
   #[test]
   fn an_option_without_an_endpoint_is_refused_before_the_binary_resolves() {
     let root = tempfile::tempdir().unwrap();
-    let host =
-      CliHost { path: root.path().join("empty").to_string_lossy().into_owned(), home: root.path().to_path_buf() };
-    let error = CharlieCodeBackend::from_launch(&host, "m", option("{}\n"), None, LaunchArgs::default()).err().unwrap();
+    let host = CliHost {
+      path: root.path().join("empty").to_string_lossy().into_owned(),
+      home: root.path().to_path_buf(),
+    };
+    let error =
+      CharlieCodeBackend::from_launch(&host, "m", option("{}\n"), None, LaunchArgs::default())
+        .err()
+        .unwrap();
     assert!(format!("{error:#}").contains("requires api_base"));
   }
 
   #[test]
   fn an_image_refuses_the_run_on_a_text_only_endpoint_and_becomes_a_flag_otherwise() {
     let root = tempfile::tempdir().unwrap();
-    let shot = json!({"filename": "dir/error-shot.PNG", "path": "/synthetic/uploads/error-shot.PNG"});
+    let shot =
+      json!({"filename": "dir/error-shot.PNG", "path": "/synthetic/uploads/error-shot.PNG"});
     let notes = json!({"filename": "notes.txt", "path": "/synthetic/uploads/notes.txt"});
 
-    let mut text_only =
-      backend(root.path(), option("api_base: http://test.invalid/v1\nimage_input: false\n"), LaunchArgs::default());
+    let mut text_only = backend(
+      root.path(),
+      option("api_base: http://test.invalid/v1\nimage_input: false\n"),
+      LaunchArgs::default(),
+    );
     let refusal = text_only.accept_uploads(std::slice::from_ref(&shot)).unwrap_err();
     assert!(refusal.contains("error-shot.PNG"), "the refusal names the image: {refusal}");
 
-    let mut accepting = backend(root.path(), option("api_base: http://test.invalid/v1\n"), LaunchArgs::default());
+    let mut accepting =
+      backend(root.path(), option("api_base: http://test.invalid/v1\n"), LaunchArgs::default());
     accepting.accept_uploads(&[shot, notes]).unwrap();
     accepting.prepare_transport(root.path()).unwrap();
     let command = accepting.build_command("prompt").unwrap();
     assert_eq!(command.iter().filter(|arg| *arg == "--image").count(), 1);
-    assert!(command.windows(2).any(|pair| pair[0] == "--image" && pair[1] == "/synthetic/uploads/error-shot.PNG"));
+    assert!(
+      command
+        .windows(2)
+        .any(|pair| pair[0] == "--image" && pair[1] == "/synthetic/uploads/error-shot.PNG")
+    );
   }
 }

@@ -18,8 +18,8 @@ use super::pricing;
 use super::text::{count_or_zero, empty_object, is_truthy, text_of};
 use super::usage_fields;
 use charliebot_agents::event_builders::{
-  make_error_event, make_result_event, make_system_message_event, make_text_event, make_tool_result_event,
-  make_tool_use_event,
+  make_error_event, make_result_event, make_system_message_event, make_text_event,
+  make_tool_result_event, make_tool_use_event,
 };
 
 /// The event type the translation emits for each file a `file_change` item adds or updates. The wire value is
@@ -29,8 +29,10 @@ pub const FILE_WRITE: &str = event_types::FILE_WRITE;
 /// Codex item types that translate to one fixed tool event: (item type, (tool name, payload field carrying the input,
 /// whether the completed output is turned into text)). The output is `aggregated_output` first (codex-cli 0.157.0
 /// writes a command's output there), and `output` when that key is absent or null.
-const TOOL_ITEM_SPECS: &[(&str, (&str, &str, bool))] =
-  &[("command_execution", (SHELL_TOOL, "command", false)), ("web_search", (TOOL_NAME, "query", true))];
+const TOOL_ITEM_SPECS: &[(&str, (&str, &str, bool))] = &[
+  ("command_execution", (SHELL_TOOL, "command", false)),
+  ("web_search", (TOOL_NAME, "query", true)),
+];
 
 /// Translates one codex run's events. A fresh translator starts a run.
 pub struct CodexTranslator {
@@ -121,7 +123,10 @@ impl CodexTranslator {
       return Ok(Vec::new());
     }
     self.last_agent_message.clone_from(&full_text);
-    let previous_len = self.last_agent_text.get(&item_id).map_or(0, |previous| str_methods::code_point_len(previous));
+    let previous_len = self
+      .last_agent_text
+      .get(&item_id)
+      .map_or(0, |previous| str_methods::code_point_len(previous));
     let delta = str_methods::slice_from(&full_text, previous_len);
     self.last_agent_text.insert(item_id, full_text);
     if delta.is_empty() {
@@ -136,7 +141,9 @@ impl CodexTranslator {
     }
     // Newer codex emits `text`. The older schema carried the `summary_text` parts of `summary`.
     let mut text = match item.get("text") {
-      Some(value) if is_truthy(value) => value.as_str().context("codex reasoning text must be a string")?.to_string(),
+      Some(value) if is_truthy(value) => {
+        value.as_str().context("codex reasoning text must be a string")?.to_string()
+      }
       Some(_) | None => String::new(),
     };
     if text.is_empty()
@@ -153,8 +160,10 @@ impl CodexTranslator {
       return Ok(Vec::new());
     }
     let item_id = item_key(item)?;
-    let previous_len =
-      self.last_reasoning_text.get(&item_id).map_or(0, |previous| str_methods::code_point_len(previous));
+    let previous_len = self
+      .last_reasoning_text
+      .get(&item_id)
+      .map_or(0, |previous| str_methods::code_point_len(previous));
     let delta = str_methods::slice_from(&text, previous_len);
     self.last_reasoning_text.insert(item_id, text);
     if delta.is_empty() {
@@ -172,7 +181,10 @@ impl CodexTranslator {
     match text_of(event, "type") {
       Some("item.started") => {
         let mut input = Map::new();
-        input.insert((*payload_field).to_string(), item.get(*payload_field).cloned().unwrap_or_else(|| json!("")));
+        input.insert(
+          (*payload_field).to_string(),
+          item.get(*payload_field).cloned().unwrap_or_else(|| json!("")),
+        );
         vec![make_tool_use_event(tool, Value::Object(input))]
       }
       Some("item.completed") => {
@@ -183,7 +195,9 @@ impl CodexTranslator {
         if *stringify_output {
           vec![make_tool_result_event(tool, &value_str(&output))]
         } else {
-          vec![json!({"type": event_types::TOOL_RESULT, event_types::TOOL_NAME: tool, "content": output})]
+          vec![
+            json!({"type": event_types::TOOL_RESULT, event_types::TOOL_NAME: tool, "content": output}),
+          ]
         }
       }
       // A tool step is emitted at the item's start and its completion, so an update of the item emits none.
@@ -284,11 +298,19 @@ fn content_text(item: &Map<String, Value>) -> anyhow::Result<String> {
   Ok(text)
 }
 
-fn file_change(event: &Map<String, Value>, item: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
-  if text_of(event, "type") != Some("item.completed") || text_of(item, "type") != Some("file_change") {
+fn file_change(
+  event: &Map<String, Value>,
+  item: &Map<String, Value>,
+) -> anyhow::Result<Vec<Value>> {
+  if text_of(event, "type") != Some("item.completed")
+    || text_of(item, "type") != Some("file_change")
+  {
     return Ok(Vec::new());
   }
-  let changes = item.get("changes").and_then(Value::as_array).context("codex file_change item has no changes list")?;
+  let changes = item
+    .get("changes")
+    .and_then(Value::as_array)
+    .context("codex file_change item has no changes list")?;
   let mut writes = Vec::new();
   for change in changes {
     let change = change.as_object().context("codex file_change change must be a JSON object")?;
@@ -375,7 +397,9 @@ fn error_item(event: &Map<String, Value>, item: &Map<String, Value>) -> Vec<Valu
   }
   let message = match item.get("message") {
     Some(message) if is_truthy(message) => value_str(message),
-    Some(_) | None => format!("Codex item error with no message. Full event: {}", full_event(event)),
+    Some(_) | None => {
+      format!("Codex item error with no message. Full event: {}", full_event(event))
+    }
   };
   vec![make_system_message_event(&message)]
 }
@@ -460,7 +484,9 @@ mod tests {
   #[test]
   fn the_result_carries_the_last_agent_message_as_the_final_answer() {
     let mut translator = CodexTranslator::new("gpt-5.5");
-    translator.translate_event(&json!({"type": "thread.started", "thread_id": "thread-1"})).unwrap();
+    translator
+      .translate_event(&json!({"type": "thread.started", "thread_id": "thread-1"}))
+      .unwrap();
     translator
       .translate_event(
         &json!({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": "first"}}),
@@ -475,7 +501,9 @@ mod tests {
       )
       .unwrap();
     let result = translator
-      .translate_event(&json!({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}))
+      .translate_event(
+        &json!({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}),
+      )
       .unwrap();
     assert_eq!(result[0]["type"], "result");
     assert_eq!(result[0]["result"], "The answer.");
@@ -484,18 +512,27 @@ mod tests {
   #[test]
   fn non_string_item_ids_keep_distinct_dictionary_keys() {
     let mut translator = CodexTranslator::new("gpt-5.5");
-    let integer =
-      |text: &str| json!({"type": "item.updated", "item": {"id": 7, "type": "agent_message", "text": text}});
-    let string =
-      |text: &str| json!({"type": "item.updated", "item": {"id": "7", "type": "agent_message", "text": text}});
+    let integer = |text: &str| json!({"type": "item.updated", "item": {"id": 7, "type": "agent_message", "text": text}});
+    let string = |text: &str| json!({"type": "item.updated", "item": {"id": "7", "type": "agent_message", "text": text}});
 
-    assert_eq!(translator.translate_event(&integer("integer")).unwrap(), [make_text_event("integer")]);
+    assert_eq!(
+      translator.translate_event(&integer("integer")).unwrap(),
+      [make_text_event("integer")]
+    );
     assert_eq!(translator.translate_event(&string("string")).unwrap(), [make_text_event("string")]);
-    assert_eq!(translator.translate_event(&integer("integer updated")).unwrap(), [make_text_event(" updated")]);
-    assert_eq!(translator.translate_event(&string("string updated")).unwrap(), [make_text_event(" updated")]);
+    assert_eq!(
+      translator.translate_event(&integer("integer updated")).unwrap(),
+      [make_text_event(" updated")]
+    );
+    assert_eq!(
+      translator.translate_event(&string("string updated")).unwrap(),
+      [make_text_event(" updated")]
+    );
     assert!(
       translator
-        .translate_event(&json!({"type": "item.updated", "item": {"id": [], "type": "agent_message", "text": "x"}}))
+        .translate_event(
+          &json!({"type": "item.updated", "item": {"id": [], "type": "agent_message", "text": "x"}})
+        )
         .is_err()
     );
   }
@@ -520,20 +557,24 @@ mod tests {
   #[test]
   fn failures_fall_back_from_error_message_to_event_message_to_the_event() {
     let mut translator = CodexTranslator::new("gpt-5.5");
-    let nested = translator.translate_event(&json!({"type": "turn.failed", "error": {"message": "quota"}})).unwrap();
+    let nested = translator
+      .translate_event(&json!({"type": "turn.failed", "error": {"message": "quota"}}))
+      .unwrap();
     assert_eq!(nested, [make_error_event("quota")]);
     let top = translator.translate_event(&json!({"type": "error", "message": "boom"})).unwrap();
     assert_eq!(top, [make_error_event("boom")]);
     let bare = translator.translate_event(&json!({"type": "error"})).unwrap();
-    assert_eq!(bare[0]["message"], "Codex error with no message. Full event: {\"type\": \"error\"}");
+    assert_eq!(
+      bare[0]["message"],
+      "Codex error with no message. Full event: {\"type\": \"error\"}"
+    );
   }
 
   /// The probe line of one real codex-cli 0.164.0 run under `--dangerously-bypass-hook-trust`: the notice precedes
   /// `turn.started` and the turn continues.
   #[test]
   fn an_item_level_error_becomes_one_system_notice_and_no_error_event() {
-    let message =
-      "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.";
+    let message = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.";
     let event = json!({"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": message}});
     let mut translator = CodexTranslator::new("gpt-5.5");
     assert_eq!(translator.translate_event(&event).unwrap(), [make_system_message_event(message)]);
@@ -545,7 +586,12 @@ mod tests {
     let log = LogCapture::default();
     let _capture = log.install();
     let mut translator = CodexTranslator::new("gpt-5.5");
-    assert!(translator.translate_event(&json!({"type": "session.created", "session_id": "s1"})).unwrap().is_empty());
+    assert!(
+      translator
+        .translate_event(&json!({"type": "session.created", "session_id": "s1"}))
+        .unwrap()
+        .is_empty()
+    );
     assert_eq!(log.text(), "", "a retired event type reports nothing");
   }
 
@@ -555,7 +601,9 @@ mod tests {
     let log = LogCapture::default();
     let _capture = log.install();
     let mut translator = CodexTranslator::new("gpt-5.5");
-    translator.translate_event(&json!({"type": "thread.started", "thread_id": "thread-1"})).unwrap();
+    translator
+      .translate_event(&json!({"type": "thread.started", "thread_id": "thread-1"}))
+      .unwrap();
     assert!(translator.translate_event(&json!({"type": "plan.proposed"})).unwrap().is_empty());
     let text = log.text();
     assert!(text.contains("ERROR") && text.contains("codex_event_unhandled"), "{text}");
@@ -570,7 +618,10 @@ mod tests {
       .translate_event(&json!({"type": "item.completed", "item": {"type": "command_execution",
         "aggregated_output": null, "output": ["raw"]}}))
       .unwrap();
-    assert_eq!(completed, [json!({"type": "tool_result", "tool_name": "Bash", "content": ["raw"]})]);
+    assert_eq!(
+      completed,
+      [json!({"type": "tool_result", "tool_name": "Bash", "content": ["raw"]})]
+    );
   }
 
   #[test]

@@ -35,18 +35,28 @@ impl SingleLoginHooks for CodexLogin {
     }
   }
 
-  fn bucket_scope(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<String>> {
+  fn bucket_scope(
+    &self,
+    option: &BackendOption,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<String>> {
     if !self.draws_on_login(option, now)? {
       return Ok(None);
     }
     Ok(Some(ALL_MODELS.to_string()))
   }
 
-  fn last_reading(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<PlanReading>> {
+  fn last_reading(
+    &self,
+    option: &BackendOption,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<PlanReading>> {
     if option.billing == Some(PoolBilling::Payg) {
       return Ok(None);
     }
-    let Some((windows, sampled)) = usage_quota::plan_windows(&self.sessions_dir, now)? else { return Ok(None) };
+    let Some((windows, sampled)) = usage_quota::plan_windows(&self.sessions_dir, now)? else {
+      return Ok(None);
+    };
     Ok(Some(PlanReading { windows, sampled, scope: ALL_MODELS.to_string() }))
   }
 }
@@ -98,7 +108,8 @@ mod tests {
   fn write_rollout(sessions: &Path, event: &Value) {
     let directory = sessions.join("2026/10/18");
     std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("rollout-2026-10-18T11-59-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+    let path =
+      directory.join("rollout-2026-10-18T11-59-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
     std::fs::write(path, format!("{event}\n")).unwrap();
   }
 
@@ -110,13 +121,23 @@ mod tests {
       provider.accounts_for_option(&cfg, &option("sub", Some(PoolBilling::Subscription))).unwrap(),
       [ProviderAccount { label: "main".into(), config_dir: None }]
     );
-    assert!(provider.accounts_for_option(&cfg, &option("payg", Some(PoolBilling::Payg))).unwrap().is_empty());
+    assert!(
+      provider
+        .accounts_for_option(&cfg, &option("payg", Some(PoolBilling::Payg)))
+        .unwrap()
+        .is_empty()
+    );
     assert!(provider.accounts_for_option(&cfg, &option("unset", None)).unwrap().is_empty());
     assert_eq!(
       provider.quota_buckets(&cfg, &option("unset", None), Some("main")).unwrap(),
       [QuotaBucketKey::Option { option_id: "unset".into() }]
     );
-    assert_eq!(provider.read_usage(&cfg, &option("unset", None), "main", at("2026-10-18T12:00:00Z")).unwrap(), None);
+    assert_eq!(
+      provider
+        .read_usage(&cfg, &option("unset", None), "main", at("2026-10-18T12:00:00Z"))
+        .unwrap(),
+      None
+    );
   }
 
   #[test]
@@ -140,9 +161,15 @@ mod tests {
     );
     assert_eq!(
       provider.quota_buckets(&cfg, &unmarked, Some("main")).unwrap(),
-      [QuotaBucketKey::Account { provider: "codex".into(), account: "main".into(), scope: "*".into() }]
+      [QuotaBucketKey::Account {
+        provider: "codex".into(),
+        account: "main".into(),
+        scope: "*".into()
+      }]
     );
-    assert!(provider.read_usage(&cfg, &unmarked, "main", at("2026-10-18T12:00:00Z")).unwrap().is_some());
+    assert!(
+      provider.read_usage(&cfg, &unmarked, "main", at("2026-10-18T12:00:00Z")).unwrap().is_some()
+    );
   }
 
   #[test]
@@ -152,7 +179,11 @@ mod tests {
     let sub = option("sub", Some(PoolBilling::Subscription));
     assert_eq!(
       provider.quota_buckets(&cfg, &sub, Some("main")).unwrap(),
-      [QuotaBucketKey::Account { provider: "codex".into(), account: "main".into(), scope: "*".into() }]
+      [QuotaBucketKey::Account {
+        provider: "codex".into(),
+        account: "main".into(),
+        scope: "*".into()
+      }]
     );
     let payg = option("payg", Some(PoolBilling::Payg));
     assert_eq!(
@@ -174,10 +205,14 @@ mod tests {
     );
     let provider = SingleLoginProvider::new(CodexLogin::new(sessions));
     let sub = option("sub", Some(PoolBilling::Subscription));
-    let reading = provider.read_usage(&cfg(), &sub, "main", at("2026-10-18T12:00:00Z")).unwrap().unwrap();
+    let reading =
+      provider.read_usage(&cfg(), &sub, "main", at("2026-10-18T12:00:00Z")).unwrap().unwrap();
     assert_eq!(reading.sampled_at, Some(at("2026-10-18T11:59:00Z")));
-    let windows =
-      reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
+    let windows = reading
+      .windows
+      .iter()
+      .map(|window| (window.window_minutes, window.scope.as_str()))
+      .collect::<Vec<_>>();
     assert_eq!(windows, [(Some(300), "*"), (Some(10080), "*")]);
     assert!((reading.windows[0].utilization - 0.20).abs() < 1e-12);
     assert!((reading.windows[1].utilization - 0.52).abs() < 1e-12);
@@ -190,7 +225,10 @@ mod tests {
     let sessions = root.path().join(CODEX_SESSIONS_DIR_NAME);
     write_rollout(
       &sessions,
-      &plan_event((20.0, 300, epoch("2026-10-18T17:00:00Z")), (52.0, 10080, epoch("2026-10-25T12:00:00Z"))),
+      &plan_event(
+        (20.0, 300, epoch("2026-10-18T17:00:00Z")),
+        (52.0, 10080, epoch("2026-10-25T12:00:00Z")),
+      ),
     );
     let provider = SingleLoginProvider::new(CodexLogin::new(sessions));
     let now = at("2026-10-18T12:00:00Z");

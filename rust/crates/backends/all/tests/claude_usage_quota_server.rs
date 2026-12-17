@@ -20,7 +20,9 @@ use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountSta
 use charliebot_backends::drivers::claude_code::test_support::fake_program_bin;
 use charliebot_backends::drivers::claude_code::token_renewal::CliRenewal;
 use charliebot_backends::drivers::claude_code::usage_logs::ClaudeLogs;
-use charliebot_backends::drivers::claude_code::usage_quota::{ClaudeQuotaAccount, QuotaAccounts, QuotaHttp};
+use charliebot_backends::drivers::claude_code::usage_quota::{
+  ClaudeQuotaAccount, QuotaAccounts, QuotaHttp,
+};
 use charliebot_backends::shared::quota::PanelAccount;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::slot::QuotaBucketKey;
@@ -32,8 +34,7 @@ use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
-const FRESH: &str =
-  r#"{"claudeAiOauth":{"accessToken":"tok-fresh","refreshToken":"ref-fresh","expiresAt":4102444800000}}"#;
+const FRESH: &str = r#"{"claudeAiOauth":{"accessToken":"tok-fresh","refreshToken":"ref-fresh","expiresAt":4102444800000}}"#;
 const STALE: &str = r#"{"claudeAiOauth":{"accessToken":"tok-stored","refreshToken":"ref-stored","expiresAt":1000,"scopes":["user:inference"]}}"#;
 const PANEL: &str = r#"{"fiveHour":{"utilization":12,"resetsAt":"2026-10-18T15:00:00Z"},"sevenDay":{"utilization":34,"resetsAt":"2026-10-20T00:00:00Z"}}"#;
 
@@ -109,13 +110,18 @@ impl Fixture {
       // Shell builtins only: `with_claude` narrows PATH to the fake claude, which holds no coreutils. The renewal
       // wrote the file at 0600 already, and an in-place write keeps that mode.
       StubCli::Publishes => {
-        format!("printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\nexit 0\n", renewed_credentials())
+        format!(
+          "printf '%s' '{}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\nexit 0\n",
+          renewed_credentials()
+        )
       }
       StubCli::Refuses => {
-        "echo 'Error: refresh token rejected for chao@example.com (invalid_grant)' >&2\nexit 1\n".to_string()
+        "echo 'Error: refresh token rejected for chao@example.com (invalid_grant)' >&2\nexit 1\n"
+          .to_string()
       }
     };
-    fs::write(&stub, format!("#!/bin/sh\necho run >> '{}'\n{answer}", stub_runs.display())).unwrap();
+    fs::write(&stub, format!("#!/bin/sh\necho run >> '{}'\n{answer}", stub_runs.display()))
+      .unwrap();
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
 
     let ledger = Arc::new(QuotaLedger::open(&root.path().join("home")));
@@ -173,7 +179,14 @@ impl Fixture {
   }
 
   fn requests(&self, route: &str) -> Vec<Recorded> {
-    self.recorded.lock().unwrap().iter().filter(|(path, _)| path == route).map(|(_, request)| request.clone()).collect()
+    self
+      .recorded
+      .lock()
+      .unwrap()
+      .iter()
+      .filter(|(path, _)| path == route)
+      .map(|(_, request)| request.clone())
+      .collect()
   }
 
   /// The renewals the stub `claude` has run.
@@ -219,7 +232,10 @@ impl Fixture {
   }
 
   fn host(&self) -> ClaudeHost {
-    ClaudeHost { home: self.root.path().to_path_buf(), claude_config_dir: self.root.path().join("claude-home") }
+    ClaudeHost {
+      home: self.root.path().to_path_buf(),
+      claude_config_dir: self.root.path().join("claude-home"),
+    }
   }
 }
 
@@ -285,7 +301,8 @@ fn a_fresh_token_fetches_the_panel_without_renewal_and_probes_the_cli_once() {
   let fixture = Fixture::new(FRESH, vec![(200, PANEL), (200, PANEL)], StubCli::Refuses);
   let account = fixture.account("work (default)");
 
-  let (first, second) = fixture.with_claude(|| block_on(async { (account.fetch().await, account.fetch().await) }));
+  let (first, second) =
+    fixture.with_claude(|| block_on(async { (account.fetch().await, account.fetch().await) }));
 
   let first = first.expect("the usage request succeeds").expect("a fresh token fetches the panel");
   assert!(second.expect("the second usage request succeeds").is_some());
@@ -321,7 +338,10 @@ fn an_expired_token_renews_once_and_rewrites_the_credentials_file() {
   assert_eq!(oauth["accessToken"], "tok-new");
   assert_eq!(oauth["refreshToken"], "ref-new");
   let expires = oauth["expiresAt"].as_i64().unwrap();
-  assert!((expires - before - 28_800_000).abs() < 5_000, "expiresAt is the renewal's span from now, got {expires}");
+  assert!(
+    (expires - before - 28_800_000).abs() < 5_000,
+    "expiresAt is the renewal's span from now, got {expires}"
+  );
   let keys: Vec<&str> = oauth.as_object().unwrap().keys().map(String::as_str).collect();
   assert_eq!(keys, ["accessToken", "refreshToken", "expiresAt", "scopes"]);
   assert_eq!(fixture.credentials_mode(), 0o600);
@@ -350,9 +370,11 @@ fn a_refused_renewal_keeps_the_reading_under_a_fixed_reason_and_logs_the_cli_rea
   let events = RecordedEvents::default();
   let _capture = install_events(Arc::new(events.clone()));
 
-  let reading = fixture.with_claude(|| block_on(account.fetch())).expect("the first reading succeeds");
+  let reading =
+    fixture.with_claude(|| block_on(account.fetch())).expect("the first reading succeeds");
   let mut entry = reading.expect("the first reading holds the windows");
-  let refused = fixture.with_claude(|| block_on(account.fetch())).expect("a refused renewal returns no error");
+  let refused =
+    fixture.with_claude(|| block_on(account.fetch())).expect("a refused renewal returns no error");
   assert!(refused.is_none());
   assert_eq!(fixture.renewal_runs(), 1);
 
@@ -364,12 +386,17 @@ fn a_refused_renewal_keeps_the_reading_under_a_fixed_reason_and_logs_the_cli_rea
   let warnings: Vec<_> = events
     .events()
     .into_iter()
-    .filter(|event| event.get("message").is_some_and(|message| message == "ext_usage_token_renewal_failed"))
+    .filter(|event| {
+      event.get("message").is_some_and(|message| message == "ext_usage_token_renewal_failed")
+    })
     .collect();
   assert_eq!(warnings.len(), 1, "one refused renewal logs one warning");
   assert_eq!(warnings[0]["account"], "work (default)");
   let cause = &warnings[0]["cause"];
-  assert!(cause.starts_with("Error: refresh token rejected for <email> (invalid_grant)"), "{cause}");
+  assert!(
+    cause.starts_with("Error: refresh token rejected for <email> (invalid_grant)"),
+    "{cause}"
+  );
   assert!(!cause.contains("chao@example.com"), "{cause}");
 }
 
@@ -415,7 +442,8 @@ fn a_rate_limited_account_backs_off_without_a_second_request() {
   let fixture = Fixture::new(STALE, vec![(429, "{}")], StubCli::Refuses);
   let account = fixture.account("work (default)");
 
-  let (first, second) = fixture.with_claude(|| block_on(async { (account.fetch().await, account.fetch().await) }));
+  let (first, second) =
+    fixture.with_claude(|| block_on(async { (account.fetch().await, account.fetch().await) }));
 
   assert!(first.expect("a rate limit returns no reading").is_none());
   assert!(second.expect("backoff returns no reading").is_none());
@@ -426,24 +454,26 @@ fn a_rate_limited_account_backs_off_without_a_second_request() {
 #[ignore = "integration"]
 #[test]
 fn a_server_error_backs_off_and_one_outage_returns_one_error() {
-  let fixture = Fixture::new(STALE, vec![(503, "{}"), (503, "{}"), (429, "{}"), (503, "{}")], StubCli::Refuses);
+  let fixture =
+    Fixture::new(STALE, vec![(503, "{}"), (503, "{}"), (429, "{}"), (503, "{}")], StubCli::Refuses);
   let http = fixture.http();
   let work = fixture.account_with("work (default)", Arc::clone(&http));
   let invite = fixture.account_with("invite-1", Arc::clone(&http));
   let third = fixture.account_with("third", Arc::clone(&http));
   let fourth = fixture.account_with("fourth", Arc::clone(&http));
 
-  let (first, second, held, requests_after_hold, limited, next_outage) = fixture.with_claude(|| {
-    block_on(async {
-      let first = work.fetch().await;
-      let second = invite.fetch().await;
-      let held = work.fetch().await;
-      let requests_after_hold = fixture.requests("/usage").len();
-      let limited = third.fetch().await;
-      let next_outage = fourth.fetch().await;
-      (first, second, held, requests_after_hold, limited, next_outage)
-    })
-  });
+  let (first, second, held, requests_after_hold, limited, next_outage) =
+    fixture.with_claude(|| {
+      block_on(async {
+        let first = work.fetch().await;
+        let second = invite.fetch().await;
+        let held = work.fetch().await;
+        let requests_after_hold = fixture.requests("/usage").len();
+        let limited = third.fetch().await;
+        let next_outage = fourth.fetch().await;
+        (first, second, held, requests_after_hold, limited, next_outage)
+      })
+    });
 
   let error = first.unwrap_err();
   assert_eq!(
@@ -459,7 +489,10 @@ fn a_server_error_backs_off_and_one_outage_returns_one_error() {
   assert!(held.expect("backoff returns no reading").is_none());
   assert_eq!(requests_after_hold, 2, "the backoff holds the first login's round back");
   assert!(limited.expect("a rate limit returns no reading").is_none());
-  assert!(next_outage.is_err(), "an answer without a 5xx ends the outage, so the next 5xx is reported");
+  assert!(
+    next_outage.is_err(),
+    "an answer without a 5xx ends the outage, so the next 5xx is reported"
+  );
   assert_eq!(fixture.requests("/usage").len(), 4);
 }
 

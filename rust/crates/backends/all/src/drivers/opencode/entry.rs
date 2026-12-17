@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use charliebot_core::{home, proc_identity};
 use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
-use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, SNAPSHOT_READING_KIND, UsageSource};
+use charliebot_services::usage::{
+  NativeCacheRead, NativeInput, NativeScope, SNAPSHOT_READING_KIND, UsageSource,
+};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::opencode::account_provider::OpenCodeLogin;
@@ -78,10 +80,16 @@ pub fn register_usage_source(registry: &mut RuntimeHooks) -> Result<(), HookErro
 
 /// The usage-source registration that [`register_usage_source`] performs, over an explicit database and process root
 /// for the writer count.
-pub(crate) fn register_source(registry: &mut RuntimeHooks, db: PathBuf, proc_root: PathBuf) -> Result<(), HookError> {
+pub(crate) fn register_source(
+  registry: &mut RuntimeHooks,
+  db: PathBuf,
+  proc_root: PathBuf,
+) -> Result<(), HookError> {
   let quota_state = Arc::new(OpenCodeQuotaState::default());
-  registry
-    .account_provider("opencode", Arc::new(SingleLoginProvider::new(OpenCodeLogin::new(Arc::clone(&quota_state)))))?;
+  registry.account_provider(
+    "opencode",
+    Arc::new(SingleLoginProvider::new(OpenCodeLogin::new(Arc::clone(&quota_state)))),
+  )?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,
     id_prefixes: &["opencode-", "oc-"],

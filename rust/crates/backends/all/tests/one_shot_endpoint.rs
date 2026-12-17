@@ -26,7 +26,10 @@ async fn one_shot_text_launches_on_the_entry_endpoint_without_a_model_flag() {
   ));
   let base_env = inherited_env(&bin);
 
-  assert_eq!(backend.one_shot_text(&base_env, "reply with ok", "system", None).unwrap().await.unwrap(), "ok");
+  assert_eq!(
+    backend.one_shot_text(&base_env, "reply with ok", "system", None).unwrap().await.unwrap(),
+    "ok"
+  );
 
   let args = recorded_lines(&argv);
   assert!(!args.iter().any(|value| value == "--model"), "{args:?}");
@@ -52,9 +55,15 @@ async fn one_shot_text_launches_on_the_entry_endpoint_without_a_model_flag() {
 async fn one_shot_text_omits_effort_when_the_entry_has_none() {
   let root = tempfile::tempdir().unwrap();
   let (bin, argv, _env_file) = stage_fake_claude(root.path());
-  let mut backend = endpoint_backend("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n");
+  let mut backend = endpoint_backend(
+    "api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n",
+  );
 
-  backend.one_shot_text(&inherited_env(&bin), "reply with ok", "system", None).unwrap().await.unwrap();
+  backend
+    .one_shot_text(&inherited_env(&bin), "reply with ok", "system", None)
+    .unwrap()
+    .await
+    .unwrap();
 
   assert!(!recorded_lines(&argv).iter().any(|value| value == "--effort"));
 }

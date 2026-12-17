@@ -31,11 +31,19 @@ pub trait SingleLoginHooks: Send + Sync {
 
   /// The scope of the login's bucket that `option` draws on at `now`, or None when the option is held by its own
   /// bucket.
-  fn bucket_scope(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<String>>;
+  fn bucket_scope(
+    &self,
+    option: &BackendOption,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<String>>;
 
   /// The last successful reading of `option`, or None before any reading and for an option the backend does not
   /// read.
-  fn last_reading(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<PlanReading>>;
+  fn last_reading(
+    &self,
+    option: &BackendOption,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<PlanReading>>;
 }
 
 /// The account provider of one single-login backend, over the hooks that backend supplies.
@@ -83,9 +91,11 @@ impl<H: SingleLoginHooks> AccountProvider for SingleLoginProvider<H> {
     Self::check_main(label)?;
     match self.hooks.bucket_scope(option, UtcDateTime::now())? {
       None => Ok(option_bucket(option)),
-      Some(scope) => {
-        Ok(vec![QuotaBucketKey::Account { provider: H::PROVIDER_ID.to_string(), account: label.to_string(), scope }])
-      }
+      Some(scope) => Ok(vec![QuotaBucketKey::Account {
+        provider: H::PROVIDER_ID.to_string(),
+        account: label.to_string(),
+        scope,
+      }]),
     }
   }
 

@@ -224,15 +224,20 @@ fn golden_reference(request: &Value) -> Value {
   let indexed_steps = request["steps"].as_array().unwrap().iter().enumerate();
   for (index, step) in indexed_steps {
     let database = Path::new(step["path"].as_str().unwrap());
-    let mut fields =
-      expected["steps"][index]["signature"].as_str().unwrap().split(':').map(str::to_string).collect::<Vec<_>>();
+    let mut fields = expected["steps"][index]["signature"]
+      .as_str()
+      .unwrap()
+      .split(':')
+      .map(str::to_string)
+      .collect::<Vec<_>>();
     let db = fs::metadata(database).unwrap();
     let db_mtime_ns = i128::from(db.mtime()) * 1_000_000_000 + i128::from(db.mtime_nsec());
     fields[1] = db_mtime_ns.to_string();
     if fields[3] != "0" {
       let wal_path = PathBuf::from(format!("{}-wal", database.display()));
       let wal = fs::metadata(wal_path).unwrap();
-      fields[3] = (i128::from(wal.mtime()) * 1_000_000_000 + i128::from(wal.mtime_nsec())).to_string();
+      fields[3] =
+        (i128::from(wal.mtime()) * 1_000_000_000 + i128::from(wal.mtime_nsec())).to_string();
     }
     expected["steps"][index]["signature"] = json!(fields.join(":"));
   }
@@ -243,7 +248,9 @@ fn golden_reference(request: &Value) -> Value {
 fn main_files(stores: &BTreeMap<&str, PathBuf>) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
   stores
     .values()
-    .map(|path| (path.clone(), (fs::read(path).unwrap(), fs::metadata(path).unwrap().modified().unwrap())))
+    .map(|path| {
+      (path.clone(), (fs::read(path).unwrap(), fs::metadata(path).unwrap().modified().unwrap()))
+    })
     .collect()
 }
 
@@ -255,13 +262,20 @@ fn read_matches_the_usage_log_over_synthetic_stores() {
   let updated_of = |id: &str| rows.iter().find(|row| row.0 == id).unwrap().3;
   let moved: Vec<Row> = vec![
     // Below the stored max, so the read skips it although its content changed.
-    ("basic", "sess-a", "assistant", updated_of("basic"), blob(model_a(), tokens(json!(999), json!(999)))),
+    (
+      "basic",
+      "sess-a",
+      "assistant",
+      updated_of("basic"),
+      blob(model_a(), tokens(json!(999), json!(999))),
+    ),
     ("boundary", "sess-a", "assistant", floor, blob(model_a(), tokens(json!(13), json!(13)))),
     ("float-ms", "sess-a", "assistant", floor + 20, blob(model_a(), tokens(json!(14), json!(14)))),
     ("new-row", "sess-b", "assistant", floor + 1, blob(model_b(), tokens(json!(15), json!(15)))),
     ("user-new", "sess-b", "user", floor + 2, blob(model_a(), tokens(json!(16), json!(16)))),
   ];
-  let wal_rows: Vec<Row> = vec![("wal-row", "sess-a", "assistant", 100, blob(model_a(), tokens(json!(11), json!(12))))];
+  let wal_rows: Vec<Row> =
+    vec![("wal-row", "sess-a", "assistant", 100, blob(model_a(), tokens(json!(11), json!(12))))];
 
   let stores = BTreeMap::from([
     ("rows", root.path().join("rows.db")),
@@ -326,7 +340,8 @@ fn read_matches_the_usage_log_over_synthetic_stores() {
 
   // The branches the matrix exists for are the ones taken. An absent WAL reads 0:0, the WAL store reads its file, the
   // stored max floors the moved store, and the skipped steps return the stored signature.
-  let parts = |index: usize| -> Vec<String> { outcomes[index].0.split(':').map(str::to_string).collect() };
+  let parts =
+    |index: usize| -> Vec<String> { outcomes[index].0.split(':').map(str::to_string).collect() };
   assert_eq!(parts(0)[2..4], ["0", "0"]);
   assert_ne!(parts(7)[2], "0");
   assert_eq!(outcomes[1], (outcomes[0].0.clone(), Vec::new()));

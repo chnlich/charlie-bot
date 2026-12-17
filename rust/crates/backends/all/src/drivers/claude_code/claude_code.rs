@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_services::backend::{
-  AgentBackend, CLAUDE_INSTRUCTIONS_FILE_NAME, CLAUDE_SESSION_ID_FIELD, ContextLimits, Env, ExitedProbe, LaunchArgs,
-  Translate, TransportKind,
+  AgentBackend, CLAUDE_INSTRUCTIONS_FILE_NAME, CLAUDE_SESSION_ID_FIELD, ContextLimits, Env,
+  ExitedProbe, LaunchArgs, Translate, TransportKind,
 };
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
@@ -66,10 +66,16 @@ fn receives_agent_tool(run_kind: RunKind) -> bool {
 /// The `--disallowed-tools` value of one headless run kind. `Agent` is disallowed unless `enable_subagents` is set
 /// and the run kind receives it. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies
 /// `Read` of image and PDF files unless the backend takes them.
-fn headless_disallowed_tools(run_kind: RunKind, enable_subagents: bool, enable_review_image_reads: bool) -> String {
+fn headless_disallowed_tools(
+  run_kind: RunKind,
+  enable_subagents: bool,
+  enable_review_image_reads: bool,
+) -> String {
   let mut tools = vec![HEADLESS_DISALLOWED_TOOLS.to_string()];
   match run_kind {
-    RunKind::Review => tools.extend(claude_launch::review_disallowed_tools(enable_review_image_reads)),
+    RunKind::Review => {
+      tools.extend(claude_launch::review_disallowed_tools(enable_review_image_reads))
+    }
     RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration | RunKind::ScheduledStep => {
       tools.push("ReportFindings".to_string())
     }
@@ -91,7 +97,11 @@ fn disallow_tool(command: &mut [String], tool: &str) {
   value.push_str(tool);
 }
 
-fn headless_command(run_kind: RunKind, enable_subagents: bool, enable_review_image_reads: bool) -> Vec<String> {
+fn headless_command(
+  run_kind: RunKind,
+  enable_subagents: bool,
+  enable_review_image_reads: bool,
+) -> Vec<String> {
   vec![
     "claude".to_string(),
     "-p".to_string(),
@@ -113,7 +123,10 @@ pub fn base_disallowed_tools() -> Result<String, String> {
     .iter()
     .position(|value| value == DISALLOWED_TOOLS_FLAG)
     .ok_or_else(|| "missing --disallowed-tools in BASE_COMMAND".to_string())?;
-  command.get(index + 1).cloned().ok_or_else(|| "--disallowed-tools has no value in BASE_COMMAND".to_string())
+  command
+    .get(index + 1)
+    .cloned()
+    .ok_or_else(|| "--disallowed-tools has no value in BASE_COMMAND".to_string())
 }
 
 static DECLARED_WINDOW_WARNINGS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -149,10 +162,15 @@ pub fn claude_option_reading_limits(option: &BackendOption, run_kind: RunKind) -
 }
 
 /// Return Claude's reading limits for a supplied host environment and the option's declared window.
-pub fn claude_reading_limits_from(run_kind: RunKind, context_window: Option<u64>, source: &Env) -> ContextLimits {
+pub fn claude_reading_limits_from(
+  run_kind: RunKind,
+  context_window: Option<u64>,
+  source: &Env,
+) -> ContextLimits {
   let env = claude_launch::headless_claude_env(run_kind, context_window, source);
-  let raw_window =
-    env.get(claude_launch::AUTO_COMPACT_WINDOW_ENV).expect("headless environment always carries the compact window");
+  let raw_window = env
+    .get(claude_launch::AUTO_COMPACT_WINDOW_ENV)
+    .expect("headless environment always carries the compact window");
   let window = match parse_positive_integer(raw_window) {
     Some(value) => value,
     None => {
@@ -168,7 +186,9 @@ pub fn claude_reading_limits_from(run_kind: RunKind, context_window: Option<u64>
   }
   ContextLimits {
     declared_window: Some(window),
-    compact_reserve: Some(claude_launch::COMPACT_OUTPUT_RESERVE + claude_launch::COMPACT_CONTEXT_RESERVE),
+    compact_reserve: Some(
+      claude_launch::COMPACT_OUTPUT_RESERVE + claude_launch::COMPACT_CONTEXT_RESERVE,
+    ),
   }
 }
 
@@ -280,7 +300,9 @@ impl ClaudeCodeBackend {
     }
     .filter(|value| !value.is_empty());
     let midturn_state = match &midturn_run_id {
-      Some(run_id) if midturn_delivery => Some(DeliveryState::new(run_id, Box::new(ClaudeMidturnCodec::new(run_id)))),
+      Some(run_id) if midturn_delivery => {
+        Some(DeliveryState::new(run_id, Box::new(ClaudeMidturnCodec::new(run_id))))
+      }
       _ => None,
     };
     let run_id = match launch.backend_kwargs.get(event_types::RUN_ID) {
@@ -337,7 +359,8 @@ impl ClaudeCodeBackend {
 
   /// Build the Claude command used by the raw-log runner.
   pub fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
-    let mut command = headless_command(self.run_kind, self.enable_subagents, self.enable_review_image_reads);
+    let mut command =
+      headless_command(self.run_kind, self.enable_subagents, self.enable_review_image_reads);
     if let Some(run_dir) = &self.debug_run_dir {
       command.extend(claude_debug_log::debug_file_flags(run_dir));
     }
@@ -371,10 +394,15 @@ impl ClaudeCodeBackend {
     command.extend(["--settings".to_string(), Value::Object(settings).to_string()]);
     command.extend(self.extra_flags.clone());
     if self.midturn_delivery {
-      command.extend(["--input-format".to_string(), "stream-json".to_string(), "--replay-user-messages".to_string()]);
+      command.extend([
+        "--input-format".to_string(),
+        "stream-json".to_string(),
+        "--replay-user-messages".to_string(),
+      ]);
     }
     if let Some(path) = &self.instructions_file {
-      command.extend(["--append-system-prompt-file".to_string(), path.to_string_lossy().into_owned()]);
+      command
+        .extend(["--append-system-prompt-file".to_string(), path.to_string_lossy().into_owned()]);
     }
     Ok(command)
   }
@@ -440,11 +468,15 @@ async fn run_one_shot_process(
     &command[0],
     command[1..].iter().map(OsString::from).collect(),
     Some(cwd.to_path_buf()),
-    env.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect::<HashMap<_, _>>(),
+    env
+      .iter()
+      .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+      .collect::<HashMap<_, _>>(),
     cgroup_session_id.map(str::to_string),
     cgroup_config.clone(),
   );
-  let mut child = spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideTurnTree).await?.child;
+  let mut child =
+    spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideTurnTree).await?.child;
   let pid = child.id().context("claude CLI did not expose its process id")?;
   let mut stdin = child.stdin.take().context("claude CLI stdin was not piped")?;
   let prompt = prompt.as_bytes().to_vec();
@@ -516,9 +548,13 @@ impl SystemPromptFile {
   fn write(system: &str) -> anyhow::Result<Self> {
     let directory = mkdtemp("charliebot-claude-system-")?;
     let file = directory.path().join("system-prompt.txt");
-    fs::write(&file, system).with_context(|| format!("writing the claude system prompt file {}", file.display()))?;
+    fs::write(&file, system)
+      .with_context(|| format!("writing the claude system prompt file {}", file.display()))?;
     let path = file.into_os_string().into_string().map_err(|path| {
-      anyhow::anyhow!("the claude system prompt path is not valid Unicode: {}", Path::new(&path).display())
+      anyhow::anyhow!(
+        "the claude system prompt path is not valid Unicode: {}",
+        Path::new(&path).display()
+      )
     })?;
     Ok(Self { _directory: directory, path })
   }
@@ -664,7 +700,8 @@ pub fn web_search_mcp_config(server_port: u16) -> String {
   headers.insert(AUTHORIZATION.to_string(), Value::String(bearer));
   let mut server = Map::new();
   server.insert("type".to_string(), Value::String("http".to_string()));
-  server.insert("url".to_string(), Value::String(format!("http://localhost:{server_port}{MCP_PATH}")));
+  server
+    .insert("url".to_string(), Value::String(format!("http://localhost:{server_port}{MCP_PATH}")));
   server.insert("headers".to_string(), Value::Object(headers));
   let mut servers = Map::new();
   servers.insert(MCP_SERVER_NAME.to_string(), Value::Object(server));
@@ -705,10 +742,25 @@ impl AnthropicEndpointBackend {
     launch: LaunchArgs,
     cgroup_config: SessionCgroupConfig,
   ) -> anyhow::Result<Self> {
-    let backend =
-      ClaudeCodeBackend::from_launch(None, effort, false, enable_subagents, claude_config_dir, launch, cgroup_config)?
-        .with_context_window(context_window);
-    Ok(Self { backend, base_url, auth_token, model, server_port, headers: Vec::new(), extra_body: Map::new() })
+    let backend = ClaudeCodeBackend::from_launch(
+      None,
+      effort,
+      false,
+      enable_subagents,
+      claude_config_dir,
+      launch,
+      cgroup_config,
+    )?
+    .with_context_window(context_window);
+    Ok(Self {
+      backend,
+      base_url,
+      auth_token,
+      model,
+      server_port,
+      headers: Vec::new(),
+      extra_body: Map::new(),
+    })
   }
 
   /// Set whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
@@ -775,11 +827,19 @@ impl AgentBackend for AnthropicEndpointBackend {
     if !self.headers.is_empty() {
       env.insert(
         GATEWAY_CUSTOM_HEADERS_ENV.to_string(),
-        self.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
+        self
+          .headers
+          .iter()
+          .map(|(name, value)| format!("{name}: {value}"))
+          .collect::<Vec<_>>()
+          .join("\n"),
       );
     }
     if !self.extra_body.is_empty() {
-      env.insert(GATEWAY_EXTRA_BODY_ENV.to_string(), Value::Object(self.extra_body.clone()).to_string());
+      env.insert(
+        GATEWAY_EXTRA_BODY_ENV.to_string(),
+        Value::Object(self.extra_body.clone()).to_string(),
+      );
     }
     if let Some(context_window) = self.backend.context_window {
       env.insert(claude_launch::MAX_CONTEXT_TOKENS_ENV.to_string(), context_window.to_string());
@@ -890,7 +950,8 @@ pub fn out_of_family_served_models(events: &[Value], configured_model: &str) -> 
 fn same_model_family(served: &str, configured: &str) -> bool {
   let served = strip_date_suffix(served);
   let configured = strip_date_suffix(configured);
-  let (shorter, longer) = if served.len() <= configured.len() { (served, configured) } else { (configured, served) };
+  let (shorter, longer) =
+    if served.len() <= configured.len() { (served, configured) } else { (configured, served) };
   longer == shorter || longer.strip_prefix(shorter).is_some_and(|tail| tail.starts_with('-'))
 }
 

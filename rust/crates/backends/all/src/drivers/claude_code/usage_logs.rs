@@ -21,14 +21,15 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
-  USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS, USAGE_OUTPUT_TOKENS,
+  USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS,
+  USAGE_OUTPUT_TOKENS,
 };
 use charliebot_core::gemini_implicit_cache::implicit_cache_split;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_services::usage::{
-  CLAUDE_CODE_SOURCE, QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl,
-  cache_write_1h_split, file_signature, timestamp_of,
+  CLAUDE_CODE_SOURCE, QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord,
+  UsageSourceImpl, cache_write_1h_split, file_signature, timestamp_of,
 };
 use memchr::memmem;
 use serde_json::{Map, Value};
@@ -81,7 +82,12 @@ impl UsageSourceImpl for ClaudeLogs {
     Ok(logs)
   }
 
-  fn read(&self, path: &Path, account: &str, _previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    path: &Path,
+    account: &str,
+    _previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     read_transcript(path, account)
   }
 
@@ -122,8 +128,10 @@ fn labeled_login_dirs(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
 /// Every `.jsonl` file under `root`. A directory is not a transcript, and a symlinked directory is not entered
 /// (`ndjson.iter_jsonl_files`).
 fn walk_jsonl(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  usage_io::walk_files(root, |entry| !entry.path().is_dir() && entry.file_name().to_string_lossy().ends_with(".jsonl"))
-    .with_context(|| format!("listing {}", root.display()))
+  usage_io::walk_files(root, |entry| {
+    !entry.path().is_dir() && entry.file_name().to_string_lossy().ends_with(".jsonl")
+  })
+  .with_context(|| format!("listing {}", root.display()))
 }
 
 /// One transcript's records and its `<mtime_ns>:<size>` signature, taken before the read.
@@ -134,13 +142,15 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
   let metadata = fs::metadata(path).with_context(|| format!("statting {}", path.display()))?;
   let signature = file_signature(&metadata);
   let session = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-  let mut reader = BufReader::new(File::open(path).with_context(|| format!("opening {}", path.display()))?);
+  let mut reader =
+    BufReader::new(File::open(path).with_context(|| format!("opening {}", path.display()))?);
   let mut seen = HashSet::new();
   let mut records = Vec::new();
   let mut raw = Vec::new();
   loop {
     raw.clear();
-    let read = reader.read_until(b'\n', &mut raw).with_context(|| format!("reading {}", path.display()))?;
+    let read =
+      reader.read_until(b'\n', &mut raw).with_context(|| format!("reading {}", path.display()))?;
     if read == 0 || raw.last() != Some(&b'\n') {
       break;
     }
@@ -171,9 +181,14 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
     let ts = timestamp_of(&line);
     let explicit_write = usage_count(usage, USAGE_CACHE_CREATION_INPUT_TOKENS)?;
     let cache_read = usage_count(usage, USAGE_CACHE_READ_INPUT_TOKENS)?;
-    let (in_fresh, cache_write) =
-      implicit_cache_split(&model, &ts, usage_count(usage, USAGE_INPUT_TOKENS)?, explicit_write, cache_read)
-        .with_context(|| format!("{record_id} ({model}): its usage time {ts:?} is not RFC 3339"))?;
+    let (in_fresh, cache_write) = implicit_cache_split(
+      &model,
+      &ts,
+      usage_count(usage, USAGE_INPUT_TOKENS)?,
+      explicit_write,
+      cache_read,
+    )
+    .with_context(|| format!("{record_id} ({model}): its usage time {ts:?} is not RFC 3339"))?;
     records.push(UsageRecord {
       cache_write_1h: cache_write_1h_split(usage, explicit_write, &record_id)?,
       record_id,
@@ -215,7 +230,8 @@ fn parse_marker_line(raw: &[u8], path: &Path) -> anyhow::Result<Option<Map<Strin
 /// The response's key: the first truthy one of the message id, the line's `requestId` and its `uuid`. When none is
 /// truthy, the key is the line's `uuid` as text, or `None` when the line has no `uuid`.
 fn usage_key(message: &Map<String, Value>, line: &Map<String, Value>) -> String {
-  let candidates: [Option<&Value>; 3] = [message.get("id"), line.get("requestId"), line.get("uuid")];
+  let candidates: [Option<&Value>; 3] =
+    [message.get("id"), line.get("requestId"), line.get("uuid")];
   match candidates.into_iter().flatten().find(|value| is_truthy(value)) {
     Some(value) => value_str(value),
     None => line.get("uuid").map_or_else(|| "None".to_string(), value_str),
@@ -251,7 +267,13 @@ mod tests {
     fs::write(path, lines.concat()).unwrap();
   }
 
-  fn gemini_line(id: &str, timestamp: &str, input: i64, cache_write: i64, cache_read: i64) -> String {
+  fn gemini_line(
+    id: &str,
+    timestamp: &str,
+    input: i64,
+    cache_write: i64,
+    cache_read: i64,
+  ) -> String {
     format!(
       "{{\"message\":{{\"id\":\"{id}\",\"model\":\"gemini-4-neon\",\"usage\":{{\"input_tokens\":{input},\
        \"cache_creation_input_tokens\":{cache_write},\"cache_read_input_tokens\":{cache_read},\
@@ -340,8 +362,12 @@ mod tests {
     assert_eq!(first.len(), 1);
 
     let mut resumed = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    resumed.write_all(message_line("m1", "claude-opus-5-5", "2024-01-01T00:00:00Z", 10, 5).as_bytes()).unwrap();
-    resumed.write_all(message_line("m2", "claude-opus-5-5", "2024-01-02T00:00:00Z", 3, 3).as_bytes()).unwrap();
+    resumed
+      .write_all(message_line("m1", "claude-opus-5-5", "2024-01-01T00:00:00Z", 10, 5).as_bytes())
+      .unwrap();
+    resumed
+      .write_all(message_line("m2", "claude-opus-5-5", "2024-01-02T00:00:00Z", 3, 3).as_bytes())
+      .unwrap();
     drop(resumed);
 
     let (signature, records) = read_transcript(&path, "work (default)").unwrap();
@@ -370,7 +396,10 @@ mod tests {
     let mut dirs = vec![default.clone(), ext.clone(), shared.clone()];
     dirs.sort();
 
-    assert_eq!(labeled_login_dirs(&dirs), vec![("work (default)".to_string(), default), ("ext-1".to_string(), shared)]);
+    assert_eq!(
+      labeled_login_dirs(&dirs),
+      vec![("work (default)".to_string(), default), ("ext-1".to_string(), shared)]
+    );
   }
 
   #[test]
@@ -385,28 +414,40 @@ mod tests {
       fs::create_dir_all(dir.join("projects")).unwrap();
       fs::write(dir.join("projects/session.jsonl"), "synthetic\n").unwrap();
     }
-    let host = ClaudeHost { home: root.path().to_path_buf(), claude_config_dir: default_dir.clone() };
-    let initial_cfg = super::super::test_support::load_config(&profile, &[("ext-1", &first_dir)], &worktrees);
-    let source =
-      ClaudeLogs::new(host, Arc::new(ClaudeAccountState::new()), Arc::new(super::super::test_support::quota_http()));
+    let host =
+      ClaudeHost { home: root.path().to_path_buf(), claude_config_dir: default_dir.clone() };
+    let initial_cfg =
+      super::super::test_support::load_config(&profile, &[("ext-1", &first_dir)], &worktrees);
+    let source = ClaudeLogs::new(
+      host,
+      Arc::new(ClaudeAccountState::new()),
+      Arc::new(super::super::test_support::quota_http()),
+    );
 
     assert!(!root.path().join(charliebot_core::config::CONFIG_FILENAME).exists());
     let initial = source.logs(&initial_cfg).unwrap();
     assert_eq!(initial.len(), 2);
-    assert!(initial.contains(&(default_dir.join("projects/session.jsonl"), "work (default)".to_string())));
+    assert!(
+      initial.contains(&(default_dir.join("projects/session.jsonl"), "work (default)".to_string()))
+    );
     assert!(initial.contains(&(first_dir.join("projects/session.jsonl"), "ext-1".to_string())));
 
-    let refreshed_cfg = super::super::test_support::load_config(&profile, &[("ext-2", &second_dir)], &worktrees);
+    let refreshed_cfg =
+      super::super::test_support::load_config(&profile, &[("ext-2", &second_dir)], &worktrees);
     let refreshed = source.logs(&refreshed_cfg).unwrap();
     assert_eq!(refreshed.len(), 2);
-    assert!(refreshed.contains(&(default_dir.join("projects/session.jsonl"), "work (default)".to_string())));
+    assert!(
+      refreshed
+        .contains(&(default_dir.join("projects/session.jsonl"), "work (default)".to_string()))
+    );
     assert!(refreshed.contains(&(second_dir.join("projects/session.jsonl"), "ext-2".to_string())));
   }
 
   #[test]
   fn usage_keys_follow_the_or_chain() {
     let message: Map<String, Value> = serde_json::from_str(r#"{"id": ""}"#).unwrap();
-    let line: Map<String, Value> = serde_json::from_str(r#"{"requestId": "r1", "uuid": "u1"}"#).unwrap();
+    let line: Map<String, Value> =
+      serde_json::from_str(r#"{"requestId": "r1", "uuid": "u1"}"#).unwrap();
     assert_eq!(usage_key(&message, &line), "r1");
     let bare: Map<String, Value> = serde_json::from_str(r#"{"uuid": 0}"#).unwrap();
     assert_eq!(usage_key(&message, &bare), "0");

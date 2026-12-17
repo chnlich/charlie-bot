@@ -29,10 +29,13 @@ impl BackendFactory for AnthropicCompatibleFactory {
     let Some(option) = option else {
       bail!("{TYPE_NAME} has no translate fallback: it builds only from its backend option");
     };
-    let fields = CcAnthropicCompatibleOption::from_fields(&option.type_fields).map_err(anyhow::Error::msg)?;
+    let fields =
+      CcAnthropicCompatibleOption::from_fields(&option.type_fields).map_err(anyhow::Error::msg)?;
     let auth_token = match fields.credential.as_deref() {
       None => NO_AUTH_TOKEN.to_string(),
-      Some(credential) => credentials::load_credentials(&cfg.charliebot_home)?.require_api_key(credential)?,
+      Some(credential) => {
+        credentials::load_credentials(&cfg.charliebot_home)?.require_api_key(credential)?
+      }
     };
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let launch = launch_with_kwargs(launch)?;
@@ -86,7 +89,10 @@ mod tests {
   }
 
   /// [`build`] with the launch's backend kwargs as given, so a review run names its run kind there.
-  fn build_with_kwargs(type_fields: &str, kwargs: serde_json::Value) -> Result<Box<dyn AgentBackend>, String> {
+  fn build_with_kwargs(
+    type_fields: &str,
+    kwargs: serde_json::Value,
+  ) -> Result<Box<dyn AgentBackend>, String> {
     let home = tempfile::tempdir().unwrap();
     let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let launch = LaunchArgs {
@@ -94,7 +100,9 @@ mod tests {
       backend_kwargs: kwargs.as_object().unwrap().clone(),
       ..Default::default()
     };
-    AnthropicCompatibleFactory.build(Some(&option(type_fields)), &cfg, launch).map_err(|error| format!("{error:#}"))
+    AnthropicCompatibleFactory
+      .build(Some(&option(type_fields)), &cfg, launch)
+      .map_err(|error| format!("{error:#}"))
   }
 
   // The option's enable_review_image_reads reaches the review run's command: false denies Read of image and PDF files,
@@ -104,7 +112,8 @@ mod tests {
     let endpoint = "api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n";
     let review = serde_json::json!({"run_id": "review-run", "run_kind": "review"});
     let rejecting =
-      build_with_kwargs(&format!("{endpoint}enable_review_image_reads: false\n"), review.clone()).unwrap();
+      build_with_kwargs(&format!("{endpoint}enable_review_image_reads: false\n"), review.clone())
+        .unwrap();
     let command = rejecting.build_command("prompt").unwrap();
     assert!(command.iter().any(|value| value.contains("Read(//**/*.png)")), "{command:?}");
 
@@ -124,7 +133,11 @@ mod tests {
     assert!(command.windows(2).any(|pair| pair == ["--effort", "high"]), "{command:?}");
 
     let plain = build(endpoint);
-    assert!(plain.is_ok(), "the factory refused an option without effort: {:?}", plain.as_ref().err());
+    assert!(
+      plain.is_ok(),
+      "the factory refused an option without effort: {:?}",
+      plain.as_ref().err()
+    );
     let command = plain.unwrap().build_command("prompt").unwrap();
     assert!(!command.iter().any(|value| value == "--effort"), "{command:?}");
   }
@@ -142,18 +155,28 @@ mod tests {
   #[test]
   fn factory_routes_multiple_custom_headers() {
     let endpoint = "api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n";
-    let backend =
-      build(&format!("{endpoint}headers:\n  x-litellm-tags: deepseek\n  x-client-name: charliebot\n")).unwrap();
+    let backend = build(&format!(
+      "{endpoint}headers:\n  x-litellm-tags: deepseek\n  x-client-name: charliebot\n"
+    ))
+    .unwrap();
     let env = backend.prepare_env(Env::new()).unwrap();
-    assert_eq!(env[GATEWAY_CUSTOM_HEADERS_ENV], "x-litellm-tags: deepseek\nx-client-name: charliebot");
+    assert_eq!(
+      env[GATEWAY_CUSTOM_HEADERS_ENV],
+      "x-litellm-tags: deepseek\nx-client-name: charliebot"
+    );
   }
 
   // An option without headers sets no custom-headers value, so the parent's value does not carry over.
   #[test]
   fn factory_omits_custom_headers_when_the_option_has_none_and_the_parent_sets_them() {
-    let backend = build("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n").unwrap();
+    let backend =
+      build("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n")
+        .unwrap();
     let env = backend
-      .prepare_env(Env::from([(GATEWAY_CUSTOM_HEADERS_ENV.to_string(), "inherited-value".to_string())]))
+      .prepare_env(Env::from([(
+        GATEWAY_CUSTOM_HEADERS_ENV.to_string(),
+        "inherited-value".to_string(),
+      )]))
       .unwrap();
     assert!(!env.contains_key(GATEWAY_CUSTOM_HEADERS_ENV));
   }
@@ -162,7 +185,9 @@ mod tests {
   #[test]
   fn factory_routes_extra_body() {
     let endpoint = "api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n";
-    let backend = build(&format!("{endpoint}extra_body:\n  cache:\n    no-store: true\n    no-cache: true\n")).unwrap();
+    let backend =
+      build(&format!("{endpoint}extra_body:\n  cache:\n    no-store: true\n    no-cache: true\n"))
+        .unwrap();
     let env = backend.prepare_env(Env::new()).unwrap();
     assert_eq!(
       serde_json::from_str::<serde_json::Value>(&env[GATEWAY_EXTRA_BODY_ENV]).unwrap(),
@@ -173,20 +198,27 @@ mod tests {
   // An option without extra_body sets no extra-body value, so the parent's value does not carry over.
   #[test]
   fn factory_omits_extra_body_when_the_option_has_none_and_the_parent_sets_it() {
-    let backend = build("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n").unwrap();
-    let env =
-      backend.prepare_env(Env::from([(GATEWAY_EXTRA_BODY_ENV.to_string(), "inherited-value".to_string())])).unwrap();
+    let backend =
+      build("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\n")
+        .unwrap();
+    let env = backend
+      .prepare_env(Env::from([(GATEWAY_EXTRA_BODY_ENV.to_string(), "inherited-value".to_string())]))
+      .unwrap();
     assert!(!env.contains_key(GATEWAY_EXTRA_BODY_ENV));
   }
 
   #[test]
   fn an_empty_credential_key_is_refused() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join(charliebot_core::config::CREDENTIALS_FILENAME), "endpoint:\n  api_key: \"\"\n")
-      .unwrap();
+    std::fs::write(
+      home.path().join(charliebot_core::config::CREDENTIALS_FILENAME),
+      "endpoint:\n  api_key: \"\"\n",
+    )
+    .unwrap();
     let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
-    let option =
-      option("api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\ncredential: endpoint\n");
+    let option = option(
+      "api_base: http://localhost:8123/api/anthropic-proxy\ncontext_window: 409600\ncredential: endpoint\n",
+    );
     let launch = LaunchArgs::default();
     let error = AnthropicCompatibleFactory
       .build(Some(&option), &cfg, launch)

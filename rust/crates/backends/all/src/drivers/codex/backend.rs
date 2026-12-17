@@ -18,7 +18,8 @@ use charliebot_core::proc_status;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::value_str;
 use charliebot_services::backend::{
-  AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate, TransportKind,
+  AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME, Env, LaunchArgs, Translate,
+  TransportKind,
 };
 use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
@@ -41,8 +42,8 @@ use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{
-  AgentChild, AgentPipeReader, AgentPipeWriter, ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, parse_backend_line,
-  spawn_with_setup,
+  AgentChild, AgentPipeReader, AgentPipeWriter, ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild,
+  parse_backend_line, spawn_with_setup,
 };
 
 /// The log event that reports writing the instructions file.
@@ -113,10 +114,9 @@ impl CodexBackend {
     cgroup_config: SessionCgroupConfig,
   ) -> anyhow::Result<CliBackend<Self>> {
     let transport_dir = launch.log_dir.clone();
-    let codex_bin = codex_bin
-      .into_os_string()
-      .into_string()
-      .map_err(|path| anyhow::anyhow!("the codex binary path is not valid Unicode: {}", Path::new(&path).display()))?;
+    let codex_bin = codex_bin.into_os_string().into_string().map_err(|path| {
+      anyhow::anyhow!("the codex binary path is not valid Unicode: {}", Path::new(&path).display())
+    })?;
     let manager_turn = launch.manager_turn;
     if launch.instructions_file.is_none()
       && let Some(instructions) = &launch.instructions_content
@@ -132,7 +132,10 @@ impl CodexBackend {
       Self {
         model: model.to_string(),
         codex_bin,
-        model_reasoning_effort: options.model_reasoning_effort.clone().unwrap_or_else(|| "xhigh".to_string()),
+        model_reasoning_effort: options
+          .model_reasoning_effort
+          .clone()
+          .unwrap_or_else(|| "xhigh".to_string()),
         model_auto_compact_token_limit: options.model_auto_compact_token_limit,
         user_local_bin: user_local_bin.to_string_lossy().into_owned(),
         cgroup_session_id: launch.cgroup_session_id,
@@ -170,7 +173,10 @@ impl CodexBackend {
   }
 
   fn model_config_args(&self) -> Vec<String> {
-    let mut args = vec!["--config".to_string(), format!("model_reasoning_effort=\"{}\"", self.model_reasoning_effort)];
+    let mut args = vec![
+      "--config".to_string(),
+      format!("model_reasoning_effort=\"{}\"", self.model_reasoning_effort),
+    ];
     if let Some(limit) = self.model_auto_compact_token_limit {
       args.push("--config".to_string());
       args.push(format!("model_auto_compact_token_limit={limit}"));
@@ -244,7 +250,10 @@ impl CodexBackend {
     let Some(profile_name) = &self.instructions_profile_name else { return Ok(()) };
     let home = codex_home(env)?;
     let path = home.join(format!("{profile_name}.config.toml"));
-    let mut profile = self.instructions_profile_file.lock().expect("Codex instructions profile lock is not poisoned");
+    let mut profile = self
+      .instructions_profile_file
+      .lock()
+      .expect("Codex instructions profile lock is not poisoned");
     if let Some(existing) = profile.as_ref() {
       if existing.path != path {
         bail!(
@@ -256,20 +265,21 @@ impl CodexBackend {
       return Ok(());
     }
 
-    let instructions = self.instructions_content.as_deref().context("Codex instructions profile has no text")?;
+    let instructions =
+      self.instructions_content.as_deref().context("Codex instructions profile has no text")?;
     let contents = format!("developer_instructions = {}\n", toml_string_value(instructions));
-    fs::create_dir_all(&home).with_context(|| format!("creating the Codex home directory {}", home.display()))?;
-    let mut temporary = Builder::new()
-      .prefix(".charliebot-codex-profile-")
-      .tempfile_in(&home)
-      .with_context(|| format!("creating a temporary Codex instructions profile under {}", home.display()))?;
-    temporary
-      .write_all(contents.as_bytes())
-      .with_context(|| format!("writing the temporary Codex instructions profile for {}", path.display()))?;
-    temporary
-      .persist_noclobber(&path)
-      .map_err(|error| error.error)
-      .with_context(|| format!("installing the temporary Codex instructions profile at {}", path.display()))?;
+    fs::create_dir_all(&home)
+      .with_context(|| format!("creating the Codex home directory {}", home.display()))?;
+    let mut temporary =
+      Builder::new().prefix(".charliebot-codex-profile-").tempfile_in(&home).with_context(
+        || format!("creating a temporary Codex instructions profile under {}", home.display()),
+      )?;
+    temporary.write_all(contents.as_bytes()).with_context(|| {
+      format!("writing the temporary Codex instructions profile for {}", path.display())
+    })?;
+    temporary.persist_noclobber(&path).map_err(|error| error.error).with_context(|| {
+      format!("installing the temporary Codex instructions profile at {}", path.display())
+    })?;
     *profile = Some(DeveloperInstructionsProfileFile { path });
     Ok(())
   }
@@ -297,7 +307,10 @@ impl CodexBackend {
       command[0].clone(),
       command[1..].iter().map(OsString::from).collect(),
       Some(work_dir.path().to_path_buf()),
-      env.into_iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect::<HashMap<_, _>>(),
+      env
+        .into_iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect::<HashMap<_, _>>(),
       self.cgroup_session_id.clone(),
       self.cgroup_config.clone(),
     );
@@ -314,24 +327,28 @@ impl CodexBackend {
     let mut translator = CodexTranslator::new(&self.model);
 
     let collected = match timeout {
-      Some(limit) => match tokio::time::timeout(limit, collect(&mut child, stdout, &mut translator)).await {
-        Ok(result) => result,
-        Err(elapsed) => {
-          kill_process_group(pid, Signal::SIGKILL);
-          stdin_task.abort();
-          let wait_result = child.wait().await.context("reaping the timed-out codex one-shot");
-          stderr_task.abort();
-          let stderr_result = match stderr_task.await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(error).context("reading the timed-out codex one-shot stderr"),
-            Err(error) if error.is_cancelled() => Ok(()),
-            Err(error) => Err(error).context("waiting for the timed-out codex one-shot stderr reader"),
-          };
-          wait_result?;
-          stderr_result?;
-          return Err(elapsed.into());
+      Some(limit) => {
+        match tokio::time::timeout(limit, collect(&mut child, stdout, &mut translator)).await {
+          Ok(result) => result,
+          Err(elapsed) => {
+            kill_process_group(pid, Signal::SIGKILL);
+            stdin_task.abort();
+            let wait_result = child.wait().await.context("reaping the timed-out codex one-shot");
+            stderr_task.abort();
+            let stderr_result = match stderr_task.await {
+              Ok(Ok(_)) => Ok(()),
+              Ok(Err(error)) => Err(error).context("reading the timed-out codex one-shot stderr"),
+              Err(error) if error.is_cancelled() => Ok(()),
+              Err(error) => {
+                Err(error).context("waiting for the timed-out codex one-shot stderr reader")
+              }
+            };
+            wait_result?;
+            stderr_result?;
+            return Err(elapsed.into());
+          }
         }
-      },
+      }
       None => collect(&mut child, stdout, &mut translator).await,
     };
     // The child has exited by now, so the writer has finished or failed on a broken pipe. That writer error is reported
@@ -462,7 +479,8 @@ fn fold_translated(
 ) -> anyhow::Result<()> {
   match translated.get("type").and_then(Value::as_str) {
     Some(event_types::ERROR) => {
-      let message = translated.get("message").filter(|value| is_truthy(value)).or(translated.get("content"));
+      let message =
+        translated.get("message").filter(|value| is_truthy(value)).or(translated.get("content"));
       if let Some(message) = message.filter(|value| is_truthy(value))
         && structured_error.is_none()
       {
@@ -470,7 +488,8 @@ fn fold_translated(
       }
     }
     Some(event_types::ASSISTANT)
-      if event.get("item").and_then(|item| item.get("type")).and_then(Value::as_str) == Some("agent_message") =>
+      if event.get("item").and_then(|item| item.get("type")).and_then(Value::as_str)
+        == Some("agent_message") =>
     {
       parts.push(assistant_text(translated));
     }
@@ -541,9 +560,16 @@ mod tests {
     let mut parts = Vec::new();
     let mut structured_error = None;
     let agent_message = json!({"type": "item.completed", "item": {"type": "agent_message"}});
-    fold_translated(&agent_message, &make_text_event("answer"), &mut parts, &mut structured_error).unwrap();
+    fold_translated(&agent_message, &make_text_event("answer"), &mut parts, &mut structured_error)
+      .unwrap();
     let todo_list = json!({"type": "item.updated", "item": {"type": "todo_list"}});
-    fold_translated(&todo_list, &make_text_event("- [ ] progress"), &mut parts, &mut structured_error).unwrap();
+    fold_translated(
+      &todo_list,
+      &make_text_event("- [ ] progress"),
+      &mut parts,
+      &mut structured_error,
+    )
+    .unwrap();
     assert_eq!(parts, ["answer"]);
     assert!(structured_error.is_none());
   }
@@ -570,7 +596,8 @@ mod tests {
 
   #[test]
   fn a_translated_type_the_fold_does_not_name_fails_and_is_named() {
-    let error = fold_translated(&json!({}), &json!({"type": "plan"}), &mut Vec::new(), &mut None).unwrap_err();
+    let error = fold_translated(&json!({}), &json!({"type": "plan"}), &mut Vec::new(), &mut None)
+      .unwrap_err();
     assert!(error.to_string().contains("plan"), "{error}");
   }
 
@@ -602,9 +629,16 @@ mod tests {
 
   #[test]
   fn one_shot_disables_sub_agents() {
-    let backend = backend_with(PathBuf::from("/synthetic/codex"), Path::new("/synthetic/bin"), LaunchArgs::default());
+    let backend = backend_with(
+      PathBuf::from("/synthetic/codex"),
+      Path::new("/synthetic/bin"),
+      LaunchArgs::default(),
+    );
     let command = backend.exec_command_head();
-    assert!(command.windows(2).any(|args| args == ["--config", "agents.enabled=false"]), "{command:?}");
+    assert!(
+      command.windows(2).any(|args| args == ["--config", "agents.enabled=false"]),
+      "{command:?}"
+    );
     assert!(command.windows(2).any(|args| args == ["--disable", "multi_agent_v2"]), "{command:?}");
   }
 
@@ -612,20 +646,31 @@ mod tests {
   #[test]
   fn a_manager_turn_installs_the_session_memo_hook_and_a_worker_run_does_not() {
     let root = tempfile::tempdir().unwrap();
-    let backend =
-      |launch: LaunchArgs| backend_with(root.path().join("codex"), Path::new("/synthetic/home/.local/bin"), launch);
+    let backend = |launch: LaunchArgs| {
+      backend_with(root.path().join("codex"), Path::new("/synthetic/home/.local/bin"), launch)
+    };
 
-    let manager_argv = backend(LaunchArgs { manager_turn: true, ..Default::default() }).build_command().unwrap();
+    let manager_argv =
+      backend(LaunchArgs { manager_turn: true, ..Default::default() }).build_command().unwrap();
     let hooks: Vec<&String> =
       manager_argv.iter().filter(|argument| argument.starts_with("hooks.SessionStart=")).collect();
     assert_eq!(hooks.len(), 1, "{manager_argv:?}");
     assert!(hooks[0].contains(r#"matcher="compact""#), "{}", hooks[0]);
-    assert!(hooks[0].contains(r#"command="charliebot compaction-context --memo-only""#), "{}", hooks[0]);
+    assert!(
+      hooks[0].contains(r#"command="charliebot compaction-context --memo-only""#),
+      "{}",
+      hooks[0]
+    );
 
-    let worker_launch =
-      LaunchArgs { instructions_file: Some(PathBuf::from("/synthetic/instructions.md")), ..Default::default() };
+    let worker_launch = LaunchArgs {
+      instructions_file: Some(PathBuf::from("/synthetic/instructions.md")),
+      ..Default::default()
+    };
     let worker_argv = backend(worker_launch).build_command().unwrap();
-    assert!(!worker_argv.iter().any(|argument| argument.contains("SessionStart")), "{worker_argv:?}");
+    assert!(
+      !worker_argv.iter().any(|argument| argument.contains("SessionStart")),
+      "{worker_argv:?}"
+    );
   }
 
   #[test]
@@ -633,11 +678,20 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let codex_home = root.path().join(".codex");
     fs::create_dir(&codex_home).unwrap();
-    let launch =
-      LaunchArgs { instructions_file: Some(PathBuf::from("/synthetic/instructions.md")), ..Default::default() };
-    let backend = backend_with(PathBuf::from("/synthetic/bin/codex"), Path::new("/synthetic/home/.local/bin"), launch);
+    let launch = LaunchArgs {
+      instructions_file: Some(PathBuf::from("/synthetic/instructions.md")),
+      ..Default::default()
+    };
+    let backend = backend_with(
+      PathBuf::from("/synthetic/bin/codex"),
+      Path::new("/synthetic/home/.local/bin"),
+      launch,
+    );
     let command = backend.build_command().unwrap();
-    assert!(command.iter().any(|argument| argument == "developer_instructions=null"), "{command:?}");
+    assert!(
+      command.iter().any(|argument| argument == "developer_instructions=null"),
+      "{command:?}"
+    );
     assert!(!command.iter().any(|argument| argument == "--profile"), "{command:?}");
 
     CliDriver::child_env(
@@ -695,21 +749,39 @@ mod tests {
   #[test]
   fn a_manager_agents_md_over_32_kib_fits_the_codex_budget_and_one_over_the_budget_fails() {
     let instructions = format!("{}MARK-PAST-100000", "rule line\n".repeat(12 * 1024));
-    let resume =
-      LaunchArgs { resume_session_id: Some("0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f".to_string()), ..Default::default() };
+    let resume = LaunchArgs {
+      resume_session_id: Some("0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f".to_string()),
+      ..Default::default()
+    };
     for launch in [LaunchArgs::default(), resume] {
-      let launch = LaunchArgs { instructions_content: Some(instructions.clone()), manager_turn: true, ..launch };
-      let backend =
-        backend_with(PathBuf::from("/synthetic/bin/codex"), Path::new("/synthetic/home/.local/bin"), launch);
-      assert_eq!(CliDriver::instructions_target(&backend).map(|(name, _)| name), Some(AGENTS_INSTRUCTIONS_FILE_NAME));
+      let launch = LaunchArgs {
+        instructions_content: Some(instructions.clone()),
+        manager_turn: true,
+        ..launch
+      };
+      let backend = backend_with(
+        PathBuf::from("/synthetic/bin/codex"),
+        Path::new("/synthetic/home/.local/bin"),
+        launch,
+      );
+      assert_eq!(
+        CliDriver::instructions_target(&backend).map(|(name, _)| name),
+        Some(AGENTS_INSTRUCTIONS_FILE_NAME)
+      );
       let command = backend.build_command().unwrap();
       let budget: usize = command
         .windows(2)
-        .find_map(|args| (args[0] == "--config").then(|| args[1].strip_prefix("project_doc_max_bytes=")).flatten())
+        .find_map(|args| {
+          (args[0] == "--config").then(|| args[1].strip_prefix("project_doc_max_bytes=")).flatten()
+        })
         .unwrap_or_else(|| panic!("no project_doc_max_bytes flag: {command:?}"))
         .parse()
         .unwrap();
-      assert!(budget >= instructions.len(), "budget {budget} cuts a {}-byte text", instructions.len());
+      assert!(
+        budget >= instructions.len(),
+        "budget {budget} cuts a {}-byte text",
+        instructions.len()
+      );
     }
 
     let over_budget = LaunchArgs {
@@ -765,14 +837,22 @@ mod tests {
     const MAX_ARGUMENT_BYTES: usize = 128 * 1024;
     let prompt = "\u{fc}".repeat(100 * 1024);
     assert_eq!(prompt.len(), 200 * 1024);
-    let resume =
-      LaunchArgs { resume_session_id: Some("0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f".to_string()), ..Default::default() };
+    let resume = LaunchArgs {
+      resume_session_id: Some("0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f".to_string()),
+      ..Default::default()
+    };
     for launch in [LaunchArgs::default(), resume] {
-      let backend =
-        backend_with(PathBuf::from("/synthetic/bin/codex"), Path::new("/synthetic/home/.local/bin"), launch);
+      let backend = backend_with(
+        PathBuf::from("/synthetic/bin/codex"),
+        Path::new("/synthetic/home/.local/bin"),
+        launch,
+      );
       let argv = CliDriver::command(&backend, &prompt, None).unwrap();
       assert_eq!(argv.last().map(String::as_str), Some("-"), "{argv:?}");
-      assert!(argv.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "an argv element is over 128 KiB");
+      assert!(
+        argv.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES),
+        "an argv element is over 128 KiB"
+      );
       assert_eq!(CliDriver::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
     }
   }
@@ -812,12 +892,18 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
     let prompt = "\u{fc}".repeat(100 * 1024);
     let system = "Reply with ok.";
 
-    assert_eq!(backend.one_shot_text(&base_env, &prompt, system, None).unwrap().await.unwrap(), "ok");
+    assert_eq!(
+      backend.one_shot_text(&base_env, &prompt, system, None).unwrap().await.unwrap(),
+      "ok"
+    );
 
     let argv = fs::read_to_string(&recorded_argv).unwrap();
     let arguments: Vec<&str> = argv.lines().collect();
     assert_eq!(arguments.last(), Some(&"-"), "{arguments:?}");
-    assert!(arguments.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "an argv element is over 128 KiB");
+    assert!(
+      arguments.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES),
+      "an argv element is over 128 KiB"
+    );
     assert_eq!(fs::read_to_string(&recorded_stdin).unwrap(), frame_system_prompt(system, &prompt));
   }
 
@@ -855,11 +941,17 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
     ]);
     let backend = backend_with(codex, &local_bin, LaunchArgs::default());
 
-    assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
+    assert_eq!(
+      backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(),
+      "ok"
+    );
 
     let child_path = fs::read_to_string(&recorded_path).unwrap();
     let entries: Vec<&str> = child_path.trim_end().split(':').collect();
-    assert_eq!(entries, [wrapper_dir.to_str().unwrap(), local_bin.to_str().unwrap(), "/usr/bin", "/bin"]);
+    assert_eq!(
+      entries,
+      [wrapper_dir.to_str().unwrap(), local_bin.to_str().unwrap(), "/usr/bin", "/bin"]
+    );
   }
 
   #[ignore = "integration"]
@@ -877,8 +969,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
     let gh = wrapper_dir.join("gh");
     charliebot_shell_harness::write_executable(&gh, "#!/bin/sh\n");
     let codex = root.path().join("codex");
-    let notice =
-      "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.";
+    let notice = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.";
     let script = format!(
       r#"#!/bin/sh
 # codex reads its prompt from stdin before it answers.
@@ -895,6 +986,9 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"m1","type":"agent_messag
     ]);
     let backend = backend_with(codex, &local_bin, LaunchArgs::default());
 
-    assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
+    assert_eq!(
+      backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(),
+      "ok"
+    );
   }
 }

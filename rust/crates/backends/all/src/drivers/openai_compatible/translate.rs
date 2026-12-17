@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::value_ops::{
-  COMPACT_ASCII_JSON, ValueResult, first_item, get, get_or_empty, iterate, iterate_member, loads_text, raised,
-  require_dict, value_error,
+  COMPACT_ASCII_JSON, ValueResult, first_item, get, get_or_empty, iterate, iterate_member,
+  loads_text, raised, require_dict, value_error,
 };
 
 /// One Anthropic stream event: its name, and the data object the SSE frame carries after `type`.
@@ -29,11 +29,18 @@ pub enum StreamRules {
 /// The stream rules `api_base` uses: the Gemini rules for Google's Gemini endpoint, the OpenAI rules otherwise.
 pub fn stream_rules(api_base: &str) -> Result<StreamRules, String> {
   let url = Url::parse(api_base).map_err(|error| error.to_string())?;
-  Ok(if url.host_str() == Some(providers::GEMINI_HOST) { StreamRules::Gemini } else { StreamRules::OpenAi })
+  Ok(if url.host_str() == Some(providers::GEMINI_HOST) {
+    StreamRules::Gemini
+  } else {
+    StreamRules::OpenAi
+  })
 }
 
 /// The OpenAI chat completions body for an Anthropic Messages request, with the model set to `upstream_model`.
-pub fn anthropic_to_openai_chat_request(payload: &Value, upstream_model: &str) -> ValueResult<Value> {
+pub fn anthropic_to_openai_chat_request(
+  payload: &Value,
+  upstream_model: &str,
+) -> ValueResult<Value> {
   let messages = match get(payload, "messages")? {
     Some(Value::Array(messages)) => messages,
     _ => return value_error("messages must be a list"),
@@ -52,7 +59,12 @@ pub fn anthropic_to_openai_chat_request(payload: &Value, upstream_model: &str) -
       }
       Some("user") => converted_messages.extend(convert_user_message(message)?),
       Some("assistant") => converted_messages.push(convert_assistant_message(message)?),
-      _ => return value_error(format!("unsupported message role: {}", value_str(message.get("role"), "None"))),
+      _ => {
+        return value_error(format!(
+          "unsupported message role: {}",
+          value_str(message.get("role"), "None")
+        ));
+      }
     }
   }
   if !system_parts.is_empty() {
@@ -64,9 +76,12 @@ pub fn anthropic_to_openai_chat_request(payload: &Value, upstream_model: &str) -
   converted.insert("model".to_string(), json!(upstream_model));
   converted.insert("messages".to_string(), Value::Array(converted_messages));
   converted.insert("stream".to_string(), json!(stream));
-  for (source, target) in
-    [("max_tokens", "max_tokens"), ("temperature", "temperature"), ("top_p", "top_p"), ("stop_sequences", "stop")]
-  {
+  for (source, target) in [
+    ("max_tokens", "max_tokens"),
+    ("temperature", "temperature"),
+    ("top_p", "top_p"),
+    ("stop_sequences", "stop"),
+  ] {
     if let Some(value) = get(payload, source)?.filter(|value| !value.is_null()) {
       converted.insert(target.to_string(), value.clone());
     }
@@ -77,7 +92,9 @@ pub fn anthropic_to_openai_chat_request(payload: &Value, upstream_model: &str) -
   if let Some(choice) = get(payload, "tool_choice")?.filter(|choice| !choice.is_null()) {
     let choice = require_dict(choice, "tool_choice")?;
     converted.insert("tool_choice".to_string(), convert_tool_choice(choice)?);
-    if let Some(disable) = choice.get("disable_parallel_tool_use").filter(|disable| !disable.is_null()) {
+    if let Some(disable) =
+      choice.get("disable_parallel_tool_use").filter(|disable| !disable.is_null())
+    {
       converted.insert("parallel_tool_calls".to_string(), json!(!is_truthy(disable)));
     }
   }
@@ -104,7 +121,10 @@ fn blocks_to_text(content: &Value, label: &str) -> ValueResult<String> {
       for raw in blocks {
         let block = require_dict(raw, &format!("{label} block"))?;
         if block.get("type").and_then(Value::as_str) != Some("text") {
-          return value_error(format!("unsupported {label} block type: {}", value_str(block.get("type"), "None")));
+          return value_error(format!(
+            "unsupported {label} block type: {}",
+            value_str(block.get("type"), "None")
+          ));
         }
         text.push_str(&value_str(block.get("text"), ""));
       }
@@ -118,7 +138,10 @@ fn image_block_to_openai_part(block: &Map<String, Value>, label: &str) -> ValueR
   let source_value = block.get("source").cloned().unwrap_or(Value::Null);
   let source = require_dict(&source_value, &format!("{label} source"))?;
   if source.get("type").and_then(Value::as_str) != Some("base64") {
-    return value_error(format!("unsupported {label} source type: {}", value_str(source.get("type"), "None")));
+    return value_error(format!(
+      "unsupported {label} source type: {}",
+      value_str(source.get("type"), "None")
+    ));
   }
   let media_type = source.get("media_type").filter(|media_type| is_truthy(media_type));
   let data = source.get("data").and_then(Value::as_str);
@@ -182,20 +205,27 @@ fn convert_user_message(message: &Map<String, Value>) -> ValueResult<Vec<Value>>
   for raw in blocks {
     let block = require_dict(raw, "user content block")?;
     match block.get("type").and_then(Value::as_str) {
-      Some("text") => user_parts.push(json!({"type": "text", "text": value_str(block.get("text"), "")})),
+      Some("text") => {
+        user_parts.push(json!({"type": "text", "text": value_str(block.get("text"), "")}))
+      }
       Some("image") => user_parts.push(image_block_to_openai_part(block, "user image")?),
       Some(event_types::TOOL_RESULT) => {
         flush_user_parts(&mut converted, &mut user_parts);
-        let Some(tool_use_id) = block.get(event_types::TOOL_USE_ID).filter(|id| is_truthy(id)) else {
+        let Some(tool_use_id) = block.get(event_types::TOOL_USE_ID).filter(|id| is_truthy(id))
+        else {
           return value_error("tool_result block missing tool_use_id");
         };
         let content = block.get("content").cloned().unwrap_or_else(|| json!(""));
         let (result_text, result_images) = tool_result_to_openai_content(&content)?;
-        converted.push(json!({"role": "tool", "tool_call_id": tool_use_id, "content": result_text}));
+        converted
+          .push(json!({"role": "tool", "tool_call_id": tool_use_id, "content": result_text}));
         tool_result_images.extend(result_images);
       }
       _ => {
-        return value_error(format!("unsupported user content block type: {}", value_str(block.get("type"), "None")));
+        return value_error(format!(
+          "unsupported user content block type: {}",
+          value_str(block.get("type"), "None")
+        ));
       }
     }
   }
@@ -213,7 +243,9 @@ fn convert_assistant_message(message: &Map<String, Value>) -> ValueResult<Value>
     None => return Ok(json!({"role": "assistant", "content": ""})),
     Some(Value::String(text)) => return Ok(json!({"role": "assistant", "content": text})),
     Some(Value::Array(blocks)) => blocks,
-    Some(_) => return value_error("assistant message content must be a string or content block list"),
+    Some(_) => {
+      return value_error("assistant message content must be a string or content block list");
+    }
   };
   let mut text = String::new();
   let mut tool_calls = Vec::new();
@@ -233,7 +265,9 @@ fn convert_assistant_message(message: &Map<String, Value>) -> ValueResult<Value>
           "type": "function",
           "function": {"name": name, "arguments": text_repr::json_dumps(&input, &COMPACT_ASCII_JSON)},
         });
-        if let Some(extra_content) = block.get("extra_content").filter(|extra_content| !extra_content.is_null()) {
+        if let Some(extra_content) =
+          block.get("extra_content").filter(|extra_content| !extra_content.is_null())
+        {
           tool_call["extra_content"] = extra_content.clone();
         }
         tool_calls.push(tool_call);
@@ -248,7 +282,8 @@ fn convert_assistant_message(message: &Map<String, Value>) -> ValueResult<Value>
   }
   let mut converted = Map::new();
   converted.insert("role".to_string(), json!("assistant"));
-  converted.insert("content".to_string(), if text.is_empty() { Value::Null } else { Value::String(text) });
+  converted
+    .insert("content".to_string(), if text.is_empty() { Value::Null } else { Value::String(text) });
   if !tool_calls.is_empty() {
     converted.insert("tool_calls".to_string(), Value::Array(tool_calls));
   }
@@ -262,7 +297,10 @@ fn convert_tools(tools: &Value) -> ValueResult<Vec<Value>> {
   for raw in iterate(tools)? {
     let tool = require_dict(&raw, "tool")?;
     if let Some(kind) = tool.get("type").filter(|kind| is_truthy(kind)) {
-      return value_error(format!("unsupported Anthropic built-in tool type: {}", text_repr::value_str(kind)));
+      return value_error(format!(
+        "unsupported Anthropic built-in tool type: {}",
+        text_repr::value_str(kind)
+      ));
     }
     let name = tool.get("name").filter(|name| is_truthy(name));
     let input_schema = tool.get("input_schema").filter(|schema| !schema.is_null());
@@ -292,7 +330,10 @@ fn convert_tool_choice(choice: &Map<String, Value>) -> ValueResult<Value> {
       None => value_error("tool_choice type 'tool' missing name"),
     },
     Some("none") => Ok(json!("none")),
-    _ => value_error(format!("unsupported tool_choice type: {}", value_str(choice.get("type"), "None"))),
+    _ => value_error(format!(
+      "unsupported tool_choice type: {}",
+      value_str(choice.get("type"), "None")
+    )),
   }
 }
 
@@ -326,7 +367,10 @@ pub fn new_message_id() -> String {
 
 /// The Anthropic message for a non-streaming OpenAI chat `response`, with `requested_model` as the model when the
 /// response names none.
-pub fn openai_chat_response_to_anthropic(response: &Value, requested_model: &str) -> ValueResult<Value> {
+pub fn openai_chat_response_to_anthropic(
+  response: &Value,
+  requested_model: &str,
+) -> ValueResult<Value> {
   let choices = match get(response, "choices")?.filter(|choices| is_truthy(choices)) {
     Some(choices) => choices,
     None => return value_error("OpenAI response missing choices"),
@@ -354,16 +398,24 @@ pub fn openai_chat_response_to_anthropic(response: &Value, requested_model: &str
         );
       }
     };
-    let mut tool_use = json!({"type": event_types::TOOL_USE, "id": tool_id, "name": name, "input": input});
-    if let Some(extra_content) = get(&tool_call, "extra_content")?.filter(|extra_content| !extra_content.is_null()) {
+    let mut tool_use =
+      json!({"type": event_types::TOOL_USE, "id": tool_id, "name": name, "input": input});
+    if let Some(extra_content) =
+      get(&tool_call, "extra_content")?.filter(|extra_content| !extra_content.is_null())
+    {
       tool_use["extra_content"] = extra_content.clone();
     }
     content_blocks.push(tool_use);
   }
 
-  let id = get(response, "id")?.filter(|id| is_truthy(id)).cloned().unwrap_or_else(|| json!(new_message_id()));
-  let model =
-    get(response, "model")?.filter(|model| is_truthy(model)).cloned().unwrap_or_else(|| json!(requested_model));
+  let id = get(response, "id")?
+    .filter(|id| is_truthy(id))
+    .cloned()
+    .unwrap_or_else(|| json!(new_message_id()));
+  let model = get(response, "model")?
+    .filter(|model| is_truthy(model))
+    .cloned()
+    .unwrap_or_else(|| json!(requested_model));
   let reason = stop_reason(get(&choice, "finish_reason")?);
   let usage = usage_from_openai(get(response, "usage")?)?;
   Ok(json!({
@@ -451,7 +503,10 @@ impl OpenAiChatStream {
       let delta = get_or_empty(&choice, "delta")?;
       if let Some(content) = get(&delta, "content")?.filter(|content| is_truthy(content)).cloned() {
         let index = self.open_text_block(&mut events);
-        events.push(("content_block_delta", json!({"index": index, "delta": {"type": "text_delta", "text": content}})));
+        events.push((
+          "content_block_delta",
+          json!({"index": index, "delta": {"type": "text_delta", "text": content}}),
+        ));
       }
       for tool_call in iterate_member(get(&delta, "tool_calls")?)? {
         self.tool_delta(&tool_call, &mut events)?;
@@ -491,7 +546,10 @@ impl OpenAiChatStream {
     self.close_tool_blocks(events);
     let index = self.take_index();
     self.text_index = Some(index);
-    events.push(("content_block_start", json!({"index": index, "content_block": {"type": "text", "text": ""}})));
+    events.push((
+      "content_block_start",
+      json!({"index": index, "content_block": {"type": "text", "text": ""}}),
+    ));
     index
   }
 
@@ -530,7 +588,10 @@ impl OpenAiChatStream {
     if let Some(extra_content) = extra_content {
       content_block.insert("extra_content".to_string(), extra_content);
     }
-    events.push(("content_block_start", json!({"index": block_index, "content_block": Value::Object(content_block)})));
+    events.push((
+      "content_block_start",
+      json!({"index": block_index, "content_block": Value::Object(content_block)}),
+    ));
     for arguments in pending_arguments {
       events.push((
         "content_block_delta",
@@ -586,11 +647,14 @@ impl OpenAiChatStream {
         self.tool_calls.len() - 1
       }
     };
-    let extra_content = get(tool_call, "extra_content")?.filter(|extra_content| !extra_content.is_null()).cloned();
+    let extra_content =
+      get(tool_call, "extra_content")?.filter(|extra_content| !extra_content.is_null()).cloned();
     if let Some(extra_content) = extra_content.as_ref() {
       let call = &mut self.tool_calls[position];
       if call.started && call.extra_content.as_ref() != Some(extra_content) {
-        return value_error("streaming tool_call extra_content changed after its content block started");
+        return value_error(
+          "streaming tool_call extra_content changed after its content block started",
+        );
       }
       call.extra_content = Some(extra_content.clone());
     }

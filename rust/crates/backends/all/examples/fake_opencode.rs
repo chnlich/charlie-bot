@@ -44,9 +44,8 @@ struct Settings {
 impl Settings {
   fn from_env() -> Self {
     let script = match std::env::var_os("FAKE_OC_SCRIPT").filter(|path| !path.is_empty()) {
-      Some(path) => {
-        serde_json::from_slice(&fs::read(path).expect("the script file reads")).expect("the script is JSON")
-      }
+      Some(path) => serde_json::from_slice(&fs::read(path).expect("the script file reads"))
+        .expect("the script is JSON"),
       None => json!({}),
     };
     Self {
@@ -60,7 +59,8 @@ impl Settings {
   fn record(&self, mut entry: Value) {
     let Some(log) = &self.log else { return };
     entry["pid"] = json!(std::process::id());
-    let mut file = OpenOptions::new().create(true).append(true).open(log).expect("the request log opens");
+    let mut file =
+      OpenOptions::new().create(true).append(true).open(log).expect("the request log opens");
     writeln!(file, "{entry}").expect("the request log takes a line");
   }
 }
@@ -166,8 +166,9 @@ async fn handle(fake: Arc<Fake>, socket: TcpStream) -> io::Result<()> {
   let mut words = request_line.splitn(3, ' ');
   let method = words.next().expect("the request line names a method").to_string();
   let target = words.next().expect("the request line names a target").to_string();
-  let length =
-    headers.get("content-length").map_or(0, |length| length.parse::<usize>().expect("content-length is a number"));
+  let length = headers
+    .get("content-length")
+    .map_or(0, |length| length.parse::<usize>().expect("content-length is a number"));
   let body = if length == 0 {
     Value::Null
   } else {
@@ -203,13 +204,20 @@ async fn handle(fake: Arc<Fake>, socket: TcpStream) -> io::Result<()> {
 
 /// The HTTP answer to a request: its status and its JSON body, which is absent for a status with no body. `None`
 /// means that no route matches the request.
-fn route(fake: &Arc<Fake>, method: &str, path: &str, params: &Params, body: &Value) -> Option<(u16, Option<Value>)> {
+fn route(
+  fake: &Arc<Fake>,
+  method: &str,
+  path: &str,
+  params: &Params,
+  body: &Value,
+) -> Option<(u16, Option<Value>)> {
   let directory = param(params, "location[directory]");
   let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
   match (method, path) {
     ("GET", "/api/info") => Some((200, Some(json!({"version": fake.settings.version})))),
     ("GET", "/api/debug/location") => {
-      let locations = fake.lock().loaded.iter().map(|directory| json!({"directory": directory})).collect();
+      let locations =
+        fake.lock().loaded.iter().map(|directory| json!({"directory": directory})).collect();
       Some((200, Some(Value::Array(locations))))
     }
     ("DELETE", "/api/debug/location") => {
@@ -229,7 +237,8 @@ fn route(fake: &Arc<Fake>, method: &str, path: &str, params: &Params, body: &Val
       Some((200, Some(json!({"data": [model]}))))
     }
     ("POST", "/api/session") => {
-      let directory = body["location"]["directory"].as_str().expect("a session create names its directory");
+      let directory =
+        body["location"]["directory"].as_str().expect("a session create names its directory");
       let mut state = fake.lock();
       let session_id = state.new_id("ses");
       state.sessions.insert(session_id.clone(), directory.to_string());
@@ -240,7 +249,8 @@ fn route(fake: &Arc<Fake>, method: &str, path: &str, params: &Params, body: &Val
     ("GET", "/api/shell") => {
       let mut state = fake.lock();
       state.loaded.insert(directory.clone());
-      let shells: Vec<Value> = state.shells.iter().filter(|shell| shell["directory"] == directory).cloned().collect();
+      let shells: Vec<Value> =
+        state.shells.iter().filter(|shell| shell["directory"] == directory).cloned().collect();
       Some((200, Some(json!({"location": {"directory": directory}, "data": shells}))))
     }
     _ => match parts.as_slice() {
@@ -299,7 +309,9 @@ fn session_route(
 /// The global SSE stream: it answers its headers at once, then sends each event that the fake emits while it is
 /// subscribed. Events emitted before the subscription delay ends are not delivered.
 async fn event_stream(fake: &Arc<Fake>, write: &mut OwnedWriteHalf) -> io::Result<()> {
-  write.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await?;
+  write
+    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+    .await?;
   tokio::time::sleep(fake.seconds("event_subscribe_delay")).await;
   let (queue, mut events) = mpsc::unbounded_channel();
   fake.lock().subscribers.push(queue.clone());
@@ -309,7 +321,10 @@ async fn event_stream(fake: &Arc<Fake>, write: &mut OwnedWriteHalf) -> io::Resul
   result
 }
 
-async fn forward(write: &mut OwnedWriteHalf, events: &mut UnboundedReceiver<Option<Value>>) -> io::Result<()> {
+async fn forward(
+  write: &mut OwnedWriteHalf,
+  events: &mut UnboundedReceiver<Option<Value>>,
+) -> io::Result<()> {
   while let Some(Some(event)) = events.recv().await {
     write.write_all(format!("data: {event}\n\n").as_bytes()).await?;
   }
@@ -359,14 +374,16 @@ async fn serve(fake: Arc<Fake>) {
 /// The one-shot path behind the `run` subcommand: records the one-shot's environment, prints the scripted lines, and
 /// exits with the scripted status.
 fn run_once(settings: &Settings) {
-  let data_home = PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("a one-shot sets XDG_DATA_HOME"));
+  let data_home =
+    PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("a one-shot sets XDG_DATA_HOME"));
   fs::create_dir_all(data_home.join("opencode/shell")).expect("the shell directory is created");
   let args: Vec<String> = std::env::args().skip(2).collect();
   let prompt_file = args
     .iter()
     .position(|argument| argument == "--file")
     .map(|index| args.get(index + 1).expect("--file is followed by its path"));
-  let prompt_file_text = prompt_file.map(|path| fs::read_to_string(path).expect("the attached prompt file reads"));
+  let prompt_file_text =
+    prompt_file.map(|path| fs::read_to_string(path).expect("the attached prompt file reads"));
   settings.record(json!({
     "run_args": args,
     "prompt_file_text": prompt_file_text,

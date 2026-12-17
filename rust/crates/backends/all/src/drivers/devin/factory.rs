@@ -30,6 +30,9 @@ impl BackendFactory for DevinFactory {
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let devin_bin = resolve_binary(&self.host, "devin")?;
     let transport_dir = launch.log_dir.clone();
-    Ok(Box::new(CliBackend::new(DevinBackend::from_launch(devin_bin, &model, launch), transport_dir)))
+    Ok(Box::new(CliBackend::new(
+      DevinBackend::from_launch(devin_bin, &model, launch),
+      transport_dir,
+    )))
   }
 }

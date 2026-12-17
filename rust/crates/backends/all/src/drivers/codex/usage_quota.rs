@@ -16,8 +16,9 @@ use anyhow::{Context, bail};
 use charliebot_core::str_methods;
 use charliebot_core::timefmt::{self, utc_now_iso};
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, UNKNOWN_LIMIT_SHAPE_EVENT, as_utilization, mark_expired_windows, utc_isoformat,
+  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT,
+  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, UNKNOWN_LIMIT_SHAPE_EVENT,
+  as_utilization, mark_expired_windows, utc_isoformat,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -141,7 +142,9 @@ impl Inner {
       }
     };
     let spend = match spend {
-      Ok(Ok(totals)) => json!({"last_24h_usd": totals.last_24h_usd, "last_7d_usd": totals.last_7d_usd}),
+      Ok(Ok(totals)) => {
+        json!({"last_24h_usd": totals.last_24h_usd, "last_7d_usd": totals.last_7d_usd})
+      }
       Ok(Err(error)) => {
         tracing::error!(
           target: AGENTS_LOG_TARGET,
@@ -168,7 +171,11 @@ impl Inner {
   /// The newest plan-pool quota reading across the recently written rollouts. The scan set is every rollout whose
   /// mtime is inside the window, or the single newest file when none is. A scan set without a plan-pool event is a
   /// no-reading state, with `last_error` set.
-  fn fetch_usage(&self, paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<Option<Map<String, Value>>> {
+  fn fetch_usage(
+    &self,
+    paths: &[PathBuf],
+    now: OffsetDateTime,
+  ) -> anyhow::Result<Option<Map<String, Value>>> {
     let event = match newest_plan_event(paths, now)? {
       NewestPlanEvent::Event(event) => event,
       NewestPlanEvent::NoSessions => {
@@ -206,7 +213,8 @@ impl Inner {
         continue;
       }
       live.insert(path.clone());
-      let signature = (timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len());
+      let signature =
+        (timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len());
       if let Some(events) = memo.fresh(path, signature) {
         by_file.push(events);
         continue;
@@ -251,7 +259,9 @@ fn newest_plan_event(paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<N
   let min_mtime = unix_seconds(now) - (SCAN_WINDOW_HOURS * 3600) as f64;
   let mut scan: Vec<&(&PathBuf, Metadata)> = stats
     .iter()
-    .filter(|(_, metadata)| timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()) >= min_mtime)
+    .filter(|(_, metadata)| {
+      timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()) >= min_mtime
+    })
     .collect();
   let newest = stats.iter().reduce(|best, candidate| {
     let candidate_mtime = timefmt::float_seconds(candidate.1.mtime(), candidate.1.mtime_nsec());
@@ -284,9 +294,14 @@ fn newest_plan_event(paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<N
 
 /// The newest plan-pool windows under `sessions_dir`, with the instant their event was sampled. `None` when no plan
 /// event exists.
-pub fn plan_windows(sessions_dir: &Path, now: UtcDateTime) -> anyhow::Result<Option<(Vec<Value>, UtcDateTime)>> {
+pub fn plan_windows(
+  sessions_dir: &Path,
+  now: UtcDateTime,
+) -> anyhow::Result<Option<(Vec<Value>, UtcDateTime)>> {
   let paths = list_rollout_files(sessions_dir)?;
-  let NewestPlanEvent::Event(event) = newest_plan_event(&paths, now.into_inner())? else { return Ok(None) };
+  let NewestPlanEvent::Event(event) = newest_plan_event(&paths, now.into_inner())? else {
+    return Ok(None);
+  };
   let payload = object_or_empty(&event, "payload")?;
   let rate_limits = object_or_empty(payload, "rate_limits")?;
   let windows = codex_windows(rate_limits, DEFAULT_ACCOUNT_LABEL)?;
@@ -332,7 +347,8 @@ fn read_latest_token_count(
       None => Vec::new(),
     };
   }
-  let tail = std::str::from_utf8(&blob).with_context(|| format!("decoding the tail of {}", path.display()))?;
+  let tail = std::str::from_utf8(&blob)
+    .with_context(|| format!("decoding the tail of {}", path.display()))?;
   if let Some(event) = latest_token_count(splitlines(tail), matches)? {
     return Ok(Some(event));
   }
@@ -412,7 +428,9 @@ fn codex_windows(rate_limits: &Map<String, Value>, account: &str) -> anyhow::Res
       warn_unknown_limit_shape(account, slot, "missing used_percent");
     }
     let resets_at = match limit.get("resets_at") {
-      Some(Value::Number(number)) => utc_isoformat(number.as_f64().context("resets_at is not a finite number")?)?,
+      Some(Value::Number(number)) => {
+        utc_isoformat(number.as_f64().context("resets_at is not a finite number")?)?
+      }
       Some(_) | None => String::new(),
     };
     windows.push((
@@ -476,16 +494,20 @@ fn transform_response(
   usage.insert(PANEL_WINDOWS.to_string(), Value::Array(codex_windows(rate_limits, account)?));
   usage.insert(PANEL_FETCHED_AT.to_string(), json!(fetched_at));
   usage.insert(PANEL_PROVIDER.to_string(), json!(PROVIDER));
-  usage.insert("token_count_observed_at".to_string(), event.get("timestamp").cloned().unwrap_or_else(|| json!("")));
+  usage.insert(
+    "token_count_observed_at".to_string(),
+    event.get("timestamp").cloned().unwrap_or_else(|| json!("")),
+  );
   if let Some(plan) = plan_type {
     usage.insert(PANEL_PLAN_TYPE.to_string(), json!(plan));
   }
-  let unlimited = credits.as_ref().is_some_and(|reading| reading.get("unlimited") == Some(&Value::Bool(true)));
+  let unlimited =
+    credits.as_ref().is_some_and(|reading| reading.get("unlimited") == Some(&Value::Bool(true)));
   if let Some(reading) = credits {
     usage.insert("credits".to_string(), Value::Object(reading));
   }
-  let both_slots_null =
-    rate_limits.get("primary") == Some(&Value::Null) && rate_limits.get("secondary") == Some(&Value::Null);
+  let both_slots_null = rate_limits.get("primary") == Some(&Value::Null)
+    && rate_limits.get("secondary") == Some(&Value::Null);
   // An event that names a plan shows the plan segment, which replaces the business plan's special case. An event that
   // names none keeps the no-cap label exactly as before.
   if both_slots_null && plan_type.is_none() && unlimited {
@@ -675,8 +697,12 @@ impl SpendMemo {
 
   /// Drops every entry whose path is not in `live`.
   fn retain(&mut self, live: &HashSet<PathBuf>) {
-    let stale: Vec<PathBuf> =
-      self.entries.iter().filter(|(path, _)| !live.contains(*path)).map(|(path, _)| path.clone()).collect();
+    let stale: Vec<PathBuf> = self
+      .entries
+      .iter()
+      .filter(|(path, _)| !live.contains(*path))
+      .map(|(path, _)| path.clone())
+      .collect();
     for path in stale {
       self.entries.pop(&path);
     }
@@ -723,14 +749,21 @@ mod tests {
       }
     });
 
-    let usage = transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL).unwrap();
+    let usage =
+      transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL)
+        .unwrap();
 
     assert_eq!(usage.get(PANEL_PLAN_TYPE), Some(&json!("ent26")));
-    let credits = usage.get("credits").and_then(Value::as_object).expect("the event carries a credits reading");
+    let credits =
+      usage.get("credits").and_then(Value::as_object).expect("the event carries a credits reading");
     assert_eq!(credits.get("unlimited"), Some(&Value::Bool(false)));
     let balance = credits.get("balance").and_then(Value::as_f64).expect("the balance is a number");
     assert!((balance - 786.2718309164047).abs() < 1e-9, "balance {balance}");
-    assert_eq!(usage.get("state_label"), None, "a planful row reports the plan instead of the legacy label");
+    assert_eq!(
+      usage.get("state_label"),
+      None,
+      "a planful row reports the plan instead of the legacy label"
+    );
   }
 
   #[test]
@@ -740,7 +773,9 @@ mod tests {
       "payload": {"rate_limits": {"limit_id": "codex", "credits": {"unlimited": false, "balance": "12.5"}}}
     });
 
-    let usage = transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL).unwrap();
+    let usage =
+      transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL)
+        .unwrap();
 
     assert_eq!(usage.get(PANEL_PLAN_TYPE), None);
   }
@@ -759,7 +794,9 @@ mod tests {
       }
     });
 
-    let usage = transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL).unwrap();
+    let usage =
+      transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL)
+        .unwrap();
 
     assert_eq!(usage.get("state_label"), Some(&json!("business / unlimited")));
     assert_eq!(usage.get(PANEL_PLAN_TYPE), None);
@@ -780,7 +817,9 @@ mod tests {
       }
     });
 
-    let usage = transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL).unwrap();
+    let usage =
+      transform_response(event.as_object().unwrap(), "2026-11-06T09:15:00Z", DEFAULT_ACCOUNT_LABEL)
+        .unwrap();
 
     assert_eq!(usage.get(PANEL_PLAN_TYPE), Some(&json!("business")));
     assert_eq!(usage.get("state_label"), None);

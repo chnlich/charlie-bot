@@ -13,8 +13,8 @@ use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::value_str;
 use charliebot_services::usage::{
-  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, file_signature,
-  timestamp_of,
+  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl,
+  file_signature, timestamp_of,
 };
 use memchr::{memmem, memrchr};
 use serde_json::{Map, Value};
@@ -66,7 +66,12 @@ impl UsageSourceImpl for CodexLogs {
     Ok(self.log_paths()?.into_iter().map(|path| (path, ACCOUNT.to_string())).collect())
   }
 
-  fn read(&self, path: &Path, account: &str, _previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    path: &Path,
+    account: &str,
+    _previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     read_rollout(&self.codex_home, path, account)
   }
 
@@ -90,9 +95,9 @@ pub fn session_id(path: &Path, codex_home: &Path) -> anyhow::Result<String> {
   if let Some(thread_id) = rollout::rollout_thread_id(&name) {
     return Ok(thread_id);
   }
-  let relative = path
-    .strip_prefix(codex_home)
-    .with_context(|| format!("{} is not under the codex home {}", path.display(), codex_home.display()))?;
+  let relative = path.strip_prefix(codex_home).with_context(|| {
+    format!("{} is not under the codex home {}", path.display(), codex_home.display())
+  })?;
   Ok(relative.to_string_lossy().into_owned())
 }
 
@@ -102,7 +107,11 @@ pub fn session_id(path: &Path, codex_home: &Path) -> anyhow::Result<String> {
 /// restates the previous one. A `token_count` event with no `session_meta` session id above it, or one that carries a
 /// count without `total_token_usage`, is an error. The model in force comes from the `session_meta` and
 /// `turn_context` lines, and the file's first model also covers a `token_count` event that precedes it.
-fn read_rollout(codex_home: &Path, path: &Path, account: &str) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+fn read_rollout(
+  codex_home: &Path,
+  path: &Path,
+  account: &str,
+) -> anyhow::Result<(String, Vec<UsageRecord>)> {
   let metadata = fs::metadata(path).with_context(|| format!("statting {}", path.display()))?;
   let signature = file_signature(&metadata);
   let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -136,9 +145,9 @@ fn read_rollout(codex_home: &Path, path: &Path, account: &str) -> anyhow::Result
     let Some(payload) = token_count_payload(line)? else {
       continue;
     };
-    let root = root
-      .as_deref()
-      .with_context(|| format!("{}: token_count event with no session_meta session_id above it", path.display()))?;
+    let root = root.as_deref().with_context(|| {
+      format!("{}: token_count event with no session_meta session_id above it", path.display())
+    })?;
     let info = object_or_empty(payload, "info")?;
     let last = object_or_empty(info, usage_fields::LAST_TOKEN_USAGE)?;
     let cached = count_or_zero(last, usage_fields::CACHED_INPUT_TOKENS)?;
@@ -220,10 +229,14 @@ mod tests {
   #[test]
   fn session_ids_come_from_the_rollout_name_or_the_relative_path() {
     let home = Path::new("/synthetic/home/.codex");
-    let rollout =
-      home.join("sessions/2026/10/18/rollout-2026-10-18T10-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+    let rollout = home.join(
+      "sessions/2026/10/18/rollout-2026-10-18T10-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl",
+    );
     assert_eq!(session_id(&rollout, home).unwrap(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-    assert_eq!(session_id(&home.join("sessions/other.jsonl"), home).unwrap(), "sessions/other.jsonl");
+    assert_eq!(
+      session_id(&home.join("sessions/other.jsonl"), home).unwrap(),
+      "sessions/other.jsonl"
+    );
   }
 
   #[test]

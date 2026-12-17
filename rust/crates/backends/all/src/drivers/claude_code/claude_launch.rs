@@ -36,15 +36,21 @@ pub const SESSION_START_HOOK_EVENT: &str = "SessionStart";
 /// command accepts these slots and splits the re-attached text into at most as many parts, so it reads this count.
 pub const COMPACTION_CONTEXT_SLOTS: usize = 6;
 
-pub const HEADLESS_FORWARDED_ENV: [&str; 4] =
-  [AUTOCOMPACT_PCT_OVERRIDE_ENV, MAX_CONTEXT_TOKENS_ENV, AUTO_COMPACT_WINDOW_ENV, SIMPLE_SYSTEM_PROMPT_ENV];
+pub const HEADLESS_FORWARDED_ENV: [&str; 4] = [
+  AUTOCOMPACT_PCT_OVERRIDE_ENV,
+  MAX_CONTEXT_TOKENS_ENV,
+  AUTO_COMPACT_WINDOW_ENV,
+  SIMPLE_SYSTEM_PROMPT_ENV,
+];
 
 /// The declared Claude window for a run kind: every run kind declares `AUTO_COMPACT_DEFAULT`.
 pub fn declared_window_by_run_kind(run_kind: RunKind) -> u64 {
   match run_kind {
-    RunKind::ManagerTurn | RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
-      AUTO_COMPACT_DEFAULT
-    }
+    RunKind::ManagerTurn
+    | RunKind::Work
+    | RunKind::Review
+    | RunKind::Iteration
+    | RunKind::ScheduledStep => AUTO_COMPACT_DEFAULT,
   }
 }
 
@@ -54,7 +60,9 @@ fn shlex_quote(value: &str) -> String {
   if value.is_empty() {
     return "''".to_string();
   }
-  let safe = |character: char| character.is_ascii_alphanumeric() || character == '_' || "@%+=:,./-".contains(character);
+  let safe = |character: char| {
+    character.is_ascii_alphanumeric() || character == '_' || "@%+=:,./-".contains(character)
+  };
   if value.chars().all(safe) {
     return value.to_string();
   }
@@ -72,7 +80,10 @@ pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> 
     })
     .collect();
   let mut settings = Map::new();
-  settings.insert("hooks".to_string(), json!({SESSION_START_HOOK_EVENT: [{"matcher": "compact", "hooks": hooks}]}));
+  settings.insert(
+    "hooks".to_string(),
+    json!({SESSION_START_HOOK_EVENT: [{"matcher": "compact", "hooks": hooks}]}),
+  );
   settings
 }
 
@@ -91,7 +102,9 @@ fn pre_tool_use_guards(run_kind: RunKind) -> PreToolUseGuards {
     RunKind::ManagerTurn | RunKind::Work | RunKind::Review | RunKind::Iteration => {
       PreToolUseGuards { wait_guard: true, scan_guard: true, kill_guard: true }
     }
-    RunKind::ScheduledStep => PreToolUseGuards { wait_guard: false, scan_guard: true, kill_guard: true },
+    RunKind::ScheduledStep => {
+      PreToolUseGuards { wait_guard: false, scan_guard: true, kill_guard: true }
+    }
   }
 }
 
@@ -112,8 +125,10 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
     }
   }
   hooks.push(json!({"type": "command", "command": charliebot_agents::foreground::HOOK_COMMAND}));
-  let event_hooks = settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
-  let mut entries = vec![json!({"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks})];
+  let event_hooks =
+    settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
+  let mut entries =
+    vec![json!({"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks})];
   if guards.is_some_and(|guards| guards.scan_guard) {
     entries.push(json!({"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
       {"type": "command", "command": "charliebot scan-guard"}
@@ -128,8 +143,11 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
 /// The read-budget hook entry: one command that checks this run's counted total on every tool
 /// result and on a compaction.
 fn read_budget_hook(session_id: &str, run_id: &str, agent_tool: bool, can_delegate: bool) -> Value {
-  let mut command =
-    format!("charliebot read-budget --session {} --run {}", shlex_quote(session_id), shlex_quote(run_id));
+  let mut command = format!(
+    "charliebot read-budget --session {} --run {}",
+    shlex_quote(session_id),
+    shlex_quote(run_id)
+  );
   if agent_tool {
     command.push_str(" --agent-tool");
   }
@@ -154,7 +172,8 @@ fn add_read_budget_hooks(
     (POST_TOOL_USE_HOOK_EVENT, json!([{"matcher": "*", "hooks": [hook]}])),
     (POST_TOOL_USE_FAILURE_HOOK_EVENT, json!([{"matcher": "*", "hooks": [hook]}])),
   ];
-  let event_hooks = settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
+  let event_hooks =
+    settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
   {
     let hooks = event_hooks.as_object_mut().expect("Claude hook settings are an object");
     for (event, entry) in entries {
@@ -254,7 +273,9 @@ fn headless_claude_settings_for(
   add_pre_tool_use_hooks(&mut settings, guards);
   if guards.is_some() && run_kind == RunKind::ManagerTurn {
     let Some(run_id) = run_id.filter(|value| !value.is_empty()) else {
-      anyhow::bail!("manager_turn Claude settings require a CharlieBot run id for the read-budget hook");
+      anyhow::bail!(
+        "manager_turn Claude settings require a CharlieBot run id for the read-budget hook"
+      );
     };
     let session_id = session_id.expect("manager_turn settings checked the session id above");
     add_read_budget_hooks(&mut settings, session_id, run_id, agent_tool, can_delegate);
@@ -309,7 +330,10 @@ pub fn headless_claude_env(run_kind: RunKind, context_window: Option<u64>, sourc
 
 #[cfg(test)]
 mod tests {
-  use super::{AUTO_COMPACT_WINDOW_ENV, RunKind, headless_claude_env, one_shot_launch_env, review_non_text_read_rules};
+  use super::{
+    AUTO_COMPACT_WINDOW_ENV, RunKind, headless_claude_env, one_shot_launch_env,
+    review_non_text_read_rules,
+  };
   use crate::drivers::claude_code::test_support::default_backend;
   use charliebot_services::backend::{Env, LaunchArgs};
 
@@ -319,7 +343,10 @@ mod tests {
     let env = one_shot_launch_env(&base);
     assert_eq!(env.get("CLAUDE_CODE_TOTAL_TOKENS_REMINDER").map(String::as_str), Some("off"));
     assert_eq!(env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/accounts/main"));
-    assert!(!base.contains_key("CLAUDE_CODE_TOTAL_TOKENS_REMINDER"), "the caller's env is not changed");
+    assert!(
+      !base.contains_key("CLAUDE_CODE_TOTAL_TOKENS_REMINDER"),
+      "the caller's env is not changed"
+    );
   }
 
   /// Every run kind carries the option's window when the option sets one, and the declared window when it does not. The
@@ -327,9 +354,19 @@ mod tests {
   #[test]
   fn the_option_window_replaces_the_declared_window_for_every_run_kind() {
     let host = Env::from([(AUTO_COMPACT_WINDOW_ENV.to_string(), "300000".to_string())]);
-    for kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
+    for kind in [
+      RunKind::ManagerTurn,
+      RunKind::Work,
+      RunKind::Review,
+      RunKind::Iteration,
+      RunKind::ScheduledStep,
+    ] {
       let window = |env: &Env| env[AUTO_COMPACT_WINDOW_ENV].clone();
-      assert_eq!(window(&headless_claude_env(kind, Some(128_000), &Env::new())), "128000", "{kind:?}");
+      assert_eq!(
+        window(&headless_claude_env(kind, Some(128_000), &Env::new())),
+        "128000",
+        "{kind:?}"
+      );
       assert_eq!(window(&headless_claude_env(kind, None, &Env::new())), "433000", "{kind:?}");
       assert_eq!(window(&headless_claude_env(kind, Some(128_000), &host)), "128000", "{kind:?}");
       assert_eq!(window(&headless_claude_env(kind, None, &host)), "300000", "{kind:?}");
@@ -355,16 +392,25 @@ mod tests {
     let accepting = review_launch_command(true);
     assert!(accepting.iter().all(|value| !value.contains("Read(")), "{accepting:?}");
     let rejecting = review_launch_command(false);
-    assert!(rejecting.iter().any(|value| value.contains(&review_non_text_read_rules())), "{rejecting:?}");
+    assert!(
+      rejecting.iter().any(|value| value.contains(&review_non_text_read_rules())),
+      "{rejecting:?}"
+    );
   }
 
   /// The launch command of a review run on a backend whose option sets `enable_review_image_reads` to this value.
   fn review_launch_command(enable_review_image_reads: bool) -> Vec<String> {
     let launch = LaunchArgs {
       cgroup_session_id: Some("review-session".to_string()),
-      backend_kwargs: serde_json::json!({"run_id": "review-run", "run_kind": "review"}).as_object().unwrap().clone(),
+      backend_kwargs: serde_json::json!({"run_id": "review-run", "run_kind": "review"})
+        .as_object()
+        .unwrap()
+        .clone(),
       ..Default::default()
     };
-    default_backend(launch).with_enable_review_image_reads(enable_review_image_reads).build_command("prompt").unwrap()
+    default_backend(launch)
+      .with_enable_review_image_reads(enable_review_image_reads)
+      .build_command("prompt")
+      .unwrap()
   }
 }

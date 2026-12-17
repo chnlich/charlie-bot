@@ -9,7 +9,8 @@ const MULTI_TURN_STREAM: &str = include_str!("fixtures/multi_turn_result_stream.
 
 #[tokio::test]
 async fn the_answer_of_a_multi_turn_stream_is_its_result_event_text() {
-  let events: Vec<Value> = MULTI_TURN_STREAM.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+  let events: Vec<Value> =
+    MULTI_TURN_STREAM.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
   let result_text = events
     .iter()
     .rev()
@@ -17,7 +18,10 @@ async fn the_answer_of_a_multi_turn_stream_is_its_result_event_text() {
     .and_then(|event| event["result"].as_str())
     .unwrap()
     .to_string();
-  assert!(events.iter().filter(|event| event["type"] == "assistant").count() > 2, "the stream has several turns");
+  assert!(
+    events.iter().filter(|event| event["type"] == "assistant").count() > 2,
+    "the stream has several turns"
+  );
 
   let final_result = FinalResult::default();
   let on_event = final_result.on_event();
@@ -26,5 +30,8 @@ async fn the_answer_of_a_multi_turn_stream_is_its_result_event_text() {
   }
   let answer = final_result.text().unwrap();
   assert_eq!(answer, result_text.trim());
-  assert!(!answer.contains("I have the finding"), "intermediate assistant text is not the answer: {answer}");
+  assert!(
+    !answer.contains("I have the finding"),
+    "intermediate assistant text is not the answer: {answer}"
+  );
 }

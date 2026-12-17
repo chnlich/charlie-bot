@@ -13,9 +13,9 @@ use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::backend::{
-  BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_ACCOUNT_KWARG, CLAUDE_SESSION_ID_FIELD, EXTRA_FLAGS_BACKEND_KWARG,
-  IdleArmContext, Launch, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure, ReattachHold,
-  WorkerIdleArmContext,
+  BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_ACCOUNT_KWARG, CLAUDE_SESSION_ID_FIELD,
+  EXTRA_FLAGS_BACKEND_KWARG, IdleArmContext, Launch, LaunchContext, LaunchKind, LaunchRefused,
+  LaunchWatch, MemberFailure, ReattachHold, WorkerIdleArmContext,
 };
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RunKind;
@@ -30,8 +30,9 @@ use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
 use super::token_renewal;
 use super::{
-  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata, claude_pinned, claude_relay,
-  login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
+  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata,
+  claude_pinned, claude_relay, login_dirs, master_cc_relay, midturn_delivery,
+  out_of_family_served_models,
 };
 
 pub struct ClaudeCliLifecycle;
@@ -41,7 +42,11 @@ impl ClaudeCliLifecycle {
     self.checked_resume_id_for(ctx, &login_dirs::claude_config_dir()?)
   }
 
-  fn checked_resume_id_for(&self, ctx: &LaunchContext, config_dir: &Path) -> anyhow::Result<Option<String>> {
+  fn checked_resume_id_for(
+    &self,
+    ctx: &LaunchContext,
+    config_dir: &Path,
+  ) -> anyhow::Result<Option<String>> {
     let session_id = ctx.held_native_id.as_deref().filter(|value| !value.is_empty());
     let Some(session_id) = session_id else {
       return Ok(None);
@@ -66,7 +71,14 @@ impl ClaudeCliLifecycle {
 
   fn launch(&self, ctx: &LaunchContext, resume_id: Option<String>) -> anyhow::Result<Launch> {
     let backend_kwargs = launch_kwargs(ctx, true)?;
-    Ok(Launch { backend_kwargs, resume_id, prompt: None, account_label: None, login_record: None, private: None })
+    Ok(Launch {
+      backend_kwargs,
+      resume_id,
+      prompt: None,
+      account_label: None,
+      login_record: None,
+      private: None,
+    })
   }
 }
 
@@ -84,7 +96,9 @@ fn launch_kwargs(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map
     );
     if ctx.run_kind == RunKind::ManagerTurn {
       let Some(run_id) = ctx.run_id.as_deref().filter(|value| !value.is_empty()) else {
-        anyhow::bail!("manager turn Claude launch requires a CharlieBot run id for the read-budget hook");
+        anyhow::bail!(
+          "manager turn Claude launch requires a CharlieBot run id for the read-budget hook"
+        );
       };
       kwargs.insert(event_types::RUN_ID.to_string(), Value::String(run_id.to_string()));
       kwargs.insert("can_delegate".to_string(), Value::Bool(ctx.can_delegate));
@@ -108,7 +122,8 @@ fn launch_kwargs(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map
 impl BackendLifecycle for ClaudeCliLifecycle {
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
-      let resume_id = self.checked_resume_id(ctx).map_err(|error| refused(error, MemberFailure::Other, None))?;
+      let resume_id =
+        self.checked_resume_id(ctx).map_err(|error| refused(error, MemberFailure::Other, None))?;
       self.launch(ctx, resume_id).map_err(|error| refused(error, MemberFailure::Other, None))
     })
   }
@@ -143,7 +158,10 @@ impl BackendLifecycle for ClaudeCliLifecycle {
     IdleCompaction::shared().disarm(session_id);
   }
 
-  fn settle_idle_compaction<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn settle_idle_compaction<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move { IdleCompaction::shared().settle_for_turn(session_id).await })
   }
 }
@@ -214,7 +232,12 @@ impl ClaudeCodeLifecycle {
     let decision = Arc::new(Mutex::new(None));
     let account_label = account.label.clone();
     let login_record = if ctx.kind == LaunchKind::Turn {
-      Some(master_cc_relay::turn_login_record(&self.state, ctx, &account_label, claude_accounts::now_or(None))?)
+      Some(master_cc_relay::turn_login_record(
+        &self.state,
+        ctx,
+        &account_label,
+        claude_accounts::now_or(None),
+      )?)
     } else {
       None
     };
@@ -293,13 +316,17 @@ impl ClaudeCodeLifecycle {
     let now = claude_accounts::now_or(None);
     let run_key = claude_accounts::run_key(ctx);
     // The launch promotes the pending hold that the session's dispatch wrote under its own key.
-    let session_key = session_hold_key(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id);
+    let session_key =
+      session_hold_key(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id);
     if keyed {
       token_renewal::renew_for_keyed_placement(ctx.cfg.clone(), now)
         .await
         .map_err(|error| refused(error, MemberFailure::Other, None))?;
     }
-    let request = PlaceRequest { pending_hold_key: Some(session_key), ..PlaceRequest::new(&run_key, keyed, now) };
+    let request = PlaceRequest {
+      pending_hold_key: Some(session_key),
+      ..PlaceRequest::new(&run_key, keyed, now)
+    };
     let placement = match claude_pool::place(&pool, &ctx.cfg, &ctx.option, &request)
       .map_err(|error| refused(error, MemberFailure::Other, None))?
     {
@@ -317,7 +344,8 @@ impl ClaudeCodeLifecycle {
     if !keyed && let Some(session_id) = held {
       let holder = claude_pinned::transcript_holder(&ctx.cfg, session_id)?;
       if holder.label != placement.account.label {
-        master_cc_relay::move_transcript_to_login(ctx, session_id, &holder, &placement.account).await?;
+        master_cc_relay::move_transcript_to_login(ctx, session_id, &holder, &placement.account)
+          .await?;
       }
     }
     claude_account_session::record_selected_account(ctx, &placement.account.label)
@@ -351,7 +379,11 @@ impl Default for ClaudeCodeLifecycle {
 }
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
-  fn holds_native_conversation(&self, cfg: &CharlieBotConfig, native_id: &str) -> anyhow::Result<bool> {
+  fn holds_native_conversation(
+    &self,
+    cfg: &CharlieBotConfig,
+    native_id: &str,
+  ) -> anyhow::Result<bool> {
     // A pooled login holds the transcript a resumed session moves onto its option's login, so any login's copy keeps
     // the conversation. Without a pool, the default login's directory holds it.
     let accounts = claude_accounts::pool(cfg)?;
@@ -370,7 +402,8 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
 
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
-      let session_id = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id.clone();
+      let session_id =
+        ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id.clone();
       IdleCompaction::shared()
         .settle_for_turn(&session_id)
         .await
@@ -390,8 +423,9 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
         LaunchKind::Turn => {
           let pool = self.bound_pool()?;
           let resume_id = self.pooled_resume_id(ctx).await?;
-          let (context_tokens, last_request_at) =
-            (ctx.context_state)().await.map_err(|error| refused(error, MemberFailure::Other, None))?;
+          let (context_tokens, last_request_at) = (ctx.context_state)()
+            .await
+            .map_err(|error| refused(error, MemberFailure::Other, None))?;
           let placement = master_cc_relay::place_turn(
             &self.state,
             &pool,
@@ -402,7 +436,11 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
             None,
           )
           .await?;
-          let resume_id = if ctx.held_native_id.is_some() { self.pooled_resume_id(ctx).await? } else { resume_id };
+          let resume_id = if ctx.held_native_id.is_some() {
+            self.pooled_resume_id(ctx).await?
+          } else {
+            resume_id
+          };
           self
             .pooled_launch(ctx, placement, resume_id, None, 0, HashSet::new())
             .map_err(|error| refused(error, MemberFailure::Other, None))
@@ -425,11 +463,17 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
     true
   }
 
-  fn arm_idle_compaction<'a>(&'a self, ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn arm_idle_compaction<'a>(
+    &'a self,
+    ctx: IdleArmContext<'a>,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     claude_idle_startup::arm_within_cache_window(ctx)
   }
 
-  fn arm_worker_idle_compaction<'a>(&'a self, ctx: WorkerIdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn arm_worker_idle_compaction<'a>(
+    &'a self,
+    ctx: WorkerIdleArmContext<'a>,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     claude_idle_worker::arm(ctx)
   }
 
@@ -437,7 +481,10 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
     IdleCompaction::shared().disarm(session_id);
   }
 
-  fn settle_idle_compaction<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn settle_idle_compaction<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move { IdleCompaction::shared().settle_for_turn(session_id).await })
   }
 
@@ -446,7 +493,9 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   /// a hold.
   fn reattach_hold(&self, cfg: &CharlieBotConfig, pid: u32, run_id: &str) -> ReattachHold {
     match self.reattached_handle(cfg, pid, run_id) {
-      Ok(Some(handle)) => ReattachHold { private: Some(Arc::new(handle) as Arc<dyn Any + Send + Sync>) },
+      Ok(Some(handle)) => {
+        ReattachHold { private: Some(Arc::new(handle) as Arc<dyn Any + Send + Sync>) }
+      }
       Ok(None) => {
         if claude_accounts::pool(cfg).is_ok_and(|pool| !pool.is_empty()) {
           tracing::error!(target: AGENTS_LOG_TARGET, pid, run_id, "claude_reattach_login_unknown");
@@ -462,7 +511,8 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
 
   fn watch(&self, ctx: &LaunchContext, launch: &Launch) -> Option<Box<dyn LaunchWatch>> {
     let pooled = Self::pooled_state(launch)?;
-    let pool = claude_pool::bound(&self.pool).expect("a pooled launch exists only after the pool is bound");
+    let pool =
+      claude_pool::bound(&self.pool).expect("a pooled launch exists only after the pool is bound");
     Some(Box::new(RelayWatch::new(
       pooled.account.label.clone(),
       ctx.option.clone(),
@@ -498,9 +548,15 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       // A keyed round forwards its login's token once, when it starts, so it cannot relay: its decision ends the round.
       // A lost forwarded token says nothing about the local login it was copied from, so that login is not marked.
       if keyed_round(ctx) {
-        let refusal =
-          claude_relay::keyed_round_refusal(&pool, &ctx.cfg, &ctx.option, &pooled.account.label, &decision, now)
-            .map_err(|error| refused(error, MemberFailure::Other, None))?;
+        let refusal = claude_relay::keyed_round_refusal(
+          &pool,
+          &ctx.cfg,
+          &ctx.option,
+          &pooled.account.label,
+          &decision,
+          now,
+        )
+        .map_err(|error| refused(error, MemberFailure::Other, None))?;
         return Err(claude_relay::lost_login_refusal(&decision, &pooled.account.label, refusal));
       }
       if decision == claude_relay::LOGIN_FAILED {
@@ -509,11 +565,22 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
           .map_err(|error| refused(error, MemberFailure::Other, None))?;
         self.state.changed.notify_one();
       }
-      if let Some(cap_refusal) =
-        claude_relay::relay_cap_refusal(&pool, &ctx.cfg, &ctx.option, pooled.relays, &decision, &pooled.used, now)
-          .map_err(|error| refused(error, MemberFailure::Other, None))?
+      if let Some(cap_refusal) = claude_relay::relay_cap_refusal(
+        &pool,
+        &ctx.cfg,
+        &ctx.option,
+        pooled.relays,
+        &decision,
+        &pooled.used,
+        now,
+      )
+      .map_err(|error| refused(error, MemberFailure::Other, None))?
       {
-        return Err(claude_relay::lost_login_refusal(&decision, &pooled.account.label, cap_refusal));
+        return Err(claude_relay::lost_login_refusal(
+          &decision,
+          &pooled.account.label,
+          cap_refusal,
+        ));
       }
       let relays = pooled.relays + 1;
       let placement = master_cc_relay::prepare_relay(
@@ -527,7 +594,9 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
         relays,
       )
       .await
-      .map_err(|refusal| claude_relay::lost_login_refusal(&decision, &pooled.account.label, refusal))?;
+      .map_err(|refusal| {
+        claude_relay::lost_login_refusal(&decision, &pooled.account.label, refusal)
+      })?;
       claude_account_session::record_selected_account(ctx, &placement.account.label)
         .await
         .map_err(|error| refused(error, MemberFailure::Other, None))?;
@@ -551,8 +620,10 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
     succeeded: bool,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let has_account =
-        claude_metadata::account_of(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned")).is_some();
+      let has_account = claude_metadata::account_of(
+        &ctx.session_meta.lock().expect("launch metadata mutex is not poisoned"),
+      )
+      .is_some();
       if ctx.kind == LaunchKind::Turn
         && succeeded
         && has_account
@@ -560,7 +631,10 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       {
         let cfg = Arc::clone(&ctx.cfg);
         let session_id = session_id.to_string();
-        tokio::task::spawn_blocking(move || claude_accounts::retire_transcript_copies(&cfg, &session_id, 2)).await??;
+        tokio::task::spawn_blocking(move || {
+          claude_accounts::retire_transcript_copies(&cfg, &session_id, 2)
+        })
+        .await??;
       }
       Ok(())
     })
@@ -605,7 +679,11 @@ fn keyed_round(ctx: &LaunchContext) -> bool {
   meta.improve_host().is_some()
 }
 
-fn refused(error: impl Display, failure: MemberFailure, resets_at: Option<UtcDateTime>) -> LaunchRefused {
+fn refused(
+  error: impl Display,
+  failure: MemberFailure,
+  resets_at: Option<UtcDateTime>,
+) -> LaunchRefused {
   LaunchRefused { message: error.to_string(), failure, resets_at }
 }
 

@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 
 use charliebot_agents::cli_base::{int_field, required_str, str_field};
 use charliebot_agents::event_builders::{
-  make_compact_boundary_event, make_context_reading_event, make_error_event, make_result_event, make_text_event,
-  make_tool_result_event, make_tool_use_event,
+  make_compact_boundary_event, make_context_reading_event, make_error_event, make_result_event,
+  make_text_event, make_tool_result_event, make_tool_use_event,
 };
 
 /// The most characters of a command that a progress note quotes.
@@ -73,7 +73,9 @@ impl CharlieCodeTranslator {
 fn context_reading(event: &Map<String, Value>) -> anyhow::Result<Value> {
   let model = match event.get("model") {
     Some(Value::String(model)) => model.as_str(),
-    Some(other) if is_truthy(other) => bail!("charlie-code context model must be a string, got {other}"),
+    Some(other) if is_truthy(other) => {
+      bail!("charlie-code context model must be a string, got {other}")
+    }
     _ => "",
   };
   Ok(make_context_reading_event(
@@ -104,9 +106,10 @@ fn nullable_int(event: &Map<String, Value>, key: &str) -> anyhow::Result<Option<
   match event.get(key) {
     None => bail!("charlie-code compact event lacks {key}"),
     Some(Value::Null) => Ok(None),
-    Some(value) => {
-      value.as_i64().map(Some).with_context(|| format!("event field {key} must be an integer or null, got {value}"))
-    }
+    Some(value) => value
+      .as_i64()
+      .map(Some)
+      .with_context(|| format!("event field {key} must be an integer or null, got {value}")),
   }
 }
 
@@ -114,14 +117,20 @@ fn nullable_int(event: &Map<String, Value>, key: &str) -> anyhow::Result<Option<
 fn required_number(event: &Map<String, Value>, key: &str) -> anyhow::Result<f64> {
   match event.get(key) {
     None => bail!("charlie-code event lacks {key}"),
-    Some(Value::Number(number)) => number.as_f64().with_context(|| format!("event field {key} is not a number")),
+    Some(Value::Number(number)) => {
+      number.as_f64().with_context(|| format!("event field {key} is not a number"))
+    }
     Some(other) => bail!("event field {key} must be a number, got {other}"),
   }
 }
 
 /// A progress tick reads in minutes from one minute up (`1.25 min`), else in seconds (`5 s`).
 fn duration_label(seconds: f64) -> String {
-  if seconds >= 60.0 { format!("{} min", format_g(seconds / 60.0)) } else { format!("{} s", format_g(seconds)) }
+  if seconds >= 60.0 {
+    format!("{} min", format_g(seconds / 60.0))
+  } else {
+    format!("{} s", format_g(seconds))
+  }
 }
 
 /// The command with its whitespace runs collapsed to single spaces, cut to its first 80 characters.
@@ -134,9 +143,9 @@ impl NdjsonEvents for CharlieCodeTranslator {
 
   fn translate_object(&mut self, event: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
     match event.get("type").and_then(Value::as_str) {
-      Some("session") => {
-        Ok(vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": required_str(event, "session_id")?})])
-      }
+      Some("session") => Ok(vec![
+        json!({"type": event_types::SESSION_ATTACHED, "session_id": required_str(event, "session_id")?}),
+      ]),
       Some("thought") => {
         let text = required_str(event, "text")?;
         self.last_thought = text.to_string();
@@ -190,7 +199,9 @@ mod tests {
   fn a_success_stream_keeps_the_tool_pair_ids_and_the_usage() {
     let mut translator = CharlieCodeTranslator::new();
     assert_eq!(
-      translator.translate_event(&json!({"type": "command", "step": 1, "id": "s-1", "command": "pwd"})).unwrap(),
+      translator
+        .translate_event(&json!({"type": "command", "step": 1, "id": "s-1", "command": "pwd"}))
+        .unwrap(),
       vec![json!({"type": "tool_use", "name": "Bash", "input": {"command": "pwd"}, "id": "s-1"})]
     );
     assert_eq!(
@@ -202,7 +213,9 @@ mod tests {
     let thought = "The working directory is /tmp.";
     assert_eq!(
       translator.translate_event(&json!({"type": "thought", "text": thought})).unwrap(),
-      vec![json!({"type": "assistant", "message": {"content": [{"type": "text", "text": thought}]}})]
+      vec![
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": thought}]}})
+      ]
     );
     assert_eq!(
       translator
@@ -228,15 +241,21 @@ mod tests {
   fn a_failure_keeps_the_error_message() {
     let mut translator = CharlieCodeTranslator::new();
     assert_eq!(
-      translator.translate_event(&json!({"type": "error", "message": "rate limit: retry later"})).unwrap(),
-      vec![json!({"type": "error", "message": "rate limit: retry later", "content": "rate limit: retry later"})]
+      translator
+        .translate_event(&json!({"type": "error", "message": "rate limit: retry later"}))
+        .unwrap(),
+      vec![
+        json!({"type": "error", "message": "rate limit: retry later", "content": "rate limit: retry later"})
+      ]
     );
   }
 
   #[test]
   fn a_progress_note_quotes_its_command_in_minutes_or_seconds() {
     let mut translator = CharlieCodeTranslator::new();
-    translator.translate_event(&json!({"type": "command", "id": "s-1", "command": "make   build\nall"})).unwrap();
+    translator
+      .translate_event(&json!({"type": "command", "id": "s-1", "command": "make   build\nall"}))
+      .unwrap();
     let note = translator
       .translate_event(
         &json!({"type": "command_progress", "id": "s-1", "killed": false, "elapsed_seconds": 75.0, "pid": 42}),

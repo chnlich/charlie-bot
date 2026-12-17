@@ -42,7 +42,12 @@ pub fn clear_messages(db: &Path) {
 
 /// The file's modification time, set by a test so the signature's mtime does not depend on the clock.
 pub fn touch(path: &Path, seconds: u64) {
-  File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+  File::options()
+    .write(true)
+    .open(path)
+    .unwrap()
+    .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+    .unwrap();
 }
 
 fn insert(connection: &Connection, message: &Message) {

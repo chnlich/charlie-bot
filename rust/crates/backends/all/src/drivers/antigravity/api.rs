@@ -33,7 +33,8 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
   let state = Arc::new(AntigravityQuotaState::default());
-  let account = Arc::new(PanelAccount(AntigravityQuotaAccount::new(host.clone(), Arc::clone(&state))));
+  let account =
+    Arc::new(PanelAccount(AntigravityQuotaAccount::new(host.clone(), Arc::clone(&state))));
   register_type(
     registry,
     TypeRegistration {
@@ -48,7 +49,9 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       factory: Arc::new(AntigravityFactory::new(host)),
       lifecycle: Some(Arc::new(AntigravityLifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: false,
-      account_provider: Some(Arc::new(SingleLoginProvider::new(AntigravityLogin::new(Arc::clone(&state))))),
+      account_provider: Some(Arc::new(SingleLoginProvider::new(AntigravityLogin::new(
+        Arc::clone(&state),
+      )))),
       usage_resolver: None,
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,

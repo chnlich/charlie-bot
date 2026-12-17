@@ -11,12 +11,16 @@ fn request(payload: Value) -> ValueResult<Value> {
 fn streamed_tool_blocks(events: &[Event]) -> (Vec<Value>, Vec<Value>) {
   let starts = events
     .iter()
-    .filter(|(name, data)| *name == "content_block_start" && data["content_block"]["type"] == "tool_use")
+    .filter(|(name, data)| {
+      *name == "content_block_start" && data["content_block"]["type"] == "tool_use"
+    })
     .map(|(_, data)| data["content_block"].clone())
     .collect();
   let arguments = events
     .iter()
-    .filter(|(name, data)| *name == "content_block_delta" && data["delta"]["type"] == "input_json_delta")
+    .filter(|(name, data)| {
+      *name == "content_block_delta" && data["delta"]["type"] == "input_json_delta"
+    })
     .map(|(_, data)| data["delta"]["partial_json"].clone())
     .collect();
   (starts, arguments)
@@ -26,7 +30,10 @@ fn streamed_tool_blocks(events: &[Event]) -> (Vec<Value>, Vec<Value>) {
 fn a_non_object_payload_raises_an_attribute_error() {
   assert_eq!(
     request(json!([1])).unwrap_err(),
-    Fault::Raised { kind: "AttributeError", message: "'list' object has no attribute 'get'".to_string() }
+    Fault::Raised {
+      kind: "AttributeError",
+      message: "'list' object has no attribute 'get'".to_string()
+    }
   );
 }
 
@@ -76,7 +83,8 @@ fn a_request_maps_text_tools_and_tool_results_to_openai() {
     "stream": true,
   });
 
-  let converted = anthropic_to_openai_chat_request(&payload, "deepseek-ai/DeepSeek-V4-Pro").unwrap();
+  let converted =
+    anthropic_to_openai_chat_request(&payload, "deepseek-ai/DeepSeek-V4-Pro").unwrap();
 
   assert_eq!(converted["model"], "deepseek-ai/DeepSeek-V4-Pro");
   assert_eq!(converted["stream"], true);
@@ -121,7 +129,9 @@ fn a_request_maps_text_tools_and_tool_results_to_openai() {
 fn the_stream_translator_emits_text_and_tool_events_with_the_stop_reason() {
   let mut stream = OpenAiChatStream::new("deepseek-v4-pro", StreamRules::OpenAi);
   let mut events = stream.start_events();
-  events.extend(stream.events_for_chunk(&json!({"choices": [{"delta": {"content": "Checking"}}]})).unwrap());
+  events.extend(
+    stream.events_for_chunk(&json!({"choices": [{"delta": {"content": "Checking"}}]})).unwrap(),
+  );
   events.extend(
     stream
       .events_for_chunk(&json!({"choices": [{"delta": {"tool_calls": [{
@@ -163,9 +173,15 @@ fn the_stream_translator_emits_text_and_tool_events_with_the_stop_reason() {
   );
   assert_eq!(events[1].1["content_block"], json!({"type": "text", "text": ""}));
   assert_eq!(events[2].1["delta"], json!({"type": "text_delta", "text": "Checking"}));
-  assert_eq!(events[4].1["content_block"], json!({"type": "tool_use", "id": "call_1", "name": "Bash", "input": {}}));
+  assert_eq!(
+    events[4].1["content_block"],
+    json!({"type": "tool_use", "id": "call_1", "name": "Bash", "input": {}})
+  );
   assert_eq!(events[5].1["delta"], json!({"type": "input_json_delta", "partial_json": "{\"cmd\""}));
-  assert_eq!(events[6].1["delta"], json!({"type": "input_json_delta", "partial_json": ":\"pwd\"}"}));
+  assert_eq!(
+    events[6].1["delta"],
+    json!({"type": "input_json_delta", "partial_json": ":\"pwd\"}"})
+  );
   assert_eq!(events[8].1["delta"]["stop_reason"], "tool_use");
   assert_eq!(events[8].1["usage"]["input_tokens"], 8);
   assert_eq!(events[8].1["usage"]["output_tokens"], 3);
@@ -197,7 +213,10 @@ fn test_stream_tool_call_without_index_uses_zero_for_idless_continuations() {
   events.extend(stream.finish_events().unwrap());
 
   let (tool_starts, arguments) = streamed_tool_blocks(&events);
-  assert_eq!(tool_starts, vec![json!({"type": "tool_use", "id": "call-1", "name": "Bash", "input": {}})]);
+  assert_eq!(
+    tool_starts,
+    vec![json!({"type": "tool_use", "id": "call-1", "name": "Bash", "input": {}})]
+  );
   assert_eq!(arguments, vec![json!("{"), json!("\"cmd\":\"pwd\"}")]);
 }
 
@@ -306,7 +325,8 @@ fn test_stream_tool_signatures_round_trip_for_calls_sharing_an_index() {
       blocks.push((data["index"].as_u64().unwrap(), data["content_block"].clone(), String::new()));
     } else if name == "content_block_delta" && data["delta"]["type"] == "input_json_delta" {
       let block_index = data["index"].as_u64().unwrap();
-      let (_, _, arguments) = blocks.iter_mut().find(|(index, _, _)| *index == block_index).unwrap();
+      let (_, _, arguments) =
+        blocks.iter_mut().find(|(index, _, _)| *index == block_index).unwrap();
       arguments.push_str(data["delta"]["partial_json"].as_str().unwrap());
     }
   }
@@ -383,7 +403,10 @@ fn test_user_and_tool_result_images_convert_to_openai_image_url_parts() {
       "content": [{"type": "text", "text": "Image loaded."}, image_block],
     }]}],
   }));
-  assert!(tool_result_request.is_ok(), "tool result image should translate: {tool_result_request:?}");
+  assert!(
+    tool_result_request.is_ok(),
+    "tool result image should translate: {tool_result_request:?}"
+  );
   let tool_result_request = tool_result_request.unwrap();
   assert_eq!(
     tool_result_request["messages"][0],
@@ -424,7 +447,10 @@ fn test_gemini_stream_index_less_delta_with_signature_yields_one_tool_block() {
       "extra_content": {"google": {"thought_signature": "EqMDCqAD..."}},
     })]
   );
-  assert_eq!(arguments, vec![json!("{\"description\":\"Print working directory\",\"command\":\"pwd\"}")]);
+  assert_eq!(
+    arguments,
+    vec![json!("{\"description\":\"Print working directory\",\"command\":\"pwd\"}")]
+  );
 }
 
 #[test]
@@ -457,5 +483,8 @@ fn test_gemini_stream_two_index_less_calls_split_by_id() {
       json!({"type": "tool_use", "id": "call-b", "name": "Read", "input": {}}),
     ]
   );
-  assert_eq!(arguments, vec![json!("{\"cmd\":"), json!("\"pwd\"}"), json!("{\"file_path\":\"image.png\"}")]);
+  assert_eq!(
+    arguments,
+    vec![json!("{\"cmd\":"), json!("\"pwd\"}"), json!("{\"file_path\":\"image.png\"}")]
+  );
 }

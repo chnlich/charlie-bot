@@ -55,7 +55,9 @@ pub fn sse_event(event: &str, data: &Value) -> Event {
   if let Value::Object(data) = data {
     members.extend(data.clone());
   }
-  Event::default().event(event).data(text_repr::json_dumps(&Value::Object(members), &COMPACT_ASCII_JSON))
+  Event::default()
+    .event(event)
+    .data(text_repr::json_dumps(&Value::Object(members), &COMPACT_ASCII_JSON))
 }
 
 #[cfg(test)]
@@ -92,7 +94,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_frame_names_its_type_first_and_renders_ascii_escapes() {
-    let event = sse_event("content_block_delta", &json!({"index": 0, "delta": {"text": "é\u{2028}"}}));
+    let event =
+      sse_event("content_block_delta", &json!({"index": 0, "delta": {"text": "é\u{2028}"}}));
     let body = Sse::new(stream::iter([Ok::<Event, io::Error>(event)])).into_response().into_body();
     let frame = to_bytes(body, usize::MAX).await.unwrap();
     assert_eq!(

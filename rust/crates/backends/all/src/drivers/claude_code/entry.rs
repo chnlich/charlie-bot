@@ -7,9 +7,12 @@ use charliebot_core::backend_types;
 use charliebot_core::config::ConfigSection;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::backend::{
-  BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle, ReviewImageReads,
+  BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
+  ReviewImageReads,
 };
-use charliebot_services::usage::{CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource};
+use charliebot_services::usage::{
+  CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource,
+};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 use serde_json::{Map, Value};
 
@@ -22,8 +25,8 @@ use crate::drivers::claude_code::turn_contribution::ClaudeCodeTurnContribution;
 use crate::drivers::claude_code::usage_logs::ClaudeLogs;
 use crate::drivers::claude_code::usage_quota::QuotaHttp;
 use crate::drivers::claude_code::{
-  ClaudeHost, USAGE_SOURCE, claude_child_env, claude_config, claude_option_reading_limits, claude_reading_limits,
-  options,
+  ClaudeHost, USAGE_SOURCE, claude_child_env, claude_config, claude_option_reading_limits,
+  claude_reading_limits, options,
 };
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
@@ -109,7 +112,11 @@ pub fn register_with_state(
   })?;
   registry.child_env("claude_child_env", claude_child_env)?;
   registry.reading_limits(CLAUDE_READING_KIND, claude_reading_limits)?;
-  registry.backend_reading_limits(backend_types::CC_CLAUDE, CLAUDE_READING_KIND, claude_option_reading_limits)?;
+  registry.backend_reading_limits(
+    backend_types::CC_CLAUDE,
+    CLAUDE_READING_KIND,
+    claude_option_reading_limits,
+  )?;
   registry.turn_contribution("claude_code", Arc::new(ClaudeCodeTurnContribution))?;
   Ok(lifecycle)
 }

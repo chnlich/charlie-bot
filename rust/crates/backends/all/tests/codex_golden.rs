@@ -95,7 +95,8 @@ impl CodexSessionHost for FixedHost {
 #[test]
 fn codex_matches_the_package_on_synthetic_inputs() {
   let root = tempfile::tempdir().unwrap();
-  let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+  let now =
+    OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
   let fx = write_fixtures(root.path(), now);
   set_mtime_ns(&fx.read_path, READ_MTIME_NS);
   let request = request(&fx);
@@ -121,7 +122,11 @@ fn codex_matches_the_package_on_synthetic_inputs() {
   check_resolve(&fx, resolve, &python, &mut failures);
   check_quota(&fx, quota, &python, &mut failures);
   check_cost(cost, &python, &mut failures);
-  assert!(failures.is_empty(), "codex sections differ from the recorded reference:\n{}", failures.join("\n"));
+  assert!(
+    failures.is_empty(),
+    "codex sections differ from the recorded reference:\n{}",
+    failures.join("\n")
+  );
 }
 
 fn main_module() -> CharlieBotConfig {
@@ -350,9 +355,15 @@ fn write_fixtures(root: &Path, now: OffsetDateTime) -> Fixture {
 
   let quota_root = root.join("quota");
   let plan_home = quota_root.join("plan_and_spend").join(".codex");
-  write_text(&rollout_path(&plan_home, QUOTA_THREAD, "2026-10-18T08-00-00"), &plan_text(QUOTA_THREAD, now));
+  write_text(
+    &rollout_path(&plan_home, QUOTA_THREAD, "2026-10-18T08-00-00"),
+    &plan_text(QUOTA_THREAD, now),
+  );
   let idle_home = quota_root.join("no_plan_reading").join(".codex");
-  write_text(&rollout_path(&idle_home, IDLE_QUOTA_THREAD, "2026-10-18T08-00-00"), &idle_text(IDLE_QUOTA_THREAD, now));
+  write_text(
+    &rollout_path(&idle_home, IDLE_QUOTA_THREAD, "2026-10-18T08-00-00"),
+    &idle_text(IDLE_QUOTA_THREAD, now),
+  );
   // Never created: the quota account reads an absent sessions tree.
   let missing_home = quota_root.join("no_sessions").join(".codex");
   Fixture {
@@ -360,7 +371,11 @@ fn write_fixtures(root: &Path, now: OffsetDateTime) -> Fixture {
     bin,
     chat_root,
     read_path,
-    quota_homes: vec![("plan_and_spend", plan_home), ("no_plan_reading", idle_home), ("no_sessions", missing_home)],
+    quota_homes: vec![
+      ("plan_and_spend", plan_home),
+      ("no_plan_reading", idle_home),
+      ("no_sessions", missing_home),
+    ],
     now,
   }
 }
@@ -486,7 +501,8 @@ fn run_reference(request: &Value, temporary: &Path) -> Value {
   assert_eq!(fixture["placeholders"]["quota_observed_at"], "$NOW_MINUS_2H");
   assert_eq!(fixture["placeholders"]["primary_reset"], "$NOW_MINUS_1H");
   assert_eq!(fixture["placeholders"]["secondary_reset"], "$NOW_PLUS_2D");
-  let now = OffsetDateTime::from_unix_timestamp(request["quota_now_unix"].as_i64().unwrap()).unwrap();
+  let now =
+    OffsetDateTime::from_unix_timestamp(request["quota_now_unix"].as_i64().unwrap()).unwrap();
   let read_mtime_ns = READ_MTIME_NS.to_string();
   let quota_observed_at = rfc3339(now - Duration::hours(2));
   let primary_reset = rfc3339_offset(now - Duration::hours(1));
@@ -506,7 +522,10 @@ fn run_reference(request: &Value, temporary: &Path) -> Value {
       ("$NOW_PLUS_2D", &secondary_reset),
     ],
   );
-  assert_eq!(expected["argv"].as_array().unwrap().len(), request["argv_cases"].as_array().unwrap().len());
+  assert_eq!(
+    expected["argv"].as_array().unwrap().len(),
+    request["argv_cases"].as_array().unwrap().len()
+  );
   expected
 }
 
@@ -517,8 +536,12 @@ fn replace_fixture_paths(value: &mut Value, replacements: &[(&str, &str)]) {
         *text = text.replace(placeholder, path);
       }
     }
-    Value::Array(values) => values.iter_mut().for_each(|value| replace_fixture_paths(value, replacements)),
-    Value::Object(fields) => fields.values_mut().for_each(|value| replace_fixture_paths(value, replacements)),
+    Value::Array(values) => {
+      values.iter_mut().for_each(|value| replace_fixture_paths(value, replacements))
+    }
+    Value::Object(fields) => {
+      fields.values_mut().for_each(|value| replace_fixture_paths(value, replacements))
+    }
     Value::Null | Value::Bool(_) | Value::Number(_) => {}
   }
 }
@@ -532,7 +555,10 @@ fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<
     let base = env_map(&fx.env_base());
     let prepared = backend.prepare_env(base.clone()).unwrap();
     let command = backend.build_command(PROMPT).unwrap();
-    assert!(command.windows(2).any(|args| args == ["--config", "agents.enabled=false"]), "{command:?}");
+    assert!(
+      command.windows(2).any(|args| args == ["--config", "agents.enabled=false"]),
+      "{command:?}"
+    );
     assert!(command.windows(2).any(|args| args == ["--disable", "multi_agent_v2"]), "{command:?}");
     let mut rust = json!({
       "id": case["id"],
@@ -551,39 +577,49 @@ fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<
 
 /// Convert the generated profile back to its equivalent config override for comparison with the recorded reference.
 fn normalize_profile_instructions_arg(argv: &mut Vec<Value>, codex_home: &Path) {
-  let Some(index) = argv.iter().position(|argument| argument.as_str() == Some("--profile")) else { return };
+  let Some(index) = argv.iter().position(|argument| argument.as_str() == Some("--profile")) else {
+    return;
+  };
   let profile_name = argv[index + 1].as_str().expect("the --profile value is text").to_string();
   argv.drain(index..=index + 1);
   let profile_path = codex_home.join(format!("{profile_name}.config.toml"));
-  let profile: toml::Table = toml::from_str(&fs::read_to_string(profile_path).expect("the Codex profile reads"))
-    .expect("the Codex profile is valid TOML");
-  let instructions = profile["developer_instructions"].as_str().expect("the profile has developer instructions");
+  let profile: toml::Table =
+    toml::from_str(&fs::read_to_string(profile_path).expect("the Codex profile reads"))
+      .expect("the Codex profile is valid TOML");
+  let instructions =
+    profile["developer_instructions"].as_str().expect("the profile has developer instructions");
   let mut serialized = String::new();
   instructions
     .serialize(toml::ser::ValueSerializer::new(&mut serialized))
     .expect("the developer instructions serialize as TOML");
   let insert_at = argv
     .iter()
-    .position(|argument| argument.as_str().is_some_and(|text| text.starts_with("project_doc_fallback_filenames=")))
+    .position(|argument| {
+      argument.as_str().is_some_and(|text| text.starts_with("project_doc_fallback_filenames="))
+    })
     .expect("a profile run carries project_doc_fallback_filenames")
     - 1;
   argv.splice(
     insert_at..insert_at,
-    [Value::String("--config".to_string()), Value::String(format!("developer_instructions={serialized}"))],
+    [
+      Value::String("--config".to_string()),
+      Value::String(format!("developer_instructions={serialized}")),
+    ],
   );
 }
 
 /// Codex parses the `developer_instructions` `-c` value as TOML, so compare the text it reads instead of quoting bytes.
 fn normalize_developer_instructions_arg(argv: &mut [Value]) {
   for argument in argv {
-    let Some(raw) = argument.as_str().and_then(|arg| arg.strip_prefix("developer_instructions=")) else {
+    let Some(raw) = argument.as_str().and_then(|arg| arg.strip_prefix("developer_instructions="))
+    else {
       continue;
     };
     if raw == "null" {
       continue;
     }
-    let decoded: toml::Table =
-      toml::from_str(&format!("value = {raw}")).expect("the developer_instructions argument is a TOML value");
+    let decoded: toml::Table = toml::from_str(&format!("value = {raw}"))
+      .expect("the developer_instructions argument is a TOML value");
     let decoded = decoded["value"].as_str().expect("developer_instructions is a TOML string");
     *argument = Value::String(format!("developer_instructions={decoded}"));
   }
@@ -606,19 +642,24 @@ fn check_translate(fx: &Fixture, events: &[Value], python: &Value, failures: &mu
   let option = option_of(&json!({"id": "translate", "model": TRANSLATE_MODEL, "type_fields": {}}));
   let backend = build_backend(fx, &option, LaunchArgs::default());
   let mut translator = backend.translator();
-  let rust: Vec<Vec<Value>> = events.iter().map(|event| translator.translate(event.clone()).unwrap()).collect();
+  let rust: Vec<Vec<Value>> =
+    events.iter().map(|event| translator.translate(event.clone()).unwrap()).collect();
   expect_eq(failures, "translate", &json!(rust), &python["translate"]);
 }
 
 fn check_read(fx: &Fixture, python: &Value, failures: &mut Vec<String>) {
-  let (signature, records) = CodexLogs::new(fx.codex_home()).read(&fx.read_path, ACCOUNT, None).unwrap();
-  let rust = json!({"signature": signature, "records": records.iter().map(record_json).collect::<Vec<_>>()});
+  let (signature, records) =
+    CodexLogs::new(fx.codex_home()).read(&fx.read_path, ACCOUNT, None).unwrap();
+  let rust =
+    json!({"signature": signature, "records": records.iter().map(record_json).collect::<Vec<_>>()});
   expect_eq(failures, "read", &rust, &python["read"]);
 }
 
 fn check_resolve(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<String>) {
-  let limits: BTreeMap<String, i64> = serde_json::from_value(json!({"codex-main": 150_000})).unwrap();
-  let host: Arc<dyn CodexSessionHost> = Arc::new(FixedHost { limits, chat_root: fx.chat_root.clone() });
+  let limits: BTreeMap<String, i64> =
+    serde_json::from_value(json!({"codex-main": 150_000})).unwrap();
+  let host: Arc<dyn CodexSessionHost> =
+    Arc::new(FixedHost { limits, chat_root: fx.chat_root.clone() });
   let expected = python["resolve"].as_array().expect("the resolve section");
   expect_eq(failures, "resolve case count", &json!(cases.len()), &json!(expected.len()));
   let case_pairs = cases.iter().zip(expected);
@@ -626,8 +667,13 @@ fn check_resolve(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut V
     let mut meta = SessionMetadata::new("synthetic-session", "synthetic", TaskProfile::Manager);
     meta.backend = text(&case["backend"]).to_string();
     meta.cc_session_id = opt_text(&case["cc_session_id"]);
-    let events =
-      case["events"].as_array().unwrap().iter().cloned().map(|event| Arc::new(event.into())).collect::<Vec<_>>();
+    let events = case["events"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .cloned()
+      .map(|event| Arc::new(event.into()))
+      .collect::<Vec<_>>();
     let usage = CodexUsageResolver::new(fx.codex_home(), Arc::clone(&host))
       .resolve(text(&case["session_id"]), &meta, &events)
       .unwrap();
@@ -675,11 +721,20 @@ fn check_cost(cases: &[Value], python: &Value, failures: &mut Vec<String>) {
       }
     };
     let rust = json!({"model": case["model"], "usage": case["usage"], "cost": cost});
-    expect_eq(failures, &format!("cost {} {}", text(&case["model"]), case["usage"]), &rust, python_case);
+    expect_eq(
+      failures,
+      &format!("cost {} {}", text(&case["model"]), case["usage"]),
+      &rust,
+      python_case,
+    );
   }
 }
 
-fn build_backend(fx: &Fixture, option: &BackendOption, launch: LaunchArgs) -> Box<dyn AgentBackend> {
+fn build_backend(
+  fx: &Fixture,
+  option: &BackendOption,
+  launch: LaunchArgs,
+) -> Box<dyn AgentBackend> {
   CodexFactory::new(fx.host()).build(Some(option), &main_module(), launch).unwrap()
 }
 
@@ -691,7 +746,10 @@ fn option_of(case: &Value) -> BackendOption {
     prompt_overlay: None,
     billing: None,
     backend_type: "codex".to_string(),
-    type_fields: serde_yaml::from_value::<Mapping>(serde_yaml::to_value(&case["type_fields"]).unwrap()).unwrap(),
+    type_fields: serde_yaml::from_value::<Mapping>(
+      serde_yaml::to_value(&case["type_fields"]).unwrap(),
+    )
+    .unwrap(),
     visible: true,
   }
 }
@@ -717,7 +775,11 @@ fn without_fetched_at(entry: Option<&Map<String, Value>>) -> Value {
   match entry {
     None => Value::Null,
     Some(entry) => Value::Object(
-      entry.iter().filter(|(key, _)| key.as_str() != PANEL_FETCHED_AT).map(|(k, v)| (k.clone(), v.clone())).collect(),
+      entry
+        .iter()
+        .filter(|(key, _)| key.as_str() != PANEL_FETCHED_AT)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect(),
     ),
   }
 }
@@ -751,7 +813,12 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 fn env_map(value: &Value) -> Env {
-  value.as_object().unwrap().iter().map(|(name, val)| (name.clone(), text(val).to_string())).collect()
+  value
+    .as_object()
+    .unwrap()
+    .iter()
+    .map(|(name, val)| (name.clone(), text(val).to_string()))
+    .collect()
 }
 
 fn path_text(path: &Path) -> String {
@@ -760,7 +827,12 @@ fn path_text(path: &Path) -> String {
 
 fn set_mtime_ns(path: &Path, mtime_ns: u64) {
   let modified = SystemTime::UNIX_EPOCH + StdDuration::from_nanos(mtime_ns);
-  fs::File::options().write(true).open(path).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+  fs::File::options()
+    .write(true)
+    .open(path)
+    .unwrap()
+    .set_times(fs::FileTimes::new().set_modified(modified))
+    .unwrap();
 }
 
 fn rfc3339(at: OffsetDateTime) -> String {
@@ -780,5 +852,7 @@ fn fake_program_bin() -> std::path::PathBuf {
     .skip(1)
     .map(|directory| directory.join("fake_program"))
     .find(|candidate| candidate.is_file())
-    .expect("cargo builds the fake-program helper into the target directory that holds the test binary")
+    .expect(
+      "cargo builds the fake-program helper into the target directory that holds the test binary",
+    )
 }

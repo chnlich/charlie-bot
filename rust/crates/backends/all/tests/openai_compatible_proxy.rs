@@ -23,7 +23,9 @@ use axum::response::Response;
 use axum::routing::post;
 use charliebot_backends::drivers::openai_compatible;
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig};
+use charliebot_core::config::{
+  BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig,
+};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
@@ -115,7 +117,8 @@ async fn chat(
   headers: HeaderMap,
   body: Bytes,
 ) -> Response {
-  let authorization = headers.get(header::AUTHORIZATION).map(|value| value.to_str().unwrap().to_string());
+  let authorization =
+    headers.get(header::AUTHORIZATION).map(|value| value.to_str().unwrap().to_string());
   upstream.seen.lock().unwrap().insert(index, (body.to_vec(), authorization));
   let reply = upstream.replies[index].clone();
   let chunks = reply.chunks.into_iter().map(|chunk| Ok::<Bytes, io::Error>(Bytes::from(chunk)));
@@ -127,13 +130,19 @@ async fn serve_upstream(replies: Vec<Reply>) -> (u16, Arc<Upstream>) {
   let upstream = Arc::new(Upstream { replies, seen: Mutex::new(HashMap::new()) });
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = listener.local_addr().unwrap().port();
-  let app = Router::new().route("/{index}/v1/chat/completions", post(chat)).with_state(Arc::clone(&upstream));
+  let app = Router::new()
+    .route("/{index}/v1/chat/completions", post(chat))
+    .with_state(Arc::clone(&upstream));
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
   (port, upstream)
 }
 
 fn write_home(home: &Path, options: &str, credentials: &str) {
-  fs::write(home.join(CONFIG_FILENAME), format!("server:\n  port: 8123\nbackends:\n  options:\n{options}")).unwrap();
+  fs::write(
+    home.join(CONFIG_FILENAME),
+    format!("server:\n  port: 8123\nbackends:\n  options:\n{options}"),
+  )
+  .unwrap();
   fs::write(home.join(CREDENTIALS_FILENAME), credentials).unwrap();
 }
 
@@ -150,7 +159,8 @@ async fn post_case(
   index: usize,
   body: &[u8],
 ) -> (u16, Vec<u8>, Option<String>) {
-  let url = format!("http://{proxy}/api/anthropic-proxy/openai-compatible/case-{index}/v1/messages");
+  let url =
+    format!("http://{proxy}/api/anthropic-proxy/openai-compatible/case-{index}/v1/messages");
   let mut response = client.post(url).body(body.to_vec()).send().await.unwrap();
   let status = response.status().as_u16();
   let mut received = Vec::new();
@@ -217,7 +227,10 @@ async fn the_backend_checks_answer_before_the_body_is_read() {
 
   let missing = post("missing-id").await.unwrap();
   assert_eq!(missing.status(), 404);
-  assert_eq!(missing.json::<Value>().await.unwrap(), json!({"detail": "unknown backend id: missing-id"}));
+  assert_eq!(
+    missing.json::<Value>().await.unwrap(),
+    json!({"detail": "unknown backend id: missing-id"})
+  );
 
   let wrong_type = post("wrong-type").await.unwrap();
   assert_eq!(wrong_type.status(), 400);
@@ -228,11 +241,17 @@ async fn the_backend_checks_answer_before_the_body_is_read() {
 
   let no_base = post("no-base").await.unwrap();
   assert_eq!(no_base.status(), 400);
-  assert_eq!(no_base.json::<Value>().await.unwrap(), json!({"detail": "backend 'no-base' missing api_base"}));
+  assert_eq!(
+    no_base.json::<Value>().await.unwrap(),
+    json!({"detail": "backend 'no-base' missing api_base"})
+  );
 
   let no_model = post("no-model").await.unwrap();
   assert_eq!(no_model.status(), 400);
-  assert_eq!(no_model.json::<Value>().await.unwrap(), json!({"detail": "backend 'no-model' missing model"}));
+  assert_eq!(
+    no_model.json::<Value>().await.unwrap(),
+    json!({"detail": "backend 'no-model' missing model"})
+  );
 }
 
 #[test]
@@ -251,7 +270,10 @@ fn the_factory_builds_the_proxy_backend_for_the_server_port() {
   let backend = factory.build(Some(option), &cfg, LaunchArgs::default()).unwrap();
 
   let env = backend.prepare_env(Default::default()).unwrap();
-  assert_eq!(env["ANTHROPIC_BASE_URL"], "http://localhost:8123/api/anthropic-proxy/openai-compatible/cc-glm52");
+  assert_eq!(
+    env["ANTHROPIC_BASE_URL"],
+    "http://localhost:8123/api/anthropic-proxy/openai-compatible/cc-glm52"
+  );
   assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], ACCESS_KEY);
   assert_eq!(env["ANTHROPIC_MODEL"], "nvidia/GLM-5.2-NVFP4");
 }
@@ -286,7 +308,8 @@ async fn a_stream_with_raw_separator_characters_translates_to_the_same_text() {
   );
   let proxy = serve_route(&features(home.path())).await;
   let body = json!({"model": "claude-facing", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 16, "stream": true});
-  let (status, received, failure) = post_case(&no_proxy_client(), proxy, 0, body.to_string().as_bytes()).await;
+  let (status, received, failure) =
+    post_case(&no_proxy_client(), proxy, 0, body.to_string().as_bytes()).await;
   assert_eq!((status, failure), (200, None));
 
   let text = String::from_utf8(received).unwrap();

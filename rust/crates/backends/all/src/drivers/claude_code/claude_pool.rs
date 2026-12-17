@@ -28,10 +28,9 @@ pub type BoundPool = Arc<OnceLock<Arc<BackendPool>>>;
 
 /// The bound pool, or the refusal that a launch before the startup step bound it raises.
 pub fn bound(cell: &BoundPool) -> anyhow::Result<Arc<BackendPool>> {
-  cell
-    .get()
-    .cloned()
-    .ok_or_else(|| anyhow!("the backend pool is not bound: the startup step binds it before a Claude launch"))
+  cell.get().cloned().ok_or_else(|| {
+    anyhow!("the backend pool is not bound: the startup step binds it before a Claude launch")
+  })
 }
 
 /// The slot of one login of `option`.
@@ -122,7 +121,14 @@ pub fn place(
   match selection.choice {
     Some(choice) => {
       let account = account_of(cfg, &choice.slot)?;
-      let handle = reserve(pool, cfg, &choice.slot, request.run_id, request.pending_hold_key.as_deref(), request.now)?;
+      let handle = reserve(
+        pool,
+        cfg,
+        &choice.slot,
+        request.run_id,
+        request.pending_hold_key.as_deref(),
+        request.now,
+      )?;
       Ok(Ok(Placement { account, handle, skipped }))
     }
     None => {
@@ -134,16 +140,26 @@ pub fn place(
       if let Some(choice) = judged_selection.choice {
         if choice.billing == option.billing {
           return Ok(Err(Exhaustion {
-            message: format!("all selectable logins of option '{}' were already used by this turn", option.id),
+            message: format!(
+              "all selectable logins of option '{}' were already used by this turn",
+              option.id
+            ),
             failure: MemberFailure::Other,
             recovers_at: None,
           }));
         }
         // Only overage logins remain selectable and this turn already used them, so subscription headroom is gone.
-        let recovers_at =
-          judged_selection.skipped.iter().filter_map(|skip| skip.recovers_at).chain(choice.resets_at).min();
+        let recovers_at = judged_selection
+          .skipped
+          .iter()
+          .filter_map(|skip| skip.recovers_at)
+          .chain(choice.resets_at)
+          .min();
         return Ok(Err(Exhaustion {
-          message: format!("all overage logins of option '{}' were already used by this turn", option.id),
+          message: format!(
+            "all overage logins of option '{}' were already used by this turn",
+            option.id
+          ),
           failure: MemberFailure::Quota,
           recovers_at,
         }));
@@ -165,7 +181,10 @@ pub fn place(
 
 /// The login that `slot` names, as its configured account.
 pub fn account_of(cfg: &CharlieBotConfig, slot: &Slot) -> anyhow::Result<ClaudeAccount> {
-  let label = slot.account_label.as_deref().ok_or_else(|| anyhow!("slot {} names no login", slot.option_id))?;
+  let label = slot
+    .account_label
+    .as_deref()
+    .ok_or_else(|| anyhow!("slot {} names no login", slot.option_id))?;
   claude_accounts::account_by_label(cfg, Some(label))?
     .ok_or_else(|| anyhow!("login '{label}' is not in accounts.claude"))
 }
@@ -190,7 +209,12 @@ pub fn reserve(
 }
 
 /// The hold a run that outlived a restart keeps on `label`: the login's first bucket, held by `run_id` at its reattach.
-pub fn reattach(pool: &BackendPool, label: &str, run_id: &str, now: UtcDateTime) -> Arc<ReservationHandle> {
+pub fn reattach(
+  pool: &BackendPool,
+  label: &str,
+  run_id: &str,
+  now: UtcDateTime,
+) -> Arc<ReservationHandle> {
   pool.reservations().reattach_hold(&account_bucket(label, ALL_MODELS), run_id, now)
 }
 
@@ -209,7 +233,13 @@ pub fn record_rejection(
   let slot = login_slot(option, label);
   let selector = pool.selector(cfg);
   if rejection.overage {
-    selector.record_overage_failure(&slot, Some(&rejection.scope), detail, rejection.resets_at, now)?;
+    selector.record_overage_failure(
+      &slot,
+      Some(&rejection.scope),
+      detail,
+      rejection.resets_at,
+      now,
+    )?;
   } else {
     selector.record_failure(
       &slot,
@@ -288,7 +318,11 @@ fn destination_tier(
 }
 
 /// The slots of the other logins of `option` than `label`: what a selection leaves out to judge `label` alone.
-fn others_than(cfg: &CharlieBotConfig, option: &BackendOption, label: &str) -> anyhow::Result<Vec<Slot>> {
+fn others_than(
+  cfg: &CharlieBotConfig,
+  option: &BackendOption,
+  label: &str,
+) -> anyhow::Result<Vec<Slot>> {
   Ok(
     claude_accounts::pool(cfg)?
       .into_iter()
@@ -334,10 +368,9 @@ fn selectable(
   ctx.same_option = Some(option.id.clone());
   ctx.excluded_slots = others_than(cfg, option, current)?;
   let choice = pool.selector(cfg).peek(&option.id, &ctx)?.choice;
-  Ok(
-    choice
-      .is_some_and(|choice| choice.slot.account_label.as_deref() == Some(current) && choice.billing == option.billing),
-  )
+  Ok(choice.is_some_and(|choice| {
+    choice.slot.account_label.as_deref() == Some(current) && choice.billing == option.billing
+  }))
 }
 
 /// The login a master turn runs on, and whether the turn starts cold (its prompt cache expired).
@@ -380,7 +413,12 @@ pub fn choose_turn(
 }
 
 /// Whether `current`'s latest reading sits under the warning line, or no reading is held yet.
-fn warm_under_line(state: &ClaudeAccountState, option: &BackendOption, current: &str, now: UtcDateTime) -> bool {
+fn warm_under_line(
+  state: &ClaudeAccountState,
+  option: &BackendOption,
+  current: &str,
+  now: UtcDateTime,
+) -> bool {
   claude_accounts::latest_reading(state, current, Some(&option.model), Some(now))
     .is_none_or(|reading| reading.utilization < claude_accounts::WARNING_UTILIZATION)
 }
@@ -414,7 +452,10 @@ mod tests {
       Some(now),
     );
 
-    assert!(!warm_under_line(&fixture.state, &option, "a", now), "a reading at the line is past it");
+    assert!(
+      !warm_under_line(&fixture.state, &option, "a", now),
+      "a reading at the line is past it"
+    );
   }
 
   #[test]
@@ -432,8 +473,10 @@ mod tests {
       .unwrap();
       let fixture = pool_fixture(&root.path().join("home"), &claude_config(&[("a", &a)])).unwrap();
       let option = fixture.cfg.backends.options[0].clone();
-      let rejection = Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(resets_at), overage };
-      record_rejection(&fixture.pool, &fixture.cfg, &option, "a", &rejection, "rate limit", now).unwrap();
+      let rejection =
+        Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(resets_at), overage };
+      record_rejection(&fixture.pool, &fixture.cfg, &option, "a", &rejection, "rate limit", now)
+        .unwrap();
       let ledger = fixture.pool.ledger();
       let key = account_bucket("a", ALL_MODELS);
       let entry = ledger.active(&key, now).unwrap()?;
@@ -459,22 +502,30 @@ mod tests {
     let resets_at = UtcDateTime::parse("2025-01-01T14:00:00Z").unwrap();
 
     assert!(selectable(&fixture.pool, &fixture.cfg, &option, "a", now).unwrap());
-    let excluded_healthy =
-      PlaceRequest { excluded: vec![login_slot(&option, "a")], ..PlaceRequest::new("run-healthy", false, now) };
-    let healthy_exhaustion = place(&fixture.pool, &fixture.cfg, &option, &excluded_healthy).unwrap().unwrap_err();
+    let excluded_healthy = PlaceRequest {
+      excluded: vec![login_slot(&option, "a")],
+      ..PlaceRequest::new("run-healthy", false, now)
+    };
+    let healthy_exhaustion =
+      place(&fixture.pool, &fixture.cfg, &option, &excluded_healthy).unwrap().unwrap_err();
     assert_eq!(healthy_exhaustion.failure, MemberFailure::Other);
     assert_eq!(healthy_exhaustion.recovers_at, None);
 
-    let rejection = Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(resets_at), overage: true };
-    record_rejection(&fixture.pool, &fixture.cfg, &option, "a", &rejection, "rate limit", now).unwrap();
+    let rejection =
+      Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(resets_at), overage: true };
+    record_rejection(&fixture.pool, &fixture.cfg, &option, "a", &rejection, "rate limit", now)
+      .unwrap();
 
     assert!(
       !selectable(&fixture.pool, &fixture.cfg, &option, "a", now).unwrap(),
       "an overage login bills as pay-as-you-go so a warm turn does not stay on it as subscription"
     );
-    let excluded_overage =
-      PlaceRequest { excluded: vec![login_slot(&option, "a")], ..PlaceRequest::new("run-overage", false, now) };
-    let overage_exhaustion = place(&fixture.pool, &fixture.cfg, &option, &excluded_overage).unwrap().unwrap_err();
+    let excluded_overage = PlaceRequest {
+      excluded: vec![login_slot(&option, "a")],
+      ..PlaceRequest::new("run-overage", false, now)
+    };
+    let overage_exhaustion =
+      place(&fixture.pool, &fixture.cfg, &option, &excluded_overage).unwrap().unwrap_err();
     assert_eq!(overage_exhaustion.failure, MemberFailure::Quota);
     assert_eq!(overage_exhaustion.recovers_at, Some(resets_at));
   }

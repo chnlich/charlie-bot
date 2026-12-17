@@ -1,6 +1,8 @@
 use super::*;
 use crate::drivers::claude_code::test_support::default_backend;
-use crate::drivers::claude_code::test_support::{inherited_env, recorded_env, recorded_lines, stage_fake_claude};
+use crate::drivers::claude_code::test_support::{
+  inherited_env, recorded_env, recorded_lines, stage_fake_claude,
+};
 use crate::shared::test_support::backend_option;
 use charliebot_core::event_types::SKILL_TOOL;
 
@@ -38,7 +40,8 @@ fn command_has_headless_settings_and_stdin_prompt() {
   )
   .unwrap();
   let command = backend.build_command("prompt").unwrap();
-  let settings = command[command.iter().position(|value| value == "--settings").unwrap() + 1].clone();
+  let settings =
+    command[command.iter().position(|value| value == "--settings").unwrap() + 1].clone();
   assert_eq!(command[0], "claude");
   assert!(command.windows(2).any(|pair| pair == ["--model", "claude-fable-5-1"]));
   assert!(command.windows(2).any(|pair| pair == ["--effort", "high"]));
@@ -78,27 +81,32 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
   )
   .unwrap();
   let command = backend.build_command("hi").unwrap();
-  let settings = command[command.iter().position(|value| value == "--settings").unwrap() + 1].clone();
+  let settings =
+    command[command.iter().position(|value| value == "--settings").unwrap() + 1].clone();
   assert_eq!(command.iter().filter(|value| **value == "--settings").count(), 1);
   let settings: Value = serde_json::from_str(&settings).unwrap();
   let mut without_hooks = settings.as_object().unwrap().clone();
   without_hooks.remove("hooks");
   assert_eq!(
     without_hooks,
-    serde_json::json!({"disableClaudeAiConnectors": true, "syncClaudeAiSkills": false}).as_object().unwrap().clone()
+    serde_json::json!({"disableClaudeAiConnectors": true, "syncClaudeAiSkills": false})
+      .as_object()
+      .unwrap()
+      .clone()
   );
-  let [compaction, read_budget] = settings["hooks"]["SessionStart"].as_array().unwrap().as_slice() else {
+  let [compaction, read_budget] = settings["hooks"]["SessionStart"].as_array().unwrap().as_slice()
+  else {
     panic!("the compaction-context entry and the read-budget entry");
   };
   assert_eq!(compaction["matcher"], "compact");
   let hooks = compaction["hooks"].as_array().unwrap();
   assert!(hooks.iter().all(|hook| hook["type"] == "command"));
   let commands: Vec<&str> = hooks.iter().map(|hook| hook["command"].as_str().unwrap()).collect();
-  let expected: Vec<String> =
-    (1..=6).map(|slot| format!("charliebot compaction-context --session manager-session --slot {slot}")).collect();
+  let expected: Vec<String> = (1..=6)
+    .map(|slot| format!("charliebot compaction-context --session manager-session --slot {slot}"))
+    .collect();
   assert_eq!(commands, expected);
-  let read_budget_command =
-    "charliebot read-budget --session manager-session --run manager-run --agent-tool --can-delegate";
+  let read_budget_command = "charliebot read-budget --session manager-session --run manager-run --agent-tool --can-delegate";
   assert_eq!(
     read_budget,
     &serde_json::json!({"matcher": "compact", "hooks": [{"type": "command", "command": read_budget_command}]})
@@ -117,17 +125,21 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
       {"type": "command", "command": "charliebot scan-guard"}
     ]}])
   );
-  let per_result =
-    serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": read_budget_command}]}]);
+  let per_result = serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": read_budget_command}]}]);
   assert_eq!(&settings["hooks"]["PostToolUse"], &per_result);
   assert_eq!(&settings["hooks"]["PostToolUseFailure"], &per_result);
 }
 
 #[test]
 fn manager_turn_settings_require_the_charliebot_run_id() {
-  let error =
-    claude_launch::headless_claude_settings(RunKind::ManagerTurn, Some("manager-session"), None, false, false)
-      .unwrap_err();
+  let error = claude_launch::headless_claude_settings(
+    RunKind::ManagerTurn,
+    Some("manager-session"),
+    None,
+    false,
+    false,
+  )
+  .unwrap_err();
   assert!(error.to_string().contains("require a CharlieBot run id"), "{error}");
 }
 
@@ -145,9 +157,14 @@ fn headless_settings_install_guards_by_run_kind() {
     {"type": "command", "command": "charliebot scan-guard"}
   ]}]);
   for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration] {
-    let settings =
-      claude_launch::headless_claude_settings(run_kind, Some("manager-session"), Some("manager-run"), false, false)
-        .unwrap();
+    let settings = claude_launch::headless_claude_settings(
+      run_kind,
+      Some("manager-session"),
+      Some("manager-run"),
+      false,
+      false,
+    )
+    .unwrap();
     assert_eq!(settings["hooks"]["PreToolUse"], both, "{run_kind:?}");
   }
   let scan_only = serde_json::json!([{
@@ -191,12 +208,20 @@ fn headless_settings_install_guards_by_run_kind() {
 fn worker_settings_share_the_manager_compaction_context_hook_and_need_no_run_id() {
   for run_kind in [RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
     let guarded =
-      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false, false).unwrap();
-    let unguarded =
-      claude_launch::headless_claude_settings_without_guards(run_kind, Some("worker-session"), None).unwrap();
+      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false, false)
+        .unwrap();
+    let unguarded = claude_launch::headless_claude_settings_without_guards(
+      run_kind,
+      Some("worker-session"),
+      None,
+    )
+    .unwrap();
     for settings in [guarded, unguarded] {
       let command = &settings["hooks"]["SessionStart"][0]["hooks"][5]["command"];
-      assert_eq!(command, "charliebot compaction-context --session worker-session --slot 6", "{run_kind:?}");
+      assert_eq!(
+        command, "charliebot compaction-context --session worker-session --slot 6",
+        "{run_kind:?}"
+      );
     }
   }
 }
@@ -246,9 +271,13 @@ fn anthropic_endpoint_sets_the_endpoint_and_pins_every_model_variable_without_a_
       ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "inherited-value".to_string()),
     ]))
     .unwrap();
-  assert_eq!(env["ANTHROPIC_BASE_URL"], "http://localhost:8123/api/anthropic-proxy/openai-compatible/cc-synthetic");
+  assert_eq!(
+    env["ANTHROPIC_BASE_URL"],
+    "http://localhost:8123/api/anthropic-proxy/openai-compatible/cc-synthetic"
+  );
   assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "synthetic-token");
-  for name in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"] {
+  for name in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"]
+  {
     assert_eq!(env[name], "synthetic/model-1");
   }
   assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "synthetic/model-1");
@@ -303,10 +332,16 @@ async fn one_shot_text_spawns_claude_without_the_gateway_variables() {
   base_env.insert("UNRELATED_INHERITED_VAR".to_string(), "kept".to_string());
   let mut backend = haiku_backend(None);
 
-  assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
+  assert_eq!(
+    backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(),
+    "ok"
+  );
 
   let args = recorded_lines(&argv);
-  assert_eq!(args[args.iter().position(|value| value == "--model").unwrap() + 1], "claude-haiku-5-5");
+  assert_eq!(
+    args[args.iter().position(|value| value == "--model").unwrap() + 1],
+    "claude-haiku-5-5"
+  );
   let env = recorded_env(&env_file);
   for name in GATEWAY_ENDPOINT_ENV_NAMES {
     assert!(!env.contains_key(name), "{name} reached the one-shot spawn");
@@ -324,7 +359,10 @@ async fn one_shot_text_runs_on_the_entry_account_dir() {
   let base_env = inherited_env(&bin);
   let mut backend = haiku_backend(Some("/synthetic/account-dir".to_string()));
 
-  assert_eq!(backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(), "ok");
+  assert_eq!(
+    backend.one_shot_text(&base_env, "prompt", "system", None).unwrap().await.unwrap(),
+    "ok"
+  );
   assert_eq!(recorded_env(&env_file)["CLAUDE_CONFIG_DIR"], "/synthetic/account-dir");
 }
 
@@ -341,7 +379,10 @@ async fn one_shot_text_sends_a_200_kib_prompt_on_stdin_and_the_system_prompt_by_
   let prompt = "\u{fc}".repeat(100 * 1024);
   let system = "\u{e9}".repeat(100 * 1024);
 
-  assert_eq!(backend.one_shot_text(&base_env, &prompt, &system, None).unwrap().await.unwrap(), "ok");
+  assert_eq!(
+    backend.one_shot_text(&base_env, &prompt, &system, None).unwrap().await.unwrap(),
+    "ok"
+  );
 
   let args = recorded_lines(&argv);
   assert!(args.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{args:?}");
@@ -435,7 +476,9 @@ fn headless_environment_forwards_host_settings_and_pins_defaults() {
 /// run, so a stream break ends it with an error instead of a non-streamed re-send.
 #[test]
 fn one_shot_environment_carries_the_request_variables_of_every_launch() {
-  let env = one_shot_env_from(None, &Env::from([("PATH".to_string(), "/synthetic/bin".to_string())])).unwrap();
+  let env =
+    one_shot_env_from(None, &Env::from([("PATH".to_string(), "/synthetic/bin".to_string())]))
+      .unwrap();
   assert_eq!(env["API_TIMEOUT_MS"], "600000");
   assert_eq!(env["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"], "1");
   assert_eq!(env["PATH"], "/synthetic/bin");
@@ -455,7 +498,8 @@ fn reading_limits_use_host_window_and_drop_unknown_compact_reserve() {
 
 #[test]
 fn reading_limits_parse_integer_whitespace_sign_and_separators() {
-  let source = Env::from([(claude_launch::AUTO_COMPACT_WINDOW_ENV.to_string(), " +300_000 ".to_string())]);
+  let source =
+    Env::from([(claude_launch::AUTO_COMPACT_WINDOW_ENV.to_string(), " +300_000 ".to_string())]);
   assert_eq!(
     claude_reading_limits_from(RunKind::Work, None, &source),
     ContextLimits { declared_window: Some(300_000), compact_reserve: Some(33_000) }
@@ -486,7 +530,10 @@ fn out_of_family_detector_uses_visible_main_chain_text_models_once() {
 
 #[test]
 fn cli_native_one_shot_uses_text_mode_and_no_session_persistence() {
-  let command = one_shot_argv(&["--model".to_string(), "claude-fable-5-1".to_string()], "/synthetic/system.txt");
+  let command = one_shot_argv(
+    &["--model".to_string(), "claude-fable-5-1".to_string()],
+    "/synthetic/system.txt",
+  );
   let disallowed = one_shot_disallowed_tools();
   assert_eq!(
     command,
@@ -585,16 +632,25 @@ fn only_the_manager_work_and_iteration_lists_lose_agent_with_the_switch_on() {
     "charlie-session",
     "claude-sonnet-5",
   );
-  assert!(disallowed_tools_value(&compaction).split(',').any(|tool| tool == AGENT_TOOL), "the compaction list");
+  assert!(
+    disallowed_tools_value(&compaction).split(',').any(|tool| tool == AGENT_TOOL),
+    "the compaction list"
+  );
 
-  let run_kinds = [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep];
+  let run_kinds = [
+    RunKind::ManagerTurn,
+    RunKind::Work,
+    RunKind::Review,
+    RunKind::Iteration,
+    RunKind::ScheduledStep,
+  ];
   for enable_subagents in [false, true] {
     for run_kind in run_kinds {
       let command = headless_command(run_kind, enable_subagents, true);
       let tools = disallowed_tools_value(&command);
       assert!(tools.split(',').any(|tool| tool == "RemoteTrigger"), "{run_kind:?}: {tools}");
-      let switch_opens =
-        enable_subagents && matches!(run_kind, RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration);
+      let switch_opens = enable_subagents
+        && matches!(run_kind, RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration);
       assert_eq!(
         tools.split(',').any(|tool| tool == AGENT_TOOL),
         !switch_opens,
@@ -609,11 +665,16 @@ fn only_the_manager_work_and_iteration_lists_lose_agent_with_the_switch_on() {
 #[test]
 fn only_the_review_list_denies_reading_image_and_pdf_files() {
   let review = disallowed_tools_value(&headless_command(RunKind::Review, false, false));
-  let rest = review.split(',').filter(|tool| !tool.starts_with("Read(")).collect::<Vec<_>>().join(",");
+  let rest =
+    review.split(',').filter(|tool| !tool.starts_with("Read(")).collect::<Vec<_>>().join(",");
   assert_eq!(rest, format!("{HEADLESS_DISALLOWED_TOOLS},{SKILL_TOOL},{AGENT_TOOL}"));
   assert!(review.contains("Read(//**/*.png)"), "{review}");
-  for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Iteration, RunKind::ScheduledStep] {
-    assert!(!disallowed_tools_value(&headless_command(run_kind, false, true)).contains("Read("), "{run_kind:?}");
+  for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Iteration, RunKind::ScheduledStep]
+  {
+    assert!(
+      !disallowed_tools_value(&headless_command(run_kind, false, true)).contains("Read("),
+      "{run_kind:?}"
+    );
   }
 }
 
@@ -642,7 +703,10 @@ fn endpoint_backend_disallows_the_built_in_web_search_in_both_commands() {
     format!("{},{}", headless_disallowed_tools(RunKind::Work, false, true), TOOL_NAME)
   );
   let one_shot = backend.one_shot_command("/synthetic/system.txt");
-  assert_eq!(disallowed_tools_value(&one_shot), format!("{},{}", one_shot_disallowed_tools(), TOOL_NAME));
+  assert_eq!(
+    disallowed_tools_value(&one_shot),
+    format!("{},{}", one_shot_disallowed_tools(), TOOL_NAME)
+  );
 }
 
 #[test]
@@ -665,8 +729,12 @@ fn endpoint_backend_mounts_the_server_web_search_with_the_run_token_variable() {
   )
   .unwrap();
   let command = backend.build_command("prompt").unwrap();
-  let index = command.iter().position(|value| value == MCP_CONFIG_FLAG).expect("the command carries --mcp-config");
-  let config: Value = serde_json::from_str(&command[index + 1]).expect("the --mcp-config value is JSON");
+  let index = command
+    .iter()
+    .position(|value| value == MCP_CONFIG_FLAG)
+    .expect("the command carries --mcp-config");
+  let config: Value =
+    serde_json::from_str(&command[index + 1]).expect("the --mcp-config value is JSON");
   assert_eq!(
     config,
     serde_json::json!({"mcpServers": {"charliebot-web": {
@@ -684,6 +752,9 @@ fn endpoint_backend_mounts_the_server_web_search_with_the_run_token_variable() {
 }
 
 fn disallowed_tools_value(command: &[String]) -> String {
-  let index = command.iter().position(|value| value == DISALLOWED_TOOLS_FLAG).expect("the flag is in the command");
+  let index = command
+    .iter()
+    .position(|value| value == DISALLOWED_TOOLS_FLAG)
+    .expect("the flag is in the command");
   command[index + 1].clone()
 }

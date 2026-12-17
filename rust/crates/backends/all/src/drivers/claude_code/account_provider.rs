@@ -28,7 +28,8 @@ use crate::drivers::claude_code::{login_dirs, options};
 /// option names one of them; with none listed, no option names one. The error names the option id and the label.
 pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
   let logins = cfg.accounts.claude.iter().map(|account| account.label.as_str()).collect::<Vec<_>>();
-  let claude_options = cfg.backends.options.iter().filter(|option| option.backend_type == backend_types::CC_CLAUDE);
+  let claude_options =
+    cfg.backends.options.iter().filter(|option| option.backend_type == backend_types::CC_CLAUDE);
   for option in claude_options {
     let label = options::account(&option.type_fields)?;
     match (label, logins.is_empty()) {
@@ -74,7 +75,11 @@ impl ClaudeAccounts {
 
 /// The bucket of one login's quota at one scope.
 pub(crate) fn account_bucket(login: &str, scope: &str) -> QuotaBucketKey {
-  QuotaBucketKey::Account { provider: PROVIDER_ID.to_string(), account: login.to_string(), scope: scope.to_string() }
+  QuotaBucketKey::Account {
+    provider: PROVIDER_ID.to_string(),
+    account: login.to_string(),
+    scope: scope.to_string(),
+  }
 }
 
 /// A window's scope: the lower-cased display name of its model family (`Opus` is `opus`), or `*` for the whole login.
@@ -101,11 +106,16 @@ impl AccountProvider for ClaudeAccounts {
     cfg: &CharlieBotConfig,
     option: &BackendOption,
   ) -> anyhow::Result<Vec<ProviderAccount>> {
-    let Some(label) = options::account(&option.type_fields).map_err(|message| anyhow!(message))? else {
+    let Some(label) = options::account(&option.type_fields).map_err(|message| anyhow!(message))?
+    else {
       return Ok(Vec::new());
     };
-    let account = claude_accounts::account_by_label(cfg, Some(&label))?
-      .ok_or_else(|| anyhow!("backend {:?} names account {label:?}, which accounts.claude does not list", option.id))?;
+    let account = claude_accounts::account_by_label(cfg, Some(&label))?.ok_or_else(|| {
+      anyhow!(
+        "backend {:?} names account {label:?}, which accounts.claude does not list",
+        option.id
+      )
+    })?;
     Ok(vec![ProviderAccount { label, config_dir: Some(PathBuf::from(account.config_dir)) }])
   }
 
@@ -139,10 +149,15 @@ impl AccountProvider for ClaudeAccounts {
     // A model family reads the account-wide windows and its own family windows. A sibling family's window is another
     // bucket of the login, so it neither reads nor constrains this option.
     let family = model_id::family(Some(option.model.as_str()));
-    let of_family =
-      |scope: &str| scope.is_empty() || scope == ALL_MODELS || claude_accounts::family_scope_matches(scope, &family);
+    let of_family = |scope: &str| {
+      scope.is_empty()
+        || scope == ALL_MODELS
+        || claude_accounts::family_scope_matches(scope, &family)
+    };
     let mut windows = match &panel {
-      Some((sampled_at, panel_windows)) => quota_windows(panel_windows, *sampled_at, now, window_scope)?,
+      Some((sampled_at, panel_windows)) => {
+        quota_windows(panel_windows, *sampled_at, now, window_scope)?
+      }
       None => Vec::new(),
     };
     windows.retain(|window| of_family(&window.scope));
@@ -151,10 +166,9 @@ impl AccountProvider for ClaudeAccounts {
       && panel.as_ref().is_none_or(|(sampled_at, _)| event.at > *sampled_at)
     {
       for streamed in event.windows.iter().filter(|streamed| of_family(&streamed.scope)) {
-        match windows
-          .iter_mut()
-          .find(|window| window.window_minutes == streamed.window_minutes && window.scope == streamed.scope)
-        {
+        match windows.iter_mut().find(|window| {
+          window.window_minutes == streamed.window_minutes && window.scope == streamed.scope
+        }) {
           Some(window) => {
             window.utilization = streamed.utilization;
             // The event states a reset for the window it names; another window keeps the panel's reset, so a near-full
@@ -167,14 +181,20 @@ impl AccountProvider for ClaudeAccounts {
         }
       }
     }
-    let sampled_at =
-      panel.as_ref().map(|(sampled_at, _)| *sampled_at).into_iter().chain(event.as_ref().map(|event| event.at)).max();
+    let sampled_at = panel
+      .as_ref()
+      .map(|(sampled_at, _)| *sampled_at)
+      .into_iter()
+      .chain(event.as_ref().map(|event| event.at))
+      .max();
     let last_event_at = event.as_ref().map(|event| event.at);
     let account = claude_accounts::account_by_label(cfg, Some(label))?
       .ok_or_else(|| anyhow!("login {label:?} is not in accounts.claude"))?;
     let token_ttl_seconds = claude_accounts::oauth_with_access_token(&account)
       .and_then(|oauth| claude_accounts::token_expiry(&oauth).ok())
-      .map(|expires_at| expires_at.into_inner().unix_timestamp() - now.into_inner().unix_timestamp());
+      .map(|expires_at| {
+        expires_at.into_inner().unix_timestamp() - now.into_inner().unix_timestamp()
+      });
     Ok(Some(AccountUsageReading {
       sampled_at,
       windows,
@@ -219,11 +239,18 @@ mod tests {
   fn load(options: &str, accounts_yaml: &str) -> Result<CharlieBotConfig, ConfigError> {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .install_package("backends.claude_code", |hooks| {
+        crate::drivers::claude_code::register(hooks).map(|_| ())
+      })
       .unwrap();
     let home = tempfile::tempdir().unwrap();
-    let accounts = if accounts_yaml.is_empty() { String::new() } else { format!("accounts:\n{accounts_yaml}") };
-    std::fs::write(home.path().join("config.yaml"), format!("backends:\n  options:\n{options}{accounts}")).unwrap();
+    let accounts =
+      if accounts_yaml.is_empty() { String::new() } else { format!("accounts:\n{accounts_yaml}") };
+    std::fs::write(
+      home.path().join("config.yaml"),
+      format!("backends:\n  options:\n{options}{accounts}"),
+    )
+    .unwrap();
     registry.load_config(home.path())
   }
 
@@ -271,21 +298,25 @@ mod tests {
   #[test]
   fn a_cc_claude_option_without_an_account_fails_the_config_check_by_its_id() {
     let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1}\n";
-    let error = load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
+    let error =
+      load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
     assert!(error.0.contains("\"fable\"") && error.0.contains("names no account"), "{error}");
     assert!(error.0.contains("main"), "the message names the logins: {error}");
   }
 
   #[test]
   fn an_account_label_that_accounts_claude_does_not_list_fails_the_config_check_by_its_id() {
-    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: ghost}\n";
-    let error = load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
+    let options =
+      "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: ghost}\n";
+    let error =
+      load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
     assert!(error.0.contains("\"fable\"") && error.0.contains("\"ghost\""), "{error}");
   }
 
   #[test]
   fn an_account_fails_the_config_check_when_no_login_is_listed() {
-    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: main}\n";
+    let options =
+      "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: main}\n";
     let error = load(options, "").unwrap_err();
     assert!(error.0.contains("\"fable\"") && error.0.contains("lists no login"), "{error}");
   }
@@ -316,14 +347,17 @@ accounts:
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .install_package("backends.claude_code", |hooks| {
+        crate::drivers::claude_code::register(hooks).map(|_| ())
+      })
       .unwrap();
     let cfg = registry.load_config(home.path()).unwrap();
     assert_eq!(cfg.backends.pool("pool").unwrap().members.len(), 2);
   }
 
   #[test]
-  fn a_login_draws_on_its_account_bucket_and_its_family_bucket_and_an_option_without_a_login_on_its_own() {
+  fn a_login_draws_on_its_account_bucket_and_its_family_bucket_and_an_option_without_a_login_on_its_own()
+   {
     let (main, ext) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cfg = config(&accounts_yaml(main.path(), ext.path()));
     let (provider, _) = provider();
@@ -331,8 +365,16 @@ accounts:
     assert_eq!(
       provider.quota_buckets(&cfg, fable, Some("main")).unwrap(),
       [
-        QuotaBucketKey::Account { provider: "claude".into(), account: "main".into(), scope: "*".into() },
-        QuotaBucketKey::Account { provider: "claude".into(), account: "main".into(), scope: "fable".into() },
+        QuotaBucketKey::Account {
+          provider: "claude".into(),
+          account: "main".into(),
+          scope: "*".into()
+        },
+        QuotaBucketKey::Account {
+          provider: "claude".into(),
+          account: "main".into(),
+          scope: "fable".into()
+        },
       ]
     );
     assert_eq!(
@@ -360,10 +402,14 @@ accounts:
       }),
     );
     let fable = cfg.get_backend_option("fable").unwrap();
-    let reading = provider.read_usage(&cfg, fable, "main", at("2026-12-04T10:05:00Z")).unwrap().unwrap();
+    let reading =
+      provider.read_usage(&cfg, fable, "main", at("2026-12-04T10:05:00Z")).unwrap().unwrap();
     assert_eq!(reading.sampled_at, Some(at("2026-12-04T09:00:00Z")));
-    let scopes =
-      reading.windows.iter().map(|window| (window.scope.as_str(), window.window_minutes)).collect::<Vec<_>>();
+    let scopes = reading
+      .windows
+      .iter()
+      .map(|window| (window.scope.as_str(), window.window_minutes))
+      .collect::<Vec<_>>();
     // Fable ignores the Opus window, and the five-hour window passed its reset.
     assert_eq!(scopes, [("*", Some(10080))]);
     assert!((reading.windows[0].utilization - 0.20).abs() < 1e-12);
@@ -427,7 +473,8 @@ accounts:
 
     let fable = cfg.get_backend_option("fable").unwrap();
     let reading = provider.read_usage(&cfg, fable, "main", now).unwrap().unwrap();
-    let five_hour = reading.windows.iter().find(|window| window.window_minutes == Some(300)).unwrap();
+    let five_hour =
+      reading.windows.iter().find(|window| window.window_minutes == Some(300)).unwrap();
     assert_eq!(five_hour.utilization, 0.95);
     assert_eq!(
       five_hour.resets_at,
@@ -448,8 +495,11 @@ accounts:
     let ext = root.path().join("ext-1");
     for directory in [&main, &ext] {
       std::fs::create_dir_all(directory).unwrap();
-      std::fs::write(directory.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-        .unwrap();
+      std::fs::write(
+        directory.join(login_dirs::CREDENTIALS_FILE),
+        r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+      )
+      .unwrap();
     }
     let accounts = [("main", main.as_path()), ("ext-1", ext.as_path())];
     let fixture = crate::drivers::claude_code::test_support::pool_fixture(
@@ -488,13 +538,16 @@ accounts:
     assert!(usage.windows.iter().all(|window| window.scope != "opus"));
     let five_hour = usage.windows.iter().find(|window| window.window_minutes == Some(300)).unwrap();
     assert_eq!(five_hour.utilization, 0.20);
-    let seven_day = usage.windows.iter().find(|window| window.window_minutes == Some(10_080)).unwrap();
+    let seven_day =
+      usage.windows.iter().find(|window| window.window_minutes == Some(10_080)).unwrap();
     assert_eq!(seven_day.utilization, 0.98);
     assert_eq!(seven_day.resets_at, Some(weekly_reset));
 
     let selector = fixture.pool.selector(&fixture.cfg);
     let mut context = SelectionContext::new(now);
-    context.excluded_slots.push(Slot { option_id: option.id.clone(), account_label: Some("ext-1".to_string()) });
+    context
+      .excluded_slots
+      .push(Slot { option_id: option.id.clone(), account_label: Some("ext-1".to_string()) });
     let choice = selector.peek(&option.id, &context).unwrap().choice.unwrap();
     assert_eq!(choice.slot.account_label.as_deref(), Some("main"));
     assert_eq!(choice.tier, Tier::NearFull);

@@ -7,8 +7,8 @@ impl OpenCodeServer {
     record_path: PathBuf,
     turns: Vec<(RunRecord, PathBuf, TurnRecord)>,
   ) -> anyhow::Result<()> {
-    let client =
-      charliebot_compat::http_client::client(&Settings::from_env()).context("building the OpenCode HTTP client")?;
+    let client = charliebot_compat::http_client::client(&Settings::from_env())
+      .context("building the OpenCode HTTP client")?;
     let (exit_tx, exit) = watch::channel(None);
     let process = Arc::new(ServerProcess {
       pid: record.pid,
@@ -35,8 +35,14 @@ impl OpenCodeServer {
     }
     for (run, run_directory, turn) in turns {
       let process_id = run.pid.context("live adopted OpenCode run has no process id")?;
-      let process_start = run.pid_start.context("live adopted OpenCode run has no process start time")?;
-      self.register_adopted(&turn.session_id, &run_directory.display().to_string(), process_id, process_start)?;
+      let process_start =
+        run.pid_start.context("live adopted OpenCode run has no process start time")?;
+      self.register_adopted(
+        &turn.session_id,
+        &run_directory.display().to_string(),
+        process_id,
+        process_start,
+      )?;
     }
     let pid = record.pid;
     let pid_start = record.pid_start;
@@ -156,7 +162,8 @@ impl OpenCodeServer {
     let _guard = self.release_lock.lock().await;
     let (should_arm_idle, release_ready) = {
       let mut state = self.state.lock().expect("opencode server state mutex is not poisoned");
-      let count = state.claims.get_mut(directory).expect("only a claimed directory can be released");
+      let count =
+        state.claims.get_mut(directory).expect("only a claimed directory can be released");
       *count -= 1;
       if *count == 0 {
         state.claims.remove(directory);
@@ -178,13 +185,21 @@ impl OpenCodeServer {
     }
     #[cfg(test)]
     self.wait_release_claim_gate_test().await;
-    let response = self.client_request(Method::GET, "/api/debug/location")?.send().await?.error_for_status()?;
+    let response =
+      self.client_request(Method::GET, "/api/debug/location")?.send().await?.error_for_status()?;
     let locations = response.json::<Value>().await?;
     let locations = locations.as_array().context("opencode location list is not an array")?;
     for location in locations {
-      let loaded =
-        location.get("directory").and_then(Value::as_str).context("opencode location has no string directory")?;
-      let claimed = self.state.lock().expect("opencode server state mutex is not poisoned").claims.contains_key(loaded);
+      let loaded = location
+        .get("directory")
+        .and_then(Value::as_str)
+        .context("opencode location has no string directory")?;
+      let claimed = self
+        .state
+        .lock()
+        .expect("opencode server state mutex is not poisoned")
+        .claims
+        .contains_key(loaded);
       if claimed {
         continue;
       }
@@ -194,7 +209,10 @@ impl OpenCodeServer {
         .send()
         .await?;
       if !response.status().is_success() {
-        bail!("opencode release of directory {loaded} returned HTTP {}", response.status().as_u16());
+        bail!(
+          "opencode release of directory {loaded} returned HTTP {}",
+          response.status().as_u16()
+        );
       }
     }
     Ok(())
@@ -241,12 +259,14 @@ impl OpenCodeServer {
       None,
       SessionCgroupConfig::disabled(),
     );
-    let SpawnedChild { mut child, .. } = spawn_detached_files(&spec, &log_path, &log_path, SpawnSetup::None).await?;
+    let SpawnedChild { mut child, .. } =
+      spawn_detached_files(&spec, &log_path, &log_path, SpawnSetup::None).await?;
     let pid = child.id().context("opencode serve did not expose its process id")?;
     let pid_start = try_read_pid_stat(pid)
       .map_err(|error| anyhow::anyhow!("reading opencode serve process start time: {error}"))?
       .pid_start;
-    let record_directory = pool.host.profile_home.join(home::OPENCODE_DIR_NAME).join(relay::SERVER_DIRECTORY_NAME);
+    let record_directory =
+      pool.host.profile_home.join(home::OPENCODE_DIR_NAME).join(relay::SERVER_DIRECTORY_NAME);
     let record_path = record_directory.join(format!("server-{pid}-{pid_start}.json"));
     let (exit_tx, exit_rx) = watch::channel(None);
     let process = Arc::new(ServerProcess {
@@ -277,7 +297,9 @@ impl OpenCodeServer {
     }
     tokio::spawn(async move {
       let code = match child.wait().await {
-        Ok(status) => Ok(proc_status::code_of(status).expect("an exit status has a code or signal")),
+        Ok(status) => {
+          Ok(proc_status::code_of(status).expect("an exit status has a code or signal"))
+        }
         Err(error) => Err(error.to_string()),
       };
       if exit_tx.send(Some(code)).is_err() {
@@ -285,16 +307,30 @@ impl OpenCodeServer {
       }
     });
     let url = self.read_listening_url(&process).await?;
-    *process.base_url.lock().expect("opencode server URL mutex is not poisoned") = Some(url.clone());
-    let client =
-      charliebot_compat::http_client::client(&Settings::from_env()).context("building the opencode HTTP client")?;
+    *process.base_url.lock().expect("opencode server URL mutex is not poisoned") =
+      Some(url.clone());
+    let client = charliebot_compat::http_client::client(&Settings::from_env())
+      .context("building the opencode HTTP client")?;
     *process.client.lock().expect("opencode HTTP client mutex is not poisoned") = Some(client);
-    let info = self.client_request(Method::GET, "/api/info")?.send().await?.error_for_status()?.json::<Value>().await?;
-    let version = info.get("version").and_then(Value::as_str).context("opencode /api/info has no string version")?;
+    let info = self
+      .client_request(Method::GET, "/api/info")?
+      .send()
+      .await?
+      .error_for_status()?
+      .json::<Value>()
+      .await?;
+    let version = info
+      .get("version")
+      .and_then(Value::as_str)
+      .context("opencode /api/info has no string version")?;
     if version.split('.').next() != Some("2") {
-      bail!("{} reports opencode {version}; CharlieBot needs the 2.x server", program.display.display());
+      bail!(
+        "{} reports opencode {version}; CharlieBot needs the 2.x server",
+        program.display.display()
+      );
     }
-    self.state.lock().expect("opencode server state mutex is not poisoned").version = Some(version.to_string());
+    self.state.lock().expect("opencode server state mutex is not poisoned").version =
+      Some(version.to_string());
     relay::write_server_record(
       &process.record_path,
       &ServerRecord {
@@ -322,12 +358,17 @@ impl OpenCodeServer {
     let display_path = self.pool()?.host.program.display.display().to_string();
     let timeout_seconds = self.timeouts()?.start.as_secs_f64();
     let listen_re = LISTEN_RE.get_or_init(|| {
-      Regex::new(r"server listening on (http://\S+)").expect("the listening-address pattern is a valid regex")
+      Regex::new(r"server listening on (http://\S+)")
+        .expect("the listening-address pattern is a valid regex")
     });
     loop {
-      let bytes = tokio::time::timeout_at(deadline, tokio::fs::read(&process.log_path)).await.map_err(|_| {
-        anyhow::anyhow!("{display_path} serve did not print its listening address within {timeout_seconds} s")
-      })??;
+      let bytes = tokio::time::timeout_at(deadline, tokio::fs::read(&process.log_path))
+        .await
+        .map_err(|_| {
+          anyhow::anyhow!(
+            "{display_path} serve did not print its listening address within {timeout_seconds} s"
+          )
+        })??;
       let text = String::from_utf8_lossy(&bytes);
       if let Some(capture) = listen_re.captures(&text) {
         return Ok(capture[1].to_string());
@@ -366,13 +407,16 @@ impl OpenCodeServer {
         }
       })
       .await
-      .map_err(|_| anyhow::anyhow!("opencode event stream did not report server.connected in time"))??;
+      .map_err(|_| {
+        anyhow::anyhow!("opencode event stream did not report server.connected in time")
+      })??;
     }
   }
 
   pub(super) async fn lose(self: &Arc<Self>, reason: String) {
     let _guard = self.start_lock.lock().await;
-    let process = self.state.lock().expect("opencode server state mutex is not poisoned").process.clone();
+    let process =
+      self.state.lock().expect("opencode server state mutex is not poisoned").process.clone();
     if let Some(process) = process
       && let Err(error) = relay::write_server_exit_reason(&process.record_path, reason.clone())
     {
@@ -423,7 +467,10 @@ impl OpenCodeServer {
     }));
   }
 
-  pub(super) async fn stop_when_idle(self: &Arc<Self>, timeouts: ServerTimeouts) -> anyhow::Result<()> {
+  pub(super) async fn stop_when_idle(
+    self: &Arc<Self>,
+    timeouts: ServerTimeouts,
+  ) -> anyhow::Result<()> {
     let _guard = self.start_lock.lock().await;
     #[cfg(test)]
     self.signal_idle_release_lock_waiting_test();
@@ -520,7 +567,9 @@ impl OpenCodeServer {
       match fs::remove_file(&process.record_path) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error).with_context(|| format!("removing {}", process.record_path.display())),
+        Err(error) => {
+          return Err(error).with_context(|| format!("removing {}", process.record_path.display()));
+        }
       }
     }
     let mut state = self.state.lock().expect("opencode server state mutex is not poisoned");

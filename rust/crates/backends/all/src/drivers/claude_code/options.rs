@@ -20,7 +20,9 @@ pub const ACCOUNT_KEY: &str = "account";
 pub const MIN_CONTEXT_WINDOW: u64 = 100_000;
 
 // The option switch of review image reads lives in the registry's option model, which the reviewer selection reads too.
-pub use charliebot_services::option_model::{ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY};
+pub use charliebot_services::option_model::{
+  ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY,
+};
 
 /// The `cc-claude` option's type-specific fields in `CcClaudeBackend`'s declaration order, each with the value the
 /// option model holds when an entry omits it. `charliebot config get backends` renders them.
@@ -33,7 +35,12 @@ pub const SCHEMA: &[OptionField] = &[
 
 /// Validate the cc-claude-only fields of one backend option.
 pub fn option_model(fields: &Mapping) -> Result<(), String> {
-  option_model::validate_field_names(fields, SCHEMA, backend_types::CC_CLAUDE, UnknownOptionFieldStyle::Unknown)?;
+  option_model::validate_field_names(
+    fields,
+    SCHEMA,
+    backend_types::CC_CLAUDE,
+    UnknownOptionFieldStyle::Unknown,
+  )?;
   optional_text(fields, EFFORT_KEY)?;
   optional_text(fields, ACCOUNT_KEY)?;
   context_window(fields, backend_types::CC_CLAUDE)?;
@@ -50,9 +57,9 @@ pub fn context_window(fields: &Mapping, backend_type: &str) -> Result<Option<u64
     None | Some(Value::Null) => Ok(None),
     Some(value) => match value.as_u64() {
       Some(window) if window >= MIN_CONTEXT_WINDOW => Ok(Some(window)),
-      _ => {
-        Err(format!("{backend_type} option {CONTEXT_WINDOW_KEY} must be an integer of at least {MIN_CONTEXT_WINDOW}"))
-      }
+      _ => Err(format!(
+        "{backend_type} option {CONTEXT_WINDOW_KEY} must be an integer of at least {MIN_CONTEXT_WINDOW}"
+      )),
     },
   }
 }
@@ -84,7 +91,9 @@ mod tests {
 
   #[test]
   fn review_image_reads_is_true_unless_the_option_sets_a_boolean() {
-    let read = |text: &str| enable_review_image_reads(&fixture_fields(text), backend_types::CC_ANTHROPIC_COMPATIBLE);
+    let read = |text: &str| {
+      enable_review_image_reads(&fixture_fields(text), backend_types::CC_ANTHROPIC_COMPATIBLE)
+    };
     assert_eq!(read("effort: high\n"), Ok(true));
     assert_eq!(read("enable_review_image_reads: false\n"), Ok(false));
     assert_eq!(read("enable_review_image_reads: true\n"), Ok(true));
@@ -134,8 +143,12 @@ mod tests {
   fn a_context_window_below_the_minimum_or_not_a_positive_integer_fails_the_option_model_by_name() {
     for value in ["99999", "0", "-1", "\"abc\"", "128000.5"] {
       let error = option_model(&fixture_fields(&format!("context_window: {value}\n"))).unwrap_err();
-      assert_eq!(error, "cc-claude option context_window must be an integer of at least 100000", "value {value}");
+      assert_eq!(
+        error, "cc-claude option context_window must be an integer of at least 100000",
+        "value {value}"
+      );
     }
-    option_model(&fixture_fields("context_window: 128000\n")).expect("a window at the minimum or above passes");
+    option_model(&fixture_fields("context_window: 128000\n"))
+      .expect("a window at the minimum or above passes");
   }
 }

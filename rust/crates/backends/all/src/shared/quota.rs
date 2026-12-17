@@ -29,7 +29,9 @@ pub trait QuotaRound: Send + Sync + 'static {
 
   /// One round's outcome. The default reads through `fetch_round`, where `None` is a failure.
   fn fetch_outcome(&self) -> BoxFuture<'_, anyhow::Result<FetchOutcome>> {
-    Box::pin(async move { Ok(self.fetch_round().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) })
+    Box::pin(async move {
+      Ok(self.fetch_round().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading))
+    })
   }
 
   /// Whether a round is followed by the pace gap. The default is true.
@@ -120,7 +122,11 @@ pub fn usage_client(what: &str) -> anyhow::Result<Client> {
 /// Sends a usage request with a 30-second limit, and returns its response when the status is a success. `what` names
 /// the read in each refusal.
 pub async fn send_usage(request: RequestBuilder, what: &str) -> anyhow::Result<Response> {
-  let response = request.timeout(Duration::from_secs(30)).send().await.map_err(|_| anyhow!("{what} request failed"))?;
+  let response = request
+    .timeout(Duration::from_secs(30))
+    .send()
+    .await
+    .map_err(|_| anyhow!("{what} request failed"))?;
   if !response.status().is_success() {
     bail!("{what} returned HTTP {}", response.status());
   }

@@ -24,8 +24,9 @@ use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 pub const GUARD_REFUSED_NEWER_TRANSCRIPT: &str = "guard_refused_newer_transcript";
 
 fn read_running_turns(callback: Option<&RunningTurnsFn>) -> anyhow::Result<Vec<SessionMetadata>> {
-  let callback =
-    callback.ok_or_else(|| anyhow::anyhow!("LaunchContext.running_turns is required for a pooled manager turn"))?;
+  let callback = callback.ok_or_else(|| {
+    anyhow::anyhow!("LaunchContext.running_turns is required for a pooled manager turn")
+  })?;
   Ok(callback())
 }
 
@@ -41,8 +42,8 @@ async fn compact_session_transcript(
   context_tokens: Option<i64>,
 ) -> anyhow::Result<bool> {
   let owner_session_id = session_metadata(ctx).id;
-  let context_window =
-    options::context_window(&ctx.option.type_fields, backend_types::CC_CLAUDE).map_err(anyhow::Error::msg)?;
+  let context_window = options::context_window(&ctx.option.type_fields, backend_types::CC_CLAUDE)
+    .map_err(anyhow::Error::msg)?;
   claude_compaction::compact_with_sonnet(
     session_id,
     &ctx.cwd,
@@ -69,13 +70,21 @@ pub async fn move_transcript_to_login(
   previous: &ClaudeAccount,
   chosen: &ClaudeAccount,
 ) -> Result<(), LaunchRefused> {
-  match claude_accounts::move_transcript(session_id, Path::new(&previous.config_dir), Path::new(&chosen.config_dir)) {
+  match claude_accounts::move_transcript(
+    session_id,
+    Path::new(&previous.config_dir),
+    Path::new(&chosen.config_dir),
+  ) {
     Ok(_) => Ok(()),
-    Err(error) if claude_accounts::is_newer_transcript_refusal(&error) => {
-      adopt_transcript_holder(ctx, Some(session_id), chosen, Some(&previous.label), GUARD_REFUSED_NEWER_TRANSCRIPT)
-        .await
-        .map_err(|error| refusal(error, MemberFailure::Other, None))
-    }
+    Err(error) if claude_accounts::is_newer_transcript_refusal(&error) => adopt_transcript_holder(
+      ctx,
+      Some(session_id),
+      chosen,
+      Some(&previous.label),
+      GUARD_REFUSED_NEWER_TRANSCRIPT,
+    )
+    .await
+    .map_err(|error| refusal(error, MemberFailure::Other, None)),
     Err(error) => Err(LaunchRefused {
       message: format!("Claude account switch failed: {error}"),
       failure: MemberFailure::Other,
@@ -108,12 +117,16 @@ pub async fn adopt_transcript_holder(
   Ok(())
 }
 
-async fn probe_reconcile_label(ctx: &LaunchContext, session_id: Option<&str>) -> anyhow::Result<()> {
+async fn probe_reconcile_label(
+  ctx: &LaunchContext,
+  session_id: Option<&str>,
+) -> anyhow::Result<()> {
   let Some(session_id) = session_id.filter(|id| !id.is_empty()) else {
     return Ok(());
   };
   let meta = session_metadata(ctx);
-  let label = claude_accounts::account_by_label(&ctx.cfg, claude_metadata::account_of(&meta).as_deref())?;
+  let label =
+    claude_accounts::account_by_label(&ctx.cfg, claude_metadata::account_of(&meta).as_deref())?;
   let Some(label) = label else {
     return Ok(());
   };
@@ -122,10 +135,19 @@ async fn probe_reconcile_label(ctx: &LaunchContext, session_id: Option<&str>) ->
   let (Some(label_copy), Some((newest_account, newest_copy))) = (label_copy, newest) else {
     return Ok(());
   };
-  if newest_copy == label_copy || !claude_accounts::transcript_lineage_split(&label_copy, &newest_copy)? {
+  if newest_copy == label_copy
+    || !claude_accounts::transcript_lineage_split(&label_copy, &newest_copy)?
+  {
     return Ok(());
   }
-  adopt_transcript_holder(ctx, Some(session_id), &newest_account, Some(&label.label), "forked_or_stale_lineage").await
+  adopt_transcript_holder(
+    ctx,
+    Some(session_id),
+    &newest_account,
+    Some(&label.label),
+    "forked_or_stale_lineage",
+  )
+  .await
 }
 
 pub async fn place_turn(
@@ -138,7 +160,9 @@ pub async fn place_turn(
   now: Option<UtcDateTime>,
 ) -> Result<Placement, LaunchRefused> {
   let pool_choice = state.pool_choice.lock().await;
-  probe_reconcile_label(ctx, resume_id).await.map_err(|error| refusal(error, MemberFailure::Other, None))?;
+  probe_reconcile_label(ctx, resume_id)
+    .await
+    .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   let meta = session_metadata(ctx);
   let moment = claude_accounts::now_or(now);
   let (placement, cold) = match claude_pool::choose_turn(
@@ -169,7 +193,9 @@ pub async fn place_turn(
     .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   let account_changed = previous.as_ref().is_none_or(|previous| previous.label != chosen.label);
   if account_changed {
-    if let (Some(resume_id), Some(previous)) = (resume_id.filter(|id| !id.is_empty()), previous.as_ref()) {
+    if let (Some(resume_id), Some(previous)) =
+      (resume_id.filter(|id| !id.is_empty()), previous.as_ref())
+    {
       move_transcript_to_login(ctx, resume_id, previous, &chosen).await?;
     }
     if let Some(previous_label) = previous_label.as_deref() {
@@ -178,7 +204,14 @@ pub async fn place_turn(
         .iter()
         .find(|skip| skip.slot.account_label.as_deref() == Some(previous_label))
         .map_or("turn_start", |skip| skip.code);
-      log_account_switch(ctx, previous_label, &chosen.label, &placement, SwitchMode::Handoff, reason);
+      log_account_switch(
+        ctx,
+        previous_label,
+        &chosen.label,
+        &placement,
+        SwitchMode::Handoff,
+        reason,
+      );
     }
     claude_metadata::set_account(
       &mut ctx.session_meta.lock().expect("launch metadata mutex is not poisoned"),
@@ -195,9 +228,13 @@ pub async fn place_turn(
   }
   drop(pool_choice);
   if account_changed {
-    (ctx.record_account)(chosen.label.clone()).await.map_err(|error| refusal(error, MemberFailure::Other, None))?;
+    (ctx.record_account)(chosen.label.clone())
+      .await
+      .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   }
-  report_empty_credentials(state, ctx).await.map_err(|error| refusal(error, MemberFailure::Other, None))?;
+  report_empty_credentials(state, ctx)
+    .await
+    .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   if resume_id.is_some_and(|id| !id.is_empty())
     && cold
     && claude_compaction::expired_cache_compaction_wanted(
@@ -233,8 +270,9 @@ pub fn turn_login_record(
 ) -> anyhow::Result<LoginRecord> {
   let session_id = session_metadata(ctx).id;
   let running_turns = read_running_turns(ctx.running_turns.as_ref())?;
-  let utilization = claude_accounts::latest_reading(state, label, Some(&ctx.option.model), Some(now))
-    .map(|reading| reading.utilization);
+  let utilization =
+    claude_accounts::latest_reading(state, label, Some(&ctx.option.model), Some(now))
+      .map(|reading| reading.utilization);
   let mut holders = running_turns
     .iter()
     .filter(|metadata| metadata.id != session_id)
@@ -245,7 +283,11 @@ pub fn turn_login_record(
   Ok(LoginRecord { utilization, holders })
 }
 
-async fn report_login_required(ctx: &LaunchContext, account: &ClaudeAccount, reason: &str) -> anyhow::Result<()> {
+async fn report_login_required(
+  ctx: &LaunchContext,
+  account: &ClaudeAccount,
+  reason: &str,
+) -> anyhow::Result<()> {
   tracing::error!(
     target: AGENTS_LOG_TARGET,
     session = %session_metadata(ctx).id,
@@ -265,11 +307,20 @@ pub async fn report_login_failure(
   option: &BackendOption,
   account: &ClaudeAccount,
 ) -> anyhow::Result<()> {
-  claude_pool::record_auth_failure(pool, &ctx.cfg, option, &account.label, claude_accounts::now_or(None))?;
+  claude_pool::record_auth_failure(
+    pool,
+    &ctx.cfg,
+    option,
+    &account.label,
+    claude_accounts::now_or(None),
+  )?;
   report_login_required(ctx, account, claude_relay::LOGIN_REASON_AUTH_FAILED).await
 }
 
-async fn report_empty_credentials(state: &ClaudeAccountStateRef, ctx: &LaunchContext) -> anyhow::Result<()> {
+async fn report_empty_credentials(
+  state: &ClaudeAccountStateRef,
+  ctx: &LaunchContext,
+) -> anyhow::Result<()> {
   for account in claude_accounts::pool(&ctx.cfg)? {
     let present = claude_accounts::credentials_present(&account);
     if claude_accounts::login_notice_due(state, &account.label, !present) {
@@ -294,15 +345,18 @@ pub async fn prepare_relay(
 ) -> Result<Placement, LaunchRefused> {
   let Some(session_id) = session_id.filter(|id| !id.is_empty()) else {
     return Err(LaunchRefused {
-      message: "Claude account relay impossible: the run produced no session id to resume.".to_string(),
+      message: "Claude account relay impossible: the run produced no session id to resume."
+        .to_string(),
       failure: MemberFailure::Other,
       resets_at: None,
     });
   };
-  let pool_choice = if ctx.kind == LaunchKind::Turn { Some(state.pool_choice.lock().await) } else { None };
+  let pool_choice =
+    if ctx.kind == LaunchKind::Turn { Some(state.pool_choice.lock().await) } else { None };
   let now = claude_accounts::now_or(None);
   let run_key = claude_accounts::run_key(ctx);
-  let mut excluded = used.iter().map(|label| claude_pool::login_slot(&ctx.option, label)).collect::<Vec<_>>();
+  let mut excluded =
+    used.iter().map(|label| claude_pool::login_slot(&ctx.option, label)).collect::<Vec<_>>();
   excluded.push(claude_pool::login_slot(&ctx.option, &current.label));
   // A warning relay moves only to a login a reading has measured, and prefers one below the line. A rejected relay
   // takes any unused login, measured or not.
@@ -327,11 +381,16 @@ pub async fn prepare_relay(
       });
     }
   };
-  let moved =
-    claude_accounts::move_transcript(session_id, Path::new(&current.config_dir), Path::new(&next.account.config_dir));
+  let moved = claude_accounts::move_transcript(
+    session_id,
+    Path::new(&current.config_dir),
+    Path::new(&next.account.config_dir),
+  );
   match moved {
     Ok(_) => {}
-    Err(error) if claude_accounts::is_newer_transcript_refusal(&error) && ctx.kind == LaunchKind::Turn => {
+    Err(error)
+      if claude_accounts::is_newer_transcript_refusal(&error) && ctx.kind == LaunchKind::Turn =>
+    {
       adopt_transcript_holder(
         ctx,
         Some(session_id),
@@ -341,7 +400,14 @@ pub async fn prepare_relay(
       )
       .await
       .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-      log_account_switch(ctx, &current.label, &next.account.label, &next, SwitchMode::Relay, reason);
+      log_account_switch(
+        ctx,
+        &current.label,
+        &next.account.label,
+        &next,
+        SwitchMode::Relay,
+        reason,
+      );
       return Ok(next);
     }
     Err(error) => {
@@ -381,7 +447,8 @@ pub async fn prepare_relay(
       "worker_account_relay"
     ),
   }
-  let (context_tokens, _) = (ctx.context_state)().await.map_err(|error| refusal(error, MemberFailure::Other, None))?;
+  let (context_tokens, _) =
+    (ctx.context_state)().await.map_err(|error| refusal(error, MemberFailure::Other, None))?;
   if ctx.kind == LaunchKind::Turn
     && claude_compaction::relay_compaction_wanted(&ctx.cfg, Some(&ctx.option.model), context_tokens)
       .map_err(|error| refusal(error, MemberFailure::Other, None))?
@@ -406,7 +473,11 @@ fn log_account_switch(
   log_switch(Some(&from), &to, mode, reason, &placement.skipped);
 }
 
-fn refusal(error: anyhow::Error, failure: MemberFailure, resets_at: Option<UtcDateTime>) -> LaunchRefused {
+fn refusal(
+  error: anyhow::Error,
+  failure: MemberFailure,
+  resets_at: Option<UtcDateTime>,
+) -> LaunchRefused {
   LaunchRefused { message: error.to_string(), failure, resets_at }
 }
 
@@ -482,8 +553,11 @@ mod tests {
 
   fn account_credentials(path: &Path) {
     std::fs::create_dir_all(path).unwrap();
-    std::fs::write(path.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-      .unwrap();
+    std::fs::write(
+      path.join(login_dirs::CREDENTIALS_FILE),
+      r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+    )
+    .unwrap();
   }
 
   #[test]
@@ -544,7 +618,16 @@ mod tests {
     now: UtcDateTime,
   ) -> Result<Placement, LaunchRefused> {
     let last_request = UtcDateTime::parse("2025-01-01T11:59:00Z").unwrap();
-    place_turn(&fixture.state, &fixture.pool, ctx, Some("conversation"), None, Some(last_request), Some(now)).await
+    place_turn(
+      &fixture.state,
+      &fixture.pool,
+      ctx,
+      Some("conversation"),
+      None,
+      Some(last_request),
+      Some(now),
+    )
+    .await
   }
 
   #[tokio::test]
@@ -590,9 +673,17 @@ mod tests {
         now,
       )
       .unwrap();
-    let ctx = context(Arc::clone(&fixture.cfg), "turn", Some("a"), None, Arc::new(Vec::new), record_account());
+    let ctx = context(
+      Arc::clone(&fixture.cfg),
+      "turn",
+      Some("a"),
+      None,
+      Arc::new(Vec::new),
+      record_account(),
+    );
 
-    let refused = place_warm_turn(&fixture, &ctx, now).await.expect_err("the only login is cooling down");
+    let refused =
+      place_warm_turn(&fixture, &ctx, now).await.expect_err("the only login is cooling down");
 
     assert_eq!(refused.failure, MemberFailure::Quota);
   }
@@ -613,15 +704,28 @@ mod tests {
       &json!({"unifiedWindows": {"five_hour": {"utilization": 0.42}}}),
       Some(now),
     );
-    let running =
-      vec![turn_on("other-on-a", "a"), turn_on("other-on-b", "b"), turn_on("early-on-a", "a"), turn_on("turn", "a")];
-    let ctx =
-      context(Arc::clone(&fixture.cfg), "turn", Some("a"), None, Arc::new(move || running.clone()), record_account());
+    let running = vec![
+      turn_on("other-on-a", "a"),
+      turn_on("other-on-b", "b"),
+      turn_on("early-on-a", "a"),
+      turn_on("turn", "a"),
+    ];
+    let ctx = context(
+      Arc::clone(&fixture.cfg),
+      "turn",
+      Some("a"),
+      None,
+      Arc::new(move || running.clone()),
+      record_account(),
+    );
 
     let record = turn_login_record(&fixture.state, &ctx, "a", now).unwrap();
     assert_eq!(
       record,
-      LoginRecord { utilization: Some(0.42), holders: vec!["early-on-a".to_string(), "other-on-a".to_string()] }
+      LoginRecord {
+        utilization: Some(0.42),
+        holders: vec!["early-on-a".to_string(), "other-on-a".to_string()]
+      }
     );
 
     let unread = turn_login_record(&ClaudeAccountState::new(), &ctx, "a", now).unwrap();

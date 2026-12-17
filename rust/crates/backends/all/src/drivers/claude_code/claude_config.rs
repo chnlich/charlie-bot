@@ -18,13 +18,16 @@ pub struct ClaudeCodeConfig {
 }
 
 pub fn parse_claude_code(value: &Value) -> Result<SectionValue, String> {
-  let parsed: ClaudeCodeConfig = serde_yaml::from_value(value.clone()).map_err(|error| error.to_string())?;
+  let parsed: ClaudeCodeConfig =
+    serde_yaml::from_value(value.clone()).map_err(|error| error.to_string())?;
   Ok(Arc::new(parsed))
 }
 
 /// Render the section as its model dumps it (`charliebot config get claude_code`).
 pub fn dump_claude_code(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings = value.downcast_ref::<ClaudeCodeConfig>().ok_or("the claude_code section holds an unexpected value")?;
+  let settings = value
+    .downcast_ref::<ClaudeCodeConfig>()
+    .ok_or("the claude_code section holds an unexpected value")?;
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
@@ -55,16 +58,26 @@ mod tests {
   fn the_subagent_switch_defaults_to_off_and_refuses_a_value_that_is_not_a_bool() {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .install_package("backends.claude_code", |hooks| {
+        crate::drivers::claude_code::register(hooks).map(|_| ())
+      })
       .unwrap();
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), "server:\n  port: 18499\n").unwrap();
-    assert!(!enable_subagents(&registry.load_config(home.path()).unwrap()), "an omitted section is off");
+    assert!(
+      !enable_subagents(&registry.load_config(home.path()).unwrap()),
+      "an omitted section is off"
+    );
 
-    std::fs::write(home.path().join("config.yaml"), "claude_code:\n  enable_subagents: true\n").unwrap();
+    std::fs::write(home.path().join("config.yaml"), "claude_code:\n  enable_subagents: true\n")
+      .unwrap();
     assert!(enable_subagents(&registry.load_config(home.path()).unwrap()));
 
-    std::fs::write(home.path().join("config.yaml"), "claude_code:\n  enable_subagents: sometimes\n").unwrap();
+    std::fs::write(
+      home.path().join("config.yaml"),
+      "claude_code:\n  enable_subagents: sometimes\n",
+    )
+    .unwrap();
     let error = registry.load_config(home.path()).unwrap_err().to_string();
     assert!(error.contains("invalid config key claude_code"), "{error}");
   }

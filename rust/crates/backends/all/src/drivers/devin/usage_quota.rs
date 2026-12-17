@@ -10,8 +10,9 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::usage::{
-  PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
-  PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES, mark_expired_windows,
+  PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
+  WEEKLY_WINDOW_MINUTES, mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -65,9 +66,10 @@ impl DevinQuotaAccount {
   }
 
   async fn fetch_sources(&self) -> anyhow::Result<(Map<String, Value>, HashSet<String>)> {
-    let credentials_text = std::fs::read_to_string(&self.credentials_path).context("reading Devin CLI credentials")?;
-    let credentials: DevinCredentials =
-      toml::from_str(&credentials_text).map_err(|_| anyhow!("parsing Devin CLI credentials failed"))?;
+    let credentials_text =
+      std::fs::read_to_string(&self.credentials_path).context("reading Devin CLI credentials")?;
+    let credentials: DevinCredentials = toml::from_str(&credentials_text)
+      .map_err(|_| anyhow!("parsing Devin CLI credentials failed"))?;
     let client = usage_client("Devin usage")?;
     let request = json!({
       "metadata": {
@@ -88,7 +90,8 @@ impl DevinQuotaAccount {
       "Devin GetUserStatus",
     )
     .await?;
-    let status: Value = response.json().await.map_err(|_| anyhow!("Devin GetUserStatus response was not JSON"))?;
+    let status: Value =
+      response.json().await.map_err(|_| anyhow!("Devin GetUserStatus response was not JSON"))?;
     let entry = parse_status(&status, UtcDateTime::now())?;
     let devin_bin = self.host.resolve_binary("devin")?;
     let output = Command::new(devin_bin)
@@ -102,7 +105,8 @@ impl DevinQuotaAccount {
     if !output.status.success() {
       bail!("Devin model catalog exited with {}", output.status);
     }
-    let catalog: Value = serde_json::from_slice(&output.stdout).context("parsing the Devin model catalog")?;
+    let catalog: Value =
+      serde_json::from_slice(&output.stdout).context("parsing the Devin model catalog")?;
     let free_models = free_models(&catalog)?;
     Ok((entry, free_models))
   }
@@ -121,7 +125,8 @@ impl QuotaRound for DevinQuotaAccount {
   }
 
   fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
-    let sampled = entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
+    let sampled =
+      entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
     *entry = mark_expired_windows(entry, sampled, now);
     Ok(())
   }
@@ -155,7 +160,13 @@ impl DevinUsageSource {
 
 impl UsageSourceImpl for DevinUsageSource {
   fn ops(&self) -> UsageOps {
-    UsageOps { logs: false, read: false, live_cli_sessions: false, quota_accounts: true, sweep: false }
+    UsageOps {
+      logs: false,
+      read: false,
+      live_cli_sessions: false,
+      quota_accounts: true,
+      sweep: false,
+    }
   }
 
   fn quota_accounts(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
@@ -183,8 +194,10 @@ pub(crate) fn model_windows(
     .map(UtcDateTime::parse)
     .transpose()?
     .expect("a successful Devin reading carries its sample time");
-  let windows =
-    entry.get(PANEL_WINDOWS).and_then(Value::as_array).expect("a successful Devin reading carries its windows");
+  let windows = entry
+    .get(PANEL_WINDOWS)
+    .and_then(Value::as_array)
+    .expect("a successful Devin reading carries its windows");
   Ok(Some((windows.clone(), sampled)))
 }
 
@@ -208,16 +221,27 @@ fn parse_status(status: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<S
   };
   let daily_reset = reset_timestamp(plan_status.get("dailyQuotaResetAtUnix"))?;
   let weekly_reset = reset_timestamp(plan_status.get("weeklyQuotaResetAtUnix"))?;
-  let plan =
-    plan_status.get("planInfo").and_then(|value| value.get("planName")).and_then(Value::as_str).map(str::to_string);
+  let plan = plan_status
+    .get("planInfo")
+    .and_then(|value| value.get("planName"))
+    .and_then(Value::as_str)
+    .map(str::to_string);
   let mut entry = Map::from_iter([
     (PANEL_PROVIDER.to_string(), Value::String(PROVIDER.to_string())),
     (PANEL_FETCHED_AT.to_string(), Value::String(fetched_at.to_str())),
     (
       PANEL_WINDOWS.to_string(),
       Value::Array(vec![
-        quota_window(DAILY_WINDOW_MINUTES, 100.0 - remaining("dailyQuotaRemainingPercent")?, daily_reset),
-        quota_window(WEEKLY_WINDOW_MINUTES, 100.0 - remaining("weeklyQuotaRemainingPercent")?, weekly_reset),
+        quota_window(
+          DAILY_WINDOW_MINUTES,
+          100.0 - remaining("dailyQuotaRemainingPercent")?,
+          daily_reset,
+        ),
+        quota_window(
+          WEEKLY_WINDOW_MINUTES,
+          100.0 - remaining("weeklyQuotaRemainingPercent")?,
+          weekly_reset,
+        ),
       ]),
     ),
   ]);
@@ -250,8 +274,10 @@ fn reset_timestamp(value: Option<&Value>) -> anyhow::Result<Option<UtcDateTime>>
   if seconds == 0 {
     return Ok(None);
   }
-  let instant = OffsetDateTime::from_unix_timestamp(seconds).context("Devin quota reset is outside the calendar")?;
-  let iso = instant.to_offset(UtcOffset::UTC).format(&Rfc3339).context("formatting Devin quota reset")?;
+  let instant = OffsetDateTime::from_unix_timestamp(seconds)
+    .context("Devin quota reset is outside the calendar")?;
+  let iso =
+    instant.to_offset(UtcOffset::UTC).format(&Rfc3339).context("formatting Devin quota reset")?;
   Ok(Some(UtcDateTime::parse(&iso)?))
 }
 
@@ -336,8 +362,10 @@ mod tests {
   fn the_panel_entry_carries_no_member_rows_in_any_state() {
     let root = tempfile::tempdir().unwrap();
     let state = Arc::new(DevinQuotaState::default());
-    let host = charliebot_agents::cli_base::CliHost { path: String::new(), home: root.path().to_path_buf() };
-    let account = PanelAccount(DevinQuotaAccount::new(state, root.path().join("credentials"), host));
+    let host =
+      charliebot_agents::cli_base::CliHost { path: String::new(), home: root.path().to_path_buf() };
+    let account =
+      PanelAccount(DevinQuotaAccount::new(state, root.path().join("credentials"), host));
     let sampled = UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap();
     let mut success = Map::new();
     success.insert(PANEL_FETCHED_AT.to_string(), Value::String(sampled.to_str()));

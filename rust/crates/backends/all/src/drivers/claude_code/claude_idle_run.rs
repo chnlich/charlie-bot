@@ -12,7 +12,8 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::model_id;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
-  CLAUDE_ACCOUNT_KWARG, CompactionOutcome, CompactionRun, CompactionRunFn, EmitFn, Env, IdleStartGate, LaunchArgs,
+  CLAUDE_ACCOUNT_KWARG, CompactionOutcome, CompactionRun, CompactionRunFn, EmitFn, Env,
+  IdleStartGate, LaunchArgs,
 };
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
@@ -42,12 +43,18 @@ pub fn build_idle_process(
   base_env: &Env,
 ) -> anyhow::Result<(Vec<String>, Env)> {
   let mut backend_kwargs = Map::new();
-  backend_kwargs
-    .insert(CLAUDE_ACCOUNT_KWARG.to_string(), json!({"label": account.label, (CONFIG_DIR_FIELD): account.config_dir}));
+  backend_kwargs.insert(
+    CLAUDE_ACCOUNT_KWARG.to_string(),
+    json!({"label": account.label, (CONFIG_DIR_FIELD): account.config_dir}),
+  );
   backend_kwargs.insert("run_kind".to_string(), json!(identity.run_kind));
   backend_kwargs.insert("use_pre_tool_use_guards".to_string(), json!(false));
   let launch = LaunchArgs {
-    extra_flags: vec!["--resume".to_string(), identity.cc_session_id, EXCLUDE_DYNAMIC_SECTIONS_FLAG.to_string()],
+    extra_flags: vec![
+      "--resume".to_string(),
+      identity.cc_session_id,
+      EXCLUDE_DYNAMIC_SECTIONS_FLAG.to_string(),
+    ],
     buffer_limit: None,
     instructions_content: None,
     instructions_file: None,
@@ -58,7 +65,8 @@ pub fn build_idle_process(
     backend_kwargs,
     manager_turn: false,
   };
-  let built = charliebot_agents::backend_types::build_backend(Arc::clone(&registry), option, cfg, launch)?;
+  let built =
+    charliebot_agents::backend_types::build_backend(Arc::clone(&registry), option, cfg, launch)?;
   let argv = built.backend.build_command("/compact\n")?;
   let child_env = charliebot_agents::launch_loop::build_child_env(
     base_env,
@@ -111,7 +119,9 @@ pub fn compaction_runner() -> CompactionRunFn {
   Arc::new(run_real_compaction)
 }
 
-fn run_real_compaction<'a>(run: CompactionRun<'a>) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>> {
+fn run_real_compaction<'a>(
+  run: CompactionRun<'a>,
+) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>> {
   Box::pin(claude_compaction::run_compaction(run))
 }
 
@@ -172,7 +182,8 @@ pub fn compaction_run(spec: IdleRunSpec) -> RunFn {
         spec.gate.release(&spec.session_id)?;
       }
       let account = spec.account.as_ref().expect("a compaction candidate has an account");
-      let cc_session_id = spec.cc_session_id.as_deref().expect("a compaction candidate has a resume id");
+      let cc_session_id =
+        spec.cc_session_id.as_deref().expect("a compaction candidate has a resume id");
       let (argv, env) = build_idle_process(
         Arc::clone(&spec.registry),
         &spec.cfg,

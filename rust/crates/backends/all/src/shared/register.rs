@@ -8,7 +8,8 @@ use std::sync::Arc;
 use charliebot_core::config::OptionField;
 use charliebot_services::account_usage::AccountProvider;
 use charliebot_services::backend::{
-  BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle, ReviewImageReads,
+  BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle,
+  ReviewImageReads,
 };
 use charliebot_services::hooks::{OptionModel, UsageResolverConstructor};
 use charliebot_services::usage::UsageSource;
@@ -59,7 +60,10 @@ pub struct TypeRegistration {
 
 /// Registers one backend type in the registry's fixed order. The call fails with the registry's error on the first
 /// refused entry, as the registry's own calls do.
-pub fn register_type(registry: &mut RuntimeHooks, registration: TypeRegistration) -> Result<(), HookError> {
+pub fn register_type(
+  registry: &mut RuntimeHooks,
+  registration: TypeRegistration,
+) -> Result<(), HookError> {
   let type_name = registration.type_name;
   registry.backend_type(BackendTypeRegistration {
     type_name,

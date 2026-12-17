@@ -58,8 +58,7 @@ const CLI_POLL: Duration = Duration::from_millis(50);
 /// How far before the renewal the access token is recorded as expired, so the CLI sees it as expired.
 const MARKED_EXPIRED_SECS: i64 = 3600;
 
-const LOCK_HELD_AFTER: &str =
-  "the Claude CLI's refresh lock was held after the renewal; the credentials stay as the renewal left them";
+const LOCK_HELD_AFTER: &str = "the Claude CLI's refresh lock was held after the renewal; the credentials stay as the renewal left them";
 const NO_TOKEN_PUBLISHED: &str = "the claude request published no renewed token";
 
 /// The outcome of one renewal of a login.
@@ -101,15 +100,18 @@ impl CliRenewal {
       Take::Refused(cause) => return Ok(Renewal::Refused(cause)),
     };
     // Read under the lock, so a refresh the CLI made earlier is kept, not written back over.
-    let original = fs::read(credentials).with_context(|| format!("reading {}", credentials.display()))?;
-    let data: Value =
-      serde_json::from_slice(&original).with_context(|| format!("parsing {}", credentials.display()))?;
+    let original =
+      fs::read(credentials).with_context(|| format!("reading {}", credentials.display()))?;
+    let data: Value = serde_json::from_slice(&original)
+      .with_context(|| format!("parsing {}", credentials.display()))?;
     let Some(refresh_token) = refresh_token_of(&data).map(str::to_string) else {
       return Ok(Renewal::Refused("the credentials hold no refresh token".to_string()));
     };
     // A login whose stated end is past has no period left to renew in, so the CLI is not run and the file is not written.
     if let Some(end) = stated_login_end(&data).filter(|end| end.into_inner() <= now.into_inner()) {
-      return Ok(Renewal::Refused(format!("the login's period ended at {end}, so no renewal request was made")));
+      return Ok(Renewal::Refused(format!(
+        "the login's period ended at {end}, so no renewal request was made"
+      )));
     }
     mark_expired(credentials, &data, now)?;
     drop(lock);
@@ -145,14 +147,17 @@ impl CliRenewal {
           return Ok(None);
         }
         let printed = read_output(&mut output)?;
-        let reason =
-          cli_reason::reason_from(&printed).unwrap_or_else(|| format!("the claude request ended with {status}"));
+        let reason = cli_reason::reason_from(&printed)
+          .unwrap_or_else(|| format!("the claude request ended with {status}"));
         return Ok(Some(reason));
       }
       if started.elapsed() >= CLI_RUN_LIMIT {
         child.kill().context("stopping the claude request")?;
         child.wait().context("reaping the claude request")?;
-        return Ok(Some(format!("the claude request did not finish within {} seconds", CLI_RUN_LIMIT.as_secs())));
+        return Ok(Some(format!(
+          "the claude request did not finish within {} seconds",
+          CLI_RUN_LIMIT.as_secs()
+        )));
       }
       std::thread::sleep(CLI_POLL);
     }
@@ -164,12 +169,19 @@ fn read_output(output: &mut fs::File) -> anyhow::Result<String> {
   const OUTPUT_LIMIT: u64 = 64 * 1024;
   output.seek(SeekFrom::Start(0)).context("rewinding the claude output")?;
   let mut bytes = Vec::new();
-  output.by_ref().take(OUTPUT_LIMIT).read_to_end(&mut bytes).context("reading the claude output")?;
+  output
+    .by_ref()
+    .take(OUTPUT_LIMIT)
+    .read_to_end(&mut bytes)
+    .context("reading the claude output")?;
   Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn refresh_token_of(data: &Value) -> Option<&str> {
-  data.pointer("/claudeAiOauth/refreshToken").and_then(Value::as_str).filter(|token| !token.is_empty())
+  data
+    .pointer("/claudeAiOauth/refreshToken")
+    .and_then(Value::as_str)
+    .filter(|token| !token.is_empty())
 }
 
 /// The end of the login that `data` states in `refreshTokenExpiresAt`, the Unix-millisecond time when the refresh token
@@ -183,7 +195,8 @@ fn stated_login_end(data: &Value) -> Option<UtcDateTime> {
 /// The access token of `data`, when the file holds one that outlives `now`.
 fn published_access_token(data: &Value, now: UtcDateTime) -> Option<String> {
   let oauth = data.get("claudeAiOauth")?;
-  let access = oauth.get("accessToken").and_then(Value::as_str).filter(|token| !token.is_empty())?;
+  let access =
+    oauth.get("accessToken").and_then(Value::as_str).filter(|token| !token.is_empty())?;
   let expires_at = token_expiry(oauth).ok()?;
   (expires_at.into_inner() > now.into_inner()).then(|| access.to_string())
 }
@@ -203,7 +216,8 @@ fn mark_expired(credentials: &Path, data: &Value, now: UtcDateTime) -> anyhow::R
 fn write_json(path: &Path, value: &Value) -> anyhow::Result<()> {
   let text = serde_json::to_string_pretty(value).context("serializing the credentials")?;
   // The token never sits at its final path readable by anyone but the owner.
-  fsutil::atomic_write_mode(path, text.as_bytes(), 0o600).with_context(|| format!("writing {}", path.display()))
+  fsutil::atomic_write_mode(path, text.as_bytes(), 0o600)
+    .with_context(|| format!("writing {}", path.display()))
 }
 
 fn read_json(path: &Path) -> anyhow::Result<Value> {
@@ -258,7 +272,9 @@ pub fn renew_short_logins(
       .with_context(|| format!("login {:?} is not in accounts.claude", short.label))?;
     let outcome = renewal.renew(&Path::new(&account.config_dir).join(CREDENTIALS_FILE), now);
     match &outcome {
-      Renewal::Renewed(_) => tracing::info!(target: AGENTS_LOG_TARGET, account = %short.label, "claude_login_renewed"),
+      Renewal::Renewed(_) => {
+        tracing::info!(target: AGENTS_LOG_TARGET, account = %short.label, "claude_login_renewed")
+      }
       Renewal::Refused(cause) => tracing::warn!(
         target: AGENTS_LOG_TARGET,
         account = %short.label,
@@ -272,10 +288,15 @@ pub fn renew_short_logins(
 }
 
 /// Renews the short logins before a keyed placement reads their token life. The renewals run on a blocking thread.
-pub async fn renew_for_keyed_placement(cfg: Arc<CharlieBotConfig>, now: UtcDateTime) -> anyhow::Result<()> {
-  tokio::task::spawn_blocking(move || renew_short_logins(&cfg, now, &CliRenewal::default()).map(|_| ()))
-    .await
-    .context("the token renewal task failed")?
+pub async fn renew_for_keyed_placement(
+  cfg: Arc<CharlieBotConfig>,
+  now: UtcDateTime,
+) -> anyhow::Result<()> {
+  tokio::task::spawn_blocking(move || {
+    renew_short_logins(&cfg, now, &CliRenewal::default()).map(|_| ())
+  })
+  .await
+  .context("the token renewal task failed")?
 }
 
 #[cfg(test)]

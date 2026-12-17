@@ -18,7 +18,9 @@ use nix::sys::signal::Signal;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
-use super::backend::{OpenCodeFactory, collect_one_shot, extract_model_limit, image_file_attachments};
+use super::backend::{
+  OpenCodeFactory, collect_one_shot, extract_model_limit, image_file_attachments,
+};
 use super::opencode_limits;
 use super::protocol;
 use super::server;
@@ -27,7 +29,9 @@ use super::{OpenCodeBackend, OpenCodeOption, OpenCodeTranslator};
 use crate::shared::test_support::backend_option;
 use charliebot_agents::runner::{AgentRunner, RunOutcome, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::identity::{ProcessIdentity, is_same_process, read_pid_stat, try_read_pid_stat};
+use charliebot_agents::transport::identity::{
+  ProcessIdentity, is_same_process, read_pid_stat, try_read_pid_stat,
+};
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::{cursor, follow, recovery};
 use charliebot_services::child_env::AgentBaseEnvironment;
@@ -48,20 +52,26 @@ const MODEL: &str = "fakeprov/fake-model";
 /// The `fake_opencode` example, which `cargo test` builds into the `examples` directory beside the profile.
 fn fake_opencode_binary() -> PathBuf {
   let test_binary = std::env::current_exe().expect("the test binary path reads");
-  let profile = test_binary.parent().and_then(Path::parent).expect("the test binary sits in a profile directory");
+  let profile = test_binary
+    .parent()
+    .and_then(Path::parent)
+    .expect("the test binary sits in a profile directory");
   let binary = profile.join("examples").join("fake_opencode");
   assert!(binary.is_file(), "cargo test builds the fake_opencode example at {}", binary.display());
   binary
 }
 
 fn adoption_option() -> BackendOption {
-  BackendOption { label: "OpenCode test".to_string(), ..backend_option("opencode-test", "opencode", MODEL, None) }
+  BackendOption {
+    label: "OpenCode test".to_string(),
+    ..backend_option("opencode-test", "opencode", MODEL, None)
+  }
 }
 
 fn adoption_option_with_context_limit(context_limit: u64) -> BackendOption {
   let mut option = adoption_option();
-  option.type_fields =
-    serde_yaml::from_str(&format!("context_limit: {context_limit}\n")).expect("test option context limit is valid");
+  option.type_fields = serde_yaml::from_str(&format!("context_limit: {context_limit}\n"))
+    .expect("test option context limit is valid");
   option
 }
 
@@ -86,14 +96,18 @@ fn relay_subprocess_entry() {
 #[tokio::test]
 #[ignore = "server-side process for the OpenCode restart test"]
 async fn restart_owner_subprocess_entry() {
-  let harness = Harness::new(json!({"prompts": {"paused": {"events": [usage_event(5, 2)], "hold": true}}}));
+  let harness =
+    Harness::new(json!({"prompts": {"paused": {"events": [usage_event(5, 2)], "hold": true}}}));
   let (_, _, _task) = harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
   harness
-    .wait_for_log(|logs| logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused")))
+    .wait_for_log(|logs| {
+      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused"))
+    })
     .await;
   let directory = run_directory(&harness);
   harness.wait_for_raw_cursor(&directory).await;
-  fs::write(std::env::var_os("TEST_OWNER_READY").unwrap(), directory.to_string_lossy().as_bytes()).unwrap();
+  fs::write(std::env::var_os("TEST_OWNER_READY").unwrap(), directory.to_string_lossy().as_bytes())
+    .unwrap();
   std::future::pending::<()>().await;
 }
 
@@ -120,7 +134,11 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
   let scratch = tempfile::tempdir().unwrap();
   let ready = scratch.path().join("ready");
   let owner = Command::new(std::env::current_exe().unwrap())
-    .args(["--exact", "drivers::opencode::backend_tests::restart_owner_subprocess_entry", "--ignored"])
+    .args([
+      "--exact",
+      "drivers::opencode::backend_tests::restart_owner_subprocess_entry",
+      "--ignored",
+    ])
     .env("TMPDIR", scratch.path())
     .env("TEST_OWNER_READY", &ready)
     .spawn()
@@ -128,7 +146,10 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
   let mut guard = RestartProcessGuard { owner, processes: Vec::new() };
   tokio::time::timeout(Duration::from_secs(5), async {
     while !ready.exists() {
-      assert!(guard.owner.try_wait().unwrap().is_none(), "server-side process exited before its turn started");
+      assert!(
+        guard.owner.try_wait().unwrap().is_none(),
+        "server-side process exited before its turn started"
+      );
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
   })
@@ -138,11 +159,15 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
   let profile = directory.ancestors().nth(5).unwrap().to_path_buf();
   let turn = super::relay::read_turn_record(&directory).unwrap().unwrap();
   let record_path = profile.join("opencode/servers").join(&turn.server_record);
-  let record: super::relay::ServerRecord = serde_json::from_slice(&fs::read(record_path).unwrap()).unwrap();
-  let run: charliebot_store::run_records::RunRecord =
-    serde_json::from_slice(&fs::read(directory.join(charliebot_store::run_records::RUN_METADATA_NAME)).unwrap())
-      .unwrap();
-  guard.processes.push(ProcessIdentity { pid: record.pid, pid_start: Some(record.pid_start.clone()) });
+  let record: super::relay::ServerRecord =
+    serde_json::from_slice(&fs::read(record_path).unwrap()).unwrap();
+  let run: charliebot_store::run_records::RunRecord = serde_json::from_slice(
+    &fs::read(directory.join(charliebot_store::run_records::RUN_METADATA_NAME)).unwrap(),
+  )
+  .unwrap();
+  guard
+    .processes
+    .push(ProcessIdentity { pid: record.pid, pid_start: Some(record.pid_start.clone()) });
   guard.processes.push(ProcessIdentity { pid: run.pid.unwrap(), pid_start: run.pid_start.clone() });
   guard.owner.kill().unwrap();
   guard.owner.wait().unwrap();
@@ -161,13 +186,23 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
   let output = Arc::clone(&delivered);
   let follow_dir = directory.clone();
   let follow = tokio::spawn(async move {
-    follow_from_cursor(&follow_dir, cursor, translator, move || is_same_process(pid, &start), output).await
+    follow_from_cursor(
+      &follow_dir,
+      cursor,
+      translator,
+      move || is_same_process(pid, &start),
+      output,
+    )
+    .await
   });
-  let client = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings::default())
-    .expect("the default client builds");
-  for mut event in
-    [text_event("answer after restart"), usage_event(3, 1), json!({"type": "session.execution.succeeded", "data": {}})]
-  {
+  let client =
+    charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings::default())
+      .expect("the default client builds");
+  for mut event in [
+    text_event("answer after restart"),
+    usage_event(3, 1),
+    json!({"type": "session.execution.succeeded", "data": {}}),
+  ] {
     event["data"]["sessionID"] = json!(turn.session_id);
     client
       .post(format!("{}/__control", record.base_url))
@@ -179,12 +214,17 @@ async fn killed_server_process_leaves_relay_and_serve_for_adoption() {
       .error_for_status()
       .unwrap();
   }
-  assert!(tokio::time::timeout(Duration::from_secs(5), follow).await.unwrap().unwrap().unwrap().saw_result);
-  let events = collected_events(&delivered);
   assert!(
-    events.iter().any(|event| event["type"] == event_types::ASSISTANT
-      && event["message"]["content"][0]["text"] == "answer after restart")
+    tokio::time::timeout(Duration::from_secs(5), follow)
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap()
+      .saw_result
   );
+  let events = collected_events(&delivered);
+  assert!(events.iter().any(|event| event["type"] == event_types::ASSISTANT
+    && event["message"]["content"][0]["text"] == "answer after restart"));
   let result = events.iter().find(|event| event["type"] == event_types::RESULT).unwrap();
   assert_eq!(result["usage"]["input_tokens"], 8);
   assert_eq!(result["usage"]["output_tokens"], 3);
@@ -232,7 +272,12 @@ impl Harness {
     Self::with_settings(script, None, ServerTimeouts::default(), None)
   }
 
-  fn with_settings(script: Value, version: Option<&str>, timeouts: ServerTimeouts, repo_root: Option<PathBuf>) -> Self {
+  fn with_settings(
+    script: Value,
+    version: Option<&str>,
+    timeouts: ServerTimeouts,
+    repo_root: Option<PathBuf>,
+  ) -> Self {
     let root = tempfile::tempdir().unwrap();
     let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     let worktree_root = fs::canonicalize(worktree_root).unwrap();
@@ -279,15 +324,27 @@ impl Harness {
     uploaded_files: Vec<Value>,
     additions: Env,
   ) -> TestRun {
-    let option = OpenCodeOption { proxy_url: proxy_url.clone(), context_limit: None, extra_body: Map::new() };
-    self.start_run_in_pool(&self.pool, TestRunConfig { prompt, launch, proxy_url, uploaded_files, additions, option })
+    let option =
+      OpenCodeOption { proxy_url: proxy_url.clone(), context_limit: None, extra_body: Map::new() };
+    self.start_run_in_pool(
+      &self.pool,
+      TestRunConfig { prompt, launch, proxy_url, uploaded_files, additions, option },
+    )
   }
 
-  fn start_run_in_pool(&self, pool: &Arc<OpenCodeServerPool>, config: TestRunConfig<'_>) -> TestRun {
+  fn start_run_in_pool(
+    &self,
+    pool: &Arc<OpenCodeServerPool>,
+    config: TestRunConfig<'_>,
+  ) -> TestRun {
     let TestRunConfig { prompt, mut launch, proxy_url, uploaded_files, additions, option } = config;
     if launch.log_dir.is_none() {
       launch.log_dir = Some(
-        self.host.profile_home.join("sessions/synthetic-session/data/runs").join(uuid::Uuid::new_v4().to_string()),
+        self
+          .host
+          .profile_home
+          .join("sessions/synthetic-session/data/runs")
+          .join(uuid::Uuid::new_v4().to_string()),
       );
     }
     fs::create_dir_all(launch.log_dir.as_ref().unwrap()).unwrap();
@@ -341,13 +398,18 @@ impl Harness {
       let run_directory = run_directory.clone();
       let process_prompt = process_prompt.clone();
       Box::pin(async move {
-        let current = try_read_pid_stat(identity.pid).context("reading the turn process stat at spawn notification")?;
+        let current = try_read_pid_stat(identity.pid)
+          .context("reading the turn process stat at spawn notification")?;
         anyhow::ensure!(
           identity.pid_start.as_deref() == Some(current.pid_start.as_str()),
           "pid_start changed before callback"
         );
-        turn_processes.lock().expect("test turn process list is not poisoned").push((process_prompt, identity.clone()));
-        let run_id = run_directory.file_name().expect("the run directory has a name").to_string_lossy();
+        turn_processes
+          .lock()
+          .expect("test turn process list is not poisoned")
+          .push((process_prompt, identity.clone()));
+        let run_id =
+          run_directory.file_name().expect("the run directory has a name").to_string_lossy();
         let metadata = json!({
           "id": run_id,
           "session_id": "synthetic-session",
@@ -400,9 +462,11 @@ impl Harness {
         .unwrap()
         .map(|entry| {
           let path = entry.unwrap().path();
-          let raw = fs::read_to_string(path.join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap_or_default();
+          let raw = fs::read_to_string(path.join(charliebot_store::run_records::RAW_LOG_NAME))
+            .unwrap_or_default();
           let stderr =
-            fs::read_to_string(path.join(charliebot_store::run_records::STDERR_LOG_NAME)).unwrap_or_default();
+            fs::read_to_string(path.join(charliebot_store::run_records::STDERR_LOG_NAME))
+              .unwrap_or_default();
           format!("{} raw={raw:?} stderr={stderr:?}", path.display())
         })
         .collect::<Vec<_>>();
@@ -414,7 +478,9 @@ impl Harness {
   async fn wait_for_path_suffix(&self, suffix: &str) {
     self
       .wait_for_log(|logs| {
-        logs.iter().any(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with(suffix)))
+        logs.iter().any(|entry| {
+          entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with(suffix))
+        })
       })
       .await;
   }
@@ -454,7 +520,11 @@ impl Harness {
   /// untranslated line at a time. The wait can therefore return after the first line (for example
   /// `session.execution.started`) and before the turn's text reaches the sink. Tests that cut the turn and then assert
   /// about the delivered events wait for the event itself.
-  async fn wait_for_events(&self, events: &Arc<Mutex<Vec<Value>>>, matches: impl Fn(&[Value]) -> bool) {
+  async fn wait_for_events(
+    &self,
+    events: &Arc<Mutex<Vec<Value>>>,
+    matches: impl Fn(&[Value]) -> bool,
+  ) {
     tokio::time::timeout(Duration::from_secs(5), async {
       loop {
         if matches(&collected_events(events)) {
@@ -468,7 +538,13 @@ impl Harness {
   }
 
   async fn control(&self, body: Value) -> anyhow::Result<()> {
-    self.server.client_request(reqwest::Method::POST, "/__control")?.json(&body).send().await?.error_for_status()?;
+    self
+      .server
+      .client_request(reqwest::Method::POST, "/__control")?
+      .json(&body)
+      .send()
+      .await?
+      .error_for_status()?;
     Ok(())
   }
 
@@ -489,8 +565,16 @@ impl Harness {
     let pool = OpenCodeServerPool::new(self.host.clone(), ServerTimeouts::default());
     pool.record_options(options);
     pool.adopt_existing().unwrap();
-    self.servers.lock().expect("test server list is not poisoned").extend(pool.adopted_servers_test());
-    self.adopted_pools.lock().expect("test adopted pool list is not poisoned").push(Arc::clone(&pool));
+    self
+      .servers
+      .lock()
+      .expect("test server list is not poisoned")
+      .extend(pool.adopted_servers_test());
+    self
+      .adopted_pools
+      .lock()
+      .expect("test adopted pool list is not poisoned")
+      .push(Arc::clone(&pool));
     pool
   }
 
@@ -506,11 +590,18 @@ impl Harness {
 }
 
 fn run_directory(harness: &Harness) -> PathBuf {
-  fs::read_dir(harness.run_logs_directory()).unwrap().next().expect("the run has a persisted directory").unwrap().path()
+  fs::read_dir(harness.run_logs_directory())
+    .unwrap()
+    .next()
+    .expect("the run has a persisted directory")
+    .unwrap()
+    .path()
 }
 
 fn replay_translator_prefix(run_directory: &Path) -> (OpenCodeTranslator, u64) {
-  let turn = super::relay::read_turn_record(run_directory).unwrap().expect("the turn has a durable prompt record");
+  let turn = super::relay::read_turn_record(run_directory)
+    .unwrap()
+    .expect("the turn has a durable prompt record");
   let raw_path = run_directory.join(charliebot_store::run_records::RAW_LOG_NAME);
   let cursor_path = run_directory.join(charliebot_store::run_records::CURSOR_NAME);
   let cursor = cursor::read_raw_cursor(&cursor_path);
@@ -560,8 +651,11 @@ impl Drop for Harness {
         kill_process_group(pid, Signal::SIGKILL);
       }
     }
-    for (_, identity) in self.turn_processes.lock().expect("test turn process list is not poisoned").iter() {
-      if read_pid_stat(identity.pid).is_some_and(|stat| Some(stat.pid_start.as_str()) == identity.pid_start.as_deref())
+    for (_, identity) in
+      self.turn_processes.lock().expect("test turn process list is not poisoned").iter()
+    {
+      if read_pid_stat(identity.pid)
+        .is_some_and(|stat| Some(stat.pid_start.as_str()) == identity.pid_start.as_deref())
       {
         kill_process_group(identity.pid, Signal::SIGKILL);
       }
@@ -569,7 +663,11 @@ impl Drop for Harness {
   }
 }
 
-fn launch_with_instructions(content: Option<&str>, file: Option<PathBuf>, resume: Option<&str>) -> LaunchArgs {
+fn launch_with_instructions(
+  content: Option<&str>,
+  file: Option<PathBuf>,
+  resume: Option<&str>,
+) -> LaunchArgs {
   LaunchArgs {
     instructions_content: content.map(str::to_string),
     instructions_file: file,
@@ -685,7 +783,12 @@ fn server_env_drops_the_run_identity_and_points_xdg_at_the_store() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn claim_is_held_before_start_and_dropped_after_start_failure() {
-  let harness = Harness::with_settings(json!({"prompts": {}}), Some("1.18.18"), ServerTimeouts::default(), None);
+  let harness = Harness::with_settings(
+    json!({"prompts": {}}),
+    Some("1.18.18"),
+    ServerTimeouts::default(),
+    None,
+  );
   let directory = harness.root.path().join("work").display().to_string();
   let claims_at_start = harness.server.observe_claim_before_start_test(&directory);
   let (_, output, task) = harness.start_run("x", LaunchArgs::default(), None, vec![], Env::new());
@@ -710,9 +813,14 @@ fn process_rss_reads_the_process_own_resident_memory() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn heavy_server_stops_at_the_checkpoint_when_its_rss_is_above_the_limit() {
-  let timeouts = server_timeouts(Duration::from_secs(3600), Duration::from_millis(10), 400.0, Some(401.0));
-  let harness =
-    Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
+  let timeouts =
+    server_timeouts(Duration::from_secs(3600), Duration::from_millis(10), 400.0, Some(401.0));
+  let harness = Harness::with_settings(
+    json!({"prompts": {"idle": {"events": [text_event("ok")]}}}),
+    None,
+    timeouts,
+    None,
+  );
   let (_, _, task) = harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   tokio::time::timeout(Duration::from_secs(5), async {
@@ -730,9 +838,14 @@ async fn heavy_server_stops_at_the_checkpoint_when_its_rss_is_above_the_limit() 
 #[ignore = "integration"]
 #[tokio::test]
 async fn server_at_the_rss_limit_runs_on_to_the_idle_exit() {
-  let timeouts = server_timeouts(Duration::from_millis(80), Duration::from_millis(10), 400.0, Some(400.0));
-  let harness =
-    Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
+  let timeouts =
+    server_timeouts(Duration::from_millis(80), Duration::from_millis(10), 400.0, Some(400.0));
+  let harness = Harness::with_settings(
+    json!({"prompts": {"idle": {"events": [text_event("ok")]}}}),
+    None,
+    timeouts,
+    None,
+  );
   let (_, _, task) = harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   tokio::time::timeout(Duration::from_secs(5), async {
@@ -744,7 +857,9 @@ async fn server_at_the_rss_limit_runs_on_to_the_idle_exit() {
   .expect("heavy checkpoint did not leave the server alive before the test deadline");
   assert_eq!(harness.server.heavy_check_count_test(), 1);
   assert!(harness.server.process_alive());
-  harness.wait_until_server_stops(Duration::from_secs(2), "server did not reach the idle exit").await;
+  harness
+    .wait_until_server_stops(Duration::from_secs(2), "server did not reach the idle exit")
+    .await;
   harness.clear_finished_turn_pids();
 }
 
@@ -754,7 +869,8 @@ async fn a_claimed_directory_keeps_the_server_running() {
   let timeouts = server_timeouts(Duration::from_millis(50), Duration::from_millis(10), 0.0, None);
   let harness = Harness::with_settings(held_script(&["held"]), None, timeouts, None);
   let directory = harness.root.path().join("work").display().to_string();
-  let (runner, _, task) = harness.start_run("held", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, _, task) =
+    harness.start_run("held", LaunchArgs::default(), None, vec![], Env::new());
   harness.wait_for_path_suffix("/prompt").await;
   assert_eq!(harness.server.claim_count_test(&directory), 1);
   assert_eq!(harness.server.heavy_check_count_test(), 0);
@@ -780,7 +896,8 @@ async fn a_claimed_directory_keeps_the_server_running() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn dropping_the_last_claim_rearms_the_idle_exit() {
-  let timeouts = server_timeouts(Duration::from_millis(100), Duration::from_millis(10), 1_000_000.0, None);
+  let timeouts =
+    server_timeouts(Duration::from_millis(100), Duration::from_millis(10), 1_000_000.0, None);
   let harness = Harness::with_settings(json!({}), None, timeouts, None);
   let directory = harness.root.path().join("claimed").display().to_string();
   harness.server.claim_test(&directory).await;
@@ -790,7 +907,10 @@ async fn dropping_the_last_claim_rearms_the_idle_exit() {
 
   harness.server.release_claim_test(&directory).await.unwrap();
   harness
-    .wait_until_server_stops(Duration::from_secs(2), "server did not exit after the last claim was released")
+    .wait_until_server_stops(
+      Duration::from_secs(2),
+      "server did not exit after the last claim was released",
+    )
     .await;
   harness.clear_finished_turn_pids();
 }
@@ -807,7 +927,8 @@ async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops(
   );
   let (entered, release_shutdown) = harness.server.pause_heavy_shutdown_test();
   let mut release_guard = TestNotifyGuard::new(release_shutdown);
-  let (_, _, first_task) = harness.start_run("first", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, _, first_task) =
+    harness.start_run("first", LaunchArgs::default(), None, vec![], Env::new());
   let first_outcome = tokio::time::timeout(Duration::from_secs(5), first_task)
     .await
     .expect("first turn did not finish before the test deadline")
@@ -825,7 +946,8 @@ async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops(
 
   let first_pid = harness.server.pid().expect("first server has a process id");
   let directory = harness.root.path().join("work").display().to_string();
-  let (_, _, next_task) = harness.start_run("next", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, _, next_task) =
+    harness.start_run("next", LaunchArgs::default(), None, vec![], Env::new());
   tokio::time::timeout(Duration::from_secs(5), async {
     while harness.server.claim_count_test(&directory) == 0 {
       tokio::time::sleep(Duration::from_millis(1)).await;
@@ -834,8 +956,11 @@ async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops(
   .await
   .expect("next turn did not claim its directory while heavy shutdown was paused");
 
-  let session_count =
-    harness.logs().iter().filter(|entry| entry["method"] == "POST" && entry["path"] == "/api/session").count();
+  let session_count = harness
+    .logs()
+    .iter()
+    .filter(|entry| entry["method"] == "POST" && entry["path"] == "/api/session")
+    .count();
   release_guard.release();
   assert_eq!(session_count, 1);
   let next_outcome = tokio::time::timeout(Duration::from_secs(5), next_task)
@@ -859,7 +984,10 @@ async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops(
 fn translation_maps_text_tool_and_usage_events() {
   let mut translator = OpenCodeTranslator::new(MODEL.to_string());
   assert!(
-    translator.translate_event(&json!({"type": "session.step.started", "data": {"started": 1234}})).unwrap().is_empty()
+    translator
+      .translate_event(&json!({"type": "session.step.started", "data": {"started": 1234}}))
+      .unwrap()
+      .is_empty()
   );
   assert_eq!(translator.model_request_started_ms, Some(1234));
   let delta = translator
@@ -886,10 +1014,14 @@ fn translation_maps_text_tool_and_usage_events() {
     .unwrap();
   assert_eq!(later[0]["message"]["content"][0]["text"], "later");
   translator
-    .translate_event(&json!({"type": "session.tool.input.started", "data": {"id": "c1", "name": "shell"}}))
+    .translate_event(
+      &json!({"type": "session.tool.input.started", "data": {"id": "c1", "name": "shell"}}),
+    )
     .unwrap();
   let call = translator
-    .translate_event(&json!({"type": "session.tool.called", "data": {"id": "c1", "input": {"command": "ls"}}}))
+    .translate_event(
+      &json!({"type": "session.tool.called", "data": {"id": "c1", "input": {"command": "ls"}}}),
+    )
     .unwrap();
   assert_eq!(call[0]["message"]["content"][0]["name"], "shell");
   assert_eq!(call[0]["message"]["content"][0]["input"]["command"], "ls");
@@ -933,14 +1065,16 @@ fn the_result_carries_the_text_of_the_last_assistant_message() {
 #[test]
 fn tool_call_without_a_started_name_fails_the_translation() {
   let mut translator = OpenCodeTranslator::new(MODEL.to_string());
-  let error =
-    translator.translate_event(&json!({"type": "session.tool.called", "data": {"id": "c9", "input": {}}})).unwrap_err();
+  let error = translator
+    .translate_event(&json!({"type": "session.tool.called", "data": {"id": "c9", "input": {}}}))
+    .unwrap_err();
   assert!(error.to_string().contains("without a tool name"));
 }
 
 #[test]
 fn model_limit_is_read_from_the_2_0_model_list() {
-  let payload = json!({"data": [{"id": "m", "providerID": "p", "limit": {"context": 9, "output": 3}}]});
+  let payload =
+    json!({"data": [{"id": "m", "providerID": "p", "limit": {"context": 9, "output": 3}}]});
   assert_eq!(
     extract_model_limit(&payload, "p", "m").unwrap(),
     json!({"context": 9, "output": 3}).as_object().unwrap().clone()
@@ -968,7 +1102,10 @@ fn image_attachments_become_data_urls_and_other_files_are_skipped() {
 fn snapshot_reading_limits_keep_the_opencode_reserve() {
   assert_eq!(
     opencode_limits::snapshot_reading_limits(charliebot_store::run_records::RunKind::Work),
-    charliebot_services::backend::ContextLimits { declared_window: None, compact_reserve: Some(20_000) }
+    charliebot_services::backend::ContextLimits {
+      declared_window: None,
+      compact_reserve: Some(20_000)
+    }
   );
 }
 
@@ -993,8 +1130,13 @@ async fn turn_translates_events_sets_the_environment_and_ends_with_result() {
     ("CHARLIEBOT_RUN_TOKEN".to_string(), "turn-token".to_string()),
     ("NO_PROXY".to_string(), "internal.test,localhost,127.0.0.1".to_string()),
   ]);
-  let (runner, events, task) =
-    harness.start_run("hello", LaunchArgs::default(), Some("http://proxy.test:8080".into()), vec![], additions.clone());
+  let (runner, events, task) = harness.start_run(
+    "hello",
+    LaunchArgs::default(),
+    Some("http://proxy.test:8080".into()),
+    vec![],
+    additions.clone(),
+  );
   let outcome = task.await.unwrap().unwrap();
   let events = collected_events(&events);
   let raw_dump = fs::read_dir(harness.run_logs_directory())
@@ -1003,14 +1145,20 @@ async fn turn_translates_events_sets_the_environment_and_ends_with_result() {
       let path = entry.unwrap().path();
       format!(
         "raw={:?} stdout={:?} stderr={:?}",
-        fs::read_to_string(path.join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap_or_default(),
-        fs::read_to_string(path.join(charliebot_store::run_logs::AGENT_STDOUT_LOG_NAME)).unwrap_or_default(),
-        fs::read_to_string(path.join(charliebot_store::run_records::STDERR_LOG_NAME)).unwrap_or_default()
+        fs::read_to_string(path.join(charliebot_store::run_records::RAW_LOG_NAME))
+          .unwrap_or_default(),
+        fs::read_to_string(path.join(charliebot_store::run_logs::AGENT_STDOUT_LOG_NAME))
+          .unwrap_or_default(),
+        fs::read_to_string(path.join(charliebot_store::run_records::STDERR_LOG_NAME))
+          .unwrap_or_default()
       )
     })
     .collect::<Vec<_>>();
   assert_eq!(events[0]["type"], event_types::SESSION_ATTACHED);
-  assert_eq!(events[1]["message"]["content"][0]["text"], "hi", "events={events:?} raw={raw_dump:?}");
+  assert_eq!(
+    events[1]["message"]["content"][0]["text"], "hi",
+    "events={events:?} raw={raw_dump:?}"
+  );
   assert_eq!(events[2]["message"]["content"][0]["name"], "shell");
   assert_eq!(events[3]["tool_use_id"], "c1");
   assert_eq!(events.last().unwrap()["type"], event_types::RESULT);
@@ -1020,10 +1168,16 @@ async fn turn_translates_events_sets_the_environment_and_ends_with_result() {
   assert_eq!(outcome.exit_code, Some(0));
   assert_eq!(runner.exit_code(), Some(0));
   let logs = harness.logs();
-  let relay_stream = logs.iter().rposition(|entry| entry["method"] == "GET" && entry["path"] == "/api/event").unwrap();
+  let relay_stream = logs
+    .iter()
+    .rposition(|entry| entry["method"] == "GET" && entry["path"] == "/api/event")
+    .unwrap();
   let prompt_request = logs
     .iter()
-    .position(|entry| entry["method"] == "POST" && entry["path"].as_str().is_some_and(|path| path.ends_with("/prompt")))
+    .position(|entry| {
+      entry["method"] == "POST"
+        && entry["path"].as_str().is_some_and(|path| path.ends_with("/prompt"))
+    })
     .unwrap();
   assert!(relay_stream < prompt_request);
   let put = logs.iter().find(|entry| entry["method"] == "PUT").unwrap();
@@ -1033,7 +1187,8 @@ async fn turn_translates_events_sets_the_environment_and_ends_with_result() {
   assert!(put["body"]["variables"]["NO_PROXY"].as_str().unwrap().ends_with("::1"));
   assert!(!put["body"]["variables"].as_object().unwrap().contains_key("BASH_ENV"));
   assert_eq!(additions["NO_PROXY"], "internal.test,localhost,127.0.0.1");
-  let create = logs.iter().find(|entry| entry["method"] == "POST" && entry["path"] == "/api/session").unwrap();
+  let create =
+    logs.iter().find(|entry| entry["method"] == "POST" && entry["path"] == "/api/session").unwrap();
   assert_eq!(create["body"]["model"], json!({"id": "fake-model", "providerID": "fakeprov"}));
   harness.finish().await;
 }
@@ -1067,16 +1222,22 @@ async fn a_turn_survives_a_server_restart_and_replays_translator_state() {
   baseline.stop().await.unwrap();
 
   let harness = Harness::new(script);
-  let (runner, initial_events, task) = harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, initial_events, task) =
+    harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
   harness
-    .wait_for_log(|logs| logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused")))
+    .wait_for_log(|logs| {
+      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused"))
+    })
     .await;
   let run_directory = run_directory(&harness);
   harness.wait_for_raw_cursor(&run_directory).await;
-  let turn = super::relay::read_turn_record(&run_directory).unwrap().expect("the turn opened a session");
-  let server_record_path = harness.host.profile_home.join("opencode/servers").join(&turn.server_record);
+  let turn =
+    super::relay::read_turn_record(&run_directory).unwrap().expect("the turn opened a session");
+  let server_record_path =
+    harness.host.profile_home.join("opencode/servers").join(&turn.server_record);
   assert_eq!(fs::metadata(&server_record_path).unwrap().permissions().mode() & 0o777, 0o600);
-  let prefix_cursor = cursor::read_raw_cursor(&run_directory.join(charliebot_store::run_records::CURSOR_NAME));
+  let prefix_cursor =
+    cursor::read_raw_cursor(&run_directory.join(charliebot_store::run_records::CURSOR_NAME));
   assert!(prefix_cursor > 0);
 
   let identity = harness
@@ -1096,10 +1257,16 @@ async fn a_turn_survives_a_server_restart_and_replays_translator_state() {
   assert_eq!(adopted[0].pid(), Some(harness.server.pid().unwrap()));
   harness
     .wait_for_log(|logs| {
-      logs.iter().filter(|entry| entry["method"] == "GET" && entry["path"] == "/api/event").count() == 3
+      logs.iter().filter(|entry| entry["method"] == "GET" && entry["path"] == "/api/event").count()
+        == 3
     })
     .await;
-  assert!(!harness.logs().iter().any(|entry| entry["path"].as_str().is_some_and(|path| path.ends_with("/interrupt"))));
+  assert!(
+    !harness
+      .logs()
+      .iter()
+      .any(|entry| entry["path"].as_str().is_some_and(|path| path.ends_with("/interrupt")))
+  );
 
   let (translator, cursor) = replay_translator_prefix(&run_directory);
   assert_eq!(cursor, prefix_cursor);
@@ -1126,7 +1293,8 @@ async fn a_turn_survives_a_server_restart_and_replays_translator_state() {
     .control(json!({"emit": {"type": "session.execution.succeeded", "data": {"sessionID": turn.session_id}}}))
     .await
     .unwrap();
-  let summary = tokio::time::timeout(Duration::from_secs(5), follow).await.unwrap().unwrap().unwrap();
+  let summary =
+    tokio::time::timeout(Duration::from_secs(5), follow).await.unwrap().unwrap().unwrap();
   assert!(summary.saw_result);
   let recovered_events = collected_events(&recovered_events);
   let mut combined = collected_events(&initial_events);
@@ -1134,7 +1302,9 @@ async fn a_turn_survives_a_server_restart_and_replays_translator_state() {
   let normalize = |events: Vec<Value>| {
     events
       .into_iter()
-      .filter(|event| event.get("type").and_then(Value::as_str) != Some(event_types::SESSION_ATTACHED))
+      .filter(|event| {
+        event.get("type").and_then(Value::as_str) != Some(event_types::SESSION_ATTACHED)
+      })
       .map(|mut event| {
         event.as_object_mut().unwrap().remove("timestamp");
         event
@@ -1143,13 +1313,18 @@ async fn a_turn_survives_a_server_restart_and_replays_translator_state() {
   };
   assert_eq!(normalize(combined), normalize(expected_events.clone()));
   assert!(recovered_events.iter().any(|event| {
-    event["type"] == event_types::TOOL_RESULT && event["tool_use_id"] == "cmd1" && event["content"] == "command result"
+    event["type"] == event_types::TOOL_RESULT
+      && event["tool_use_id"] == "cmd1"
+      && event["content"] == "command result"
   }));
   let raw_path = run_directory.join(charliebot_store::run_records::RAW_LOG_NAME);
-  let mut scan_translator = OpenCodeTranslator::with_model_limit(MODEL.to_string(), turn.model_limit.clone());
+  let mut scan_translator =
+    OpenCodeTranslator::with_model_limit(MODEL.to_string(), turn.model_limit.clone());
   let (_, recovered_result, exit_code) =
-    recovery::scan_result_exit(&raw_path, move |raw| scan_translator.translate_event(&raw)).unwrap();
-  let expected_result = expected_events.iter().find(|event| event["type"] == event_types::RESULT).unwrap();
+    recovery::scan_result_exit(&raw_path, move |raw| scan_translator.translate_event(&raw))
+      .unwrap();
+  let expected_result =
+    expected_events.iter().find(|event| event["type"] == event_types::RESULT).unwrap();
   let recovered_result = recovered_result.expect("the recovered raw log has a result");
   assert_eq!(exit_code, 0);
   assert_eq!(recovered_result["usage"], expected_result["usage"]);
@@ -1188,27 +1363,35 @@ fn a_restart_before_the_turn_record_exists_fails_with_a_specific_error_event() {
   let event: Value = serde_json::from_slice(raw.strip_suffix(b"\n").unwrap()).unwrap();
   let translated = OpenCodeTranslator::new(MODEL.to_string()).translate_event(&event).unwrap();
   assert_eq!(translated[0]["type"], event_types::ERROR);
-  assert!(translated[0]["message"].as_str().unwrap().contains("server restarted before the turn started"));
+  assert!(
+    translated[0]["message"].as_str().unwrap().contains("server restarted before the turn started")
+  );
 }
 
 #[ignore = "integration"]
 #[tokio::test]
-async fn a_new_settings_snapshot_starts_a_new_serve_while_an_adopted_turn_finishes_on_the_old_one() {
+async fn a_new_settings_snapshot_starts_a_new_serve_while_an_adopted_turn_finishes_on_the_old_one()
+{
   let harness = Harness::new(json!({
     "prompts": {
       "old held turn": {"events": [text_event("old prefix")], "hold": true},
       "new settings turn": {"events": [text_event("new server answer")]}
     }
   }));
-  let (runner, _, task) = harness.start_run("old held turn", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, _, task) =
+    harness.start_run("old held turn", LaunchArgs::default(), None, vec![], Env::new());
   harness
     .wait_for_log(|logs| {
-      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("old held turn"))
+      logs
+        .iter()
+        .any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("old held turn"))
     })
     .await;
   let run_directory = run_directory(&harness);
   harness.wait_for_raw_cursor(&run_directory).await;
-  let turn = super::relay::read_turn_record(&run_directory).unwrap().expect("the old turn has a durable record");
+  let turn = super::relay::read_turn_record(&run_directory)
+    .unwrap()
+    .expect("the old turn has a durable record");
   let old_pid = harness.server.pid().unwrap();
   let identity = harness
     .turn_processes
@@ -1229,7 +1412,8 @@ async fn a_new_settings_snapshot_starts_a_new_serve_while_an_adopted_turn_finish
   assert_eq!(adopted.len(), 1);
   assert_eq!(adopted[0].pid(), Some(old_pid));
   assert!(adopted[0].process_alive());
-  let new_fields = super::options::OpenCodeOption::from_fields(&changed_option.type_fields).unwrap();
+  let new_fields =
+    super::options::OpenCodeOption::from_fields(&changed_option.type_fields).unwrap();
   let (_, new_events, new_task) = harness.start_run_in_pool(
     &pool,
     TestRunConfig {
@@ -1257,8 +1441,13 @@ async fn a_new_settings_snapshot_starts_a_new_serve_while_an_adopted_turn_finish
   let prompt_pids = harness
     .logs()
     .into_iter()
-    .filter(|entry| entry["method"] == "POST" && entry["path"].as_str().is_some_and(|path| path.ends_with("/prompt")))
-    .map(|entry| (entry["body"]["text"].as_str().unwrap().to_string(), entry["pid"].as_u64().unwrap() as u32))
+    .filter(|entry| {
+      entry["method"] == "POST"
+        && entry["path"].as_str().is_some_and(|path| path.ends_with("/prompt"))
+    })
+    .map(|entry| {
+      (entry["body"]["text"].as_str().unwrap().to_string(), entry["pid"].as_u64().unwrap() as u32)
+    })
     .collect::<HashMap<_, _>>();
   assert_eq!(prompt_pids["old held turn"], old_pid);
   assert_eq!(prompt_pids["new settings turn"], new_pid);
@@ -1288,10 +1477,14 @@ async fn a_new_settings_snapshot_starts_a_new_serve_while_an_adopted_turn_finish
   .expect("the old adopted serve stops after its last turn ends");
   let (translator, cursor) = replay_translator_prefix(&run_directory);
   let recovered = Arc::new(Mutex::new(Vec::new()));
-  let summary = follow_from_cursor(&run_directory, cursor, translator, || false, Arc::clone(&recovered)).await.unwrap();
+  let summary =
+    follow_from_cursor(&run_directory, cursor, translator, || false, Arc::clone(&recovered))
+      .await
+      .unwrap();
   assert!(summary.saw_result);
   assert!(collected_events(&recovered).iter().any(|event| {
-    event["type"] == event_types::ASSISTANT && event["message"]["content"][0]["text"] == "old answer after restart"
+    event["type"] == event_types::ASSISTANT
+      && event["message"]["content"][0]["text"] == "old answer after restart"
   }));
   harness.finish().await;
 }
@@ -1302,16 +1495,22 @@ async fn a_turn_ending_during_downtime_delivers_its_answer_by_the_dead_process_r
   let harness = Harness::new(json!({"prompts": {
     "paused": {"events": [text_event("before downtime")], "hold": true}
   }}));
-  let (runner, initial_events, task) = harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, initial_events, task) =
+    harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
   harness
-    .wait_for_log(|logs| logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused")))
+    .wait_for_log(|logs| {
+      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused"))
+    })
     .await;
   let run_directory = run_directory(&harness);
   harness.wait_for_raw_cursor(&run_directory).await;
   harness
-    .wait_for_events(&initial_events, |events| events.iter().any(|event| event["type"] == event_types::ASSISTANT))
+    .wait_for_events(&initial_events, |events| {
+      events.iter().any(|event| event["type"] == event_types::ASSISTANT)
+    })
     .await;
-  let turn = super::relay::read_turn_record(&run_directory).unwrap().expect("the turn opened a session");
+  let turn =
+    super::relay::read_turn_record(&run_directory).unwrap().expect("the turn opened a session");
   let identity = harness
     .turn_processes
     .lock()
@@ -1347,11 +1546,14 @@ async fn a_turn_ending_during_downtime_delivers_its_answer_by_the_dead_process_r
   let (translator, cursor) = replay_translator_prefix(&run_directory);
   let recovered_events = Arc::new(Mutex::new(Vec::new()));
   let summary =
-    follow_from_cursor(&run_directory, cursor, translator, || false, Arc::clone(&recovered_events)).await.unwrap();
+    follow_from_cursor(&run_directory, cursor, translator, || false, Arc::clone(&recovered_events))
+      .await
+      .unwrap();
   assert!(summary.saw_result);
   let recovered_events = collected_events(&recovered_events);
   assert!(recovered_events.iter().any(|event| {
-    event["type"] == event_types::ASSISTANT && event["message"]["content"][0]["text"] == "answer during downtime"
+    event["type"] == event_types::ASSISTANT
+      && event["message"]["content"][0]["text"] == "answer during downtime"
   }));
   let raw_path = run_directory.join(charliebot_store::run_records::RAW_LOG_NAME);
   let mut translator = OpenCodeTranslator::with_model_limit(MODEL.to_string(), turn.model_limit);
@@ -1359,7 +1561,10 @@ async fn a_turn_ending_during_downtime_delivers_its_answer_by_the_dead_process_r
     recovery::scan_result_exit(&raw_path, move |raw| translator.translate_event(&raw)).unwrap();
   assert_eq!(exit_code, 0);
   assert_eq!(result.unwrap()["type"], event_types::RESULT);
-  assert_eq!(collected_events(&initial_events).last().unwrap()["message"]["content"][0]["text"], "before downtime");
+  assert_eq!(
+    collected_events(&initial_events).last().unwrap()["message"]["content"][0]["text"],
+    "before downtime"
+  );
   harness.finish().await;
 }
 
@@ -1367,12 +1572,16 @@ async fn a_turn_ending_during_downtime_delivers_its_answer_by_the_dead_process_r
 #[tokio::test]
 async fn stopping_an_adopted_turn_interrupts_through_its_connection_record_and_ends_the_relay() {
   let harness = Harness::new(json!({"prompts": {"paused": {"events": [], "hold": true}}}));
-  let (runner, _, task) = harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, _, task) =
+    harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
   harness
-    .wait_for_log(|logs| logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused")))
+    .wait_for_log(|logs| {
+      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused"))
+    })
     .await;
   let run_directory = run_directory(&harness);
-  let turn = super::relay::read_turn_record(&run_directory).unwrap().expect("the turn opened a session");
+  let turn =
+    super::relay::read_turn_record(&run_directory).unwrap().expect("the turn opened a session");
   let identity = harness
     .turn_processes
     .lock()
@@ -1390,7 +1599,8 @@ async fn stopping_an_adopted_turn_interrupts_through_its_connection_record_and_e
   assert_eq!(adopted.len(), 1);
   harness
     .wait_for_log(|logs| {
-      logs.iter().filter(|entry| entry["method"] == "GET" && entry["path"] == "/api/event").count() == 3
+      logs.iter().filter(|entry| entry["method"] == "GET" && entry["path"] == "/api/event").count()
+        == 3
     })
     .await;
 
@@ -1403,9 +1613,11 @@ async fn stopping_an_adopted_turn_interrupts_through_its_connection_record_and_e
   .await
   .expect("the adopted relay exits after the OpenCode interrupt");
   assert!(harness.logs().iter().any(|entry| {
-    entry["method"] == "POST" && entry["path"] == format!("/api/session/{}/interrupt", turn.session_id)
+    entry["method"] == "POST"
+      && entry["path"] == format!("/api/session/{}/interrupt", turn.session_id)
   }));
-  let raw = fs::read_to_string(run_directory.join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap();
+  let raw =
+    fs::read_to_string(run_directory.join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap();
   assert!(raw.lines().any(|line| {
     serde_json::from_str::<Value>(line).unwrap().get("type").and_then(Value::as_str)
       == Some("session.execution.interrupted")
@@ -1424,12 +1636,22 @@ async fn stopping_an_adopted_turn_interrupts_through_its_connection_record_and_e
 #[tokio::test]
 async fn adopted_serve_stops_when_relay_exits_without_a_terminal_event() {
   let harness = Harness::new(json!({"prompts": {"paused": {"events": [], "hold": true}}}));
-  let (runner, _, task) = harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, _, task) =
+    harness.start_run("paused", LaunchArgs::default(), None, vec![], Env::new());
   harness
-    .wait_for_log(|logs| logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused")))
+    .wait_for_log(|logs| {
+      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("paused"))
+    })
     .await;
-  let identity =
-    harness.turn_processes.lock().unwrap().iter().find(|(prompt, _)| prompt == "paused").unwrap().1.clone();
+  let identity = harness
+    .turn_processes
+    .lock()
+    .unwrap()
+    .iter()
+    .find(|(prompt, _)| prompt == "paused")
+    .unwrap()
+    .1
+    .clone();
   runner.detach();
   task.abort();
   assert!(task.await.unwrap_err().is_cancelled());
@@ -1437,7 +1659,10 @@ async fn adopted_serve_stops_when_relay_exits_without_a_terminal_event() {
   let pool = harness.adopt_pool();
   let adopted = pool.adopted_servers_test();
   assert_eq!(adopted.len(), 1);
-  charliebot_agents::transport::kill::kill_process_group(identity.pid, nix::sys::signal::Signal::SIGKILL);
+  charliebot_agents::transport::kill::kill_process_group(
+    identity.pid,
+    nix::sys::signal::Signal::SIGKILL,
+  );
   tokio::time::timeout(Duration::from_secs(5), async {
     while adopted[0].process_alive() {
       tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1462,9 +1687,14 @@ async fn reused_run_directory_sends_only_the_new_prompt() {
   let (_, events, second) = harness.start_run("second", launch, None, vec![], Env::new());
   assert_eq!(second.await.unwrap().unwrap().exit_code, Some(0));
   assert!(collected_events(&events).iter().any(|event| {
-    event["type"] == event_types::ASSISTANT && event["message"]["content"][0]["text"] == "second answer"
+    event["type"] == event_types::ASSISTANT
+      && event["message"]["content"][0]["text"] == "second answer"
   }));
-  let prompts = harness.logs().into_iter().filter_map(|entry| entry.get("prompt_text").cloned()).collect::<Vec<_>>();
+  let prompts = harness
+    .logs()
+    .into_iter()
+    .filter_map(|entry| entry.get("prompt_text").cloned())
+    .collect::<Vec<_>>();
   assert_eq!(prompts, vec![json!("first"), json!("second")]);
   harness.finish().await;
 }
@@ -1475,7 +1705,8 @@ async fn turn_end_steps_run_in_order_and_remove_the_session_shells() {
   let harness = Harness::new(json!({"prompts": {"work": {"shells": [{}], "events": [
     {"type": "session.execution.failed", "data": {"error": {"message": "model refused"}}}
   ]}}}));
-  let (_, output, task) = harness.start_run("work", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, output, task) =
+    harness.start_run("work", LaunchArgs::default(), None, vec![], Env::new());
   let outcome = task.await.unwrap().unwrap();
   let events = collected_events(&output);
   assert_eq!(events.last().unwrap()["type"], event_types::ERROR);
@@ -1518,9 +1749,12 @@ async fn terminate_releases_only_unclaimed_directories_once_before_returning() {
     }
   }));
   let directory = harness.root.path().join("work");
-  let (runner, _, held_task) = harness.start_run("held", LaunchArgs::default(), None, vec![], Env::new());
+  let (runner, _, held_task) =
+    harness.start_run("held", LaunchArgs::default(), None, vec![], Env::new());
   harness
-    .wait_for_log(|logs| logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("held")))
+    .wait_for_log(|logs| {
+      logs.iter().any(|entry| entry.get("prompt_text").and_then(Value::as_str) == Some("held"))
+    })
     .await;
   harness
     .server
@@ -1532,13 +1766,19 @@ async fn terminate_releases_only_unclaimed_directories_once_before_returning() {
     .unwrap()
     .error_for_status()
     .unwrap();
-  let (_, _, quick_task) = harness.start_run("quick", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, _, quick_task) =
+    harness.start_run("quick", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(quick_task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(loaded_directories(&harness).await, vec![directory.display().to_string()]);
   tokio::time::timeout(Duration::from_secs(5), runner.terminate()).await.unwrap().unwrap();
   assert_eq!(loaded_directories(&harness).await, Vec::<String>::new());
   assert_eq!(
-    tokio::time::timeout(Duration::from_secs(5), held_task).await.unwrap().unwrap().unwrap().exit_code,
+    tokio::time::timeout(Duration::from_secs(5), held_task)
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap()
+      .exit_code,
     Some(-libc::SIGTERM)
   );
   let releases = harness
@@ -1547,11 +1787,16 @@ async fn terminate_releases_only_unclaimed_directories_once_before_returning() {
     .filter(|entry| entry["method"] == "DELETE" && entry["path"] == "/api/debug/location")
     .map(|entry| entry["query"]["location[directory]"][0].as_str().unwrap().to_string())
     .collect::<Vec<_>>();
-  assert_eq!(releases.iter().filter(|released| released.as_str() == directory.display().to_string()).count(), 1);
+  assert_eq!(
+    releases.iter().filter(|released| released.as_str() == directory.display().to_string()).count(),
+    1
+  );
   assert_eq!(
     releases
       .iter()
-      .filter(|released| released.as_str() == harness.root.path().join("unused").display().to_string())
+      .filter(
+        |released| released.as_str() == harness.root.path().join("unused").display().to_string()
+      )
       .count(),
     1
   );
@@ -1568,7 +1813,8 @@ async fn failed_release_is_reported_as_a_turn_error_event() {
     None,
   );
   let directory = harness.root.path().join("work").display().to_string();
-  let (_, output, task) = harness.start_run("work", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, output, task) =
+    harness.start_run("work", LaunchArgs::default(), None, vec![], Env::new());
   let outcome = task.await.unwrap().unwrap();
   let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains(&directory));
@@ -1584,15 +1830,21 @@ async fn concurrent_turns_share_one_server_process() {
     "one": {"events": [text_event("first")]},
     "two": {"events": [text_event("second")]}
   }}));
-  let (_, first_events, first_task) = harness.start_run("one", LaunchArgs::default(), None, vec![], Env::new());
-  let (_, second_events, second_task) = harness.start_run("two", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, first_events, first_task) =
+    harness.start_run("one", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, second_events, second_task) =
+    harness.start_run("two", LaunchArgs::default(), None, vec![], Env::new());
   let first_outcome = first_task.await.unwrap().unwrap();
   let second_outcome = second_task.await.unwrap().unwrap();
   assert_eq!(first_outcome.exit_code, Some(0));
   assert_eq!(second_outcome.exit_code, Some(0));
   assert_eq!(collected_events(&first_events).last().unwrap()["type"], event_types::RESULT);
   assert_eq!(collected_events(&second_events).last().unwrap()["type"], event_types::RESULT);
-  let pids = harness.logs().iter().filter_map(|entry| entry["pid"].as_u64()).collect::<std::collections::HashSet<_>>();
+  let pids = harness
+    .logs()
+    .iter()
+    .filter_map(|entry| entry["pid"].as_u64())
+    .collect::<std::collections::HashSet<_>>();
   assert_eq!(pids.len(), 1);
   harness.finish().await;
 }
@@ -1608,21 +1860,27 @@ async fn cancel_signals_only_its_turn_and_the_other_turn_completes() {
   }}));
   let (_, cancelled_events, cancelled_task) =
     harness.start_run("held", LaunchArgs::default(), None, vec![], Env::new());
-  let (_, other_events, other_task) = harness.start_run("quick", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, other_events, other_task) =
+    harness.start_run("quick", LaunchArgs::default(), None, vec![], Env::new());
   harness
     .wait_for_log(|logs| {
       logs
         .iter()
         .filter(|entry| {
           entry.get("method").and_then(Value::as_str) == Some("POST")
-            && entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt"))
+            && entry
+              .get("path")
+              .and_then(Value::as_str)
+              .is_some_and(|path| path.ends_with("/prompt"))
         })
         .count()
         == 2
     })
     .await;
   harness
-    .wait_for_events(&cancelled_events, |events| events.iter().any(|event| event["type"] == event_types::ASSISTANT))
+    .wait_for_events(&cancelled_events, |events| {
+      events.iter().any(|event| event["type"] == event_types::ASSISTANT)
+    })
     .await;
   let cancelled_pid = harness
     .turn_processes
@@ -1640,7 +1898,9 @@ async fn cancel_signals_only_its_turn_and_the_other_turn_completes() {
     collected_events(&cancelled_events),
     harness.logs()
   );
-  assert!(!collected_events(&cancelled_events).iter().any(|event| event["type"] == event_types::ERROR));
+  assert!(
+    !collected_events(&cancelled_events).iter().any(|event| event["type"] == event_types::ERROR)
+  );
   assert!(!other_task.is_finished());
   let other_session = session_id_for_prompt(&harness.logs(), "quick");
   harness
@@ -1660,8 +1920,10 @@ async fn permission_request_fails_only_its_turn() {
     "risky": {"events": [{"type": "permission.asked", "data": {"permission": "shell", "patterns": ["rm -rf *"]}}]},
     "calm": {"events": [text_event("fine")]}
   }}));
-  let (_, risky_events, risky_task) = harness.start_run("risky", LaunchArgs::default(), None, vec![], Env::new());
-  let (_, calm_events, calm_task) = harness.start_run("calm", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, risky_events, risky_task) =
+    harness.start_run("risky", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, calm_events, calm_task) =
+    harness.start_run("calm", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(risky_task.await.unwrap().unwrap().exit_code, Some(1));
   assert_eq!(calm_task.await.unwrap().unwrap().exit_code, Some(0));
   let risky_error = collected_events(&risky_events).last().unwrap().clone();
@@ -1684,16 +1946,26 @@ async fn manager_turn_reloads_locations_before_the_prompt() {
   );
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(collected_events(&output).last().unwrap()["type"], event_types::RESULT);
-  assert_eq!(fs::read_to_string(harness.root.path().join("work/AGENTS.md")).unwrap(), "# Fresh instructions");
+  assert_eq!(
+    fs::read_to_string(harness.root.path().join("work/AGENTS.md")).unwrap(),
+    "# Fresh instructions"
+  );
   let logs = harness.logs();
-  let reload =
-    logs.iter().position(|entry| entry["method"] == "POST" && entry["path"] == "/api/location/reload").unwrap();
+  let reload = logs
+    .iter()
+    .position(|entry| entry["method"] == "POST" && entry["path"] == "/api/location/reload")
+    .unwrap();
   let prompt = logs
     .iter()
-    .position(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt")))
+    .position(|entry| {
+      entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt"))
+    })
     .unwrap();
   assert!(reload < prompt);
-  assert_eq!(session_id_for_prompt(&logs, "manage"), logs[prompt]["path"].as_str().unwrap().split('/').nth(3).unwrap());
+  assert_eq!(
+    session_id_for_prompt(&logs, "manage"),
+    logs[prompt]["path"].as_str().unwrap().split('/').nth(3).unwrap()
+  );
   assert_eq!(logs[prompt]["body"]["text"], "manage");
   harness.finish().await;
 }
@@ -1704,22 +1976,39 @@ async fn stream_loss_ends_running_turns_before_the_server_stops() {
   let harness = Harness::new(json!({
     "prompts": {"stuck": {"events": [], "shells": [{}], "hold": true}}
   }));
-  let (_, output, task) = harness.start_run("stuck", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, output, task) =
+    harness.start_run("stuck", LaunchArgs::default(), None, vec![], Env::new());
   harness.wait_for_path_suffix("/prompt").await;
   harness.control(json!({"drop_stream": true})).await.unwrap();
   let result = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
-  let errors =
-    collected_events(&output).into_iter().filter(|event| event["type"] == event_types::ERROR).collect::<Vec<_>>();
+  let errors = collected_events(&output)
+    .into_iter()
+    .filter(|event| event["type"] == event_types::ERROR)
+    .collect::<Vec<_>>();
   assert_eq!(result.exit_code, Some(1));
   assert!(!errors.is_empty());
   assert!(errors[0]["message"].as_str().unwrap().contains("event stream"));
-  harness.wait_until_server_stops(Duration::from_secs(5), "the server shuts down after its event stream is lost").await;
+  harness
+    .wait_until_server_stops(
+      Duration::from_secs(5),
+      "the server shuts down after its event stream is lost",
+    )
+    .await;
   assert!(!harness.server.process_alive());
-  let deletes = harness.logs().into_iter().filter(|entry| entry["method"] == "DELETE").collect::<Vec<_>>();
+  let deletes =
+    harness.logs().into_iter().filter(|entry| entry["method"] == "DELETE").collect::<Vec<_>>();
   assert_eq!(deletes.len(), 1);
   assert!(deletes[0]["path"].as_str().unwrap().starts_with("/api/shell/"));
-  assert!(!harness.logs().iter().any(|entry| entry["method"] == "GET" && entry["path"] == "/api/debug/location"));
-  assert_eq!(harness.server.claim_count_test(&harness.root.path().join("work").display().to_string()), 0);
+  assert!(
+    !harness
+      .logs()
+      .iter()
+      .any(|entry| entry["method"] == "GET" && entry["path"] == "/api/debug/location")
+  );
+  assert_eq!(
+    harness.server.claim_count_test(&harness.root.path().join("work").display().to_string()),
+    0
+  );
   harness.clear_finished_turn_pids();
 }
 
@@ -1730,23 +2019,31 @@ async fn server_crash_fails_the_turn_with_its_exit_code_and_the_next_turn_restar
     "crash": {"events": [], "hold": true},
     "after": {"events": [text_event("back")]}
   }}));
-  let (_, output, task) = harness.start_run("crash", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, output, task) =
+    harness.start_run("crash", LaunchArgs::default(), None, vec![], Env::new());
   harness.wait_for_path_suffix("/prompt").await;
   let first_pid = harness.server.pid().unwrap();
   harness.control(json!({"exit": 7})).await.unwrap();
   let outcome = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
   assert_eq!(outcome.exit_code, Some(1));
-  let error = collected_events(&output).into_iter().find(|event| event["type"] == event_types::ERROR).unwrap();
+  let error = collected_events(&output)
+    .into_iter()
+    .find(|event| event["type"] == event_types::ERROR)
+    .unwrap();
   let raw = fs::read_dir(harness.run_logs_directory())
     .unwrap()
-    .map(|entry| fs::read_to_string(entry.unwrap().path().join(charliebot_store::run_records::RAW_LOG_NAME)).unwrap())
+    .map(|entry| {
+      fs::read_to_string(entry.unwrap().path().join(charliebot_store::run_records::RAW_LOG_NAME))
+        .unwrap()
+    })
     .collect::<Vec<_>>();
   assert!(
     error["message"].as_str().unwrap().contains("exited with code 7"),
     "error={error:?}; raw={raw:?}; requests={:?}",
     harness.logs()
   );
-  let (_, second_events, second_task) = harness.start_run("after", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, second_events, second_task) =
+    harness.start_run("after", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(second_task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(collected_events(&second_events).last().unwrap()["type"], event_types::RESULT);
   assert_ne!(harness.server.pid().unwrap(), first_pid);
@@ -1756,10 +2053,16 @@ async fn server_crash_fails_the_turn_with_its_exit_code_and_the_next_turn_restar
 #[ignore = "integration"]
 #[tokio::test]
 async fn idle_server_exits_after_the_idle_limit() {
-  let timeouts = server_timeouts(Duration::from_millis(80), Duration::from_millis(50), 1_000_000.0, None);
-  let harness =
-    Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
-  let (_, output, task) = harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
+  let timeouts =
+    server_timeouts(Duration::from_millis(80), Duration::from_millis(50), 1_000_000.0, None);
+  let harness = Harness::with_settings(
+    json!({"prompts": {"idle": {"events": [text_event("ok")]}}}),
+    None,
+    timeouts,
+    None,
+  );
+  let (_, output, task) =
+    harness.start_run("idle", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert_eq!(collected_events(&output).last().unwrap()["type"], event_types::RESULT);
   harness.wait_until_server_stops(Duration::from_secs(2), "idle server did not stop").await;
@@ -1769,14 +2072,27 @@ async fn idle_server_exits_after_the_idle_limit() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn wrong_major_version_fails_the_turn_naming_the_binary() {
-  let harness = Harness::with_settings(json!({"prompts": {}}), Some("1.18.18"), ServerTimeouts::default(), None);
+  let harness = Harness::with_settings(
+    json!({"prompts": {}}),
+    Some("1.18.18"),
+    ServerTimeouts::default(),
+    None,
+  );
   let (_, output, task) = harness.start_run("x", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(1));
   let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains("1.18.18"));
-  assert!(error["message"].as_str().unwrap().contains(&harness.host.program.display.display().to_string()));
+  assert!(
+    error["message"]
+      .as_str()
+      .unwrap()
+      .contains(&harness.host.program.display.display().to_string())
+  );
   assert!(!harness.server.process_alive());
-  assert_eq!(harness.server.claim_count_test(&harness.root.path().join("work").display().to_string()), 0);
+  assert_eq!(
+    harness.server.claim_count_test(&harness.root.path().join("work").display().to_string()),
+    0
+  );
   harness.clear_finished_turn_pids();
 }
 
@@ -1796,13 +2112,25 @@ async fn missing_resume_session_fails_the_turn_naming_the_id() {
     .unwrap()
     .error_for_status()
     .unwrap();
-  let (_, output, task) =
-    harness.start_run("x", launch_with_instructions(None, None, Some("ses_gone")), None, vec![], Env::new());
+  let (_, output, task) = harness.start_run(
+    "x",
+    launch_with_instructions(None, None, Some("ses_gone")),
+    None,
+    vec![],
+    Env::new(),
+  );
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(1));
   let error = last_error_event(&output);
   assert!(error["message"].as_str().unwrap().contains("ses_gone"));
-  assert!(error["message"].as_str().unwrap().contains(&harness.host.data_dir().display().to_string()));
-  assert!(!harness.logs().iter().any(|entry| entry["method"] == "POST" && entry["path"] == "/api/session"));
+  assert!(
+    error["message"].as_str().unwrap().contains(&harness.host.data_dir().display().to_string())
+  );
+  assert!(
+    !harness
+      .logs()
+      .iter()
+      .any(|entry| entry["method"] == "POST" && entry["path"] == "/api/session")
+  );
   let releases = harness
     .logs()
     .into_iter()
@@ -1839,19 +2167,27 @@ async fn prompt_waits_for_an_earlier_interrupt_to_settle() {
     "interrupt_event_delay": 0.12,
     "prompts": {"warm": {"events": [text_event("warm")]}, "next": {"events": [text_event("answered")]}}
   }));
-  let (_, _, first_task) = harness.start_run("warm", LaunchArgs::default(), None, vec![], Env::new());
+  let (_, _, first_task) =
+    harness.start_run("warm", LaunchArgs::default(), None, vec![], Env::new());
   assert_eq!(first_task.await.unwrap().unwrap().exit_code, Some(0));
   let session_id = session_id_for_prompt(&harness.logs(), "warm");
   harness.server.ensure_running().await.unwrap();
   harness.control(json!({"activate": session_id})).await.unwrap();
   harness
-    .control(json!({"emit": {"type": "session.execution.started", "data": {"sessionID": session_id}}}))
+    .control(
+      json!({"emit": {"type": "session.execution.started", "data": {"sessionID": session_id}}}),
+    )
     .await
     .unwrap();
   harness.wait_for_path_suffix("/interrupt").await;
   let started = tokio::time::Instant::now();
-  let (_, output, task) =
-    harness.start_run("next", launch_with_instructions(None, None, Some(&session_id)), None, vec![], Env::new());
+  let (_, output, task) = harness.start_run(
+    "next",
+    launch_with_instructions(None, None, Some(&session_id)),
+    None,
+    vec![],
+    Env::new(),
+  );
   assert_eq!(task.await.unwrap().unwrap().exit_code, Some(0));
   assert!(tokio::time::Instant::now().duration_since(started) >= Duration::from_millis(100));
   assert_eq!(collected_events(&output).last().unwrap()["type"], event_types::RESULT);
@@ -1917,14 +2253,20 @@ async fn one_shot_runs_standalone_in_a_private_root_and_fails_on_an_error_line()
   );
   let empty_env = Env::new();
   let prompt = "\u{fc}".repeat(100 * 1024);
-  let answer =
-    backend.one_shot_text(&empty_env, &prompt, "system", Some(Duration::from_secs(3))).unwrap().await.unwrap();
+  let answer = backend
+    .one_shot_text(&empty_env, &prompt, "system", Some(Duration::from_secs(3)))
+    .unwrap()
+    .await
+    .unwrap();
   assert_eq!(answer, "answer");
   let first = harness.logs().into_iter().find(|entry| entry.get("run_args").is_some()).unwrap();
   let args = first["run_args"].as_array().unwrap();
   assert_eq!(args[0], "--standalone");
   assert!(args.iter().any(|argument| argument == "--standalone"));
-  assert!(args.iter().all(|argument| argument.as_str().unwrap().len() <= MAX_ARGUMENT_BYTES), "{args:?}");
+  assert!(
+    args.iter().all(|argument| argument.as_str().unwrap().len() <= MAX_ARGUMENT_BYTES),
+    "{args:?}"
+  );
   assert!(args.iter().all(|argument| !argument.as_str().unwrap().contains(&prompt)), "{args:?}");
   assert_eq!(
     first["prompt_file_text"].as_str(),
@@ -1933,19 +2275,32 @@ async fn one_shot_runs_standalone_in_a_private_root_and_fails_on_an_error_line()
   let data = PathBuf::from(first["xdg_data_home"].as_str().unwrap());
   let state = PathBuf::from(first["xdg_state_home"].as_str().unwrap());
   let cache = PathBuf::from(first["xdg_cache_home"].as_str().unwrap());
-  assert!(data.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("charliebot-opencode-oneshot-"));
+  assert!(
+    data
+      .parent()
+      .unwrap()
+      .file_name()
+      .unwrap()
+      .to_string_lossy()
+      .starts_with("charliebot-opencode-oneshot-")
+  );
   assert_eq!(data.parent(), state.parent());
   assert_eq!(data.parent(), cache.parent());
   assert!(!data.parent().unwrap().exists());
 
   fs::write(
     &harness.script_path,
-    serde_json::to_vec(&json!({"run_lines": [{"type": "error", "error": {"message": "denied"}}], "run_exit": 0}))
-      .unwrap(),
+    serde_json::to_vec(
+      &json!({"run_lines": [{"type": "error", "error": {"message": "denied"}}], "run_exit": 0}),
+    )
+    .unwrap(),
   )
   .unwrap();
-  let error =
-    backend.one_shot_text(&empty_env, "prompt", "system", Some(Duration::from_secs(3))).unwrap().await.unwrap_err();
+  let error = backend
+    .one_shot_text(&empty_env, "prompt", "system", Some(Duration::from_secs(3)))
+    .unwrap()
+    .await
+    .unwrap_err();
   assert!(error.to_string().contains("opencode run failed: denied"));
 }
 
@@ -1966,8 +2321,7 @@ const HEADLESS_MERGED: &str = concat!(
   r#""other":{"models":{"model":{"limit":{"context":200000}}}}}}"#,
 );
 const ONE_SHOT_PLAIN: &str = r#"{"permission":{"*":"deny"}}"#;
-const ONE_SHOT_LIMITED: &str =
-  r#"{"permission":{"*":"deny"},"providers":{"fakeprov":{"models":{"fake-model":{"limit":{"context":420000}}}}}}"#;
+const ONE_SHOT_LIMITED: &str = r#"{"permission":{"*":"deny"},"providers":{"fakeprov":{"models":{"fake-model":{"limit":{"context":420000}}}}}}"#;
 
 fn opencode_option(id: &str, model: &str, type_fields: &str) -> BackendOption {
   BackendOption {
@@ -1990,7 +2344,8 @@ fn headless_content(harness: &Harness) -> String {
 
 /// The `OPENCODE_CONFIG_CONTENT` of the newest one-shot run that the fake opencode logged.
 fn last_one_shot_config(harness: &Harness) -> Value {
-  harness.logs().into_iter().rev().find(|entry| entry.get("run_args").is_some()).unwrap()["config"].clone()
+  harness.logs().into_iter().rev().find(|entry| entry.get("run_args").is_some()).unwrap()["config"]
+    .clone()
 }
 
 #[ignore = "integration"]
@@ -2013,7 +2368,8 @@ async fn recovered_translator_keeps_the_original_model_after_settings_change() {
   let backend = factory.build(Some(&option), &cfg, launch).unwrap();
   let mut translator = backend.translator();
   translator.translate(usage_event(10, 4)).unwrap();
-  let result = translator.translate(json!({"type": "session.execution.succeeded", "data": {}})).unwrap();
+  let result =
+    translator.translate(json!({"type": "session.execution.succeeded", "data": {}})).unwrap();
   assert_eq!(result[0]["context_snapshot"]["model"], MODEL);
   assert_eq!(result[0]["context_snapshot"]["limit"]["context"], 123_000);
 }
@@ -2021,7 +2377,9 @@ async fn recovered_translator_keeps_the_original_model_after_settings_change() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn context_limit_reaches_the_one_shot_and_the_shared_server_configs() {
-  let harness = Harness::new(json!({"run_lines": [{"type": "text", "part": {"text": "answer"}}], "run_exit": 0}));
+  let harness = Harness::new(
+    json!({"run_lines": [{"type": "text", "part": {"text": "answer"}}], "run_exit": 0}),
+  );
   let factory = OpenCodeFactory::new(harness.host.clone(), Arc::clone(&harness.pool));
   let plain = opencode_option("plain", MODEL, "{}");
   let limited = opencode_option("limited", MODEL, "context_limit: 420000\n");
@@ -2136,7 +2494,9 @@ async fn opencode_worker_prompt_is_framed_and_manager_prompt_stays_bare() {
   let prompts = harness
     .logs()
     .into_iter()
-    .filter(|entry| entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt")))
+    .filter(|entry| {
+      entry.get("path").and_then(Value::as_str).is_some_and(|path| path.ends_with("/prompt"))
+    })
     .collect::<Vec<_>>();
   assert_eq!(prompts[0]["body"]["text"], framed);
   assert_eq!(prompts[1]["body"]["text"], "manage");
@@ -2175,7 +2535,9 @@ async fn unclaimed_execution_is_interrupted() {
     .unwrap();
   let session_id = response["data"]["id"].as_str().unwrap().to_string();
   harness.control(json!({"activate": session_id})).await.unwrap();
-  harness.server.dispatch_test_event(json!({"type": "session.execution.started", "data": {"sessionID": session_id}}));
+  harness.server.dispatch_test_event(
+    json!({"type": "session.execution.started", "data": {"sessionID": session_id}}),
+  );
   harness.wait_for_path_suffix("/interrupt").await;
   harness.server.wait_interrupts_settled(&session_id).await.unwrap();
   harness.stop().await.unwrap();
@@ -2184,7 +2546,8 @@ async fn unclaimed_execution_is_interrupted() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn earlier_interrupt_wait_times_out_with_the_session_id() {
-  let timeouts = ServerTimeouts { interrupt_settle: Duration::from_millis(20), ..Default::default() };
+  let timeouts =
+    ServerTimeouts { interrupt_settle: Duration::from_millis(20), ..Default::default() };
   let harness = Harness::with_settings(json!({}), None, timeouts, None);
   harness.server.add_pending_test("ses_x");
   let error = harness.server.wait_interrupts_settled("ses_x").await.unwrap_err();
@@ -2198,18 +2561,24 @@ async fn dispatch_routes_to_the_claimed_turn_and_settles_pending_interrupts() {
   let harness = Harness::new(json!({}));
   let turn = harness.server.register("ses_1", "/synthetic/work", 999_999).unwrap();
   harness.server.add_pending_test("ses_1");
-  harness
-    .server
-    .dispatch_test_event(json!({"type": "session.text.delta", "data": {"sessionID": "ses_1", "delta": "x"}}));
-  harness.server.dispatch_test_event(json!({"type": "session.execution.interrupted", "data": {"sessionID": "ses_1"}}));
+  harness.server.dispatch_test_event(
+    json!({"type": "session.text.delta", "data": {"sessionID": "ses_1", "delta": "x"}}),
+  );
+  harness.server.dispatch_test_event(
+    json!({"type": "session.execution.interrupted", "data": {"sessionID": "ses_1"}}),
+  );
   assert!(harness.server.wait_interrupts_settled("ses_1").await.is_ok());
   let first = tokio::time::timeout(Duration::from_millis(100), turn.next_event()).await.unwrap();
   let second = tokio::time::timeout(Duration::from_millis(100), turn.next_event()).await.unwrap();
-  assert!(matches!(first, super::server::TurnEvent::Event(event) if event["type"] == "session.text.delta"));
-  assert!(matches!(second, super::server::TurnEvent::Event(event) if event["type"] == "session.execution.interrupted"));
-  harness
-    .server
-    .dispatch_test_event(json!({"type": "session.text.delta", "data": {"sessionID": "ses_other", "delta": "y"}}));
+  assert!(
+    matches!(first, super::server::TurnEvent::Event(event) if event["type"] == "session.text.delta")
+  );
+  assert!(
+    matches!(second, super::server::TurnEvent::Event(event) if event["type"] == "session.execution.interrupted")
+  );
+  harness.server.dispatch_test_event(
+    json!({"type": "session.text.delta", "data": {"sessionID": "ses_other", "delta": "y"}}),
+  );
   assert_eq!(harness.server.turn_count_test(), 1);
   turn.finish().await.unwrap();
 }
@@ -2221,8 +2590,14 @@ fn option_model_accepts_proxy_url_and_rejects_other_fields() {
     serde_yaml::Value::String("proxy_url".to_string()),
     serde_yaml::Value::String("http://proxy.test:8080".to_string()),
   );
-  assert_eq!(OpenCodeOption::from_fields(&fields).unwrap().proxy_url.as_deref(), Some("http://proxy.test:8080"));
-  fields.insert(serde_yaml::Value::String("other".to_string()), serde_yaml::Value::String("value".to_string()));
+  assert_eq!(
+    OpenCodeOption::from_fields(&fields).unwrap().proxy_url.as_deref(),
+    Some("http://proxy.test:8080")
+  );
+  fields.insert(
+    serde_yaml::Value::String("other".to_string()),
+    serde_yaml::Value::String("value".to_string()),
+  );
   assert!(OpenCodeOption::from_fields(&fields).unwrap_err().contains("other"));
 }
 
@@ -2263,7 +2638,10 @@ async fn iter_ndjson_events_parses_and_skips() {
   })
   .await
   .unwrap();
-  assert_eq!(events.lock().unwrap().as_slice(), [json!({"type": "text", "part": {"text": "answer"}})]);
+  assert_eq!(
+    events.lock().unwrap().as_slice(),
+    [json!({"type": "text", "part": {"text": "answer"}})]
+  );
 }
 
 #[ignore = "integration"]
@@ -2272,7 +2650,8 @@ fn opencode_join_script_moves_the_shell_and_sets_its_oom_priority() {
   let root = tempfile::tempdir().unwrap();
   let procs = root.path().join("cgroup.procs");
   fs::write(&procs, "").unwrap();
-  let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../web/backends/opencode/cgroup_join.sh");
+  let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("../../../../web/backends/opencode/cgroup_join.sh");
   // bash skips BASH_ENV when the environment says sshd started it (SSH_CLIENT), so the shell starts clean.
   let output = std::process::Command::new("bash")
     .args(["-c", "echo $$; cat /proc/$$/oom_score_adj"])

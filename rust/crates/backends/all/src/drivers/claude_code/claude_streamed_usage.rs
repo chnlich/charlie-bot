@@ -9,10 +9,15 @@ use serde_json::Value;
 use super::time_stamps;
 
 pub(super) fn event_windows(info: &Value) -> Vec<QuotaWindowReading> {
-  let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) else { return Vec::new() };
+  let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) else {
+    return Vec::new();
+  };
   let root_reset = info.get(RATE_LIMIT_RESETS_AT).and_then(streamed_reset);
-  let reset_name =
-    info.get(RATE_LIMIT_TYPE).and_then(Value::as_str).filter(|name| windows.contains_key(*name)).or_else(|| {
+  let reset_name = info
+    .get(RATE_LIMIT_TYPE)
+    .and_then(Value::as_str)
+    .filter(|name| windows.contains_key(*name))
+    .or_else(|| {
       windows
         .iter()
         .filter_map(|(name, window)| {
@@ -40,7 +45,12 @@ pub(super) fn event_windows(info: &Value) -> Vec<QuotaWindowReading> {
         .and_then(Value::as_str)
         .filter(|scope| !scope.is_empty())
         .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase);
-      Some(QuotaWindowReading { utilization, resets_at, window_minutes: event_window_minutes(name, window), scope })
+      Some(QuotaWindowReading {
+        utilization,
+        resets_at,
+        window_minutes: event_window_minutes(name, window),
+        scope,
+      })
     })
     .collect()
 }

@@ -5,7 +5,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::drivers::claude_code::claude_accounts::ShortTokenLogin;
-use crate::drivers::claude_code::cli_lock::{CLI_LOCK_DIR, CLI_LOCK_OWNER, LOCK_HELD, owner_record, process_start_of};
+use crate::drivers::claude_code::cli_lock::{
+  CLI_LOCK_DIR, CLI_LOCK_OWNER, LOCK_HELD, owner_record, process_start_of,
+};
 use crate::drivers::claude_code::test_support::load_config;
 
 /// Seconds of access-token life under the round minimum, and over it.
@@ -56,7 +58,8 @@ impl Fixture {
     let login = root.path().join("ext-test");
     fs::create_dir(&login).unwrap();
     let credentials = login.join(CREDENTIALS_FILE);
-    fs::write(&credentials, credentials_json("tok-old", "ref-old", expires_ms(now, expires_in))).unwrap();
+    fs::write(&credentials, credentials_json("tok-old", "ref-old", expires_ms(now, expires_in)))
+      .unwrap();
 
     let program = root.path().join("stub-claude");
     let runs = root.path().join("runs");
@@ -128,14 +131,21 @@ fn a_login_under_the_floor_is_renewed_by_the_cli_and_no_longer_short() {
     fs::read_to_string(&fixture.runs).unwrap(),
     format!("{} {}\n", CLI_ARGS.join(" "), fixture.login.display())
   );
-  assert!(fixture.seen_expires_at() < expires_ms(now, 0), "the token was marked expired before the request");
+  assert!(
+    fixture.seen_expires_at() < expires_ms(now, 0),
+    "the token was marked expired before the request"
+  );
   assert!(!fixture.login.join(CLI_LOCK_DIR).exists(), "the renewal releases the CLI lock");
 }
 
 #[test]
 fn a_failed_renewal_skips_the_login_and_names_its_cause() {
   let now = UtcDateTime::now();
-  let fixture = Fixture::new(UNDER_FLOOR, now, "echo 'Failed to authenticate: OAuth session expired'\nexit 1\n");
+  let fixture = Fixture::new(
+    UNDER_FLOOR,
+    now,
+    "echo 'Failed to authenticate: OAuth session expired'\nexit 1\n",
+  );
   let before = fs::read(&fixture.credentials).unwrap();
 
   let outcomes = fixture.renew(now);
@@ -145,7 +155,11 @@ fn a_failed_renewal_skips_the_login_and_names_its_cause() {
     refused_cause(&outcomes[0].1),
     "Failed to authenticate: OAuth session expired; the credentials were restored"
   );
-  assert_eq!(fs::read(&fixture.credentials).unwrap(), before, "the file returns to the bytes it held");
+  assert_eq!(
+    fs::read(&fixture.credentials).unwrap(),
+    before,
+    "the file returns to the bytes it held"
+  );
   assert!(!fixture.login.join(CLI_LOCK_DIR).exists(), "the renewal releases the CLI lock");
   let short = fixture.short_logins(now);
   assert_eq!(short.len(), 1);
@@ -181,7 +195,8 @@ fn a_login_above_the_floor_starts_no_renewal() {
 #[test]
 fn a_login_past_its_stated_end_gets_no_cli_request_and_stays_short() {
   let now = UtcDateTime::now();
-  let fixture = Fixture::new(UNDER_FLOOR, now, &publishing(now)).with_login_end(expires_ms(now, -3600));
+  let fixture =
+    Fixture::new(UNDER_FLOOR, now, &publishing(now)).with_login_end(expires_ms(now, -3600));
   let before = fs::read(&fixture.credentials).unwrap();
 
   let outcomes = fixture.renew(now);
@@ -195,7 +210,8 @@ fn a_login_past_its_stated_end_gets_no_cli_request_and_stays_short() {
 #[test]
 fn a_login_whose_stated_end_is_ahead_is_renewed_by_the_cli() {
   let now = UtcDateTime::now();
-  let fixture = Fixture::new(UNDER_FLOOR, now, &publishing(now)).with_login_end(expires_ms(now, 30 * 86_400));
+  let fixture =
+    Fixture::new(UNDER_FLOOR, now, &publishing(now)).with_login_end(expires_ms(now, 30 * 86_400));
 
   let outcomes = fixture.renew(now);
 
@@ -237,7 +253,9 @@ fn a_renewal_reclaims_the_lock_a_dead_owner_left_and_succeeds() {
 
   match &outcomes[0].1 {
     Renewal::Renewed(access) => assert_eq!(access, "tok-new"),
-    Renewal::Refused(cause) => panic!("the renewal was refused after the dead owner's lock: {cause}"),
+    Renewal::Refused(cause) => {
+      panic!("the renewal was refused after the dead owner's lock: {cause}")
+    }
   }
   assert!(!lock.exists(), "the renewal released the reclaimed lock");
   assert!(!owner.exists(), "the renewal removed the dead owner's record");

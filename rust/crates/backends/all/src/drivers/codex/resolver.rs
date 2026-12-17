@@ -86,7 +86,12 @@ struct CachedUsage {
 
 impl CodexUsageResolver {
   pub fn new(codex_home: PathBuf, host: Arc<dyn CodexSessionHost>) -> Self {
-    Self { codex_home, host, rollout_paths: Mutex::new(HashMap::new()), usages: Mutex::new(HashMap::new()) }
+    Self {
+      codex_home,
+      host,
+      rollout_paths: Mutex::new(HashMap::new()),
+      usages: Mutex::new(HashMap::new()),
+    }
   }
 
   /// The context reading of one session. The merged usage carries the rollout's context tokens and window, the
@@ -98,7 +103,9 @@ impl CodexUsageResolver {
     events: &[SharedChatEvent],
   ) -> anyhow::Result<Option<Map<String, Value>>> {
     let host = self.host.as_ref();
-    let Some(thread_id) = self.thread_id(host, session_id, meta.cc_session_id.as_deref(), events)? else {
+    let Some(thread_id) =
+      self.thread_id(host, session_id, meta.cc_session_id.as_deref(), events)?
+    else {
       return Ok(None);
     };
     let Some(native) = self.load_usage(&thread_id)? else {
@@ -130,17 +137,22 @@ impl CodexUsageResolver {
     if let Some(id) = events.iter().find_map(|event| translated_session_id(event.as_ref())) {
       return Ok(Some(id));
     }
-    Ok(charliebot_store::chat_events::find_in_log(&host.chat_events_path(session_id), translated_session_id)?)
+    Ok(charliebot_store::chat_events::find_in_log(
+      &host.chat_events_path(session_id),
+      translated_session_id,
+    )?)
   }
 
   fn load_usage(&self, thread_id: &str) -> anyhow::Result<Option<RolloutUsage>> {
     let Some(path) = self.rollout_path(thread_id)? else {
       return Ok(None);
     };
-    let metadata = fs::metadata(&path).with_context(|| format!("statting rollout {}", path.display()))?;
+    let metadata =
+      fs::metadata(&path).with_context(|| format!("statting rollout {}", path.display()))?;
     let mtime_ns = timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec());
     let size = metadata.len();
-    if let Some(cached) = self.usages.lock().expect("the codex usage cache is not poisoned").get(thread_id)
+    if let Some(cached) =
+      self.usages.lock().expect("the codex usage cache is not poisoned").get(thread_id)
       && cached.mtime_ns == mtime_ns
       && cached.size == size
     {
@@ -157,8 +169,11 @@ impl CodexUsageResolver {
 
   /// The newest rollout whose name ends with the thread id, under the codex home's `sessions` tree.
   fn rollout_path(&self, thread_id: &str) -> anyhow::Result<Option<PathBuf>> {
-    if let Some(cached) =
-      self.rollout_paths.lock().expect("the codex rollout path cache is not poisoned").get(thread_id)
+    if let Some(cached) = self
+      .rollout_paths
+      .lock()
+      .expect("the codex rollout path cache is not poisoned")
+      .get(thread_id)
       && cached.exists()
     {
       return Ok(Some(cached.clone()));
@@ -168,12 +183,14 @@ impl CodexUsageResolver {
       return Ok(None);
     }
     let suffix = format!("{thread_id}.jsonl");
-    let matches = walk_files(&sessions, |name| rollout::is_rollout_file(name) && name.ends_with(&suffix))
-      .with_context(|| format!("listing rollouts under {}", sessions.display()))?;
+    let matches =
+      walk_files(&sessions, |name| rollout::is_rollout_file(name) && name.ends_with(&suffix))
+        .with_context(|| format!("listing rollouts under {}", sessions.display()))?;
     let mut newest: Vec<(i128, PathBuf)> = matches
       .into_iter()
       .map(|path| {
-        let metadata = fs::metadata(&path).with_context(|| format!("statting rollout {}", path.display()))?;
+        let metadata =
+          fs::metadata(&path).with_context(|| format!("statting rollout {}", path.display()))?;
         Ok((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), path))
       })
       .collect::<anyhow::Result<_>>()?;

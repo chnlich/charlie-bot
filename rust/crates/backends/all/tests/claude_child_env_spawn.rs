@@ -29,9 +29,15 @@ async fn registered_claude_child_edits_apply_at_the_spawn_boundary() {
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "0".to_string()),
   ]);
   let script = r#"printf '%s\n' '{"type":"result","session":"'"$CHARLIEBOT_SESSION_ID"'","claudecode":"'"$CLAUDECODE"'","auto_memory":"'"$CLAUDE_CODE_DISABLE_AUTO_MEMORY"'"}'"#;
-  let master_event =
-    run_one_shell(root.path(), "master", inherited.clone(), Arc::clone(&registry), Some("current-session"), script)
-      .await;
+  let master_event = run_one_shell(
+    root.path(),
+    "master",
+    inherited.clone(),
+    Arc::clone(&registry),
+    Some("current-session"),
+    script,
+  )
+  .await;
   assert_eq!(master_event["session"], "current-session");
   assert_eq!(master_event["claudecode"], "");
   assert_eq!(master_event["auto_memory"], "1");

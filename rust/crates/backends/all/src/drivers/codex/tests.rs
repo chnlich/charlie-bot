@@ -26,7 +26,10 @@ fn host_paths_follow_the_home_directory() {
 }
 
 fn register_synthetic_host(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  register_with_host(registry, &CodexHost { path: "/synthetic/bin".to_string(), home: synthetic_home().to_path_buf() })
+  register_with_host(
+    registry,
+    &CodexHost { path: "/synthetic/bin".to_string(), home: synthetic_home().to_path_buf() },
+  )
 }
 
 fn usage_resolver_host(registry: Arc<RuntimeHooks>, home: &std::path::Path) -> UsageResolverHost {
@@ -83,7 +86,9 @@ fn registration_matches_the_backend_and_usage_source() {
 fn registered_usage_resolver_reads_the_synthetic_host_codex_home() {
   let home = synthetic_home();
   let thread_id = uuid::Uuid::new_v4().to_string();
-  let rollout = home.join(".codex/sessions/2026/10/18").join(format!("rollout-2026-10-18T10-00-00-{thread_id}.jsonl"));
+  let rollout = home
+    .join(".codex/sessions/2026/10/18")
+    .join(format!("rollout-2026-10-18T10-00-00-{thread_id}.jsonl"));
   std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
   let records = [
     json!({"type": "turn_context", "payload": {"model": "gpt-5.5"}}),

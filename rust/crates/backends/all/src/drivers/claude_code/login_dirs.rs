@@ -30,7 +30,8 @@ pub fn claude_config_dir() -> anyhow::Result<PathBuf> {
 /// and every other path stays as written. A `~` path without a home is an error, since the path would otherwise
 /// name a literal directory called `~`.
 pub fn config_dir_path(path: &str, home: Option<&str>) -> anyhow::Result<PathBuf> {
-  paths::expanduser_under(path, home.map(Path::new)).ok_or_else(|| anyhow::anyhow!("HOME is required to expand {path}"))
+  paths::expanduser_under(path, home.map(Path::new))
+    .ok_or_else(|| anyhow::anyhow!("HOME is required to expand {path}"))
 }
 
 /// The process environment the Claude usage source reads: the home directory for the default login directory and the
@@ -44,7 +45,8 @@ pub struct ClaudeHost {
 impl ClaudeHost {
   /// The host of the running server. HOME must be set, since this host's home directory comes from it.
   pub fn from_process() -> anyhow::Result<Self> {
-    let home = paths::process_home().context("HOME must be set for the Claude Code usage source")?;
+    let home =
+      paths::process_home().context("HOME must be set for the Claude Code usage source")?;
     Ok(Self { home: PathBuf::from(home), claude_config_dir: claude_config_dir()? })
   }
 

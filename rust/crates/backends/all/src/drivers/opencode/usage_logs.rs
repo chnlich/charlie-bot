@@ -16,7 +16,8 @@ use charliebot_core::paths;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_core::timefmt;
 use charliebot_services::usage::{
-  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl, utc_isoformat,
+  QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord, UsageSourceImpl,
+  utc_isoformat,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -34,8 +35,9 @@ const ACCOUNT: &str = "default";
 
 /// The row prefilter: a blob without a `tokens` key carries no token counts. The classes are ASCII, as SQLite's LIKE
 /// folds case.
-static TOKENS_KEY: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r#""[tT][oO][kK][eE][nN][sS]""#).expect("the tokens key pattern is valid"));
+static TOKENS_KEY: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r#""[tT][oO][kK][eE][nN][sS]""#).expect("the tokens key pattern is valid")
+});
 
 /// The `opencode` usage source: the store's one database, read in place and vacuumed by its sweep.
 pub struct OpencodeLogs {
@@ -61,7 +63,12 @@ impl UsageSourceImpl for OpencodeLogs {
     if self.db.exists() { Ok(vec![(self.db.clone(), ACCOUNT.to_string())]) } else { Ok(Vec::new()) }
   }
 
-  fn read(&self, path: &Path, account: &str, previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+  fn read(
+    &self,
+    path: &Path,
+    account: &str,
+    previous: Option<&str>,
+  ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
     read(path, account, previous)
   }
 
@@ -76,7 +83,11 @@ impl UsageSourceImpl for OpencodeLogs {
 
 /// The records of the assistant rows the stored signature has not seen, and the database's new signature (`read`). The
 /// database opens read-only, so a read never writes to it. A stored signature in another format reads the whole table.
-pub fn read(path: &Path, _account: &str, previous: Option<&str>) -> anyhow::Result<(String, Vec<UsageRecord>)> {
+pub fn read(
+  path: &Path,
+  _account: &str,
+  previous: Option<&str>,
+) -> anyhow::Result<(String, Vec<UsageRecord>)> {
   let state = file_state(path)?;
   let stored = stored_state(previous)?;
   if let (Some((stored_state, _)), Some(previous)) = (&stored, previous)
@@ -84,16 +95,21 @@ pub fn read(path: &Path, _account: &str, previous: Option<&str>) -> anyhow::Resu
   {
     return Ok((previous.to_string(), Vec::new()));
   }
-  let connection = open_read_only(path).with_context(|| format!("opening {} read-only", path.display()))?;
-  let max_updated: i64 =
-    connection.query_row("select coalesce(max(time_updated), 0) from session_message", [], |row| row.get(0))?;
+  let connection =
+    open_read_only(path).with_context(|| format!("opening {} read-only", path.display()))?;
+  let max_updated: i64 = connection.query_row(
+    "select coalesce(max(time_updated), 0) from session_message",
+    [],
+    |row| row.get(0),
+  )?;
   let floor = stored.map_or(0, |(_, floor)| floor);
   let mut statement = connection
     .prepare("select id, session_id, data from session_message where type = 'assistant' and time_updated >= ?")?;
   let mut records = Vec::new();
   // Each SQLite row is consumed while its records are built.
-  let rows = statement
-    .query_map([floor], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+  let rows = statement.query_map([floor], |row| {
+    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+  })?;
   for row in rows {
     let (message_id, session_id, data) = row?;
     if let Some(record) = record(&message_id, &session_id, &data)? {
@@ -115,7 +131,8 @@ fn file_state(path: &Path) -> anyhow::Result<String> {
     Err(error) if error.kind() == ErrorKind::NotFound => (0, 0),
     Err(error) => return Err(error).with_context(|| format!("statting {}", wal_path.display())),
   };
-  let (main_size, main_mtime) = (main.len(), timefmt::file_time_ns(main.mtime(), main.mtime_nsec()));
+  let (main_size, main_mtime) =
+    (main.len(), timefmt::file_time_ns(main.mtime(), main.mtime_nsec()));
   Ok(format!("{main_size}:{main_mtime}:{wal_size}:{wal_mtime}"))
 }
 
@@ -157,7 +174,11 @@ fn record(message_id: &str, session_id: &str, data: &str) -> anyhow::Result<Opti
   let provider = field(model_blob, "providerID");
   let mut model = text_or(field(model_blob, "id"), "unknown")?;
   if model.starts_with('/') {
-    model = format!("{} ({})", paths::name(&model), provider.map_or_else(|| "None".to_string(), value_str));
+    model = format!(
+      "{} ({})",
+      paths::name(&model),
+      provider.map_or_else(|| "None".to_string(), value_str)
+    );
   }
   let account = text_or(provider, "unknown")?;
 
@@ -167,7 +188,9 @@ fn record(message_id: &str, session_id: &str, data: &str) -> anyhow::Result<Opti
       utc_isoformat(number.as_f64().context("time.created is not a finite number")? / 1000.0)?
     }
     Some(Value::Bool(flag)) => utc_isoformat(f64::from(u8::from(*flag)) / 1000.0)?,
-    Some(Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_)) | None => String::new(),
+    Some(Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_)) | None => {
+      String::new()
+    }
   };
 
   Ok(Some(UsageRecord {
@@ -205,7 +228,9 @@ fn text_or(value: Option<&Value>, default: &str) -> anyhow::Result<String> {
 /// A token count: a truthy value must be a JSON integer, and a falsy or absent one reads as 0.
 fn count(value: Option<&Value>) -> anyhow::Result<i64> {
   match value {
-    Some(value) if is_truthy(value) => value.as_i64().with_context(|| format!("token count {value} is not an integer")),
+    Some(value) if is_truthy(value) => {
+      value.as_i64().with_context(|| format!("token count {value} is not an integer"))
+    }
     Some(_) | None => Ok(0),
   }
 }
@@ -219,7 +244,9 @@ mod tests {
   use tempfile::TempDir;
 
   use super::*;
-  use crate::drivers::opencode::test_store::{Message, clear_messages, create_store, touch, write_message};
+  use crate::drivers::opencode::test_store::{
+    Message, clear_messages, create_store, touch, write_message,
+  };
 
   /// A `time.created` value in Unix milliseconds, for the instant that the expected record's `ts` names.
   const CREATED_MS: i64 = 1_792_000_000_000;
@@ -265,7 +292,8 @@ mod tests {
     let root = TempDir::new().unwrap();
     let db = root.path().join("opencode.db");
     let zero = json!({"tokens": {"input": 0, "output": 0}}).to_string();
-    let error = json!({"error": "boom", "model": {"id": "model-a", "providerID": "provider-a"}}).to_string();
+    let error =
+      json!({"error": "boom", "model": {"id": "model-a", "providerID": "provider-a"}}).to_string();
     let user = blob("model-a", "provider-a", 70, 7);
     create_store(
       &db,
@@ -379,6 +407,9 @@ mod tests {
   }
 
   fn dir_names(dir: &Path) -> BTreeSet<String> {
-    fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    fs::read_dir(dir)
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+      .collect()
   }
 }

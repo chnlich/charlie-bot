@@ -13,8 +13,12 @@ use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::claude_idle_compaction::{IdleCandidate, IdleCompaction, IdleFacts, IdleTimerInput, account_for_session};
-use super::claude_idle_run::{IdleRunSpec, ReservationSlot, busy_check, candidate_reservation, compaction_run};
+use super::claude_idle_compaction::{
+  IdleCandidate, IdleCompaction, IdleFacts, IdleTimerInput, account_for_session,
+};
+use super::claude_idle_run::{
+  IdleRunSpec, ReservationSlot, busy_check, candidate_reservation, compaction_run,
+};
 use super::claude_idle_startup::{StartupIdle, classify};
 use super::{claude_accounts, claude_compaction, login_dirs};
 
@@ -27,7 +31,8 @@ struct TranscriptState {
 }
 
 fn row_timestamp(row: &Value) -> anyhow::Result<UtcDateTime> {
-  let text = row.get("timestamp").and_then(Value::as_str).context("transcript row has no timestamp")?;
+  let text =
+    row.get("timestamp").and_then(Value::as_str).context("transcript row has no timestamp")?;
   Ok(UtcDateTime::parse(text)?)
 }
 
@@ -37,7 +42,8 @@ fn is_sidechain(row: &Value) -> bool {
 
 /// Reads the last main-thread request that carries usage, and whether a compaction followed it.
 fn transcript_state(path: &Path) -> anyhow::Result<TranscriptState> {
-  let mut state = TranscriptState { context_tokens: None, last_request_at: None, compacted_after_request: false };
+  let mut state =
+    TranscriptState { context_tokens: None, last_request_at: None, compacted_after_request: false };
   for row in claude_compaction::read_transcript_rows(path, "\"usage\"")? {
     if row.get("type").and_then(Value::as_str) != Some("assistant") || is_sidechain(&row) {
       continue;
@@ -61,7 +67,8 @@ fn transcript_state(path: &Path) -> anyhow::Result<TranscriptState> {
   if let Some(request_at) = state.last_request_at {
     let marker = format!("\"{}\"", event_types::COMPACT_BOUNDARY);
     for row in claude_compaction::read_transcript_rows(path, &marker)? {
-      let is_boundary = row.get("subtype").and_then(Value::as_str) == Some(event_types::COMPACT_BOUNDARY);
+      let is_boundary =
+        row.get("subtype").and_then(Value::as_str) == Some(event_types::COMPACT_BOUNDARY);
       if is_boundary && row_timestamp(&row)? > request_at {
         state.compacted_after_request = true;
       }
@@ -129,9 +136,14 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
     let reservation_slot: ReservationSlot = Arc::new(Mutex::new(None));
     let slot_for_inspect = Arc::clone(&reservation_slot);
     let inspect = Arc::new(move |_now| {
-      let cfg = features_for_inspect.config.get().context("loading config.yaml for worker idle compaction")?;
+      let cfg = features_for_inspect
+        .config
+        .get()
+        .context("loading config.yaml for worker idle compaction")?;
       let default_dir = login_dirs::claude_config_dir()?;
-      let Some((account, transcript)) = locate(&cfg, &option_for_inspect, &resume_id_for_inspect, &default_dir)? else {
+      let Some((account, transcript)) =
+        locate(&cfg, &option_for_inspect, &resume_id_for_inspect, &default_dir)?
+      else {
         return Ok(None);
       };
       let state = transcript_state(&transcript)?;
@@ -163,7 +175,11 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
         gate: Arc::clone(&gate_for_inspect),
         reserved: candidate_reservation(&slot_for_inspect),
       });
-      Ok(Some(IdleCandidate { facts, idle_tokens: cfg.accounts.claude_compaction.idle_tokens, run }))
+      Ok(Some(IdleCandidate {
+        facts,
+        idle_tokens: cfg.accounts.claude_compaction.idle_tokens,
+        run,
+      }))
     });
     let is_busy = busy_check(Arc::clone(&gate), reservation_slot);
     idle.arm(IdleTimerInput { session_id: session_id.to_string(), armed_at, inspect, is_busy });
@@ -177,7 +193,8 @@ mod tests {
 
   fn write_transcript(rows: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(dir.path().join("session.jsonl"), rows.join("\n")).expect("transcript is written");
+    std::fs::write(dir.path().join("session.jsonl"), rows.join("\n"))
+      .expect("transcript is written");
     dir
   }
 
@@ -187,11 +204,13 @@ mod tests {
 
   #[test]
   fn the_state_is_the_last_main_thread_request_with_its_compaction_flag() {
-    let before_request = r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-09T23:59:00Z"}"#;
+    let before_request =
+      r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-09T23:59:00Z"}"#;
     let first = r#"{"type":"assistant","timestamp":"2026-12-10T00:00:00Z","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":120000}}}"#;
     let sidechain = r#"{"type":"assistant","timestamp":"2026-12-10T00:10:00Z","parent_tool_use_id":"toolu_1","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":5}}}"#;
     let last = r#"{"type":"assistant","timestamp":"2026-12-10T00:20:00Z","message":{"usage":{"input_tokens":3,"cache_creation_input_tokens":2000,"cache_read_input_tokens":130000}}}"#;
-    let boundary_after = r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-10T00:30:00Z"}"#;
+    let boundary_after =
+      r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-10T00:30:00Z"}"#;
     let open = write_transcript(&[before_request, first, sidechain, last]);
     let state = transcript_state(&open.path().join("session.jsonl")).expect("transcript reads");
     assert_eq!(
@@ -203,7 +222,8 @@ mod tests {
       }
     );
     let compacted = write_transcript(&[first, last, boundary_after]);
-    let state = transcript_state(&compacted.path().join("session.jsonl")).expect("transcript reads");
+    let state =
+      transcript_state(&compacted.path().join("session.jsonl")).expect("transcript reads");
     assert!(state.compacted_after_request);
   }
 }

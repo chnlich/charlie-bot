@@ -11,8 +11,10 @@ use regex::Regex;
 /// The longest reason the server log records, in characters.
 const REASON_LIMIT: usize = 200;
 
-static EMAIL_RE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").expect("a constant pattern compiles"));
+static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    .expect("a constant pattern compiles")
+});
 
 static TOKEN_LIKE_RE: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"[A-Za-z0-9_.-]{32,}").expect("a constant pattern compiles"));
@@ -32,7 +34,10 @@ mod tests {
   #[test]
   fn the_reason_is_the_last_non_empty_line() {
     let output = "Starting session\nFailed to authenticate: OAuth session expired\n\n";
-    assert_eq!(reason_from(output).as_deref(), Some("Failed to authenticate: OAuth session expired"));
+    assert_eq!(
+      reason_from(output).as_deref(),
+      Some("Failed to authenticate: OAuth session expired")
+    );
   }
 
   #[test]
@@ -42,7 +47,8 @@ mod tests {
 
   #[test]
   fn an_e_mail_address_and_a_token_like_word_are_replaced() {
-    let output = "Signed in as chao@example.com with sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+    let output =
+      "Signed in as chao@example.com with sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
     assert_eq!(reason_from(output).as_deref(), Some("Signed in as <email> with <token>"));
   }
 

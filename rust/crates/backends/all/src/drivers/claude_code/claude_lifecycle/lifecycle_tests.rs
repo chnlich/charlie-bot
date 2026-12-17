@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
 use charliebot_services::account_usage::ALL_MODELS;
-use charliebot_services::backend::{ContextStateFn, EmitFn, LaunchArgs, RecordAccountFn, RunningTurnsFn};
+use charliebot_services::backend::{
+  ContextStateFn, EmitFn, LaunchArgs, RecordAccountFn, RunningTurnsFn,
+};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use serde_json::json;
@@ -44,10 +46,21 @@ fn bound(fixture: &PoolFixture) -> ClaudeCodeLifecycle {
 }
 
 /// The placement of `account` for `ctx`: the login with the reservation a placement takes on it.
-fn placed(fixture: &PoolFixture, ctx: &LaunchContext, account: charliebot_core::accounts::ClaudeAccount) -> Placement {
+fn placed(
+  fixture: &PoolFixture,
+  ctx: &LaunchContext,
+  account: charliebot_core::accounts::ClaudeAccount,
+) -> Placement {
   let slot = claude_pool::login_slot(&ctx.option, &account.label);
-  let handle =
-    claude_pool::reserve(&fixture.pool, &fixture.cfg, &slot, "placed-run", None, UtcDateTime::now()).unwrap();
+  let handle = claude_pool::reserve(
+    &fixture.pool,
+    &fixture.cfg,
+    &slot,
+    "placed-run",
+    None,
+    UtcDateTime::now(),
+  )
+  .unwrap();
   Placement { account, handle, skipped: Vec::new() }
 }
 
@@ -62,13 +75,25 @@ fn reject(fixture: &PoolFixture, label: &str, info: &Value) {
   claude_accounts::observe_rate_limit(&fixture.state, label, info, Some(now));
   let option = option_of(fixture);
   if let Some(rejection) = claude_accounts::rejection_of(info, Some(&option.model)) {
-    claude_pool::record_rejection(&fixture.pool, &fixture.cfg, &option, label, &rejection, "rejected", now).unwrap();
+    claude_pool::record_rejection(
+      &fixture.pool,
+      &fixture.cfg,
+      &option,
+      label,
+      &rejection,
+      "rejected",
+      now,
+    )
+    .unwrap();
   }
 }
 
 /// The five-hour share that the live reservations hold on `label`, as the pool's reservation table reads it now.
 fn reserved_share(fixture: &PoolFixture, label: &str) -> f64 {
-  fixture.pool.reservations().reserved_headroom(&account_bucket(label, ALL_MODELS), UtcDateTime::now())
+  fixture
+    .pool
+    .reservations()
+    .reserved_headroom(&account_bucket(label, ALL_MODELS), UtcDateTime::now())
 }
 
 #[test]
@@ -91,12 +116,17 @@ fn a_recovered_claude_run_reattaches_its_reservation_to_its_login() {
 
 /// Holds `label` out of every model for a refused authentication at `now`, in the pool's ledger.
 fn refuse_auth(fixture: &PoolFixture, label: &str, now: UtcDateTime) {
-  claude_pool::record_auth_failure(&fixture.pool, &fixture.cfg, &option_of(fixture), label, now).unwrap();
+  claude_pool::record_auth_failure(&fixture.pool, &fixture.cfg, &option_of(fixture), label, now)
+    .unwrap();
 }
 
 fn account_credentials(path: &Path) {
   fs::create_dir_all(path).unwrap();
-  fs::write(path.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
+  fs::write(
+    path.join(login_dirs::CREDENTIALS_FILE),
+    r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+  )
+  .unwrap();
 }
 
 fn context(
@@ -194,7 +224,10 @@ async fn a_held_task_runs_on_its_option_login_and_moves_the_newest_transcript_th
   let launch = bound(&fixture).place(&ctx).await.unwrap();
   assert_eq!(launch.account_label.as_deref(), Some("a"));
   assert_eq!(launch.resume_id.as_deref(), Some("session-id"));
-  assert_eq!(fs::read_to_string(account_a.join("projects/cwd/session-id.jsonl")).unwrap(), "new fork row\n");
+  assert_eq!(
+    fs::read_to_string(account_a.join("projects/cwd/session-id.jsonl")).unwrap(),
+    "new fork row\n"
+  );
 }
 
 /// The turn resume's holder lookup takes the newest copy too, and records that login on the session.
@@ -233,7 +266,10 @@ async fn a_relayed_copy_that_the_destination_appends_to_is_the_one_resumed() {
   let ctx = context(cfg, LaunchKind::Task, None, Some("session-id"), None);
   let launch = bound(&fixture).place(&ctx).await.unwrap();
   assert_eq!(launch.account_label.as_deref(), Some("a"));
-  assert_eq!(fs::read_to_string(account_a.join("projects/cwd/session-id.jsonl")).unwrap(), "first row\nsecond row\n");
+  assert_eq!(
+    fs::read_to_string(account_a.join("projects/cwd/session-id.jsonl")).unwrap(),
+    "first row\nsecond row\n"
+  );
 }
 
 #[test]
@@ -243,7 +279,8 @@ fn cli_variants_and_unpooled_cc_claude_reuse_transcript_checked_flag_launches() 
   let fixture = owners(&root.path().join("home"), &[]);
   let cfg = Arc::clone(&fixture.cfg);
   let cc_session_id = "synthetic-cc-session";
-  let ctx = context(cfg.clone(), LaunchKind::Turn, None, Some(cc_session_id), Some(Arc::new(Vec::new)));
+  let ctx =
+    context(cfg.clone(), LaunchKind::Turn, None, Some(cc_session_id), Some(Arc::new(Vec::new)));
   let config_dir = root.path().join("claude-default");
   let cli = ClaudeCliLifecycle;
   let claude = bound(&fixture);
@@ -254,7 +291,8 @@ fn cli_variants_and_unpooled_cc_claude_reuse_transcript_checked_flag_launches() 
   let cc_missing_launch = claude.no_pool.launch(&ctx, cc_missing).unwrap();
   assert_eq!(cc_missing_launch.resume_id, None);
 
-  let transcript = config_dir.join("projects/synthetic-project").join(format!("{cc_session_id}.jsonl"));
+  let transcript =
+    config_dir.join("projects/synthetic-project").join(format!("{cc_session_id}.jsonl"));
   fs::create_dir_all(transcript.parent().unwrap()).unwrap();
   fs::write(&transcript, "synthetic transcript\n").unwrap();
   let present = cli.checked_resume_id_for(&ctx, &config_dir).unwrap();
@@ -365,26 +403,49 @@ async fn a_keyed_task_with_only_short_logins_is_refused_as_token_short() {
   };
 
   assert_eq!(refusal.failure, MemberFailure::TokenShort);
-  assert!(refusal.failure.availability_reason().is_none(), "a token shortage records no member out");
-  assert!(refusal.message.contains("no login of the pool has"), "the refusal does not name the token-life condition");
+  assert!(
+    refusal.failure.availability_reason().is_none(),
+    "a token shortage records no member out"
+  );
+  assert!(
+    refusal.message.contains("no login of the pool has"),
+    "the refusal does not name the token-life condition"
+  );
   assert!(
     fixture
       .pool
       .ledger()
-      .active(&charliebot_core::slot::QuotaBucketKey::Option { option_id: option_of(&fixture).id }, UtcDateTime::now())
+      .active(
+        &charliebot_core::slot::QuotaBucketKey::Option { option_id: option_of(&fixture).id },
+        UtcDateTime::now()
+      )
       .unwrap()
       .is_none(),
     "short token life leaves the option out of the ledger"
   );
   for label in ["short-a", "short-b"] {
-    assert!(refusal.message.contains(label), "the refusal does not name the excluded login {label}");
     assert!(
-      fixture.pool.ledger().active(&account_bucket(label, ALL_MODELS), UtcDateTime::now()).unwrap().is_none(),
+      refusal.message.contains(label),
+      "the refusal does not name the excluded login {label}"
+    );
+    assert!(
+      fixture
+        .pool
+        .ledger()
+        .active(&account_bucket(label, ALL_MODELS), UtcDateTime::now())
+        .unwrap()
+        .is_none(),
       "short token life leaves {label} out of the ledger"
     );
   }
-  assert!(refusal.message.contains(&clock_of(expires_at)), "the refusal does not state the token's expiry");
-  assert!(!refusal.message.contains("quota"), "a refusal without a spent quota names no quota reset");
+  assert!(
+    refusal.message.contains(&clock_of(expires_at)),
+    "the refusal does not state the token's expiry"
+  );
+  assert!(
+    !refusal.message.contains("quota"),
+    "a refusal without a spent quota names no quota reset"
+  );
 }
 
 #[tokio::test]
@@ -410,7 +471,11 @@ async fn a_keyed_task_with_only_short_logins_stays_token_short_when_a_short_logi
 
   assert_eq!(refusal.failure, MemberFailure::TokenShort);
   assert_eq!(refusal.resets_at, None);
-  assert!(!refusal.message.contains("quota"), "token life alone excluded every login: {}", refusal.message);
+  assert!(
+    !refusal.message.contains("quota"),
+    "token life alone excluded every login: {}",
+    refusal.message
+  );
   assert!(!refusal.message.contains(&clock_of(short_a_reset)), "{}", refusal.message);
 }
 
@@ -433,8 +498,14 @@ async fn a_keyed_task_held_out_by_a_spent_quota_alone_names_no_token_life() {
 
   assert_eq!(refusal.failure, MemberFailure::Quota);
   assert_eq!(refusal.resets_at.map(|at| at.into_inner().unix_timestamp()), Some(now + 7200));
-  assert!(refusal.message.contains(&clock_of(now + 7200)), "the refusal does not state the quota reset");
-  assert!(!refusal.message.contains("access-token life"), "no login is short, so token life is not named");
+  assert!(
+    refusal.message.contains(&clock_of(now + 7200)),
+    "the refusal does not state the quota reset"
+  );
+  assert!(
+    !refusal.message.contains("access-token life"),
+    "no login is short, so token life is not named"
+  );
 }
 
 /// Credentials whose access token lives longer than a keyed round needs.
@@ -473,7 +544,10 @@ async fn a_keyed_task_keeps_its_held_conversation_on_the_pooled_path() {
   keyed.session_meta.lock().unwrap().task = Some(keyed_task());
   let launch = bound(&fixture).place(&keyed).await.unwrap();
   assert_eq!(launch.resume_id.as_deref(), Some(held));
-  assert!(launch.account_label.is_some(), "the keyed task picks its login by the ordinary pool choice");
+  assert!(
+    launch.account_label.is_some(),
+    "the keyed task picks its login by the ordinary pool choice"
+  );
 }
 
 /// A task that returns to the login holding its transcript registers a handle there.
@@ -512,7 +586,10 @@ fn a_keyed_run_keeps_its_held_conversation_on_the_plain_path() {
 
   // A keyed run keeps the id: its transcript is on the improve host, so no local search decides.
   ctx.session_meta.lock().unwrap().task = Some(keyed_task());
-  assert_eq!(ClaudeCliLifecycle.checked_resume_id_for(&ctx, &config_dir).unwrap().as_deref(), Some(held));
+  assert_eq!(
+    ClaudeCliLifecycle.checked_resume_id_for(&ctx, &config_dir).unwrap().as_deref(),
+    Some(held)
+  );
 }
 
 /// A pool of the login a round starts on, `current`, and a login `fresh` with no reading yet.
@@ -539,13 +616,16 @@ fn current_launch(
     label: "current".to_string(),
     config_dir: current.display().to_string(),
   };
-  let launch = lifecycle.pooled_launch(&ctx, placed(fixture, &ctx, account), None, None, 0, HashSet::new()).unwrap();
+  let launch = lifecycle
+    .pooled_launch(&ctx, placed(fixture, &ctx, account), None, None, 0, HashSet::new())
+    .unwrap();
   (ctx, launch)
 }
 
 /// A rate-limit event for the round's login: a window at `utilization`, resetting in 2030.
 fn rate_limit(status: &str, utilization: f64) -> Value {
-  let reset = UtcDateTime::parse("2030-01-01T00:00:00Z").unwrap().into_inner().unix_timestamp() as f64;
+  let reset =
+    UtcDateTime::parse("2030-01-01T00:00:00Z").unwrap().into_inner().unix_timestamp() as f64;
   json!({
     "type": "rate_limit_event",
     "rate_limit_info": {
@@ -585,10 +665,14 @@ async fn a_keyed_round_at_the_warning_line_is_not_relayed() {
   let (ctx, launch) = current_launch(&lifecycle, &fixture, &current, true);
   let mut watch = lifecycle.watch(&ctx, &launch).expect("a pooled launch has a watch");
 
-  assert!(!watch.observe(&rate_limit("allowed_warning", 0.97)), "the keyed watch arms no warning relay");
+  assert!(
+    !watch.observe(&rate_limit("allowed_warning", 0.97)),
+    "the keyed watch arms no warning relay"
+  );
   assert!(!watch.observe(&tool_result()), "the keyed round is not stopped at its next tool result");
   assert!(!watch.wants_next(0, ""), "the keyed round starts no relay after it exits");
-  let reading = claude_accounts::latest_reading(&state, "current", None, None).expect("the watch records the reading");
+  let reading = claude_accounts::latest_reading(&state, "current", None, None)
+    .expect("the watch records the reading");
   assert_eq!(reading.utilization, 0.97);
 }
 
@@ -601,7 +685,10 @@ async fn a_warning_relay_stays_on_its_login_when_its_option_has_no_other_login()
   let mut watch = lifecycle.watch(&ctx, &launch).expect("a pooled launch has a watch");
 
   assert!(!watch.observe(&rate_limit("allowed_warning", 0.97)));
-  assert!(!watch.observe(&tool_result()), "a warning relay has no other login of the option to move to");
+  assert!(
+    !watch.observe(&tool_result()),
+    "a warning relay has no other login of the option to move to"
+  );
   assert!(!watch.wants_next(1, ""));
 }
 
@@ -621,7 +708,10 @@ async fn a_keyed_round_rejected_on_quota_ends_with_the_pool_reset() {
   };
 
   assert_eq!(refusal.failure, MemberFailure::Quota);
-  assert_eq!(refusal.resets_at.map(|value| value.to_str()).as_deref(), Some("2030-01-01T00:00:00Z"));
+  assert_eq!(
+    refusal.resets_at.map(|value| value.to_str()).as_deref(),
+    Some("2030-01-01T00:00:00Z")
+  );
   assert!(refusal.failure.fails_over(), "the pool moves the round to its next member");
 }
 
@@ -645,7 +735,12 @@ async fn a_keyed_round_whose_login_is_lost_ends_as_a_token_shortage() {
   assert!(refusal.failure.fails_over(), "the pool moves the round to its next member");
   assert!(!refusal.failure.records_out(), "a token shortage records no member out");
   assert!(
-    fixture.pool.ledger().active(&account_bucket("current", ALL_MODELS), UtcDateTime::now()).unwrap().is_none(),
+    fixture
+      .pool
+      .ledger()
+      .active(&account_bucket("current", ALL_MODELS), UtcDateTime::now())
+      .unwrap()
+      .is_none(),
     "the forwarded copy failed, not the local login, so the login holds no cooldown"
   );
 }
@@ -664,18 +759,26 @@ async fn only_a_successful_labeled_turn_retires_old_transcript_copies() {
     fs::write(path, "synthetic transcript").unwrap();
   }
   let lifecycle = bound(&fixture);
-  let successful_turn = context(cfg.clone(), LaunchKind::Turn, Some("a"), None, Some(Arc::new(Vec::new)));
+  let successful_turn =
+    context(cfg.clone(), LaunchKind::Turn, Some("a"), None, Some(Arc::new(Vec::new)));
   lifecycle.after_round(&successful_turn, Some("session-id"), true).await.unwrap();
-  assert_eq!(dirs.iter().filter(|dir| dir.join("projects/cwd/session-id.jsonl").exists()).count(), 2);
+  assert_eq!(
+    dirs.iter().filter(|dir| dir.join("projects/cwd/session-id.jsonl").exists()).count(),
+    2
+  );
 
   for dir in &dirs {
     fs::write(dir.join("projects/cwd/session-id.jsonl"), "restored transcript").unwrap();
   }
-  let failed_turn = context(cfg.clone(), LaunchKind::Turn, Some("a"), None, Some(Arc::new(Vec::new)));
+  let failed_turn =
+    context(cfg.clone(), LaunchKind::Turn, Some("a"), None, Some(Arc::new(Vec::new)));
   lifecycle.after_round(&failed_turn, Some("session-id"), false).await.unwrap();
   let task = context(cfg, LaunchKind::Task, Some("a"), None, None);
   lifecycle.after_round(&task, Some("session-id"), true).await.unwrap();
-  assert_eq!(dirs.iter().filter(|dir| dir.join("projects/cwd/session-id.jsonl").exists()).count(), 3);
+  assert_eq!(
+    dirs.iter().filter(|dir| dir.join("projects/cwd/session-id.jsonl").exists()).count(),
+    3
+  );
 }
 
 #[test]
@@ -744,7 +847,8 @@ async fn place_waits_for_a_running_idle_compaction_before_it_starts_the_turn() {
     false,
     run,
   ));
-  let compaction = idle.fire_at(session_id, UtcDateTime::now()).unwrap().expect("every idle condition holds");
+  let compaction =
+    idle.fire_at(session_id, UtcDateTime::now()).unwrap().expect("every idle condition holds");
   started.notified().await;
 
   let placed = tokio::spawn(async move { bound(&fixture).place(&ctx).await });
@@ -767,14 +871,24 @@ fn pooled_relay_turn_uses_the_same_midturn_launch_arguments() {
   let fixture = owners(&root.path().join("home"), &[("a", &account_dir)]);
   let cfg = Arc::clone(&fixture.cfg);
   let ctx = context(cfg.clone(), LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
-  let account =
-    charliebot_core::accounts::ClaudeAccount { label: "a".to_string(), config_dir: account_dir.display().to_string() };
+  let account = charliebot_core::accounts::ClaudeAccount {
+    label: "a".to_string(),
+    config_dir: account_dir.display().to_string(),
+  };
   let lifecycle = bound(&fixture);
 
-  let first =
-    lifecycle.pooled_launch(&ctx, placed(&fixture, &ctx, account.clone()), None, None, 0, HashSet::new()).unwrap();
+  let first = lifecycle
+    .pooled_launch(&ctx, placed(&fixture, &ctx, account.clone()), None, None, 0, HashSet::new())
+    .unwrap();
   let relay = lifecycle
-    .pooled_launch(&ctx, placed(&fixture, &ctx, account), None, Some("continue".to_string()), 1, HashSet::new())
+    .pooled_launch(
+      &ctx,
+      placed(&fixture, &ctx, account),
+      None,
+      Some("continue".to_string()),
+      1,
+      HashSet::new(),
+    )
     .unwrap();
 
   assert_eq!(first.backend_kwargs["midturn_delivery"], json!(true));
@@ -820,14 +934,23 @@ async fn thread_turn_takes_the_stream_json_input_path_like_a_web_turn() {
     let fixture = owners(&root.path().join("home"), &[]);
     let cfg = Arc::clone(&fixture.cfg);
     let ctx = context(cfg.clone(), LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
-    let mut meta = charliebot_store::metadata::SessionMetadata::new("s1", "thread", TaskProfile::Manager);
+    let mut meta =
+      charliebot_store::metadata::SessionMetadata::new("s1", "thread", TaskProfile::Manager);
     meta.extra.insert(field.to_string(), origin);
     *ctx.session_meta.lock().expect("launch metadata mutex is not poisoned") = meta.clone();
     let lifecycle = bound(&fixture);
 
     let launch = lifecycle.place(&ctx).await.unwrap();
-    assert_eq!(launch.backend_kwargs["midturn_delivery"], json!(true), "{field}: the thread turn is gated");
-    assert_eq!(launch.backend_kwargs["midturn_run_id"], json!(ctx.run_id.clone().unwrap()), "{field}");
+    assert_eq!(
+      launch.backend_kwargs["midturn_delivery"],
+      json!(true),
+      "{field}: the thread turn is gated"
+    );
+    assert_eq!(
+      launch.backend_kwargs["midturn_run_id"],
+      json!(ctx.run_id.clone().unwrap()),
+      "{field}"
+    );
     let backend = default_backend(LaunchArgs {
       cgroup_session_id: Some(meta.id.clone()),
       backend_kwargs: launch.backend_kwargs.clone(),

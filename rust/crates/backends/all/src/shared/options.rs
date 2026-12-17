@@ -59,14 +59,20 @@ mod tests {
   fn a_flag_defaults_when_absent_and_refuses_anything_but_a_boolean() {
     assert_eq!(flag(&fixture_fields(""), "t", "f", true), Ok(true));
     assert_eq!(flag(&fixture_fields("f: false\n"), "t", "f", true), Ok(false));
-    assert_eq!(flag(&fixture_fields("f: null\n"), "t", "f", true).unwrap_err(), "t option f must be a boolean");
+    assert_eq!(
+      flag(&fixture_fields("f: null\n"), "t", "f", true).unwrap_err(),
+      "t option f must be a boolean"
+    );
   }
 
   #[test]
   fn a_required_text_names_its_type_and_field_when_refused() {
     assert_eq!(required_text(&fixture_fields("f: x\n"), "t", "f"), Ok("x".to_string()));
     assert_eq!(required_text(&fixture_fields(""), "t", "f").unwrap_err(), "t option f is required");
-    assert_eq!(required_text(&fixture_fields("f: 3\n"), "t", "f").unwrap_err(), "t option f must be a string");
+    assert_eq!(
+      required_text(&fixture_fields("f: 3\n"), "t", "f").unwrap_err(),
+      "t option f must be a string"
+    );
   }
 
   #[test]

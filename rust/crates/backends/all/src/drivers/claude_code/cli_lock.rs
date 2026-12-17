@@ -65,7 +65,10 @@ struct Identity {
 
 impl Identity {
   fn of(meta: &fs::Metadata) -> anyhow::Result<Self> {
-    Ok(Self { ino: meta.ino(), modified: meta.modified().context("reading the lock directory's time")? })
+    Ok(Self {
+      ino: meta.ino(),
+      modified: meta.modified().context("reading the lock directory's time")?,
+    })
   }
 }
 
@@ -79,7 +82,9 @@ impl CliLock {
     }
     match fs::create_dir(&dir) {
       Ok(()) => {}
-      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(Take::Refused(LOCK_HELD.to_string())),
+      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+        return Ok(Take::Refused(LOCK_HELD.to_string()));
+      }
       Err(error) => return Err(error).with_context(|| format!("locking {}", dir.display())),
     }
     // Built before the owner write, so a failed write still drops the lock directory this process created.
@@ -139,14 +144,22 @@ fn keeps_lock(meta: &fs::Metadata, owner: Option<&str>) -> anyhow::Result<Option
     Err(error) => return Ok(Some(format!("the CLI lock's owner record is unreadable: {error}"))),
   };
   if record.pid_domain != pid_domain()? {
-    return Ok(Some(format!("the CLI lock's owner runs in another process namespace ({})", record.pid_domain)));
+    return Ok(Some(format!(
+      "the CLI lock's owner runs in another process namespace ({})",
+      record.pid_domain
+    )));
   }
   Ok(is_alive(record.pid, &record.proc_start)?.then(|| LOCK_HELD.to_string()))
 }
 
 /// Moves the lock directory and its owner record to private names, checks that they are the ones judged, and removes
 /// them. `false` when a live process had taken the lock in between; whatever was moved is put back.
-fn move_aside(dir: &Path, owner: &Path, identity: &Identity, expected: Option<&str>) -> anyhow::Result<bool> {
+fn move_aside(
+  dir: &Path,
+  owner: &Path,
+  identity: &Identity,
+  expected: Option<&str>,
+) -> anyhow::Result<bool> {
   let moved_dir = tombstone(dir);
   match move_no_replace(dir, &moved_dir) {
     Ok(()) => {}
@@ -154,7 +167,8 @@ fn move_aside(dir: &Path, owner: &Path, identity: &Identity, expected: Option<&s
     Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
     Err(error) => return Err(error).with_context(|| format!("moving {}", dir.display())),
   }
-  let moved = fs::metadata(&moved_dir).with_context(|| format!("reading {}", moved_dir.display()))?;
+  let moved =
+    fs::metadata(&moved_dir).with_context(|| format!("reading {}", moved_dir.display()))?;
   if Identity::of(&moved)? != *identity {
     restore(&moved_dir, dir)?;
     return Ok(false);
@@ -164,7 +178,8 @@ fn move_aside(dir: &Path, owner: &Path, identity: &Identity, expected: Option<&s
     Ok(()) => {
       let actual = read_owner(&moved_owner)?;
       if actual.as_deref() == expected {
-        fs::remove_file(&moved_owner).with_context(|| format!("removing {}", moved_owner.display()))?;
+        fs::remove_file(&moved_owner)
+          .with_context(|| format!("removing {}", moved_owner.display()))?;
         true
       } else {
         restore(&moved_owner, owner)?;
@@ -182,7 +197,8 @@ fn move_aside(dir: &Path, owner: &Path, identity: &Identity, expected: Option<&s
 
 /// Puts a moved entry back at `original`. The move fails rather than replace an entry a live process made there.
 fn restore(moved: &Path, original: &Path) -> anyhow::Result<()> {
-  move_no_replace(moved, original).with_context(|| format!("restoring {} from {}", original.display(), moved.display()))
+  move_no_replace(moved, original)
+    .with_context(|| format!("restoring {} from {}", original.display(), moved.display()))
 }
 
 /// A private name beside `path` for an entry a reclaim moves aside. It is unique to this process and moment.
@@ -198,13 +214,21 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
   let to = path_cstring(to)?;
   // SAFETY: both paths are NUL-terminated strings that outlive the call, and AT_FDCWD makes them relative to the
   // working directory, as the path arguments already are.
-  let status =
-    unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+  let status = unsafe {
+    libc::renameat2(
+      libc::AT_FDCWD,
+      from.as_ptr(),
+      libc::AT_FDCWD,
+      to.as_ptr(),
+      libc::RENAME_NOREPLACE,
+    )
+  };
   if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn path_cstring(path: &Path) -> io::Result<CString> {
-  CString::new(path.as_os_str().as_bytes()).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+  CString::new(path.as_os_str().as_bytes())
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
 }
 
 fn read_owner(owner: &Path) -> anyhow::Result<Option<String>> {
@@ -254,8 +278,8 @@ fn stat_fields(pid: u32) -> anyhow::Result<Option<StatFields>> {
     Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("reading the stat of process {pid}")),
   };
-  let fields =
-    proc_identity::parse_stat_fields(&text).map_err(|error| anyhow::anyhow!("the stat of process {pid} {error}"))?;
+  let fields = proc_identity::parse_stat_fields(&text)
+    .map_err(|error| anyhow::anyhow!("the stat of process {pid} {error}"))?;
   Ok(Some(fields))
 }
 

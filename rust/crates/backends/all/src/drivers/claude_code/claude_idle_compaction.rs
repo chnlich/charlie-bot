@@ -21,13 +21,15 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use super::claude_idle_run::{
-  BusyFn, IdleRunSpec, ReservationSlot, RunFn, busy_check, candidate_reservation, compaction_run, compaction_runner,
+  BusyFn, IdleRunSpec, ReservationSlot, RunFn, busy_check, candidate_reservation, compaction_run,
+  compaction_runner,
 };
 use super::{claude_accounts, claude_idle_backend, claude_metadata, login_dirs};
 
 pub const IDLE_DELAY: Duration = Duration::from_secs(54 * 60);
 
-pub type InspectFn = Arc<dyn Fn(UtcDateTime) -> anyhow::Result<Option<IdleCandidate>> + Send + Sync>;
+pub type InspectFn =
+  Arc<dyn Fn(UtcDateTime) -> anyhow::Result<Option<IdleCandidate>> + Send + Sync>;
 
 /// Facts used by the idle-compaction decision.
 #[derive(Clone, Debug)]
@@ -101,7 +103,8 @@ impl IdleCompaction {
 
   /// Replace any timer for this session and schedule it for the supplied request time plus `IDLE_DELAY`.
   pub fn arm(&self, input: IdleTimerInput) {
-    let remaining = input.armed_at.into_inner() + time::Duration::seconds(IDLE_DELAY.as_secs() as i64)
+    let remaining = input.armed_at.into_inner()
+      + time::Duration::seconds(IDLE_DELAY.as_secs() as i64)
       - UtcDateTime::now().into_inner();
     let delay = Duration::from_nanos(remaining.whole_nanoseconds().max(0) as u64);
     self.arm_after(input, delay);
@@ -140,15 +143,23 @@ impl IdleCompaction {
 
   /// Disarm a pending timer. A running compaction keeps going.
   pub fn disarm(&self, session_id: &str) {
-    if let Some(timer) =
-      self.state.lock().expect("idle compaction state mutex is not poisoned").timers.remove(session_id)
+    if let Some(timer) = self
+      .state
+      .lock()
+      .expect("idle compaction state mutex is not poisoned")
+      .timers
+      .remove(session_id)
     {
       timer.task.abort();
     }
   }
 
   /// Evaluate a timer at a supplied instant. Return the spawned compaction when it qualifies.
-  pub fn fire_at(&self, session_id: &str, now: UtcDateTime) -> anyhow::Result<Option<JoinHandle<()>>> {
+  pub fn fire_at(
+    &self,
+    session_id: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<JoinHandle<()>>> {
     self.fire_at_inner(session_id, now, false)
   }
 
@@ -221,7 +232,12 @@ impl IdleCompaction {
   }
 
   /// Drops the running entry of a candidate that did not start, and tells any settle that waited for it that it ended.
-  fn end_unstarted(&self, session_id: &str, run_id: u64, done: &watch::Sender<Option<Result<(), String>>>) {
+  fn end_unstarted(
+    &self,
+    session_id: &str,
+    run_id: u64,
+    done: &watch::Sender<Option<Result<(), String>>>,
+  ) {
     {
       let mut state = self.state.lock().expect("idle compaction state mutex is not poisoned");
       if state.running.get(session_id).is_some_and(|running| running.id == run_id) {
@@ -245,7 +261,8 @@ impl IdleCompaction {
     else {
       return Ok(());
     };
-    let finished = done.wait_for(Option::is_some).await.context("waiting for idle compaction to finish")?;
+    let finished =
+      done.wait_for(Option::is_some).await.context("waiting for idle compaction to finish")?;
     let outcome = finished.clone().expect("wait_for returns once the compaction has an outcome");
     outcome.map_err(|message| anyhow::anyhow!(message))
   }
@@ -259,11 +276,21 @@ impl IdleCompaction {
   }
 
   pub fn has_timer(&self, session_id: &str) -> bool {
-    self.state.lock().expect("idle compaction state mutex is not poisoned").timers.contains_key(session_id)
+    self
+      .state
+      .lock()
+      .expect("idle compaction state mutex is not poisoned")
+      .timers
+      .contains_key(session_id)
   }
 
   pub fn is_running(&self, session_id: &str) -> bool {
-    self.state.lock().expect("idle compaction state mutex is not poisoned").running.contains_key(session_id)
+    self
+      .state
+      .lock()
+      .expect("idle compaction state mutex is not poisoned")
+      .running
+      .contains_key(session_id)
   }
 
   /// The abort handle of the session's pending timer, for a test that checks the timer was cancelled.
@@ -290,7 +317,9 @@ pub fn should_compact(facts: &IdleFacts, idle_tokens: u64, now: UtcDateTime) -> 
     && facts.armed_at == Some(last_request_at)
     && now.into_inner() - last_request_at.into_inner() < time::Duration::hours(1)
     && !facts.compacted_after_request
-    && facts.context_tokens.is_some_and(|tokens| u64::try_from(tokens).is_ok_and(|tokens| tokens >= idle_tokens))
+    && facts
+      .context_tokens
+      .is_some_and(|tokens| u64::try_from(tokens).is_ok_and(|tokens| tokens >= idle_tokens))
     && facts.resume_id.as_ref().is_some_and(|value| !value.is_empty())
     && facts.transcript_present
 }
@@ -308,7 +337,10 @@ pub fn account_for_session(
   if claude_accounts::is_pooled(option, cfg) {
     return Ok(None);
   }
-  Ok(Some(ClaudeAccount { label: "default".to_string(), config_dir: default_dir.to_string_lossy().into_owned() }))
+  Ok(Some(ClaudeAccount {
+    label: "default".to_string(),
+    config_dir: default_dir.to_string_lossy().into_owned(),
+  }))
 }
 
 /// Arm the session's idle compaction after a master round (`claude_idle_compaction.arm`).
@@ -360,7 +392,8 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
       let Some(metadata) = inspect_features.store.read_metadata_fresh(&inspect_session_id)? else {
         return Ok(None);
       };
-      let current_cfg = inspect_features.config.get().context("loading config.yaml for idle Claude compaction")?;
+      let current_cfg =
+        inspect_features.config.get().context("loading config.yaml for idle Claude compaction")?;
       let (context_tokens, last_request_at) = inspect_context_state(&metadata)?;
       let compacted_after_request = if let Some(last_request_at) = last_request_at {
         // The scan of the cached history runs in `block_in_place`, so its blocking reads do not stall other tasks.
@@ -372,25 +405,30 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
             .iter()
             .rev()
             .find(|event| {
-              event.get("type").and_then(CompactValue::as_str) == Some(event_types::CONTEXT_COMPACTED)
+              event.get("type").and_then(CompactValue::as_str)
+                == Some(event_types::CONTEXT_COMPACTED)
                 && event.get("timestamp").and_then(CompactValue::as_str).is_some()
             })
             .and_then(|event| event.get("timestamp"))
             .and_then(CompactValue::as_str)
             .map(UtcDateTime::parse)
             .transpose()?;
-          Ok::<_, anyhow::Error>(newest_compaction.is_some_and(|timestamp| timestamp > last_request_at))
+          Ok::<_, anyhow::Error>(
+            newest_compaction.is_some_and(|timestamp| timestamp > last_request_at),
+          )
         })?
       } else {
         false
       };
       let account_label = claude_metadata::account_of(&metadata);
       let default_dir = login_dirs::claude_config_dir()?;
-      let account = account_for_session(&current_cfg, &inspect_option, account_label.as_deref(), &default_dir)?;
+      let account =
+        account_for_session(&current_cfg, &inspect_option, account_label.as_deref(), &default_dir)?;
       let resume_id = metadata.cc_session_id.clone();
       let transcript_present = match account.as_ref().zip(resume_id.as_deref()) {
         Some((account, resume_id)) => {
-          !claude_accounts::transcript_matches(Path::new(&account.config_dir), resume_id)?.is_empty()
+          !claude_accounts::transcript_matches(Path::new(&account.config_dir), resume_id)?
+            .is_empty()
         }
         None => false,
       };
@@ -426,7 +464,11 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
         gate: Arc::clone(&inspect_gate),
         reserved: candidate_reservation(&inspect_reservation_slot),
       });
-      Ok(Some(IdleCandidate { facts, idle_tokens: current_cfg.accounts.claude_compaction.idle_tokens, run }))
+      Ok(Some(IdleCandidate {
+        facts,
+        idle_tokens: current_cfg.accounts.claude_compaction.idle_tokens,
+        run,
+      }))
     });
     let is_busy = busy_check(gate, reservation_slot);
     idle.arm(IdleTimerInput { session_id, armed_at, inspect, is_busy });
@@ -447,7 +489,11 @@ pub(crate) mod test_support {
   }
 
   /// A timer whose fire reads no candidate and whose busy check reads idle.
-  pub fn timer_input(session_id: &str, armed_at: UtcDateTime, inspect: InspectFn) -> IdleTimerInput {
+  pub fn timer_input(
+    session_id: &str,
+    armed_at: UtcDateTime,
+    inspect: InspectFn,
+  ) -> IdleTimerInput {
     IdleTimerInput {
       session_id: session_id.to_string(),
       armed_at,
@@ -457,10 +503,19 @@ pub(crate) mod test_support {
   }
 
   /// A timer whose fire reads `facts` and starts `run` when every idle condition holds.
-  pub fn candidate_input(session_id: &str, facts: IdleFacts, busy: bool, run: RunFn) -> IdleTimerInput {
+  pub fn candidate_input(
+    session_id: &str,
+    facts: IdleFacts,
+    busy: bool,
+    run: RunFn,
+  ) -> IdleTimerInput {
     let armed_at = facts.armed_at.expect("a candidate's facts name the armed request");
     let inspect = Arc::new(move |_: UtcDateTime| -> anyhow::Result<Option<IdleCandidate>> {
-      Ok(Some(IdleCandidate { facts: facts.clone(), idle_tokens: IDLE_TOKENS, run: Arc::clone(&run) }))
+      Ok(Some(IdleCandidate {
+        facts: facts.clone(),
+        idle_tokens: IDLE_TOKENS,
+        run: Arc::clone(&run),
+      }))
     });
     IdleTimerInput {
       session_id: session_id.to_string(),
@@ -575,7 +630,9 @@ mod tests {
     std::fs::write(home.join("config.yaml"), body).unwrap();
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("backends.claude_code", |hooks| crate::drivers::claude_code::register(hooks).map(|_| ()))
+      .install_package("backends.claude_code", |hooks| {
+        crate::drivers::claude_code::register(hooks).map(|_| ())
+      })
       .unwrap();
     let cfg = registry.load_config(&home).unwrap();
     (Arc::new(registry), cfg)
@@ -624,9 +681,16 @@ mod tests {
   async fn a_second_arm_keeps_one_timer_and_replaces_the_first() {
     let idle = IdleCompaction::new();
     let runs = Arc::new(AtomicUsize::new(0));
-    idle.arm_for_test(input(base_facts(), false, Arc::clone(&runs), None, None), Duration::from_millis(10)).await;
+    idle
+      .arm_for_test(
+        input(base_facts(), false, Arc::clone(&runs), None, None),
+        Duration::from_millis(10),
+      )
+      .await;
     let first_task = idle.timer_abort_handle(SESSION_ID).expect("the first arm leaves a timer");
-    idle.arm_for_test(input(base_facts(), false, runs.clone(), None, None), Duration::from_secs(3600)).await;
+    idle
+      .arm_for_test(input(base_facts(), false, runs.clone(), None, None), Duration::from_secs(3600))
+      .await;
     tokio::task::yield_now().await;
 
     assert_eq!(idle.timer_count(), 1);
@@ -661,9 +725,15 @@ mod tests {
     let release = Arc::new(tokio::sync::Notify::new());
     let run = gated_run(Arc::clone(&release), fail_after_release);
     idle
-      .arm_for_test(test_support::candidate_input(SESSION_ID, base_facts(), false, run), Duration::from_secs(3600))
+      .arm_for_test(
+        test_support::candidate_input(SESSION_ID, base_facts(), false, run),
+        Duration::from_secs(3600),
+      )
       .await;
-    let compaction = idle.fire_at(SESSION_ID, at("2026-09-06T19:55:00Z")).unwrap().expect("all idle conditions hold");
+    let compaction = idle
+      .fire_at(SESSION_ID, at("2026-09-06T19:55:00Z"))
+      .unwrap()
+      .expect("all idle conditions hold");
     let waiting_idle = idle.clone();
     let turn = tokio::spawn(async move { waiting_idle.settle_for_turn(SESSION_ID).await });
     tokio::task::yield_now().await;
@@ -674,7 +744,9 @@ mod tests {
     compaction.await.unwrap();
 
     assert!(
-      settled.as_ref().is_err_and(|error| format!("{error:#}").contains("synthetic compaction failure")),
+      settled
+        .as_ref()
+        .is_err_and(|error| format!("{error:#}").contains("synthetic compaction failure")),
       "the waiting turn ends with the compaction's error: {settled:?}"
     );
     assert!(!idle.is_running(SESSION_ID));
@@ -688,9 +760,15 @@ mod tests {
     let release = Arc::new(tokio::sync::Notify::new());
     let run = gated_run(Arc::clone(&release), panic_after_release);
     idle
-      .arm_for_test(test_support::candidate_input(SESSION_ID, base_facts(), false, run), Duration::from_secs(3600))
+      .arm_for_test(
+        test_support::candidate_input(SESSION_ID, base_facts(), false, run),
+        Duration::from_secs(3600),
+      )
       .await;
-    let compaction = idle.fire_at(SESSION_ID, at("2026-09-06T19:55:00Z")).unwrap().expect("all idle conditions hold");
+    let compaction = idle
+      .fire_at(SESSION_ID, at("2026-09-06T19:55:00Z"))
+      .unwrap()
+      .expect("all idle conditions hold");
     let waiting_idle = idle.clone();
     let turn = tokio::spawn(async move { waiting_idle.settle_for_turn(SESSION_ID).await });
     tokio::task::yield_now().await;
@@ -713,7 +791,12 @@ mod tests {
   async fn a_queued_turn_makes_the_idle_trigger_skip() {
     let idle = IdleCompaction::new();
     let runs = Arc::new(AtomicUsize::new(0));
-    idle.arm_for_test(input(base_facts(), true, Arc::clone(&runs), None, None), Duration::from_secs(3600)).await;
+    idle
+      .arm_for_test(
+        input(base_facts(), true, Arc::clone(&runs), None, None),
+        Duration::from_secs(3600),
+      )
+      .await;
 
     assert!(idle.fire_at(SESSION_ID, at("2026-09-06T19:55:00Z")).unwrap().is_none());
     assert_eq!(runs.load(Ordering::SeqCst), 0);
@@ -819,10 +902,15 @@ mod tests {
       panic!("one SessionStart entry");
     };
     assert_eq!(session_start["matcher"], "compact");
-    let commands: Vec<&str> =
-      session_start["hooks"].as_array().unwrap().iter().map(|hook| hook["command"].as_str().unwrap()).collect();
-    let expected: Vec<String> =
-      (1..=6).map(|slot| format!("charliebot compaction-context --session {SESSION_ID} --slot {slot}")).collect();
+    let commands: Vec<&str> = session_start["hooks"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|hook| hook["command"].as_str().unwrap())
+      .collect();
+    let expected: Vec<String> = (1..=6)
+      .map(|slot| format!("charliebot compaction-context --session {SESSION_ID} --slot {slot}"))
+      .collect();
     assert_eq!(commands, expected);
   }
 }

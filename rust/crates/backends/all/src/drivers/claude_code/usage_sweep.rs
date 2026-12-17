@@ -17,7 +17,9 @@ use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::git::TRASH_DIR_NAME;
 use charliebot_core::timefmt;
-use charliebot_services::usage::{CLAUDE_TRANSCRIPTS_CATEGORY, SWEEP_DIR_SCAN_FAILED_EVENT, SourceSweep, SweepScope};
+use charliebot_services::usage::{
+  CLAUDE_TRANSCRIPTS_CATEGORY, SWEEP_DIR_SCAN_FAILED_EVENT, SourceSweep, SweepScope,
+};
 use charliebot_services::usage_sweep::SweepCounter;
 use regex::Regex;
 use walkdir::WalkDir;
@@ -73,7 +75,9 @@ fn live_worktree_dir_names(cfg: &CharlieBotConfig) -> anyhow::Result<HashSet<Str
     return Ok(HashSet::new());
   }
   let mut names = HashSet::new();
-  for child in fs::read_dir(&worktree_dir).with_context(|| format!("listing {}", worktree_dir.display()))? {
+  for child in
+    fs::read_dir(&worktree_dir).with_context(|| format!("listing {}", worktree_dir.display()))?
+  {
     let child = child.with_context(|| format!("listing {}", worktree_dir.display()))?.path();
     if child.is_dir() && child.file_name() != Some(OsStr::new(TRASH_DIR_NAME)) {
       names.insert(claude_project_dir_name(&child));
@@ -107,8 +111,11 @@ fn newest_mtime(root: &Path) -> Option<f64> {
       }
     }
   }
-  newest
-    .or_else(|| fs::metadata(root).ok().map(|metadata| timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec())))
+  newest.or_else(|| {
+    fs::metadata(root)
+      .ok()
+      .map(|metadata| timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()))
+  })
 }
 
 /// The path a walk error names, for the skip log line.
@@ -179,8 +186,9 @@ fn root_entries(roots: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 fn sorted_children(root: &Path) -> io::Result<Vec<PathBuf>> {
-  let mut children =
-    fs::read_dir(root)?.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()?;
+  let mut children = fs::read_dir(root)?
+    .map(|entry| entry.map(|entry| entry.path()))
+    .collect::<io::Result<Vec<_>>>()?;
   children.sort();
   Ok(children)
 }
@@ -208,10 +216,15 @@ fn delete_project_dir(counter: &mut SweepCounter, path: &Path, dry_run: bool) {
 /// gone is an orphan, deleted once idle past the window. A session directory that still exists keeps its transcripts.
 /// A worktree-encoded directory follows the orphan rule once its worktree is gone. A scoped run touches only the
 /// scoped session's directories.
-fn sweep_transcripts(host: &ClaudeHost, scope: &SweepScope, counter: &mut SweepCounter) -> anyhow::Result<()> {
+fn sweep_transcripts(
+  host: &ClaudeHost,
+  scope: &SweepScope,
+  counter: &mut SweepCounter,
+) -> anyhow::Result<()> {
   let cfg = scope.cfg.as_ref();
   let worktree_prefix = format!("{}-", claude_project_dir_name(Path::new(&cfg.paths.worktree_dir)));
-  let live_worktrees = if scope.session_id.is_none() { live_worktree_dir_names(cfg)? } else { HashSet::new() };
+  let live_worktrees =
+    if scope.session_id.is_none() { live_worktree_dir_names(cfg)? } else { HashSet::new() };
   for entry in root_entries(&claude_projects_roots(host, cfg)) {
     if !entry.is_dir() {
       continue;
@@ -253,7 +266,10 @@ fn sweep_transcripts(host: &ClaudeHost, scope: &SweepScope, counter: &mut SweepC
 pub fn sweep(host: &ClaudeHost, scope: &SweepScope) -> anyhow::Result<SourceSweep> {
   let mut counter = SweepCounter::default();
   sweep_transcripts(host, scope, &mut counter)?;
-  Ok(SourceSweep { categories: vec![counter.category(CLAUDE_TRANSCRIPTS_CATEGORY, UNIT)], freelist: None })
+  Ok(SourceSweep {
+    categories: vec![counter.category(CLAUDE_TRANSCRIPTS_CATEGORY, UNIT)],
+    freelist: None,
+  })
 }
 
 #[cfg(test)]
@@ -273,7 +289,10 @@ mod tests {
   fn encoded_session_ids_need_a_whole_id_and_a_segment_boundary() {
     let id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     assert_eq!(encoded_session_id(&format!("-home-dev-sessions-{id}")), Some(id.to_string()));
-    assert_eq!(encoded_session_id(&format!("-home-dev-sessions-{id}-threads-x")), Some(id.to_string()));
+    assert_eq!(
+      encoded_session_id(&format!("-home-dev-sessions-{id}-threads-x")),
+      Some(id.to_string())
+    );
     assert_eq!(encoded_session_id(&format!("-home-dev-sessions-{id}x")), None);
     assert_eq!(encoded_session_id("-home-dev-workspace-charlie-bot"), None);
     assert_eq!(encoded_session_id(&format!("-sessions-{}", &id[..20])), None);
@@ -320,7 +339,9 @@ mod tests {
   fn sweep_scope(cfg: &Arc<CharlieBotConfig>, facts: &[(&str, bool)], dry_run: bool) -> SweepScope {
     let facts = facts
       .iter()
-      .map(|(id, cold)| (id.to_string(), SessionFacts { id: id.to_string(), cold: *cold, cc_session_id: None }))
+      .map(|(id, cold)| {
+        (id.to_string(), SessionFacts { id: id.to_string(), cold: *cold, cc_session_id: None })
+      })
       .collect::<HashMap<_, _>>();
     SweepScope {
       cfg: Arc::clone(cfg),
@@ -352,7 +373,8 @@ mod tests {
     let cold_thread = project_dir(&projects, &format!("{cold_name}-threads-{TID}"));
     let live = project_dir(&projects, &encoded_session_dir(&cfg, SID_LIVE));
 
-    let result = sweep(&host, &sweep_scope(&cfg, &[(SID_COLD, true), (SID_LIVE, false)], false)).unwrap();
+    let result =
+      sweep(&host, &sweep_scope(&cfg, &[(SID_COLD, true), (SID_LIVE, false)], false)).unwrap();
 
     assert!(!cold.exists());
     assert!(!cold_thread.exists());
@@ -367,14 +389,15 @@ mod tests {
     let (host, cfg) = host_and_config(root.path());
     let projects = host.claude_config_dir.join("projects");
     // Idle past the orphan window, so a rule that matched them would delete them.
-    let user_dirs: Vec<PathBuf> = ["-home-dev", "-home-dev-workspace-charlie-bot", "-tmp-cb-e2e-home-sessions"]
-      .iter()
-      .map(|name| {
-        let dir = project_dir(&projects, name);
-        age(&dir.join("transcript.jsonl"), Duration::from_secs(30 * 86400));
-        dir
-      })
-      .collect();
+    let user_dirs: Vec<PathBuf> =
+      ["-home-dev", "-home-dev-workspace-charlie-bot", "-tmp-cb-e2e-home-sessions"]
+        .iter()
+        .map(|name| {
+          let dir = project_dir(&projects, name);
+          age(&dir.join("transcript.jsonl"), Duration::from_secs(30 * 86400));
+          dir
+        })
+        .collect();
 
     let result = sweep(&host, &sweep_scope(&cfg, &[], false)).unwrap();
 

@@ -30,6 +30,9 @@ impl BackendFactory for GeminiFactory {
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let gemini_bin = resolve_binary(&self.host, "gemini")?;
     let transport_dir = launch.log_dir.clone();
-    Ok(Box::new(CliBackend::new(GeminiBackend::from_launch(gemini_bin, &model, launch), transport_dir)))
+    Ok(Box::new(CliBackend::new(
+      GeminiBackend::from_launch(gemini_bin, &model, launch),
+      transport_dir,
+    )))
   }
 }

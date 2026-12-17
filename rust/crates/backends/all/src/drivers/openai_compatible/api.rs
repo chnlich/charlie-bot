@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle, ReviewImageReads};
+use charliebot_services::backend::{
+  BackendLifecycle, BackendTraits, ResumeStyle, ReviewImageReads,
+};
 use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::drivers::claude_code::USAGE_SOURCE;

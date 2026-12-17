@@ -92,7 +92,8 @@ fn rust_result(case: &Value, cfg: &CharlieBotConfig, registry: &Arc<RuntimeHooks
     backend_kwargs: kwargs,
     manager_turn: false,
   };
-  let backend = backend_types::build_backend(Arc::clone(registry), &option(case), cfg, launch).unwrap().backend;
+  let backend =
+    backend_types::build_backend(Arc::clone(registry), &option(case), cfg, launch).unwrap().backend;
   let argv = backend.build_command(case["prompt"].as_str().unwrap()).unwrap();
   let inherited: Env = case["env"]
     .as_object()
@@ -106,7 +107,8 @@ fn rust_result(case: &Value, cfg: &CharlieBotConfig, registry: &Arc<RuntimeHooks
     .filter(|(name, value)| inherited.get(*name) != Some(*value))
     .map(|(name, value)| (name.clone(), Value::String(value.clone())))
     .collect::<Map<_, _>>();
-  let stdin = backend.stdin_prompt(case["prompt"].as_str().unwrap()).map_or(Value::Null, Value::String);
+  let stdin =
+    backend.stdin_prompt(case["prompt"].as_str().unwrap()).map_or(Value::Null, Value::String);
   let instructions_target =
     backend.instructions_target().map(|(name, event)| json!([name, event])).unwrap_or(Value::Null);
   json!({"argv":argv,"env_delta":env_delta,"stdin":stdin,"instructions_target":instructions_target})
@@ -115,7 +117,8 @@ fn rust_result(case: &Value, cfg: &CharlieBotConfig, registry: &Arc<RuntimeHooks
 fn materialize_paths(value: &mut Value) {
   match value {
     Value::String(text) => {
-      for (placeholder, path) in [("$HOME", "/synthetic/home"), ("$BIN", "/synthetic/bin"), ("$RUN", "/synthetic/run")]
+      for (placeholder, path) in
+        [("$HOME", "/synthetic/home"), ("$BIN", "/synthetic/bin"), ("$RUN", "/synthetic/run")]
       {
         *text = text.replace(placeholder, path);
       }
@@ -131,9 +134,12 @@ fn registered_claude_factory_matches_the_argv_and_env_matrix() {
   let cases = cases();
   let cfg = main_module();
   let mut registry = RuntimeHooks::new();
-  registry.install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ())).unwrap();
+  registry
+    .install_package("backends.claude_code", |hooks| claude_code::register(hooks).map(|_| ()))
+    .unwrap();
   let registry = Arc::new(registry);
-  let expected_rust = cases.iter().map(|case| rust_result(case, &cfg, &registry)).collect::<Vec<_>>();
+  let expected_rust =
+    cases.iter().map(|case| rust_result(case, &cfg, &registry)).collect::<Vec<_>>();
   let fixture: Value = serde_json::from_str(GOLDEN_FIXTURE).unwrap();
   assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
   let mut expected_python = fixture["expected"].clone();

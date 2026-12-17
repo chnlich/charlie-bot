@@ -39,7 +39,12 @@ impl OpenCodeServer {
 
   /// The registration of a control-stream turn for dispatch tests.
   #[cfg(test)]
-  pub fn register(self: &Arc<Self>, session_id: &str, directory: &str, process_id: u32) -> anyhow::Result<Arc<Turn>> {
+  pub fn register(
+    self: &Arc<Self>,
+    session_id: &str,
+    directory: &str,
+    process_id: u32,
+  ) -> anyhow::Result<Arc<Turn>> {
     self.register_inner(session_id, directory, process_id, TurnOrigin::Control)
   }
 
@@ -91,8 +96,9 @@ impl OpenCodeServer {
         && !state.stopping
         && state.process.as_ref().is_some_and(|process| process.alive())
         && !state.adopted;
-      let stop_adopted =
-        no_turns && !state.stopping && state.process.as_ref().is_some_and(|process| process.alive() && process.adopted);
+      let stop_adopted = no_turns
+        && !state.stopping
+        && state.process.as_ref().is_some_and(|process| process.alive() && process.adopted);
       (should_idle, stop_adopted)
     };
     if should_idle {
@@ -112,7 +118,10 @@ impl OpenCodeServer {
   pub async fn interrupt(&self, session_id: &str) -> anyhow::Result<bool> {
     self.add_pending(session_id);
     let result = async {
-      let response = self.client_request(Method::POST, &format!("/api/session/{session_id}/interrupt"))?.send().await?;
+      let response = self
+        .client_request(Method::POST, &format!("/api/session/{session_id}/interrupt"))?
+        .send()
+        .await?;
       let response = response.error_for_status()?;
       let body = response.json::<Value>().await?;
       body
@@ -157,15 +166,22 @@ impl OpenCodeServer {
 
   /// The removal of every shell for this session that belongs to this turn's directory.
   pub async fn delete_shells(&self, session_id: &str, directory: &str) -> anyhow::Result<()> {
-    let response =
-      self.client_request(Method::GET, "/api/shell")?.query(&[("location[directory]", directory)]).send().await?;
+    let response = self
+      .client_request(Method::GET, "/api/shell")?
+      .query(&[("location[directory]", directory)])
+      .send()
+      .await?;
     let body = response.error_for_status()?.json::<Value>().await?;
-    let shells = body.get("data").and_then(Value::as_array).context("opencode shell list has no data array")?;
+    let shells = body
+      .get("data")
+      .and_then(Value::as_array)
+      .context("opencode shell list has no data array")?;
     for shell in shells {
       if shell.pointer("/metadata/sessionID").and_then(Value::as_str) != Some(session_id) {
         continue;
       }
-      let id = shell.get("id").and_then(Value::as_str).context("opencode shell has no string id")?;
+      let id =
+        shell.get("id").and_then(Value::as_str).context("opencode shell has no string id")?;
       self
         .client_request(Method::DELETE, &format!("/api/shell/{id}"))?
         .query(&[("location[directory]", directory)])
@@ -176,7 +192,11 @@ impl OpenCodeServer {
     Ok(())
   }
 
-  pub(crate) fn client_request(&self, method: Method, path: &str) -> anyhow::Result<RequestBuilder> {
+  pub(crate) fn client_request(
+    &self,
+    method: Method,
+    path: &str,
+  ) -> anyhow::Result<RequestBuilder> {
     let process = self.process()?;
     let (client, base_url) = process.client()?;
     Ok(
@@ -203,7 +223,13 @@ impl OpenCodeServer {
     if event_type == protocol::EXECUTION_INTERRUPTED {
       self.settle_one(&session_id);
     }
-    let turn = self.state.lock().expect("opencode server state mutex is not poisoned").turns.get(&session_id).cloned();
+    let turn = self
+      .state
+      .lock()
+      .expect("opencode server state mutex is not poisoned")
+      .turns
+      .get(&session_id)
+      .cloned();
     if let Some(turn) = turn {
       if !turn.origin.relays_events() {
         #[cfg(test)]

@@ -22,7 +22,10 @@ pub fn empty_object() -> &'static Map<String, Value> {
 }
 
 /// The object under `key`: a missing or falsy value reads as an empty object, and any other non-object is an error.
-pub fn object_or_empty<'a>(map: &'a Map<String, Value>, key: &str) -> anyhow::Result<&'a Map<String, Value>> {
+pub fn object_or_empty<'a>(
+  map: &'a Map<String, Value>,
+  key: &str,
+) -> anyhow::Result<&'a Map<String, Value>> {
   match map.get(key) {
     None => Ok(&EMPTY_OBJECT),
     Some(value) if !is_truthy(value) => Ok(&EMPTY_OBJECT),
@@ -36,9 +39,9 @@ pub fn count_or_zero(map: &Map<String, Value>, key: &str) -> anyhow::Result<i64>
   match map.get(key) {
     None => Ok(0),
     Some(value) if !is_truthy(value) => Ok(0),
-    Some(Value::Number(number)) => {
-      number.as_i64().ok_or_else(|| anyhow::anyhow!("codex count {key} must be an integer, got {number}"))
-    }
+    Some(Value::Number(number)) => number
+      .as_i64()
+      .ok_or_else(|| anyhow::anyhow!("codex count {key} must be an integer, got {number}")),
     Some(other) => anyhow::bail!("codex count {key} must be an integer, got {other}"),
   }
 }

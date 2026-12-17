@@ -34,7 +34,11 @@ impl SingleLoginHooks for OpenCodeLogin {
   }
 
   /// A Go model's bucket is the login's Go plan pool. Any other option is held by its own bucket.
-  fn bucket_scope(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<String>> {
+  fn bucket_scope(
+    &self,
+    option: &BackendOption,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<String>> {
     if !self.draws_on_login(option, now)? {
       return Ok(None);
     }
@@ -43,7 +47,11 @@ impl SingleLoginHooks for OpenCodeLogin {
 
   /// The Go plan's windows from the last successful usage response. `None` for an option off the Go plan and before any
   /// read.
-  fn last_reading(&self, option: &BackendOption, _now: UtcDateTime) -> anyhow::Result<Option<PlanReading>> {
+  fn last_reading(
+    &self,
+    option: &BackendOption,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<PlanReading>> {
     let Some((windows, sampled)) = plan_windows(&self.state, option)? else { return Ok(None) };
     Ok(Some(PlanReading { windows, sampled, scope: GO_SCOPE.to_string() }))
   }
@@ -53,7 +61,8 @@ impl SingleLoginHooks for OpenCodeLogin {
 mod tests {
   use charliebot_core::test_support::synthetic_config;
   use charliebot_services::usage::{
-    PANEL_FETCHED_AT, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS,
+    PANEL_FETCHED_AT, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME,
+    PANEL_WINDOWS,
   };
   use serde_json::{Map, json};
 
@@ -100,7 +109,9 @@ mod tests {
     let cfg = synthetic_config("/synthetic/home");
     let provider = empty_provider();
     assert_eq!(
-      provider.accounts_for_option(&cfg, &option("go", GO_MODEL, Some(PoolBilling::Subscription))).unwrap(),
+      provider
+        .accounts_for_option(&cfg, &option("go", GO_MODEL, Some(PoolBilling::Subscription)))
+        .unwrap(),
       [ProviderAccount { label: "main".into(), config_dir: None }]
     );
     let other = option("other", "fakeprov/fake-model", Some(PoolBilling::Subscription));
@@ -116,14 +127,21 @@ mod tests {
     let go = option("go", GO_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(
       provider.quota_buckets(&cfg, &go, Some("main")).unwrap(),
-      [QuotaBucketKey::Account { provider: "opencode".into(), account: "main".into(), scope: "go".into() }]
+      [QuotaBucketKey::Account {
+        provider: "opencode".into(),
+        account: "main".into(),
+        scope: "go".into()
+      }]
     );
     let other = option("other", "fakeprov/fake-model", Some(PoolBilling::Subscription));
     assert_eq!(
       provider.quota_buckets(&cfg, &other, Some("main")).unwrap(),
       [QuotaBucketKey::Option { option_id: "other".into() }]
     );
-    assert_eq!(provider.quota_buckets(&cfg, &go, None).unwrap(), [QuotaBucketKey::Option { option_id: "go".into() }]);
+    assert_eq!(
+      provider.quota_buckets(&cfg, &go, None).unwrap(),
+      [QuotaBucketKey::Option { option_id: "go".into() }]
+    );
   }
 
   #[test]
@@ -131,12 +149,19 @@ mod tests {
     let cfg = synthetic_config("/synthetic/home");
     let provider = provider_with_reading();
     let go = option("go", GO_MODEL, Some(PoolBilling::Subscription));
-    let reading = provider.read_usage(&cfg, &go, "main", at("2026-11-07T10:00:00Z")).unwrap().unwrap();
+    let reading =
+      provider.read_usage(&cfg, &go, "main", at("2026-11-07T10:00:00Z")).unwrap().unwrap();
     assert_eq!(reading.sampled_at, Some(at("2026-11-07T08:00:00Z")));
-    let windows =
-      reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
+    let windows = reading
+      .windows
+      .iter()
+      .map(|window| (window.window_minutes, window.scope.as_str()))
+      .collect::<Vec<_>>();
     assert_eq!(windows, [(Some(300), "go"), (Some(10080), "go"), (None, "go")]);
-    assert!((reading.windows[0].utilization - 0.30).abs() < 1e-12, "the 09:00 five-hour window is dropped");
+    assert!(
+      (reading.windows[0].utilization - 0.30).abs() < 1e-12,
+      "the 09:00 five-hour window is dropped"
+    );
     assert!((reading.windows[2].utilization - 0.20).abs() < 1e-12);
     assert!(reading.credentials_present);
     assert_eq!(reading.token_ttl_seconds, None);
@@ -159,7 +184,10 @@ mod tests {
   fn a_provider_with_no_usage_response_has_no_usage_reading() {
     let cfg = synthetic_config("/synthetic/home");
     let go = option("go", GO_MODEL, Some(PoolBilling::Subscription));
-    assert_eq!(empty_provider().read_usage(&cfg, &go, "main", at("2026-11-07T10:00:00Z")).unwrap(), None);
+    assert_eq!(
+      empty_provider().read_usage(&cfg, &go, "main", at("2026-11-07T10:00:00Z")).unwrap(),
+      None
+    );
   }
 
   #[test]

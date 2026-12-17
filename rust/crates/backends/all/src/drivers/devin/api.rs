@@ -55,7 +55,9 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       factory: Arc::new(DevinFactory::new(host)),
       lifecycle: None,
       translate_fallback: false,
-      account_provider: Some(Arc::new(SingleLoginProvider::new(DevinLogin::new(Arc::clone(&state))))),
+      account_provider: Some(Arc::new(SingleLoginProvider::new(DevinLogin::new(Arc::clone(
+        &state,
+      ))))),
       usage_resolver: None,
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,

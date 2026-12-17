@@ -52,18 +52,29 @@ mod tests {
   #[test]
   fn each_constructor_check_names_its_missing_input() {
     let url = "http://localhost:8000/proxy";
-    let message = |result: anyhow::Result<AnthropicEndpointBackend>| format!("{:#}", result.err().unwrap());
+    let message =
+      |result: anyhow::Result<AnthropicEndpointBackend>| format!("{:#}", result.err().unwrap());
     let limits = SessionCgroupConfig::disabled();
     assert!(
-      message(backend("", "key", "model", false, None, 8000, LaunchArgs::default(), limits.clone(),))
-        .contains("requires proxy_base_url")
+      message(backend(
+        "",
+        "key",
+        "model",
+        false,
+        None,
+        8000,
+        LaunchArgs::default(),
+        limits.clone(),
+      ))
+      .contains("requires proxy_base_url")
     );
     assert!(
       message(backend(url, "", "model", false, None, 8000, LaunchArgs::default(), limits.clone(),))
         .contains("auth_token")
     );
     assert!(
-      message(backend(url, "key", "", false, None, 8000, LaunchArgs::default(), limits,)).contains("requires a model")
+      message(backend(url, "key", "", false, None, 8000, LaunchArgs::default(), limits,))
+        .contains("requires a model")
     );
   }
 
@@ -80,7 +91,8 @@ mod tests {
       SessionCgroupConfig::disabled(),
     )
     .unwrap();
-    let env = charliebot_services::backend::AgentBackend::prepare_env(&backend, Default::default()).unwrap();
+    let env = charliebot_services::backend::AgentBackend::prepare_env(&backend, Default::default())
+      .unwrap();
     assert_eq!(env["ANTHROPIC_BASE_URL"], "http://localhost:8000/proxy");
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "charliebot-key");
     assert_eq!(env["ANTHROPIC_MODEL"], "nvidia/GLM-5.2-NVFP4");

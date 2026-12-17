@@ -5,8 +5,16 @@ use std::collections::BTreeSet;
 
 /// The tools the check requires in the command's `--disallowed-tools` value: the wake-up tools plus the three
 /// entry points that start work outside CharlieBot (Workflow, SendMessage and RemoteTrigger).
-const REQUIRED: [&str; 8] =
-  ["Monitor", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "Workflow", "SendMessage", "RemoteTrigger"];
+const REQUIRED: [&str; 8] = [
+  "Monitor",
+  "ScheduleWakeup",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "Workflow",
+  "SendMessage",
+  "RemoteTrigger",
+];
 
 /// Smoke-check the Claude Code backend command for headless-unsafe tools. Prints the banner and the
 /// `OK:` line. The error names the missing tools, sorted and comma-separated.
@@ -14,7 +22,8 @@ pub fn setup_step() -> Result<(), String> {
   println!("==> Checking Claude Code backend tools");
   let disallowed = super::base_disallowed_tools()?;
   let disallowed_tools: BTreeSet<&str> = disallowed.split(',').collect();
-  let mut missing: Vec<&str> = REQUIRED.iter().copied().filter(|tool| !disallowed_tools.contains(tool)).collect();
+  let mut missing: Vec<&str> =
+    REQUIRED.iter().copied().filter(|tool| !disallowed_tools.contains(tool)).collect();
   if !missing.is_empty() {
     missing.sort_unstable();
     return Err(format!("missing disallowed tools: {}", missing.join(",")));

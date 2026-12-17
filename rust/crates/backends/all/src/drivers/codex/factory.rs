@@ -60,10 +60,16 @@ mod tests {
     fs::create_dir_all(&on_path).unwrap();
     fs::create_dir_all(&fallback).unwrap();
     fs::write(fallback.join("codex"), "").unwrap();
-    assert_eq!(resolve_binary("codex", &on_path.to_string_lossy(), &fallback).unwrap(), fallback.join("codex"));
+    assert_eq!(
+      resolve_binary("codex", &on_path.to_string_lossy(), &fallback).unwrap(),
+      fallback.join("codex")
+    );
     // resolve_binary checks only that the entry is an executable file, and nothing runs this link.
     symlink("/bin/sh", on_path.join("codex")).unwrap();
-    assert_eq!(resolve_binary("codex", &on_path.to_string_lossy(), &fallback).unwrap(), on_path.join("codex"));
+    assert_eq!(
+      resolve_binary("codex", &on_path.to_string_lossy(), &fallback).unwrap(),
+      on_path.join("codex")
+    );
     assert!(resolve_binary("codex", "", &root.path().join("missing")).is_err());
   }
 }

@@ -88,14 +88,18 @@ impl NdjsonEvents for GeminiTranslator {
         let mut events = self.flush();
         let tool_id = str_field(event, "tool_id", "")?;
         match str_field(event, "status", "")? {
-          "success" => events.push(make_tool_result_event(tool_id, str_field(event, "output", "")?)),
+          "success" => {
+            events.push(make_tool_result_event(tool_id, str_field(event, "output", "")?))
+          }
           "error" => {
             let error = event.get("error").cloned().unwrap_or_else(|| json!({}));
             events.push(make_tool_result_event(tool_id, &error_message(&error)?));
           }
           // A pending tool call has no result yet, so it emits no event.
           "pending" => {}
-          other => bail!("gemini tool_result status must be \"success\", \"error\" or \"pending\", got {other:?}"),
+          other => bail!(
+            "gemini tool_result status must be \"success\", \"error\" or \"pending\", got {other:?}"
+          ),
         }
         Ok(events)
       }
@@ -148,14 +152,18 @@ mod tests {
     assert!(translate(json!({"type": "message", "role": "user", "content": "ignored"})).is_empty());
     assert_eq!(
       translate(json!({"type": "message", "role": "assistant", "content": "hello"})),
-      vec![json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}]}})]
+      vec![
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}]}})
+      ]
     );
     assert_eq!(
       translate(json!({"type": "tool_use", "tool_name": "Bash", "parameters": {"command": "pwd"}})),
       vec![json!({"type": "tool_use", "name": "Bash", "input": {"command": "pwd"}})]
     );
     assert_eq!(
-      translate(json!({"type": "tool_result", "status": "success", "tool_id": "Bash", "output": "/tmp"})),
+      translate(
+        json!({"type": "tool_result", "status": "success", "tool_id": "Bash", "output": "/tmp"})
+      ),
       vec![json!({"type": "tool_result", "tool_name": "Bash", "content": "/tmp"})]
     );
     assert_eq!(
@@ -163,7 +171,9 @@ mod tests {
       vec![json!({"type": "error", "message": "boom", "content": "boom"})]
     );
     assert_eq!(
-      translate(json!({"type": "result", "stats": {"input_tokens": 10, "output_tokens": 5, "cached": 3}})),
+      translate(
+        json!({"type": "result", "stats": {"input_tokens": 10, "output_tokens": 5, "cached": 3}})
+      ),
       vec![json!({
         "type": "result",
         "result": "hello",
@@ -183,13 +193,19 @@ mod tests {
     let mut translator = GeminiTranslator::new();
     assert!(
       translator
-        .translate_event(&json!({"type": "message", "role": "assistant", "content": "Hel", "delta": true}))
+        .translate_event(
+          &json!({"type": "message", "role": "assistant", "content": "Hel", "delta": true})
+        )
         .unwrap()
         .is_empty()
     );
-    let events =
-      translator.translate_event(&json!({"type": "tool_use", "tool_name": "Read", "parameters": {}})).unwrap();
-    assert_eq!(events[0], json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hel"}]}}));
+    let events = translator
+      .translate_event(&json!({"type": "tool_use", "tool_name": "Read", "parameters": {}}))
+      .unwrap();
+    assert_eq!(
+      events[0],
+      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hel"}]}})
+    );
     assert_eq!(events[1]["name"], "Read");
   }
 
@@ -205,16 +221,18 @@ mod tests {
   #[test]
   fn a_message_with_an_unknown_role_is_an_error() {
     let mut translator = GeminiTranslator::new();
-    let error =
-      translator.translate_event(&json!({"type": "message", "role": "tool", "content": "ignored"})).unwrap_err();
+    let error = translator
+      .translate_event(&json!({"type": "message", "role": "tool", "content": "ignored"}))
+      .unwrap_err();
     assert!(error.to_string().contains("tool"), "{error}");
   }
 
   #[test]
   fn a_pending_tool_result_emits_no_event() {
     let mut translator = GeminiTranslator::new();
-    let events =
-      translator.translate_event(&json!({"type": "tool_result", "status": "pending", "tool_id": "Bash"})).unwrap();
+    let events = translator
+      .translate_event(&json!({"type": "tool_result", "status": "pending", "tool_id": "Bash"}))
+      .unwrap();
     assert!(events.is_empty());
   }
 
@@ -222,18 +240,30 @@ mod tests {
   fn a_system_message_flushes_the_buffer() {
     let mut translator = GeminiTranslator::new();
     translator
-      .translate_event(&json!({"type": "message", "role": "assistant", "content": "Hel", "delta": true}))
+      .translate_event(
+        &json!({"type": "message", "role": "assistant", "content": "Hel", "delta": true}),
+      )
       .unwrap();
-    let events = translator.translate_event(&json!({"type": "message", "role": "system", "content": "line"})).unwrap();
-    assert_eq!(events, vec![json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hel"}]}})]);
+    let events = translator
+      .translate_event(&json!({"type": "message", "role": "system", "content": "line"}))
+      .unwrap();
+    assert_eq!(
+      events,
+      vec![json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hel"}]}})]
+    );
   }
 
   #[test]
   fn a_failed_tool_without_a_message_reports_the_str_of_its_error() {
     let mut translator = GeminiTranslator::new();
     let events = translator
-      .translate_event(&json!({"type": "tool_result", "status": "error", "tool_id": "Bash", "error": {"code": 7}}))
+      .translate_event(
+        &json!({"type": "tool_result", "status": "error", "tool_id": "Bash", "error": {"code": 7}}),
+      )
       .unwrap();
-    assert_eq!(events, vec![json!({"type": "tool_result", "tool_name": "Bash", "content": "{'code': 7}"})]);
+    assert_eq!(
+      events,
+      vec![json!({"type": "tool_result", "tool_name": "Bash", "content": "{'code': 7}"})]
+    );
   }
 }

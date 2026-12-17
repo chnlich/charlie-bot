@@ -146,7 +146,11 @@ mod tests {
       &stub,
       "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_CAPTURE\"\ncat > \"$PROMPT_CAPTURE\"\n",
     );
-    let backend = GeminiBackend::from_launch(stub.display().to_string(), "gemini-test-model", LaunchArgs::default());
+    let backend = GeminiBackend::from_launch(
+      stub.display().to_string(),
+      "gemini-test-model",
+      LaunchArgs::default(),
+    );
     let prompt = "\u{fc}".repeat(100 * 1024);
     let argv = CliDriver::command(&backend, &prompt, None).unwrap();
     let stdin_prompt = CliDriver::stdin_prompt(&backend, &prompt).unwrap();
@@ -162,7 +166,8 @@ mod tests {
     child.stdin.take().unwrap().write_all(stdin_prompt.as_bytes()).unwrap();
     assert!(child.wait().unwrap().success());
 
-    let arguments: Vec<String> = fs::read_to_string(argv_file).unwrap().lines().map(str::to_string).collect();
+    let arguments: Vec<String> =
+      fs::read_to_string(argv_file).unwrap().lines().map(str::to_string).collect();
     assert!(arguments.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{arguments:?}");
     assert!(arguments.iter().all(|argument| !argument.contains(&prompt)), "{arguments:?}");
     assert_eq!(fs::read_to_string(prompt_file).unwrap(), prompt);

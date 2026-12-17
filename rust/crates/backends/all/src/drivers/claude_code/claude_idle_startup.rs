@@ -42,11 +42,9 @@ pub fn classify(elapsed: Duration) -> StartupIdle {
 /// compaction gate (`should_compact`) runs again when the timer fires.
 pub fn arm_within_cache_window(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
   Box::pin(async move {
-    let metadata = ctx
-      .features
-      .store
-      .read_metadata_fresh(ctx.session_id)?
-      .ok_or_else(|| anyhow::anyhow!("session {} disappeared before idle compaction was armed", ctx.session_id))?;
+    let metadata = ctx.features.store.read_metadata_fresh(ctx.session_id)?.ok_or_else(|| {
+      anyhow::anyhow!("session {} disappeared before idle compaction was armed", ctx.session_id)
+    })?;
     let (_, last_request_at) = (ctx.context_state)(&metadata)?;
     if let Some(last_request_at) = last_request_at {
       let elapsed = UtcDateTime::now().into_inner() - last_request_at.into_inner();
@@ -64,7 +62,10 @@ mod tests {
 
   #[test]
   fn an_elapsed_time_under_the_idle_delay_arms_the_remaining_delay() {
-    assert_eq!(classify(time::Duration::ZERO), StartupIdle::ArmRemaining(time::Duration::minutes(54)));
+    assert_eq!(
+      classify(time::Duration::ZERO),
+      StartupIdle::ArmRemaining(time::Duration::minutes(54))
+    );
     assert_eq!(
       classify(time::Duration::minutes(53) + time::Duration::seconds(59)),
       StartupIdle::ArmRemaining(time::Duration::seconds(1))
@@ -74,7 +75,10 @@ mod tests {
   #[test]
   fn an_elapsed_time_from_the_idle_delay_to_the_cache_window_compacts_now() {
     assert_eq!(classify(time::Duration::minutes(54)), StartupIdle::CompactNow);
-    assert_eq!(classify(time::Duration::minutes(59) + time::Duration::seconds(59)), StartupIdle::CompactNow);
+    assert_eq!(
+      classify(time::Duration::minutes(59) + time::Duration::seconds(59)),
+      StartupIdle::CompactNow
+    );
   }
 
   #[test]

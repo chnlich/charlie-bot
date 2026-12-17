@@ -32,7 +32,11 @@ impl SingleLoginHooks for DevinLogin {
   }
 
   /// A paid model's bucket is the login's plan pool. A free model, which the catalog names, is held by its own bucket.
-  fn bucket_scope(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<Option<String>> {
+  fn bucket_scope(
+    &self,
+    option: &BackendOption,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<String>> {
     if !self.draws_on_login(option, now)? || self.state.is_free_model(&option.model) {
       return Ok(None);
     }
@@ -40,7 +44,11 @@ impl SingleLoginHooks for DevinLogin {
   }
 
   /// The plan windows of the last successful status read. `None` for a free or pay-as-you-go option and before any read.
-  fn last_reading(&self, option: &BackendOption, _now: UtcDateTime) -> anyhow::Result<Option<PlanReading>> {
+  fn last_reading(
+    &self,
+    option: &BackendOption,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<PlanReading>> {
     let Some((windows, sampled)) = model_windows(&self.state, option)? else { return Ok(None) };
     Ok(Some(PlanReading { windows, sampled, scope: ALL_MODELS.to_string() }))
   }
@@ -98,11 +106,16 @@ mod tests {
     let cfg = synthetic_config("/synthetic/home");
     let provider = empty_provider();
     assert_eq!(
-      provider.accounts_for_option(&cfg, &option("sub", PAID_MODEL, Some(PoolBilling::Subscription))).unwrap(),
+      provider
+        .accounts_for_option(&cfg, &option("sub", PAID_MODEL, Some(PoolBilling::Subscription)))
+        .unwrap(),
       [ProviderAccount { label: "main".into(), config_dir: None }]
     );
     assert!(
-      provider.accounts_for_option(&cfg, &option("payg", PAID_MODEL, Some(PoolBilling::Payg))).unwrap().is_empty()
+      provider
+        .accounts_for_option(&cfg, &option("payg", PAID_MODEL, Some(PoolBilling::Payg)))
+        .unwrap()
+        .is_empty()
     );
   }
 
@@ -113,7 +126,11 @@ mod tests {
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(
       provider.quota_buckets(&cfg, &paid, Some("main")).unwrap(),
-      [QuotaBucketKey::Account { provider: "devin".into(), account: "main".into(), scope: "*".into() }]
+      [QuotaBucketKey::Account {
+        provider: "devin".into(),
+        account: "main".into(),
+        scope: "*".into()
+      }]
     );
     let free = option("free", FREE_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(
@@ -131,10 +148,14 @@ mod tests {
     let cfg = synthetic_config("/synthetic/home");
     let provider = provider_with_reading();
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
-    let reading = provider.read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z")).unwrap().unwrap();
+    let reading =
+      provider.read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z")).unwrap().unwrap();
     assert_eq!(reading.sampled_at, Some(at("2026-11-07T08:19:00Z")));
-    let windows =
-      reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
+    let windows = reading
+      .windows
+      .iter()
+      .map(|window| (window.window_minutes, window.scope.as_str()))
+      .collect::<Vec<_>>();
     assert_eq!(windows, [(Some(1440), "*")]);
     assert!((reading.windows[0].utilization - 0.18).abs() < 1e-12);
     assert!(reading.credentials_present);
@@ -158,7 +179,10 @@ mod tests {
   fn a_provider_with_no_status_read_has_no_usage_reading() {
     let cfg = synthetic_config("/synthetic/home");
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
-    assert_eq!(empty_provider().read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z")).unwrap(), None);
+    assert_eq!(
+      empty_provider().read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z")).unwrap(),
+      None
+    );
   }
 
   #[test]

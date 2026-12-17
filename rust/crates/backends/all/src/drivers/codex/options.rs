@@ -26,9 +26,18 @@ pub struct CodexOptions {
 /// The validation of one backend option's codex fields at config load (`register_option_model`).
 /// The codex fields parsed from one option's mapping. A key that is not a codex field fails.
 pub fn parse(fields: &Mapping) -> Result<CodexOptions, String> {
-  option_model::validate_field_names(fields, SCHEMA, backend_types::CODEX, UnknownOptionFieldStyle::Unknown)?;
+  option_model::validate_field_names(
+    fields,
+    SCHEMA,
+    backend_types::CODEX,
+    UnknownOptionFieldStyle::Unknown,
+  )?;
   Ok(CodexOptions {
-    model_reasoning_effort: option_model::optional_text(fields, backend_types::CODEX, REASONING_EFFORT)?,
+    model_reasoning_effort: option_model::optional_text(
+      fields,
+      backend_types::CODEX,
+      REASONING_EFFORT,
+    )?,
     model_auto_compact_token_limit: auto_compact_limit(fields)?,
   })
 }
@@ -56,12 +65,20 @@ mod tests {
 
   #[test]
   fn parses_both_fields_and_null_as_absent() {
-    let options = parse(&mapping("model_reasoning_effort: high\nmodel_auto_compact_token_limit: 200000")).unwrap();
+    let options =
+      parse(&mapping("model_reasoning_effort: high\nmodel_auto_compact_token_limit: 200000"))
+        .unwrap();
     assert_eq!(
       options,
-      CodexOptions { model_reasoning_effort: Some("high".to_string()), model_auto_compact_token_limit: Some(200_000) }
+      CodexOptions {
+        model_reasoning_effort: Some("high".to_string()),
+        model_auto_compact_token_limit: Some(200_000)
+      }
     );
-    assert_eq!(parse(&mapping("model_auto_compact_token_limit: null")).unwrap(), CodexOptions::default());
+    assert_eq!(
+      parse(&mapping("model_auto_compact_token_limit: null")).unwrap(),
+      CodexOptions::default()
+    );
   }
 
   #[test]

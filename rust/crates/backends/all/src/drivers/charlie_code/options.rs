@@ -56,7 +56,12 @@ pub struct CharlieCodeOption {
 
 impl CharlieCodeOption {
   pub fn from_fields(fields: &Mapping) -> Result<Self, String> {
-    option_model::validate_field_names(fields, SCHEMA, backend_types::CHARLIE_CODE, UnknownOptionFieldStyle::Unknown)?;
+    option_model::validate_field_names(
+      fields,
+      SCHEMA,
+      backend_types::CHARLIE_CODE,
+      UnknownOptionFieldStyle::Unknown,
+    )?;
     Ok(Self {
       api_base: optional_text(fields, backend_types::CHARLIE_CODE, API_BASE_KEY)?,
       context_window: optional_positive_integer(
@@ -75,8 +80,18 @@ impl CharlieCodeOption {
         TIMEOUT_SECONDS,
         "an integer greater than 0, or null",
       )?,
-      top_p: optional_float(fields, TOP_P, |value| value > 0.0 && value <= 1.0, "a number in (0, 1]")?,
-      temperature: optional_float(fields, TEMPERATURE, |value| value >= 0.0, "a number of at least 0")?,
+      top_p: optional_float(
+        fields,
+        TOP_P,
+        |value| value > 0.0 && value <= 1.0,
+        "a number in (0, 1]",
+      )?,
+      temperature: optional_float(
+        fields,
+        TEMPERATURE,
+        |value| value >= 0.0,
+        "a number of at least 0",
+      )?,
     })
   }
 }
@@ -97,7 +112,9 @@ fn optional_float(
     None => Ok(None),
     Some(value) => match value.as_f64().filter(|number| valid(*number)) {
       Some(number) => Ok(Some(number)),
-      None => Err(format!("{} option {name} must be {expected}, or null", backend_types::CHARLIE_CODE)),
+      None => {
+        Err(format!("{} option {name} must be {expected}, or null", backend_types::CHARLIE_CODE))
+      }
     },
   }
 }
@@ -109,7 +126,9 @@ mod tests {
 
   #[test]
   fn defaults_match_the_model_and_its_bounds_are_enforced() {
-    let option = CharlieCodeOption::from_fields(&fixture_fields("api_base: http://test.invalid/v1\n")).unwrap();
+    let option =
+      CharlieCodeOption::from_fields(&fixture_fields("api_base: http://test.invalid/v1\n"))
+        .unwrap();
     assert_eq!(option.api_base.as_deref(), Some("http://test.invalid/v1"));
     assert!(option.image_input && option.stream);
     assert_eq!(option.top_p, None);

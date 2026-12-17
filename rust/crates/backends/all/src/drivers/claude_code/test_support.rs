@@ -33,14 +33,24 @@ pub fn synthetic_host() -> ClaudeHost {
 
 /// The claude backend of `launch` with no model or effort, the default flags and no session cgroup.
 pub fn default_backend(launch: LaunchArgs) -> ClaudeCodeBackend {
-  ClaudeCodeBackend::from_launch(None, None, false, false, None, launch, SessionCgroupConfig::disabled()).unwrap()
+  ClaudeCodeBackend::from_launch(
+    None,
+    None,
+    false,
+    false,
+    None,
+    launch,
+    SessionCgroupConfig::disabled(),
+  )
+  .unwrap()
 }
 
 /// A cached HTTP client for quota tests that do not send requests through its production endpoints.
 pub fn quota_http() -> QuotaHttp {
   static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-  let client =
-    CLIENT.get_or_init(|| http_client::client(&Settings::default()).expect("the test HTTP client builds")).clone();
+  let client = CLIENT
+    .get_or_init(|| http_client::client(&Settings::default()).expect("the test HTTP client builds"))
+    .clone();
   QuotaHttp::new(client, usage_quota::USAGE_URL, CliRenewal::default())
 }
 
@@ -62,7 +72,8 @@ pub fn pool_fixture(home: &Path, config_yaml: &str) -> anyhow::Result<PoolFixtur
   let mut registry = RuntimeHooks::new();
   let mut lifecycle = None;
   registry.install_package(PACKAGE, |registry| {
-    lifecycle = Some(register_with_state(registry, synthetic_host(), quota_http(), Arc::clone(&state))?);
+    lifecycle =
+      Some(register_with_state(registry, synthetic_host(), quota_http(), Arc::clone(&state))?);
     Ok(())
   })?;
   let cfg = Arc::new(registry.load_config(home)?);
@@ -85,7 +96,8 @@ pub fn accounts_yaml(accounts: &[(&str, &Path)]) -> String {
 /// The `config.yaml` of a Claude home with the one `fable` option and `accounts` as `accounts.claude`. The option names
 /// the first login, which is the only login it can run on.
 pub fn claude_config(accounts: &[(&str, &Path)]) -> String {
-  let account = accounts.first().map(|(label, _)| format!("\n      account: {label}")).unwrap_or_default();
+  let account =
+    accounts.first().map(|(label, _)| format!("\n      account: {label}")).unwrap_or_default();
   format!(
     "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: synthetic-claude{account}\n{}",
     accounts_yaml(accounts)
@@ -97,7 +109,11 @@ pub fn register_synthetic(registry: &mut RuntimeHooks) -> Result<(), HookError> 
 }
 
 /// Loads `home/config.yaml` through the registry, with the `accounts.claude` pool and the worktree directory.
-pub fn load_config(home: &Path, accounts: &[(&str, &Path)], worktree_dir: &Path) -> CharlieBotConfig {
+pub fn load_config(
+  home: &Path,
+  accounts: &[(&str, &Path)],
+  worktree_dir: &Path,
+) -> CharlieBotConfig {
   let rows = if accounts.is_empty() {
     "  claude: []\n".to_string()
   } else {
@@ -109,7 +125,8 @@ pub fn load_config(home: &Path, accounts: &[(&str, &Path)], worktree_dir: &Path)
   };
   let text = format!("paths:\n  worktree_dir: '{}'\naccounts:\n{rows}", worktree_dir.display());
   fs::create_dir_all(home).expect("the synthetic home exists");
-  fs::write(home.join(charliebot_core::config::CONFIG_FILENAME), text).expect("the synthetic config is written");
+  fs::write(home.join(charliebot_core::config::CONFIG_FILENAME), text)
+    .expect("the synthetic config is written");
   let mut registry = RuntimeHooks::new();
   registry.install_package(PACKAGE, register_synthetic).expect("the Claude package registers");
   registry.load_config(home).expect("the synthetic config loads")
@@ -124,7 +141,9 @@ pub fn fake_program_bin() -> PathBuf {
     .skip(1)
     .map(|directory| directory.join("fake_program"))
     .find(|candidate| candidate.is_file())
-    .expect("cargo builds the fake-program helper into the target directory that holds the test binary")
+    .expect(
+      "cargo builds the fake-program helper into the target directory that holds the test binary",
+    )
 }
 
 /// The inherited process environment a one-shot receives: the fake `claude` directory on `PATH`.
@@ -166,6 +185,8 @@ pub fn recorded_lines(path: &Path) -> Vec<String> {
 pub fn recorded_env(path: &Path) -> HashMap<String, String> {
   recorded_lines(path)
     .into_iter()
-    .filter_map(|line| line.split_once('=').map(|(name, value)| (name.to_string(), value.to_string())))
+    .filter_map(|line| {
+      line.split_once('=').map(|(name, value)| (name.to_string(), value.to_string()))
+    })
     .collect()
 }

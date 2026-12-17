@@ -32,11 +32,19 @@ impl SingleLoginHooks for AntigravityLogin {
 
   /// The bucket of the model's quota group. A model whose group no successful response has named yet is held by its
   /// own bucket until one does.
-  fn bucket_scope(&self, option: &BackendOption, _now: UtcDateTime) -> anyhow::Result<Option<String>> {
+  fn bucket_scope(
+    &self,
+    option: &BackendOption,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<String>> {
     Ok(model_reading(&self.state, option).map(|reading| reading.group))
   }
 
-  fn last_reading(&self, option: &BackendOption, _now: UtcDateTime) -> anyhow::Result<Option<PlanReading>> {
+  fn last_reading(
+    &self,
+    option: &BackendOption,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<PlanReading>> {
     Ok(model_reading(&self.state, option).map(|reading| PlanReading {
       windows: reading.windows,
       sampled: reading.sampled,
@@ -74,7 +82,10 @@ mod tests {
       json!({"utilization": 40.0, "window_minutes": 300, "resets_at": "2026-12-04T09:30:00Z"}),
       json!({"utilization": 25.0, "window_minutes": 10080, "resets_at": "2026-12-10T00:00:00Z"}),
     ];
-    let readings = HashMap::from([(model.to_string(), ModelReading { group: group.to_string(), windows, sampled })]);
+    let readings = HashMap::from([(
+      model.to_string(),
+      ModelReading { group: group.to_string(), windows, sampled },
+    )]);
     state.install_reading(Map::new(), readings);
     SingleLoginProvider::new(AntigravityLogin::new(state))
   }
@@ -88,10 +99,17 @@ mod tests {
     let cfg = synthetic_config("/synthetic/home");
     let provider = empty_provider();
     assert_eq!(
-      provider.accounts_for_option(&cfg, &option("gemini-pro", Some(PoolBilling::Subscription))).unwrap(),
+      provider
+        .accounts_for_option(&cfg, &option("gemini-pro", Some(PoolBilling::Subscription)))
+        .unwrap(),
       [ProviderAccount { label: "main".into(), config_dir: None }]
     );
-    assert!(provider.accounts_for_option(&cfg, &option("gemini-pro", Some(PoolBilling::Payg))).unwrap().is_empty());
+    assert!(
+      provider
+        .accounts_for_option(&cfg, &option("gemini-pro", Some(PoolBilling::Payg)))
+        .unwrap()
+        .is_empty()
+    );
   }
 
   #[test]
@@ -101,7 +119,11 @@ mod tests {
     let sub = option("gemini-pro", Some(PoolBilling::Subscription));
     assert_eq!(
       measured.quota_buckets(&cfg, &sub, Some("main")).unwrap(),
-      [QuotaBucketKey::Account { provider: "antigravity".into(), account: "main".into(), scope: "Gemini Pro".into() }]
+      [QuotaBucketKey::Account {
+        provider: "antigravity".into(),
+        account: "main".into(),
+        scope: "Gemini Pro".into()
+      }]
     );
     let unmeasured = empty_provider();
     assert_eq!(
@@ -115,11 +137,19 @@ mod tests {
     let cfg = synthetic_config("/synthetic/home");
     let provider = provider_with_reading("gemini-pro", "Gemini Pro");
     let sub = option("gemini-pro", Some(PoolBilling::Subscription));
-    let reading = provider.read_usage(&cfg, &sub, "main", at("2026-12-04T10:00:00Z")).unwrap().unwrap();
+    let reading =
+      provider.read_usage(&cfg, &sub, "main", at("2026-12-04T10:00:00Z")).unwrap().unwrap();
     assert_eq!(reading.sampled_at, Some(at("2026-12-04T09:00:00Z")));
-    let windows =
-      reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
-    assert_eq!(windows, [(Some(10080), "Gemini Pro")], "the five-hour window reset after its sample and is dropped");
+    let windows = reading
+      .windows
+      .iter()
+      .map(|window| (window.window_minutes, window.scope.as_str()))
+      .collect::<Vec<_>>();
+    assert_eq!(
+      windows,
+      [(Some(10080), "Gemini Pro")],
+      "the five-hour window reset after its sample and is dropped"
+    );
     assert!(reading.credentials_present);
   }
 

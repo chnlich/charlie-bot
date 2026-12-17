@@ -79,7 +79,7 @@ use charliebot_store::listener_files;
 
 use crate::listener::arrival;
 use crate::listener::reply;
-use crate::listener::sender_role::SenderRole;
+use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
@@ -96,6 +96,7 @@ pub use file_links::{application_route_links, assert_no_file_server_links, opera
 mod turn_end;
 pub use turn_end::clear_turn_acks;
 mod pictures;
+mod quiet_round;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
@@ -117,7 +118,8 @@ fn house_timezone() -> Tz {
 /// The notice a lost summon's thread receives.
 const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server restarted and was not handled. Mention me \
   again if you still need an answer.";
-/// The notice a thread receives when neither its round nor its nudge round replied. The check cannot tell
+/// The notice a thread receives when neither its round nor its nudge round replied, unless the summon is from another
+/// person and the round ended cleanly (`quiet_round::ends_quietly`). The check cannot tell
 /// whether an answer is still in flight, so the text hedges: it asks for a re-mention only when no answer comes.
 /// It does not point to the session log, which a thread reader may be unable to open.
 pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention. If an answer is still being prepared, it \
@@ -970,9 +972,10 @@ pub fn nudged<E: ThreadEventData>(
 fn failed_turn_guidance(platform: &ThreadPlatform) -> String {
   format!(
     "{} thread: the round answering this mention ended without posting a reply. Decide now:\n\
-     when the thread should hear something, post a reply; when there is nothing to say, end this\n\
-     round. The thread then gets a one-line notice pointing to this session, unless a reply this\n\
-     round sent was refused: that refusal's error is in this session's log, and the thread gets none.",
+     when the thread should hear something, post a reply; when the message calls for none (Summons and replies\n\
+     in `thread_reply_format.md`), end this round. The thread then gets a one-line notice,\n\
+     unless a reply this round sent was refused (that refusal's error is in this session's log), or the summon is from\n\
+     another person and this round ends cleanly; in those cases the thread gets none.",
     platform.display_name
   )
 }
@@ -1024,8 +1027,9 @@ pub async fn audit_failed_turn(
     }
     let text = failed_turn_guidance(platform);
     let mut block = Map::new();
-    for key in platform.block_keys {
-      if let Some(value) = target.get(*key) {
+    // The sender role lets the nudge round's check end quietly for another person's summon (`quiet_round`).
+    for key in platform.block_keys.iter().copied().chain([SENDER_ROLE]) {
+      if let Some(value) = target.get(key) {
         block.insert(key.to_string(), value.clone());
       }
     }
@@ -1152,7 +1156,8 @@ fn newest_summon(
 }
 
 /// The `thread-reply` entry for one platform: the turn's newest summon has a reply later than its receipt. The first
-/// miss blocks with the reason. A miss after that passes with the no-reply notice. A round that errored is checked too.
+/// miss blocks with the reason. A miss after that passes with the no-reply notice, except a clean round for another
+/// person's summon, which passes quietly. A round that errored is checked too.
 pub fn check_thread_reply(
   platform: &ThreadPlatform,
   input: &TurnInput,
@@ -1174,7 +1179,9 @@ pub fn check_thread_reply(
   }
   if input.turn.iter().any(blocked_thread_check) {
     // A turn whose reply the gate refused keeps the refusal on the session and gets no notice in the thread.
-    if reply::refused_reply(platform, &input.turn, &summon_of(&block, &receipt.input_event_id)) {
+    if reply::refused_reply(platform, &input.turn, &summon_of(&block, &receipt.input_event_id))
+      || quiet_round::ends_quietly(&block, input.exit_code)
+    {
       return Ok(CheckResult::Pass);
     }
     return Ok(CheckResult::Notice(NO_REPLY_NOTICE.to_string()));

@@ -547,10 +547,11 @@ impl OpenCodeServer {
     if let Some(process) = &process
       && process.alive()
     {
-      kill_process_group(process.pid, Signal::SIGTERM);
+      let profile_home = &self.pool()?.host.profile_home;
+      kill_owned_process_group(process.pid, profile_home, Signal::SIGTERM);
       if tokio::time::timeout(self.timeouts()?.stop, wait_exit(process)).await.is_err() {
         tracing::warn!(target: AGENTS_LOG_TARGET, pid = process.pid, "opencode_server_stop_timeout");
-        kill_process_group(process.pid, Signal::SIGKILL);
+        kill_owned_process_group(process.pid, profile_home, Signal::SIGKILL);
         wait_exit(process).await?;
       }
     }

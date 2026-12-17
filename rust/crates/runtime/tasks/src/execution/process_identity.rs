@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::anyhow;
 use charliebot_agents::runs::run_alive_probe;
 use charliebot_agents::transport::identity::{self, ProcessIdentity};
-use charliebot_agents::transport::kill::kill_group_escalating_for_identity;
+use charliebot_agents::transport::kill::kill_owned_group_escalating_for_identity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{ThreadMetadata, UtcDateTime};
 use futures_util::future::BoxFuture;
@@ -52,7 +52,8 @@ pub(super) async fn terminate_latest_process(
   let boot = identity::read_host_boot_time()?;
   let is_alive = run_alive_probe(run.pid, run.pid_start.clone(), run.started_at.map(UtcDateTime::into_inner), boot);
   let process = ProcessIdentity { pid, pid_start: run.pid_start.clone() };
-  if let Err(error) = kill_group_escalating_for_identity(&process, is_alive).await {
+  let home = features.config.get()?.charliebot_home.clone();
+  if let Err(error) = kill_owned_group_escalating_for_identity(&process, &home, is_alive).await {
     tracing::error!(
       target: "charliebot_tasks",
       session_id,

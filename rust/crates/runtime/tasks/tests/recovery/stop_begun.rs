@@ -42,6 +42,7 @@ fn a_dispatch_pending_at_a_sigterm_starts_no_run_and_the_next_boot_launches_it_o
 #[test]
 #[ignore = "integration"]
 fn a_live_run_goes_on_through_a_sigterm_stop_and_settles_its_result() -> anyhow::Result<()> {
+  let _serial = lock_translate_hold();
   let release = tempfile::tempdir()?;
   let release_file = release.path().join("release");
   let script = format!(

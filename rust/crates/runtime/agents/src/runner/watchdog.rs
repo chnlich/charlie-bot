@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::runner::active::ActiveProcess;
+use crate::transport::kill::GroupOwner;
 use crate::transport::silence::{SilenceWatch, SilentTurnError};
 use crate::transport::{follow, silence};
 use charliebot_services::backend::{AgentBackend, ServeTransport, TransportKind};
@@ -31,6 +32,7 @@ where
     future,
     silence::raw_log_watch(raw_path, SystemTime::now()),
     active.identity.clone(),
+    GroupOwner::Spawned,
     serve,
     || active.exit.borrow().is_none() && !active.detached.load(Ordering::Acquire),
     cancelled,
@@ -86,6 +88,7 @@ where
     let ended = silence::terminate_confirmed_silent_turn(
       &message,
       &active.identity,
+      GroupOwner::Spawned,
       || {
         !terminated.load(Ordering::Acquire)
           && !active.detached.load(Ordering::Acquire)
@@ -152,8 +155,14 @@ pub(super) async fn wait_final_stdout(
     if terminated.load(Ordering::Acquire) || active.detached.load(Ordering::Acquire) {
       break None;
     }
-    if silence::terminate_confirmed_silent_turn(&message, &active.identity, &process_running, None)
-      .await?
+    if silence::terminate_confirmed_silent_turn(
+      &message,
+      &active.identity,
+      GroupOwner::Spawned,
+      &process_running,
+      None,
+    )
+    .await?
     {
       break Some(message);
     }

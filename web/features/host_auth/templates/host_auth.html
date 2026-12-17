@@ -244,14 +244,22 @@
   const CHECK_LABEL = "Check now";
   const followers = new Map();
 
-  // One JSON request. A failed answer throws its detail, or its text when it has no JSON detail.
+  // One JSON request. A failed answer throws its detail, or its text when it has no JSON detail, with its HTTP status.
   async function request(url, init = {}) {
     const response = await fetch(url, { ...init, headers: { accept: "application/json", ...init.headers } });
     if (!response.ok) {
       const isJson = response.headers.get("content-type")?.startsWith("application/json");
-      throw new Error(isJson ? (await response.json()).detail : await response.text());
+      const error = new Error(isJson ? (await response.json()).detail : await response.text());
+      error.status = response.status;
+      throw error;
     }
     return response.json();
+  }
+
+  // A row the table no longer lists leaves the page, and the header names the rows that remain.
+  function removeRow(tr) {
+    tr.remove();
+    refreshHeader();
   }
 
   function fail(error) {
@@ -527,17 +535,38 @@
         })
         .catch((error) => {
           followers.delete(id);
+          if (error.status === 404) {
+            removeRow(tr);
+            return;
+          }
           fail(error);
         });
     setTimeout(tick, POLL_MS);
   }
 
+  // A check answers 404 when the table no longer lists its host row, and 409 when a login's ssh alias is gone from the
+  // config. The host row leaves the page; the login row stays, idle, and its row is read again by its follower.
+  // Either way the server's detail shows in the error line. Any other failure is raised to the caller.
   function checkRow(tr) {
     const form = tr.querySelector("form[data-check]");
     setBusy(tr, "check");
     const checking = request(form.action, { method: "POST" });
     follow(tr, 0);
-    return checking.then((row) => apply(tr, row));
+    return checking.then(
+      (row) => apply(tr, row),
+      (error) => {
+        if (error.status !== 404 && error.status !== 409) {
+          setBusy(tr, "");
+          throw error;
+        }
+        if (error.status === 404) {
+          removeRow(tr);
+        } else {
+          setBusy(tr, "");
+        }
+        fail(error);
+      },
+    );
   }
 
   async function refreshRows(rows) {

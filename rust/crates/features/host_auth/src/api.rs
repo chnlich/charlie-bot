@@ -22,7 +22,7 @@ use crate::already_signed_in;
 use crate::browser_login::{self, InputRefused, StartAnswer, StartFailed};
 use crate::concurrent_wait;
 use crate::config::{self, BrowserLoginConfig};
-use crate::host_auth::{self, RoundSlot};
+use crate::host_auth::{self, AliasNotInConfig, RoundSlot};
 use crate::link_probe;
 use crate::page;
 use crate::readback_task;
@@ -205,8 +205,20 @@ async fn host_auth_row_check(
   match outcome {
     Ok(Some(row)) => responses::json(StatusCode::OK, &row),
     Ok(None) => no_such_row(&id),
-    Err(error) => failure(error),
+    Err(error) => alias_failure(&id, &logins, error),
   }
+}
+
+/// The answer of a check whose ssh alias the config does not hold. A configured login's row stays listed, so its
+/// answer is a 409 that names the login and the alias. A host row answers 404: the check has just dropped the host from
+/// the state. Any other error is a 500.
+fn alias_failure(id: &str, logins: &[BrowserLoginConfig], error: anyhow::Error) -> Response {
+  if error.downcast_ref::<AliasNotInConfig>().is_none() {
+    return failure(error);
+  }
+  let status =
+    if rows::is_login_row(id, logins) { StatusCode::CONFLICT } else { StatusCode::NOT_FOUND };
+  responses::http_exception_with_detail(status, &format!("{error:#}"))
 }
 
 /// `POST /api/host-auth/probe`: start a forced round unless one runs, and return to the page either way.

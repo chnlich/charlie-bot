@@ -234,15 +234,21 @@ pub fn summary(rows: &[Value]) -> Value {
   })
 }
 
+/// Whether `id` is the row of a configured login.
+pub fn is_login_row(id: &str, logins: &[BrowserLoginConfig]) -> bool {
+  matches!(parse_id(id), Some(RowId::Login(name)) if logins.iter().any(|login| login.name == name))
+}
+
 /// `check_row`: run the row's check, persist what it found, and answer the finding with the state it leaves the row in.
 /// The answer is `None` when the table has no such row. A host row, and a host-bound login, check with the single-host
-/// probe that `probe` runs, and the finding is its verdict. A login with no host runs its readback, and the finding is
-/// the one the readback recorded. With `link_probe`, a login row that shows as needing approval also records its link
-/// probe, and a login row in any other state skips the probe; a probe that a Start or another check of the row holds off
-/// is logged and skipped. A host row, which has no login, refuses the request. A host row or a login on a Tailscale
-/// check-mode host runs no check that opens a connection, and a host-less login with a live Start runs no readback.
-/// Each answers `Superseded`, which writes nothing, so the row keeps its last state. A check that answers `Superseded`
-/// runs no link probe.
+/// probe that `probe` runs, and the finding is its verdict. An alias that the ssh config does not hold fails with
+/// [`host_auth::AliasNotInConfig`] after the state drops that host, before any Tailscale answer, and a host-bound
+/// login's failure names the login. A login with no host runs its readback, and the finding is the one the readback
+/// recorded. With `link_probe`, a login row that shows as needing approval also records its link probe, and a login row
+/// in any other state skips the probe; a probe that a Start or another check of the row holds off is logged and skipped.
+/// A host row, which has no login, refuses the request. A host row or a login on a Tailscale check-mode host runs no
+/// check that opens a connection, and a host-less login with a live Start runs no readback. Each answers `Superseded`,
+/// which writes nothing, so the row keeps its last state. A check that answers `Superseded` runs no link probe.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -267,6 +273,11 @@ where
       let Some(login) = logins.iter().find(|login| login.name == name) else {
         return Ok(None);
       };
+      if let Some(alias) = &login.host {
+        host_auth::config_host_position(state_path, config_path, alias)
+          .await
+          .with_context(|| format!("browser login {name:?}"))?;
+      }
       if login.host.as_ref().is_some_and(|host| tailscale_hosts.contains(host)) {
         return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
       }
@@ -285,7 +296,7 @@ where
             std::slice::from_ref(login),
             probe,
           );
-          probe_finding(&answer.await?)?
+          probe_finding(&answer.await.with_context(|| format!("browser login {name:?}"))?)?
         }
         None => {
           // The readback task marks the row as checking itself, so a request that goes away leaves no check unowned.
@@ -310,6 +321,7 @@ where
       finding
     }
     RowId::Host(alias) => {
+      host_auth::config_host_position(state_path, config_path, alias).await?;
       if tailscale_hosts.iter().any(|host| host == alias) {
         return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
       }

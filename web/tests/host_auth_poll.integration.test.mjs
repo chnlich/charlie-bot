@@ -162,31 +162,61 @@ function loginRow(id, fields) {
   };
 }
 
+// The text fields below are as long as the longest the live rows show, so the captures fill each view with the most
+// content a row can carry. Each string's length is the live maximum: the label 219, the detail and the output 300,
+// the input prompt 92, the last attempt 61, and the next line 61 characters.
 const ACTIVE_LOGIN = loginRow('gh', {
-  label: 'GitHub SSH certificate',
+  label: 'GitHub SSH certificate for the build pipeline, issued by the internal certificate authority and ' +
+    'renewed each morning before the working day begins so every job can clone the private ' +
+    'repositories GitHub SSH certificate..',
   state: 'needs_user',
   state_label: 'Needs you',
-  detail: 'The approval page opened in a new tab. Approve there, then paste the callback URL it shows.',
+  detail: 'The approval page opened in a new tab. Approve there, then paste the callback URL it shows, and ' +
+    'the check reads the certificate back once the approval is recorded on the server. The approval ' +
+    'page opened in a new tab. Approve there, then paste the callback URL it shows, and the check ' +
+    'reads the.......',
   next: 'Start login, approve it in the new tab, and this row follows.',
   live: true,
   live_text: 'In progress: waiting for the callback URL. User code: not in the link yet.',
   live_link: 'https://github.com/login/device?user_code=ABCD-EFGH&client_id=0a1b2c3d4e5f60718293&state=4f9e2c1b7a6d',
   input_open: true,
-  input_prompt: 'Callback URL',
+  input_prompt: 'Callback URL from the approval page, copied whole, including the code and the state.........',
   last: true,
-  last_text: 'Last attempt: failed, finished Nov 21, 2026 09:59.',
-  last_output: 'readback: the certificate is not in the agent yet; the check exited with status 255 after 12 s.',
+  last_text: 'Last attempt: failed, finished Nov 21, 2026 09:59, before the',
+  last_output: 'readback: the certificate is not in the agent yet; the check exited with status 255 after 12 s, ' +
+    'and the login helper reported that the approval has not reached the agent socket. readback: the ' +
+    'certificate is not in the agent yet; the check exited with status 255 after 12 s, and the login ' +
+    'helper......',
   busy: 'login',
   busy_text: 'A login is in progress.',
   input_url: '/api/host-auth/logins/gh/input',
 });
+// The name is 33 characters, the longest a live login name has. The id stays `aws`, which the stub and the tests key on.
+const IDLE_LOGIN_NAME = 'gpu-cluster-sso-renewal-login-001';
 const IDLE_LOGIN = loginRow('aws', {
+  name: IDLE_LOGIN_NAME,
   label: 'AWS CLI SSO',
   position: 1,
-  approved_text: 'Nov 21, 2026 10:00\n0 m ago',
-  expires_text: 'Nov 28, 2026 10:00\nin 6 d 23 h',
+  checked_text: 'Checked Nov 21, 2026 9:00 AM',
+  approved_text: 'Nov 21, 2026 10:00\n0 min ago, live',
+  expires_text: 'Nov 28, 2026 10:00\nin 6 d 23 h, renewal',
   expires_unix: 1796202000,
 });
+// An ssh host that no login renews. Its check answers 404 once the ssh config no longer names its alias.
+const HOST_ID = 'host:gpu-login-node-03';
+const HOST_ROW = loginRow(HOST_ID, {
+  kind: 'host',
+  name: 'gpu-login-node-03',
+  alias: 'gpu-login-node-03',
+  label: 'gpu-login-node-03',
+  start_url: null,
+});
+const HOST_GONE = {status: 404, detail: 'host alias "gpu-login-node-03" is not in the ssh config'};
+const LOGIN_GONE = {
+  status: 409,
+  detail: `browser login "${IDLE_LOGIN_NAME}": host alias "gpu-login-node-03" is not in the ssh config`,
+};
+const REFUSALS = {[HOST_ID]: HOST_GONE, aws: LOGIN_GONE};
 // The last row starts below the first screen; its ampersand exercises HTML escaping in the fragment id.
 const LINK_TARGET = 'idle&11';
 const LINK_ROWS = [
@@ -201,7 +231,7 @@ const LINK_ROWS = [
 // `close` releases the server on every path: the check timers still pending, the responses still open and the
 // listening socket.
 // ---------------------------------------------------------------------------
-function startServer(rows, checkMs, {dropChecks = false} = {}) {
+function startServer(rows, checkMs, {dropChecks = false, refusals = {}} = {}) {
   const state = {
     rows: new Map(rows.map((row) => [row.id, row])),
     checking: new Set(),
@@ -244,6 +274,15 @@ function startServer(rows, checkMs, {dropChecks = false} = {}) {
         return;
       }
       const id = check[1];
+      const refusal = refusals[id];
+      if (refusal) {
+        // The table's answer to a check whose ssh alias the config no longer holds: a host row leaves the table, and a
+        // login row stays listed. The refused check counts as answered, as a check that ran does.
+        state.checks += 1;
+        if (refusal.status === 404) state.rows.delete(id);
+        reply(res, refusal.status, 'application/json', JSON.stringify({detail: refusal.detail}));
+        return;
+      }
       state.checking.add(id);
       const timer = setTimeout(() => {
         timers.delete(timer);
@@ -291,8 +330,11 @@ async function awaitLoadCheck(page, state, after) {
 
 // The stub server, a Chrome profile directory and Chrome, released together on every path: a launch that throws, a
 // failed assertion and a passing run alike. A server or a profile directory that was made is always released.
-async function withChrome(body, {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN], dropChecks = false} = {}) {
-  const fixture = await startServer(rows, checkMs, {dropChecks});
+async function withChrome(
+  body,
+  {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN], dropChecks = false, refusals = {}} = {},
+) {
+  const fixture = await startServer(rows, checkMs, {dropChecks, refusals});
   let profileDir = null;
   let chrome = null;
   try {
@@ -607,7 +649,7 @@ test('a login row keeps its id when a check or a poll updates it', async () => {
     const rowIds = () => page.evaluate(
       `Object.fromEntries([...document.querySelectorAll('tbody tr[data-row]')].map((tr) => [tr.dataset.row, tr.id]))`,
     );
-    const ids = {gh: 'login:gh', aws: 'login:aws'};
+    const ids = {gh: 'login:gh', aws: `login:${IDLE_LOGIN_NAME}`};
     assert.deepEqual(await rowIds(), ids, 'each login row carries its id');
 
     await waitForPolls(state, 2);
@@ -637,6 +679,106 @@ test('a login row keeps its id when a check or a poll updates it', async () => {
       'each login id is on one element',
     );
   });
+});
+
+// The page's poll is 1500 ms: a wait past it lets a due poll of a removed row run.
+const PAGE_POLL_WAIT_MS = 2000;
+
+function clickCheck(page, id) {
+  return page.evaluate(`document.querySelector('[data-row="${id}"] form[data-check] button').click()`);
+}
+
+// The page's answer to a refused login check: the stub counted one more answer past `before`, and the row is idle.
+async function awaitLoginRefusal(page, state, before) {
+  await until(
+    async () =>
+      state.checks > before &&
+      (await page.evaluate(`document.querySelector('[data-row="aws"]').dataset.busy === ''`)) &&
+      (await errorLine(page)) === LOGIN_GONE.detail,
+    'the login refusal',
+  );
+}
+
+function rowCount(page, id) {
+  return page.evaluate(`document.querySelectorAll('[data-row="${id}"]').length`);
+}
+
+// The error line's text, or '' while the line is hidden.
+function errorLine(page) {
+  return page.evaluate(`(() => {
+    const line = document.getElementById('page-error');
+    return line.hidden ? '' : line.textContent;
+  })()`);
+}
+
+test('a check that the server refuses for a host row removes the row and shows why', async () => {
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    await page.send('Emulation.setFocusEmulationEnabled', {enabled: true});
+    await awaitLoadCheck(page, fixture.state, 0);
+    const before = fixture.state.checks;
+    await clickCheck(page, HOST_ID);
+    await until(
+      async () => fixture.state.checks > before && (await rowCount(page, HOST_ID)) === 0,
+      'the host row to leave the page',
+    );
+    assert.equal(await errorLine(page), HOST_GONE.detail);
+    await new Promise((resolve) => setTimeout(resolve, PAGE_POLL_WAIT_MS));
+    assert.equal(await rowCount(page, HOST_ID), 0, 'the removed row stays off the page');
+    assert.equal(await errorLine(page), HOST_GONE.detail, 'the poll of the removed row adds no error');
+  }, {rows: [ACTIVE_LOGIN, IDLE_LOGIN, HOST_ROW], refusals: REFUSALS});
+});
+
+test('a check that the server refuses for a login row keeps the row idle and shows why', async () => {
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    await page.send('Emulation.setFocusEmulationEnabled', {enabled: true});
+    await awaitLoadCheck(page, fixture.state, 0);
+    const before = fixture.state.checks;
+    await clickCheck(page, 'aws');
+    await awaitLoginRefusal(page, fixture.state, before);
+    assert.equal(await errorLine(page), LOGIN_GONE.detail);
+    assert.equal(await rowCount(page, 'aws'), 1, 'the configured login stays listed');
+    const row = await page.evaluate(`(() => {
+      const tr = document.querySelector('[data-row="aws"]');
+      return {busy: tr.dataset.busy, disabled: tr.querySelector('form[data-check] button').disabled};
+    })()`);
+    assert.deepEqual(row, {busy: '', disabled: false}, 'the row is idle again');
+    assert.equal(fixture.state.checking.has('aws'), false, 'the refused check ran no probe');
+  }, {refusals: REFUSALS});
+});
+
+test('a refused check fits each window size the landing captures', async () => {
+  await withChrome(async (chrome, fixture) => {
+    for (const size of WINDOW_SIZES) {
+      const label = `${size.width}x${size.height}`;
+      const loadChecks = fixture.state.checks;
+      const page = await openPage(chrome.cdp, fixture.url, size);
+      await page.send('Emulation.setFocusEmulationEnabled', {enabled: true});
+      await awaitLoadCheck(page, fixture.state, loadChecks);
+
+      const hostBefore = fixture.state.checks;
+      await clickCheck(page, HOST_ID);
+      await until(
+        async () => fixture.state.checks > hostBefore && (await rowCount(page, HOST_ID)) === 0,
+        `${label}: the host row to leave`,
+      );
+      const removed = await page.evaluate(LAYOUT_PROBE);
+      assert.deepEqual(removed.overlapping, [], `${label}: no control overlaps once the host row leaves`);
+      assert.equal(removed.inside, true, `${label}: every control is inside the window`);
+      assert.equal(removed.noHorizontalScroll, true, `${label}: the page does not scroll sideways`);
+      await saveScreenshot(page, `refused-host-${label}.png`);
+
+      const loginBefore = fixture.state.checks;
+      await clickCheck(page, 'aws');
+      await awaitLoginRefusal(page, fixture.state, loginBefore);
+      const refused = await page.evaluate(LAYOUT_PROBE);
+      assert.deepEqual(refused.overlapping, [], `${label}: no control overlaps under the refusal line`);
+      assert.equal(refused.inside, true, `${label}: every control is inside the window`);
+      assert.equal(refused.noHorizontalScroll, true, `${label}: the page does not scroll sideways`);
+      await saveScreenshot(page, `refused-login-${label}.png`);
+    }
+  }, {rows: [ACTIVE_LOGIN, IDLE_LOGIN, HOST_ROW], refusals: REFUSALS});
 });
 
 // The page's error line is hidden when the load-time checks answer and the sudo list loads, so a normal session shows

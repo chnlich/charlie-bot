@@ -25,6 +25,8 @@ use crate::process_tree::is_running;
 
 const LINK: &str = "https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21";
 const SSH_CONFIG: &str = "Host host0\n  HostName host0.example.internal\n\nHost host1\n  HostName host1.example.internal\n";
+/// A host in the test config's Tailscale check mode. No login is bound to it.
+const TAILSCALE_HOST: &str = "tail-host";
 
 fn repo_root() -> &'static Path {
   Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate lies under the repo")
@@ -148,6 +150,7 @@ backends:
   calls:
     new_session: page-test
 host_auth:
+  tailscale_check_hosts: [{TAILSCALE_HOST}]
   browser_logins:
     - name: {ok_name}
       label: AWS SSO
@@ -730,6 +733,189 @@ async fn a_host_bound_row_check_runs_the_single_host_probe_and_no_readback() {
     "a passing host probe clears the bound login's stored link result"
   );
   assert!(row["expires_unix"].is_null(), "a row never approved has no expiry to sort by");
+}
+
+/// Writes the test home's ssh config as `text`.
+fn write_ssh_config(home: &Home, text: &str) {
+  let config = home.dir.path().join(".ssh").join("config");
+  fs::write(config, text).expect("the ssh config rewrites");
+}
+
+/// The entry of `alias` in a status body's host list, or null when the list holds none.
+fn host_entry(status: &Value, alias: &str) -> Value {
+  status["hosts"]
+    .as_array()
+    .expect("the hosts read")
+    .iter()
+    .find(|entry| entry["alias"] == json!(alias))
+    .cloned()
+    .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn a_host_row_whose_alias_left_the_ssh_config_answers_404_and_leaves_the_list() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let home = home("gone-host");
+  let _home_env = use_home(&home);
+  crate::test_support::set_bound_answer(0, "exit 0");
+  // host0 has a host row. host1 is bound to the router login, so its verdict is seeded through that login.
+  let (status, _, _) =
+    call(home.router.clone(), Method::POST, "/api/host-auth/rows/host:host0/check", "").await;
+  assert_eq!(status, StatusCode::OK, "the check of host0 answers");
+  let (status, _, _) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/rows/login:{}/check", home.router_name),
+    "",
+  )
+  .await;
+  assert_eq!(status, StatusCode::OK, "the check of the router login answers");
+  let (_, before) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  assert_ne!(host_entry(&before, "host0"), Value::Null, "host0 holds a verdict");
+  let host1_before = host_entry(&before, "host1");
+  assert_ne!(host1_before, Value::Null, "host1 holds a verdict with its history");
+
+  write_ssh_config(&home, "Host host1\n  HostName host1.example.internal\n");
+  let probes = crate::test_support::bound_probe_calls();
+  let (status, _, body) =
+    call(home.router.clone(), Method::POST, "/api/host-auth/rows/host:host0/check", "").await;
+  assert_eq!(status, StatusCode::NOT_FOUND);
+  let detail: Value = serde_json::from_str(&body).expect("the detail is JSON");
+  assert_eq!(detail["detail"], json!("host alias \"host0\" is not in the ssh config"));
+  assert_eq!(crate::test_support::bound_probe_calls(), probes, "no probe ran");
+
+  let (_, after) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  assert_eq!(host_entry(&after, "host0"), Value::Null, "the state drops host0");
+  let rows = after["rows"].as_array().expect("the rows read");
+  assert!(rows.iter().all(|row| row["id"] != json!("host:host0")), "the rows drop host0");
+  let (status, _) = get_json(home.router.clone(), "/api/host-auth/rows/host:host0").await;
+  assert_eq!(status, StatusCode::NOT_FOUND, "the next read finds no row for host0");
+  assert_eq!(host_entry(&after, "host1"), host1_before, "host1 keeps its saved history");
+}
+
+#[tokio::test]
+async fn a_login_row_whose_alias_left_the_ssh_config_answers_409_and_stays_listed() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let home = home("gone-login");
+  let _home_env = use_home(&home);
+  write_ssh_config(&home, "Host host0\n  HostName host0.example.internal\n");
+  let probes = crate::test_support::bound_probe_calls();
+  let (status, _, body) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/rows/login:{}/check", home.router_name),
+    "",
+  )
+  .await;
+  assert_eq!(status, StatusCode::CONFLICT);
+  let detail: Value = serde_json::from_str(&body).expect("the detail is JSON");
+  assert_eq!(
+    detail["detail"],
+    json!(format!(
+      "browser login {:?}: host alias \"host1\" is not in the ssh config",
+      home.router_name
+    ))
+  );
+  assert_eq!(crate::test_support::bound_probe_calls(), probes, "no probe ran");
+  let (_, status_body) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  let rows = status_body["rows"].as_array().expect("the rows read");
+  assert!(
+    rows.iter().any(|row| row["id"] == json!(format!("login:{}", home.router_name))),
+    "the configured login's row stays listed"
+  );
+}
+
+#[tokio::test]
+async fn a_tailscale_host_row_whose_alias_left_the_ssh_config_answers_404_and_leaves_the_list() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let home = home("gone-tailscale");
+  let _home_env = use_home(&home);
+  write_ssh_config(
+    &home,
+    &format!("{SSH_CONFIG}Host {TAILSCALE_HOST}\n  HostName {TAILSCALE_HOST}.example.internal\n"),
+  );
+  // A check of a Tailscale host writes no verdict, so the row is seeded by a probe of its alias, as a round writes it.
+  let (state_path, config_path) = host_auth::default_paths().expect("the paths resolve");
+  host_auth::probe_alias_with(
+    &state_path,
+    &config_path,
+    TAILSCALE_HOST,
+    &[],
+    crate::test_support::bound_probe,
+  )
+  .await
+  .expect("the seeding probe answers");
+  let (_, before) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  assert_ne!(host_entry(&before, TAILSCALE_HOST), Value::Null, "the Tailscale host holds a row");
+
+  write_ssh_config(&home, SSH_CONFIG);
+  let probes = crate::test_support::bound_probe_calls();
+  let (status, _, body) = call(
+    home.router.clone(),
+    Method::POST,
+    &format!("/api/host-auth/rows/host:{TAILSCALE_HOST}/check"),
+    "",
+  )
+  .await;
+  assert_eq!(status, StatusCode::NOT_FOUND, "the check answers 404, not the Tailscale 200");
+  let detail: Value = serde_json::from_str(&body).expect("the detail is JSON");
+  assert_eq!(
+    detail["detail"],
+    json!(format!("host alias {TAILSCALE_HOST:?} is not in the ssh config"))
+  );
+  assert_eq!(crate::test_support::bound_probe_calls(), probes, "no probe ran");
+
+  let (_, after) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  assert_eq!(host_entry(&after, TAILSCALE_HOST), Value::Null, "the state drops the Tailscale host");
+  assert_ne!(host_entry(&after, "host1"), Value::Null, "host1 stays listed");
+  let (status, _) =
+    get_json(home.router.clone(), &format!("/api/host-auth/rows/host:{TAILSCALE_HOST}")).await;
+  assert_eq!(status, StatusCode::NOT_FOUND, "the next read finds no row for the Tailscale host");
+}
+
+#[tokio::test]
+async fn a_login_on_a_tailscale_host_whose_alias_left_the_ssh_config_fails_by_name() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let dir = tempfile::tempdir().expect("a temporary home");
+  let state_path = dir.path().join("host_auth.json");
+  let config_path = dir.path().join("ssh_config");
+  std::fs::write(&config_path, "Host host1\n  HostName host1.example.internal\n")
+    .expect("the ssh config writes");
+  let login: BrowserLoginConfig = serde_json::from_value(json!({
+    "name": "router-tail",
+    "label": "tail router",
+    "host": "tail-host",
+    "login_command": ["/nonexistent/login"],
+    "approval_url_pattern": "https://device\\.example\\S*",
+    "readback_command": ["/bin/true"],
+  }))
+  .expect("the login config parses");
+
+  let Err(error) = rows::check_row(
+    &state_path,
+    &config_path,
+    std::slice::from_ref(&login),
+    &["tail-host".to_string()],
+    "login:router-tail",
+    false,
+    crate::test_support::bound_probe,
+  )
+  .await
+  else {
+    panic!("the alias is not in the config, so the check fails before the Tailscale answer");
+  };
+  assert_eq!(
+    format!("{error:#}"),
+    "browser login \"router-tail\": host alias \"tail-host\" is not in the ssh config"
+  );
+  assert!(error.downcast_ref::<host_auth::AliasNotInConfig>().is_some(), "{error:#}");
+  let state = crate::state_file::read_state(&state_path).expect("the state reads");
+  let aliases: Vec<&str> = host_auth::host_entries(&state)
+    .expect("the hosts read")
+    .iter()
+    .map(|entry| host_auth::alias_of(entry).expect("the alias reads"))
+    .collect();
+  assert_eq!(aliases, vec!["host1"], "the state lists the config's hosts only");
 }
 
 #[tokio::test]

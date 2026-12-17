@@ -389,9 +389,51 @@ where
   probe_alias_stamping(state_path, config_path, alias, logins, probe, true).await
 }
 
+/// A probe of an ssh alias that the config does not hold. No connection is made. The state has already dropped the
+/// alias: the config alone decides the listed hosts.
+#[derive(Debug)]
+pub struct AliasNotInConfig {
+  pub alias: String,
+}
+
+impl std::fmt::Display for AliasNotInConfig {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "host alias {:?} is not in the ssh config", self.alias)
+  }
+}
+
+impl std::error::Error for AliasNotInConfig {}
+
+/// Writes the state's host list from `host_list` under the round slot. The state is read after the slot is taken, so a
+/// verdict that a round writes meanwhile is kept.
+async fn sync_hosts(state_path: &Path, host_list: &[(String, String)]) -> anyhow::Result<()> {
+  let _slot = RoundSlot::wait().await;
+  let mut state = read_state(state_path)?;
+  merge_hosts(&mut state, host_list)?;
+  save_state(&state, state_path)
+}
+
+/// The ssh config's host list, and the position of `alias` in it. An alias that the config does not hold syncs the
+/// state's host list from the config, which drops the alias, and fails with [`AliasNotInConfig`]. No connection is made.
+pub(crate) async fn config_host_position(
+  state_path: &Path,
+  config_path: &Path,
+  alias: &str,
+) -> anyhow::Result<(Vec<(String, String)>, usize)> {
+  let host_list = read_config_hosts(config_path)?;
+  match host_list.iter().position(|(name, _)| name == alias) {
+    Some(index) => Ok((host_list, index)),
+    None => {
+      sync_hosts(state_path, &host_list).await?;
+      Err(AliasNotInConfig { alias: alias.to_string() }.into())
+    }
+  }
+}
+
 /// `probe_alias_stamping`: `probe_alias_with`, where `stamp_approval` says whether an approving verdict records the
 /// approval on the bound login. A check of a login that is already signed in passes false: a use of its key is no new
-/// approval, so the login's approval time stays.
+/// approval, so the login's approval time stays. An alias that the config does not hold fails with [`AliasNotInConfig`]
+/// before any probe runs.
 pub(crate) async fn probe_alias_stamping<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -404,11 +446,7 @@ where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
-  let host_list = read_config_hosts(config_path)?;
-  let index = host_list
-    .iter()
-    .position(|(name, _)| name == alias)
-    .with_context(|| format!("host alias {alias:?} is not in the ssh config"))?;
+  let (host_list, index) = config_host_position(state_path, config_path, alias).await?;
   let (returncode, output) = probe(alias.to_string()).await?;
   let verdict = classify(returncode, &output);
   let detail = build_detail(returncode, &output);
@@ -802,7 +840,14 @@ mod tests {
       .expect_err("the alias is unknown");
     assert!(format!("{error:#}").contains("host9"), "{error:#}");
     assert!(!probed.load(std::sync::atomic::Ordering::Relaxed), "an unknown alias runs no probe");
-    assert!(!state_path.exists(), "an unknown alias writes no state");
+    let state = read_state(&state_path).expect("the state reads");
+    let hosts = host_entries(&state).expect("the hosts read");
+    let aliases: Vec<Value> = hosts.iter().map(|entry| entry["alias"].clone()).collect();
+    assert_eq!(aliases, vec![json!("gpu-box-2"), json!("gpu-box-1")], "the state lists the config");
+    assert!(
+      hosts.iter().all(|entry| entry["status"].is_null()),
+      "an unknown alias writes no verdict"
+    );
   }
 
   #[tokio::test(start_paused = true)]

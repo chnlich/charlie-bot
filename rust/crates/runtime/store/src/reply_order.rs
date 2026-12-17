@@ -16,7 +16,7 @@ use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID,
 use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::event_types::ChatEvent;
-use crate::message_utils::master_done_input_event_ids;
+use crate::input_receipts::master_done_input_event_ids;
 use crate::metadata::UtcDateTime;
 use crate::run_records::{RunKind, RunRecord};
 use crate::{CompactValue, Store, StoreError, StoreResult};

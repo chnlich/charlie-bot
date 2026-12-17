@@ -719,7 +719,9 @@ function receiptLog() {
 }
 
 // The live feed as the server emits it: a receipt ('!id') arrives as a
-// message_update after the steps that precede the delivery row.
+// message_update after the steps that precede the delivery row. A move ('>id')
+// arrives as a message_move when the attached run that took the message ends
+// without a delivery row for it.
 const LIVE_FEED = ['u0', 's1', 'u1', 's2', '!u1', 'u2', 's3', '!u2', 'u3', 's4', '!u3', 'u4', 'final', 'sep1'];
 
 function withoutReceipt(message) {
@@ -728,10 +730,29 @@ function withoutReceipt(message) {
   return copy;
 }
 
+// A message this page sent ('*id'): the send draws it under its request id, and the echo rekeys that entry to the
+// committed copy, as the page's _commitMessage does.
+function sendFromPage(engine, committed) {
+  const optimistic = {
+    role: committed.role,
+    id: committed.request_id,
+    request_id: committed.request_id,
+    content: committed.content,
+    delivery_status: 'Sending…',
+  };
+  engine.appendMessage(optimistic, false);
+  engine.rekeyMessage({role: committed.role, id: committed.request_id, content: committed.content},
+      withoutReceipt(committed));
+}
+
 function feedLive(engine, byId, steps) {
   steps.forEach((step) => {
     if (step.startsWith('!')) {
       engine.replaceMessage(Object.assign({}, byId.get(step.slice(1))));
+    } else if (step.startsWith('>')) {
+      engine.moveMessage(step.slice(1));
+    } else if (step.startsWith('*')) {
+      sendFromPage(engine, byId.get(step.slice(1)));
     } else {
       engine.appendMessage(withoutReceipt(byId.get(step)), false);
     }
@@ -1048,4 +1069,56 @@ test('(k) a message no turn receives, arriving before turn A\'s first output, st
   ];
   assertSameTurns(log, ['u0', '!u0', 'u1', 's1', 'final', 'sepA'], [['u0', 's1', 'final', 'sepA']], ['u1'],
       'arrived before the first output, received by no turn');
+});
+
+// --- (m) a message no turn receives is drawn after its turn, live and on page load ---
+// The page log is the server's order. The live feed sends the same message
+// with a move ('>id') when its attached run ends without a delivery row for it.
+test('(m) a message this page sent, which no turn receives, moves after its turn once its echo is in', () => {
+  // The send draws the message under its request id. The move frame names the committed id, so the echo must have
+  // given the entry that id for the move to find it.
+  const log = [
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('assistant', 'final', 'the answer', {event_index: 2}),
+    closing('sepA', 3),
+    m('user', 'u1', 'sent from this page', {event_index: 0, request_id: 'req-u1'}),
+  ];
+  assertSameTurns(log, ['*u1', 's1', 'final', 'sepA', '>u1'], [['s1', 'final', 'sepA']], ['u1'],
+      'sent from this page, received by no turn');
+});
+
+test('(m) a message no turn receives, arriving before turn A\'s first output, is drawn after turn A on both paths', () => {
+  const log = [
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('assistant', 'final', 'the answer', {event_index: 2}),
+    closing('sepA', 3),
+    m('user', 'u1', 'arrived before the first output', {event_index: 0}),
+  ];
+  assertSameTurns(log, ['u1', 's1', 'final', 'sepA', '>u1'], [['s1', 'final', 'sepA']], ['u1'],
+      'arrived before the first output, received by no turn');
+});
+
+test('(m) two messages that opened a turn with no delivery row stay at its head on both paths', () => {
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('user', 'u1', 'the second ask', {event_index: 1}),
+    m('assistant', 's1', 'step one', {event_index: 2}),
+    m('assistant', 'final', 'the answer', {event_index: 3}),
+    closing('sepA', 4),
+  ];
+  assertSameTurns(log, ['u0', 'u1', 's1', 'final', 'sepA'], [['u0', 'u1', 's1', 'final', 'sepA']], [],
+      'two opening messages, no delivery row');
+});
+
+test('(m) a third message that arrives before the first output moves after turn A; the two that opened it stay', () => {
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('user', 'u1', 'the second ask', {event_index: 1}),
+    m('assistant', 's1', 'step one', {event_index: 3}),
+    m('assistant', 'final', 'the answer', {event_index: 4}),
+    closing('sepA', 5),
+    m('user', 'u2', 'arrived before the first output', {event_index: 2}),
+  ];
+  assertSameTurns(log, ['u0', 'u1', 'u2', 's1', 'final', 'sepA', '>u2'],
+      [['u0', 'u1', 's1', 'final', 'sepA']], ['u2'], 'third message, no delivery row');
 });

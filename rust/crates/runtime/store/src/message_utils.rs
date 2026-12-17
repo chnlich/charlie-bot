@@ -1,4 +1,4 @@
-use charliebot_core::event_types::{self, EventFields};
+use charliebot_core::event_types;
 use serde_json::{Value, json};
 
 use crate::metadata::SessionMetadata;
@@ -39,28 +39,10 @@ pub fn build_agent_message_event(text: &str, provenance: MessageProvenance) -> C
   .into()
 }
 
-/// The chat-event ids answered by one master_done event.
-pub fn master_done_input_event_ids<T: EventFields>(event: &T) -> Vec<String> {
-  if let Some(ids) = event.field(event_types::INPUT_EVENT_IDS) {
-    return ids.string_items().into_iter().map(str::to_string).collect();
-  }
-  event
-    .field(event_types::INPUT_EVENT_ID)
-    .and_then(EventFields::as_str_field)
-    .filter(|id| !id.is_empty())
-    .map(|id| vec![id.to_string()])
-    .unwrap_or_default()
-}
-
 impl Store {
   /// The agent-relay event for the target session's event log.
   pub fn build_agent_message_event(&self, _session_id: &str, text: &str, provenance: MessageProvenance) -> ChatEvent {
     build_agent_message_event(text, provenance)
-  }
-
-  /// The global input-event ids answered by a master_done event.
-  pub fn master_done_input_event_ids<T: EventFields>(&self, event: &T) -> Vec<String> {
-    master_done_input_event_ids(event)
   }
 
   /// The messages rendered from `events` with this store's feature renderers.
@@ -139,20 +121,6 @@ mod tests {
     assert_eq!(event["content"].as_str(), Some("wake for the due digest"));
     assert!(event["timestamp"].as_str().is_some());
     assert_eq!(event.as_object().unwrap().len(), 3);
-  }
-
-  #[test]
-  fn plural_master_done_ids_take_precedence_and_keep_only_strings() {
-    assert_eq!(
-      master_done_input_event_ids(&json!({
-        "input_event_ids": ["first", 4, "", null],
-        "input_event_id": "legacy",
-      })),
-      vec!["first", ""]
-    );
-    assert!(master_done_input_event_ids(&json!({"input_event_ids": [], "input_event_id": "legacy"})).is_empty());
-    assert_eq!(master_done_input_event_ids(&json!({"input_event_id": "legacy"})), vec!["legacy"]);
-    assert!(master_done_input_event_ids(&json!({"input_event_id": ""})).is_empty());
   }
 
   #[tokio::test]

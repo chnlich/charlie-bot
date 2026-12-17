@@ -13,6 +13,7 @@ use tokio::sync::oneshot::{self, Sender};
 use tokio::time::Instant;
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass};
+use crate::undelivered::take_moves;
 use crate::{StoreError, StoreResult};
 
 /// Sidebar channel shared by every connected session view.
@@ -333,6 +334,8 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
         .ok_or_else(|| StoreError::new("master_done produced no round separator"))?;
       let separator = frames.remove(position);
       let round = &separator["message"];
+      // The page draws the round's separator from the master_done frame, so the moves that the round ends follow it.
+      let moves = take_moves(&mut frames);
       frames.push(json!({
         "type": event_types::MASTER_DONE,
         event_types::STILL_THINKING: event.get(event_types::STILL_THINKING).cloned().unwrap_or(Value::Null),
@@ -340,6 +343,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
         "timestamp": round["timestamp"],
         event_types::EVENT_INDEX: index,
       }));
+      frames.extend(moves);
       false
     }
     ChatEventType::ModelFallbackNotice => true,
@@ -747,6 +751,29 @@ mod tests {
         "type": "master_done", "still_thinking": false, "id": "m", "timestamp": "t", "event_index": 9,
         "commit": {"id": "draft", "timestamp": "t", "event_index": 7},
       })]
+    );
+  }
+
+  #[test]
+  fn a_round_end_sends_its_move_frames_after_its_master_done_frame() {
+    let event = json!({
+      "type": "master_done", "still_thinking": false, "run_id": "r", "id": "m", "timestamp": "t", "event_index": 9,
+    });
+    let deltas = vec![
+      json!({"type": "message_move", "id": "u1"}),
+      json!({"type": "message", "message": {
+        "role": "separator", "thinking_seconds": 0, "id": "m", "timestamp": "t", "event_index": 9,
+      }}),
+      json!({"type": "message_move", "id": "u2"}),
+    ];
+    let frames = socket_frames(&event, 9, deltas).unwrap();
+    assert_eq!(
+      frames,
+      vec![
+        json!({"type": "master_done", "still_thinking": false, "id": "m", "timestamp": "t", "event_index": 9}),
+        json!({"type": "message_move", "id": "u1"}),
+        json!({"type": "message_move", "id": "u2"}),
+      ]
     );
   }
 

@@ -92,6 +92,9 @@ mod tree_index_patch_state;
 mod tree_index_rebuild_log;
 mod tree_index_renew;
 pub mod trigger_files;
+mod undelivered;
+#[cfg(test)]
+mod undelivered_tests;
 pub mod v1_session_conversion;
 pub mod v1_sessions;
 mod waiting_clicks;

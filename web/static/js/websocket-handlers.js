@@ -156,6 +156,15 @@ registerWsMessageHandler('message', (ev) => {
 }, {advancesCursor: true});
 registerWsMessageHandler('message_update', (ev) => _replaceCommittedMessage(ev.message), {advancesCursor: false});
 
+// A user message that its attached run ended without receiving moves to the end of the list, where a page load draws
+// it. The frame names the message by id and carries no event index, so the cursor stays where it is.
+function _moveCommittedMessage(id) {
+  const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
+  if (!engine) throw new Error('message_move arrived with no message list to update');
+  engine.moveMessage(id);
+}
+registerWsMessageHandler('message_move', (ev) => _moveCommittedMessage(ev.id), {advancesCursor: false});
+
 // A stream frame carries only the text added since the previous frame. The
 // stream-draft.js module accumulates it. The catch-up sends one `reset` frame
 // holding the whole draft, so a page that joins or reconnects mid-reply

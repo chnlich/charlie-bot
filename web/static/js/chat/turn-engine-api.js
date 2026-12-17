@@ -523,11 +523,6 @@
       this.scheduleIdle();
       return closed;
     },
-    // ---- ingest: a committed message again -------------------------------------
-    // A message_update frame names a committed message by id, as the store's
-    // projection does. The last entry with that id takes the new message where
-    // it stands. Its segment is invalidated, so the projection rebuilds that
-    // segment's DOM and the message stays under its turn.
     // Derives every segment from the entries, as a page load does. The DOM of each segment the derivation replaced
     // is removed; the window projects the new segments on its next pass.
     rederiveSegments() {
@@ -544,6 +539,11 @@
       });
       this.offsetsDirty = true;
     },
+    // ---- ingest: a committed message again -------------------------------------
+    // A message_update frame names a committed message by id, as the store's
+    // projection does. The last entry with that id takes the new message where
+    // it stands. Its segment is invalidated, so the projection rebuilds that
+    // segment's DOM and the message stays under its turn.
     replaceMessage(msg) {
       const entry = this.entries.findLast((candidate) => candidate.msg.id === msg.id);
       // A receipt for a message the list does not hold has no place to move. The live feed keeps the events after it.
@@ -582,6 +582,27 @@
       // For you lists no tool rows, so its projection has nothing to redraw. A switch back to Everything
       // projects the replaced entry.
       if (this.view === VIEW_EVERYTHING) this.reproject('replace');
+    },
+    // ---- ingest: a message the page load draws after its turn -----------------
+    // A message_move frame names a user message by id. The attached run that
+    // the message arrived in ended without a delivery row for it, so the page
+    // load draws it after that turn. The last entry with that id moves to the
+    // end of the list, and every segment derives again, as the page load
+    // derives them. For you orders its rows by the same list, so it projects
+    // again in both views.
+    moveMessage(id) {
+      const index = this.entries.findLastIndex((candidate) => candidate.msg.id === id);
+      if (index === -1) {
+        console.error('message_move names no message in this list: ' + id);
+        return;
+      }
+      const [entry] = this.entries.splice(index, 1);
+      this.entries.push(entry);
+      // The turns whose members the move changes have stale measured heights.
+      this.measuredFolded.clear();
+      this.measuredOpen.clear();
+      this.rederiveSegments();
+      this.reproject('replace');
     },
     // The delivery status the send path sets on the message with this request id. The entry's node is cached and
     // a view switch re-attaches it, so the status goes into the node's marker too. A node For you kept off the page

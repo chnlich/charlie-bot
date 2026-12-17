@@ -9,6 +9,7 @@ use crate::aggregator::MessageAggregator;
 use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::hooks::EventRenderer;
 use crate::message_events;
+use crate::undelivered::MESSAGE_MOVE;
 use crate::{StoreError, StoreResult};
 
 /// The JSON key of a session's pending draft, the reply a run is still streaming. A caller relies on it to read the
@@ -177,8 +178,8 @@ pub fn events_to_view<T: AsRef<ChatEvent>>(
 }
 
 /// The committed messages of a frame list. A `message` frame appends its message. A `message_update` frame
-/// replaces the message with the same id, where it stands. The aggregator emits no other frame type, so any other
-/// type is an error that names it.
+/// replaces the message with the same id, where it stands. A `message_move` frame moves the message with the same id
+/// to the end. The aggregator emits no other frame type, so any other type is an error that names it.
 pub(crate) fn messages_of(deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
   let mut messages: Vec<Value> = Vec::new();
   for delta in deltas {
@@ -191,6 +192,14 @@ pub(crate) fn messages_of(deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
           .rposition(|message| message.get("id") == update.get("id"))
           .ok_or_else(|| StoreError::new("message_update names no committed message"))?;
         messages[position] = update;
+      }
+      Some(MESSAGE_MOVE) => {
+        let position = messages
+          .iter()
+          .rposition(|message| message.get("id") == delta.get("id"))
+          .ok_or_else(|| StoreError::new("message_move names no committed message"))?;
+        let moved = messages.remove(position);
+        messages.push(moved);
       }
       Some(STREAM_FRAME) => {}
       None => {}
@@ -239,6 +248,11 @@ fn fold_messages(
       Some("message_update") => {
         let update = delta.get("message").ok_or_else(|| StoreError::new("message_update is missing its message"))?;
         updates.push(update.clone());
+      }
+      // A page load defers each arrival that no turn receives to the end of its interval, so its fold has no move to
+      // make. A move frame here means that the fold's events and its deferral disagree.
+      Some(MESSAGE_MOVE) => {
+        return Err(StoreError::new("a page load's fold sends no message_move: its undelivered arrivals are deferred"));
       }
       Some(STREAM_FRAME) => {}
       None => {}
@@ -493,6 +507,24 @@ mod tests {
         );
       }
     }
+  }
+
+  #[test]
+  fn a_message_move_frame_puts_its_message_at_the_end_of_the_committed_list() {
+    let messages = messages_of(vec![
+      json!({"type": "message", "message": {"role": "user", "id": "u1"}}),
+      json!({"type": "message", "message": {"role": "assistant", "id": "answer"}}),
+      json!({"type": "message_move", "id": "u1"}),
+    ])
+    .unwrap();
+    let ids: Vec<&str> = messages.iter().map(|message| message["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["answer", "u1"]);
+  }
+
+  #[test]
+  fn a_message_move_frame_that_names_no_committed_message_is_an_error() {
+    let error = messages_of(vec![json!({"type": "message_move", "id": "missing"})]).unwrap_err();
+    assert!(error.to_string().contains("message_move names no committed message"), "{error}");
   }
 
   #[test]

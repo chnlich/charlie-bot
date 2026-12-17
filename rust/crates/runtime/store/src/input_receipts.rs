@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID, is_truthy};
+use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, INPUT_EVENT_IDS, RUN_ID, is_truthy};
 use serde_json::{Value, json};
 
 use crate::event_text::event_str;
@@ -104,13 +104,28 @@ pub(crate) fn user_input_id<E: EventFields>(event: &E) -> Option<String> {
   event.field("id").filter(|value| is_truthy(*value)).map(event_str)
 }
 
+/// The chat-event ids answered by one master_done event.
+pub(crate) fn master_done_input_event_ids<T: EventFields>(event: &T) -> Vec<String> {
+  if let Some(ids) = event.field(INPUT_EVENT_IDS) {
+    return ids.string_items().into_iter().map(str::to_string).collect();
+  }
+  event
+    .field(INPUT_EVENT_ID)
+    .and_then(EventFields::as_str_field)
+    .filter(|id| !id.is_empty())
+    .map(|id| vec![id.to_string()])
+    .unwrap_or_default()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
   use super::*;
   use crate::aggregator::MessageAggregator;
+  use crate::for_you::is_for_you_row;
   use crate::projection::events_to_messages;
   use crate::store::test_support::compact_events;
   use charliebot_core::config::BackendsConfig;
+  use charliebot_core::event_types::SEPARATOR_ROLE;
   use std::collections::HashMap;
 
   fn user(id: &str, text: &str) -> Value {
@@ -218,24 +233,41 @@ pub(crate) mod tests {
     messages.iter().position(|message| message["id"] == id).unwrap()
   }
 
+  /// The frames of the live feed for the events, in the order the append path broadcasts them.
+  fn live_frames(events: &[Value]) -> Vec<Value> {
+    let mut aggregator = MessageAggregator::with_renderers(0, false, HashMap::new(), BackendsConfig::default());
+    events.iter().enumerate().flat_map(|(index, event)| aggregator.feed_at_absolute(event, index).unwrap()).collect()
+  }
+
   /// The messages of the live feed: each frame applied in the order the append path broadcasts it.
   fn live_messages(events: &[Value]) -> Vec<Value> {
-    let mut aggregator = MessageAggregator::with_renderers(0, false, HashMap::new(), BackendsConfig::default());
     let mut messages: Vec<Value> = Vec::new();
-    for (index, event) in events.iter().enumerate() {
-      for frame in aggregator.feed_at_absolute(event, index).unwrap() {
-        match frame["type"].as_str() {
-          Some("message") => messages.push(frame["message"].clone()),
-          Some("message_update") => {
-            let id = &frame["message"]["id"];
-            let position = messages.iter().rposition(|message| &message["id"] == id).unwrap();
-            messages[position] = frame["message"].clone();
-          }
-          _ => {}
+    for frame in live_frames(events) {
+      match frame["type"].as_str() {
+        Some("message") => messages.push(frame["message"].clone()),
+        Some("message_update") => {
+          let id = &frame["message"]["id"];
+          let position = messages.iter().rposition(|message| &message["id"] == id).unwrap();
+          messages[position] = frame["message"].clone();
         }
+        Some("message_move") => {
+          let position = messages.iter().rposition(|message| message["id"] == frame["id"]).unwrap();
+          let moved = messages.remove(position);
+          messages.push(moved);
+        }
+        _ => {}
       }
     }
     messages
+  }
+
+  /// The ids that the live feed moves to the end of its list, in frame order.
+  fn moved_ids(events: &[Value]) -> Vec<Value> {
+    live_frames(events)
+      .iter()
+      .filter(|frame| frame["type"] == "message_move")
+      .map(|frame| frame["id"].clone())
+      .collect()
   }
 
   fn message<'a>(messages: &'a [Value], id: &str) -> &'a Value {
@@ -396,5 +428,126 @@ pub(crate) mod tests {
     let shown = order.iter().rposition(|index| *index == 10).unwrap();
     assert!(arrival < separator, "the unreceived input is held where it arrived");
     assert!(shown > separator, "an input no delivery row names still shows after the turn");
+  }
+
+  fn separator_position(messages: &[Value]) -> usize {
+    messages.iter().position(|message| message["role"] == SEPARATOR_ROLE).unwrap()
+  }
+
+  fn for_you_ids(messages: &[Value]) -> Vec<Value> {
+    messages.iter().filter(|message| is_for_you_row(message)).map(|message| message["id"].clone()).collect()
+  }
+
+  /// The user rows and the separator, in order: the rows whose placement this change decides.
+  fn placed_rows(messages: &[Value]) -> Vec<Value> {
+    messages.iter().filter(|message| message["role"] != "assistant").cloned().collect()
+  }
+
+  /// The messages of a page load. The live feed must place the user rows and the separator in the same order, and
+  /// the For You rows in the same order. Assistant rows are not compared: a page load folds a turn's tool steps into
+  /// its answer row, while the live feed keeps one row per draft.
+  fn same_on_both_paths(events: &[Value]) -> Vec<Value> {
+    let loaded = page_load(events);
+    assert_eq!(placed_rows(&loaded), placed_rows(&live_messages(events)));
+    assert_eq!(for_you_ids(&loaded), for_you_ids(&live_messages(events)));
+    loaded
+  }
+
+  #[test]
+  fn a_message_no_turn_receives_is_drawn_after_its_turn_on_both_paths() {
+    let events = vec![
+      json!({"type": "session_attached", "session_id": "s-1"}),
+      user("u1", "arrived before the first output"),
+      tool_use("step1"),
+      tool_result("step1"),
+      assistant_text("answer", "answer"),
+      run_done("run-1"),
+    ];
+    let messages = same_on_both_paths(&events);
+    assert!(position_of(&messages, "u1") > separator_position(&messages));
+    assert_eq!(moved_ids(&events), vec![json!("u1")]);
+  }
+
+  #[test]
+  fn a_message_that_arrives_after_the_first_output_and_no_turn_receives_is_drawn_after_its_turn() {
+    let events = vec![
+      json!({"type": "session_attached", "session_id": "s-1"}),
+      tool_use("step1"),
+      tool_result("step1"),
+      user("u1", "arrived after the first output"),
+      assistant_text("answer", "answer"),
+      run_done("run-1"),
+    ];
+    let messages = same_on_both_paths(&events);
+    assert!(position_of(&messages, "u1") > separator_position(&messages));
+    assert_eq!(moved_ids(&events), vec![json!("u1")]);
+  }
+
+  #[test]
+  fn messages_that_opened_a_turn_stay_at_its_head_when_no_turn_receives_them() {
+    let events = vec![
+      user("u0", "opened the turn"),
+      user("u1", "opened the turn too"),
+      json!({"type": "session_attached", "session_id": "s-1"}),
+      tool_use("step1"),
+      tool_result("step1"),
+      assistant_text("answer", "answer"),
+      run_done("run-1"),
+    ];
+    let messages = same_on_both_paths(&events);
+    assert!(position_of(&messages, "u0") < position_of(&messages, "u1"));
+    assert!(position_of(&messages, "u1") < separator_position(&messages));
+    assert!(moved_ids(&events).is_empty());
+  }
+
+  #[test]
+  fn a_message_that_arrives_before_the_first_output_joins_the_opening_messages_after_the_turn() {
+    let events = vec![
+      user("u0", "opened the turn"),
+      user("u1", "opened the turn too"),
+      json!({"type": "session_attached", "session_id": "s-1"}),
+      user("u2", "arrived before the first output"),
+      tool_use("step1"),
+      tool_result("step1"),
+      assistant_text("answer", "answer"),
+      run_done("run-1"),
+    ];
+    let messages = same_on_both_paths(&events);
+    assert!(position_of(&messages, "u1") < separator_position(&messages));
+    assert!(position_of(&messages, "u2") > separator_position(&messages));
+    assert_eq!(moved_ids(&events), vec![json!("u2")]);
+  }
+
+  #[test]
+  fn an_undelivered_message_stays_at_its_arrival_while_its_turn_still_runs() {
+    let events = vec![json!({"type": "session_attached", "session_id": "s-1"}), user("u1", "arrived during the turn")];
+    let messages = same_on_both_paths(&events);
+    assert_eq!(messages.len(), 1);
+    assert!(moved_ids(&events).is_empty());
+  }
+
+  #[test]
+  fn only_the_arrivals_that_no_turn_receives_move_after_their_turn() {
+    let mut events = vec![json!({"type": "session_attached", "session_id": "s-1"})];
+    events.extend(turn_events());
+    let messages = same_on_both_paths(&events);
+    assert!(position_of(&messages, "u1") < separator_position(&messages));
+    assert!(position_of(&messages, "u0") > separator_position(&messages));
+    assert!(position_of(&messages, "u2") > separator_position(&messages));
+    assert_eq!(moved_ids(&events), vec![json!("u0"), json!("u2")]);
+  }
+
+  #[test]
+  fn plural_master_done_ids_take_precedence_and_keep_only_strings() {
+    assert_eq!(
+      master_done_input_event_ids(&json!({
+        "input_event_ids": ["first", 4, "", null],
+        "input_event_id": "legacy",
+      })),
+      vec!["first", ""]
+    );
+    assert!(master_done_input_event_ids(&json!({"input_event_ids": [], "input_event_id": "legacy"})).is_empty());
+    assert_eq!(master_done_input_event_ids(&json!({"input_event_id": "legacy"})), vec!["legacy"]);
+    assert!(master_done_input_event_ids(&json!({"input_event_id": ""})).is_empty());
   }
 }

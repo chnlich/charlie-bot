@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use charliebot_core::event_types::{self, EventFields, is_truthy};
 use serde_json::{Value, json};
 
-use crate::chat_event_type::{ChatEventType, UnnamedPass, is_untyped_session_marker};
+use crate::chat_event_type::{ChatEventType, UnnamedPass};
 use crate::event_text::event_str;
 use crate::input_receipts;
+use crate::undelivered::{Opener, counts_at_end, opens_claude_turn, opens_interval, received_by_turn};
 use crate::{StoreError, StoreResult};
 
 const ATTACHED_FILES_MARKER: &str = "\n\n[Attached files]\n";
@@ -120,9 +121,10 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
     let mut deferred = Vec::new();
     let window_events: Vec<(usize, &'a E)> = events.iter().copied().enumerate().take(end).skip(start + 1).collect();
     // A message that the run closing this interval received stays at its arrival, where the live feed put it.
-    let closing_run_id =
-      events.get(end).and_then(|event| event.field(event_types::RUN_ID)).and_then(EventFields::as_str_field);
-    let received = input_receipts::delivered_input_ids(window_events.iter().map(|(_, event)| *event), closing_run_id);
+    let closing = events[end];
+    let closing_run_id = closing.field(event_types::RUN_ID).and_then(EventFields::as_str_field);
+    let delivered = input_receipts::delivered_input_ids(window_events.iter().map(|(_, event)| *event), closing_run_id);
+    let received = received_by_turn(closing, delivered);
     for (index, event) in window_events {
       if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::USER) {
         continue;
@@ -174,16 +176,19 @@ pub fn stable_closed_prefix_len<'a, E: EventFields + 'a>(events: impl IntoIterat
 
 fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E>) -> (Vec<(usize, usize)>, usize) {
   let mut complete = Vec::new();
-  let mut interval_start = None;
+  let mut interval_start: Option<(usize, Opener)> = None;
   let mut closed = 0;
   let mut unnamed = UnnamedPass::new("interval_scan");
   let indexed_events = events.into_iter().enumerate();
   for (index, event) in indexed_events {
     let type_value = event.field("type");
-    let has_session_id = event.field("session_id").is_some_and(event_types::is_truthy);
     match ChatEventType::of(type_value.and_then(EventFields::as_str_field)) {
-      ChatEventType::Untyped if is_untyped_session_marker(event) => interval_start = Some(index),
-      ChatEventType::SessionAttached if has_session_id => interval_start = Some(index),
+      ChatEventType::Untyped | ChatEventType::SessionAttached if opens_interval(event) && interval_start.is_none() => {
+        interval_start = Some((index, Opener::Attach));
+      }
+      ChatEventType::System if opens_claude_turn(event) && interval_start.is_none() => {
+        interval_start = Some((index, Opener::ClaudeTurn));
+      }
       ChatEventType::DiscordReply => {}
       ChatEventType::SlackReply => {}
       ChatEventType::WebAskCheck => {}
@@ -209,7 +214,8 @@ fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E
       ChatEventType::ContextCompactFailed => {}
       ChatEventType::HandlerResult => {}
       ChatEventType::MasterDone => {
-        if let Some(start) = interval_start.take() {
+        let counted = interval_start.take().filter(|(_, opener)| counts_at_end(*opener, event));
+        if let Some((start, _)) = counted {
           complete.push((start, index));
         }
       }

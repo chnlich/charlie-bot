@@ -767,6 +767,7 @@ function assertForYouSameOrder(pageLog, liveSteps, expected, label) {
   const live = forYouRig([]);
   liveSteps.forEach((step) => {
     if (step.startsWith('!')) live.engine.replaceMessage(Object.assign({}, byId.get(step.slice(1))));
+    else if (step.startsWith('>')) live.engine.moveMessage(step.slice(1));
     else live.engine.appendMessage(withoutReceipt(byId.get(step)), false);
   });
   settle(live.timers);
@@ -803,6 +804,42 @@ test('For you draws a message that arrives after turn A\'s first output at its r
   ];
   assertForYouSameOrder(pageLog, ['u0', 's1', 'u1', 's2', 'r1', 'sepA', 's3', '!u1', 'r2', 'sepB'],
       ['u0', 'r1', 'u1', 'r2'], 'after first output, later turn');
+});
+
+test('For you draws a message no turn receives after its turn on both paths', () => {
+  const pageLog = [
+    eMsg('assistant', 's1', 'step one', {event_index: 1}),
+    eMsg('web_reply', 'r1', 'the answer', {event_index: 2}),
+    eMsg('separator', 'sepA', '', {thinking_seconds: 42, event_index: 3}),
+    eMsg('user', 'u1', 'arrived before the first output', {event_index: 0}),
+  ];
+  assertForYouSameOrder(pageLog, ['u1', 's1', 'r1', 'sepA', '>u1'], ['r1', 'u1'],
+      'arrived before the first output, received by no turn');
+});
+
+test('For you keeps two messages that opened a turn at its head when no delivery row names them', () => {
+  const pageLog = [
+    eMsg('user', 'u0', 'ask zero', {event_index: 0}),
+    eMsg('user', 'u1', 'the second ask', {event_index: 1}),
+    eMsg('assistant', 's1', 'step one', {event_index: 2}),
+    eMsg('web_reply', 'r1', 'the answer', {event_index: 3}),
+    eMsg('separator', 'sepA', '', {thinking_seconds: 42, event_index: 4}),
+  ];
+  assertForYouSameOrder(pageLog, ['u0', 'u1', 's1', 'r1', 'sepA'], ['u0', 'u1', 'r1'],
+      'two opening messages, no delivery row');
+});
+
+test('For you moves a third message that arrives before the first output after its turn, and keeps the two at its head', () => {
+  const pageLog = [
+    eMsg('user', 'u0', 'ask zero', {event_index: 0}),
+    eMsg('user', 'u1', 'the second ask', {event_index: 1}),
+    eMsg('assistant', 's1', 'step one', {event_index: 3}),
+    eMsg('web_reply', 'r1', 'the answer', {event_index: 4}),
+    eMsg('separator', 'sepA', '', {thinking_seconds: 42, event_index: 5}),
+    eMsg('user', 'u2', 'arrived before the first output', {event_index: 2}),
+  ];
+  assertForYouSameOrder(pageLog, ['u0', 'u1', 'u2', 's1', 'r1', 'sepA', '>u2'], ['u0', 'u1', 'r1', 'u2'],
+      'third message, no delivery row');
 });
 
 test('no Working row shows while a turn runs, and the stream output stays in the hidden holder', () => {

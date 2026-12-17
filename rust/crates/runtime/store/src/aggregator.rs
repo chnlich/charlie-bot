@@ -20,6 +20,7 @@ use crate::metadata::{
 use crate::run_display_state::RunDisplayState;
 use crate::streaming::{APPEND, LENGTH, THINKING_APPEND, THINKING_LENGTH};
 use crate::tool_rows::{SubagentStatus, ToolRow, ToolRows, Usage, tool_preview};
+use crate::undelivered::OpenTurn;
 use crate::{StoreError, StoreResult};
 
 pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
@@ -61,6 +62,8 @@ pub struct MessageAggregator {
   backends: BackendsConfig,
   /// The user messages that no turn has received yet, which a delivery row may still receive.
   held_inputs: HeldInputs,
+  /// The attached-run interval the feed is reading, with the arrivals and deliveries it holds for its end.
+  open_turn: OpenTurn,
 }
 
 impl MessageAggregator {
@@ -96,6 +99,7 @@ impl MessageAggregator {
       event_renderers,
       backends,
       held_inputs: HeldInputs::default(),
+      open_turn: OpenTurn::default(),
     }
   }
 
@@ -159,6 +163,7 @@ impl MessageAggregator {
       event_renderers: self.event_renderers.clone(),
       backends: self.backends.clone(),
       held_inputs: self.held_inputs.clone(),
+      open_turn: self.open_turn.clone(),
     }
   }
 
@@ -211,10 +216,16 @@ impl MessageAggregator {
     }
     let event_type = ChatEventType::of(event.field("type").and_then(EventFields::as_str_field));
     let event_id = message_events::event_id_of(event, index);
+    self.open_turn.open(event);
     match event_type {
       ChatEventType::User => self.feed_user(event, index, &event_id),
       ChatEventType::Assistant => self.feed_assistant(event, index, &event_id),
       ChatEventType::InputDelivered => Ok(self.feed_input_delivered(event, index)),
+      ChatEventType::MasterDone => {
+        let mut deltas = self.feed_rendered(event, event_type, index, &event_id, unnamed)?;
+        deltas.extend(self.open_turn.close(event));
+        Ok(deltas)
+      }
       ChatEventType::ToolUse => self.feed_tool_use(event, index, &event_id),
       ChatEventType::ToolResult => self.feed_tool_result(event, index),
       ChatEventType::Thinking => self.feed_thinking(event, index, &event_id),
@@ -249,6 +260,7 @@ impl MessageAggregator {
     let mut deltas = self.flush_to_message_delta();
     let message = message_events::user_message(event, index, event_id)?;
     input_receipts::hold_user_message(&mut self.held_inputs, event, &message);
+    self.open_turn.hold_arrival(event, &message);
     deltas.push(json!({"type": "message", "message": message}));
     Ok(deltas)
   }

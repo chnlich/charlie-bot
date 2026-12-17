@@ -38,6 +38,7 @@ impl MessageAggregator {
   /// message that the row receives goes out again with its receipt.
   pub(super) fn feed_input_delivered<E: EventFields>(&mut self, event: &E, index: usize) -> Vec<Value> {
     let mut deltas = self.flush_to_message_delta();
+    self.open_turn.record_delivery(event);
     deltas.extend(input_receipts::receipt_frames(&mut self.held_inputs, event, index));
     deltas
   }

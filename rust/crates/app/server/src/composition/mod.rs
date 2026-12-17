@@ -56,6 +56,8 @@ pub(crate) fn composed_app_with_mounts(
     build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
     static_mounts,
     mime_types: MimeTypes::builtin(),
+    // The switch's unset default: the lazy form.
+    lazy_highlight: true,
   });
   (app::build(state), features)
 }

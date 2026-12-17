@@ -85,10 +85,11 @@ pub(crate) async fn handle_message(
   result
 }
 
-/// The place a message event lands in. The place resolves from the message's thread, then its channel. Returns the
-/// session the message landed in, or None when no listened place takes it. When the envelope has no team id,
-/// the listener files are checked by channel and thread first: an unlistened message ends here, while a listened message
-/// fails on its missing workspace id and follows the owner's DM path.
+/// The place a message event lands in. The place resolves from the message's thread, then its channel. A person's `@` of
+/// the bot takes the mention path (`accept_mention_message`). Returns the session the message landed in, or None when no
+/// listened place takes it. When the envelope has no team id, the listener files are checked by channel and thread
+/// first: an unlistened message ends here, while a listened message fails on its missing workspace id and follows the
+/// owner's DM path.
 async fn accept_message(
   event: &Value,
   team_id: Option<&str>,
@@ -113,6 +114,9 @@ async fn accept_message(
   let message = thread_message(event)?;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
+  if message.bot_id.is_none() && names_bot(&message.text, &bot_user_id(&client).await?) {
+    return accept_mention_message(&adapter, handles, &target, &origin, &message).await;
+  }
   let landed = backfill::land_taken(&adapter, features, &target, &origin, &message).await?;
   if landed.is_none() {
     return Ok(None);
@@ -120,6 +124,36 @@ async fn accept_message(
   let log_fields = adapter.log_fields(&adapter.address_of(&origin));
   arm_follow_trigger(&SLACK, handles, &target.session_id, &log_fields).await?;
   Ok(Some(target.session_id))
+}
+
+/// The message event of a person's `@` in a listened place. Slack sends that `@` as a `message` and as an `app_mention`,
+/// in no fixed order, and both carry the same text and ts. This event takes the mention path (`mention::take_mention`),
+/// as the `app_mention` does, so whichever arrives first stores the mention and starts the round. The second event finds
+/// the mention stored and takes nothing. Returns the session that took the mention, or None when it took nothing.
+async fn accept_mention_message(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  target: &arrival::Target,
+  origin: &Value,
+  message: &ThreadMessage,
+) -> Result<Option<String>, ThreadReplyError> {
+  if !backfill::takes(adapter.as_ref(), &target.session_id, message).await? {
+    return Ok(None);
+  }
+  let taken = mention::take_mention(adapter, handles, target, origin, message).await?;
+  Ok(taken.map(|_| target.session_id.clone()))
+}
+
+/// Whether a message's text names the bot by its user id, in Slack's mention form `<@U...>` or its labelled form
+/// `<@U...|label>`.
+fn names_bot(text: &str, user_id: &str) -> bool {
+  text.contains(&format!("<@{user_id}>")) || text.contains(&format!("<@{user_id}|"))
+}
+
+/// The bot's user id, from the `auth.test` identity that the client reads once for its life.
+async fn bot_user_id(client: &SlackClient) -> Result<String, ThreadReplyError> {
+  let identity = client.bot_identity().await.map_err(ThreadReplyError::failure)?;
+  Ok(required_text(identity, "user_id")?.to_string())
 }
 
 /// The thread a message event belongs to: its `thread_ts`, or its own ts for a top-level post.

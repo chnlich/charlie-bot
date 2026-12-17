@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::listener_connection::CLOSE_TIMEOUT;
-use crate::platforms::slack::test_support::{FakeApi, Home, SocketPlan, recent_ts};
+use crate::platforms::slack::test_support::{FakeApi, Home, SocketPlan, recent_ts, wait_until};
 use crate::platforms::slack::thread_adapter::ACCEPTANCE_REACTION;
 use crate::thread_entry::ThreadMessage;
 
@@ -20,16 +20,6 @@ const TEAM: &str = "T_TEST";
 
 fn mention() -> Value {
   json!({"type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "ts": TS})
-}
-
-async fn wait_until(mut predicate: impl FnMut() -> bool) {
-  tokio::time::timeout(Duration::from_secs(5), async {
-    while !predicate() {
-      tokio::task::yield_now().await;
-    }
-  })
-  .await
-  .expect("the asynchronous side effect arrives");
 }
 
 #[tokio::test]

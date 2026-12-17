@@ -39,6 +39,17 @@ pub(crate) fn recent_ts(offset: u32) -> String {
   format!("{secs}.{offset:06}")
 }
 
+/// Waits until `predicate` holds, for the side effects a handled event starts on its own task.
+pub(crate) async fn wait_until(mut predicate: impl FnMut() -> bool) {
+  tokio::time::timeout(Duration::from_secs(5), async {
+    while !predicate() {
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("the asynchronous side effect arrives");
+}
+
 /// The Slack package's registration with the owner DM recorder, so a test reads the DMs the gate sends.
 fn register_for_test(
   registry: &mut RuntimeHooks,

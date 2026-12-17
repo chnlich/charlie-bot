@@ -20,7 +20,8 @@ use crate::thread_message::ThreadMessage;
 /// Take one `@` into the listening session of `target`. An archived session reopens first, as an `@` reopens a session
 /// that a summon opened. A person's mention cancels the batch that is armed and starts a round now, after the mention's
 /// `eyes` reaction; a bot's mention joins the batch like the messages around it. The stored mention names the sender's
-/// role. Returns the mention's stored event, or None when the session took nothing (a duplicate).
+/// role. Returns the mention's stored event, or None when the session took nothing: a repeat of a mention it already
+/// holds, or a mention that another event of the same `@` landed first.
 pub async fn take_mention(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
@@ -31,6 +32,15 @@ pub async fn take_mention(
   let features = &handles.features;
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
+  // A repeat of a mention the session already holds takes nothing, so an archived session that has since closed is not
+  // reopened for it.
+  let held = arrival::stored_arrival(features, platform, session_id, &mention.id)?;
+  if held.is_some_and(|event| {
+    event.to_value()[platform.name][arrival::LISTENER_ARRIVAL].as_str()
+      == Some(arrival::ARRIVAL_MENTION)
+  }) {
+    return Ok(None);
+  }
   let request_id = format!("{}-mention:{}", platform.name, mention.id);
   let stored = if reopen_if_archived(handles, session_id, &request_id).await? {
     // The reopened session takes the unread messages above its read points first. The mention moves a read point, so a

@@ -44,8 +44,8 @@
 #
 # Exit codes: the agent's exit code; 1 a local failure, such as a missing input file or a refused
 # scope, or a round whose review still runs after its agent exited, in the scope or the round cgroup (stderr names the
-# review); 4 the direction's clone is missing, is not this protocol's clone, or holds uncommitted work
-# that blocks its checkout of origin/main; 5 the previous round of this direction still runs; 7 a round
+# review); 4 the direction's clone is missing, is not this protocol's clone, or its uncommitted work cannot be stashed
+# before its checkout of origin/main; 5 the previous round of this direction still runs; 7 a round
 # dependency is missing (a login, the review's login, the round's home, the write boundary, the browser or a member
 # or review CLI), the kit, the skills and the charliebot name different revisions, or a codex round's discovery would
 # list a skill outside the round's skills directory, and stderr names it. A member or review CLI exits 7 when the

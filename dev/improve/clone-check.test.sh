@@ -58,6 +58,10 @@ head_of() {
   git -C "$ROUND_ROOT/charlie-bot" rev-parse HEAD
 }
 
+stash_count() {
+  git -C "$ROUND_ROOT/charlie-bot" stash list | wc -l
+}
+
 # Runs one module function in a subshell, as the runner runs it, and checks its exit status and its stderr text.
 expect_exit() {  # expect_exit <status> <stderr text, empty for none> <function>
   local want=$1 text=$2 function_name=$3 got=0
@@ -131,25 +135,106 @@ check_foreign_origin_exits_4() {
   assert_equal "HEAD" "$(head_of)" "$head"
 }
 
-# An untracked file at a path that origin/main tracks would be overwritten by the checkout, so git refuses it and the
-# file keeps its content.
-check_uncommitted_work_blocks_the_sync() {
-  local head
+# A tracked file's local work, which origin/main also changed, and an untracked file. The sync stashes both, so the
+# checkout runs on a clean tree: HEAD is origin/main, and one stash holds both files' content. The stash message names
+# the direction, the UTC time and the commit that was checked out.
+check_uncommitted_work_is_stashed_by_the_sync() {
+  local clone head origin_main stash_sha message
   setup_stale_clone uncommitted
-  mkdir -p -- "$ROUND_ROOT/charlie-bot/dev/git-hooks"
-  printf 'local work\n' >"$ROUND_ROOT/charlie-bot/dev/git-hooks/pre-push"
+  clone=$ROUND_ROOT/charlie-bot
+  printf 'upstream\n' >"$TMP_ROOT/uncommitted/seed/README.md"
+  git -C "$TMP_ROOT/uncommitted/seed" commit -q -am "origin changes the README"
+  git -C "$TMP_ROOT/uncommitted/seed" push -q "$TMP_ROOT/uncommitted/remotes/charlie-bot.git" main
+  origin_main=$(git -C "$TMP_ROOT/uncommitted/remotes/charlie-bot.git" rev-parse main)
+  printf 'local work\n' >"$clone/README.md"
+  printf 'notes\n' >"$clone/notes.txt"
   head=$(head_of)
-  expect_exit 4 "cannot set the direction clone to origin/main" sync_clone
-  assert_equal "HEAD" "$(head_of)" "$head"
-  assert_equal "the uncommitted file" "$(cat -- "$ROUND_ROOT/charlie-bot/dev/git-hooks/pre-push")" "local work"
+  expect_exit 0 "stashed 2 uncommitted path(s)" sync_clone
+  assert_equal "HEAD" "$(head_of)" "$origin_main"
+  assert_detached
+  assert_equal "tree status" "$(git -C "$clone" status --porcelain --untracked-files=all)" ""
+  assert_equal "stash count" "$(stash_count)" 1
+  stash_sha=$(git -C "$clone" rev-parse refs/stash)
+  assert_equal "stashed README.md" "$(git -C "$clone" show "$stash_sha:README.md")" "local work"
+  assert_equal "stashed notes.txt" "$(git -C "$clone" show "$stash_sha^3:notes.txt")" "notes"
+  message=$(git -C "$clone" show -s --format=%s "$stash_sha")
+  [[ $message == *"$direction"* && $message == *"$head"* \
+    && $message =~ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z ]] \
+    || { printf 'FAIL %s: the stash message is %s\n' "$case_name" "$message" >&2; exit 1; }
 }
 
+# A clone without local work makes no stash and prints nothing.
+check_clean_clone_makes_no_stash() {
+  setup_stale_clone clean
+  expect_exit 0 "" sync_clone
+  assert_equal "stderr lines" "$(grep -c '' -- "$TMP_ROOT/stderr")" 0
+  assert_equal "stash count" "$(stash_count)" 0
+}
+
+# Two stages of one path make the index unmerged, so git refuses the stash. The sync exits 4, names the cause and
+# changes no file.
+check_unmerged_index_exits_4_and_keeps_its_files() {
+  local clone head base ours theirs
+  setup_stale_clone unmerged
+  clone=$ROUND_ROOT/charlie-bot
+  base=$(printf 'base\n' | git -C "$clone" hash-object -w --stdin)
+  ours=$(printf 'ours\n' | git -C "$clone" hash-object -w --stdin)
+  theirs=$(printf 'theirs\n' | git -C "$clone" hash-object -w --stdin)
+  printf '100644 %s 1\tREADME.md\n100644 %s 2\tREADME.md\n100644 %s 3\tREADME.md\n' \
+    "$base" "$ours" "$theirs" | git -C "$clone" update-index --index-info
+  assert_equal "unmerged entries" "$(git -C "$clone" ls-files -u | wc -l)" 3
+  printf 'local work\n' >"$clone/README.md"
+  printf 'notes\n' >"$clone/notes.txt"
+  head=$(head_of)
+  expect_exit 4 "cannot stash the direction clone's uncommitted work" sync_clone
+  assert_equal "HEAD" "$(head_of)" "$head"
+  assert_equal "README.md" "$(cat -- "$clone/README.md")" "local work"
+  assert_equal "notes.txt" "$(cat -- "$clone/notes.txt")" "notes"
+  assert_equal "stash count" "$(stash_count)" 0
+}
+
+# A live previous round keeps its clone: the sync exits 5 before it stashes, so the local work stays in the tree.
 check_live_round_keeps_its_clone() {
   local head
   setup_stale_clone live-round
   head=$(head_of)
+  printf 'local work\n' >"$ROUND_ROOT/charlie-bot/README.md"
   TEST_ROUND_LIVE=1 expect_exit 5 "the previous round still runs" sync_clone
   assert_equal "HEAD" "$(head_of)" "$head"
+  assert_equal "README.md" "$(cat -- "$ROUND_ROOT/charlie-bot/README.md")" "local work"
+  assert_equal "stash count" "$(stash_count)" 0
+}
+
+# An ignored directory stays in place with its files, and the stash takes only the untracked file.
+check_ignored_directory_stays_in_place() {
+  local clone stash_sha
+  setup_stale_clone ignored
+  clone=$ROUND_ROOT/charlie-bot
+  printf 'target/\n' >>"$clone/.git/info/exclude"
+  mkdir -p -- "$clone/target"
+  printf 'build output\n' >"$clone/target/out.bin"
+  printf 'notes\n' >"$clone/notes.txt"
+  expect_exit 0 "stashed 1 uncommitted path(s)" sync_clone
+  assert_equal "build output" "$(cat -- "$clone/target/out.bin")" "build output"
+  stash_sha=$(git -C "$clone" rev-parse refs/stash)
+  assert_equal "untracked paths in the stash" "$(git -C "$clone" ls-tree -r --name-only "$stash_sha^3")" "notes.txt"
+}
+
+# The sync keeps the clone's local branches and its earlier stashes, and the new stash goes on top of them.
+check_sync_keeps_local_branches_and_earlier_stashes() {
+  local clone head earlier
+  setup_stale_clone keeps-refs
+  clone=$ROUND_ROOT/charlie-bot
+  git -C "$clone" branch topic
+  printf 'earlier work\n' >"$clone/README.md"
+  git -C "$clone" stash push -q -m "an earlier stash"
+  earlier=$(git -C "$clone" rev-parse refs/stash)
+  printf 'work\n' >"$clone/README.md"
+  head=$(head_of)
+  expect_exit 0 "stashed 1 uncommitted path(s)" sync_clone
+  assert_equal "earlier stash" "$(git -C "$clone" rev-parse 'stash@{1}')" "$earlier"
+  assert_equal "stash count" "$(stash_count)" 2
+  assert_equal "topic branch" "$(git -C "$clone" rev-parse topic)" "$head"
 }
 
 check_missing_clone_exits_4() {
@@ -220,8 +305,12 @@ check_stale_clone_passes_after_sync
 check_unset_hooks_path_is_set_by_the_sync
 check_wrong_hooks_path_exits_4
 check_foreign_origin_exits_4
-check_uncommitted_work_blocks_the_sync
+check_uncommitted_work_is_stashed_by_the_sync
+check_clean_clone_makes_no_stash
+check_unmerged_index_exits_4_and_keeps_its_files
 check_live_round_keeps_its_clone
+check_ignored_directory_stays_in_place
+check_sync_keeps_local_branches_and_earlier_stashes
 check_missing_clone_exits_4
 check_stale_index_lock_is_removed
 check_lock_held_by_live_git_fails_the_sync

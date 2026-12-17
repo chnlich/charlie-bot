@@ -394,8 +394,9 @@ A pull request does not merge while the round's event log or its review record r
 Before the round's agent starts, the runner sets the clone to `origin/main`, the base of the round's topic: it fetches `origin` and detaches the clone's HEAD there.
 Git runs the clone's own `dev/git-hooks`, so the hooks come from that checkout and not from the kit.
 When the clone names no `core.hooksPath`, the runner sets it to `dev/git-hooks` in the same step, so the pushes of the round run the hook.
-The runner keeps the clone's local branches and its uncommitted changes.
-A checkout that would overwrite uncommitted work ends the launch with exit 4.
+The runner keeps the clone's local branches and its earlier stashes.
+Before the checkout it stashes the clone's uncommitted work, untracked files included, so the round starts on a clean tree; ignored files are not stashed.
+A stash that git refuses, such as one over an unmerged index, ends the launch with exit 4 and changes no file.
 
 The runner then ends the launch with exit 4 when the clone:
 
@@ -406,12 +407,8 @@ The runner then ends the launch with exit 4 when the clone:
 
 The hooks check each commit before it can be pushed, so a clone without them is not this protocol's clone.
 
-A dirty clone from a killed round is reset to clean before the round starts:
-
-    git -C ~/improve/<direction>/charlie-bot reset --hard
-    git -C ~/improve/<direction>/charlie-bot clean -fd
-
-Otherwise a killed round's uncommitted edits would enter this round's commits.
+The uncommitted work of a stopped round stays in the clone's stash, so it cannot enter this round's commits.
+The stash's message names the direction, the UTC time of the sync and the commit that the stopped round had checked out; the runner's stderr line names the stash by its commit.
 
 Then enter the clone, fetch `origin`, and start every branch from `origin/main`:
 

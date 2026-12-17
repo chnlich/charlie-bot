@@ -7,13 +7,14 @@
 # starts. check_clone_identity refuses a clone that is absent, whose core.hooksPath names another path, or whose origin
 # is not charlie-bot. Each refusal exits 4.
 #
-# sync_clone sets the clone's tree to origin/main: it fetches the clone's origin and detaches HEAD at origin/main. Then
-# it sets core.hooksPath to dev/git-hooks when the clone names no hooks path (set_clone_hooks), so the round's pushes
-# run the pre-push hook.
-# It keeps every local branch and every uncommitted change. Git refuses the checkout when a file with uncommitted
-# work would be overwritten, and that refusal exits 4. A clone whose previous round still runs keeps its checkout
-# and exits 5. A .git/index.lock that no git process uses is removed, and the removal is logged; a lock that a git
-# process uses exits 4.
+# sync_clone sets the clone's tree to origin/main: it fetches the clone's origin, stashes the clone's uncommitted work
+# and detaches HEAD at origin/main. Then it sets core.hooksPath to dev/git-hooks when the clone names no hooks path
+# (set_clone_hooks), so the round's pushes run the pre-push hook.
+# It keeps every local branch and every earlier stash. The uncommitted work that a stopped round left, tracked changes
+# and untracked files, goes into one stash (stash_uncommitted_work), so the checkout runs on a clean tree. Ignored
+# files are not stashed. A stash that git refuses, an unmerged index for example, exits 4 and changes no file. A clone
+# whose previous round still runs keeps its checkout and exits 5, before anything is stashed. A .git/index.lock that no
+# git process uses is removed, and the removal is logged; a lock that a git process uses exits 4.
 #
 # check_clone requires the pre-push hook in the clone's tree, because the round's pushes run it.
 
@@ -79,8 +80,30 @@ clear_stale_index_lock() {
     "$STDERR_PREFIX" "$lock" "$stamp" >&2
 }
 
+# Stash the clone's uncommitted work, untracked files included, so that the checkout runs on a clean tree. Ignored files
+# are not stashed: `git stash push --include-untracked` leaves them out. The stash message names the direction, the UTC
+# time and the checked-out commit. A stash that git refuses exits 4 with git's message and changes no file. The stderr
+# line names the stash and the number of paths, in the form of the index-lock line.
+stash_uncommitted_work() {
+  local clone="$ROUND_ROOT/charlie-bot" changes count head utc message stash_output stash_sha
+  changes=$(git -C "$clone" status --porcelain --untracked-files=all) \
+    || fail 4 "cannot read the status of the direction clone: $clone"
+  [[ -n $changes ]] || return 0
+  count=$(grep -c '' <<<"$changes")
+  head=$(git -C "$clone" rev-parse HEAD) || fail 4 "cannot read the HEAD of the direction clone: $clone"
+  utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  message="improve/$direction sync at $utc, from checked-out commit $head"
+  stash_output=$(git -C "$clone" stash push --include-untracked -m "$message" 2>&1) \
+    || fail 4 "cannot stash the direction clone's uncommitted work, so its checkout stops: $clone: $stash_output"
+  stash_sha=$(git -C "$clone" rev-parse --verify refs/stash) \
+    || fail 4 "cannot read the stash that git made from the direction clone's uncommitted work: $clone"
+  printf '%s stashed %s uncommitted path(s) of the direction clone before its checkout: %s (stash %s: %s)\n' \
+    "$STDERR_PREFIX" "$count" "$clone" "$stash_sha" "$message" >&2
+}
+
 # Set the clone's tree to origin/main. The identity check runs first, so a foreign clone is refused before anything
-# fetches into it. The stale index lock is cleared before the fetch. The fetch goes to the clone's own origin.
+# fetches into it. The stale index lock is cleared before the fetch. The fetch goes to the clone's own origin. The stash
+# runs after the fetch and before the checkout, so a refused stash leaves the tree as it was.
 sync_clone() {
   local clone="$ROUND_ROOT/charlie-bot"
   check_clone_identity
@@ -90,6 +113,7 @@ sync_clone() {
   clear_stale_index_lock
   git -C "$clone" fetch --quiet --no-tags origin main \
     || fail 1 "cannot fetch origin/main into the direction clone: $clone"
+  stash_uncommitted_work
   git -C "$clone" -c advice.detachedHead=false checkout --quiet --detach origin/main \
     || fail 4 "cannot set the direction clone to origin/main; git refused the checkout: $clone"
   set_clone_hooks

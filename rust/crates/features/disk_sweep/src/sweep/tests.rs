@@ -822,17 +822,52 @@ async fn test_ignored_entries_outside_the_rebuildable_whitelist_keep_a_worktree(
   fs::create_dir_all(real_env.join(".venv/bin")).unwrap();
   fs::write(real_env.join(".venv/bin/python"), b"interpreter").unwrap();
 
+  let file_env = closed_worktree(&roots, &repo, "file-env");
+  fs::write(file_env.join(".venv"), b"not an env").unwrap();
+
+  let outside_env = closed_worktree(&roots, &repo, "outside-env");
+  let elsewhere = root.path().join("elsewhere/venv");
+  fs::create_dir_all(&elsewhere).unwrap();
+  std::os::unix::fs::symlink(&elsewhere, outside_env.join(".venv")).unwrap();
+
   let report = run(&roots, SweepMode::List, utc("2026-01-20T00:00:00Z")).await;
   assert_eq!(row_reason(&report, &cache_only), (SweepAction::Delete, "closed-task".to_string()));
   assert_eq!(row_reason(&report, &linked_env), (SweepAction::Delete, "closed-task".to_string()));
+  assert_eq!(row_reason(&report, &real_env), (SweepAction::Delete, "closed-task".to_string()));
   assert_eq!(
     row_reason(&report, &binary),
     (SweepAction::Skip, "non-rebuildable-ignored".to_string())
   );
   assert_eq!(
-    row_reason(&report, &real_env),
+    row_reason(&report, &file_env),
     (SweepAction::Skip, "non-rebuildable-ignored".to_string())
   );
+  assert_eq!(
+    row_reason(&report, &outside_env),
+    (SweepAction::Skip, "non-rebuildable-ignored".to_string())
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_apply_removes_a_closed_worktree_with_a_real_venv_and_keeps_the_main_venv() {
+  let root = tempdir().unwrap();
+  let roots = fixture(root.path());
+  let repo = create_repo(&root.path().join("repo"));
+  fs::write(repo.join(".gitignore"), ".venv\n").unwrap();
+  git(&repo, &["add", ".gitignore"]);
+  git(&repo, &["commit", "-m", "ignore rules"]);
+  fs::create_dir_all(repo.join(".venv/bin")).unwrap();
+  fs::write(repo.join(".venv/bin/python"), b"main interpreter").unwrap();
+
+  let real_env = closed_worktree(&roots, &repo, "real-env");
+  fs::create_dir_all(real_env.join(".venv/bin")).unwrap();
+  fs::write(real_env.join(".venv/bin/python"), b"interpreter").unwrap();
+
+  let report = run(&roots, SweepMode::Apply, utc("2026-01-20T00:00:00Z")).await;
+  assert_eq!(row_reason(&report, &real_env), (SweepAction::Delete, "closed-task".to_string()));
+  assert!(!real_env.exists(), "the closed worktree and its real .venv tree are removed");
+  assert_eq!(fs::read(repo.join(".venv/bin/python")).unwrap(), b"main interpreter");
 }
 
 #[tokio::test]

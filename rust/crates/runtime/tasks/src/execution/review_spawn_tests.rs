@@ -4,14 +4,20 @@
 
 use std::sync::Arc;
 
+use charliebot_core::config::BackendOption;
+use charliebot_core::event_types;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
+use charliebot_store::layout;
 use charliebot_store::metadata::SessionMetadata;
-use charliebot_store::run_records::{RunKind, RunRecord};
+use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord};
+use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, write_trigger};
 use serde_json::json;
 
 use super::UtcDateTime;
 use crate::land::{LandingRecord, STATE_FINAL_REVIEW_NEEDED, STATE_REVIEW_NEEDED, write_landing_record};
 use crate::later_run::EndSource;
+use crate::prompts::PromptSnapshot;
 use crate::test_fixtures;
 use crate::work_commits::first_review_run_id;
 
@@ -19,9 +25,16 @@ use super::TaskExecutionAdapter;
 
 const WORK_RUN: &str = "run-work";
 
+/// The closing words of the head's review in the incident: the reason and the questions it leaves open.
+const HEAD_VERDICT: &str = "BLOCKED: the disk floor refuses the repro. Question: may the floor be lowered?";
+/// The closing words of a later review of the same head, a short follow-up.
+const FOLLOW_UP: &str = "BLOCKED again: the disk floor still refuses.";
+
 struct Fixture {
   _home: tempfile::TempDir,
   tasks: Arc<crate::task_runtime::TaskRuntime>,
+  /// The task that the work session reports to.
+  parent_id: String,
   meta: SessionMetadata,
   work: RunRecord,
 }
@@ -33,6 +46,80 @@ impl Fixture {
 
   fn session_dir(&self) -> std::path::PathBuf {
     self.tasks.features.store.session_dir(&self.meta.id)
+  }
+
+  /// The summaries of the child reports that the parent holds for the work session, in order.
+  fn report_summaries(&self) -> Vec<String> {
+    self
+      .tasks
+      .features
+      .store
+      .load_all_facts_view_sync(&self.parent_id)
+      .unwrap()
+      .iter()
+      .filter(|event| {
+        event.get("type").and_then(CompactValue::as_str) == Some(event_types::CHILD_REPORT)
+          && event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) == Some(self.meta.id.as_str())
+      })
+      .map(|event| event.get("summary").and_then(CompactValue::as_str).unwrap_or_default().to_string())
+      .collect()
+  }
+
+  /// Records `run_id` as ended with `outcome`, its closing words `verdict` in its events log.
+  async fn finish_review(&self, run_id: &str, outcome: &str, verdict: &str) {
+    let run_dir = self.tasks.features.store.run_dir(&self.meta.id, run_id);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join(RUN_EVENTS_NAME), format!("{}\n", json!({"type": "result", "result": verdict})))
+      .unwrap();
+    self.record_outcome(run_id, outcome).await;
+  }
+
+  /// Records `run_id` as ended with `outcome`, with no closing words in its events log.
+  async fn record_outcome(&self, run_id: &str, outcome: &str) {
+    self
+      .tasks
+      .features
+      .store
+      .append_chat_event(&self.meta.id, json!({"type":"run_finished","run_id":run_id,"outcome":outcome}))
+      .await
+      .unwrap();
+  }
+
+  /// Leaves one pending trigger in the work session, as a review that schedules a wake does.
+  fn park_trigger(&self) {
+    let trigger = PendingTrigger {
+      id: "trigger-review-wake".to_string(),
+      session_id: self.meta.id.clone(),
+      fire_at: UtcDateTime::parse("2026-12-17T20:00:00Z").unwrap(),
+      message: "wake".to_string(),
+      created_at: UtcDateTime::parse("2026-12-17T19:50:00Z").unwrap(),
+      status: TriggerStatus::Pending,
+      fired_at: None,
+      watch_targets: Vec::new(),
+      fire_reason: None,
+      renewed_at: Vec::new(),
+    };
+    write_trigger(&self.session_dir(), &trigger).unwrap();
+  }
+
+  /// The pending trigger fires: its files leave the session.
+  fn fire_trigger(&self) {
+    std::fs::remove_dir_all(layout::triggers_dir(&self.session_dir())).unwrap();
+  }
+
+  /// The run that a trigger wake starts on the work session: the continuation of the latest run, as dispatch builds it.
+  /// Dispatch claims the input that woke the run, so the run carries that input.
+  async fn wake_run(&self, run_id: &str) -> RunRecord {
+    let mut wake = super::worker_run_record(&self.meta.id, run_id, "", None);
+    wake.input_event_ids = vec![format!("claimed-input-{run_id}")];
+    self.adapter().inherit_worker_continuation(&self.meta, &mut wake).await.unwrap();
+    wake
+  }
+
+  async fn register(&self, run: RunRecord) {
+    let store = &self.tasks.features.store;
+    let guard = store.control_lock().await;
+    store.register_run_locked(&guard, &self.meta.id, run, None).await.unwrap();
   }
 
   fn review_id(&self, attempt: usize) -> String {
@@ -95,6 +182,21 @@ impl Fixture {
     write_landing_record(&self.session_dir(), &record).unwrap();
   }
 
+  /// The record of a review of the work run, with id `run_id`, on `backend`, started on `start`.
+  fn review_record(&self, run_id: &str, backend: &str, start: Option<&str>) -> RunRecord {
+    // The run listing sorts by start time, and a wake continues the last run in it: each registration starts a minute
+    // after the one before it, as the runs of a session do.
+    let registered = self.tasks.features.store.list_run_records_sync(&self.meta.id).unwrap().len();
+    RunRecord {
+      kind: RunKind::Review,
+      review_of_run_id: Some(WORK_RUN.to_string()),
+      repo_path: self.work.repo_path.clone(),
+      review_start_sha: start.map(str::to_string),
+      started_at: Some(UtcDateTime::parse(&format!("2026-12-17T11:{registered:02}:00Z")).unwrap()),
+      ..super::worker_run_record(&self.meta.id, run_id, backend, None)
+    }
+  }
+
   /// Registers a review of the work run with id `run_id`, started on `start`, and records its outcome when `outcome`
   /// is given.
   async fn register_review(
@@ -104,21 +206,18 @@ impl Fixture {
     start: Option<&str>,
     outcome: Option<&str>,
   ) -> RunRecord {
-    let run = RunRecord {
-      kind: RunKind::Review,
-      review_of_run_id: Some(WORK_RUN.to_string()),
-      repo_path: self.work.repo_path.clone(),
-      review_start_sha: start.map(str::to_string),
-      started_at: Some(UtcDateTime::parse("2026-12-17T11:00:00Z").unwrap()),
-      ..super::worker_run_record(&self.meta.id, run_id, backend, None)
-    };
+    self.register_run_finished(self.review_record(run_id, backend, start), outcome).await
+  }
+
+  /// Registers `run`, and records its finish with `outcome` when one is given.
+  async fn register_run_finished(&self, run: RunRecord, outcome: Option<&str>) -> RunRecord {
     let store = &self.tasks.features.store;
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &self.meta.id, run.clone(), None).await.unwrap();
     drop(guard);
     if let Some(outcome) = outcome {
       store
-        .append_chat_event(&self.meta.id, json!({"type":"run_finished","run_id":run_id,"outcome":outcome}))
+        .append_chat_event(&self.meta.id, json!({"type":"run_finished","run_id":run.id,"outcome":outcome}))
         .await
         .unwrap();
     }
@@ -135,7 +234,16 @@ async fn fixture(request_id: &str) -> Fixture {
   let tasks =
     test_fixtures::claude_tasks(&home.path().join("home"), &test_fixtures::claude_config(Some(login.as_path())));
   tasks.adapter.let_go_launches().await.expect("the launches are held");
-  let meta = test_fixtures::manager_session(&tasks.features, request_id, "fable", None, "claude-review-spawn").await;
+  assert!(tasks.features.services.startup_stop.mark_ready(), "the server is ready, so a landing is not deferred");
+  let parent = test_fixtures::manager_session(
+    &tasks.features,
+    &format!("{request_id}-parent"),
+    "fable",
+    None,
+    "claude-review-parent",
+  )
+  .await;
+  let meta = test_fixtures::child_manager_session(&tasks.features, &parent.id, request_id, "claude-review-spawn").await;
   let work = RunRecord {
     kind: RunKind::Work,
     repo_path: Some("/synthetic/repo".to_string()),
@@ -152,7 +260,7 @@ async fn fixture(request_id: &str) -> Fixture {
     .append_chat_event(&meta.id, json!({"type":"run_finished","run_id":WORK_RUN,"outcome":"success"}))
     .await
     .unwrap();
-  Fixture { _home: home, tasks, meta, work }
+  Fixture { _home: home, tasks, parent_id: parent.id, meta, work }
 }
 
 fn moved_head() -> String {
@@ -200,8 +308,9 @@ async fn a_review_that_already_reads_the_moved_head_starts_no_second_one() {
   fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
   let run = moved_review(&fixture, 2, "reviewer-b", "success").await;
   let started = fixture.adapter().spawn_moved_head_review(&fixture.meta.id, &fixture.work, &run).await.unwrap();
-  assert!(!started, "the run reads the head its record names");
+  assert!(started, "the run's end is the head's last end: it reports and ends the follow-up");
   assert_eq!(fixture.reviews().len(), 1, "no review is added");
+  assert_eq!(fixture.report_summaries().len(), 1, "the head's review ended without landing: one report");
 }
 
 #[tokio::test]
@@ -213,6 +322,11 @@ async fn a_replayed_follow_up_finds_the_review_it_queued_and_queues_none() {
   let started = fixture.adapter().spawn_moved_head_review(&fixture.meta.id, &fixture.work, &run).await.unwrap();
   assert!(started, "the follow-up ends here: its review already exists");
   assert_eq!(fixture.reviews().len(), 2, "the replay adds no review");
+  assert_eq!(
+    fixture.report_summaries().len(),
+    1,
+    "the head's review ended without landing: the parent gets one report"
+  );
 }
 
 #[tokio::test]
@@ -327,4 +441,231 @@ async fn a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queu
     1,
     "a failed review that a start settles starts no retry while the queued later run waits"
   );
+}
+
+#[tokio::test]
+async fn a_head_review_held_by_a_trigger_is_reported_once_when_its_wake_ends() {
+  // The incident's order: the first review queues the head's review, which ends blocked while a trigger is pending, so
+  // its report is held. The wake that the trigger starts then ends with the head already reviewed.
+  let fixture = fixture("moved-head-trigger-wake").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  // The head's review that the first review queues (`a_moved_head_with_a_selectable_reviewer_queues_one_review_...`
+  // checks the queueing). It is registered with a start time, as a launched run has one: the wake continues the last
+  // run of the listing, which orders by start time.
+  let head_review = fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&moved_head()), None).await;
+  fixture.finish_review(&head_review.id, "success", HEAD_VERDICT).await;
+  fixture.park_trigger();
+  fixture.adapter().after_review_run(&fixture.meta, &head_review, "success", None, Vec::new(), false).await.unwrap();
+  assert!(fixture.report_summaries().is_empty(), "the pending trigger holds the report");
+
+  fixture.fire_trigger();
+  let wake = fixture.wake_run("run-wake").await;
+  fixture.register(wake.clone()).await;
+  fixture.finish_review(&wake.id, "success", FOLLOW_UP).await;
+  fixture.adapter().after_review_run(&fixture.meta, &wake, "success", None, Vec::new(), false).await.unwrap();
+
+  let reports = fixture.report_summaries();
+  assert_eq!(reports.len(), 1, "the wake's end sends the one report");
+  assert!(reports[0].contains(HEAD_VERDICT), "the report carries the head review's verdict: {}", reports[0]);
+  assert!(reports[0].contains(FOLLOW_UP), "the report carries the wake's follow-up too: {}", reports[0]);
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the wake continues the head's review and queues none");
+}
+
+#[tokio::test]
+async fn a_trigger_wake_after_the_head_moved_reads_the_head_review_it_continues() {
+  let fixture = fixture("moved-head-wake-start").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  moved_review(&fixture, 2, "reviewer-b", "success").await;
+  let wake = fixture.wake_run("run-wake").await;
+  assert_eq!(
+    wake.review_start_sha.as_deref(),
+    Some(moved_head().as_str()),
+    "the wake reviews the current head, not the first start"
+  );
+  assert_eq!(
+    fixture.adapter().queued_moved_head(&fixture.meta.id, &wake).unwrap(),
+    None,
+    "the wake continues the head review's conversation: it is not a fresh queued review"
+  );
+}
+
+#[tokio::test]
+async fn a_review_of_the_current_head_that_ends_blocked_reports_its_verdict_once() {
+  let fixture = fixture("moved-head-blocked-report").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  let first = first_review(&fixture, "reviewer-a").await;
+  let head_review = fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&moved_head()), None).await;
+  fixture.finish_review(&head_review.id, "success", HEAD_VERDICT).await;
+  fixture.adapter().after_review_run(&fixture.meta, &head_review, "success", None, Vec::new(), false).await.unwrap();
+
+  let reports = fixture.report_summaries();
+  assert_eq!(reports.len(), 1, "the head's review that ended blocked is reported");
+  assert!(reports[0].contains(HEAD_VERDICT), "the report quotes the head's verdict: {}", reports[0]);
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "no review is queued again for the head");
+
+  fixture.adapter().spawn_moved_head_review(&fixture.meta.id, &fixture.work, &first).await.unwrap();
+  assert_eq!(fixture.report_summaries().len(), 1, "a replayed end of the first review sends no second report");
+}
+
+#[tokio::test]
+async fn a_review_queued_for_a_moved_head_sends_no_report() {
+  let fixture = fixture("moved-head-queued-quiet").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  let first = first_review(&fixture, "reviewer-a").await;
+  fixture.adapter().after_review_run(&fixture.meta, &first, "success", None, Vec::new(), false).await.unwrap();
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "the head's review is queued");
+  assert!(fixture.report_summaries().is_empty(), "a queued review ends the follow-up without a report");
+}
+
+/// A backend option that runs `backend`, as a reviewer's launch reads it.
+fn option(backend: &str) -> BackendOption {
+  BackendOption {
+    id: backend.to_string(),
+    label: backend.to_string(),
+    model: "claude-review".to_string(),
+    prompt_overlay: None,
+    billing: None,
+    backend_type: "cc-claude".to_string(),
+    type_fields: Default::default(),
+    visible: true,
+  }
+}
+
+/// Whether a run that `backend` launches inherits an earlier run's conversation, as its launch reads the continuation.
+fn continues_earlier_run(fixture: &Fixture, run: &RunRecord, backend: &str) -> bool {
+  let facts = fixture.tasks.features.store.node_state(&fixture.meta.id).unwrap();
+  fixture
+    .adapter()
+    .run_continuation(&fixture.meta, run, &option(backend), &PromptSnapshot::default(), &facts, &facts.runs)
+    .unwrap()
+    .is_some()
+}
+
+#[tokio::test]
+async fn a_review_the_server_spawns_inherits_no_earlier_review_conversation() {
+  let fixture = fixture("spawned-review-fresh").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  // The head's review ended with no verdict, and the server spawns its retry on another backend. The retry is not the
+  // head's first review, so the finished head review's conversation and handoff must not reach it either.
+  moved_review(&fixture, 2, "reviewer-b", "success").await;
+  let retry = fixture.register_review(&fixture.review_id(3), "reviewer-a", Some(&moved_head()), None).await;
+  assert!(
+    !continues_earlier_run(&fixture, &retry, "reviewer-a"),
+    "a spawned review starts fresh: an earlier review's conversation, handoff and landing record are not its own"
+  );
+}
+
+#[tokio::test]
+async fn a_trigger_wake_of_a_review_keeps_the_conversation_it_follows() {
+  let fixture = fixture("wake-keeps-conversation").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  // The review it follows left a native conversation under the same backend, model and prompt, so the wake resumes it.
+  let snapshot = tempfile::tempdir().expect("temporary directory is available");
+  let snapshot_path = snapshot.path().join("prompt_snapshot.json");
+  let hash = PromptSnapshot::default().prompt_hash();
+  std::fs::write(&snapshot_path, json!({"prompt_hash": hash}).to_string()).unwrap();
+  let mut followed = fixture.review_record(&fixture.review_id(2), "reviewer-b", Some(&moved_head()));
+  followed.native_session_id = Some("native-review-2".to_string());
+  followed.model = Some("claude-review".to_string());
+  followed.prompt_snapshot_ref = Some(snapshot_path.to_string_lossy().into_owned());
+  fixture.register_run_finished(followed, Some("success")).await;
+  let wake = fixture.wake_run("run-wake").await;
+  assert!(
+    continues_earlier_run(&fixture, &wake, "reviewer-b"),
+    "a wake that dispatch claims resumes the native conversation of the review it follows"
+  );
+}
+
+#[tokio::test]
+async fn an_outside_stop_continuation_of_a_review_resumes_the_review_it_continues() {
+  let fixture = fixture("outside-stop-review-resumes").await;
+  // The review that an outside signal stopped left a native conversation under the same backend, model and prompt.
+  let snapshot = tempfile::tempdir().expect("temporary directory is available");
+  let snapshot_path = snapshot.path().join("prompt_snapshot.json");
+  let hash = PromptSnapshot::default().prompt_hash();
+  std::fs::write(&snapshot_path, json!({"prompt_hash": hash}).to_string()).unwrap();
+  let stopped_id = first_review_run_id(&fixture.meta.id, WORK_RUN);
+  let mut stopped = fixture.review_record(&stopped_id, "reviewer-a", Some(&first_start()));
+  stopped.native_session_id = Some("native-review-stopped".to_string());
+  stopped.model = Some("claude-review".to_string());
+  stopped.prompt_snapshot_ref = Some(snapshot_path.to_string_lossy().into_owned());
+  fixture.register_run_finished(stopped, Some("interrupted")).await;
+  let continuation_id = TaskExecutionAdapter::outside_stop_continuation_id(&fixture.meta.id, &stopped_id);
+  let mut continuation = fixture.review_record(&continuation_id, "reviewer-a", Some(&first_start()));
+  continuation.retry_of_run_id = Some(stopped_id);
+  assert!(
+    continues_earlier_run(&fixture, &continuation, "reviewer-a"),
+    "an outside stop's continuation of a review resumes its own conversation, which a spawned review does not"
+  );
+}
+
+#[tokio::test]
+async fn a_trigger_wake_on_another_backend_takes_no_earlier_review_handoff() {
+  let fixture = fixture("wake-other-backend-fresh").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  moved_review(&fixture, 2, "reviewer-b", "success").await;
+  let wake = fixture.wake_run("run-wake").await;
+  assert!(
+    !continues_earlier_run(&fixture, &wake, "reviewer-a"),
+    "a wake that cannot resume the review it follows starts fresh: that review's handoff is not its own context"
+  );
+}
+
+#[tokio::test]
+async fn a_moved_head_review_that_ends_with_no_verdict_is_started_once_more() {
+  let fixture = fixture("moved-head-silent").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  // The head's review ends with no closing words, and the landing still names the head as review-needed.
+  let silent = moved_review(&fixture, 2, "reviewer-b", "success").await;
+  fixture.adapter().after_review_run(&fixture.meta, &silent, "success", None, Vec::new(), false).await.unwrap();
+
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "the silent review is started once more");
+  let retry = fixture.reviews_reading(&moved_head()).into_iter().find(|run| run.id == fixture.review_id(3));
+  let retry = retry.expect("the retry takes the next attempt number");
+  assert_eq!(
+    fixture.adapter().queued_moved_head(&fixture.meta.id, &retry).unwrap(),
+    Some(moved_head()),
+    "the retry's prompt names the head: the landing record there belongs to the earlier review"
+  );
+  assert!(fixture.report_summaries().is_empty(), "the retry is queued, so the parent gets no report yet");
+}
+
+#[tokio::test]
+async fn a_moved_head_retry_that_also_ends_with_no_verdict_is_reported_once() {
+  let fixture = fixture("moved-head-silent-twice").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  let silent = moved_review(&fixture, 2, "reviewer-b", "success").await;
+  fixture.adapter().after_review_run(&fixture.meta, &silent, "success", None, Vec::new(), false).await.unwrap();
+  let retry = fixture.reviews_reading(&moved_head()).into_iter().find(|run| run.id == fixture.review_id(3));
+  let retry = retry.expect("the retry is queued");
+
+  fixture.record_outcome(&retry.id, "success").await;
+  fixture.adapter().after_review_run(&fixture.meta, &retry, "success", None, Vec::new(), false).await.unwrap();
+
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 2, "no third review of the head is queued");
+  let reports = fixture.report_summaries();
+  assert_eq!(reports.len(), 1, "the head's two silent reviews end in one report");
+  for id in [fixture.review_id(2), fixture.review_id(3)] {
+    assert!(reports[0].contains(&id), "the report names review {id}: {}", reports[0]);
+  }
+}
+
+#[tokio::test]
+async fn a_moved_head_that_landed_gets_no_retry_of_its_silent_review() {
+  let fixture = fixture("moved-head-landed-no-retry").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  first_review(&fixture, "reviewer-a").await;
+  let silent = moved_review(&fixture, 2, "reviewer-b", "success").await;
+  // The head's checks failed after the review ended, so the record no longer names the head as review-needed.
+  fixture.write_landing("ci-failed", &moved_head());
+  let retried = fixture.adapter().retry_moved_head_review(&fixture.meta.id, &fixture.work, &silent).await.unwrap();
+  assert!(!retried, "a record that is no longer review-needed starts no retry");
+  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "no review is queued");
 }

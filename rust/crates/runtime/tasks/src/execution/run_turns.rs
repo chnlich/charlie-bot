@@ -528,7 +528,15 @@ impl TaskExecutionAdapter {
         .ok_or_else(|| StoreError::invalid(format!("review run {} names no work run", latest.id)))?;
       let continued = crate::work_commits::continued_review(&self.features.store, &meta.id, work_run_id).await?;
       run.work_commits = continued.work_commits;
-      run.review_start_sha = continued.review_start_sha;
+      // A wake continues the latest review. When that review reads the head that the landing names `review-needed`,
+      // the wake reads that head too; otherwise it keeps the first attempt's start (`continued_review`).
+      let latest_head = self.review_needed_head_read_by(&meta.id, &latest).map_err(|error| {
+        StoreError::new(format!("reading the review-needed head that review run {} reads: {error:#}", latest.id))
+      })?;
+      run.review_start_sha = match latest_head {
+        Some(head) => Some(head),
+        None => continued.review_start_sha,
+      };
       run.kind = RunKind::Review;
       run.review_of_run_id = latest.review_of_run_id;
       run.backend = latest.backend;
@@ -590,9 +598,10 @@ impl TaskExecutionAdapter {
     if !continuation && (run.sequence_ref.is_some() || run.retry_of_run_id.is_some()) {
       return Ok(None);
     }
-    // The review that a moved head queues starts fresh: the earlier review's conversation and its landing
-    // record are not its own (`build_review_context` names the head it reads).
-    if run.kind == RunKind::Review && self.queued_moved_head(&meta.id, run)?.is_some() {
+    // A review that the server spawns starts fresh: an earlier review's conversation, handoff and landing record are
+    // not its own. A dispatch wake (its input batch is claimed) and an outside stop's continuation resume the
+    // conversation they follow.
+    if run.kind == RunKind::Review && run.input_event_ids.is_empty() && !continuation {
       return Ok(None);
     }
     if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead)) {
@@ -649,6 +658,11 @@ impl TaskExecutionAdapter {
       // (Codex takes them as a `--profile`), so a changed prompt hash starts a worker's follow-up run fresh.
       false,
     );
+    // A review that cannot resume the conversation it follows starts fresh, as a spawned review does: the earlier
+    // review's handoff is not the new review's own context.
+    if run.kind == RunKind::Review && !matched {
+      return Ok(None);
+    }
     let reset_reason = match previous.native_session_id.as_deref().filter(|_| matched) {
       None => Some(unresumed_reason(&previous, option)),
       // A reopened worker's conversation is a transcript that may have left this host, which the resume cannot read.

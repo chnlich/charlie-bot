@@ -626,6 +626,10 @@ impl TaskExecutionAdapter {
     if completion.pause_delivery(session_id, &run.id)?.is_some() {
       return Ok(());
     }
+    // A moved head's review that ended with no verdict and no landing is started once more, as a failed one is.
+    if self.retry_unanswered_moved_head_review(session_id, &work_run, run).await? {
+      return Ok(());
+    }
     // A head that moved to a change this review did not read gets its own review before the work is delivered.
     if self.spawn_moved_head_review(session_id, &work_run, run).await? {
       return Ok(());
@@ -654,6 +658,10 @@ impl TaskExecutionAdapter {
         return Ok(());
       }
       let Some((branch, commit, repo_path)) = delivered else {
+        // The landing read can record a head that moved while it ran: that head's reviews then own the follow-up.
+        if self.spawn_moved_head_review(session_id, &work_run, run).await? {
+          return Ok(());
+        }
         // A commit that main holds is a landing: the head names it as landed, and the refusal says why it is not
         // delivered. Only a work that main does not hold is reported as not landed.
         let base = work_run.base_branch.as_deref().unwrap_or("the requested base");

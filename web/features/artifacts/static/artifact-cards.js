@@ -474,13 +474,28 @@ function renderPlanCompactCard(link, ordinal, prose, reg) {
   // Views without the engine keep the geometry read and the direct write.
   var engine = Chat.activeTurnEngineFor(mc);
   var atBottom = engine ? engine.pinnedIntent : (mc ? shouldAutoScroll(mc) : false);
+  // A card that lands in a connected message grows the list above the reader, and #messages does not scroll-anchor
+  // (overflow-anchor: none), so the engine's reading anchor puts the reader's place back. The anchor holds a pinned
+  // reader too: the content above grows by what the scroll moves, so the bottom stays in view. A jump to the bottom
+  // would re-project the list and move the rows below by its rounding. A detached message has no place on screen.
+  var connected = link.el.isConnected;
+  var place = engine && connected ? engine.captureReadingAnchor() : null;
   insertHtmlArtifactCard(prose, card, ordinal);
   link.el.dataset.embedded = '1';
   // A row the engine is still building is not in the page, so its card moves nothing the reader sees, and the engine
   // pins once the row is mounted. A pin here would reproject the list, build the same row again and never end.
   if (!prose.isConnected) return;
-  if (engine) restoreBottomPin(mc, atBottom, false);
-  else if (atBottom && mc) mc.scrollTop = mc.scrollHeight;
+  // A detached link belongs to a row being built, and the list pins that row at its mount. A pin or a reprojection here
+  // re-enters the build, so the card only lands.
+  if (!connected) return;
+  if (place && atBottom) {
+    engine.restoreReadingAnchor(place);
+  } else if (engine) {
+    restoreBottomPin(mc, atBottom, false);
+    if (place) engine.restoreReadingAnchor(place);
+  } else if (atBottom && mc) {
+    mc.scrollTop = mc.scrollHeight;
+  }
 }
 
 // The registry a card reads: the panel's once it has committed this session's registry, else the one the bootstrap
@@ -504,8 +519,9 @@ function embedPlanLink(link, ordinal, prose, registry) {
 }
 
 function renderArtifactLink(link, ordinal, prose) {
-  // The bootstrap answer carries the session's plan registry, so the card renders now, in the frame of its row. The
-  // panel's script loads on its first use and stays out of this render.
+  // The bootstrap answer carries the session's plan registry, so the card renders without waiting for the panel's
+  // script. A row that is on screen when the card code arrives keeps its link until the viewport rule releases it
+  // (holdLinkInView), so this render does not decide that case.
   // The message may still be detached here (a live message or an older page joins the page after its post-process),
   // so this render does not check that the message is connected.
   if (bootstrapPlanRegistry(SESSION_ID)) {
@@ -557,8 +573,9 @@ function isTurnEngineReadyFragment(prose) {
 }
 
 // Runs after core's file-link pass (Chat.markFileLinks), which has normalized every anchor's
-// href to the page origin.
-function embedLinkedHtmlArtifacts(root) {
+// href to the page origin. The arrival sweep (the template's pass over the messages rendered before this module
+// loaded) passes arrivalSweep, and only that sweep holds an on-screen link; a row rendered later takes its card.
+function embedLinkedHtmlArtifacts(root, arrivalSweep) {
   root.querySelectorAll('.prose-msg').forEach(function(prose) {
     if (prose.id === 'streaming-msg' || prose.closest('#streaming-msg')) return;
     var links = [];
@@ -625,9 +642,56 @@ function embedLinkedHtmlArtifacts(root) {
         link.el.dataset.embedded = '1';
         return;
       }
+      if (arrivalSweep && holdLinkInView(prose, link, ordinal)) return;
       renderArtifactLink(link, ordinal, prose);
     });
   });
+}
+
+// The viewport rule. When the card code arrives, a link in a row on screen stays a link: a card there would move the
+// rows below it under the reader. The row takes its card when a scroll or a window resize leaves it off screen; a list
+// change (a message in or out, a view switch) does not release it. A link in a row off screen takes its card at once,
+// through the reading anchor. "On screen" is the browser viewport, the box the row tests read, so a row clipped under
+// the list's top edge still counts as on screen. A row rendered after the code arrived is never held.
+const heldLinkRows = new Map();
+let heldRowsListening = false;
+
+function rowOnScreen(row) {
+  const box = row.getBoundingClientRect();
+  return box.bottom > 0 && box.top < window.innerHeight;
+}
+
+// Holds `link` when its message row is connected and on screen. Returns true when it holds the link.
+function holdLinkInView(prose, link, ordinal) {
+  if (!prose.isConnected) return false;
+  const row = prose.closest('[data-message-role]');
+  if (!row || !rowOnScreen(row)) return false;
+  if (!heldLinkRows.has(row)) heldLinkRows.set(row, []);
+  heldLinkRows.get(row).push({prose: prose, link: link, ordinal: ordinal});
+  if (!heldRowsListening) {
+    heldRowsListening = true;
+    document.getElementById('messages').addEventListener('scroll', releaseRowsOffScreen, {passive: true});
+    window.addEventListener('resize', releaseRowsOffScreen);
+  }
+  return true;
+}
+
+// Renders the held links of each released row. The turn engine keeps a built row and re-attaches it without running
+// its post-process, so a row that a jump detached before this release still takes its card here, in the built row.
+function releaseHeldRows(rows) {
+  rows.forEach(function(row) {
+    const records = heldLinkRows.get(row) || [];
+    heldLinkRows.delete(row);
+    records.forEach(function(record) {
+      renderArtifactLink(record.link, record.ordinal, record.prose);
+    });
+  });
+}
+
+// The scroll and resize listener: a held row that is no longer on screen takes its card.
+function releaseRowsOffScreen() {
+  if (heldLinkRows.size === 0) return;
+  releaseHeldRows(Array.from(heldLinkRows.keys()).filter((row) => !rowOnScreen(row)));
 }
 
 function toggleHtmlArtifactSource(btn) {

@@ -27,7 +27,9 @@ globalThis.loadArtifactCards = function() {
 };
 
 // The plan registry the open session's bootstrap answer carries. renderSessionView sets it before the turn engine
-// mounts, so a card in the first row reads the registry synchronously and waits for no script. A page whose answer
+// mounts, so a card that renders once the module has loaded reads the registry without waiting for the panel's script.
+// A message painted before the module arrives shows each plan's link; a link in a row on screen at the arrival keeps
+// its link until a scroll or a resize takes the row off screen (the viewport rule in the module). A page whose answer
 // carries no registry sets null, and its cards wait for the panel as before.
 let bootstrapPlanSeed = null;
 
@@ -54,8 +56,8 @@ Chat.registerMessagePostProcessor(function(root) {
   // pass embeds the messages that moved out of it. A link that a pass has embedded is skipped by the other.
   loadArtifactCards()
     .then(() => {
-      Chat.embedLinkedHtmlArtifacts(root);
-      if (!root.isConnected) Chat.embedLinkedHtmlArtifacts(document);
+      Chat.embedLinkedHtmlArtifacts(root, true);
+      if (!root.isConnected) Chat.embedLinkedHtmlArtifacts(document, true);
     })
     .catch((error) => console.error('artifact cards:', error));
 });

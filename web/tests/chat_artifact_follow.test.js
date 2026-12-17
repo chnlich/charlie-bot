@@ -32,6 +32,13 @@ function installFakeEngine(context, container, pinnedIntent) {
       this.jumpCalls++;
       container.scrollTop = container.scrollHeight;
     },
+    // The reading anchor an unpinned card insertion captures and restores (chat/turn-engine).
+    captureReadingAnchor() {
+      return {scrollTop: container.scrollTop};
+    },
+    restoreReadingAnchor(place) {
+      container.scrollTop = place.scrollTop;
+    },
   };
   context.Chat.activeTurnEngineFor = (el) => (el === container ? engine : null);
   return engine;
@@ -104,14 +111,14 @@ test('a plan card insertion with an unpinned engine leaves the scroll position a
   assert.equal(engine.jumpCalls, 0, 'no jump to the bottom went through the engine');
 });
 
-test('a plan card insertion with a pinned engine lands at the bottom through jumpToBottom', async () => {
+test('a plan card insertion with a pinned engine keeps the reading anchor, with no jump to the bottom', async () => {
   const container = makeContainer();
   const { context, engine } = loadWithEngine(container, true);
 
   await insertPlanCard(context);
 
-  assert.equal(engine.jumpCalls, 1, 'the follow routed through the engine');
-  assert.equal(container.scrollTop, container.scrollHeight, 'the view ended at the bottom');
+  assert.equal(engine.jumpCalls, 0, 'no jump to the bottom: a jump re-projects the list under the reader');
+  assert.equal(container.scrollTop, 600, 'the reader kept the place the anchor captured');
 });
 
 test('a card in a row the pinned engine is still building starts no second build of that row', () => {
@@ -136,6 +143,23 @@ test('a card in a row the pinned engine is still building starts no second build
 
   assert.equal(builds, 1, 'the row was built once');
   assert.equal(parent.inserted.length, 1, 'the row received its card');
+});
+
+test('a plan card rendered in a detached row takes no pin or jump, even with a pinned engine', async () => {
+  const container = makeContainer();
+  const { context, engine } = loadWithEngine(container, true);
+  const anchor = makeAnchor(ARTIFACT_HREF);
+  anchor.isConnected = false;
+  const { root, parent, prose } = makeProseRoot({ anchors: [anchor] });
+  prose.isConnected = false;
+  // A turn engine's ready fragment is built detached and joins the page later; its card renders during the build.
+  prose.__turnEngineReadyFragment = true;
+  context.Chat.embedLinkedHtmlArtifacts(root);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(parent.inserted.length, 1, 'the card landed in the detached row');
+  assert.equal(engine.jumpCalls, 0, 'no jump: a pin during the row build re-enters the build');
+  assert.equal(container.scrollTop, 600, 'the list was not moved while the row was being built');
 });
 
 test('an html-artifact-height message with an unpinned engine leaves the scroll position alone', () => {

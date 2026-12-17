@@ -49,6 +49,7 @@ mod events_file;
 mod events_from_user;
 mod events_range;
 mod events_read;
+mod first_screen_plans;
 mod live_state;
 #[cfg(test)]
 mod live_state_tests;
@@ -62,8 +63,8 @@ pub use bootstrap_payload::{
 #[cfg(test)]
 use bootstrap_payload::{
   BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD,
-  PLAN_REGISTRY_FIELD, PLAN_REGISTRY_WIRE_CAP_BYTES, displayed_backend_id,
-  fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
+  PLAN_REGISTRY_FIELD, displayed_backend_id, fit_first_screen_payload, next_bootstrap_read,
+  worker_turn_start_after,
 };
 use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity,
@@ -71,6 +72,8 @@ use bootstrap_payload::{
 };
 use events_range::events_range_messages;
 use events_read::store_error;
+#[cfg(test)]
+use first_screen_plans::PLAN_REGISTRY_WIRE_CAP_BYTES;
 pub use live_state::{LiveState, live_state};
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a

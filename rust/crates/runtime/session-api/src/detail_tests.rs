@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 
 use charliebot_artifacts::plans;
 use charliebot_core::event_types::is_user_or_summon_message;
@@ -806,36 +807,108 @@ fn synthetic_plan_registry(count: u64) -> Value {
   json!({"plans": plans})
 }
 
-/// A manager session with fourteen plans keeps its registry on the first screen: the registry the production reader
-/// serves is within the wire cap, so the answer carries it as read, and the trim still keeps at least five turns with
-/// the newest one rendered.
+/// The reply of a turn that links the plans' files in the session directory, as the page's file-server links: one
+/// Markdown link per plan, after the reply's text.
+fn linked_reply(turn: usize, session_dir: &Path, plan_ids: &[u64]) -> String {
+  let links: Vec<String> = plan_ids
+    .iter()
+    .map(|id| {
+      let dir = session_dir.display();
+      format!("[Plan {id}](/absolute_filepath{dir}/artifacts/plan_{id}_render_v2.html)")
+    })
+    .collect();
+  format!("{} {}", fixture_text(turn as u64 + 100, 700), links.join(" "))
+}
+
+/// The events of one turn whose reply links the plans, shaped as `fixture_turn_events` shapes a turn.
+fn linked_turn_events(turn: usize, session_dir: &Path, plan_ids: &[u64]) -> Vec<Value> {
+  let reply = linked_reply(turn, session_dir, plan_ids);
+  vec![
+    json!({"type": "user", "content": fixture_text(turn as u64, 700)}),
+    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}),
+    json!({"type": "master_done"}),
+    json!({"type": "run_finished", "run_id": format!("run-{turn}")}),
+  ]
+}
+
+/// Appends events through the store, as a live turn does, so a log the store has already loaded stays current.
+async fn append_live(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
+  for event in events {
+    features.store.append_chat_event(session_id, event).await.unwrap();
+  }
+}
+
+/// The gzip bytes of a plan answer: the measure the cap compares.
+fn wire_of_answer(answer: &Value) -> usize {
+  gzip_level_one(&charliebot_compat::json::fast_json_bytes(answer)).len()
+}
+
+/// The answer that keeps the plans of `ids` from a whole answer, in the registry's order.
+fn answer_with(whole: &Value, ids: &[u64]) -> Value {
+  let plans: Vec<Value> = whole["plans"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|plan| ids.contains(&plan["id"].as_u64().unwrap()))
+    .cloned()
+    .collect();
+  json!({"plans": plans, "errors": []})
+}
+
+/// A title of eight letters, which gzips about as the probed chats' titles do.
+fn invented_title(seed: u64, length: usize) -> String {
+  fixture_text(seed, length).bytes().map(|byte| char::from(b'a' + byte % 8)).collect()
+}
+
+/// A registry of `plan_count` synthetic plans whose JSON takes about `json_bytes`, with each title padded to fill the
+/// size. The invented chats copy the probed chats' plan counts and JSON sizes, not their records.
+fn invented_registry(plan_count: u64, json_bytes: usize) -> Value {
+  let mut registry = synthetic_plan_registry(plan_count);
+  for plan in registry["plans"].as_array_mut().unwrap() {
+    plan["title"] = json!("");
+  }
+  let bare = registry.to_string().len();
+  let pad = json_bytes.saturating_sub(bare) / plan_count as usize;
+  for (index, plan) in registry["plans"].as_array_mut().unwrap().iter_mut().enumerate() {
+    plan["title"] = json!(invented_title(index as u64 + 500, pad));
+  }
+  registry
+}
+
+/// A manager session with fourteen plans carries the plans its first screen's rows link, and no others. Seven turns
+/// link two plans each, and the eighth links none. The first screen keeps whole turns with the newest one rendered, and
+/// its registry holds the plans of the turns it keeps, in the registry's order, within the cap.
 #[tokio::test]
-async fn a_fourteen_plan_registry_within_the_cap_stays_on_the_first_screen_and_keeps_five_turns() {
+async fn a_first_screen_carries_the_plans_its_kept_rows_link_within_the_cap() {
   let (_home, handles) = feature_context_with_production_plans();
   let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "registry-trim", None, TaskProfile::Manager).await;
-  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
-  fs::write(&plans_path, synthetic_plan_registry(14).to_string()).unwrap();
-  let served_registry =
-    plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
-  let registry_wire =
-    gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
-  assert!(
-    registry_wire <= PLAN_REGISTRY_WIRE_CAP_BYTES,
-    "the fourteen-plan registry is {registry_wire} gzip bytes"
-  );
+  let session_dir = features.store.session_dir(&meta.id);
+  fs::write(session_dir.join("plans.json"), synthetic_plan_registry(14).to_string()).unwrap();
+  let whole = plans::read_plan_answer(&session_dir, &meta.id).unwrap();
   let mut events = Vec::new();
   for turn in 1..=8usize {
-    events.extend(fixture_turn_events(turn, 700, true));
+    let plan_ids: Vec<u64> =
+      if turn <= 7 { vec![2 * turn as u64 - 1, 2 * turn as u64] } else { Vec::new() };
+    events.extend(linked_turn_events(turn, &session_dir, &plan_ids));
   }
   append_all(&features, &meta.id, events);
   let payload =
     build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
+  let kept_turns: Vec<u64> = (1..=8u64)
+    .filter(|turn| {
+      messages.iter().any(|message| message["content"] == json!(fixture_text(*turn, 700)))
+    })
+    .collect();
+  let expected_ids: Vec<u64> =
+    (1..=14u64).filter(|id| kept_turns.contains(&id.div_ceil(2))).collect();
   assert_eq!(
-    payload.value[PLAN_REGISTRY_FIELD], served_registry,
-    "a registry within the cap is carried as read"
+    payload.value[PLAN_REGISTRY_FIELD],
+    answer_with(&whole, &expected_ids),
+    "the registry holds the plans the kept rows link, in the registry's order"
   );
+  assert!(wire_of_answer(&payload.value[PLAN_REGISTRY_FIELD]) <= PLAN_REGISTRY_WIRE_CAP_BYTES);
   let served_wire = first_screen_wire(&payload.value);
   assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
   assert!(
@@ -863,53 +936,181 @@ async fn a_fourteen_plan_registry_within_the_cap_stays_on_the_first_screen_and_k
   );
 }
 
-/// A manager session with a hundred plans leaves its registry to the page's `/plans` path: the first screen carries no
-/// registry, its turns fit the budget and the newest renders, and the registry's own read answers every plan with its
-/// state, the answer the page draws its cards from.
+/// A manager session whose hundred plans are linked by eight turns, ten each, carries as many of its kept rows' plans as
+/// fit the cap. The newest linking row's plans come first, and the first plan that would take the answer over the cap
+/// ends the selection. The plans no row links stay out.
 #[tokio::test]
-async fn a_hundred_plan_session_leaves_its_registry_to_the_plans_path() {
+async fn a_linked_set_over_the_cap_keeps_the_newest_rows_plans_that_fit() {
   let (_home, handles) = feature_context_with_production_plans();
   let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "registry-hundred", None, TaskProfile::Manager).await;
-  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
-  fs::write(&plans_path, synthetic_plan_registry(100).to_string()).unwrap();
-  let served_registry =
-    plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
-  let registry_wire =
-    gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
-  assert!(
-    registry_wire > PLAN_REGISTRY_WIRE_CAP_BYTES,
-    "the hundred-plan registry is {registry_wire} gzip bytes"
-  );
+  let session_dir = features.store.session_dir(&meta.id);
+  // About a thousand JSON bytes a plan, so the ten plans a turn links are over the cap together.
+  let registry = invented_registry(100, 100_000);
+  fs::write(session_dir.join("plans.json"), registry.to_string()).unwrap();
+  let whole = plans::read_plan_answer(&session_dir, &meta.id).unwrap();
   let mut events = Vec::new();
   for turn in 1..=8usize {
-    events.extend(fixture_turn_events(turn, 700, true));
+    let first = (turn as u64 - 1) * 10 + 1;
+    let plan_ids: Vec<u64> = (first..first + 10).collect();
+    events.extend(linked_turn_events(turn, &session_dir, &plan_ids));
   }
   append_all(&features, &meta.id, events);
   let payload =
     build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let messages = payload.value["messages"].as_array().unwrap();
+  let kept_turns: Vec<u64> = (1..=8u64)
+    .filter(|turn| {
+      messages.iter().any(|message| message["content"] == json!(fixture_text(*turn, 700)))
+    })
+    .collect();
+  // The kept rows' plans, the newest row's first; each row's plans in the registry's order.
+  let newest_first: Vec<u64> = kept_turns
+    .iter()
+    .rev()
+    .flat_map(|turn| {
+      let first = (turn - 1) * 10 + 1;
+      first..first + 10
+    })
+    .collect();
+  let carried = &payload.value[PLAN_REGISTRY_FIELD];
+  let sent = carried["plans"].as_array().unwrap().len();
+  assert!(sent < newest_first.len(), "the linked set is over the cap, so some plans stay out");
+  assert_eq!(
+    *carried,
+    answer_with(&whole, &newest_first[..sent]),
+    "the answer keeps the newest linking rows' plans, as many as fit"
+  );
+  assert!(wire_of_answer(carried) <= PLAN_REGISTRY_WIRE_CAP_BYTES, "the answer is within the cap");
   assert!(
-    payload.value.get(PLAN_REGISTRY_FIELD).is_none(),
-    "a registry of a hundred plans is over the cap"
+    wire_of_answer(&answer_with(&whole, &newest_first[..=sent])) > PLAN_REGISTRY_WIRE_CAP_BYTES,
+    "the next plan in order would take the answer over the cap"
   );
   let served_wire = first_screen_wire(&payload.value);
   assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
-  let messages = payload.value["messages"].as_array().unwrap();
-  assert_eq!(messages.len() % 3, 0, "the kept messages are whole turns");
   assert!(
     messages.iter().any(|message| message["content"] == json!(fixture_text(8, 700))),
     "the newest turn renders on the first screen"
   );
-  // The page asks `/plans` when the field is missing. That answer is the registry's read, with every
-  // plan and its state.
-  let plans_answer = plans::read_plans_tolerant(&plans_path, &meta.id).unwrap().into_json();
-  let served_plans = plans_answer["plans"].as_array().unwrap();
-  assert_eq!(served_plans.len(), 100, "the /plans answer carries all hundred plans");
+}
+
+/// The first screen of each of three invented chats carries the plans its rows link, with the data the registry's read
+/// gives them, and no other plan. Each chat copies a probed chat that is over the cap: its plan count and JSON size.
+#[tokio::test]
+async fn the_first_screen_of_each_invented_chat_carries_its_linked_plans_with_their_data() {
+  // The plan count, the registry's JSON bytes, and the plans the first screen's rows link.
+  let chats: [(u64, usize, &[u64]); 3] = [(6, 12055, &[2]), (4, 8595, &[1]), (3, 6380, &[3])];
+  for (plan_count, json_bytes, linked) in chats {
+    let (_home, handles) = feature_context_with_production_plans();
+    let features = Arc::clone(&handles.features);
+    let meta = create_node(&features.store, "invented-chat", None, TaskProfile::Manager).await;
+    let session_dir = features.store.session_dir(&meta.id);
+    let registry = invented_registry(plan_count, json_bytes);
+    fs::write(session_dir.join("plans.json"), registry.to_string()).unwrap();
+    let whole = plans::read_plan_answer(&session_dir, &meta.id).unwrap();
+    assert!(
+      wire_of_answer(&whole) > PLAN_REGISTRY_WIRE_CAP_BYTES,
+      "a {plan_count}-plan chat of the probe is over the cap"
+    );
+    let mut events = linked_turn_events(1, &session_dir, linked);
+    events.extend(fixture_turn_events(2, 700, true));
+    append_all(&features, &meta.id, events);
+    let payload =
+      build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+    assert_eq!(
+      payload.value[PLAN_REGISTRY_FIELD],
+      answer_with(&whole, linked),
+      "a {plan_count}-plan chat carries its linked plans with their data"
+    );
+  }
+}
+
+/// A chat under the cap sends no more than its whole registry: a first screen that links some of its plans carries
+/// fewer bytes, and one that links all of them carries the whole answer as the read gives it.
+#[tokio::test]
+async fn a_chat_under_the_cap_sends_no_more_than_its_whole_registry() {
+  let (_home, handles) = feature_context_with_production_plans();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "invented-small", None, TaskProfile::Manager).await;
+  let session_dir = features.store.session_dir(&meta.id);
+  fs::write(session_dir.join("plans.json"), invented_registry(4, 2965).to_string()).unwrap();
+  let whole = plans::read_plan_answer(&session_dir, &meta.id).unwrap();
+  let whole_wire = wire_of_answer(&whole);
+  assert!(whole_wire <= PLAN_REGISTRY_WIRE_CAP_BYTES, "the whole registry is {whole_wire} bytes");
+
+  let mut events = linked_turn_events(1, &session_dir, &[1, 3]);
+  events.extend(fixture_turn_events(2, 700, true));
+  append_all(&features, &meta.id, events);
+  let subset =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let subset_registry = &subset.value[PLAN_REGISTRY_FIELD];
+  assert_eq!(*subset_registry, answer_with(&whole, &[1, 3]));
   assert!(
-    served_plans.iter().all(|plan| plan.get("state").is_some()),
-    "each plan carries its derived state"
+    wire_of_answer(subset_registry) <= whole_wire,
+    "a linked subset is no larger than the whole answer"
   );
-  assert_eq!(plans_answer["errors"], json!([]));
+
+  append_live(&features, &meta.id, linked_turn_events(3, &session_dir, &[2, 4])).await;
+  let all =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  assert_eq!(
+    all.value[PLAN_REGISTRY_FIELD], whole,
+    "a first screen that links every plan carries the whole answer as read"
+  );
+}
+
+/// The bootstrap carries the plans its rows link from the session's plan answer. A repeat serves the answer of the plan
+/// file it reads now, because the memo's key holds the plan file's signature.
+#[tokio::test]
+async fn a_repeat_bootstrap_carries_the_linked_plans_of_the_plan_file_it_reads() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta =
+    crate::test_support::create_node(&features.store, "plan-answer", None, TaskProfile::Manager)
+      .await;
+  let session_dir = features.store.session_dir(&meta.id);
+  let plans_path = session_dir.join("plans.json");
+  let plan_registry = |body: Vec<u8>| -> Value {
+    serde_json::from_slice::<Value>(&body).unwrap()[PLAN_REGISTRY_FIELD].clone()
+  };
+  let plan = |title: &str| {
+    json!({
+      "id": 1,
+      "title": title,
+      "versions": [
+        {"v": 1, "file": "artifacts/plan_1_render_v1.html"},
+        {"v": 2, "file": "artifacts/plan_1_render_v2.html"},
+      ],
+    })
+  };
+
+  let without_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
+  assert_eq!(
+    without_plans,
+    json!({"plans": [], "errors": []}),
+    "a session without plans carries the empty answer"
+  );
+
+  let answer = json!({"plans": [plan("Plan one")], "errors": []});
+  std::fs::write(&plans_path, answer.to_string()).unwrap();
+  let unlinked = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
+  assert_eq!(unlinked, json!({"plans": [], "errors": []}), "a plan no row links stays out");
+
+  append_live(&features, &meta.id, linked_turn_events(1, &session_dir, &[1])).await;
+  let linked = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
+  assert_eq!(
+    linked,
+    json!({"plans": [plan("Plan one")], "errors": []}),
+    "the answer carries the plan its row links"
+  );
+
+  let revised = json!({"plans": [plan("Plan one, revised")], "errors": []});
+  std::fs::write(&plans_path, revised.to_string()).unwrap();
+  let served = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
+  assert_eq!(
+    served, revised,
+    "a changed plan file moves the memo's key, so the answer follows the file"
+  );
 }
 
 /// The next read covers the events the message budget needs at the fold's own ratio, and it grows by at least
@@ -1399,36 +1600,6 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
     payload.value[OLDER_FOR_YOU_FIELD].as_array().expect("the bootstrap carries the older rows");
   assert_eq!(row_contents(older), expected);
   assert!(older.iter().all(for_you::is_for_you_row));
-}
-
-/// The bootstrap carries the session's plan answer. A repeat serves the answer of the plan file it
-/// reads now, because the memo's key holds the plan file's signature.
-#[tokio::test]
-async fn a_repeat_bootstrap_carries_the_plan_answer_of_the_plan_file_it_reads() {
-  let (_home, handles) = feature_context();
-  let features = Arc::clone(&handles.features);
-  let meta =
-    crate::test_support::create_node(&features.store, "plan-answer", None, TaskProfile::Manager)
-      .await;
-  let plans_path = features.store.session_dir(&meta.id).join("plans.json");
-  let plan_registry = |body: Vec<u8>| -> Value {
-    serde_json::from_slice::<Value>(&body).unwrap()["plan_registry"].clone()
-  };
-
-  let without_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
-  assert_eq!(
-    without_plans,
-    json!({"plans": [], "errors": []}),
-    "a session without plans carries the empty answer"
-  );
-
-  let answer = json!({"plans": [{"id": 1, "title": "Plan one"}], "errors": []});
-  std::fs::write(&plans_path, answer.to_string()).unwrap();
-  let with_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
-  assert_eq!(
-    with_plans, answer,
-    "a changed plan file moves the memo's key, so the answer follows the file"
-  );
 }
 
 /// A plans file that does not load leaves the plan registry out of the bootstrap, which still

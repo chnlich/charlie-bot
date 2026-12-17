@@ -18,6 +18,7 @@ use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, path_error};
 use serde_json::{Map, Value};
 
+use super::first_screen_plans::first_screen_plan_registry;
 use super::live_state::LiveState;
 use crate::{api, listener_overlay, listing, worker_transcript};
 
@@ -27,18 +28,11 @@ pub(super) const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
 /// or thread session carries an empty array.
 pub(super) const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
 
-/// The bootstrap field of the session's plan registry: the `/plans` answer, so the page draws its
-/// plan cards in the first row's frame. A session whose plans file loads carries it while the
-/// registry's gzip bytes are within [`PLAN_REGISTRY_WIRE_CAP_BYTES`]. A session without plans carries
-/// empty lists; a registry over the cap, or a plans file that does not load, omits it. The first
-/// screen's wire budget counts the field.
+/// The bootstrap field of the session's plan registry: the plans that the first screen's rows link, so the page draws
+/// their cards in the first row's frame. A session whose plans file loads carries it on every trim step, holding the
+/// plans that step's rows link within the cap (see `first_screen_plans`); a session whose rows link no plan carries
+/// empty lists. A plans file that does not load omits it. The first screen's wire budget counts the field.
 pub(super) const PLAN_REGISTRY_FIELD: &str = "plan_registry";
-
-/// The gzip bytes above which the bootstrap answer leaves out the plan registry: `gzip_level_one` of
-/// the registry's JSON, the measure the first-screen budget uses. The page then reads the registry
-/// from `/plans`, the path it takes when the field is missing. The cap is applied before the
-/// first-screen trim, so the trim measures the answer that is served.
-pub(super) const PLAN_REGISTRY_WIRE_CAP_BYTES: usize = 2 * 1024;
 
 /// The wire budget of the bootstrap's first screen. The payload trims its message tail until its
 /// gzip, plan registry included, fits the budget, so a switch's own transfer sets its time on a
@@ -148,9 +142,9 @@ pub fn build_bootstrap_payload(
     )
   };
 
-  // The payload's fields that no trim step changes, built once: the session's fields and the plan
-  // registry. Each step clones them and inserts the tail it keeps, so a trim of the largest tail
-  // costs its turns' serializations alone.
+  // The payload's fields that no trim step changes, built once: the session's fields. Each step clones
+  // them and inserts the tail it keeps, so a trim of the largest tail costs its turns' serializations
+  // alone.
   let mut base = Map::new();
   let mut session = listing::metadata_value(store, &response_meta)?;
   listener_overlay::insert_session_listener(
@@ -166,11 +160,10 @@ pub fn build_bootstrap_payload(
     base.insert(event_types::WORKER_SUMMARY.to_string(), summary);
   }
   base.extend(active_backend_payload(store, &response_meta, cfg)?);
-  // The plan registry is part of the first screen's answer, so every trim step carries it and the
-  // budget counts it.
-  if let Some(plan_registry) = plan_answer(hooks, store, meta)? {
-    base.insert(PLAN_REGISTRY_FIELD.to_string(), plan_registry);
-  }
+  // The plan answer is read once. Each trim step selects the plans its own rows link, so the registry
+  // a step serves follows the rows it keeps, and the budget counts it.
+  let plan_answer = read_plan_answer(hooks, store, meta)?;
+  let session_dir = store.session_dir(&meta.id);
 
   // The payload of one trim step: the tail kept from slot `drop` on, its paging cursor moved onto
   // the first kept slot, and `has_more` true whenever older history remains.
@@ -187,6 +180,10 @@ pub fn build_bootstrap_payload(
       }
     };
     let mut payload = base.clone();
+    if let Some(answer) = &plan_answer {
+      let registry = first_screen_plan_registry(answer, &messages, &session_dir);
+      payload.insert(PLAN_REGISTRY_FIELD.to_string(), registry);
+    }
     payload.insert("messages".to_string(), Value::Array(messages));
     payload.insert(api::OLDEST_MESSAGE_ORDINAL_FIELD.to_string(), Value::from(start));
     payload.insert(api::HAS_MORE_FIELD.to_string(), Value::Bool(start > 0));
@@ -234,30 +231,23 @@ pub fn build_bootstrap_payload(
   Ok(BootstrapPayload { value, untrimmed_wire_bytes })
 }
 
-/// The session's `/plans` answer, read by the reader the artifacts feature registers. A plans file
-/// that does not load leaves the answer out of the bootstrap: the read error, which names the file,
-/// is logged at warning level, and the cards fall back to the `/plans` path. A registry over the
-/// wire cap is left out the same way. A missing reader is a registration defect and fails the
-/// bootstrap.
-fn plan_answer(
+/// The session's plan answer, read by the reader the artifacts feature registers. A plans file that
+/// does not load leaves the answer out of the bootstrap: the read error, which names the file, is
+/// logged at warning level, and the cards fall back to the `/plans` path. A missing reader is a
+/// registration defect and fails the bootstrap.
+fn read_plan_answer(
   hooks: &RuntimeHooks,
   store: &Store,
   meta: &SessionMetadata,
 ) -> StoreResult<Option<Value>> {
   let answer = hooks.plan_answer_reader().map_err(plan_failure)?;
   match (answer.read)(&store.session_dir(&meta.id), &meta.id) {
-    Ok(plan_registry) => Ok(within_plan_registry_cap(plan_registry)),
+    Ok(plan_answer) => Ok(Some(plan_answer)),
     Err(error) => {
       tracing::warn!(session_id = %meta.id, error = %format!("{error:#}"), "plan_registry_omitted");
       Ok(None)
     }
   }
-}
-
-/// The registry when its gzip bytes are within [`PLAN_REGISTRY_WIRE_CAP_BYTES`], and `None` above it.
-fn within_plan_registry_cap(plan_registry: Value) -> Option<Value> {
-  let wire_bytes = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&plan_registry)).len();
-  (wire_bytes <= PLAN_REGISTRY_WIRE_CAP_BYTES).then_some(plan_registry)
 }
 
 /// The identity of each file the plan answer reads, in the session directory; `None` if absent.

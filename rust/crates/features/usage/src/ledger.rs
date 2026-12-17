@@ -440,6 +440,9 @@ impl UsageLedger {
     Ok(())
   }
 
+  /// Runs `capture` in one savepoint and releases it whether `capture` succeeds or fails, so the writes it made before
+  /// an error stay in the ledger. A capture that repeats skips the files already recorded under their signatures, so
+  /// those rows are not counted twice.
   pub fn batch<T>(
     &mut self,
     capture: impl FnOnce(&mut Self) -> anyhow::Result<T>,

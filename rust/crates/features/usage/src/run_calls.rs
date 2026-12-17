@@ -1,7 +1,8 @@
 //! The per-call records of a Claude Code run whose transcript the ledger does not hold. The run's log has each
-//! assistant message's usage, so the run splits into one `call:` record per message. The result's input, cache-write
-//! and cache-read totals must equal the messages' sums, else the split fails and names the run. The output the stream
-//! did not show is shared among the calls: each call's share follows its own prompt length when it is priced.
+//! assistant message's usage, so the run splits into one `call:` record per message. The run's input, cache-write
+//! and cache-read totals, summed over its result lines, must equal the messages' sums, else the split fails and names
+//! the run. The output the stream did not show is shared among the calls: each call's share follows its own prompt
+//! length when it is priced.
 
 use std::collections::HashMap;
 
@@ -25,7 +26,8 @@ pub(crate) struct RunFacts<'a> {
   pub sessions: Vec<String>,
 }
 
-/// The result's totals: the input, cache-write and cache-read counts the whole-run row holds, and the output.
+/// The run's totals: the input, cache-write and cache-read counts the whole-run row holds, and the output, each summed
+/// over the run's result lines.
 pub(crate) struct RunTotals {
   pub input: i64,
   pub cache_write: i64,
@@ -45,7 +47,7 @@ struct Call {
 }
 
 /// The per-call records of a run, or `None` when the run's log holds no assistant usage. A split whose sums differ
-/// from the result's totals fails, naming the run and both sums.
+/// from the run's totals fails, naming the run and both sums.
 pub(crate) fn split_calls(
   run: &RunFacts,
   objects: &[Value],
@@ -62,7 +64,7 @@ pub(crate) fn split_calls(
   if log != ledger {
     bail!(
       "run {} does not split: its messages sum to input {} / cache write {} / cache read {}, \
-       its result to {} / {} / {}",
+       its results to {} / {} / {}",
       run.run_id,
       log.0,
       log.1,
@@ -76,7 +78,7 @@ pub(crate) fn split_calls(
   let remainder = totals.output - streamed;
   if remainder < 0 {
     bail!(
-      "run {}: its streamed output {streamed} exceeds the result's output {}",
+      "run {}: its streamed output {streamed} exceeds the run's output {}",
       run.run_id,
       totals.output
     );
@@ -88,7 +90,7 @@ pub(crate) fn split_calls(
   let SqlValue::Text(_) = &run.started_at else {
     bail!("run {} has a start time that is not text: {:?}", run.run_id, run.started_at);
   };
-  // The sums above are the logged counts, so each call's record is written only after they match the result's.
+  // The sums above are the logged counts, so each call's record is written only after they match the run's totals.
   let records = calls
     .into_iter()
     .enumerate()

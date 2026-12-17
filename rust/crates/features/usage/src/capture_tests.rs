@@ -3099,6 +3099,160 @@ fn a_claude_code_run_without_a_transcript_captures_one_row_per_call() {
   assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
 }
 
+/// A Claude Code run of two turns. Each turn's result holds that turn's counts, as Claude Code writes them, and an
+/// auth failure then adds a result with zero counts. The run's totals are the sum of its results.
+const CLAUDE_TURNS: &str = r#"{"type": "assistant", "message": {"id": "m1", "model": "vendor/claude-model", "usage": {"input_tokens": 60, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4, "output_tokens": 5}}}
+{"type": "result", "usage": {"input_tokens": 60, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 4, "output_tokens": 5}}
+{"type": "assistant", "message": {"id": "m2", "model": "vendor/claude-model", "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 6, "output_tokens": 6}}}
+{"type": "result", "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 6, "output_tokens": 6}}
+{"type": "result", "is_error": true, "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}}
+"#;
+
+/// A two-turn Claude Code run splits into one row per call, its totals the sum of its results. Its last result is an
+/// auth failure with zero counts, so the last result alone does not add up to the messages.
+#[test]
+fn a_claude_code_run_whose_turns_each_report_their_counts_splits_into_its_calls() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_TURNS.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> =
+    rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!(claude.len(), 1);
+  let totals = claude[0];
+  assert_eq!((totals.in_fresh.int(), totals.cache_read.int(), totals.output.int()), (100, 10, 11));
+}
+
+/// A Claude Code run that grows between captures counts each call once. Its first turn splits on its own, then the
+/// second turn's capture rewrites the first turn's call row, not a second copy of it.
+#[test]
+fn a_claude_code_run_that_grows_between_captures_counts_each_call_once() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  let first_turn: String = CLAUDE_TURNS.lines().take(2).map(|line| format!("{line}\n")).collect();
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    first_turn.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1"]);
+
+  write_run(
+    &home,
+    "s1",
+    "r1",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-1"),
+    CLAUDE_TURNS.as_bytes(),
+  );
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> =
+    rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!((claude.len(), claude[0].calls, claude[0].in_fresh.int()), (1, 2, 100));
+  assert_eq!((claude[0].cache_read.int(), claude[0].output.int()), (10, 11));
+}
+
+/// One run that cannot be read does not stop the capture of the others. The capture fails and names the run and its
+/// cause, and the other runs are recorded. A repeated capture counts no record twice. Once the run reads, the next
+/// capture records it, and the others still count once.
+#[test]
+fn an_unreadable_run_fails_the_capture_and_the_other_runs_are_recorded_once() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  for (session, run, events) in [
+    ("s1", "r1", CLAUDE_CALLS),
+    ("s2", "r2", CLAUDE_TURNS),
+    ("s3", "r3", CLAUDE_CALLS),
+    ("s4", "bad", CLAUDE_MISMATCH),
+  ] {
+    write_run(
+      &home,
+      session,
+      run,
+      "claude-main",
+      Some("vendor/claude-model"),
+      Some(format!("native-{run}").as_str()),
+      events.as_bytes(),
+    );
+  }
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+  let good = ["call:r1/m1", "call:r1/m2", "call:r2/m1", "call:r2/m2", "call:r3/m1", "call:r3/m2"];
+
+  let error =
+    capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap_err();
+  let text = format!("{error:#}");
+  assert!(text.contains("1 run(s) could not be captured"), "{text}");
+  assert!(text.contains("capturing run bad: run bad does not split"), "{text}");
+  assert!(text.contains("its results to 31"), "{text}");
+  assert_eq!(record_ids(&ledger_path), good);
+  assert!(ledger.last_capture_at(HOST).unwrap().is_none());
+
+  let error =
+    capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap_err();
+  assert!(format!("{error:#}").contains("run bad does not split"));
+  assert_eq!(record_ids(&ledger_path), good);
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> =
+    rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!((claude.len(), claude[0].calls, claude[0].in_fresh.int()), (1, 6, 300));
+
+  let fixed = CLAUDE_MISMATCH.replace("\"input_tokens\": 31", "\"input_tokens\": 30");
+  write_run(
+    &home,
+    "s4",
+    "bad",
+    "claude-main",
+    Some("vendor/claude-model"),
+    Some("native-bad"),
+    fixed.as_bytes(),
+  );
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(
+    record_ids(&ledger_path),
+    [
+      "call:bad/m1",
+      "call:r1/m1",
+      "call:r1/m2",
+      "call:r2/m1",
+      "call:r2/m2",
+      "call:r3/m1",
+      "call:r3/m2",
+    ]
+  );
+  assert!(ledger.last_capture_at(HOST).unwrap().is_some());
+  let rows = page_rows(&mut ledger);
+  let claude: Vec<&LedgerRow> =
+    rows.iter().filter(|row| row.model.ends_with("claude-model")).collect();
+  assert_eq!((claude.len(), claude[0].calls, claude[0].in_fresh.int()), (1, 7, 330));
+}
+
 /// A run of a model other than Claude, which a Claude Code backend routes, keeps its row whole even when its per-call
 /// counts do not add up to its result. The split covers the Claude models, so the capture does not fail on this run.
 #[test]

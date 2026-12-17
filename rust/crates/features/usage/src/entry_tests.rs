@@ -9,11 +9,11 @@ const MISMATCHED_RUN: &str = r#"{"type": "assistant", "message": {"id": "m1", "m
 {"type": "result", "usage": {"input_tokens": 31, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 4}}
 "#;
 
-/// A capture that stops on a run whose messages do not add up to its result fails the usage handler, and the error
-/// names the run and the reason. The cron fire records the outermost context of that error for the bound session,
-/// which names the run.
+/// A capture with a run whose messages do not add up to its result fails the usage handler, and the error names the
+/// run and the reason. The other runs are recorded before the capture fails. The cron fire records the outermost
+/// context of that error for the bound session, which names the run.
 #[tokio::test]
-async fn a_capture_that_stops_on_a_mismatched_run_fails_the_handler_and_names_the_run() {
+async fn a_capture_with_a_mismatched_run_fails_the_handler_and_names_the_run() {
   let home = tempfile::tempdir().unwrap();
   let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
     .ancestors()
@@ -33,5 +33,5 @@ async fn a_capture_that_stops_on_a_mismatched_run_fails_the_handler_and_names_th
   let text = format!("{error:#}");
   assert!(text.contains("capturing run run-claude"), "{text}");
   assert!(text.contains("run run-claude does not split"), "{text}");
-  assert!(text.contains("its result to 31"), "{text}");
+  assert!(text.contains("its results to 31"), "{text}");
 }

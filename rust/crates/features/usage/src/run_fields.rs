@@ -80,6 +80,18 @@ pub(crate) fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<Strin
   Ok(None)
 }
 
+/// Every result line of a run, in log order. Claude Code writes one result per turn, each with that turn's counts.
+pub(crate) fn result_objects(objects: &[Value]) -> anyhow::Result<Vec<&Map<String, Value>>> {
+  let mut results = Vec::new();
+  for value in objects {
+    let object = as_object(value, "run event")?;
+    if is_type(object, RESULT) {
+      results.push(object);
+    }
+  }
+  Ok(results)
+}
+
 pub(crate) fn run_session_ids(
   objects: &[Value],
   metadata: &Map<String, Value>,

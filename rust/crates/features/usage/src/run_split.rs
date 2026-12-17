@@ -20,7 +20,7 @@ use crate::ledger::{StoredRecord, UsageLedger, clock_stamp};
 use crate::ndjson;
 use crate::run_calls::{self, CALL_PREFIX, RunFacts, RunTotals};
 use crate::run_fields::{
-  backend_source, last_result, run_id, run_markers, run_metadata, run_session_ids, sorted_ids,
+  backend_source, result_objects, run_id, run_markers, run_metadata, run_session_ids, sorted_ids,
   text_value, thread_row_model, usage_counts, usage_object,
 };
 use crate::run_parts;
@@ -110,11 +110,11 @@ pub(crate) fn claude_run_records(
   if keep.keeps(id)? {
     return Ok(RunSplit::KeptWhole);
   }
-  let Some(result) = last_result(objects)? else {
+  let results = result_objects(objects)?;
+  if results.is_empty() {
     return Ok(RunSplit::Other);
-  };
-  let usage = usage_object(result.get("usage"))?;
-  let (input, cache_write, cache_read, output) = usage_counts(usage)?;
+  }
+  let (input, cache_write, cache_read, output) = summed_result_counts(&results)?;
   let sessions = sorted_ids(&run_session_ids(objects, metadata)?);
   if sessions.is_empty() || any_native_session(keep.ledger, &sessions)? {
     return Ok(RunSplit::Other);
@@ -134,8 +134,28 @@ pub(crate) fn claude_run_records(
   })
 }
 
-/// The result's counts as integers. A result with a count that is not an integer returns `None`: such a run stays
-/// whole, in the shape the capture records it.
+/// The counts of a run's result lines, summed. Claude Code writes one result per turn, and each holds only that turn's
+/// counts: a multi-turn run's totals are the sum, not the last result.
+fn summed_result_counts(
+  results: &[&Map<String, Value>],
+) -> anyhow::Result<(Count, Count, Count, Count)> {
+  let zero = Count::Int(0);
+  let mut sums = (zero, zero, zero, zero);
+  for result in results {
+    let (input, cache_write, cache_read, output) =
+      usage_counts(usage_object(result.get("usage"))?)?;
+    sums = (
+      sums.0.add(input, "run input counts")?,
+      sums.1.add(cache_write, "run cache write counts")?,
+      sums.2.add(cache_read, "run cache read counts")?,
+      sums.3.add(output, "run output counts")?,
+    );
+  }
+  Ok(sums)
+}
+
+/// The run's counts as integers. A count that is not an integer returns `None`: such a run stays whole, in the shape
+/// the capture records it.
 fn whole_totals(
   input: Count,
   cache_write: Count,

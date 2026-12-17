@@ -44,6 +44,8 @@ const CLC_MASTER_ACCOUNT: &str = "clc-master";
 const CACHED_TOKENS: &str = "cached_tokens";
 const THREAD_MARKERS: [&[u8]; 2] = [b"\"type\": \"result\"", b"\"session_id\""];
 const MASTER_MARKERS: [&[u8]; 2] = [b"\"type\": \"context\"", b"\"type\": \"result\""];
+/// The log event for a run that a capture could not read. The capture goes on to the other runs.
+const RUN_CAPTURE_FAILED_EVENT: &str = "usage_run_capture_failed";
 pub fn capture_usage(
   ledger: &mut UsageLedger,
   host: &str,
@@ -144,6 +146,7 @@ pub fn capture_runs(
   let mut written = 0;
   let mut conversations = ConversationRuns::new(sessions_dir);
   let origins = ledger.run_origins(host)?;
+  let mut failed = Vec::new();
   for (path, metadata) in run_logs(sessions_dir)? {
     let path_text =
       paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
@@ -165,8 +168,19 @@ pub fn capture_runs(
         continue;
       }
     }
-    let records = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger)
-      .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
+    // A run that cannot be read stays uncaptured, so a later capture reads it again. The other runs are still
+    // recorded, and the capture fails at the end, naming each run that it could not read.
+    let read = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger);
+    let records = match read {
+      Ok(records) => records,
+      Err(error) => {
+        let run = run_id(&path).unwrap_or("unknown");
+        let error = error.context(format!("capturing run {run}"));
+        tracing::error!(run = %run, error = %format!("{error:#}"), "{}", RUN_CAPTURE_FAILED_EVENT);
+        failed.push(format!("{error:#}"));
+        continue;
+      }
+    };
     written += run_split::record_run_file(
       ledger,
       host,
@@ -176,6 +190,13 @@ pub fn capture_runs(
       &records,
       &clock_stamp(),
     )?;
+  }
+  if !failed.is_empty() {
+    bail!(
+      "{} run(s) could not be captured; the other runs were recorded: {}",
+      failed.len(),
+      failed.join("; ")
+    );
   }
   Ok(written)
 }

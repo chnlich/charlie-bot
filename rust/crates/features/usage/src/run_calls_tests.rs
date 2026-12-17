@@ -55,7 +55,7 @@ fn a_run_splits_into_one_call_per_message_sharing_the_unstreamed_output_and_the_
     assistant("m2", "claude-haiku-5-5", 20, 0, 5, 6),
     assistant("m3", "claude-haiku-5-5", 0, 0, 0, 0),
   ];
-  // The result's output is 20 and the streamed output 10, so 10 is shared: 3 each, and the last call takes the 1 left
+  // The run's output is 20 and the streamed output 10, so 10 is shared: 3 each, and the last call takes the 1 left
   // over.
   let records = split_calls(&facts(), &objects, &totals(30, 0, 10, 20)).unwrap().unwrap();
   let ids: Vec<&str> = records.iter().map(|record| record.record_id.as_str()).collect();
@@ -75,12 +75,12 @@ fn a_run_splits_into_one_call_per_message_sharing_the_unstreamed_output_and_the_
 }
 
 #[test]
-fn a_split_whose_sums_differ_from_the_result_fails_and_names_the_run() {
+fn a_split_whose_sums_differ_from_the_run_totals_fails_and_names_the_run() {
   let objects = [assistant("m1", "claude-haiku-5-5", 10, 0, 0, 4)];
   let error = split_calls(&facts(), &objects, &totals(31, 0, 0, 4)).unwrap_err();
   let text = format!("{error:#}");
   assert!(text.contains("run r1 does not split"), "{text}");
-  assert!(text.contains("its result to 31"), "{text}");
+  assert!(text.contains("its results to 31"), "{text}");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn streamed_output_above_the_result_output_fails_and_names_the_run() {
   let objects = [assistant("m1", "claude-haiku-5-5", 10, 0, 0, 10)];
   let error = split_calls(&facts(), &objects, &totals(10, 0, 0, 5)).unwrap_err();
   assert!(
-    format!("{error:#}").contains("run r1: its streamed output 10 exceeds the result's output 5")
+    format!("{error:#}").contains("run r1: its streamed output 10 exceeds the run's output 5")
   );
 }
 

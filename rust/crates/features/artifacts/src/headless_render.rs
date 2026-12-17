@@ -13,7 +13,9 @@ use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use futures_util::future::BoxFuture;
+use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use serde_json::{Map, Value, json};
@@ -477,16 +479,16 @@ pub(crate) fn close_renderer() -> anyhow::Result<()> {
 /// The server lifecycle hook that closes the process-wide renderer on every stop path.
 pub(crate) struct RendererLifecycle;
 
-impl charliebot_services::hooks::Service for RendererLifecycle {
+impl Service for RendererLifecycle {
   fn name(&self) -> &'static str {
     "headless_renderer"
   }
 
-  fn phase(&self) -> charliebot_services::hooks::Phase {
-    charliebot_services::hooks::Phase::Early
+  fn phase(&self) -> Phase {
+    Phase::Early
   }
 
-  fn start<'a>(&'a self, _ctx: charliebot_services::hooks::ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn start<'a>(&'a self, _ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -727,7 +729,7 @@ fn kill_crashpad_process(process: &ProcessRecord, profile: &Path) -> anyhow::Res
 fn send_sigkill(raw_pid: u32) -> anyhow::Result<()> {
   let pid = Pid::from_raw(i32::try_from(raw_pid).context("renderer pid does not fit a signal pid")?);
   match signal::kill(pid, Signal::SIGKILL) {
-    Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+    Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(error).with_context(|| format!("could not kill renderer process {raw_pid}")),
   }
 }

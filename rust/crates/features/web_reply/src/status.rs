@@ -5,6 +5,7 @@
 //! that needs its read until a `remaining` cold read follows the turn's last input. A read lists the open
 //! descendants whose status holds Waiting on you items and the open children that hold a Now.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::Arc;
@@ -29,6 +30,7 @@ use crate::ask_rounds::{self, AskLog};
 use crate::audit;
 use crate::basis;
 use crate::cold_read_record;
+use crate::cold_read_record::CheckRecord;
 use crate::decision_link;
 use crate::login_wait;
 use crate::metadata::WaitingItem;
@@ -48,6 +50,7 @@ use crate::status_record::{
 };
 use crate::waiting_id;
 use crate::waiting_kind;
+use crate::waiting_kind::Judgement;
 
 mod click_marks;
 mod confirmation;
@@ -312,7 +315,7 @@ fn item_sha256(item: &WaitingItem) -> Result<String, WebReplyError> {
 async fn read_item_kinds(
   features: &FeatureContext,
   session_id: &str,
-) -> Result<HashMap<String, waiting_kind::Judgement>, WebReplyError> {
+) -> Result<HashMap<String, Judgement>, WebReplyError> {
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
   Ok(waiting_kind::judged_kinds(&events, ITEM_SHA256))
 }
@@ -470,7 +473,7 @@ pub async fn record_item_check(
   cold_read_record::record(
     features,
     session_id,
-    cold_read_record::CheckRecord {
+    CheckRecord {
       name,
       backend,
       answer: Some(answer),
@@ -503,7 +506,7 @@ pub async fn record_remaining_check(
   cold_read_record::record(
     features,
     session_id,
-    cold_read_record::CheckRecord {
+    CheckRecord {
       name: cold_read::REMAINING,
       backend,
       answer: Some(answer),
@@ -1001,7 +1004,7 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     }
     rows.push((descendant.status.updated_at, row));
   }
-  rows.sort_by_key(|(updated_at, _)| std::cmp::Reverse(*updated_at));
+  rows.sort_by_key(|(updated_at, _)| Reverse(*updated_at));
   let status_of: HashMap<&str, usize> =
     tree.statuses.iter().enumerate().map(|(index, descendant)| (descendant.session_id.as_str(), index)).collect();
   let mut children: Vec<(UtcDateTime, Value)> = Vec::new();
@@ -1024,7 +1027,7 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     }
     children.push((child.status.updated_at, row));
   }
-  children.sort_by_key(|(updated_at, _)| std::cmp::Reverse(*updated_at));
+  children.sort_by_key(|(updated_at, _)| Reverse(*updated_at));
   let mut own_status = stored.as_ref().map(|status| status_payload_with_clicked(status, &own_clicked));
   if let (Some(payload), Some(status)) = (own_status.as_mut(), stored.as_ref()) {
     basis::mark_recheck(features.store.config(), payload, &status.waiting);

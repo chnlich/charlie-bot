@@ -7,6 +7,7 @@
 use anyhow::{Context, anyhow};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
 
 /// 1% of a login's 7-day limit is worth about this many percent of its 5-hour limit. A login's quota left is the smaller
 /// of its 5-hour remainder and this many times its 7-day remainder.
@@ -273,7 +274,7 @@ fn forecast_limit<'a>(login: &Login<'a>, left_now: f64, now_ms: i64) -> Option<E
   Some(Event { at_ms: hit as i64, kind: Kind::Limit, who: login.name, add: 0.0 })
 }
 
-fn millis(moment: time::OffsetDateTime) -> i64 {
+fn millis(moment: OffsetDateTime) -> i64 {
   (moment.unix_timestamp_nanos() / 1_000_000) as i64
 }
 

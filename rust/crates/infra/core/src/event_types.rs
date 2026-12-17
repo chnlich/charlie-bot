@@ -178,6 +178,12 @@ pub const DRAFT_REGISTERED: &str = "draft_registered";
 pub const DRAFT_SENT: &str = "draft_sent";
 /// A send failed. `outcome` reads `rejected` or `unknown`, and the server never retries it.
 pub const DRAFT_FAILED: &str = "draft_failed";
+/// A Slack message to the operator got no AI reply draft. `reason` reads `sensitive`, `external` or `no_reply`. The
+/// event sits in the cron-bound session's log, and its `ts` names the last message of the burst.
+pub const AUTO_REPLY_SKIPPED: &str = "auto_reply_skipped";
+/// The operator marked a Slack message to the operator as done on the auto-reply list. Its key is the `channel` and
+/// `ts` of the asking message.
+pub const AUTO_REPLY_SEEN: &str = "auto_reply_seen";
 pub const RUNNING_CHANGED: &str = "running_changed";
 pub const UNREAD_CHANGED: &str = "unread_changed";
 pub const SESSION_RENAMED: &str = "session_renamed";

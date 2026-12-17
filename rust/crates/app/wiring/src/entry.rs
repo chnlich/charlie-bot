@@ -51,6 +51,9 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "features.cron", |hooks| charliebot_cron::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.diag", charliebot_diag::register)?;
   package(hooks_ref, "features.drafts", |hooks| charliebot_drafts::register(hooks, &late.tasks))?;
+  package(hooks_ref, "features.slack_auto_reply", |hooks| {
+    charliebot_slack_auto_reply::register(hooks, &late.tasks)
+  })?;
   package(hooks_ref, "features.slack", |hooks| {
     charliebot_chat_threads::platforms::slack::register(hooks, &late.handles)
   })?;

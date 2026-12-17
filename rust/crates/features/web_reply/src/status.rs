@@ -23,7 +23,6 @@ use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{ClickRecord, Store};
 use charliebot_tasks::{cold_read, reader_vocabulary, session_turn};
 use charliebot_user_text_checks as user_text_checks;
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::ask_rounds::{self, AskLog};
@@ -52,6 +51,7 @@ use crate::waiting_kind;
 
 mod click_marks;
 mod confirmation;
+mod derived_waiting;
 mod isolation;
 pub(super) mod seed;
 mod stored;
@@ -59,6 +59,7 @@ mod stored;
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
 
 pub use self::stored::OWNER;
+pub use derived_waiting::OpenWaitingItem;
 
 /// The status items in the order a set lists them and the status line names them.
 const ITEMS: [&str; 4] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD];
@@ -936,28 +937,15 @@ fn read_status_tree(store: &Store, session_id: &str) -> Result<StatusTree, WebRe
   Ok(StatusTree { children, open, statuses })
 }
 
-/// The derived Waiting on you items that the registry's reader gives: those held by a session in `holders`, or all of
+/// The derived Waiting on you items that the registry's readers give: those held by a session in `holders`, or all of
 /// them when `holders` is `None`. The status read lists them through this function, and no stored status holds them.
+/// The readers and the row of a reader that fails are in `derived_waiting`.
 async fn derived_items(
   features: &FeatureContext,
+  read_session: &str,
   holders: Option<&HashSet<String>>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
-  let read = features.hooks.derived_waiting_items_reader().map_err(WebReplyError::Failed)?;
-  let rows = read(features).await.map_err(WebReplyError::Failed)?;
-  Ok(
-    rows
-      .into_iter()
-      .filter(|row| holders.is_none_or(|holders| holders.contains(&row.session_id)))
-      .map(|row| OpenWaitingItem {
-        session_id: row.session_id,
-        text: row.text,
-        context: row.context,
-        link: row.link,
-        since: row.since,
-        task: row.task,
-      })
-      .collect(),
-  )
+  derived_waiting::items(features, read_session, holders).await
 }
 
 /// A derived item as the status read returns it: its holder, its text and the fields a stored item carries.
@@ -994,7 +982,7 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
   .await?;
   let mut holders = HashSet::from([session_id.to_string()]);
   holders.extend(tree.open.iter().cloned());
-  let derived = derived_items(features, Some(&holders)).await?;
+  let derived = derived_items(features, session_id, Some(&holders)).await?;
   let mut rows: Vec<(UtcDateTime, Value)> = Vec::new();
   for descendant in &tree.statuses {
     if descendant.status.waiting.is_empty() {
@@ -1073,17 +1061,6 @@ pub async fn read_status_with_reminder(features: &FeatureContext, session_id: &s
   answer[remaining_reminder::REMINDER_FIELD] =
     json!(remaining_reminder::reminder(features, session_id, stored_remaining).await?);
   Ok(answer)
-}
-
-/// One derived Waiting on you item with the session that holds it.
-#[derive(Clone, Debug, Serialize)]
-pub struct OpenWaitingItem {
-  pub session_id: String,
-  pub text: String,
-  pub context: Option<String>,
-  pub link: Option<String>,
-  pub since: UtcDateTime,
-  pub task: Option<String>,
 }
 
 /// The task-tree reads run off the runtime's worker threads, never on the async worker. A pass that raises its own

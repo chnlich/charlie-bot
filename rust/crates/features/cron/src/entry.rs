@@ -35,10 +35,11 @@ pub fn register(hooks: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(
     validate_cron_fields,
   )?;
   hooks.startup_check("cron_backend_refs", loader::backend_refs_check)?;
-  hooks.derived_waiting_items(host_gate::derived_waiting_rows)?;
+  hooks.derived_waiting_items("cron_host_gate", host_gate::derived_waiting_rows)?;
   hooks.bound_round(rounds::bound_round_readers(tasks.clone()))?;
   hooks.lost_trigger(trigger_retry::on_lost_turn)?;
   hooks.bound_next_fire(scheduler::sessions_with_next_fire)?;
+  hooks.handler_sessions(crate::handler_bindings::bound_sessions)?;
   hooks.service(Arc::new(SchedulerService::new(scheduler)))?;
   hooks.sequence_controller("cron", Arc::new(CronSequenceController::new(tasks.clone())))?;
   crate::run_log_compaction::register(hooks)?;

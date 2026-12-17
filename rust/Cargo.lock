@@ -1256,6 +1256,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "charliebot-slack-auto-reply"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "charliebot-agents",
+ "charliebot-cli-common",
+ "charliebot-compat",
+ "charliebot-core",
+ "charliebot-services",
+ "charliebot-store",
+ "charliebot-tasks",
+ "futures-util",
+ "http 1.5.0",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "charliebot-store"
 version = "0.1.0"
 dependencies = [
@@ -1573,6 +1598,7 @@ dependencies = [
  "charliebot-memory",
  "charliebot-services",
  "charliebot-session-api",
+ "charliebot-slack-auto-reply",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-taste",

@@ -354,6 +354,10 @@ const EXCEPTIONS = [
     ['if (pending) return \'Explaining with \' + escapeHtml(label) + \'…\';', PROSE_REASON],
     ['div class="text-slate-500 text-xs">Generating explanation…</div>\';', PROSE_REASON],
   ]),
+  ...byFile('web/features/slack_auto_reply/templates/slack_auto_reply.html', [
+    ['setResult(row, \'Posting the sentence to Slack…\', false);', PROSE_REASON],
+    ['setResult(row, \'Posted. Checking whether a rule comes out of it…\', false);', PROSE_REASON],
+  ]),
   ...byFile('web/features/trace/templates/perfetto.html', [
     [' status_text = (phase ~ "… 0s") if phase else "Downloading trace…"', PROSE_REASON],
     ['updateStatus(`${phase}… ${Math.floor((Date.now() - started) / 1000', PROSE_REASON],

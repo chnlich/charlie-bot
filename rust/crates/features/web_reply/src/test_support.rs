@@ -169,18 +169,55 @@ fn read_plan_answer_fixture(session_dir: &Path, _session_id: &str) -> anyhow::Re
   }
 }
 
-/// The derived Waiting on you rows the stub reader serves, each with the profile home it belongs to.
-static DERIVED_ROWS: Mutex<Vec<(PathBuf, OpenWaitingRow)>> = Mutex::new(Vec::new());
+/// The reader key of the stub reader that `set_derived_waiting` fills.
+const DERIVED_READER: &str = "web_reply_test";
 
-/// Set the derived rows that the stub reader serves for the profile home `home`, replacing the earlier ones.
+/// The reader key of a second stub reader, registered after the first, that `set_derived_waiting_from` fills.
+pub const OTHER_DERIVED_READER: &str = "web_reply_test_other";
+
+/// The derived Waiting on you rows the stub readers serve, each with its reader key and the profile home it belongs to.
+static DERIVED_ROWS: Mutex<Vec<(&'static str, PathBuf, OpenWaitingRow)>> = Mutex::new(Vec::new());
+
+/// Set the derived rows that the default stub reader serves for the profile home `home`, replacing the earlier ones.
 pub fn set_derived_waiting(home: &Path, rows: Vec<OpenWaitingRow>) {
+  set_derived_waiting_from(DERIVED_READER, home, rows);
+}
+
+/// Set the derived rows that the stub reader `key` serves for the profile home `home`, replacing the earlier ones.
+pub fn set_derived_waiting_from(key: &'static str, home: &Path, rows: Vec<OpenWaitingRow>) {
   let mut stored = DERIVED_ROWS.lock().expect("the derived rows are not poisoned");
-  stored.retain(|(owner, _)| owner != home);
-  stored.extend(rows.into_iter().map(|row| (home.to_path_buf(), row)));
+  stored.retain(|(owner_key, owner, _)| !(*owner_key == key && owner == home));
+  stored.extend(rows.into_iter().map(|row| (key, home.to_path_buf(), row)));
+}
+
+/// The reader key of a stub reader that fails for a profile home that `set_derived_failure` names.
+pub const FAILING_DERIVED_READER: &str = "web_reply_test_failing";
+
+/// The errors the failing stub reader gives, each for the profile home it belongs to.
+static DERIVED_FAILURES: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Make the failing stub reader fail with `message` for the profile home `home`, replacing the earlier failure.
+pub fn set_derived_failure(home: &Path, message: &str) {
+  let mut failures = DERIVED_FAILURES.lock().expect("the derived failures are not poisoned");
+  failures.retain(|(owner, _)| owner != home);
+  failures.push((home.to_path_buf(), message.to_string()));
+}
+
+fn read_failing_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+  Box::pin(async move {
+    let home = features.config.get()?.charliebot_home.clone();
+    let failures = DERIVED_FAILURES.lock().expect("the derived failures are not poisoned");
+    match failures.iter().find(|(owner, _)| *owner == home) {
+      Some((_, message)) => Err(anyhow::anyhow!(message.clone())),
+      None => Ok(Vec::new()),
+    }
+  })
 }
 
 fn register_derived_waiting(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.derived_waiting_items(read_derived_waiting)
+  registry.derived_waiting_items(DERIVED_READER, read_derived_waiting)?;
+  registry.derived_waiting_items(OTHER_DERIVED_READER, read_other_derived_waiting)?;
+  registry.derived_waiting_items(FAILING_DERIVED_READER, read_failing_derived_waiting)
 }
 
 /// One login's stub check: the answer it gives and how long it takes to give it.
@@ -268,10 +305,27 @@ fn register_bound_next_fire(registry: &mut RuntimeHooks) -> Result<(), HookError
 }
 
 fn read_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+  read_derived_rows(DERIVED_READER, features)
+}
+
+fn read_other_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+  read_derived_rows(OTHER_DERIVED_READER, features)
+}
+
+fn read_derived_rows<'a>(
+  key: &'static str,
+  features: &'a FeatureContext,
+) -> BoxFuture<'a, anyhow::Result<Vec<OpenWaitingRow>>> {
   Box::pin(async move {
     let home = features.config.get()?.charliebot_home.clone();
     let stored = DERIVED_ROWS.lock().expect("the derived rows are not poisoned");
-    Ok(stored.iter().filter(|(owner, _)| *owner == home).map(|(_, row)| row.clone()).collect())
+    Ok(
+      stored
+        .iter()
+        .filter(|(reader, owner, _)| *reader == key && *owner == home)
+        .map(|(_, _, row)| row.clone())
+        .collect(),
+    )
   })
 }
 

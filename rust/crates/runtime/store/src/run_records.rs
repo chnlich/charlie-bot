@@ -405,6 +405,8 @@ impl RunFacts {
       ChatEventType::DraftFailed => {}
       ChatEventType::DraftRegistered => {}
       ChatEventType::DraftSent => {}
+      ChatEventType::AutoReplySkipped => {}
+      ChatEventType::AutoReplySeen => {}
       ChatEventType::DiscordAck => {}
       ChatEventType::WebStatusConfirmed => {}
       ChatEventType::Assistant => {}

@@ -33,6 +33,7 @@ use serde_json::{Map, Value, json};
 
 use crate::lock;
 use crate::log::{self, Sendability};
+use charliebot_core::reply_to::{self, ReplyTo};
 
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
 pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, SEND_PATH];
@@ -74,6 +75,7 @@ struct RegisterBody {
   target: Map<String, Value>,
   body: String,
   replaces: Option<String>,
+  reply_to: Option<ReplyTo>,
 }
 
 async fn register(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
@@ -101,6 +103,12 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
     return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &reason);
   }
   let replaces = model.replaces.filter(|value| !value.is_empty());
+  let reply_to = match reply_to::event_value(model.reply_to) {
+    Ok(value) => value,
+    Err(detail) => {
+      return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail);
+    }
+  };
   let requested_target = Value::Object(model.target);
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
@@ -142,6 +150,7 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
     log::TARGET_LABEL: target_label,
     log::BODY: text,
     log::REPLACES: replaces,
+    log::REPLY_TO: reply_to,
     log::SHA256: sha256,
     log::CREATED_AT: created_at,
   });
@@ -429,6 +438,11 @@ mod tests {
     assert_eq!(registered["body"], body, "the registered body is stored byte for byte");
     assert_eq!(registered["sha256"], sha256_hex(body));
     assert_eq!(registered["replaces"], Value::Null);
+    assert_eq!(
+      registered["reply_to"],
+      Value::Null,
+      "a draft without reply_to stays an ordinary draft"
+    );
     assert_eq!(registered["actor"], "user");
   }
 
@@ -447,6 +461,70 @@ mod tests {
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(value["detail"], "target.channel must be a non-empty string");
+    assert!(
+      events(&features, &session)
+        .iter()
+        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
+    );
+  }
+
+  fn register_request_with_reply_to(session_id: &str, reply_to: Value) -> HttpRequest<Body> {
+    let payload = json!({
+      "session_id": session_id,
+      "platform": "synthetic",
+      "target": {"channel": "C1"},
+      "body": "[AI auto reply] Here is the answer.",
+      "replaces": null,
+      "reply_to": reply_to,
+    });
+    HttpRequest::builder()
+      .method("POST")
+      .uri(REGISTER_PATH)
+      .header(header::CONTENT_TYPE, "application/json")
+      .body(Body::from(payload.to_string()))
+      .unwrap()
+  }
+
+  #[tokio::test]
+  async fn a_draft_with_reply_to_stores_the_asking_message_on_its_event() {
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let session = test_support::create_session(&features, "draft-reply-to").await;
+    let reply_to = json!({
+      "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "Can we have 8 GPUs?",
+      "place": "dm", "kind": "answer", "sources": ["https://example.test/gpu-plan"],
+    });
+
+    let (status, _) = answer(
+      service(&tasks)
+        .oneshot(register_request_with_reply_to(&session, reply_to.clone()))
+        .await
+        .unwrap(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let stored = events(&features, &session);
+    let registered =
+      stored.iter().find(|event| event["type"] == event_types::DRAFT_REGISTERED).unwrap();
+    assert_eq!(registered["reply_to"], reply_to);
+  }
+
+  #[tokio::test]
+  async fn a_reply_to_with_a_non_http_source_registers_nothing() {
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let session = test_support::create_session(&features, "draft-reply-to-bad").await;
+    let reply_to = json!({
+      "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "hi",
+      "place": "dm", "kind": "answer", "sources": ["javascript:alert(1)"],
+    });
+
+    let (status, value) = answer(
+      service(&tasks).oneshot(register_request_with_reply_to(&session, reply_to)).await.unwrap(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(value["detail"].as_str().unwrap().contains("not an http link"), "{value}");
     assert!(
       events(&features, &session)
         .iter()

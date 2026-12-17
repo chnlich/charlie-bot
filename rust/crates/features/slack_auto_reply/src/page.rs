@@ -1,0 +1,223 @@
+//! The list page's template context: the derived messages in their groups, each row's data and actions, and the rule
+//! list. The page reads the log through [`crate::derive`] and the rule file, and no other store.
+
+use anyhow::Context;
+use charliebot_cli_common::draft::REGISTER_PATH;
+use charliebot_core::reply_to::Place;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde_json::{Value, json};
+
+use crate::paths;
+use crate::{Message, NeedsKind, State};
+
+/// The template context of the list page of `session_id`. `messages` are in list order, and each group keeps that order.
+pub fn context(
+  session_id: &str,
+  messages: &[Message],
+  rules: &[String],
+  zone: &TimeZone,
+) -> anyhow::Result<Value> {
+  let mut needs = Vec::new();
+  let mut drafts = Vec::new();
+  let mut answered = Vec::new();
+  let mut no_reply = Vec::new();
+  for message in messages {
+    let row = row(session_id, message, zone)?;
+    match message.state {
+      State::NeedsOperator(_) => needs.push(row),
+      State::DraftToSend => drafts.push(row),
+      State::Answered => answered.push(row),
+      State::NoReply => no_reply.push(row),
+    }
+  }
+  Ok(json!({
+    "session_id": session_id,
+    "paths": {
+      "register": REGISTER_PATH,
+      "seen": paths::seen_link(session_id),
+      "rules": paths::rules_link(session_id),
+      "remove": paths::RULE_REMOVE_PATH,
+      "send_template": paths::send_link(session_id, "{draft_id}"),
+    },
+    "groups": {"needs": needs, "drafts": drafts, "answered": answered, "no_reply": no_reply},
+    "rules": rules.iter().map(|rule| json!({"text": rule})).collect::<Vec<Value>>(),
+  }))
+}
+
+/// One message's row: who asked, where, when, the text, the AI's draft, and the actions the row offers.
+fn row(session_id: &str, message: &Message, zone: &TimeZone) -> anyhow::Result<Value> {
+  let moment = Timestamp::from_second(message.slack_ts.trunc() as i64)
+    .with_context(|| format!("message {} is outside the calendar", message.key.ts))?;
+  let time = moment.to_zoned(zone.clone()).strftime("%b %-d, %H:%M").to_string();
+  let draft = message.draft.as_ref().map(|draft| {
+    json!({
+      "id": draft.draft_id,
+      "body": draft.body,
+      "send_path": paths::send_link(session_id, &draft.draft_id),
+    })
+  });
+  let target_thread = match message.place {
+    Place::Dm => Value::Null,
+    Place::PublicChannel | Place::PrivateChannel | Place::GroupDm => {
+      json!(correction_thread(message))
+    }
+  };
+  Ok(json!({
+    "channel": message.key.channel,
+    "ts": message.key.ts,
+    "asker": message.asker,
+    "place": place_label(message.place),
+    "time": time,
+    "text": message.text,
+    "tag": tag(message.state).map(|(label, class)| json!({"label": label, "class": class})),
+    "handled": message.handled,
+    "slack_link": slack_link(&message.key.channel, &message.key.ts),
+    "draft": draft,
+    "sources": message.sources,
+    "send": message.state == State::DraftToSend,
+    "target_thread": target_thread,
+  }))
+}
+
+/// The label and colour class of a row's state. A row with no reply needed carries none.
+fn tag(state: State) -> Option<(&'static str, &'static str)> {
+  match state {
+    State::NeedsOperator(NeedsKind::NeedsOperator) => Some(("Only you can decide", "amb")),
+    State::NeedsOperator(NeedsKind::Sensitive) => Some(("Sensitive, not answered", "red")),
+    State::NeedsOperator(NeedsKind::External) => Some(("From outside, not answered", "red")),
+    State::DraftToSend => Some(("Waiting for your click", "amb")),
+    State::Answered => Some(("Answered", "grn")),
+    State::NoReply => None,
+  }
+}
+
+fn place_label(place: Place) -> &'static str {
+  match place {
+    Place::PublicChannel => "public channel",
+    Place::PrivateChannel => "private channel",
+    Place::GroupDm => "group message",
+    Place::Dm => "direct message",
+  }
+}
+
+/// The Slack thread a correction posts into: the thread that the draft's reply goes to, else the asking message's own
+/// `ts`, which starts a thread of its own when the draft names no thread or the row has no draft.
+fn correction_thread(message: &Message) -> &str {
+  message.draft.as_ref().and_then(|draft| draft.thread.as_deref()).unwrap_or(&message.key.ts)
+}
+
+/// The Slack permalink of a message: its channel and its timestamp without the dot.
+fn slack_link(channel: &str, ts: &str) -> String {
+  format!("https://slack.com/archives/{channel}/p{}", ts.replace('.', ""))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{Draft, MessageKey};
+
+  fn message(ts: &str, state: State, handled: bool) -> Message {
+    Message {
+      key: MessageKey { channel: "C1".to_string(), ts: ts.to_string() },
+      asker: "Colleague A".to_string(),
+      text: "Can we have 8 GPUs next week?".to_string(),
+      place: Place::Dm,
+      sources: Vec::new(),
+      state,
+      draft: None,
+      handled,
+      slack_ts: ts.parse().expect("fixture ts is a number"),
+    }
+  }
+
+  fn ids(rows: &Value) -> Vec<String> {
+    rows
+      .as_array()
+      .expect("rows are an array")
+      .iter()
+      .map(|row| row["ts"].as_str().expect("ts is text").to_string())
+      .collect()
+  }
+
+  #[test]
+  fn each_message_appears_once_in_its_group_in_list_order() {
+    let messages = vec![
+      message("300.1", State::NeedsOperator(NeedsKind::NeedsOperator), false),
+      message("200.1", State::NeedsOperator(NeedsKind::Sensitive), false),
+      message("100.1", State::DraftToSend, false),
+      message("090.1", State::Answered, false),
+      message("080.1", State::NoReply, false),
+    ];
+    let context = context("s1", &messages, &[], &TimeZone::UTC).expect("context");
+    let groups = &context["groups"];
+    assert_eq!(ids(&groups["needs"]), vec!["300.1", "200.1"]);
+    assert_eq!(ids(&groups["drafts"]), vec!["100.1"]);
+    assert_eq!(ids(&groups["answered"]), vec!["090.1"]);
+    assert_eq!(ids(&groups["no_reply"]), vec!["080.1"]);
+  }
+
+  #[test]
+  fn a_handled_message_keeps_its_group_and_says_so() {
+    let messages = vec![message("300.1", State::NeedsOperator(NeedsKind::NeedsOperator), true)];
+    let context = context("s1", &messages, &[], &TimeZone::UTC).expect("context");
+    let row = &context["groups"]["needs"][0];
+    assert_eq!(row["handled"], json!(true));
+    assert_eq!(row["tag"]["label"], json!("Only you can decide"));
+  }
+
+  #[test]
+  fn a_draft_row_carries_its_send_path_and_the_answer_link_names_the_message() {
+    let mut draft_message = message("100.5", State::DraftToSend, false);
+    draft_message.place = Place::PublicChannel;
+    draft_message.draft = Some(Draft {
+      draft_id: "d1".to_string(),
+      body: "[AI auto reply] Yes.".to_string(),
+      sent: false,
+      thread: None,
+    });
+    let context = context("s1", &[draft_message], &[], &TimeZone::UTC).expect("context");
+    let row = &context["groups"]["drafts"][0];
+    assert_eq!(row["send"], json!(true));
+    assert_eq!(row["draft"]["send_path"], json!("/api/sessions/s1/drafts/d1/send"));
+    assert_eq!(row["slack_link"], json!("https://slack.com/archives/C1/p1005"));
+    assert_eq!(row["target_thread"], json!("100.5"));
+  }
+
+  fn draft_in(thread: Option<&str>) -> Option<Draft> {
+    Some(Draft {
+      draft_id: "d1".to_string(),
+      body: "[AI auto reply] Yes.".to_string(),
+      sent: false,
+      thread: thread.map(str::to_string),
+    })
+  }
+
+  #[test]
+  fn a_correction_in_a_thread_posts_to_the_thread_parent() {
+    let mut reply = message("100.5", State::DraftToSend, false);
+    reply.place = Place::PublicChannel;
+    reply.draft = draft_in(Some("100.0"));
+    let context = context("s1", &[reply], &[], &TimeZone::UTC).expect("context");
+    assert_eq!(context["groups"]["drafts"][0]["target_thread"], json!("100.0"));
+  }
+
+  #[test]
+  fn a_correction_of_a_top_level_message_posts_to_that_message() {
+    let mut top = message("100.5", State::DraftToSend, false);
+    top.place = Place::GroupDm;
+    top.draft = draft_in(None);
+    let mut without_draft = message("200.5", State::NeedsOperator(NeedsKind::NeedsOperator), false);
+    without_draft.place = Place::PrivateChannel;
+    let context = context("s1", &[top, without_draft], &[], &TimeZone::UTC).expect("context");
+    assert_eq!(context["groups"]["drafts"][0]["target_thread"], json!("100.5"));
+    assert_eq!(context["groups"]["needs"][0]["target_thread"], json!("200.5"));
+  }
+
+  #[test]
+  fn a_dm_correction_keeps_its_target() {
+    let dm = message("300.5", State::NeedsOperator(NeedsKind::NeedsOperator), false);
+    let context = context("s1", &[dm], &[], &TimeZone::UTC).expect("context");
+    assert_eq!(context["groups"]["needs"][0]["target_thread"], Value::Null);
+  }
+}

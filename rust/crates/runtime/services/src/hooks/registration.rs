@@ -316,20 +316,21 @@ impl RuntimeHooks {
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no plan answer"))
   }
 
-  /// The registration of the reader of the derived Waiting on you items. `web_reply` lists them beside the
-  /// stored items.
-  pub fn derived_waiting_items(&mut self, read: OpenWaitingItemsFn) -> Result<(), HookError> {
-    self.derived_waiting_items.insert_single("derived_waiting_items", read)
+  /// The registration of one reader of the derived Waiting on you items under `key`. `web_reply` lists the rows of
+  /// every reader beside the stored items, joined in registration order.
+  pub fn derived_waiting_items(&mut self, key: &'static str, read: OpenWaitingItemsFn) -> Result<(), HookError> {
+    self.derived_waiting_items.insert(key, read)
   }
 
-  /// The registered derived Waiting on you reader; a server with none fails rather than hiding the host waits.
-  pub fn derived_waiting_items_reader(&self) -> anyhow::Result<OpenWaitingItemsFn> {
-    self
-      .derived_waiting_items
-      .values()
-      .next()
-      .copied()
-      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no derived Waiting on you reader"))
+  /// The registered derived Waiting on you readers with their keys, in registration order. A server with none fails
+  /// rather than hiding the host waits.
+  pub fn derived_waiting_items_readers(&self) -> anyhow::Result<Vec<(&'static str, OpenWaitingItemsFn)>> {
+    let readers: Vec<(&'static str, OpenWaitingItemsFn)> =
+      self.derived_waiting_items.pairs().map(|(key, read)| (key, *read)).collect();
+    if readers.is_empty() {
+      anyhow::bail!("the static wiring registers no derived Waiting on you reader");
+    }
+    Ok(readers)
   }
 
   /// The registration of the reader of the host login records.

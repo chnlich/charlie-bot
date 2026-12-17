@@ -21,6 +21,8 @@ pub const PLATFORM: &str = "platform";
 pub const TARGET: &str = "target";
 pub const BODY: &str = "body";
 pub const REPLACES: &str = "replaces";
+/// The optional Slack message an AI reply answers. The `charliebot-drafts` package validates its shape.
+pub const REPLY_TO: &str = "reply_to";
 
 /// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///

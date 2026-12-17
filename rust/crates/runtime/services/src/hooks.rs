@@ -1,6 +1,7 @@
 //! The registry value and the typed contracts whose registrations it owns.
 
 mod contracts;
+mod handler_sessions;
 mod registration;
 mod runtime_hooks;
 mod runtime_impls;

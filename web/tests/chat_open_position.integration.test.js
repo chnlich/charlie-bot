@@ -52,6 +52,12 @@ function openRig({
   pendingDraft = null,
   clientHeight = CLIENT_HEIGHT,
   stored = false,
+  search = '',
+  hash = '',
+  opened = false,
+  hasMore = false,
+  oldestOrdinal = 0,
+  fetch = null,
 } = {}) {
   const root = new FakeElement('DIV', {id: 'messages', className: 'space-y-3'});
   root.clientHeight = clientHeight;
@@ -62,6 +68,8 @@ function openRig({
   // The page sets THINKING_SINCE from the payload before every open path
   // renders; the rig takes it as the scenario's flight state.
   context.THINKING_SINCE = thinkingSince;
+  context.toasts = [];
+  context.showToast = (msg) => context.toasts.push(msg);
   context.document.createElement = (tag) => new FakeElement(tag);
   context.document.createTreeWalker = () => ({});
   context.document.getElementById = (id) => {
@@ -78,7 +86,14 @@ function openRig({
   installEngineTimers(context, timers);
   context.setInterval = () => 0;
   context.clearInterval = () => {};
-  context.fetch = async () => (jsonResponse({}, 500));
+  context.fetch = fetch || (async () => (jsonResponse({}, 500)));
+  // The page URL the open reads its draft link from: the query names the session, the fragment the card.
+  context.location = Object.assign({}, context.location, {search, hash});
+  // draft-link.js listens for clicks on the document as it loads; a test fires a click through that listener.
+  const clickListeners = [];
+  context.document.addEventListener = (type, fn) => {
+    if (type === 'click') clickListeners.push(fn);
+  };
   createChatSidebarContext(context);
   context.Chat.buildTurnEngineMessageNode = heightNodeFactory;
   const payloadSession = Object.assign(
@@ -89,19 +104,20 @@ function openRig({
     messages,
     pending_draft: pendingDraft,
     event_count: 40,
-    oldest_message_ordinal: 0,
+    oldest_message_ordinal: oldestOrdinal,
     active_backend: 'claude-opus-4.6',
     active_backend_type: '',
     switchable_backends: [],
-    has_more: false,
+    has_more: hasMore,
   };
   if (payloadSession.profile === 'worker') {
     payload.worker_summary = {task_state: 'open', runs: [], closing: {}};
   }
-  context.renderSessionView(payload, {stored});
+  context.renderSessionView(payload, {stored, opened});
   const engine = context.Chat.activeTurnEngineFor(root);
   assert.ok(engine && engine.alive, 'the turn engine mounted for the open');
-  return {context, root, engine, timers};
+  const fireDocumentClick = (event) => clickListeners.forEach((fn) => fn(event));
+  return {context, root, engine, timers, fireDocumentClick};
 }
 
 // Viewport-relative top of a message node in the fake layout (container top
@@ -378,3 +394,255 @@ test('the insert that completes a stored first screen adds only its own node', (
         `the insert writes ${writes.children} list children (thinkingSince ${thinkingSince})`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Draft links: `/?session=<id>#draft-<draft id>` opens the session at the card
+// with that draft id, its bottom (the send button) in view. The card is matched
+// by its draft id as data. The jump runs once per opened link and never sends.
+// ---------------------------------------------------------------------------
+
+const SESSION_QUERY = '?session=session-a';
+const DRAFT_FLASH_CLASS = 'draft-card-flash';
+const MANAGER = {profile: 'manager'};
+
+// A draft card as the engine holds it: `draftId` is the id a link names, and the message id is the engine's own.
+function draftCard(draftId, extra = {}) {
+  return eMsg('draft', `msg-${draftId}`, `draft ${draftId}`,
+      Object.assign({draft_id: draftId, fakeHeight: 120}, extra));
+}
+
+// A session whose first message is the card, with eight finished turns after it. An idle open of such a session
+// leaves the card above the viewport.
+function historyWithCard(draftId = 'd1', extra = {}) {
+  const messages = [draftCard(draftId, extra)];
+  for (let i = 0; i < 8; i++) messages.push(...turn(`t${i}_`, i));
+  return messages;
+}
+
+// The card's top and bottom in the viewport (container top = 0), or null when the card is not rendered.
+function cardSpan(root, id) {
+  const el = root.querySelector(`[data-message-id="${id}"]`);
+  if (!el) return null;
+  const top = anchorY(root, id);
+  return {top, bottom: top + el.getBoundingClientRect().height};
+}
+
+function inView(root, id) {
+  const span = cardSpan(root, id);
+  return span !== null && span.top >= 0 && span.bottom <= CLIENT_HEIGHT;
+}
+
+const encoder = new TextEncoder();
+
+// An events page as the older-page loader reads it: its JSON body arrives as one chunk.
+function eventsPage(payload) {
+  const bytes = encoder.encode(JSON.stringify(payload));
+  let sent = false;
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (sent) return {done: true};
+            sent = true;
+            return {done: false, value: bytes};
+          },
+        };
+      },
+    },
+  };
+}
+
+// Lets the older-page loader's promise chain run to its landing.
+async function flush() {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('a session opened through a draft link brings the card into view', () => {
+  const rig = openRig({messages: historyWithCard(), search: SESSION_QUERY, hash: '#draft-d1', opened: true});
+  settle(rig.timers);
+  assert.ok(
+      inView(rig.root, 'msg-d1'), `the card sits in the viewport (${JSON.stringify(cardSpan(rig.root, 'msg-d1'))})`);
+  assert.equal(rig.engine.pinnedIntent, false, 'the jump holds the card, not the bottom');
+});
+
+test('a For you session opened through a draft link brings the card into view', () => {
+  const rig = openRig({
+    messages: historyWithCard(), session: MANAGER, search: SESSION_QUERY, hash: '#draft-d1', opened: true,
+  });
+  settle(rig.timers);
+  assert.ok(
+      inView(rig.root, 'msg-d1'), `the card sits in the viewport (${JSON.stringify(cardSpan(rig.root, 'msg-d1'))})`);
+});
+
+test('a session opened without a draft link keeps the bottom-pinned open', () => {
+  const rig = openRig({messages: historyWithCard(), session: MANAGER, search: SESSION_QUERY, opened: true});
+  settle(rig.timers);
+  assert.equal(rig.engine.pinnedIntent, true, 'the open is bottom-pinned');
+  assert.ok(distanceFromBottom(rig.root) <= 1, 'the open landed at the bottom');
+});
+
+test('the jump marks the card for a moment, then clears the mark', () => {
+  const rig = openRig({messages: historyWithCard(), search: SESSION_QUERY, hash: '#draft-d1', opened: true});
+  const card = rig.root.querySelector('[data-message-id="msg-d1"]');
+  assert.ok(card, 'the linked card is rendered');
+  assert.ok(card.classList.contains(DRAFT_FLASH_CLASS), 'the card is marked as the jump lands');
+  settle(rig.timers);
+  assert.equal(card.classList.contains(DRAFT_FLASH_CLASS), false, 'the mark clears after its moment');
+});
+
+test('a draft link to a card in unloaded older history loads older pages until the card lands', async () => {
+  const bootstrap = [];
+  for (let i = 0; i < 8; i++) bootstrap.push(...turn(`t${i}_`, i));
+  const older = [draftCard('d1'), ...turn('o0_', 0)];
+  const urls = [];
+  const fetch = async (url) => {
+    urls.push(url);
+    return eventsPage({messages: older, has_more: false, next_before: 400});
+  };
+  const rig = openRig({
+    messages: bootstrap, search: SESSION_QUERY, hash: '#draft-d1', opened: true,
+    hasMore: true, oldestOrdinal: 500, fetch,
+  });
+  await flush();
+  settle(rig.timers);
+  assert.deepEqual(urls, ['/api/sessions/session-a/events?before=500&limit=40'],
+      'one older page carried the card');
+  assert.ok(inView(rig.root, 'msg-d1'), 'the card landed in view');
+  assert.ok(urls.every((url) => !url.includes('/send')), 'the link sends nothing');
+});
+
+test('a draft link to a replaced card lands on the newest card that replaced it', () => {
+  const messages = [draftCard('d1'), draftCard('d2', {replaces: 'd1'})];
+  for (let i = 0; i < 8; i++) messages.push(...turn(`t${i}_`, i));
+  const rig = openRig({messages, search: SESSION_QUERY, hash: '#draft-d1', opened: true});
+  settle(rig.timers);
+  assert.ok(inView(rig.root, 'msg-d2'), 'the newest replacing card is in view');
+});
+
+test('a draft link to a draft the session does not hold says so once and keeps the open where it was', () => {
+  const plain = openRig({messages: historyWithCard(), search: SESSION_QUERY, opened: true});
+  settle(plain.timers);
+  const parked = plain.root.scrollTop;
+
+  const rig = openRig({messages: historyWithCard(), search: SESSION_QUERY, hash: '#draft-no-such-card', opened: true});
+  settle(rig.timers);
+  assert.equal(rig.context.toasts.length, 1, 'the page says so once');
+  assert.equal(rig.engine.alive, true, 'the engine stays mounted');
+  assert.equal(rig.root.scrollTop, parked, 'the open stays where the plain open put it');
+});
+
+test('a click on a draft link into the open session brings its card into view', () => {
+  const rig = openRig({messages: historyWithCard(), session: MANAGER, search: SESSION_QUERY, opened: true});
+  settle(rig.timers);
+  const urls = [];
+  rig.context.fetch = async (url) => {
+    urls.push(url);
+    return jsonResponse({}, 500);
+  };
+  const followLink = rig.context.Sidebar.draftLink.followLink;
+  assert.equal(followLink('/?session=session-a#draft-d1'), true, 'a link into this session is handled');
+  settle(rig.timers);
+  assert.ok(inView(rig.root, 'msg-d1'), 'the card is in view after the click');
+  assert.equal(followLink('/?session=session-b#draft-d1'), false, 'a link into another session is left to the browser');
+  assert.ok(urls.every((url) => !url.includes('/send')), 'the link sends nothing');
+});
+
+test('a click on a same-session Waiting on you item in the Status view shows the list and brings the card into view', () => {
+  const rig = openRig({messages: historyWithCard(), session: MANAGER, search: SESSION_QUERY, opened: true});
+  settle(rig.timers);
+  rig.context.setChatView('status');
+  assert.equal(rig.root.classList.contains('hidden'), true, 'the Status view hides the message list');
+  // The Open link of a Waiting on you item: a link into the open session's draft card.
+  const link = new FakeElement('A');
+  link.setAttribute('href', '/?session=session-a#draft-d1');
+  let prevented = false;
+  rig.fireDocumentClick({
+    target: {closest: (selector) => (selector === 'a[href]' ? link : null)},
+    button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
+    preventDefault() { prevented = true; },
+  });
+  settle(rig.timers);
+  assert.equal(prevented, true, 'the link is handled in place');
+  assert.equal(rig.root.classList.contains('hidden'), false, 'the click shows the message list');
+  assert.ok(
+      inView(rig.root, 'msg-d1'), `the card sits in the viewport (${JSON.stringify(cardSpan(rig.root, 'msg-d1'))})`);
+});
+
+test('a draft link into another session is left to the browser; the page it opens shows the card', () => {
+  const rig = openRig({messages: historyWithCard(), session: MANAGER, search: SESSION_QUERY, opened: true});
+  settle(rig.timers);
+  const followLink = rig.context.Sidebar.draftLink.followLink;
+  assert.equal(followLink('/?session=session-b#draft-d1'), false, 'the other session\'s link is left to the browser');
+  const opened = openRig({
+    messages: historyWithCard(),
+    session: {...MANAGER, id: 'session-b'},
+    search: '?session=session-b',
+    hash: '#draft-d1',
+    opened: true,
+  });
+  settle(opened.timers);
+  assert.ok(inView(opened.root, 'msg-d1'), 'the page the link opens shows the card in view');
+});
+
+test('a jump runs once per opened link: a reader scroll stays put through a later append', () => {
+  const rig = openRig({
+    messages: historyWithCard(), session: MANAGER, search: SESSION_QUERY, hash: '#draft-d1', opened: true,
+  });
+  settle(rig.timers);
+  assert.ok(inView(rig.root, 'msg-d1'), 'the jump landed the card');
+  scrollTo(rig.timers, rig.root, rig.root.scrollTop - 200);
+  settle(rig.timers);
+  const parked = rig.root.scrollTop;
+
+  rig.context.appendMessageObject(eMsg('user', 'live-1', 'next question'), 'session-a', false);
+  settle(rig.timers);
+  assert.equal(rig.root.scrollTop, parked, 'the append left the reader where they parked');
+  assert.equal(rig.engine.pinnedIntent, false, 'the jump did not pin the view');
+});
+
+// A session whose card is in older history, with a fetch the test controls. The page is session-a, as the link names.
+function unloadedCardRig(fetch) {
+  const bootstrap = [];
+  for (let i = 0; i < 8; i++) bootstrap.push(...turn(`t${i}_`, i));
+  return openRig({
+    messages: bootstrap, search: SESSION_QUERY, hash: '#draft-d1', opened: true,
+    hasMore: true, oldestOrdinal: 500, fetch,
+  });
+}
+
+test('an older page that fails for good ends a draft link seek: a later scroll away from the top asks for no page',
+    async () => {
+      const urls = [];
+      const rig = unloadedCardRig(async (url) => {
+        urls.push(url);
+        return {ok: false, status: 404};
+      });
+      await flush();
+      assert.equal(urls.length, 1, 'the seek asked for one older page');
+      scrollTo(rig.timers, rig.root, 300);
+      await rig.context.Sidebar.sessionViewParts.loadOlderIfNeeded(rig.root, false);
+      assert.equal(urls.length, 1, 'the reader is away from the top, so the page request is not made');
+    });
+
+test('a draft link seek left by a switch to another session asks for no page in that session from the top',
+    async () => {
+      const urls = [];
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      const rig = unloadedCardRig(async (url) => {
+        urls.push(url);
+        await held;
+        return eventsPage({messages: [], has_more: false, next_before: 400});
+      });
+      await flush();
+      assert.equal(urls.length, 1, 'the seek asked for one older page');
+      rig.context.SESSION_ID = 'session-b';
+      release();
+      await flush();
+      scrollTo(rig.timers, rig.root, 300);
+      await rig.context.Sidebar.sessionViewParts.loadOlderIfNeeded(rig.root, false);
+      assert.equal(urls.length, 1, 'session-b asks for no page while the reader is away from its top');
+    });

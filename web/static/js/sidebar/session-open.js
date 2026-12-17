@@ -283,7 +283,7 @@ async function openSession(sessionId, fromSessionId) {
   // Render content
   viewState.switchTiming = {fromSessionId, sessionId, generation: gen, startedAt: switchStartedAt, firstRowReported: false};
   try {
-    globalThis.renderSessionView(screen.data, {stored: screen.stored});
+    globalThis.renderSessionView(screen.data, {stored: screen.stored, opened: true});
   } catch (err) {
     reportSwitchEvent('render_error', fromSessionId, sessionId, gen, {
       error: String(err?.message || err),
@@ -388,7 +388,9 @@ function openMountOptions(session, data, messages) {
 // A worker leaf's closing line in its own chat projection: the close event
 // projects to the system message "Task <outcome>: <summary>", and the leaf's
 // delivery banner shows that summary.
-function renderSessionView(data, {stored = false} = {}) {
+// `opened` marks an open of the session (a switch or the page's own load), where a draft link in the URL names the
+// card to go to. A re-render of the same open (the first-screen refetch) passes nothing and does not jump again.
+function renderSessionView(data, {stored = false, opened = false} = {}) {
   const session = data.session;
   const messages = data.messages || [];
   setActiveSessionBackend(session.backend);
@@ -512,6 +514,9 @@ function renderSessionView(data, {stored = false} = {}) {
 
   // Restore whichever tab was active before the session switch
   switchTab(tabAfterSessionSwitch());
+
+  // A draft link that opened this session goes to its card, once the tab that holds the chat is shown.
+  if (opened) Sidebar.draftLink.revealOpened(session.id);
 
   // A tail page shorter than the viewport leaves the container unscrollable, so
   // no scroll event ever fires and the idle sentinel would wait forever: run the

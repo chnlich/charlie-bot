@@ -343,6 +343,32 @@
       // to the bottom through writeScrollTop, whose echo stays an echo.
       this.reproject('jump');
     },
+    // A reader's jump to one loaded message: the message's bottom edge lands on the viewport's bottom edge, so a
+    // card's send button is in view. The jump unpins and records no follow, so a later append leaves the reader where
+    // the jump put them. Returns the message's node, or null when a fold row stands in for it.
+    revealMessage(messageId) {
+      const target = {kind: 'message', id: String(messageId), offset: 0};
+      this.pinnedIntent = false;
+      this.followNextTurn = false;
+      this.pendingAnchor = target;
+      this.readingAnchor = target;
+      this.reproject('reveal');
+      // The reproject leaves a folded turn and an unrendered segment as they are. A folded turn opens through the
+      // reader's fold-open path (setOverride), and an unrendered segment renders its entries now, as an anchor mount
+      // does. The For you view shows the rows its rules pick, so a loaded card can have no row there: it returns null.
+      if (this.view === VIEW_EVERYTHING && !this.container.querySelector(this.anchorSelector(target))) {
+        const index = this.segmentIndexOfAnchor(target);
+        const seg = index >= 0 ? this.segments[index] : null;
+        if (seg && seg.kind === 'turn' && !this.effectiveOpen(seg)) this.setOverride(seg.key, true);
+        else if (seg) this.renderAnchorSegmentSync(target);
+      }
+      const el = this.container.querySelector(this.anchorSelector(target));
+      if (!el) return null;
+      target.offset = this.container.clientHeight - el.getBoundingClientRect().height;
+      this.restoreReadingAnchor(target);
+      this.followNextTurn = false;
+      return el;
+    },
     // ---- ingest: pagination ---------------------------------------------------
     // Incremental per-page derivation: the new page plus, when its trailing
     // span does not close, as many leading settled segments as that span

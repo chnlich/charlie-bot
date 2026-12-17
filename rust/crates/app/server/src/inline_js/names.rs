@@ -56,6 +56,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/sidebar/session-view.js",
   "js/sidebar/session-create.js",
   "js/sidebar/session-older.js",
+  "js/sidebar/draft-link.js",
   "js/sidebar/session-open.js",
   "js/sidebar/status.js",
   "js/stream-draft.js",

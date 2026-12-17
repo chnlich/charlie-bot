@@ -64,7 +64,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Initial chat render uses the server-embedded minimal bootstrap so refresh
   // and SPA switches share the same renderer without a duplicate /view fetch.
   if (SESSION_ID) {
-    renderSessionView(SESSION_BOOTSTRAP);
+    renderSessionView(SESSION_BOOTSTRAP, {opened: true});
     const dotShown = ownUnread(SESSION_ID);
     recordUnreadFact(SESSION_ID, false);
     // The same paint clears the opened row's dot and every ancestor's subtree mark.

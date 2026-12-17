@@ -136,21 +136,56 @@ function scheduleOlderPageRetry(container) {
   }, delayMs);
 }
 
+// A seek loads older pages past the top guard until `isLoaded()` holds: a draft link's card in older history. It
+// settles once. settle(true) runs when the target is loaded; settle(false) when the history ends or the list cannot
+// load it. A seek of another session or view generation is dropped without settling.
+function advanceOlderSeek(container, refused) {
+  const seek = viewState.olderSeek;
+  if (!seek) return;
+  if (seek.sessionId !== SESSION_ID || seek.generation !== viewState.switchGeneration) {
+    viewState.olderSeek = null;
+    return;
+  }
+  const loaded = seek.isLoaded();
+  if (!loaded && viewState.sessionHasMore && !refused) return;
+  viewState.olderSeek = null;
+  seek.settle(loaded);
+}
+
+// The seek this page still owes its target, or null. A seek of another session or view generation is no seek: the
+// switch that replaced it dropped its page request, and the next advance clears the record.
+function pendingOlderSeek() {
+  const seek = viewState.olderSeek;
+  if (!seek || seek.sessionId !== SESSION_ID || seek.generation !== viewState.switchGeneration) return null;
+  return seek;
+}
+
+function seekOlderUntil(container, isLoaded, settle) {
+  viewState.olderSeek = {sessionId: SESSION_ID, generation: viewState.switchGeneration, isLoaded, settle};
+  advanceOlderSeek(container, false);
+  if (viewState.olderSeek) loadOlderIfNeeded(container, false);
+}
+
 // `isContinuation` marks a call that continues a chain. Any other call (a user
 // gesture, a click on the failed sentinel, a fresh fill) starts a burst and
 // resets the trigger-zone counter.
 async function loadOlderIfNeeded(container, isContinuation) {
   if (!isContinuation) viewState.triggerZoneFillCount = 0;
   const engine = Chat.activeTurnEngineFor(container);
-  if (engine && engine.view === 'foryou' && Chat.ForYou.isWorker()) return;
+  if (engine && engine.view === 'foryou' && Chat.ForYou.isWorker()) {
+    advanceOlderSeek(container, true);
+    return;
+  }
   if (!viewState.sessionHasMore || viewState.sessionLoadingMore) return;
-  // Trigger when within 80px of the top
-  if (container.scrollTop > 80) return;
+  // Trigger when within 80px of the top. A seek reads past the guard, since its card is in
+  // history the reader has not reached.
+  if (container.scrollTop > 80 && !pendingOlderSeek()) return;
   // An unusable cursor can never produce a page. Surface it: a silent return looks
   // the same as a sentinel that does nothing.
   if (!Number.isFinite(viewState.sessionOlderBeforeCursor)) {
     console.error('loadOlderMessages: unusable pagination cursor', viewState.sessionOlderBeforeCursor);
     ensureSentinel(container, 'failed');
+    advanceOlderSeek(container, true);
     return;
   }
 
@@ -285,6 +320,9 @@ async function loadOlderIfNeeded(container, isContinuation) {
       ensureSentinel(container, 'failed');
       if (retryable) scheduleOlderPageRetry(container);
     }
+    // A failure that schedules no retry ends a draft link's seek. Without this, its guard keeps the top guard open
+    // until some later page lands; the failed sentinel reports the failure.
+    if (!retryable) viewState.olderSeek = null;
   } finally {
     if (viewState.sessionLoadingMore === flight) viewState.sessionLoadingMore = false;
   }
@@ -300,7 +338,13 @@ async function loadOlderIfNeeded(container, isContinuation) {
   //   80px of the top — e.g. pages that merged into the leading pending segment
   //   never moved the position; keep fetching until the position leaves the zone
   //   (at most 30 consecutive). A hidden list takes neither case.
+  if (pageLanded) advanceOlderSeek(container, false);
   if (pageLanded && viewState.sessionHasMore) {
+    // A seek still short of its target asks for the next page; the fill and trigger-zone checks do not apply to it.
+    if (pendingOlderSeek()) {
+      await loadOlderIfNeeded(container, true);
+      return;
+    }
     const fill = fillIfShort(container, true);
     if (fill) {
       await fill;
@@ -408,6 +452,6 @@ function renderUsageFromData(usage) {
 
   Object.assign(Sidebar.sessionViewParts, {
     paintUsageOffline, cancelOlderPageRetry, renderUsageFromData, ensureSentinel, fillIfShort,
-    initScrollPagination, loadOlderIfNeeded
+    initScrollPagination, loadOlderIfNeeded, seekOlderUntil
   });
 })();

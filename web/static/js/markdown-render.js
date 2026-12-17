@@ -177,6 +177,9 @@ function flushDeferredCodeHighlights() {
   }
 }
 
+// markdown-renderer.js loads before this file and calls this flush through its registration entry.
+registerCodeHighlightFlush(scheduleCodeHighlightFlush);
+
 // KaTeX auto-render can only transform text around its four configured
 // delimiters, and every one of them starts with '$', '\(' or '\['. Marked
 // never synthesizes those characters, and escapeHtml never adds or removes

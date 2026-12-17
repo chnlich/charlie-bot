@@ -98,9 +98,15 @@ fn remove(
   if used.contains(path) {
     return Ok((PathResult::Kept("in-use".to_string()), 0));
   }
-  // The tree scan does not follow links, so a link is aged, and checked for IPC entries, as the link itself.
+  // The tree scan does not follow links, so a link is aged, and checked for IPC entries, as the link itself. A tree
+  // that vanished before the walk is gone; one that changed under the walk stays, and is kept as changed.
   let Some(scan) = TreeScan::of(path)? else {
-    return Ok((PathResult::Gone, 0));
+    let result = match fs::symlink_metadata(path) {
+      Ok(_) => PathResult::Kept("changed".to_string()),
+      Err(error) if age::is_gone(&error) => PathResult::Gone,
+      Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
+    };
+    return Ok((result, 0));
   };
   if scan.has_socket {
     return Ok((PathResult::Kept("socket".to_string()), 0));

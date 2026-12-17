@@ -795,6 +795,47 @@ fn row_reason(report: &super::SweepReport, path: &Path) -> (SweepAction, String)
   (row.action, row.reason.clone())
 }
 
+#[test]
+fn test_a_session_that_vanishes_after_the_listing_fails_the_run_group_load() {
+  let root = tempdir().unwrap();
+  let roots = fixture(root.path());
+  let worktree = root.path().join("worktree");
+  fs::create_dir_all(&worktree).unwrap();
+  write_owner(
+    &roots,
+    Owner {
+      session_id: "closed-first",
+      worktree: &worktree,
+      repo: root.path(),
+      branch: "branch",
+      closed_at: Some(utc("2026-01-01T00:00:00Z")),
+      keep_worktree: false,
+      reopened: false,
+    },
+  );
+  write_owner(
+    &roots,
+    Owner {
+      session_id: "closed-last",
+      worktree: &worktree,
+      repo: root.path(),
+      branch: "branch",
+      closed_at: Some(utc("2026-01-10T00:00:00Z")),
+      keep_worktree: false,
+      reopened: false,
+    },
+  );
+  // The session the listing names last vanishes before the load looks at it. Dropping it would leave `closed-first`
+  // as the worktree's only owner, so the worktree's latest close would move to an older time. The load must fail.
+  let vanished = roots.sessions_root.join("closed-last");
+  crate::standing::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(vanished));
+  let error = match super::load_run_groups(&roots.sessions_root) {
+    Ok(_) => panic!("the load must fail"),
+    Err(error) => error,
+  };
+  assert!(format!("{error:#}").contains("vanished after the sweep listed it"), "{error:#}");
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_ignored_entries_outside_the_rebuildable_whitelist_keep_a_worktree() {

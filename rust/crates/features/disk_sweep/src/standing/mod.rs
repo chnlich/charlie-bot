@@ -17,6 +17,7 @@ mod guards;
 mod in_use;
 mod kept;
 mod keys;
+pub(crate) mod observed;
 mod pkg_caches;
 mod priority;
 mod rebuildable;
@@ -40,6 +41,8 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::paths;
 
 pub(crate) use age::TreeScan;
+#[cfg(test)]
+pub(crate) use age::VANISH_WHEN_LISTED;
 pub(crate) use apply::apply_with_ledger;
 pub use apply::{ApplyContext, ApplyOutcome, apply};
 pub use in_use::split_in_use;
@@ -48,7 +51,7 @@ use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use deadline::Deadline;
 use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
-use roots::{children_of, expanded};
+use roots::{Vanished, children_of, expanded};
 use types::ClassScan;
 pub use types::{Candidate, ClassSelection, HostServices, Inputs};
 
@@ -232,7 +235,7 @@ fn children_candidates(
   let mut candidates = Vec::new();
   for root in keys::roots(class, settings)? {
     let root = expanded(root);
-    let Some(children) = children_of(&root)? else {
+    let Some(children) = children_of(&root, Vanished::Skip)? else {
       continue;
     };
     let real_root = paths::realpath(&root);

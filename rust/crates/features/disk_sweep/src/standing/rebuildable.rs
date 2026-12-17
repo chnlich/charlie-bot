@@ -18,6 +18,7 @@ use walkdir::WalkDir;
 
 use super::age::TreeScan;
 use super::deadline::Deadline;
+use super::observed;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{age, guards, keys};
@@ -114,8 +115,11 @@ fn holds(path: &Path, is_wanted: fn(&Metadata) -> bool) -> Result<bool> {
 
 /// Whether git proves the clone at `repo` rebuildable from its remote: nothing uncommitted, untracked or ignored, no
 /// stash, a checked-out branch, and every local branch at the commit of its upstream branch. Ignored entries count,
-/// because git cannot restore them.
-fn clean_clone(repo: &Path) -> Result<bool> {
+/// because git cannot restore them. A `repo` whose `.git` is gone is not a clone to prove, so it is not a candidate.
+pub(super) fn clean_clone(repo: &Path) -> Result<bool> {
+  if !observed::present(&repo.join(GIT_DIR_NAME))? {
+    return Ok(false);
+  }
   if !git_stdout(repo, &["status", "--porcelain", "--ignored", "--untracked-files=all"])?.is_empty()
   {
     return Ok(false);
@@ -145,7 +149,7 @@ fn clean_clone(repo: &Path) -> Result<bool> {
 
 /// Whether `HEAD` names a branch. `symbolic-ref -q` exits 1 for a detached HEAD, and prints nothing.
 fn on_a_branch(repo: &Path) -> Result<bool> {
-  let output = run_git(repo, &["symbolic-ref", "-q", "HEAD"], None)?;
+  let output = run_git(repo, &pinned(&["symbolic-ref", "-q", "HEAD"]), None)?;
   match output.status.code() {
     Some(0) => Ok(true),
     Some(1) => Ok(false),
@@ -167,9 +171,15 @@ fn remote_branches(repo: &Path) -> Result<HashMap<String, String>> {
   Ok(branches)
 }
 
+/// The arguments of a git command in a clone, with the clone's own `.git` named. Git then fails when `.git` is gone,
+/// instead of reading an enclosing repository.
+fn pinned<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
+  std::iter::once("--git-dir=.git").chain(arguments.iter().copied()).collect()
+}
+
 /// The standard output of a git command that must succeed in `repo`.
 fn git_stdout(repo: &Path, arguments: &[&str]) -> Result<String> {
-  let output = run_git(repo, arguments, None)?;
+  let output = run_git(repo, &pinned(arguments), None)?;
   if !output.status.success() {
     bail!(
       "git {} failed in {}: {}",

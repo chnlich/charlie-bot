@@ -8,8 +8,9 @@
 //! assign distinct ids. This module is the only writer of `rows.jsonl`.
 
 use std::collections::BTreeSet;
+use std::fmt::{Display, Formatter};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -51,8 +52,8 @@ impl FieldError {
   }
 }
 
-impl std::fmt::Display for FieldError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for FieldError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     write!(formatter, "{}: {}", self.field, self.detail)
   }
 }
@@ -294,7 +295,7 @@ pub fn load_store(taste_dir: &Path) -> anyhow::Result<Store> {
   let path = taste_dir.join(ROWS_FILENAME);
   let file = match File::open(&path) {
     Ok(file) => file,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Store::default()),
     Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
   };
   let mut store = Store::default();
@@ -482,7 +483,7 @@ fn parse_options(value: Option<&Value>) -> Result<Vec<String>, FieldError> {
 }
 
 /// One invalid field inside `source`, named with its parent so a reader sees where it sits.
-fn source_error(field: impl std::fmt::Display, detail: impl Into<String>) -> FieldError {
+fn source_error(field: impl Display, detail: impl Into<String>) -> FieldError {
   FieldError::new(format!("source.{field}"), detail)
 }
 

@@ -7,9 +7,9 @@
 //! value that is not iterable, and a number the JSON reader cannot hold. Those come back as [`EscapedError`], and
 //! each caller fails with them.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use anyhow::{Context, anyhow};
@@ -121,8 +121,8 @@ pub struct EscapedError {
   pub detail: String,
 }
 
-impl fmt::Display for EscapedError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for EscapedError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     write!(f, "{}: {}", self.kind, self.detail)
   }
 }
@@ -213,7 +213,7 @@ pub fn read_session_plans(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
   let path = session_dir.join(PLANS_FILE);
   let text = match fs::read_to_string(&path) {
     Ok(text) => text,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(anyhow!("{} is unreadable: {error}", path.display())),
   };
   let data: Value = serde_json::from_str(&text)
@@ -367,7 +367,7 @@ fn file_error(session_id: &str, error: String) -> ReadError {
 /// A filesystem failure the read does not catch, as a failing `Path::exists` raises it.
 pub(crate) fn os_escape(error: &io::Error, path: &Path) -> EscapedError {
   let kind = match error.kind() {
-    io::ErrorKind::PermissionDenied => "PermissionError",
+    ErrorKind::PermissionDenied => "PermissionError",
     _ => "OSError",
   };
   EscapedError { kind, detail: os_error_text(error, path) }

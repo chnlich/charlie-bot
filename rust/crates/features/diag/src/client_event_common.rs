@@ -1,6 +1,8 @@
 //! The pieces every diag client event shares: the kinds' wire names, the timestamp bound and the log value of an
 //! optional field.
 
+use std::fmt::{Display, Formatter};
+
 use serde::Deserialize;
 
 /// One client event kind: the six kinds the route accepts, with their wire names.
@@ -67,8 +69,8 @@ impl<'a> LogValue<'a> {
   }
 }
 
-impl std::fmt::Display for LogValue<'_> {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for LogValue<'_> {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Str(text) => formatter.write_str(text),
       Self::Int(value) => write!(formatter, "{value}"),

@@ -7,12 +7,16 @@ use charliebot_core::config::ConfigSection;
 use charliebot_services::hooks::PlanAnswer;
 use charliebot_services::{HookError, RuntimeHooks};
 
-use crate::{api, artifact_check, artifact_view, cli, headless_render, plans, sidebar, taste_gate};
+use crate::artifact_view::ArtifactView;
+use crate::headless_render::RendererLifecycle;
+use crate::sidebar::ArtifactsSidebar;
+use crate::taste_gate::PageForks;
+use crate::{api, artifact_check, cli, headless_render, plans};
 
 /// `register`: the file view, the sessions router, the `publish:` section, then
 /// the sidebar contribution.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.file_view("artifacts", Arc::new(artifact_view::ArtifactView))?;
+  registry.file_view("artifacts", Arc::new(ArtifactView))?;
   registry.router_patterns(api::routes, api::ROUTE_PATTERNS)?;
   registry.config_section(ConfigSection {
     key: "publish",
@@ -20,7 +24,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     parse: cli::publish::raw_section,
     dump: cli::publish::dump_section,
   })?;
-  registry.sidebar_contribution("artifacts", Arc::new(sidebar::ArtifactsSidebar))?;
+  registry.sidebar_contribution("artifacts", Arc::new(ArtifactsSidebar))?;
   registry.plan_registry(plans::read_session_plans)?;
   registry.plan_answer(PlanAnswer { read: plans::read_plan_answer, files: &[plans::PLANS_FILE] })?;
   registry.recovery_step(
@@ -29,8 +33,8 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   )?;
   registry.fork_assertions(artifact_check::registered_fork_assertions)?;
   registry.page_genre(artifact_check::page_genre_name)?;
-  registry.register_page_forks(Arc::new(taste_gate::PageForks))?;
-  registry.service(Arc::new(headless_render::RendererLifecycle))
+  registry.register_page_forks(Arc::new(PageForks))?;
+  registry.service(Arc::new(RendererLifecycle))
 }
 
 /// The close of the process-wide headless renderer.

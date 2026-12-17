@@ -697,8 +697,8 @@ async fn a_tree_page_answers_gzip_with_the_bytes_the_transport_would_send() {
       .unwrap()
   };
   let answer = |accept_encoding: &'static str| {
-    let features = Arc::clone(&features);
-    async move { session_tree(State(features), page(accept_encoding)).await }
+    let handles = Arc::clone(&handles);
+    async move { session_tree(State(SessionRouteState(handles)), page(accept_encoding)).await }
   };
 
   let identity = answer("identity").await;
@@ -747,7 +747,7 @@ async fn a_tree_page_below_the_transport_minimum_answers_uncompressed() {
     .body(Body::empty())
     .unwrap();
 
-  let response = session_tree(State(features), request).await;
+  let response = session_tree(State(SessionRouteState(handles)), request).await;
 
   assert_eq!(
     response.headers().get(header::CONTENT_ENCODING),
@@ -770,7 +770,7 @@ async fn stale_tree_cursor_uses_the_shared_task_conflict_shape() {
   std::fs::write(&metadata_path, meta.to_json_string(&[], true)).unwrap();
   let cursor = URL_SAFE_NO_PAD
     .encode(br#"{"r":"stale-revision","a":"2026-10-18T10:00:00Z","i":"synthetic-tree-session"}"#);
-  let error = tree::tree_page(&store, None, false, 1, Some(&cursor)).unwrap_err();
+  let error = tree::tree_page(&store, &[], None, false, 1, Some(&cursor)).unwrap_err();
   let detail = "task tree changed during pagination; refresh and re-paginate";
   assert_eq!(error.to_string(), detail);
   let response = task_http_error(error);

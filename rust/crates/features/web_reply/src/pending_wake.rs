@@ -375,7 +375,7 @@ async fn subtree_page(
   let read = Arc::clone(features);
   let parent = parent_id.to_string();
   let bytes = tokio::task::spawn_blocking(move || {
-    tree_page(&read.store, Some(parent.as_str()), false, TREE_PAGE_LIMIT, cursor.as_deref())
+    tree_page(&read.store, &[], Some(parent.as_str()), false, TREE_PAGE_LIMIT, cursor.as_deref())
   })
   .await
   .context("join the session tree read")?
@@ -621,7 +621,7 @@ mod tests {
       .await
       .expect("the child reparents");
 
-    let page = tree_page(&home.features.store, Some(&new_parent), true, 100, None).expect("the tree page reads");
+    let page = tree_page(&home.features.store, &[], Some(&new_parent), true, 100, None).expect("the tree page reads");
     let page: Value = serde_json::from_slice(&page).expect("the tree page is JSON");
     assert!(
       page["items"].as_array().unwrap().iter().any(|row| row["id"] == child),

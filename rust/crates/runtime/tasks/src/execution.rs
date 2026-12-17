@@ -5,6 +5,7 @@ mod context;
 mod disk;
 mod empty_review;
 mod failover;
+mod held_reason;
 mod held_runs;
 mod launch;
 mod launch_decision;
@@ -25,6 +26,7 @@ mod worker_finalize;
 pub use disk::{free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
 use disk::{free_disk_gib_from_statvfs, nearest_existing_ancestor};
+pub use held_reason::HeldRunReason;
 pub use launch_types::LaunchSettlement;
 pub use wake::{apply_sequence_wake_duties, native_continuation_matches};
 

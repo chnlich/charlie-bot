@@ -46,12 +46,20 @@ pub fn free_disk_gib(path: &Path) -> anyhow::Result<f64> {
   Ok(free_disk_gib_from_statvfs(stat.blocks_available(), stat.fragment_size()))
 }
 
-/// The worker launch's free-space check for the data and worktree filesystems (`_disk_headroom_withhold_reason`).
-/// `unseen_starts` counts earlier starts in this pass; the candidate start also reserves its measured early use.
-pub(super) fn disk_headroom_withhold_reason(
+/// What the headroom check refuses: the free GiB of the first path that lacks room, and the free GiB one start needs there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DiskShortfall {
+  pub(super) free_gib: f64,
+  pub(super) needed_gib: f64,
+}
+
+/// The worker launch's free-space check for the data and worktree filesystems, which the launch, the held-run pass, its
+/// wait report and each held run's read all take. `unseen_starts` counts the starts in flight; the candidate start also
+/// reserves its measured early use.
+pub(super) fn disk_headroom_shortfall(
   cfg: &CharlieBotConfig,
   unseen_starts: usize,
-) -> StoreResult<Option<String>> {
+) -> StoreResult<Option<DiskShortfall>> {
   let min_free_gib = cfg.server.min_free_disk_gib;
   if min_free_gib <= 0 {
     return Ok(None);
@@ -61,19 +69,22 @@ pub(super) fn disk_headroom_withhold_reason(
     let free_gib = free_disk_gib(path).map_err(|error| StoreError::new(error.to_string()))?;
     readings.push((path, free_gib));
   }
-  Ok(headroom_reason(&readings, min_free_gib, unseen_starts))
+  Ok(headroom_shortfall(&readings, min_free_gib, unseen_starts))
 }
 
 /// The headroom verdict over each path's free GiB: the first path whose free space, less one measured reserve for each
 /// earlier start and this candidate, is below the floor. `None` when every path keeps its headroom.
-pub(super) fn headroom_reason(readings: &[(&Path, f64)], min_free_gib: i64, unseen_starts: usize) -> Option<String> {
+pub(super) fn headroom_shortfall(
+  readings: &[(&Path, f64)],
+  min_free_gib: i64,
+  unseen_starts: usize,
+) -> Option<DiskShortfall> {
   let floor = min_free_gib as f64;
-  let reserved_starts = unseen_starts + 1;
-  let reserved = reserved_starts as f64 * WORKER_RUN_START_RESERVE_GIB;
-  readings.iter().find(|(_, free_gib)| free_gib - reserved < floor).map(|(path, free_gib)| {
-    let reserve = format!(", {reserved:.3} GiB reserved for {reserved_starts} run(s) in this pass");
-    format!("disk free {free_gib:.1} GiB{reserve}, below {min_free_gib} GiB ({})", path.display())
-  })
+  let reserved = (unseen_starts + 1) as f64 * WORKER_RUN_START_RESERVE_GIB;
+  readings
+    .iter()
+    .find(|(_, free_gib)| free_gib - reserved < floor)
+    .map(|(_, free_gib)| DiskShortfall { free_gib: *free_gib, needed_gib: floor + reserved })
 }
 
 pub(super) fn nearest_existing_ancestor(path: &Path) -> anyhow::Result<&Path> {
@@ -97,32 +108,36 @@ mod tests {
   use super::*;
 
   #[test]
-  fn headroom_reason_passes_when_every_path_keeps_the_floor() {
+  fn headroom_shortfall_is_none_when_every_path_keeps_the_floor() {
     let readings = [(Path::new("/data"), 10.5), (Path::new("/worktrees"), 12.5)];
-    assert_eq!(headroom_reason(&readings, 10, 0), None);
+    assert_eq!(headroom_shortfall(&readings, 10, 0), None);
   }
 
   #[test]
-  fn headroom_reason_names_the_first_path_below_the_floor() {
+  fn headroom_shortfall_takes_the_first_path_below_the_floor_and_the_space_one_start_needs() {
     let readings = [(Path::new("/data"), 9.5), (Path::new("/worktrees"), 3.0)];
-    let reason = headroom_reason(&readings, 10, 0).expect("the data path is below the floor");
-    assert!(reason.contains("disk free 9.5 GiB") && reason.contains("below 10 GiB"), "{reason}");
-    assert!(reason.contains("/data") && !reason.contains("/worktrees"), "{reason}");
+    let shortfall = headroom_shortfall(&readings, 10, 0).expect("the data path is below the floor");
+    assert_eq!(shortfall, DiskShortfall { free_gib: 9.5, needed_gib: 10.5 });
   }
 
   #[test]
   fn sixteen_gib_starts_many_runs_above_a_ten_gib_floor() {
     let readings = [(Path::new("/data"), 16.0)];
     for earlier_starts in 0..12 {
-      assert_eq!(headroom_reason(&readings, 10, earlier_starts), None, "start {} keeps the floor", earlier_starts + 1);
+      assert_eq!(
+        headroom_shortfall(&readings, 10, earlier_starts),
+        None,
+        "start {} keeps the floor",
+        earlier_starts + 1
+      );
     }
   }
 
   #[test]
   fn each_candidate_and_earlier_start_keeps_its_reserve_above_the_floor() {
     let readings = [(Path::new("/data"), 16.0)];
-    assert_eq!(headroom_reason(&readings, 10, 11), None, "12 starts reserve exactly 6 GiB");
-    let reason = headroom_reason(&readings, 10, 12).expect("13 starts reserve more than the 6 GiB headroom");
-    assert!(reason.contains("reserved for 13 run(s)"), "{reason}");
+    assert_eq!(headroom_shortfall(&readings, 10, 11), None, "12 starts reserve exactly 6 GiB");
+    let shortfall = headroom_shortfall(&readings, 10, 12).expect("13 starts reserve more than the 6 GiB headroom");
+    assert_eq!(shortfall, DiskShortfall { free_gib: 16.0, needed_gib: 16.5 });
   }
 }

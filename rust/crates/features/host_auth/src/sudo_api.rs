@@ -23,8 +23,9 @@ use charliebot_core::config::{HOST_AUTH_SECTION_KEY, HostAuthConfig};
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::resolve_caller;
-use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
+use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
+use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -462,8 +463,8 @@ async fn reject(
 }
 
 async fn reject_locked(
-  features: &FeatureContext,
-  dispatch: &Dispatcher,
+  features: &Arc<FeatureContext>,
+  dispatch: &Arc<Dispatcher>,
   home: &Path,
   id: &str,
   reason: Option<&str>,
@@ -483,7 +484,18 @@ async fn reject_locked(
   record.decided_at = Some(rfc3339(now));
   record.finished_at = Some(rfc3339(now));
   store::write(home, &record)?;
-  notify_logged(features, dispatch, &record, reason).await;
+  // The session is woken for the written decision even when the operator's request has ended.
+  let notify = {
+    let features = Arc::clone(features);
+    let dispatch = Arc::clone(dispatch);
+    let notified = record.clone();
+    let reason = reason.map(str::to_string);
+    async move {
+      notify_logged(&features, &dispatch, &notified, reason.as_deref()).await;
+      Ok::<(), StoreError>(())
+    }
+  };
+  detached_run::run_to_end(notify).await?;
   Ok(Ok(record))
 }
 

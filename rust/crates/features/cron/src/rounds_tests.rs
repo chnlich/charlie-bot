@@ -23,9 +23,9 @@ use crate::handler_runs::HandlerRuns;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  HELD_ROUND_GOAL, NON_KEYED_BACKEND_ID, archive_task, bound_delegate, bound_round_leaf, feature_context,
-  feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager, manager,
-  post_bound_delegation, repo_root, set_host_login, write_prompted_task, write_task,
+  GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, NON_KEYED_BACKEND_ID, archive_task, bound_delegate, bound_round_leaf,
+  feature_context, feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager,
+  manager, post_bound_delegation, repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -35,6 +35,7 @@ const FIRING: &str = "2026-11-18T03:00:00+00:00";
 
 #[test]
 fn scheduled_steps_require_and_validate_explicit_outputs() {
+  let _git_lock = GIT_PROGRAM_LOCK.blocking_lock();
   assert!(scheduled_step_prompt("Run the scheduled step.", None).is_err());
   let none = "Run the scheduled step.\n\n## Expected Outputs\n- (none)\n";
   assert_eq!(scheduled_step_prompt(none, None).unwrap(), none);
@@ -533,6 +534,7 @@ async fn a_bound_delegation_requires_expected_outputs_in_the_prompt_or_note() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_bound_delegation_stores_the_force_push_grant_and_a_repo_less_round_refuses_it() {
+  let _git_lock = GIT_PROGRAM_LOCK.lock().await;
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;

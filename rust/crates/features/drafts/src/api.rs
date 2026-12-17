@@ -22,10 +22,11 @@ use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
-use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
+use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
 use charliebot_tasks::cold_read_advice;
+use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::Dispatcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -212,12 +213,27 @@ async fn send(
   };
   match platform.send(&draft.target, &draft.body).await {
     Ok(sent) => {
-      match record_sent(&features, &dispatch, &session_id, &draft, &sent, &caller).await {
-        Ok(()) => responses::json(
-          StatusCode::OK,
-          &json!({(log::SENDER): sent.sender, (log::URL): sent.url}),
-        ),
-        Err(response) => *response,
+      let answer = json!({(log::SENDER): sent.sender, (log::URL): sent.url});
+      // The sent event and its wake run to their end, and the draft lock stays held until they do: a caller that
+      // leaves must not free the draft for a second send before its sent event is stored.
+      let record = {
+        let features = Arc::clone(&features);
+        let dispatch = Arc::clone(&dispatch);
+        let session_id = session_id.clone();
+        let draft = draft.clone();
+        let caller = caller.clone();
+        let held = _guard;
+        async move {
+          let _held = held;
+          Ok::<_, StoreError>(
+            record_sent(&features, &dispatch, &session_id, &draft, &sent, &caller).await,
+          )
+        }
+      };
+      match detached_run::run_to_end(record).await {
+        Ok(Ok(())) => responses::json(StatusCode::OK, &answer),
+        Ok(Err(response)) => *response,
+        Err(error) => internal(error.to_string()),
       }
     }
     Err(failure) => {

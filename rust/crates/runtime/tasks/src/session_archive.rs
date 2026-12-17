@@ -35,6 +35,10 @@ pub mod point {
   pub const INPUT_BEFORE_ADMISSION: &str = "input.before_admission";
   /// The thread follow path before its control-lock inbound admission, with no lock held.
   pub const FOLLOW_BEFORE_ADMISSION: &str = "follow.before_admission";
+  /// The session-message relay after its admission stored the message and before the dispatch, with no lock held.
+  pub const SESSION_MESSAGE_ADMITTED: &str = "session_message.admitted";
+  /// The chat cancel after each run's stop request, with no lock held.
+  pub const CHAT_CANCEL_STOPPED: &str = "chat_cancel.stopped";
 }
 
 #[cfg(any(test, feature = "test-interleave"))]

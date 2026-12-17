@@ -862,17 +862,12 @@ impl CronScheduler {
     {
       return Err(RunError::RoundInFlight { task: name.to_string(), round });
     }
-    // A handler runs detached, so a caller that disconnects does not cut the handler short.
-    if task.handler.is_some() {
-      let scheduler = self.clone();
-      let cfg = cfg.as_ref().clone();
-      let fire = async move { scheduler.execute_task(task, None, false, cfg, Utc::now()).await };
-      return self.handler_runs.run_detached(fire).await.map_err(|error| RunError::Failed(format!("{error:#}")));
-    }
-    self
-      .execute_task(task, None, false, cfg.as_ref().clone(), Utc::now())
-      .await
-      .map_err(|error| RunError::Failed(format!("{error:#}")))
+    // Every run-now runs detached, so a caller that disconnects does not cut the fire short: a prompt's input and a
+    // handler's run are stored before their work ends, and a steps round is launched by the same path.
+    let scheduler = self.clone();
+    let cfg = cfg.as_ref().clone();
+    let fire = async move { scheduler.execute_task(task, None, false, cfg, Utc::now()).await };
+    self.handler_runs.run_detached(fire).await.map_err(|error| RunError::Failed(format!("{error:#}")))
   }
 }
 

@@ -17,9 +17,9 @@
 // keeps its link until its row leaves the viewport. The late-card cases check that a link opens its plan in a tab, that
 // a row scrolled out and back shows its card, and that a new message moves no visible row.
 //
-// The stalled-panel case makes loadPlansPanel never return. The first-row frame still shows each registered link as its
-// plan card, with the plan and version the registry names, because the bootstrap registry renders the card without the
-// panel's script.
+// The stalled-panel case makes loadPlansPanel never return, and holds the card code past the first-row frame. The
+// first-row frame shows each link as a link, a link on screen keeps it, no row moves, and a row painted after the card
+// code loads takes its plan card from the bootstrap registry, without the panel's script.
 //
 // The late-marker case holds each file-link probe's answer until the first row has painted. Each marker then arrives
 // after that frame and before the resize, and the open list must not move by more than HALF_PX in the frames between.
@@ -92,12 +92,10 @@ const PLAN_REGISTRY = {
   ],
   errors: [],
 };
-// The plan card each registered link row shows: the row's index and the "<plan>.v<version>" the registry names for
-// the file the link points at. The sampler records a card's plan and version in that form.
+// The plan card each registered file shows: the "<plan>.v<version>" the registry names for the file's basename. The
+// sampler records a card's plan and version in that form.
 const REGISTERED_CARD = new Map(PLAN_REGISTRY.plans.flatMap((plan) => plan.versions.map(
   (version) => [path.basename(version.file), `${plan.id}.v${version.v}`])));
-const PLAN_CARD_ROWS = [...LINK_FILES].filter(([, file]) => REGISTERED_CARD.has(path.basename(file)))
-  .map(([index, file]) => ({index, card: REGISTERED_CARD.get(path.basename(file))}));
 
 // A session's history: each row's filler text, sized by its word count. A linked session's rows carry their artifact
 // links, and its plan registry registers the plan versions those links name. The For you session has neither.
@@ -774,33 +772,89 @@ test('a visible artifact link opens its plan, in the link state and in the card 
     }
   });
 
-// The stalled-panel opens: loadPlansPanel never returns. The card code is loaded at the first-row frame, which then
-// shows each registered link as its plan card, with the plan and version the registry names for the link's file.
-test('with loadPlansPanel never returning, the first-row frame shows each registered plan card (954x730 touch)',
-  async (t) => {
+// The stalled-panel opens: loadPlansPanel never returns, and the artifact-cards module arrives after the first-row
+// frame. Rule A: the first-row frame shows each link as a link; a link on screen keeps its link once the card code
+// loads; no row moves; a row painted after the card code loads takes its plan card.
+test('with loadPlansPanel never returning, a link visible at first paint stays a link, no row moves, '
+  + 'and a row painted after the card code loads takes its plan card (954x730 touch)', async (t) => {
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
     const chrome = await launchChrome(profileDir, '1280,900');
     const failures = [];
+    const APPENDED_ID = 'row-shift-plan-appended';
+    // The link of the appended row names the first plan file, and the card that file's registration shows.
+    const appendedHref = `/absolute_filepath${SESSION_DIR}/${LINK_FILES.get(3)}`;
+    const appendedCard = REGISTERED_CARD.get(path.basename(LINK_FILES.get(3)));
+    // Appends an assistant message whose text links a file. Returns the frame that records the append.
+    function appendLinkMessage(id, href, eventIndex) {
+      const frame = window.rowSamples.length;
+      Chat.activeTurnEngineFor(document.getElementById('messages')).appendMessage({id, role: 'assistant',
+        content: `A plan that lands while the reader is up the list: [artifact](${href})`, event_index: eventIndex,
+        timestamp: null, input_mode: null, uploaded_files: null});
+      return frame;
+    }
     try {
       for (let open = 1; open <= FORCED_OPENS; open += 1) {
-        const samples = await openPage(chrome, everything.base, SESSION_ID, {resize: false, stallPanel: true});
+        const shifts = new Map();
+        const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+          sampleMs: LATE_SAMPLE_MS, stallPanel: true,
+          act: async (page) => {
+            // An off-screen link shows its card once the arrival sweep has run. The reader then scrolls up, so the
+            // message appended at the list's end moves no visible row, and its link renders after the code arrived.
+            await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
+            const up = await page.evaluate(`(${scrollListBy})(-60)`);
+            shifts.set(up.frame, up.shift);
+            await waitFrames(page, 2);
+            await page.evaluate(`(${appendLinkMessage})(${JSON.stringify(APPENDED_ID)}, `
+              + `${JSON.stringify(appendedHref)}, ${FIXTURE.rows.length})`);
+            await waitFrames(page, 3);
+          }});
         const first = samples.findIndex((s) => s.rows.length > 0);
-        assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
-        const frame = samples[first];
-        if (!frame.cardCode) {
-          failures.push(`open ${open}: the card code had not loaded at the first-row frame ${first}`);
+        if (first < 0) {
+          failures.push(`open ${open}: no row was rendered in ${samples.length} frames`);
           continue;
         }
-        const wrong = PLAN_CARD_ROWS.flatMap(({index, card}) => {
-          const rec = frame.rows.find((r) => INDEX_OF_ID.get(r.id) === index);
-          const got = rec === undefined ? 'no row' : rec.plan ?? 'no plan card';
-          return got === card ? [] : [`  row ${index}: want ${card}, got ${got}`];
-        });
-        if (wrong.length > 0) {
-          failures.push(`open ${open}: the first-row frame ${first} shows the wrong plan cards\n${wrong.join('\n')}`);
+        const arrival = samples.findIndex((s) => s.cardCode);
+        if (arrival <= first) {
+          failures.push(`open ${open}: the card code did not arrive after the first-row frame ${first} `
+            + `(arrival frame ${arrival})`);
+          continue;
         }
-        t.diagnostic(`open ${open}: first-row frame ${first}, plan cards `
-          + PLAN_CARD_ROWS.map(({index, card}) => `row ${index} ${card}`).join(', '));
+        // Rule A (1): a link on screen at the first-row frame stays a link while its row stays on screen.
+        const frame = samples[first];
+        const held = new Set(frame.rows.filter((r) => LINK_FILES.has(INDEX_OF_ID.get(r.id))
+          && onScreen(r, frame.innerHeight)).map((r) => r.id));
+        if (held.size === 0) failures.push(`open ${open}: no link is on screen at the first-row frame ${first}`);
+        const swapped = new Map();
+        samples.forEach((s, i) => {
+          if (i < first) return;
+          for (const r of s.rows) {
+            if (held.has(r.id) && onScreen(r, s.innerHeight) && (r.card || r.plan !== null) && !swapped.has(r.id)) {
+              swapped.set(r.id, i);
+            }
+          }
+        });
+        if (swapped.size > 0) {
+          failures.push(`open ${open}: links on screen took their cards: ${[...swapped]
+            .map(([id, i]) => `row ${INDEX_OF_ID.get(id)} at frame ${i}`).join(', ')}`);
+        }
+        // Rule A (2): no row moves from the first-row frame on, apart from the list's own scroll.
+        const {steps} = viewportSteps(samples, {shifts});
+        if (steps.length > 0) failures.push(viewportMoveFailure(open, samples, first, steps));
+        // Rule A (3): the appended row is painted after the card code arrived, and takes its plan card at that paint.
+        const paintedAt = samples.findIndex((s) => s.rows.some((r) => r.id === APPENDED_ID));
+        if (paintedAt <= arrival) {
+          failures.push(`open ${open}: the appended row first painted at frame ${paintedAt}, not after the card code `
+            + `arrived at frame ${arrival}`);
+        }
+        const rec = paintedAt < 0 ? undefined : samples[paintedAt].rows.find((r) => r.id === APPENDED_ID);
+        const shown = rec === undefined ? 'no row' : rec.plan ?? (rec.card ? 'an artifact card' : 'its link');
+        if (shown !== appendedCard) {
+          failures.push(`open ${open}: the appended row shows ${shown} at its first paint (frame ${paintedAt}), `
+            + `want its plan card ${appendedCard}`);
+        }
+        t.diagnostic(`open ${open}: first-row frame ${first}, card code arrived at frame ${arrival}, links on screen `
+          + `at the first-row frame: rows ${[...held].map((id) => INDEX_OF_ID.get(id)).join(', ') || 'none'}; `
+          + `appended row painted at frame ${paintedAt}, shows ${shown}`);
       }
     } finally {
       await stopChrome(chrome);

@@ -42,8 +42,11 @@ use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
   child_manager, feature_context, feature_context_with_login_hosts, held_handler_started, manager,
-  release_held_handler, write_prompted_task,
+  release_held_handler, write_prompted_task, write_task,
 };
+use charliebot_store::StoreError;
+use charliebot_tasks::completion::ArchiveAuthority;
+use charliebot_tasks::dispatch::check_session_reopen;
 use charliebot_tasks::task_runtime::TaskRuntime;
 
 async fn send(router: &axum::Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -706,4 +709,286 @@ async fn a_schedule_only_put_keeps_every_other_key_of_a_prompt_steps_or_handler_
       assert_eq!(after[key], before[key], "{name}: {key} is kept");
     }
   }
+}
+
+/// Archives `session_id` as the completion owner's archive writes it for `authority`.
+async fn archive_for(tasks: &TaskRuntime, session_id: &str, authority: &ArchiveAuthority) {
+  tasks
+    .completion
+    .archive_subtree(
+      session_id,
+      Some(&format!("synthetic-archive-{session_id}")),
+      "synthetic archive",
+      &[],
+      &[],
+      authority,
+    )
+    .await
+    .unwrap();
+}
+
+/// The actor and reason of each reopen record on `session_id`, oldest first.
+fn reopens(features: &FeatureContext, session_id: &str) -> Vec<(String, String)> {
+  features
+    .store
+    .load_all_facts(session_id)
+    .unwrap()
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(event_types::TASK_REOPENED))
+    .map(|event| {
+      let actor = event["actor"].as_str().unwrap_or_default();
+      let reason = event["reason"].as_str().unwrap_or_default();
+      (actor.to_string(), reason.to_string())
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn an_agent_enable_refuses_a_bound_child_the_user_archived_and_changes_nothing() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-enable-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-enable-child").await.unwrap();
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Operator).await;
+  let token = agent_token(&features, &caller.id).await;
+  let path = write_task(
+    home.path(),
+    "inside-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": child.id, "enabled": false}),
+  );
+  let before = std::fs::read_to_string(&path).unwrap();
+
+  let (status, refused) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/inside-task",
+    json!({"enabled": true}),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CONFLICT);
+  let send_path_text = check_session_reopen(&features.store, &caller.id, &child.id, false).await.unwrap_err();
+  assert_eq!(refused["detail"], send_path_text.to_string());
+  assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+  assert_eq!(features.store.task_state(&child.id).unwrap(), "archived");
+  assert!(reopens(&features, &child.id).is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_enable_refuses_a_bound_archived_session_outside_its_subtree_and_changes_nothing() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-enable-caller-outside").await.unwrap();
+  let owner = manager(&features, "cron-enable-owner").await.unwrap();
+  let outside = child_manager(&features, &owner.id, "cron-enable-outside").await.unwrap();
+  // Its own manager archived it, so only the subtree rule refuses the caller.
+  archive_for(&tasks, &outside.id, &ArchiveAuthority::Agent { caller_task_id: owner.id.clone() }).await;
+  let token = agent_token(&features, &caller.id).await;
+  let path = write_task(
+    home.path(),
+    "outside-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": outside.id, "enabled": false}),
+  );
+  let before = std::fs::read_to_string(&path).unwrap();
+
+  let (status, refused) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/outside-task",
+    json!({"enabled": true}),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CONFLICT);
+  assert_eq!(refused["detail"], StoreError::archived(&outside.id).to_string());
+  assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+  assert_eq!(features.store.task_state(&outside.id).unwrap(), "archived");
+  assert!(reopens(&features, &outside.id).is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_enable_restores_a_bound_child_its_manager_archived_as_the_agent() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-enable-reopen-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-enable-reopen-child").await.unwrap();
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Agent { caller_task_id: caller.id.clone() }).await;
+  let token = agent_token(&features, &caller.id).await;
+  write_task(
+    home.path(),
+    "reopen-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": child.id, "enabled": false}),
+  );
+
+  let (status, enabled) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/reopen-task",
+    json!({"enabled": true}),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(enabled["enabled"], true);
+  assert_eq!(features.store.task_state(&child.id).unwrap(), "open");
+  assert_eq!(reopens(&features, &child.id), [(caller.id.clone(), "cron enable".to_string())]);
+}
+
+#[tokio::test]
+async fn a_worker_agent_enable_refuses_a_bound_archived_session_the_send_path_would_not_reopen() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-enable-worker-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-enable-worker-child").await.unwrap();
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Agent { caller_task_id: caller.id.clone() }).await;
+  let worker = worker(&features, &caller.id, "cron-enable-worker").await;
+  let token = agent_token(&features, &worker.id).await;
+  let path = write_task(
+    home.path(),
+    "worker-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": child.id, "enabled": false}),
+  );
+  let before = std::fs::read_to_string(&path).unwrap();
+
+  let (status, refused) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/worker-task",
+    json!({"enabled": true}),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::CONFLICT);
+  assert_eq!(refused["detail"], StoreError::archived(&child.id).to_string());
+  assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+  assert_eq!(features.store.task_state(&child.id).unwrap(), "archived");
+  assert!(reopens(&features, &child.id).is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_enable_of_a_task_bound_to_an_open_session_outside_its_subtree_keeps_its_answer() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-enable-open-caller").await.unwrap();
+  let outside = manager(&features, "cron-enable-open-outside").await.unwrap();
+  let token = agent_token(&features, &caller.id).await;
+  write_task(
+    home.path(),
+    "open-outside-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": outside.id, "enabled": false}),
+  );
+
+  let (status, enabled) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/open-outside-task",
+    json!({"enabled": true}),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(enabled["enabled"], true);
+  assert_eq!(enabled["session_id"], json!(outside.id));
+  assert_eq!(features.store.task_state(&outside.id).unwrap(), "open");
+  assert!(reopens(&features, &outside.id).is_empty());
+}
+
+#[tokio::test]
+async fn the_access_key_enable_restores_a_bound_child_the_user_archived_as_the_user() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-enable-user-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-enable-user-child").await.unwrap();
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Operator).await;
+  write_task(
+    home.path(),
+    "user-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": child.id, "enabled": false}),
+  );
+
+  let (status, enabled) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/user-task",
+    json!({"enabled": true}),
+    Some(ACCESS_KEY),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(enabled["enabled"], true);
+  assert_eq!(features.store.task_state(&child.id).unwrap(), "open");
+  assert_eq!(reopens(&features, &child.id), [("user".to_string(), "cron enable".to_string())]);
+}
+
+#[tokio::test]
+async fn an_agent_binding_a_new_task_to_a_user_archived_child_does_not_reopen_it() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-bind-archived-caller").await.unwrap();
+  let child = child_manager(&features, &caller.id, "cron-bind-archived-child").await.unwrap();
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Operator).await;
+  let token = agent_token(&features, &caller.id).await;
+  let prompt = home.path().join("synthetic-prompt.md");
+  std::fs::write(&prompt, "Synthetic scheduled prompt\n").unwrap();
+
+  let (status, created) = send_as(
+    &routes(&scheduler_over(&tasks)),
+    "POST",
+    "/api/cron/tasks",
+    create_body("bind-archived-task", &prompt, Some(child.id.as_str())),
+    Some(&token),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(created["session_id"], json!(child.id));
+  assert_eq!(features.store.task_state(&child.id).unwrap(), "archived");
+  assert!(reopens(&features, &child.id).is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_run_now_of_an_unbound_task_refuses_its_user_archived_auto_bind_node() {
+  let (home, tasks) = keyed_context();
+  let features = Arc::clone(&tasks.features);
+  let caller = manager(&features, "cron-run-caller").await.unwrap();
+  let token = agent_token(&features, &caller.id).await;
+  let node = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: crate::scheduler::auto_bind_request_id("unbound-task"),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("unbound-task".to_string()),
+        backend: None,
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(node.id, crate::scheduler::auto_bind_node_id("unbound-task"));
+  archive_for(&tasks, &node.id, &ArchiveAuthority::Operator).await;
+  let path = write_task(home.path(), "unbound-task", &json!({"cron": "0 8 * * *", "handler": "synthetic_handler"}));
+  let before = std::fs::read_to_string(&path).unwrap();
+
+  let (status, refused) =
+    send_as(&routes(&scheduler_over(&tasks)), "POST", "/api/cron/tasks/unbound-task/run", json!(null), Some(&token))
+      .await;
+
+  assert_eq!(status, StatusCode::CONFLICT);
+  let send_path_text = check_session_reopen(&features.store, &caller.id, &node.id, false).await.unwrap_err();
+  assert_eq!(refused["detail"], send_path_text.to_string());
+  assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+  assert_eq!(features.store.task_state(&node.id).unwrap(), "archived");
+  assert!(reopens(&features, &node.id).is_empty());
 }

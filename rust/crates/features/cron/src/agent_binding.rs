@@ -3,18 +3,25 @@
 //! A manager agent creates a cron task whose new session sits under the agent's session, and rebinds a task to a
 //! session in its own subtree. The subtree test is the store's `within_caller_subtree`, which the reparent scope rule
 //! uses too. Every refusal answers 403 and names the rule that refused the request.
+//!
+//! An agent that enables or runs a task may restore the archived session it binds only where a `session send` from the
+//! agent would reopen that session: `check_session_reopen` decides, and its refusal answers 409 as the send path does.
+
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_services::hooks::FeatureContext;
-use charliebot_services::task_errors::store_error;
+use charliebot_services::task_errors::{store_error, task_http_error};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::dispatch::check_session_reopen;
 use serde_json::Map;
 use uuid::Uuid;
 
 use crate::config::ScheduledTaskConfig;
+use crate::{loader, scheduler};
 
 /// The refusal for an agent whose session is not a manager: manager sessions create and rebind cron tasks.
 pub(crate) const MANAGER_REFUSAL: &str = "an agent may create or rebind a cron task only as a manager session";
@@ -81,6 +88,31 @@ pub(crate) async fn create_bound_session(
     )
     .await
     .map_err(store_error)
+}
+
+/// The run-now rule for an agent caller. A task without a binding fires on its auto-bind node, and the scheduler restores
+/// that node when it is archived; the restore is refused as a `session send` from the caller would be. A bound task fires
+/// on its bound session, which a run never restores, so it passes.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn authorize_run_now(
+  features: &Arc<FeatureContext>,
+  caller_session: &str,
+  task_name: &str,
+) -> Result<(), Response> {
+  let cfg = features.config.get().map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
+  let snapshot =
+    loader::load_snapshot(features, &cfg).map_err(|error| responses::internal_error("OSError", error.to_string()))?;
+  if !snapshot.tasks.iter().any(|task| task.name == task_name && task.session_id.is_none()) {
+    return Ok(());
+  }
+  let node = scheduler::auto_bind_node_id(task_name);
+  if features.store.get_session(&node).await.map_err(store_error)?.is_none() {
+    return Ok(());
+  }
+  if features.store.task_state(&node).map_err(store_error)? == "open" {
+    return Ok(());
+  }
+  check_session_reopen(&features.store, caller_session, &node, false).await.map_err(task_http_error)
 }
 
 #[allow(clippy::result_large_err)]

@@ -10,7 +10,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceExecutor;
-use charliebot_store::control_events::ACTOR_SYSTEM;
+use charliebot_store::control_events::{self, ACTOR_SYSTEM};
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
   TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
@@ -35,6 +35,17 @@ use crate::{host_gate, loader, rounds, session_input, steps, trigger_retry};
 
 const TICK_SECONDS: u64 = 60;
 const AUTO_BIND_PREFIX: &str = "scheduled-node:";
+
+/// The request id of a task's auto-bind node. The node is a root session, and `create_task` gives it the same id on every
+/// call, so the id names the node a task without a binding fires on.
+pub(crate) fn auto_bind_request_id(name: &str) -> String {
+  format!("{AUTO_BIND_PREFIX}{name}")
+}
+
+/// The id of a task's auto-bind node.
+pub(crate) fn auto_bind_node_id(name: &str) -> String {
+  control_events::stable_task_id(None, &auto_bind_request_id(name))
+}
 
 /// The scheduler: each tick reads the cron tree and drives the task objects the server built. It tracks scheduled
 /// handler tasks while they run; whether a prompt round is in flight is read from persisted runs (`round_in_flight`).
@@ -130,7 +141,7 @@ impl CronScheduler {
       .store
       .create_task(
         CreateTask {
-          request_id: format!("{AUTO_BIND_PREFIX}{}", task.name),
+          request_id: auto_bind_request_id(&task.name),
           task_parent_id: None,
           profile: TaskProfile::Manager,
           task: None,

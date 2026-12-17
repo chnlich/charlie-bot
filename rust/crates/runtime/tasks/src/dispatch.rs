@@ -31,6 +31,7 @@ pub mod deferred_delivery;
 mod input_body;
 
 pub(crate) use admission::Admission;
+pub use archived_relay::check_session_reopen;
 
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,

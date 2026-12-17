@@ -1,5 +1,7 @@
 //! The reopen rule of `charliebot session send`: a running manager's message reopens an archived manager session below
 //! it, with its conversation, and never reopens a session that the user archived or one outside the sender's subtree.
+//! The cron routes that restore a bound session for a run-token caller apply the same rule, through
+//! `restore_chain_for_caller`.
 //!
 //! `Dispatcher::admit_session_message` runs `check_session_reopen` under the control lock, before the admission restores
 //! or appends anything, so a refused send leaves the target archived and its records unchanged. The restore that follows
@@ -8,7 +10,7 @@
 use charliebot_core::event_types;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::TaskProfile;
-use charliebot_store::{ChatEvent, StoreError, StoreResult};
+use charliebot_store::{ChatEvent, Store, StoreError, StoreResult};
 use serde_json::{Map, Value};
 
 use crate::dispatch::{Admission, Dispatcher, deferred_delivery};
@@ -115,7 +117,7 @@ impl Dispatcher {
     }
     if let Some(sender) = relay_from {
       let no_wake = deferred_delivery::fields_mark_deferred(extra_fields);
-      self.check_session_reopen(sender, session_id, no_wake).await?;
+      check_session_reopen(&self.store, sender, session_id, no_wake).await?;
       return Ok(Some((sender, "agent message")));
     }
     if event_type == event_types::USER {
@@ -124,32 +126,63 @@ impl Dispatcher {
     Err(StoreError::archived(session_id))
   }
 
-  /// Refuse a `session send` to the archived `target` unless the sender is a running manager and the target and every
-  /// node between it and the sender is a manager that no user archived. Runs under the control lock and writes nothing.
-  pub(crate) async fn check_session_reopen(&self, sender: &str, target: &str, no_wake: bool) -> StoreResult<()> {
-    if !self.store.task_below_caller(sender, target)? {
-      return Err(StoreError::archived(target));
+  /// Restore the archived chain of `session_id` for a cron route that enables or runs a task bound to it. `sender` is the
+  /// calling session of a run-token caller, or None for the operator. The operator's restore records the user as the
+  /// actor. A run-token caller's restore records the sender, and an archived target goes through `check_session_reopen`
+  /// first, as a `session send` from the sender would.
+  pub async fn restore_chain_for_caller(
+    &self,
+    session_id: &str,
+    request_id: &str,
+    sender: Option<&str>,
+    reason: &str,
+  ) -> StoreResult<Vec<String>> {
+    let (restored, announcements) = {
+      let guard = self.store.control_lock().await;
+      let actor = match sender {
+        None => ACTOR_USER,
+        Some(sender) => {
+          if self.store.task_state(session_id)? != "open" {
+            check_session_reopen(&self.store, sender, session_id, false).await?;
+          }
+          sender
+        }
+      };
+      self.sequence_completion.restore_chain_locked(&guard, session_id, request_id, actor, reason).await?
+    };
+    for (node_id, event, epoch) in announcements {
+      self.store.announce_appended_event(&node_id, &event, epoch).await?;
     }
-    let ancestors = self.store.ancestor_ids(target)?;
-    let mut path = vec![self.path_node(target).await?];
-    for node_id in ancestors.iter().take_while(|id| id.as_str() != sender) {
-      path.push(self.path_node(node_id).await?);
-    }
-    let sender_node = self.path_node(sender).await?;
-    let sender_is_running_manager = sender_node.manager && sender_node.task_state == "open";
-    outcome(target, verdict(sender_is_running_manager, &path, no_wake))
+    Ok(restored)
   }
+}
 
-  async fn path_node(&self, session_id: &str) -> StoreResult<PathNode> {
-    let meta = self.store.load_task_meta(session_id).await?;
-    let state = self.store.node_state(session_id)?;
-    Ok(PathNode {
-      session_id: session_id.to_string(),
-      manager: meta.profile == TaskProfile::Manager,
-      task_state: state.task_state()?.to_string(),
-      close_actor: state.latest_close_actor()?,
-    })
+/// Refuse a `session send` from `sender` to the archived `target` unless the sender is a running manager and the target and
+/// every node between it and the sender is a manager that no user archived. Reads the store and writes nothing; the caller
+/// holds the control lock.
+pub async fn check_session_reopen(store: &Store, sender: &str, target: &str, no_wake: bool) -> StoreResult<()> {
+  if !store.task_below_caller(sender, target)? {
+    return Err(StoreError::archived(target));
   }
+  let ancestors = store.ancestor_ids(target)?;
+  let mut path = vec![path_node(store, target).await?];
+  for node_id in ancestors.iter().take_while(|id| id.as_str() != sender) {
+    path.push(path_node(store, node_id).await?);
+  }
+  let sender_node = path_node(store, sender).await?;
+  let sender_is_running_manager = sender_node.manager && sender_node.task_state == "open";
+  outcome(target, verdict(sender_is_running_manager, &path, no_wake))
+}
+
+async fn path_node(store: &Store, session_id: &str) -> StoreResult<PathNode> {
+  let meta = store.load_task_meta(session_id).await?;
+  let state = store.node_state(session_id)?;
+  Ok(PathNode {
+    session_id: session_id.to_string(),
+    manager: meta.profile == TaskProfile::Manager,
+    task_state: state.task_state()?.to_string(),
+    close_actor: state.latest_close_actor()?,
+  })
 }
 
 #[cfg(test)]

@@ -14,6 +14,8 @@ use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_core::event_types;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
+use charliebot_services::task_errors::task_http_error;
+use charliebot_store::StoreError;
 use serde_json::{Map, Value, json};
 
 use crate::scheduler::CronScheduler;
@@ -205,15 +207,12 @@ async fn update_task(
   if update.enabled == Some(true)
     && let Some(session_id) = candidate_task.session_id.as_deref()
   {
-    match features.store.task_state(session_id) {
-      Ok(state) if state != "open" => {
-        let request_id = format!("cron-enable:{}", uuid::Uuid::new_v4());
-        if let Err(error) = route.0.tasks.completion.restore_chain(session_id, &request_id, "cron enable").await {
-          return responses::internal_error("RuntimeError", error.to_string());
-        }
-      }
-      Ok(_) => {}
-      Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
+    let request_id = format!("cron-enable:{}", uuid::Uuid::new_v4());
+    let sender = caller.claims().map(|claims| claims.session_id.as_str());
+    if let Err(error) =
+      route.0.tasks.dispatch.restore_chain_for_caller(session_id, &request_id, sender, "cron enable").await
+    {
+      return restore_error(error);
     }
   }
   if let Err(error) = write_yaml(&path, &Value::Object(candidate.clone())) {
@@ -240,7 +239,17 @@ async fn delete_task(State(features): State<Arc<FeatureContext>>, Path(name): Pa
   }
 }
 
-async fn run_task(State(route): State<CronRouteState>, _caller: CallerIdentity, Path(name): Path<String>) -> Response {
+async fn run_task(
+  State(features): State<Arc<FeatureContext>>,
+  State(route): State<CronRouteState>,
+  caller: CallerIdentity,
+  Path(name): Path<String>,
+) -> Response {
+  if let CallerIdentity::Agent { claims } = &caller
+    && let Err(response) = agent_binding::authorize_run_now(&features, &claims.session_id, &name).await
+  {
+    return response;
+  }
   match scheduler::run_task_now(&route.0, &name).await {
     Ok(result) => responses::fast_json(
       StatusCode::ACCEPTED,
@@ -255,6 +264,15 @@ async fn run_task(State(route): State<CronRouteState>, _caller: CallerIdentity, 
       &format!("scheduled task '{task}' has a round still running in session '{round}'"),
     ),
     Err(scheduler::RunError::Failed(error)) => responses::internal_error("RuntimeError", error),
+  }
+}
+
+/// The answer to a failed restore of a task's bound session: the send path's refusal, or an internal error. Only the
+/// refusal reaches a caller; the other errors keep their answer.
+fn restore_error(error: StoreError) -> Response {
+  match error {
+    StoreError::Archived(_) | StoreError::ArchivedRefusal(_) => task_http_error(error),
+    error => responses::internal_error("RuntimeError", error.to_string()),
   }
 }
 

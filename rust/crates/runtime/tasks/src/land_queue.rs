@@ -19,7 +19,8 @@
 //! dead, and any client that reads it deletes it with a lease and prints the name and the reason, except that a client
 //! never deletes a ref it holds at the sha it last wrote (`Claim::read_own`). Every change is a push with a lease, and
 //! a change of several refs is one atomic push, so two clients never both create the turn and never move one entry
-//! under each other.
+//! under each other. A push whose refs are all queue refs names `LAND_QUEUE_PUSH_ENV` in its git process, so the push
+//! guard of a quick-edit run admits it (`push_guard`); a push with any other ref never names it.
 //!
 //! git's text for each refused heartbeat push is printed and recorded, and the push is tried again at once. A waiter
 //! whose entry another client removed while its owner lives re-enters at its original key, which carries its CI pass
@@ -38,6 +39,7 @@ use crate::github_api::{EtagCache, RestOutcome, rest_get, run_gh};
 use crate::land::ci_gate::{PagedRead, ci_passed_at, read_check_runs};
 use crate::land::watch_clock::ReadWait;
 use crate::land_push::{PushRejection, push_rejection_kind};
+use crate::push_guard_env::{LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET};
 
 mod beat;
 pub mod merge;
@@ -48,6 +50,12 @@ mod site;
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
 pub const TURN_REF: &str = "refs/land-turn/main";
+
+/// Whether `refname` is a landing queue ref: the turn, or a waiting entry in the form `EntryName` spells.
+pub fn is_queue_ref(refname: &str) -> bool {
+  refname == TURN_REF || EntryName::parse(refname).is_ok()
+}
+
 /// A heartbeat older than this many seconds marks its ref dead.
 pub const DEAD_AFTER_SECS: i64 = 180;
 /// The environment variable a command run under the turn carries: the turn holder's name, which the child's gate checks.
@@ -224,7 +232,8 @@ impl Site {
   }
 
   /// Applies `changes` in one atomic push with a lease on each ref they touch. `env` gives the git process its extra
-  /// variables: a landing's push to main names the record that the push hook judges.
+  /// variables: a landing's push to main names the record that the push hook judges. A push whose refs are all queue
+  /// refs also names `LAND_QUEUE_PUSH_ENV`, so the push guard of a quick-edit run admits it.
   pub async fn push(&self, changes: &[Change], env: &[(&str, &str)]) -> anyhow::Result<Pushed> {
     let mut args = vec!["push".to_string(), "--atomic".to_string()];
     let mut refspecs = Vec::with_capacity(changes.len());
@@ -247,7 +256,11 @@ impl Site {
     args.push(REMOTE_NAME.to_string());
     args.extend(refspecs);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (ok, _, err) = git::git_stdout_with_env(&self.worktree, &argv, env, PUSH_TIMEOUT, "git push").await;
+    let mut env = env.to_vec();
+    if changes.iter().all(|change| is_queue_ref(change.refname())) {
+      env.push((LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET));
+    }
+    let (ok, _, err) = git::git_stdout_with_env(&self.worktree, &argv, &env, PUSH_TIMEOUT, "git push").await;
     Ok(if ok { Pushed::Done } else { Pushed::Refused(err) })
   }
 

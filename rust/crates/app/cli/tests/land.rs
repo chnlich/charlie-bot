@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::run_token::{self, RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata};
+use charliebot_tasks::push_guard_env::{HOOKS_DIR, HOOKS_PATH_KEY, write_hooks};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -136,6 +137,8 @@ struct Venue {
   trigger_log: PathBuf,
   /// The run token of the calling run, which `charliebot land` carries in its environment when set.
   caller_token: Option<String>,
+  /// Whether the calls name the work run's wrapper hooks, so each push they make passes through the push guard.
+  push_guard: bool,
 }
 
 impl Venue {
@@ -213,7 +216,18 @@ impl Venue {
     let gh_state = root.path().join("gh-state");
     fs::create_dir(&gh_state).expect("the gh state directory is created");
 
-    Venue { _root: root, origin, repo, worktree, home, stub_bin, gh_state, trigger_log, caller_token: None }
+    Venue {
+      _root: root,
+      origin,
+      repo,
+      worktree,
+      home,
+      stub_bin,
+      gh_state,
+      trigger_log,
+      caller_token: None,
+      push_guard: false,
+    }
   }
 
   fn path_with_stub(&self) -> String {
@@ -478,6 +492,14 @@ impl Venue {
     self.caller_command(args).output().expect("charliebot runs")
   }
 
+  /// Installs the wrapper hooks of a work run in the venue's home. The calls that follow name them in their environment
+  /// as the agent environment does, so each push they make passes through the real push guard.
+  fn install_push_guard(&mut self) {
+    write_hooks(&self.home.join(HOOKS_DIR), Path::new(env!("CARGO_BIN_EXE_charliebot")))
+      .expect("the wrapper hooks are written");
+    self.push_guard = true;
+  }
+
   fn caller_command(&self, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
     command
@@ -493,6 +515,12 @@ impl Venue {
       .env("GIT_CONFIG_NOSYSTEM", "1");
     if let Some(token) = &self.caller_token {
       command.env(RUN_TOKEN_ENV, token);
+    }
+    if self.push_guard {
+      command
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", HOOKS_PATH_KEY)
+        .env("GIT_CONFIG_VALUE_0", self.home.join(HOOKS_DIR));
     }
     command
   }
@@ -1663,4 +1691,46 @@ fn the_work_run_of_a_quick_edit_task_is_refused_before_any_push() {
   assert!(stderr.contains(TASK_RUN), "the refusal names the work run: {stderr}");
   assert!(stderr.contains("only allows review runs"), "the refusal names the rule: {stderr}");
   venue.assert_nothing_landed(&main_tip);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_quick_edit_run_merges_its_pr_through_the_push_guard() {
+  let mut venue = Venue::new(false);
+  venue.set_task_type(TaskType::QuickEdit);
+  venue.install_push_guard();
+  venue.work_run();
+  let head = venue.open_worker_pr();
+  let marker = venue.home.join("merged");
+  let merge_cmd = format!("touch {}", marker.display());
+
+  let output =
+    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]);
+
+  assert_eq!(output.status.code(), Some(0), "the quick-edit merge runs: {}", String::from_utf8_lossy(&output.stderr));
+  assert!(marker.exists(), "the merge command ran");
+  assert_eq!(venue.origin_land_queue_refs(), "", "the merge leaves no turn or queue entry on origin");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_quick_edit_merge_whose_command_fails_leaves_no_queue_ref() {
+  let mut venue = Venue::new(false);
+  venue.set_task_type(TaskType::QuickEdit);
+  venue.install_push_guard();
+  venue.work_run();
+  let head = venue.open_worker_pr();
+  let main_tip = venue.origin_tip("main");
+  let marker = venue.home.join("merged");
+  // The command pushes main by hand after the merge took the turn. The push guard refuses that push, so the command
+  // fails after the turn is on origin, and the merge must release the turn.
+  let merge_cmd = format!("git push -q origin HEAD:refs/heads/main && touch {}", marker.display());
+
+  let output =
+    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]);
+
+  assert_ne!(output.status.code(), Some(0), "the failed merge command fails the merge");
+  assert!(!marker.exists(), "the merge command did not finish");
+  assert_eq!(venue.origin_tip("main"), main_tip, "the refused push moves no base branch");
+  assert_eq!(venue.origin_land_queue_refs(), "", "the failed merge leaves no turn or queue entry on origin");
 }

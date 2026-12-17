@@ -3,8 +3,10 @@
 //! The rule is the work-run push rule of `prompts/worker.md`: a work run pushes only its own task branch to `origin`,
 //! without force, and nothing else. A work run of a task with a force-push grant may also force-push the granted branch
 //! under a lease on its start tip (`force_push_grant`). A script-run task, a verify task and a cold-read task push
-//! nothing. A review run and a manager turn pass every ref: their scripts push `refs/notes/review` and land through
-//! `charliebot land`.
+//! nothing. The one other push is the landing queue's: a quick-edit run's `charliebot land queue pr-merge` pushes
+//! `refs/land-turn/main` and the `refs/land-queue/` entries, and its push carries `LAND_QUEUE_PUSH_ENV`. A marked push
+//! is judged by the queue rule alone (`queue_refusal`), so it grants no branch, tag or main push. A review run and a
+//! manager turn pass every ref: their scripts push `refs/notes/review` and land through `charliebot land`.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -15,6 +17,7 @@ use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
 
 use crate::caller_identity::CallerIdentity;
+use crate::land_queue::is_queue_ref;
 
 /// One line of the hook's stdin: `<local ref> <local sha> <remote ref> <remote sha>`.
 struct PushLine<'a> {
@@ -50,12 +53,14 @@ pub fn commit_refusal(caller: &CallerIdentity, repo: &Path, memory: &Path) -> Op
 }
 
 /// The refusal of the push that `input` describes, or `None` when the push may run. `repo` is the directory the hook
-/// runs in, where the fast-forward check reads history.
+/// runs in, where the fast-forward check reads history. `landing_queue` is whether the push carries the landing queue's
+/// marker (`LAND_QUEUE_PUSH_ENV`), which judges it by the queue rule instead of the branch rule.
 pub fn refusal(
   caller: &CallerIdentity,
   remote_name: &str,
   input: &[u8],
   repo: &Path,
+  landing_queue: bool,
 ) -> anyhow::Result<Option<String>> {
   if caller.run.kind != RunKind::Work {
     return Ok(None);
@@ -63,6 +68,9 @@ pub fn refusal(
   let lines = push_lines(input)?;
   if lines.is_empty() {
     return Ok(None);
+  }
+  if landing_queue {
+    return Ok(queue_refusal(caller, remote_name, &lines));
   }
   let task_type = caller.task.as_ref().and_then(|task| task.task_type);
   if let Some(task_type) = task_type
@@ -85,10 +93,10 @@ pub fn refusal(
   let grant = caller.task.as_ref().and_then(|task| task.force_push_branch.as_deref());
   if remote_name != REMOTE_NAME {
     return Ok(Some(format!(
-      "work run {} refuses to push to {remote_name}: a work run may push only its own task branch refs/heads/{branch} \
-       to {REMOTE_NAME}, without force.{} The review run lands the change through `charliebot land` or the project's \
-       merge entry.",
+      "work run {} refuses to push to {remote_name}: {}{} The review run lands the change through `charliebot land` or \
+       the project's merge entry.",
       caller.run.id,
+      branch_rule(branch),
       grant_clause(grant)
     )));
   }
@@ -136,6 +144,31 @@ pub fn refusal(
   Ok(None)
 }
 
+/// The refusal of a push with the landing queue's marker, or `None` when every ref of it is a queue ref that the run may
+/// write. Only a quick-edit task's `charliebot land queue pr-merge` writes the queue. Any other work run is refused,
+/// including a run whose record names no task type, because the guard cannot rule out that it is an implement run. A
+/// push that names any ref but the queue's is refused whole, so the marker never admits a branch, a tag or main.
+fn queue_refusal(caller: &CallerIdentity, remote_name: &str, lines: &[PushLine<'_>]) -> Option<String> {
+  let quick_edit = caller.task.as_ref().and_then(|task| task.task_type) == Some(TaskType::QuickEdit);
+  for line in lines {
+    let reason = if !quick_edit {
+      "only a quick-edit task's `charliebot land queue pr-merge` writes the landing queue"
+    } else if remote_name != REMOTE_NAME {
+      "the landing queue writes only to origin"
+    } else if !is_queue_ref(line.remote_ref) {
+      "a landing queue push may name only refs/land-turn/main and refs/land-queue/ entries, so the whole push is refused"
+    } else {
+      continue;
+    };
+    return Some(format!(
+      "work run {} refuses to push {} to {remote_name}: {reason}. Report the result in the run; the review run or the \
+       manager lands any change.",
+      caller.run.id, line.remote_ref
+    ));
+  }
+  None
+}
+
 /// The refusal of one refused ref line, naming the allowed push, the granted branch when the run holds a grant, and the
 /// landing path.
 fn push_refusal(
@@ -147,10 +180,19 @@ fn push_refusal(
   reason: &str,
 ) -> String {
   format!(
-    "work run {run_id} refuses to push {remote_ref} to {remote_name}: {reason}. A work run may push only its own task \
-     branch refs/heads/{branch} to {REMOTE_NAME}, without force.{} The review run lands the change through \
-     `charliebot land` or the project's merge entry.",
+    "work run {run_id} refuses to push {remote_ref} to {remote_name}: {reason}. {}{} The review run lands the change \
+     through `charliebot land` or the project's merge entry.",
+    branch_rule(branch),
     grant_clause(grant)
+  )
+}
+
+/// The sentence that states the branch rule of a work run, which both refusals name: its own task branch, without force,
+/// and the landing queue's pushes of a quick-edit run.
+fn branch_rule(branch: &str) -> String {
+  format!(
+    "A work run may push only its own task branch refs/heads/{branch} to {REMOTE_NAME}, without force; a quick-edit \
+     run's `charliebot land queue pr-merge` also pushes the landing queue refs."
   )
 }
 
@@ -230,6 +272,7 @@ mod tests {
   use tempfile::TempDir;
 
   use super::*;
+  use crate::land_queue::TURN_REF;
 
   const BRANCH: &str = "charliebot/task-1794400000-synthetic";
 
@@ -311,28 +354,29 @@ mod tests {
     let zero = "0".repeat(40);
 
     let first_push = line(&own, &repo.task_sha, &own, &zero);
-    assert_eq!(refusal(&implement, "origin", first_push.as_bytes(), &repo.path).unwrap(), None);
+    assert_eq!(refusal(&implement, "origin", first_push.as_bytes(), &repo.path, false).unwrap(), None);
 
     let fast_forward = line(&own, &repo.task_sha, &own, &repo.main_sha);
-    assert_eq!(refusal(&implement, "origin", fast_forward.as_bytes(), &repo.path).unwrap(), None);
+    assert_eq!(refusal(&implement, "origin", fast_forward.as_bytes(), &repo.path, false).unwrap(), None);
 
     for remote_ref in ["refs/heads/main", "refs/heads/improve/example-1", "refs/notes/review", "refs/tags/v1"] {
       let refused = line(&own, &repo.task_sha, remote_ref, &zero);
-      let message = refusal(&implement, "origin", refused.as_bytes(), &repo.path).unwrap().expect("the ref is refused");
+      let message =
+        refusal(&implement, "origin", refused.as_bytes(), &repo.path, false).unwrap().expect("the ref is refused");
       assert!(message.contains(remote_ref), "{message}");
       assert!(message.contains(&own), "{message}");
       assert!(message.contains("charliebot land"), "{message}");
     }
 
     let deletion = line("(delete)", &zero, &own, &repo.task_sha);
-    assert!(refusal(&implement, "origin", deletion.as_bytes(), &repo.path).unwrap().is_some());
+    assert!(refusal(&implement, "origin", deletion.as_bytes(), &repo.path, false).unwrap().is_some());
 
     let other_remote = line(&own, &repo.task_sha, &own, &zero);
-    assert!(refusal(&implement, "upstream", other_remote.as_bytes(), &repo.path).unwrap().is_some());
+    assert!(refusal(&implement, "upstream", other_remote.as_bytes(), &repo.path, false).unwrap().is_some());
 
     let rewound = line(&own, &repo.main_sha, &own, &repo.task_sha);
     let message =
-      refusal(&implement, "origin", rewound.as_bytes(), &repo.path).unwrap().expect("the rewind is refused");
+      refusal(&implement, "origin", rewound.as_bytes(), &repo.path, false).unwrap().expect("the rewind is refused");
     assert!(message.contains("not a fast-forward"), "{message}");
   }
 
@@ -344,7 +388,7 @@ mod tests {
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     for task_type in [Some("quick-edit"), None] {
       let caller = caller("work", task_type, Some(BRANCH));
-      assert_eq!(refusal(&caller, "origin", push.as_bytes(), &repo.path).unwrap(), None);
+      assert_eq!(refusal(&caller, "origin", push.as_bytes(), &repo.path, false).unwrap(), None);
     }
   }
 
@@ -356,9 +400,40 @@ mod tests {
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     for task_type in ["script-run", "verify", "cold-read"] {
       let caller = caller("work", Some(task_type), Some(BRANCH));
-      let message = refusal(&caller, "origin", push.as_bytes(), &repo.path).unwrap().expect("the push is refused");
+      let message =
+        refusal(&caller, "origin", push.as_bytes(), &repo.path, false).unwrap().expect("the push is refused");
       assert!(message.contains("refuses every git push"), "{message}");
     }
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_landing_queue_push_is_admitted_for_a_quick_edit_run_and_nothing_else() {
+    let repo = repo();
+    let zero = "0".repeat(40);
+    let turn = line("HEAD", &repo.task_sha, TURN_REF, &zero);
+    let entry_delete = line("(delete)", &zero, "refs/land-queue/1794355200000-1-owner", &repo.task_sha);
+    let quick_edit = caller("work", Some("quick-edit"), Some(BRANCH));
+    assert_eq!(refusal(&quick_edit, "origin", turn.as_bytes(), &repo.path, true).unwrap(), None);
+    assert_eq!(refusal(&quick_edit, "origin", entry_delete.as_bytes(), &repo.path, true).unwrap(), None);
+
+    let implement = caller("work", Some("implement"), Some(BRANCH));
+    let message = refusal(&implement, "origin", turn.as_bytes(), &repo.path, true).unwrap().expect("refused");
+    assert!(message.contains("only a quick-edit task's"), "{message}");
+    let no_type = caller("work", None, Some(BRANCH));
+    assert!(refusal(&no_type, "origin", turn.as_bytes(), &repo.path, true).unwrap().is_some());
+
+    let other_remote = refusal(&quick_edit, "upstream", turn.as_bytes(), &repo.path, true).unwrap();
+    assert!(other_remote.is_some_and(|message| message.contains("only to origin")));
+
+    let own = format!("refs/heads/{BRANCH}");
+    let mixed = format!("{turn}{}", line("HEAD", &repo.task_sha, &own, &zero));
+    let message = refusal(&quick_edit, "origin", mixed.as_bytes(), &repo.path, true).unwrap().expect("refused");
+    assert!(message.contains(&own), "{message}");
+    let not_an_entry = line("HEAD", &repo.task_sha, "refs/land-queue/garbage", &zero);
+    assert!(refusal(&quick_edit, "origin", not_an_entry.as_bytes(), &repo.path, true).unwrap().is_some());
+    let tag = line("HEAD", &repo.task_sha, "refs/tags/v1", &zero);
+    assert!(refusal(&quick_edit, "origin", tag.as_bytes(), &repo.path, true).unwrap().is_some());
   }
 
   #[test]
@@ -368,7 +443,7 @@ mod tests {
     let own = format!("refs/heads/{BRANCH}");
     let push = line(&own, &repo.task_sha, &own, &"0".repeat(40));
     let caller = caller("work", Some("implement"), None);
-    let message = refusal(&caller, "origin", push.as_bytes(), &repo.path).unwrap().expect("the push is refused");
+    let message = refusal(&caller, "origin", push.as_bytes(), &repo.path, false).unwrap().expect("the push is refused");
     assert!(message.contains("names no task branch"), "{message}");
   }
 
@@ -378,10 +453,10 @@ mod tests {
     let repo = repo();
     let review = caller("review", Some("implement"), Some(BRANCH));
     let notes = line("refs/notes/review", &repo.task_sha, "refs/notes/review", &"0".repeat(40));
-    assert_eq!(refusal(&review, "origin", notes.as_bytes(), &repo.path).unwrap(), None);
+    assert_eq!(refusal(&review, "origin", notes.as_bytes(), &repo.path, false).unwrap(), None);
     let implement = caller("work", Some("implement"), Some(BRANCH));
-    assert_eq!(refusal(&implement, "origin", b"", &repo.path).unwrap(), None);
-    assert_eq!(refusal(&implement, "origin", b"\n\n", &repo.path).unwrap(), None);
+    assert_eq!(refusal(&implement, "origin", b"", &repo.path, false).unwrap(), None);
+    assert_eq!(refusal(&implement, "origin", b"\n\n", &repo.path, false).unwrap(), None);
   }
 
   #[test]
@@ -389,7 +464,7 @@ mod tests {
   fn an_input_line_of_another_shape_is_an_error() {
     let repo = repo();
     let implement = caller("work", Some("implement"), Some(BRANCH));
-    let error = refusal(&implement, "origin", b"only-two fields\n", &repo.path).unwrap_err();
+    let error = refusal(&implement, "origin", b"only-two fields\n", &repo.path, false).unwrap_err();
     assert!(format!("{error:#}").contains("does not hold"), "{error:#}");
   }
 

@@ -7,7 +7,8 @@
 //!
 //! `pre-push` runs the push decision. `pre-commit` and `commit-msg` run the commit decision, which refuses a script-run
 //! task's commits, and otherwise forward to the repository's own hooks, so a work run's commits keep the repository's
-//! commit-time checks (a leak scan, a message format).
+//! commit-time checks (a leak scan, a message format). The landing queue's own pushes name `LAND_QUEUE_PUSH_ENV`, which
+//! the push decision reads to judge a push of queue refs by the queue rule.
 
 use std::env::VarError;
 use std::fs;
@@ -30,6 +31,11 @@ pub const CONFIG_VALUE_PREFIX: &str = "GIT_CONFIG_VALUE_";
 pub const HOOKS_PATH_KEY: &str = "core.hooksPath";
 /// The hook Git runs before it sends a push.
 pub const HOOK_NAME: &str = "pre-push";
+/// The environment variable that marks a push the landing queue makes on its own refs. `Site::push` sets it, to
+/// `LAND_QUEUE_PUSH_SET`, on the git process of a push whose refs are all queue refs, and on no other push.
+pub const LAND_QUEUE_PUSH_ENV: &str = "CHARLIEBOT_LAND_QUEUE_PUSH";
+/// The value of `LAND_QUEUE_PUSH_ENV` that marks a landing queue push.
+pub const LAND_QUEUE_PUSH_SET: &str = "1";
 /// The commit hooks `push-guard --hook` forwards to the repository's own hooks: they carry no push decision.
 pub const FORWARD_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
 /// Every hook the wrapper directory holds: the push guard's `pre-push` and each forwarded commit hook.

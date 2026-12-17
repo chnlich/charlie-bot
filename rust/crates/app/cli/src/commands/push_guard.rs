@@ -3,7 +3,8 @@
 //! Git runs the `pre-push` wrapper with `<remote-name> <remote-url>` and one `<local-ref> <local-sha> <remote-ref>
 //! <remote-sha>` line per pushed ref on stdin. The guard identifies its run from `CHARLIEBOT_RUN_TOKEN`, refuses a
 //! push the work-run rule forbids, and otherwise runs the repository's own `pre-push` hook with the same arguments,
-//! stdin, output and exit code.
+//! stdin, output and exit code. A push that the landing queue makes carries `CHARLIEBOT_LAND_QUEUE_PUSH=1`, which the
+//! guard reads to judge the push by the queue rule.
 //!
 //! `push-guard --hook <name> [args...]` is the commit hooks' entry. The run identity decides first whether the commit
 //! is allowed: a script-run task creates no commits, except in the profile's memory repository. An allowed commit runs
@@ -21,6 +22,7 @@ use charliebot_tasks::caller_identity::{self, CallerIdentity};
 use charliebot_tasks::push_guard;
 use charliebot_tasks::push_guard_env::{
   CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOK_NAME, HOOKS_DIR, HOOKS_PATH_KEY,
+  LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET,
 };
 
 /// Run one hook invocation and exit with the code Git reads.
@@ -53,7 +55,8 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   let home = charliebot_home()?;
   let caller = verified_caller(&home)?;
   let repo = std::env::current_dir().map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
-  if let Some(refusal) = push_guard::refusal(&caller, &remote_name, &input, &repo)? {
+  let landing_queue = std::env::var(LAND_QUEUE_PUSH_ENV).is_ok_and(|value| value == LAND_QUEUE_PUSH_SET);
+  if let Some(refusal) = push_guard::refusal(&caller, &remote_name, &input, &repo, landing_queue)? {
     eprintln!("{refusal}");
     return Ok(1);
   }

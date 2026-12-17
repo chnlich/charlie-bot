@@ -50,7 +50,7 @@ Follow these steps exactly:
    docs or UI text.
 
 <!-- section: workflow_origin_push -->
-When a task-spec step reads your task branch from origin (such as a queue submission), your task branch must be on origin before that step runs. Push your own task branch to origin before that step, without force-pushing. Push no other branch, and push nothing outside that condition.
+When a task-spec step reads your task branch from origin (such as a queue submission), your task branch must be on origin before that step runs. Push your own task branch to origin before that step, without force-pushing. Push no other branch, and push nothing outside that condition. The landing queue's pushes are the one exception: `charliebot land queue pr-merge` makes them for a quick-edit task, so run that command and push no queue ref by hand.
 <!-- section: workflow_force_push_grant -->
 Your task holds a force-push grant for `{{ref}}` on origin. The grant lifts the push check for that one branch: you may force-push `{{ref}}` to origin under a lease, with `--force-with-lease` or with `--force`, and the push is accepted only while that remote branch still holds the commit it held when this run started. If the remote branch has moved since, the push is refused and the remote keeps its commits; do not work around the refusal. The push rule above still governs your own task branch, which takes a push without force. Pushing any other branch, deleting `{{ref}}`, and pushing to another remote stay refused. The grant lifts the push check only; the approval that a push needs is unchanged.
 <!-- section: workflow_implement -->

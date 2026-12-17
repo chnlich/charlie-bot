@@ -8,7 +8,8 @@ use std::process::{Command, Output, Stdio};
 
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType};
-use charliebot_tasks::push_guard_env::{HOOKS_DIR, write_hooks};
+use charliebot_tasks::land_queue::TURN_REF;
+use charliebot_tasks::push_guard_env::{HOOKS_DIR, LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET, write_hooks};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -17,6 +18,8 @@ const TASK_RUN: &str = "1a8b7c6d-1b2c-4d3e-8f40-516273849501";
 const TASK_BRANCH: &str = "charliebot/task-1794400001-1a8b7c6d";
 const ACCESS_KEY: &str = "test-key";
 const ZERO_SHA: &str = "0000000000000000000000000000000000000000";
+/// One waiting landing queue entry, in the form `EntryName` spells: a 13-digit order time, a PR, and an owner.
+const QUEUE_ENTRY: &str = "refs/land-queue/1794355200000-1-owner";
 
 /// Git isolated from the host's global and system configuration, so a host's hooks or signing never reach the test.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -111,23 +114,28 @@ impl Venue {
   }
 
   fn set_task_type(&self, task_type: TaskType) {
-    self.write_task(task_type, None);
+    self.write_task(Some(task_type), None);
+  }
+
+  /// Clears the task type of the record, as a record that names no type reads.
+  fn clear_task_type(&self) {
+    self.write_task(None, None);
   }
 
   /// Gives the task the force-push grant on `branch`, and records `start_tip` as the tip that the work run's start
   /// recorded for the granted branch. The server writes both: the grant at dispatch, the tip at the run's launch.
   fn grant(&self, branch: &str, start_tip: &str) {
-    self.write_task(TaskType::Implement, Some(branch));
+    self.write_task(Some(TaskType::Implement), Some(branch));
     self.write_run("work", Some(start_tip));
   }
 
-  fn write_task(&self, task_type: TaskType, force_push_branch: Option<&str>) {
+  fn write_task(&self, task_type: Option<TaskType>, force_push_branch: Option<&str>) {
     let mut metadata = SessionMetadata::new(TASK_SESSION, "push guard task", TaskProfile::Worker);
     metadata.task = Some(TaskSpec {
       goal: "push guard task".to_string(),
       repo_path: Some(self.repo.display().to_string()),
       base_branch: Some("main".to_string()),
-      task_type: Some(task_type),
+      task_type,
       force_push_branch: force_push_branch.map(str::to_string),
       ..TaskSpec::default()
     });
@@ -196,6 +204,16 @@ impl Venue {
 
   fn push(&self, remote: &str, refspec: &[&str]) -> Output {
     self.push_command(remote, refspec).output().expect("git push runs")
+  }
+
+  /// A `git push` to origin that carries the landing queue's marker, as `Site::push` makes the queue's own writes.
+  fn queue_push(&self, refspec: &[&str]) -> Output {
+    self.push_command("origin", refspec).env(LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET).output().expect("git push runs")
+  }
+
+  /// The turn and the queue refs on origin, one line per ref; empty when the queue holds none.
+  fn origin_queue_refs(&self) -> String {
+    git(&self.origin, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/land-turn", "refs/land-queue"])
   }
 
   /// A `git commit` command in the worktree that carries the run identity and the wrapper's `core.hooksPath` entry.
@@ -451,6 +469,95 @@ fn a_script_run_refuses_every_push() {
   assert!(!output.status.success(), "the script-run push was allowed");
   assert!(stderr(&output).contains("script-run"), "{}", stderr(&output));
   assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_quick_edit_run_writes_the_landing_queue_refs_under_the_marker() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::QuickEdit);
+  let sha = venue.worktree_sha();
+
+  let output = venue.queue_push(&[&format!("HEAD:{TURN_REF}"), &format!("HEAD:{QUEUE_ENTRY}")]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  let refs = venue.origin_queue_refs();
+  assert!(refs.contains(&format!("{sha} {TURN_REF}")), "{refs}");
+  assert!(refs.contains(&format!("{sha} {QUEUE_ENTRY}")), "{refs}");
+
+  fs::write(venue.worktree.join("next.txt"), "next\n").expect("the next file is written");
+  git(&venue.worktree, &["add", "next.txt"]);
+  git(&venue.worktree, &["commit", "-q", "-m", "next"]);
+  let next = venue.worktree_sha();
+  let output = venue.queue_push(&[&format!("HEAD:{QUEUE_ENTRY}")]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert!(venue.origin_queue_refs().contains(&format!("{next} {QUEUE_ENTRY}")));
+
+  let output = venue.queue_push(&[&format!(":{QUEUE_ENTRY}"), &format!(":{TURN_REF}")]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(venue.origin_queue_refs(), "");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_landing_queue_push_without_the_marker_is_refused() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::QuickEdit);
+
+  for remote_ref in [TURN_REF, QUEUE_ENTRY] {
+    let output = venue.push("origin", &[&format!("HEAD:{remote_ref}")]);
+    assert!(!output.status.success(), "{remote_ref} was pushed by hand");
+    let message = stderr(&output);
+    assert!(message.contains("refuses to push"), "{message}");
+    assert!(message.contains(remote_ref), "{message}");
+  }
+  assert_eq!(venue.origin_queue_refs(), "");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_landing_queue_push_names_only_queue_refs_and_a_quick_edit_run() {
+  let venue = Venue::new();
+  venue.set_task_type(TaskType::QuickEdit);
+  git(&venue.worktree, &["tag", "v1"]);
+  let turn = format!("HEAD:{TURN_REF}");
+  let own = format!("HEAD:refs/heads/{TASK_BRANCH}");
+  let main_before = venue.origin_ref("main");
+
+  let refused: [Vec<&str>; 5] = [
+    vec!["HEAD:refs/heads/main"],
+    vec![turn.as_str(), "HEAD:refs/heads/main"],
+    vec!["refs/tags/v1"],
+    vec![own.as_str()],
+    vec!["HEAD:refs/land-queue/not-an-entry"],
+  ];
+  for refspec in &refused {
+    let output = venue.queue_push(refspec);
+    assert!(!output.status.success(), "{refspec:?} was pushed with the marker");
+    assert!(stderr(&output).contains("refuses to push"), "{}", stderr(&output));
+  }
+  assert_eq!(venue.origin_queue_refs(), "", "a refused push left a queue ref");
+  assert_eq!(venue.origin_ref("main"), main_before);
+  assert_eq!(venue.origin_ref(TASK_BRANCH), None);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_landing_queue_push_is_refused_for_every_run_but_a_quick_edit_run() {
+  let venue = Venue::new();
+  let refspec = format!("HEAD:{TURN_REF}");
+  venue.set_task_type(TaskType::Implement);
+  let output = venue.queue_push(&[&refspec]);
+  assert!(!output.status.success(), "an implement run wrote the queue");
+  assert!(stderr(&output).contains("only a quick-edit task's"), "{}", stderr(&output));
+
+  venue.set_task_type(TaskType::ScriptRun);
+  let output = venue.queue_push(&[&refspec]);
+  assert!(!output.status.success(), "a script-run wrote the queue");
+
+  venue.clear_task_type();
+  let output = venue.queue_push(&[&refspec]);
+  assert!(!output.status.success(), "a run without a task type wrote the queue");
+  assert_eq!(venue.origin_queue_refs(), "");
 }
 
 #[test]

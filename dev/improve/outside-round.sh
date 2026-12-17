@@ -4,10 +4,10 @@
 # This file is the one owner of that setup, so the entries resolve the home, the tools and the side's tree the same way.
 #
 # The runner keeps each kit revision's tools under ~/improve/runner/bin/<revision>/: the charliebot that a round calls,
-# the gh shim, the leak scripts, the kit (kit/) and the skills (skills/). The link ~/improve/runner/bin/charliebot names
-# the live revision, the revision of the latest launch. The round profile home is ~/improve/home, which the runner
-# refreshes at every launch with the leak patterns file that github-post.sh reads. No copy of that file is made
-# anywhere else.
+# the gh shim, the leak scripts, the kit (kit/: its dev/ and scripts/release/ trees and scripts/home-paths.sh) and the
+# skills (skills/). The link ~/improve/runner/bin/charliebot names the live revision, the revision of the latest
+# launch. The round profile home is ~/improve/home, which the runner refreshes at every launch with the leak patterns
+# file that github-post.sh reads. No copy of that file is made anywhere else.
 #
 # refuse <reason>: name the reason on stderr, with the entry's own name, and exit 2. Nothing was sent or started.
 #

@@ -155,6 +155,8 @@ outside_round_enter
   || refuse "the live revision $live_revision has no trial-side.sh: $live_kit_dir/dev/improve/trial-side.sh"
 [[ -f $live_kit_dir/scripts/release/trial.sh ]] \
   || refuse "the live revision $live_revision has no trial.sh: $live_kit_dir/scripts/release/trial.sh"
+[[ -f $live_kit_dir/scripts/home-paths.sh ]] \
+  || refuse "the live revision $live_revision has no home-paths.sh: $live_kit_dir/scripts/home-paths.sh"
 [[ -d $live_skills_dir ]] || refuse "the live revision $live_revision has no skills: $live_skills_dir"
 
 side_env_resolve_browser "$HOME" || refuse "the pinned browser: $side_env_browser_error"

@@ -1,8 +1,8 @@
-# The per-commit bin of the runner's round tools: the gh shim, the two leak-check files, and the kit's dev/ and
-# scripts/release/ trees and skills/ tree of one commit. A round runs from its commit's bin, so a later round must not
-# change a part that a live round runs. install_commit_bin installs only the parts the bin lacks, and it never removes or
-# replaces a part that exists. remote-runner.sh sources this file from the launch directory and calls install_commit_bin
-# from ensure_cli, under the runner's build lock.
+# The per-commit bin of the runner's round tools: the gh shim, the two leak-check files, the kit's dev/ and
+# scripts/release/ trees and scripts/home-paths.sh, and the skills/ tree of one commit. A round runs from its commit's
+# bin, so a later round must not change a part that a live round runs. install_commit_bin installs only the parts the
+# bin lacks, and it never removes or replaces a part that exists. remote-runner.sh sources this file from the launch
+# directory and calls install_commit_bin from ensure_cli, under the runner's build lock.
 #
 # Sourced, not run: this file defines functions and runs nothing. It relies on the runner's fail() and RUNNER_ROOT.
 
@@ -13,7 +13,8 @@ install_commit_bin() {
   local commit=$1 commit_bin=$2 origin=$3
   local checkout="$RUNNER_ROOT/charlie-bot"
   if [[ -f $commit_bin/gh && -f $commit_bin/check-skills-host-leak.sh && -f $commit_bin/leak-patterns.sh \
-    && -d $commit_bin/kit/dev && -d $commit_bin/kit/scripts/release && -d $commit_bin/skills ]]; then
+    && -d $commit_bin/kit/dev && -d $commit_bin/kit/scripts/release && -f $commit_bin/kit/scripts/home-paths.sh \
+    && -d $commit_bin/skills ]]; then
     return 0
   fi
   ensure_runner_checkout "$origin"
@@ -27,6 +28,9 @@ install_commit_bin() {
   [[ -d $commit_bin/kit/dev ]] || install_commit_tree "$commit" dev "$commit_bin/kit/dev"
   [[ -d $commit_bin/kit/scripts/release ]] \
     || install_commit_tree "$commit" scripts/release "$commit_bin/kit/scripts/release"
+  # After the release tree, which creates kit/scripts: install_commit_file stages its copy in that directory.
+  [[ -f $commit_bin/kit/scripts/home-paths.sh ]] \
+    || install_commit_file "$commit" scripts/home-paths.sh "$commit_bin/kit/scripts/home-paths.sh" 644
   [[ -d $commit_bin/skills ]] || install_commit_tree "$commit" skills "$commit_bin/skills"
 }
 

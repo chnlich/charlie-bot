@@ -2,6 +2,7 @@
 # Tests of the install of a commit's tool bin (dev/improve/commit-bin.sh) in real git repositories: a launcher repository
 # holds one commit, the runner's checkout is a clone of it, and each case installs into a bin under a temporary
 # directory. A part that must stay is checked by its inode and by a marker file, so a removed and rebuilt tree fails.
+# The last cases check that the kit an install exports holds each file its scripts source (dev/improve/kit-closure.sh).
 #
 #   dev/improve/commit-bin.test.sh
 set -euo pipefail
@@ -30,15 +31,18 @@ RUNNER_ROOT=$TMP_ROOT/runner
 export RUNNER_ROOT
 # shellcheck source=dev/improve/commit-bin.sh
 source "$SCRIPT_DIR/commit-bin.sh"
+# shellcheck source=dev/improve/kit-closure.sh
+source "$SCRIPT_DIR/kit-closure.sh"
 
-# A launcher repository with one commit: the three files of the bin's single-file parts, the dev/ and scripts/release/
-# trees, and skills/.
+# A launcher repository with one commit: the three files of the bin's single-file parts, scripts/home-paths.sh, the dev/
+# and scripts/release/ trees, and skills/.
 LAUNCHER=$TMP_ROOT/launcher
 git init -q --initial-branch=main "$LAUNCHER"
 mkdir -p "$LAUNCHER/dev/improve" "$LAUNCHER/scripts/release" "$LAUNCHER/skills"
 printf 'gh shim\n' >"$LAUNCHER/dev/improve/gh-shim.sh"
 printf 'scanner\n' >"$LAUNCHER/dev/check-skills-host-leak.sh"
 printf 'patterns\n' >"$LAUNCHER/dev/leak-patterns.sh"
+printf 'home paths\n' >"$LAUNCHER/scripts/home-paths.sh"
 printf 'trial\n' >"$LAUNCHER/scripts/release/trial.sh"
 printf 'rule\n' >"$LAUNCHER/skills/rule.md"
 git -C "$LAUNCHER" add -A
@@ -74,8 +78,8 @@ install_case() {  # <bin> <origin>
 }
 
 # Case 1: a bin installed before kit/scripts/release joined the install check. It holds the gh shim, the leak files, kit/dev
-# and skills, and no kit/scripts/release. A live round may run from it, so the install adds kit/scripts/release and leaves
-# every other part as it is.
+# and skills, and no kit/scripts/release or kit/scripts/home-paths.sh. A live round may run from it, so the install adds
+# those two and leaves every other part as it is.
 missing_release_bin=$TMP_ROOT/missing-release/bin
 mkdir -p "$missing_release_bin/kit/dev/improve" "$missing_release_bin/skills"
 printf 'old gh\n' >"$missing_release_bin/gh"
@@ -100,7 +104,8 @@ expect_inode "$missing_release_bin/check-skills-host-leak.sh" "$scanner_inode"
 expect_inode "$missing_release_bin/leak-patterns.sh" "$patterns_inode"
 expect_content "$missing_release_bin/gh" 'old gh'
 expect_content "$missing_release_bin/kit/scripts/release/trial.sh" 'trial'
-echo 'ok: a bin missing kit/scripts/release gains it, and its kit/dev, skills and file parts stay'
+expect_content "$missing_release_bin/kit/scripts/home-paths.sh" 'home paths'
+echo 'ok: a bin missing kit/scripts/release gains it and scripts/home-paths.sh, and its other parts stay'
 
 # Case 2: a fresh bin. Every part is installed, and the gh shim is executable. ensure_cli makes the bin's directory before
 # the install, so the case does the same.
@@ -114,6 +119,7 @@ expect_content "$fresh_bin/check-skills-host-leak.sh" 'scanner'
 expect_content "$fresh_bin/leak-patterns.sh" 'patterns'
 expect_content "$fresh_bin/kit/dev/improve/gh-shim.sh" 'gh shim'
 expect_content "$fresh_bin/kit/scripts/release/trial.sh" 'trial'
+expect_content "$fresh_bin/kit/scripts/home-paths.sh" 'home paths'
 expect_content "$fresh_bin/skills/rule.md" 'rule'
 echo 'ok: a fresh bin receives every part'
 
@@ -130,3 +136,62 @@ expect_inode "$fresh_bin/kit/scripts/release" "$complete_release_inode"
 expect_inode "$fresh_bin/skills" "$complete_skills_inode"
 expect_inode "$fresh_bin/gh" "$complete_gh_inode"
 echo 'ok: a complete bin runs no fetch and keeps every part'
+
+# Case 4: the complete bin of case 3 without scripts/home-paths.sh, as a bin installed before the export held it.
+# The install adds the file and keeps the release tree that the file's directory belongs to.
+rm -- "$fresh_bin/kit/scripts/home-paths.sh"
+install_case "$fresh_bin" "$ORIGIN"
+expect_inode "$fresh_bin/kit/scripts/release" "$complete_release_inode"
+expect_content "$fresh_bin/kit/scripts/home-paths.sh" 'home paths'
+echo 'ok: a bin lacking only scripts/home-paths.sh gains it'
+
+# Case 5: the kit of the present commit, exported into an empty bin, holds each file that its scripts source.
+# The test runs from a checkout of that commit, so a script that sources a file the export lacks fails here.
+present_repo=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
+present_commit=$(git -C "$present_repo" rev-parse HEAD)
+present_runner=$TMP_ROOT/present-runner
+mkdir -p -- "$present_runner"
+git clone -q -- "$present_repo" "$present_runner/charlie-bot"
+present_bin=$TMP_ROOT/present/bin
+mkdir -p -- "$present_bin"
+( RUNNER_ROOT=$present_runner; install_commit_bin "$present_commit" "$present_bin" "$present_repo" ) \
+  || die "the install of commit $present_commit into $present_bin refused"
+present_missing=$(kit_missing_sources "$present_bin/kit" "$present_repo") \
+  || die "the kit of commit $present_commit sources files that it does not hold:"$'\n'"$present_missing"
+echo 'ok: the kit of the present commit holds each file that its scripts source'
+
+# Case 6: scripts/home-paths.sh sources from the exported kit with no checkout around it: a directory outside every git
+# tree, and a bare environment.
+outside_git=$TMP_ROOT/outside-git
+mkdir -p -- "$outside_git/home"
+(
+  cd -- "$outside_git"
+  env -i HOME="$outside_git/home" PATH="$PATH" bash -c '. "$1" && [[ -n ${CHARLIEBOT_PROFILE_HOME-} ]]' _ \
+    "$present_bin/kit/scripts/home-paths.sh"
+) || die "scripts/home-paths.sh does not source from the exported kit"
+echo 'ok: scripts/home-paths.sh sources from the exported kit with no checkout around it'
+
+# Case 7: a fixture kit whose script sources a file outside the export, and a file the export lacks. The check
+# names both lines by script and line number. Its source of a run-time argument (line 6) is not followed, so it is
+# not named.
+closure_fixture=$TMP_ROOT/closure
+mkdir -p -- "$closure_fixture/kit/scripts/release" "$closure_fixture/outside"
+printf 'helper\n' >"$closure_fixture/outside/helper.sh"
+printf 'present\n' >"$closure_fixture/kit/scripts/release/present.sh"
+cat >"$closure_fixture/kit/scripts/release/escape.sh" <<'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$SCRIPT_DIR/present.sh"
+source "$SCRIPT_DIR/../../../outside/helper.sh"
+source "$SCRIPT_DIR/absent.sh"
+source "$1"
+EOF
+closure_status=0
+closure_report=$(kit_missing_sources "$closure_fixture/kit" "$closure_fixture") || closure_status=$?
+(( closure_status == 1 )) || die "the check on the fixture exits $closure_status, not 1"
+[[ $(wc -l <<<"$closure_report") -eq 2 ]] || die "the check names other than the two failing sources: $closure_report"
+[[ $closure_report == *'scripts/release/escape.sh:4: '* ]] \
+  || die "the check misses the source that leaves the export: $closure_report"
+[[ $closure_report == *'scripts/release/escape.sh:5: '* ]] \
+  || die "the check misses the source of an absent file: $closure_report"
+echo 'ok: the check names a source that leaves the export and a source of an absent file, by script and line'

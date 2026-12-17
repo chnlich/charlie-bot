@@ -108,6 +108,12 @@ var deferredBodyText = '';
 var deferredSeq = 0;
 var deferredBlocks = new Map();
 var highlightFlushScheduled = false;
+// markdown-render.js loads after this file and registers the flush's scheduler here, so this file's Rendered Markdown
+// window can schedule the flush once the library is in.
+var codeHighlightFlushScheduler = null;
+function registerCodeHighlightFlushScheduler(schedule) {
+  codeHighlightFlushScheduler = schedule;
+}
 
 // Every streaming paint re-parses the whole accumulated draft, so unchanged
 // code blocks re-highlight on every paint. highlightAuto scores the block
@@ -191,7 +197,7 @@ function renderMarkdown(btn) {
       // A late load writes only into the window that still shows this render. A closed window, or one now showing other
       // content, keeps its markup, and this render's records leave the flush.
       if (overlay.style.display === 'flex' && contentEl.innerHTML === shown) {
-        scheduleCodeHighlightFlush();
+        codeHighlightFlushScheduler();
         return;
       }
       for (let seq = firstSeq + 1; seq <= lastSeq; seq++) deferredBlocks.delete(String(seq));

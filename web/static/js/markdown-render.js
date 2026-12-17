@@ -70,6 +70,7 @@ function scheduleCodeHighlightFlush(root) {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
   else setTimeout(run, 0);
 }
+registerCodeHighlightFlushScheduler(scheduleCodeHighlightFlush);
 
 // Roots whose renders still carry unswapped markers. WeakRefs let a discarded
 // render's tree be collected; the WeakSet dedupes repeated registrations of

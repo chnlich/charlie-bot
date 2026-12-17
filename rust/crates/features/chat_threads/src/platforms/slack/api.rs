@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::platforms::slack::pictures::check_pictures;
+use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError};
 use axum::Router;
 use axum::body::Body;
@@ -97,9 +98,7 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
       Err(response) => return response,
     };
   let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(crate::platforms::slack::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(
-      &handles.features,
-    )));
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   let result = thread_entry::post_reply_to_thread(
     &adapter,
     handles,
@@ -127,9 +126,7 @@ async fn ack(State(route): State<SessionRouteState>, request: Request<Body>) -> 
       Err(response) => return *response,
     };
   let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(crate::platforms::slack::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(
-      &handles.features,
-    )));
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   answer(
     thread_entry::ack_messages(&adapter, handles, &session_id, thread.as_deref(), &message_ids)
       .await,
@@ -169,7 +166,6 @@ mod tests {
   use super::*;
   use crate::platforms::slack::listener_intake::handle_message;
   use crate::platforms::slack::test_support::{FakeApi, Home};
-  use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
   use crate::platforms::slack::thread_contract::SLACK;
 
   #[test]

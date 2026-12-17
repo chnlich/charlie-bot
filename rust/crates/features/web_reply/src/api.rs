@@ -16,6 +16,7 @@ use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller;
+use charliebot_store::StoreError;
 use charliebot_tasks::cold_read;
 use charliebot_tasks::page_read;
 use http::StatusCode;
@@ -223,7 +224,7 @@ fn answer(result: Result<Value, WebReplyError>) -> Response {
     Ok(body) => responses::json(StatusCode::OK, &body),
     Err(WebReplyError::Refused { status: code, detail }) => responses::json(code, &json!({"detail": detail})),
     Err(WebReplyError::Failed(error)) => {
-      let kind = error.downcast_ref::<charliebot_store::StoreError>().map_or("RuntimeError", |store| store.kind());
+      let kind = error.downcast_ref::<StoreError>().map_or("RuntimeError", |store| store.kind());
       responses::internal_error(kind, format!("{error:#}"))
     }
   }

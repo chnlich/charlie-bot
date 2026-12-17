@@ -41,7 +41,7 @@ use crate::now_rounds::{self, NowCheck, NowOutcome};
 use crate::opening_gate;
 use crate::remaining_rounds;
 use crate::reply_probe;
-use crate::reply_verb::{self, Outcome};
+use crate::reply_verb::{self, HttpCalls, Outcome};
 use crate::route_paths::{COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH};
 use crate::status_holds;
 use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
@@ -143,7 +143,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let text = files::read_reply_text(&args.file)?;
   basis_reply_cli::check(&text)?;
   let mut read = |unread: &Value| reply_probe::read_reply(lazy_host, &text, unread);
-  match reply_verb::run(&reply_verb::HttpCalls, &mut read, &session_id, &text, args.keep_language.as_deref())? {
+  match reply_verb::run(&HttpCalls, &mut read, &session_id, &text, args.keep_language.as_deref())? {
     Outcome::Held(findings) => {
       for finding in &findings {
         println!("FAIL: {finding}");

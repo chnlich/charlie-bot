@@ -803,6 +803,14 @@ async fn land_in<R: LandRemote>(
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
   let prev = prev.filter(|record| !is_landed(&record.state));
   let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
+  // The checks of the message and PR text run before the first change to the branch: a text they refuse leaves the head
+  // where the session pushed it. The checks after the rebase and squash read the head those steps wrote.
+  let pre_change_text = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
+    Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
+  } else {
+    None
+  };
+  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, pre_change_text.as_ref()).await?;
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
   match rebase_onto_base(&ctx.worktree, &base_ref).await? {
     RebaseStep::Conflict => {
@@ -850,14 +858,15 @@ async fn land_in<R: LandRemote>(
   let queue_ref = prev.as_ref().filter(|record| record.sha == sha).and_then(|record| record.queue_ref.clone());
   // A gated head that the rebase left with no commit of its own already holds its change on the base. No draft PR can
   // be opened for it, so it is armed without one, and the queued landing records the base commit that holds the change.
+  // The head the rebase and squash wrote is checked before anything pushes it. Its title and body were checked before the
+  // first change, and the head's messages and diffs are the ones the push sends.
+  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, None).await?;
   let (pr_url, pr_number) = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     let pr_text = resolve_draft_pr_text(&ctx.worktree, published, options).await?;
-    outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, Some(&pr_text)).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
     let (pr_url, pr_number) = ensure_draft_pr(ctx, &ctx.repo, published, &pr_text).await?;
     (Some(pr_url), pr_number)
   } else {
-    outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, None).await?;
     (None, 0)
   };
   let record = LandingRecord {
@@ -995,7 +1004,7 @@ async fn queued_landing<R: LandRemote>(
   let mut interrupt = signal(SignalKind::interrupt()).context("could not listen for SIGINT")?;
   // The claim and the sha that the record names live outside the body that a stop cancels, so both are there to end
   // the command on every exit.
-  let mut held = Held { claim: None, sha: start_sha.to_string() };
+  let mut held = Held { claim: None, entering: None, sha: start_sha.to_string() };
   // Only the head `charliebot land` recorded may run: a `--sha` that names any other commit never passed the landing's
   // checks, including the review-start comparison, so the call is refused before a scratch worktree exists.
   record::require_queued_head(&ctx.session_dir, start_sha)?;
@@ -1011,7 +1020,10 @@ async fn queued_landing<R: LandRemote>(
   };
   let end = match held.claim.as_mut() {
     Some(claim) => claim.release_on_end(end).await,
-    None => end,
+    None => match held.entering.take() {
+      Some((site, pr, owner)) => land_queue::merge::release_entered(&site, &owner, pr, start_sha, end).await,
+      None => end,
+    },
   };
   drop(scratch);
   post_merge::end_queued(ctx, &held.sha, end)
@@ -1022,6 +1034,9 @@ async fn queued_landing<R: LandRemote>(
 /// stop or error after the write ends that record (`post_merge::end_queued`).
 struct Held {
   claim: Option<land_queue::Claim>,
+  /// The site, PR and owner of the entry that the enter is about to push. A stop can end the enter after its push
+  /// reached origin and before the claim comes back, so an end with no claim removes that entry.
+  entering: Option<(land_queue::Site, u64, String)>,
   sha: String,
 }
 
@@ -1062,6 +1077,7 @@ async fn queued_landing_in<R: LandRemote>(
     Err(end) => return Ok(end),
   };
   let name = land_queue::EntryName::from_order(order_ms, pr, &owner.token()?);
+  held.entering = Some((site.clone(), name.pr, name.owner.clone()));
   // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
   let started = Instant::now();
   let entered = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {

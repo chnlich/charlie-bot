@@ -651,11 +651,7 @@ impl Claim {
   /// Removes this claim's refs as its command ends, whatever the end was. The end keeps its outcome. A release that
   /// fails is named beside an error, so the error shows the refs that are left.
   pub async fn release_on_end<T>(&mut self, end: anyhow::Result<T>) -> anyhow::Result<T> {
-    match (self.release().await, end) {
-      (Ok(()), end) => end,
-      (Err(release), Err(error)) => Err(anyhow::anyhow!("{error:#}; its queue refs were not removed: {release:#}")),
-      (Err(release), Ok(_)) => Err(release),
-    }
+    keep_end(self.release().await, end)
   }
 
   /// Deletes the refs this claim still holds. A ref that a pruner or a newer head moved is forgotten, and the rest are
@@ -712,6 +708,16 @@ impl Claim {
       }
       Change::Create { .. } | Change::Move { .. } => false,
     }
+  }
+}
+
+/// Keeps `end` as the outcome of a command whose queue refs `released` names. A release that fails is named beside an
+/// error, so the error shows the refs that are left.
+pub fn keep_end<T>(released: anyhow::Result<()>, end: anyhow::Result<T>) -> anyhow::Result<T> {
+  match (released, end) {
+    (Ok(()), end) => end,
+    (Err(release), Err(error)) => Err(anyhow::anyhow!("{error:#}; its queue refs were not removed: {release:#}")),
+    (Err(release), Ok(_)) => Err(release),
   }
 }
 

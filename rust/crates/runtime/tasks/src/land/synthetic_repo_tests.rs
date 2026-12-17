@@ -496,6 +496,40 @@ async fn a_credential_value_in_the_pr_body_refuses_before_the_pr_is_created() {
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_refused_pr_body_stops_the_landing_before_the_branch_is_rebased() {
+  // Main moves after the branch point, so the landing's rebase would rewrite the head. The body holds the value: the
+  // refusal names the field, and the head and origin keep what the session pushed.
+  const SECRET: &str = "fake-landing-body-value-0031";
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let home = planted_home(root.path(), SECRET);
+  let repo = gated_repo(root.path(), "feature");
+  commit(&repo, "notes.txt", "clean\n");
+  git_ok(&repo, &["push", "-q", "-u", "origin", "feature"]);
+  move_origin_main(root.path(), "main-work", "elsewhere.txt", "main side\n");
+  fetch_main(&repo).await;
+  let head_before = head(&repo);
+  let origin = root.path().join("origin.git");
+  let feature_before = git_output(&origin, &["rev-parse", "refs/heads/feature"]);
+  let mut ctx = landing_ctx(&repo, "feature");
+  ctx.session_dir = root.path().join("session");
+  fs::create_dir_all(&ctx.session_dir).expect("the session directory is created");
+  let options = LandOptions {
+    title: Some("Clean title".to_string()),
+    body: Some(format!("Evidence with {SECRET}\n")),
+    ..LandOptions::default()
+  };
+  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &QueueRemote::new(&repo))
+    .await
+    .expect_err("the body holds the value");
+  let text = format!("{error:#}");
+  assert!(text.contains("PR body"), "the field is named: {text}");
+  assert!(!text.contains(SECRET), "the value never appears: {text}");
+  assert_eq!(head(&repo), head_before, "the refused body leaves the head as the session made it");
+  assert_eq!(git_output(&origin, &["rev-parse", "refs/heads/feature"]), feature_before, "origin keeps its branch");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn a_clean_branch_passes_and_a_value_under_the_minimum_length_passes() {
   // Eleven characters: below the scanner's minimum, so the same value in the diff is not a credential.
   const SHORT: &str = "fake-short1";
@@ -3480,6 +3514,69 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   assert_eq!(stored.queue_ref, None, "the record names no queue entry");
   assert!(stored.error.unwrap_or_default().contains("stopped by SIGTERM"), "the record names the stop");
   holder.release().await.expect("the holder releases the turn");
+}
+
+/// Installs a post-receive hook on origin that holds the first push reaching it until `gate` exists. Origin updates the
+/// pushed refs before that hook runs, so a held push has already left its entry on origin while its client still waits.
+/// The hook stops waiting after a minute, so a test that fails before it opens the gate leaves no process behind.
+fn hold_first_push_at(origin: &Path, marker: &Path, gate: &Path) {
+  use std::os::unix::fs::PermissionsExt as _;
+  let script = format!(
+    "#!/bin/sh\nif [ -e '{marker}' ]; then exit 0; fi\n: > '{marker}'\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do\n  sleep 0.1\n  i=$((i + 1))\ndone\n",
+    marker = marker.display(),
+    gate = gate.display(),
+  );
+  let hook = origin.join("hooks").join("post-receive");
+  fs::write(&hook, script).expect("the hook is written");
+  fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+}
+
+/// A stop that arrives while a queued command's enter waits on origin ends the command and removes the entry that the
+/// enter's push already left there. The hook holds that push after origin takes the entry, so the stop reaches the enter
+/// before it returns the claim.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_enter_removes_the_entry_its_push_left_on_origin() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  let outside = task_clone(root.path(), "outside");
+  let gate = root.path().join("gate");
+  hold_first_push_at(&root.path().join("origin.git"), &root.path().join("held-once"), &gate);
+
+  let result = root.path().join("child-result.txt");
+  let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
+    .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
+    .env(CHILD_HOME_ENV, &home)
+    .env(CHILD_SHA_ENV, &sha)
+    .env(CHILD_REMOTE_ENV, &outside)
+    .env(CHILD_RESULT_ENV, &result)
+    .spawn()
+    .expect("the child starts");
+  let site = land_queue::Site::new(work.clone());
+  let owner_key = land_queue::owner_token(SESSION_SIGNAL).expect("the session id names a token");
+  tokio::time::timeout(Duration::from_secs(60), async {
+    while site.read().await.expect("the queue reads").entry_of(701, &owner_key).is_none() {
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the child's entry reached origin within 60 s");
+
+  // The entry is on origin, and the push that made it has not returned: the child holds no claim yet.
+  let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+  // SAFETY: `pid` is the child's pid, a process this test spawned and has not waited for yet.
+  let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+  assert_eq!(sent, 0, "the stop signal is sent to the child");
+  let status =
+    tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait task ends").expect("the child exits");
+  // Only now does the held push finish. Opening the gate after the child exits keeps the child's own pushes unheld.
+  fs::write(&gate, "").expect("the gate opens");
+  assert!(status.success(), "the child writes its outcome and exits: {status}");
+  let outcome = fs::read_to_string(&result).expect("the child wrote its outcome");
+  assert!(outcome.contains("stopped by SIGTERM"), "the child ended by the signal: {outcome}");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(701, &owner_key).is_none(), "the stop removed the entry that the enter's push left on origin");
+  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
 }
 
 /// A queued command that a SIGTERM stops while it observes the CI of a commit it rebased and wrote to main ends its record

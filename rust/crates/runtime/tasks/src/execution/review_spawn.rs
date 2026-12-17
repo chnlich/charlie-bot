@@ -32,13 +32,7 @@ impl TaskExecutionAdapter {
     }
     let guard = store.control_lock().await;
     let runs = store.list_run_records_sync(session_id)?;
-    let existing = runs
-      .iter()
-      .filter(|candidate| {
-        candidate.kind == RunKind::Review && candidate.review_of_run_id.as_deref() == Some(work_run.id.as_str())
-      })
-      .cloned()
-      .collect::<Vec<_>>();
+    let existing = reviews_of(&runs, work_run);
     // A replayed follow-up finds the review that an earlier call queued for this head.
     if existing.iter().any(|review_run| review_run.review_start_sha.as_deref() == Some(record.sha.as_str())) {
       return Ok(true);
@@ -56,6 +50,47 @@ impl TaskExecutionAdapter {
       ReviewSpawnOutcome::NotEligible => {
         anyhow::bail!(
           "the review attempt for moved head {} reported NotEligible, which a moved head's attempt never does",
+          record.sha
+        )
+      }
+    }
+  }
+
+  /// Starts the one retry of a moved-head review that ended without a verdict: `run` failed or was interrupted while it
+  /// read the head that the landing records as `review-needed`, and no other review of `work_run` reads that head yet.
+  /// Returns whether the run's follow-up ends here. `false` leaves the failure to the caller, which reports it to the
+  /// parent as it does for every review: the retry has already run, the task is closed, or no reviewer is selectable.
+  pub(super) async fn retry_moved_head_review(
+    &self,
+    session_id: &str,
+    work_run: &RunRecord,
+    run: &RunRecord,
+  ) -> anyhow::Result<bool> {
+    let store = &self.features.store;
+    let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
+      return Ok(false);
+    };
+    if record.state != STATE_REVIEW_NEEDED || run.review_start_sha.as_deref() != Some(record.sha.as_str()) {
+      return Ok(false);
+    }
+    let guard = store.control_lock().await;
+    if store.task_state(session_id)? != "open" {
+      return Ok(false);
+    }
+    let runs = store.list_run_records_sync(session_id)?;
+    let existing = reviews_of(&runs, work_run);
+    // The run itself is the one review that reads the head until its retry registers.
+    let reading =
+      existing.iter().filter(|review_run| review_run.review_start_sha.as_deref() == Some(record.sha.as_str()));
+    if reading.count() > 1 {
+      return Ok(false);
+    }
+    match self.spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha)).await? {
+      ReviewSpawnOutcome::Pending(_) => Ok(true),
+      ReviewSpawnOutcome::NoReviewer(_) => Ok(false),
+      ReviewSpawnOutcome::NotEligible => {
+        anyhow::bail!(
+          "the retry of moved head {} reported NotEligible, which a moved head's attempt never does",
           record.sha
         )
       }
@@ -136,4 +171,15 @@ impl TaskExecutionAdapter {
     self.launch(session_id, &run_id)?;
     Ok(ReviewSpawnOutcome::Pending(run_id))
   }
+}
+
+/// The review runs of `work_run`, in the order the run listing gives them.
+fn reviews_of(runs: &[RunRecord], work_run: &RunRecord) -> Vec<RunRecord> {
+  runs
+    .iter()
+    .filter(|candidate| {
+      candidate.kind == RunKind::Review && candidate.review_of_run_id.as_deref() == Some(work_run.id.as_str())
+    })
+    .cloned()
+    .collect()
 }

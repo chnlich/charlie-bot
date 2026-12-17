@@ -309,6 +309,26 @@ pub async fn release(site: &Site, owner: &str, pr: u64) -> anyhow::Result<()> {
   claim.release().await
 }
 
+/// Removes the waiting entry that `owner` holds for `pr` at `parent`, the commit that a command entered with, and keeps
+/// `end` as its outcome. A stop can end an enter after its push reached origin and before the claim comes back, so the
+/// end of such a command removes the entry this way. An entry at another commit belongs to another command and stays.
+pub async fn release_entered<T>(
+  site: &Site,
+  owner: &str,
+  pr: u64,
+  parent: &str,
+  end: anyhow::Result<T>,
+) -> anyhow::Result<T> {
+  let released = match site.read().await {
+    Ok(view) => match view.entry_of(pr, owner).filter(|(_, beat)| beat.parent == parent) {
+      Some((name, beat)) => Claim::from_beat(site, &view, &name.refname(), beat).release().await,
+      None => Ok(()),
+    },
+    Err(error) => Err(error),
+  };
+  super::keep_end(released, end)
+}
+
 /// Runs `merge_cmd` under the turn, keeping the heartbeat while it runs, and returns its exit status.
 async fn merge_while_held(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) -> anyhow::Result<i32> {
   let mut command = Command::new("sh");

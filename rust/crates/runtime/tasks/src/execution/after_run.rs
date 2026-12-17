@@ -483,6 +483,12 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
       .ok_or_else(|| anyhow!("review run {} names no recorded work Run", run.id))?;
+    // A moved head's review that ended without a verdict is started once more before its failure is reported.
+    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted))
+      && self.retry_moved_head_review(session_id, &work_run, run).await?
+    {
+      return Ok(());
+    }
     if durable_outcome == RunOutcomeKind::Failed.as_str() {
       match self.maybe_spawn_review(session_id, &work_run, None).await? {
         ReviewSpawnOutcome::NoReviewer(reason) => {

@@ -18,6 +18,7 @@ pub mod compact;
 mod control;
 pub mod control_events;
 mod cron_binding;
+mod dialog_projection;
 mod error;
 mod event_cache;
 mod event_cache_ledger;

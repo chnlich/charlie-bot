@@ -574,3 +574,82 @@ pub fn is_platform_summon(event: &impl EventFields) -> bool {
       event.field(key).is_some_and(|block| block.is_object() && !block.has_field(NUDGE_OF))
     })
 }
+
+/// Return whether a chat message is one the dialog shows: a real user message or a thread platform summon. The
+/// server's events route and the CLI's dialog both select with this rule.
+///
+/// An event names its kind in `type`; a rendered message, as the events route returns it, names it in `role`. The kind
+/// is read from `type` and falls back to `role`. Messages of other kinds return before any copy is made.
+pub fn is_user_or_summon_message(message: &Value) -> bool {
+  let Some(kind) = message.get("type").or_else(|| message.get("role")).and_then(Value::as_str)
+  else {
+    return false;
+  };
+  if kind != USER && kind != AGENT_MESSAGE {
+    return false;
+  }
+  let mut event = message.clone();
+  event["type"] = Value::String(kind.to_owned());
+  is_real_user_message(&event) || is_platform_summon(&event)
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+
+  #[test]
+  fn user_or_summon_message_matches_real_user_and_platform_summons() {
+    // Real user messages, as events and as rendered messages
+    assert!(is_user_or_summon_message(&json!({"type": "user", "content": "hello"})));
+    assert!(is_user_or_summon_message(&json!({"role": "user", "content": "hello"})));
+
+    // Tool-result echoes in user role are NOT real user messages
+    assert!(!is_user_or_summon_message(&json!({
+      "type": "user",
+      "content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]
+    })));
+
+    // Assistant and tool messages are NOT user messages
+    assert!(!is_user_or_summon_message(
+      &json!({"type": "assistant", "role": "assistant", "content": "I did it"})
+    ));
+    assert!(!is_user_or_summon_message(
+      &json!({"type": "tool", "role": "tool", "content": "output"})
+    ));
+
+    // Platform summons, as events and as rendered messages
+    assert!(is_user_or_summon_message(&json!({
+      "type": "agent_message",
+      "content": "summon text",
+      "slack": {"event_id": "Ev123"}
+    })));
+    assert!(is_user_or_summon_message(&json!({
+      "role": "agent_message",
+      "content": "summon text",
+      "slack": {"event_id": "Ev123"}
+    })));
+    assert!(is_user_or_summon_message(&json!({
+      "type": "agent_message",
+      "content": "discord summon",
+      "discord": {"channel_id": "ch1"}
+    })));
+    assert!(is_user_or_summon_message(&json!({
+      "type": "agent_message",
+      "content": "feishu summon",
+      "feishu": {"message_id": "om_123"}
+    })));
+
+    // Platform nudge is NOT a summon
+    assert!(!is_user_or_summon_message(&json!({
+      "type": "agent_message",
+      "content": "nudge",
+      "slack": {"event_id": "Ev123", "nudge_of": "parent_msg"}
+    })));
+
+    // A non-object or a kind-less message is not selected
+    assert!(!is_user_or_summon_message(&json!("user")));
+    assert!(!is_user_or_summon_message(&json!({"content": "hello"})));
+  }
+}

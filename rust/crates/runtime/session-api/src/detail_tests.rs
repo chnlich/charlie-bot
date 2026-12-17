@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 
 use charliebot_artifacts::plans;
+use charliebot_core::event_types::is_user_or_summon_message;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
 
@@ -1776,6 +1777,208 @@ async fn a_repeat_events_page_serves_its_body_until_the_log_grows() {
     .unwrap();
   let grown = events_page_body(&features, &meta.id, "before=1000&limit=40").await;
   assert_eq!(grown["messages"].as_array().unwrap().len(), 4, "a grown log rebuilds the page");
+}
+
+/// One event of the `from=user` fixture: a real user message, an assistant reply, a platform summon, a platform nudge,
+/// and a user-role tool-result echo that carries its payload under `message`, in turn.
+fn user_answer_fixture_event(index: usize) -> Value {
+  match index % 5 {
+    0 => json!({"type": "user", "content": format!("question {index}")}),
+    1 => json!({"type": "assistant", "content": format!("answer {index}")}),
+    2 => {
+      json!({"type": "agent_message", "content": format!("summon {index}"), "slack": {"event_id": format!("Ev{index}")}})
+    }
+    3 => json!({
+      "type": "agent_message",
+      "content": format!("nudge {index}"),
+      "slack": {"event_id": format!("Ev{index}"), "nudge_of": "Ev0"}
+    }),
+    _ => json!({
+      "type": "user",
+      "message": {"content": [{"type": "tool_result", "tool_use_id": format!("toolu_{index}")}]}
+    }),
+  }
+}
+
+/// The messages of each page of a full walk back from the newest event, newest page first, at `limit` events a page.
+async fn walk_pages(features: &Arc<FeatureContext>, session_id: &str, limit: usize) -> Vec<Vec<Value>> {
+  let mut pages = Vec::new();
+  let mut before = 1_000_000usize;
+  loop {
+    let page = events_page_body(features, session_id, &format!("before={before}&limit={limit}")).await;
+    pages.push(page["messages"].as_array().unwrap().clone());
+    if page["has_more"] != json!(true) {
+      return pages;
+    }
+    before = page["next_before"].as_u64().unwrap() as usize;
+  }
+}
+
+/// The `from=user` answer of a history that spans more than 1,000 one-event pages: the walk that a full read takes,
+/// filtered to the dialog's messages, gives the answer's messages in order, and one answer covers the history.
+#[tokio::test]
+async fn a_user_answer_keeps_the_dialog_messages_of_a_history_of_more_than_a_thousand_pages() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "from-user-long", None, TaskProfile::Manager).await;
+  append_all(&features, &meta.id, (0..1_100).map(user_answer_fixture_event).collect());
+
+  let pages = walk_pages(&features, &meta.id, 1).await;
+  assert!(pages.len() > 1_000, "the fixture spans {} pages", pages.len());
+  let expected: Vec<Value> =
+    pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+  assert!(expected.len() > 400, "the fixture holds dialog messages on many pages");
+
+  let answer = events_page_body(&features, &meta.id, "before=1000000&limit=1&from=user").await;
+  assert_eq!(answer["messages"], json!(expected));
+  assert_eq!(answer["has_more"], json!(false));
+  assert_eq!(answer["next_before"], json!(0));
+}
+
+/// One event of the deferral fixture: each attached run opens with a `session_attached` marker and closes with a
+/// `master_done` 100 events later, and the user events inside it move to its end. The runs straddle the 200-event page
+/// boundaries, so a page sees a run's user events before or after its closing marker.
+fn deferral_fixture_event(index: usize) -> Value {
+  match index % 120 {
+    0 => json!({"type": "session_attached", "session_id": format!("run-{index}")}),
+    100 => json!({"type": "master_done"}),
+    _ => user_answer_fixture_event(index),
+  }
+}
+
+/// The `from=user` answer at the CLI's page size of 200 keeps the dialog messages the page walk keeps, including the
+/// user events that a run defers across a page boundary.
+#[tokio::test]
+async fn a_user_answer_defers_the_user_events_of_a_run_across_pages_as_the_page_walk_does() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "from-user-deferral", None, TaskProfile::Manager).await;
+  append_all(&features, &meta.id, (0..1_000).map(deferral_fixture_event).collect());
+
+  let pages = walk_pages(&features, &meta.id, 200).await;
+  let expected: Vec<Value> =
+    pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+  assert!(expected.len() > 100, "the fixture holds {} dialog messages", expected.len());
+
+  let answer = events_page_body(&features, &meta.id, "before=1000000&limit=200&from=user").await;
+  assert_eq!(answer["messages"], json!(expected));
+  assert_eq!(answer["has_more"], json!(false));
+}
+
+/// A worker session answers `from=user` from its transcript: the walk of its pages at the same page size gives the
+/// answer's messages in order.
+#[tokio::test]
+async fn a_worker_user_answer_keeps_the_dialog_messages_of_its_transcript_pages() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let worker = create_node(&features.store, "from-user-worker", None, TaskProfile::Worker).await;
+  append_all(&features, &worker.id, (0..300).map(user_answer_fixture_event).collect());
+
+  let pages = walk_pages(&features, &worker.id, 7).await;
+  let expected: Vec<Value> =
+    pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+  assert!(!expected.is_empty(), "the worker's transcript holds dialog messages");
+
+  let answer = events_page_body(&features, &worker.id, "before=1000000&limit=7&from=user").await;
+  assert_eq!(answer["messages"], json!(expected));
+  assert_eq!(answer["has_more"], json!(false));
+}
+
+/// A log of `archived` old events followed by live lines: a user message, an assistant reply, a blank line, a
+/// malformed line, and the newest user message. The blank and malformed lines each take a physical line index and no
+/// event, so a count of parsed events falls two short of the physical lines.
+fn blank_and_malformed_user_log(archived: usize) -> String {
+  const OLD_STAMP: &str = "2025-02-01T00:00:00+00:00";
+  const LIVE_STAMP: &str = "2100-01-01T00:00:00+00:00";
+  let event = |id: &str, kind: &str, content: &str, stamp: &str| {
+    json!({"id": id, "type": kind, "content": content, "timestamp": stamp}).to_string()
+  };
+  let mut lines: Vec<String> = (0..archived)
+    .map(|index| event(&format!("old-{index}"), "user", &format!("archived question {index}"), OLD_STAMP))
+    .collect();
+  lines.push(event("live-question", "user", "live question", LIVE_STAMP));
+  lines.push(event("live-answer", "assistant", "live answer", LIVE_STAMP));
+  lines.push(String::new());
+  lines.push(r#"{"id": "torn", "type": "user", "content": "half a line"#.to_string());
+  lines.push(event("newest", "user", "newest question", LIVE_STAMP));
+  lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// The `from=user` answer of a log with a blank and a malformed line keeps the walk's user messages, the newest
+/// included, whether the log is archived and whatever its event cache holds. The answer is taken before the walk, so
+/// a cold cache stays cold for it.
+async fn user_answer_of_a_blank_and_malformed_log_matches_the_walk(archived: bool, warm: bool) {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "from-user-blank-and-malformed", None, TaskProfile::Manager).await;
+  let archived_events = if archived { 12 } else { 0 };
+  std::fs::write(features.store.chat_events_path(&meta.id), blank_and_malformed_user_log(archived_events)).unwrap();
+  if archived {
+    let moved = features
+      .store
+      .archive_events_before(&meta.id, UtcDateTime::parse("2099-01-01T00:00:00Z").unwrap())
+      .await
+      .unwrap();
+    assert!(moved.is_some(), "the old lines move to the archive");
+  }
+  if warm {
+    features.store.load_chat_events_shared_sync(&meta.id).unwrap();
+  }
+
+  // Page sizes on both sides of the log's blank and malformed count, so a page boundary falls on each side of them.
+  for limit in [1, 2, 3] {
+    let answer = events_page_body(&features, &meta.id, &format!("before=1000000&limit={limit}&from=user")).await;
+    let pages = walk_pages(&features, &meta.id, limit).await;
+    let expected: Vec<Value> =
+      pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+    assert!(
+      expected.iter().any(|message| message.to_string().contains("newest question")),
+      "the walk reaches the newest"
+    );
+    assert_eq!(answer["messages"], json!(expected), "limit {limit}");
+    assert_eq!(answer["has_more"], json!(false), "limit {limit}");
+  }
+}
+
+/// An archived log with a warm cache: the cache counts parsed events, but the archived page reads physical lines, so
+/// the answer must count the physical lines to reach the newest message.
+#[tokio::test]
+async fn a_user_answer_of_an_archived_log_with_a_warm_cache_keeps_the_newest_message() {
+  user_answer_of_a_blank_and_malformed_log_matches_the_walk(true, true).await;
+}
+
+#[tokio::test]
+async fn a_user_answer_of_an_archived_log_with_a_cold_cache_keeps_the_walks_messages() {
+  user_answer_of_a_blank_and_malformed_log_matches_the_walk(true, false).await;
+}
+
+#[tokio::test]
+async fn a_user_answer_of_an_unarchived_log_with_a_cold_cache_keeps_the_walks_messages() {
+  user_answer_of_a_blank_and_malformed_log_matches_the_walk(false, false).await;
+}
+
+#[tokio::test]
+async fn a_user_answer_of_an_unarchived_log_with_a_warm_cache_keeps_the_walks_messages() {
+  user_answer_of_a_blank_and_malformed_log_matches_the_walk(false, true).await;
+}
+
+/// The events route refuses a `from` value other than `user`, so a misspelt filter never answers with every message.
+#[tokio::test]
+async fn the_events_route_refuses_a_from_value_it_does_not_name() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "from-user-refused", None, TaskProfile::Manager).await;
+  let response = session_events(
+    State(Arc::clone(&features)),
+    AxumPath(meta.id.clone()),
+    Request::builder()
+      .uri(format!("/api/sessions/{}/events?before=10&limit=1&from=assistant", meta.id))
+      .body(Body::empty())
+      .expect("the events request builds"),
+  )
+  .await;
+  let (status, _) = answer(response).await;
+  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[test]

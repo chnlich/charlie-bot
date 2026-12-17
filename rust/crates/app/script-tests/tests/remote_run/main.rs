@@ -1,8 +1,9 @@
 //! The remote runner: `dev/remote-run/run.sh` reads the build hosts and their state base from `config.yaml` on each
 //! run. The hosts are tried in their listed order, and a host that shows a Tailscale login link is skipped at once. A
-//! command with cargo in it needs room there: the run goes to the host where
-//! its tree was used last, else to the first listed host, and that host removes its least recently used `rust/target` and
-//! `web/target` directories until `remote_run.min_free_gib` is free. Only the first listed host removes build directories;
+//! command with cargo in it needs room there: the run goes to the host where its tree was used last, else to the
+//! first listed host, and that host removes its least recently used build directories (`rust/target`, `web/target`,
+//! and a root `target` that holds CACHEDIR.TAG) until `remote_run.min_free_gib` is free.
+//! Only the first listed host removes build directories;
 //! the others report their free space, and the run goes to the next host with room. When no listed host answers or has
 //! room, a login link exits 86 and other failures and the time limit exit 87; the exit 86 stop text names the `/host-auth`
 //! page. A command without cargo goes to the host where its tree was used last, else to the first listed host that
@@ -272,12 +273,15 @@ fn project(sandbox: &Sandbox) -> PathBuf {
 }
 
 /// The `df` that the probe and the make-room request read. Its available column is the base free space the test set for
-/// the host, less FAKE_TARGET_KIB for each rust/target or web/target directory under the home's trees, so that removing a
-/// build directory frees that much.
+/// the host, less FAKE_TARGET_KIB for each build directory under the home's trees: rust/target, web/target, and a
+/// target at a tree's root. Removing a build directory frees that much.
 const FAKE_DF: &str = r##"
 used=0
 if [[ -n "${FAKE_TARGET_KIB:-}" ]]; then
-  count=$(find "$HOME/scripts/remote-run/trees" -mindepth 3 -maxdepth 3 -type d \( -path '*/rust/target' -o -path '*/web/target' \) 2>/dev/null | wc -l)
+  trees="$HOME/scripts/remote-run/trees"
+  count=$(find "$trees" -mindepth 3 -maxdepth 3 -type d \
+    \( -path '*/rust/target' -o -path '*/web/target' \) 2>/dev/null | wc -l)
+  count=$((count + $(find "$trees" -mindepth 2 -maxdepth 2 -type d -name target 2>/dev/null | wc -l)))
   used=$((count * FAKE_TARGET_KIB))
 fi
 # FAKE_DF_HOOK names a script that runs at the call numbered FAKE_DF_HOOK_AT, counted in FAKE_DF_COUNT. The cleaner
@@ -1493,9 +1497,14 @@ fn room_env(sandbox: &Sandbox, home: &Path, free_gib: u64, builds: u64, hook: &P
 
 /// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, deleting, and no own tree.
 fn spawn_make_room(env: &Env) -> std::process::Child {
+  spawn_make_room_in_mode(env, "delete")
+}
+
+/// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, in `mode`, and no own tree.
+fn spawn_make_room_in_mode(env: &Env, mode: &str) -> std::process::Child {
   let floor = (100 * GIB_KIB).to_string();
   let mut command = Command::new("perl");
-  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), "-", "delete"]);
+  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), "-", mode]);
   command.env_clear();
   command.envs(env);
   command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1759,6 +1768,254 @@ fn the_cleaner_keeps_a_tree_of_another_host_a_recordless_tree_and_a_legacy_tree(
     legacy.exists(),
     "the tree with a legacy owner record lost its build directory: {stdout}\n{stderr}"
   );
+}
+
+/// Cargo's cache marker, which cargo writes into a target directory it creates.
+const CACHEDIR_TAG: &str = concat!(
+  "Signature: 8a477f597d28d172789f06886806bc55\n",
+  "# This file is a cache directory tag created by cargo.\n",
+);
+
+/// Makes the build tree `name` of the caller host-a under the stand-in home's `base`, whose only build directory is
+/// `target` at the tree's root. The directory holds an artifact, and `cachedir_tag` writes cargo's CACHEDIR.TAG
+/// into it. The tree also has a source file and a source directory. Returns the build directory.
+fn install_root_target_tree(
+  base: &Path,
+  name: &str,
+  local_root: &Path,
+  last_use: u64,
+  cachedir_tag: bool,
+) -> PathBuf {
+  let tree = base.join("trees").join(name);
+  let target = tree.join("target");
+  fs::create_dir_all(target.join("debug")).expect("the build directory");
+  fs::write(target.join("debug/artifact"), "artifact\n").expect("the build artifact");
+  if cachedir_tag {
+    fs::write(target.join("CACHEDIR.TAG"), CACHEDIR_TAG).expect("the cache marker");
+  }
+  fs::create_dir_all(tree.join("src")).expect("the source directory");
+  fs::write(tree.join("Cargo.toml"), "[package]\n").expect("the source file");
+  fs::write(tree.join("src/main.rs"), "fn main() {}\n").expect("the source file");
+  fs::write(base.join("tree-owners").join(name), owner_record("host-a", local_root))
+    .expect("the owner record");
+  fs::create_dir_all(base.join("tree-last-use")).expect("the last-use directory");
+  fs::write(base.join("tree-last-use").join(name), format!("{last_use}\n"))
+    .expect("the last-use record");
+  target
+}
+
+/// An empty hook for `room_env`: it runs nothing at the second df call.
+fn empty_hook(sandbox: &Sandbox) -> PathBuf {
+  let hook = sandbox.root().join("no-hook.sh");
+  fs::write(&hook, "").expect("write the empty hook");
+  hook
+}
+
+/// A tree whose only build directory is `target` at its root, holding cargo's CACHEDIR.TAG, is given to the clean when
+/// its host is below the floor. The removal takes that directory and no other part of the tree, and its row names the
+/// path as <tree>/target.
+#[test]
+#[ignore = "integration"]
+fn a_root_target_with_cachedir_tag_is_removed_and_the_rest_of_its_tree_stays() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target = install_root_target_tree(
+    &base,
+    "tree-a",
+    &sandbox.dir("local-a"),
+    now_epoch() - 30 * 3600,
+    true,
+  );
+  // 65 GiB free, with the build directory counted as used, shows 65 GiB. Removing it leaves 105 GiB, past the floor.
+  let env = room_env(&sandbox, &home, 65, 1, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(stdout.starts_with("make-room: enough "), "{stdout}\n{stderr}");
+  assert!(stdout.contains(" removed=1 in_use=0 recent=0"), "{stdout}\n{stderr}");
+  assert!(stderr.contains("deleted tree-a/target"), "{stdout}\n{stderr}");
+  assert!(!target.exists(), "the root target kept its build directory: {stdout}\n{stderr}");
+  let tree = base.join("trees/tree-a");
+  assert!(
+    tree.join("Cargo.toml").exists() && tree.join("src/main.rs").exists(),
+    "the removal took the tree's sources: {stdout}\n{stderr}"
+  );
+  let log = fs::read_to_string(base.join("build-dirs.log")).expect("read the build directory log");
+  assert!(log.contains("\tdelete\ttree-a/target\t"), "{log}");
+  assert!(log.lines().last().is_some_and(|line| line.contains("\tenough\t")), "{log}");
+}
+
+/// A `target` at a tree's root without CACHEDIR.TAG may be the repository's own source directory, so the clean keeps it
+/// with its files, and the host stays short.
+#[test]
+#[ignore = "integration"]
+fn a_root_target_without_cachedir_tag_is_kept() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target = install_root_target_tree(
+    &base,
+    "tree-a",
+    &sandbox.dir("local-a"),
+    now_epoch() - 30 * 3600,
+    false,
+  );
+  let env = room_env(&sandbox, &home, 45, 1, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(stdout.starts_with("make-room: short "), "{stdout}\n{stderr}");
+  assert!(stdout.contains(" removed=0 in_use=0 recent=0"), "{stdout}\n{stderr}");
+  assert!(
+    target.join("debug/artifact").exists(),
+    "a root target without a marker lost its files: {stdout}\n{stderr}"
+  );
+  let log = fs::read_to_string(base.join("build-dirs.log")).expect("read the build directory log");
+  assert!(!log.contains("\tdelete\t"), "{log}");
+}
+
+/// A root `target` that is a symlink names a directory elsewhere. The clean keeps the link and the directory it names.
+#[test]
+#[ignore = "integration"]
+fn a_symlinked_root_target_is_kept_with_the_directory_it_names() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target = install_root_target_tree(
+    &base,
+    "tree-a",
+    &sandbox.dir("local-a"),
+    now_epoch() - 30 * 3600,
+    true,
+  );
+  let elsewhere = sandbox.root().join("elsewhere");
+  fs::rename(&target, &elsewhere).expect("move the build directory out of the tree");
+  std::os::unix::fs::symlink(&elsewhere, &target).expect("link the root target");
+  // The link is not a directory, so the fake df counts no build directory: 45 GiB free shows 45 GiB.
+  let env = room_env(&sandbox, &home, 45, 0, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(stdout.contains(" removed=0 in_use=0 recent=0"), "{stdout}\n{stderr}");
+  assert!(
+    fs::symlink_metadata(&target).expect("stat the root target link").file_type().is_symlink(),
+    "the clean removed the root target link: {stdout}\n{stderr}"
+  );
+  assert!(
+    elsewhere.join("CACHEDIR.TAG").exists() && elsewhere.join("debug/artifact").exists(),
+    "the clean removed the directory the link names: {stdout}\n{stderr}"
+  );
+}
+
+/// A process working in a tree's root `target` keeps the tree in use, so the clean keeps the directory.
+#[test]
+#[ignore = "integration"]
+fn a_root_target_in_use_by_a_process_is_kept() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target = install_root_target_tree(
+    &base,
+    "tree-a",
+    &sandbox.dir("local-a"),
+    now_epoch() - 30 * 3600,
+    true,
+  );
+  let mut user = spawn_build_user("cwd", &target, &base.join("trees/tree-a"));
+  let env = room_env(&sandbox, &home, 65, 1, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  user.kill().expect("stop the build user");
+  user.wait().expect("reap the build user");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(stdout.contains(" removed=0 in_use=1 recent=0"), "{stdout}\n{stderr}");
+  assert!(target.exists(), "a root target in use was removed: {stdout}\n{stderr}");
+}
+
+/// A tree used in the last 10 minutes keeps its root target, however far its host is below the floor.
+#[test]
+#[ignore = "integration"]
+fn a_root_target_of_a_tree_used_in_the_last_ten_minutes_is_kept() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target =
+    install_root_target_tree(&base, "tree-a", &sandbox.dir("local-a"), now_epoch() - 60, true);
+  let env = room_env(&sandbox, &home, 65, 1, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(stdout.contains(" removed=0 in_use=0 recent=1"), "{stdout}\n{stderr}");
+  assert!(
+    target.exists(),
+    "a root target used in the last 10 minutes was removed: {stdout}\n{stderr}"
+  );
+}
+
+/// At the floor the clean removes nothing, a root target included.
+#[test]
+#[ignore = "integration"]
+fn nothing_is_removed_at_the_floor_with_a_root_target() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target = install_root_target_tree(
+    &base,
+    "tree-a",
+    &sandbox.dir("local-a"),
+    now_epoch() - 30 * 3600,
+    true,
+  );
+  // The one build directory counted as used leaves exactly the floor free.
+  let env = room_env(&sandbox, &home, 100, 1, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(
+    stdout.contains(&format!("make-room: enough free_kib={} removed=0", 100 * GIB_KIB)),
+    "{stdout}\n{stderr}"
+  );
+  assert!(target.exists(), "the clean removed a root target at the floor: {stdout}\n{stderr}");
+  let log = fs::read_to_string(base.join("build-dirs.log")).expect("read the build directory log");
+  assert!(!log.contains("\tdelete\t"), "{log}");
+}
+
+/// The dry run lists a root target that a removal would delete, and it removes nothing and writes no log row.
+#[test]
+#[ignore = "integration"]
+fn the_dry_run_lists_a_root_target_and_removes_nothing() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target = install_root_target_tree(
+    &base,
+    "tree-a",
+    &sandbox.dir("local-a"),
+    now_epoch() - 30 * 3600,
+    true,
+  );
+  let env = room_env(&sandbox, &home, 65, 1, &empty_hook(&sandbox));
+  let run =
+    spawn_make_room_in_mode(&env, "dry-run").wait_with_output().expect("wait for the dry run");
+  let stdout = String::from_utf8_lossy(&run.stdout);
+  let stderr = String::from_utf8_lossy(&run.stderr);
+  assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+  assert!(
+    stdout
+      .lines()
+      .any(|line| line.starts_with("would-delete tree-a/target ") && line.ends_with(" MiB")),
+    "{stdout}\n{stderr}"
+  );
+  assert!(stdout.contains(" removed=1 in_use=0 recent=0"), "{stdout}\n{stderr}");
+  assert!(target.exists(), "a dry run removed the root target: {stdout}\n{stderr}");
+  assert!(!base.join("build-dirs.log").exists(), "a dry run wrote the build directory log");
 }
 
 /// The build host calls that a sweep of `trees` gone-root trees makes, other than the one call per removed tree. Each

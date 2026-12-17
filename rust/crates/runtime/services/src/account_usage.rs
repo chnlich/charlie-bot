@@ -16,7 +16,9 @@ use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
 use crate::child_env::Env;
-use crate::usage::{PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, panel_window_expired};
+use crate::usage::{
+  PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, panel_window_expired,
+};
 
 /// One login of a provider, as an option runs under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,8 +72,11 @@ pub trait AccountProvider: Send + Sync {
 
   /// The logins that `option` runs under. Empty when the option draws on no login, so the option has one slot with no
   /// label.
-  fn accounts_for_option(&self, cfg: &CharlieBotConfig, option: &BackendOption)
-  -> anyhow::Result<Vec<ProviderAccount>>;
+  fn accounts_for_option(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>>;
 
   /// The quota buckets that constrain `option` under `label`. `None` names an option with no login, whose bucket is
   /// its own cooldown.
@@ -133,12 +138,13 @@ pub fn quota_windows(
     .iter()
     .filter(|window| !panel_window_expired(window, sampled, now))
     .filter(|window| {
-      window
-        .as_object()
-        .is_none_or(|object| object.get(PANEL_UTILIZATION).is_some_and(|utilization| !utilization.is_null()))
+      window.as_object().is_none_or(|object| {
+        object.get(PANEL_UTILIZATION).is_some_and(|utilization| !utilization.is_null())
+      })
     })
     .map(|window| {
-      let object = window.as_object().ok_or_else(|| anyhow!("a quota panel window is not an object"))?;
+      let object =
+        window.as_object().ok_or_else(|| anyhow!("a quota panel window is not an object"))?;
       let utilization = object
         .get(PANEL_UTILIZATION)
         .and_then(Value::as_f64)
@@ -155,7 +161,10 @@ pub fn quota_windows(
           .get(PANEL_WINDOW_MINUTES)
           .and_then(Value::as_i64)
           .ok_or_else(|| anyhow!("a quota panel window has no numeric fixed length"))?;
-        Some(u32::try_from(minutes).context("a quota panel window has a length outside 0..=u32::MAX")?)
+        Some(
+          u32::try_from(minutes)
+            .context("a quota panel window has a length outside 0..=u32::MAX")?,
+        )
       };
       let resets_at = object
         .get(PANEL_RESETS_AT)
@@ -230,7 +239,8 @@ mod tests {
     let missing_length = [json!({"utilization": 50.0})];
     assert!(quota_windows(&missing_length, sampled, now, |_| "*".to_string()).is_err());
 
-    let fixed_calendar_month = [json!({"utilization": 50.0, "window_name": "1mo", "window_minutes": 43200})];
+    let fixed_calendar_month =
+      [json!({"utilization": 50.0, "window_name": "1mo", "window_minutes": 43200})];
     assert!(quota_windows(&fixed_calendar_month, sampled, now, |_| "*".to_string()).is_err());
 
     let text_utilization = [json!({"utilization": "50", "window_minutes": 300})];

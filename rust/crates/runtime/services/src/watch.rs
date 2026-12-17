@@ -131,7 +131,12 @@ impl TreeWatch {
     self.add_tree_below(state, directory, &mut ancestors);
   }
 
-  fn add_tree_below(&self, state: &mut WatchState, directory: &Path, ancestors: &mut Vec<(u64, u64)>) {
+  fn add_tree_below(
+    &self,
+    state: &mut WatchState,
+    directory: &Path,
+    ancestors: &mut Vec<(u64, u64)>,
+  ) {
     use std::os::unix::fs::MetadataExt;
     let Ok(metadata) = fs::metadata(directory) else { return };
     if !metadata.is_dir() {
@@ -230,7 +235,10 @@ mod tests {
     assert!(after_create > before, "the created directory moves the revision");
 
     fs::write(created.join("part.html"), "part").unwrap();
-    assert!(watch.revision() > after_create, "an edit below the created directory moves the revision");
+    assert!(
+      watch.revision() > after_create,
+      "an edit below the created directory moves the revision"
+    );
   }
 
   #[test]

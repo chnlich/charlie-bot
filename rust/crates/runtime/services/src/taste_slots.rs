@@ -25,7 +25,12 @@ impl RuntimeHooks {
 
   /// The registered taste hooks; a registry with none fails rather than gating a page without them.
   pub fn taste_hooks(&self) -> anyhow::Result<Arc<dyn TasteHooks>> {
-    self.taste_hooks.values().next().cloned().ok_or_else(|| anyhow::anyhow!("no package registers the taste hooks"))
+    self
+      .taste_hooks
+      .values()
+      .next()
+      .cloned()
+      .ok_or_else(|| anyhow::anyhow!("no package registers the taste hooks"))
   }
 
   /// The registration of the page-forks reader, which `features/artifacts` makes once at startup.

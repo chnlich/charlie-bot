@@ -16,7 +16,8 @@ static THREAD_ORIGIN_FIELDS: Mutex<Vec<(&'static str, &'static str)>> = Mutex::n
 
 /// The registration of `field` as the thread-origin field of `platform`. Recording a pair again changes nothing.
 pub fn register_origin_field(platform: &'static str, field: &'static str) {
-  let mut fields = THREAD_ORIGIN_FIELDS.lock().expect("the thread-origin field list is not poisoned");
+  let mut fields =
+    THREAD_ORIGIN_FIELDS.lock().expect("the thread-origin field list is not poisoned");
   if !fields.contains(&(platform, field)) {
     fields.push((platform, field));
   }
@@ -45,7 +46,9 @@ pub fn read_origin<T: DeserializeOwned>(
 ) -> anyhow::Result<Option<T>> {
   match meta.extra(field) {
     None | Some(Value::Null) => Ok(None),
-    Some(value) => T::deserialize(value).map(Some).with_context(|| format!("{field} is not {expected}")),
+    Some(value) => {
+      T::deserialize(value).map(Some).with_context(|| format!("{field} is not {expected}"))
+    }
   }
 }
 

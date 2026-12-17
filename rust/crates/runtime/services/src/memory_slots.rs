@@ -9,7 +9,10 @@ use crate::memory_hooks::MemoryEntriesReader;
 
 impl RuntimeHooks {
   /// The registration of the memory-entry reader, which `app/wiring` makes once at startup.
-  pub fn register_memory_entries(&mut self, reader: Arc<dyn MemoryEntriesReader>) -> Result<(), HookError> {
+  pub fn register_memory_entries(
+    &mut self,
+    reader: Arc<dyn MemoryEntriesReader>,
+  ) -> Result<(), HookError> {
     self.memory_entries.insert_single("memory_entries", reader)
   }
 

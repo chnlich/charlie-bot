@@ -10,7 +10,9 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use charliebot_compat::brotli_form;
-use charliebot_compat::compression::{CompressedEncoding, coded_body_tag, gzip_memoized_body, zstd_data_memo_body};
+use charliebot_compat::compression::{
+  CompressedEncoding, coded_body_tag, gzip_memoized_body, zstd_data_memo_body,
+};
 use charliebot_compat::kept_form;
 
 /// One page body's compressed form in one coding, with the entity tag that names the form.
@@ -80,14 +82,21 @@ struct PageKey<'a> {
 
 /// The entry that holds the form of `key`: this body, in this coding, under this name.
 fn kept_entry<'e>(entries: &'e [PageCompressed], key: &PageKey) -> Option<&'e PageCompressed> {
-  entries.iter().find(|entry| entry.name == key.name && entry.encoding == key.coding && entry.html == key.html)
+  entries
+    .iter()
+    .find(|entry| entry.name == key.name && entry.encoding == key.coding && entry.html == key.html)
 }
 
 /// Keeps `bytes` and `tag`, the form of `key`, and returns the bytes and tag to serve.
 ///
 /// An entry that already holds this body in this coding keeps its bytes and tag, so the first form stored wins. A new
 /// entry evicts the oldest one past `PAGE_COMPRESSED_ENTRIES`.
-fn insert(entries: &mut Vec<PageCompressed>, key: PageKey, tag: String, bytes: Bytes) -> (Bytes, String) {
+fn insert(
+  entries: &mut Vec<PageCompressed>,
+  key: PageKey,
+  tag: String,
+  bytes: Bytes,
+) -> (Bytes, String) {
   if let Some(entry) = kept_entry(entries, &key) {
     return (entry.bytes.clone(), entry.tag.clone());
   }
@@ -119,7 +128,9 @@ mod tests {
   use std::time::{Duration, Instant};
 
   use bytes::Bytes;
-  use charliebot_compat::compression::{CompressedEncoding, coded_body_tag, gzip_memoized_body, zstd_data_memo_body};
+  use charliebot_compat::compression::{
+    CompressedEncoding, coded_body_tag, gzip_memoized_body, zstd_data_memo_body,
+  };
 
   use super::{PageCompressed, compress_page, page_compressed_with};
 
@@ -136,12 +147,18 @@ mod tests {
       compressions.fetch_add(1, Ordering::SeqCst);
       compress_page(bytes, coding)
     };
-    let (gzip, gzip_tag) = page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, counted);
-    let (zstd, zstd_tag) = page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Zstd, counted);
-    let reused = |_: &[u8], _: CompressedEncoding| -> Vec<u8> { panic!("a kept form answers its repeat request") };
+    let (gzip, gzip_tag) =
+      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, counted);
+    let (zstd, zstd_tag) =
+      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Zstd, counted);
+    let reused = |_: &[u8], _: CompressedEncoding| -> Vec<u8> {
+      panic!("a kept form answers its repeat request")
+    };
     for _ in 0..3 {
-      let gzip_repeat = page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, reused);
-      let zstd_repeat = page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Zstd, reused);
+      let gzip_repeat =
+        page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, reused);
+      let zstd_repeat =
+        page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Zstd, reused);
       assert_eq!(gzip_repeat, (gzip.clone(), gzip_tag.clone()));
       assert_eq!(zstd_repeat, (zstd.clone(), zstd_tag.clone()));
     }
@@ -164,17 +181,29 @@ mod tests {
     let compress = |bytes: &[u8], coding| {
       if entered.fetch_add(1, Ordering::SeqCst) == 0 {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while entered.load(Ordering::SeqCst) < 2 || !kept.try_lock().is_ok_and(|kept| !kept.is_empty()) {
-          assert!(Instant::now() < deadline, "the memo was not read and written while this compression ran");
+        while entered.load(Ordering::SeqCst) < 2
+          || !kept.try_lock().is_ok_and(|kept| !kept.is_empty())
+        {
+          assert!(
+            Instant::now() < deadline,
+            "the memo was not read and written while this compression ran"
+          );
           std::thread::sleep(Duration::from_millis(1));
         }
       }
       compress_page(bytes, coding)
     };
     let (first, second) = std::thread::scope(|scope| {
-      let a = scope.spawn(|| page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, compress));
-      let b = scope.spawn(|| page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, compress));
-      (a.join().expect("the first request completes"), b.join().expect("the second request completes"))
+      let a = scope.spawn(|| {
+        page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, compress)
+      });
+      let b = scope.spawn(|| {
+        page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, compress)
+      });
+      (
+        a.join().expect("the first request completes"),
+        b.join().expect("the second request completes"),
+      )
     });
     let wanted = gzip_memoized_body(html.as_bytes());
     let wanted_tag = coded_body_tag(html.as_bytes(), CompressedEncoding::Gzip);
@@ -188,9 +217,13 @@ mod tests {
     let kept = Mutex::new(Vec::<PageCompressed>::new());
     let html = page_html();
     let (first, first_tag) =
-      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, |_, _| b"first".to_vec());
+      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, |_, _| {
+        b"first".to_vec()
+      });
     let (second, second_tag) =
-      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, |_, _| b"second".to_vec());
+      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, |_, _| {
+        b"second".to_vec()
+      });
     assert_eq!(first, b"first".to_vec());
     assert_eq!(first_tag, coded_body_tag(html.as_bytes(), CompressedEncoding::Gzip));
     assert_eq!(

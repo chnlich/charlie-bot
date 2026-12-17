@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use crate::hooks::{FeatureContext, TemplateGlobalScope};
 use crate::templating::{
-  RENDER_MEMO_ENTRIES, RenderError, RenderMemo, StableGlobalsMemo, TemplateGlobal, Templating, request_context,
-  substitute_placeholders,
+  RENDER_MEMO_ENTRIES, RenderError, RenderMemo, StableGlobalsMemo, TemplateGlobal, Templating,
+  request_context, substitute_placeholders,
 };
 
 impl Templating {
@@ -48,7 +48,10 @@ impl Templating {
 
   /// The registered template globals of the feature context's current config and credentials, for a caller that
   /// keeps a rendered page and must tell when the values it rendered with moved.
-  pub fn render_globals(&self, features: &FeatureContext) -> Result<Vec<TemplateGlobal>, RenderError> {
+  pub fn render_globals(
+    &self,
+    features: &FeatureContext,
+  ) -> Result<Vec<TemplateGlobal>, RenderError> {
     self.globals(features)
   }
 
@@ -125,12 +128,15 @@ impl Templating {
   /// file moves, so a reload still reaches every template.
   fn globals(&self, features: &FeatureContext) -> Result<Vec<TemplateGlobal>, RenderError> {
     let config = features.config.get().map_err(|error| RenderError::Global(error.to_string()))?;
-    let credentials = features.credentials.get().map_err(|error| RenderError::Global(error.to_string()))?;
+    let credentials =
+      features.credentials.get().map_err(|error| RenderError::Global(error.to_string()))?;
     let stable = {
       let memo = self.globals_memo.lock().expect("the globals memo mutex is not poisoned");
       memo
         .as_ref()
-        .filter(|entry| Arc::ptr_eq(&entry.config, &config) && Arc::ptr_eq(&entry.credentials, &credentials))
+        .filter(|entry| {
+          Arc::ptr_eq(&entry.config, &config) && Arc::ptr_eq(&entry.credentials, &credentials)
+        })
         .map(|entry| Arc::clone(&entry.values))
     };
     let stable = match stable {

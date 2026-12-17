@@ -15,7 +15,10 @@ use crate::hooks::FeatureContext;
 
 /// The request caller resolved from the live credentials and run identity in the feature context.
 #[allow(clippy::result_large_err)]
-pub fn resolve_caller(headers: &HeaderMap, features: &FeatureContext) -> Result<CallerIdentity, Response> {
+pub fn resolve_caller(
+  headers: &HeaderMap,
+  features: &FeatureContext,
+) -> Result<CallerIdentity, Response> {
   let key = features
     .credentials
     .get()
@@ -30,8 +33,8 @@ pub fn resolve_caller(headers: &HeaderMap, features: &FeatureContext) -> Result<
   // Anything else is run-token use. Hand the verifier the configured key (empty when none is set) and fail closed
   // through its own refusal. The missing-key sentence then has one owner and one 401 detail.
   let key = key.unwrap_or_default();
-  let claims =
-    run_token::verify_run_token(bearer, &key).map_err(|error| unauthorized(&format!("invalid run token: {error}")))?;
+  let claims = run_token::verify_run_token(bearer, &key)
+    .map_err(|error| unauthorized(&format!("invalid run token: {error}")))?;
   let refusal = features
     .store
     .run_identity_refusal(&claims.session_id, &claims.run_id)
@@ -87,7 +90,11 @@ mod tests {
   fn feature_context(key: Option<&str>) -> (tempfile::TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
     if let Some(key) = key {
-      std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {key}\n")).unwrap();
+      std::fs::write(
+        home.path().join(CREDENTIALS_FILENAME),
+        format!("charliebot:\n  access_key: {key}\n"),
+      )
+      .unwrap();
     }
     let features = features_over(home.path(), Arc::new(RuntimeHooks::new()));
     (home, features)
@@ -109,7 +116,11 @@ mod tests {
   }
 
   fn claims() -> RunTokenClaims {
-    RunTokenClaims { session_id: "session-a".into(), run_id: "run-a".into(), agent: "worker".into() }
+    RunTokenClaims {
+      session_id: "session-a".into(),
+      run_id: "run-a".into(),
+      agent: "worker".into(),
+    }
   }
 
   fn run_record(claims: &RunTokenClaims) -> RunRecord {
@@ -157,7 +168,11 @@ mod tests {
       .unwrap();
     drop(guard);
     if launched {
-      features.store.record_launch(&claims.session_id, &claims.run_id, 424242, "12345").await.unwrap();
+      features
+        .store
+        .record_launch(&claims.session_id, &claims.run_id, 424242, "12345")
+        .await
+        .unwrap();
     }
   }
 
@@ -165,7 +180,12 @@ mod tests {
     let guard = features.store.control_lock().await;
     features
       .store
-      .record_finish_locked(&guard, &claims.session_id, &claims.run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(
+        &guard,
+        &claims.session_id,
+        &claims.run_id,
+        RunOutcome::new(RunOutcomeKind::Success),
+      )
       .await
       .unwrap();
   }
@@ -177,7 +197,10 @@ mod tests {
   }
 
   async fn assert_unauthorized(response: Response, detail: &str) {
-    assert_eq!(response_json(response).await, (StatusCode::UNAUTHORIZED, json!({ "detail": detail })));
+    assert_eq!(
+      response_json(response).await,
+      (StatusCode::UNAUTHORIZED, json!({ "detail": detail }))
+    );
   }
 
   #[test]
@@ -192,8 +215,12 @@ mod tests {
     assert!(empty.is_operator());
     assert_eq!(empty.session_id(), None);
 
-    let with_session = resolve_caller(&request_headers(None, Some("operator-session")), &features).unwrap();
-    assert_eq!(with_session, CallerIdentity::Operator { session_id: Some("operator-session".into()) });
+    let with_session =
+      resolve_caller(&request_headers(None, Some("operator-session")), &features).unwrap();
+    assert_eq!(
+      with_session,
+      CallerIdentity::Operator { session_id: Some("operator-session".into()) }
+    );
   }
 
   #[test]
@@ -219,7 +246,11 @@ mod tests {
     assert!(resolve_caller(&bearer_headers(KEY, None), &features).unwrap().is_operator());
 
     let next_key = "updated-synthetic-access-key";
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {next_key}\n")).unwrap();
+    std::fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      format!("charliebot:\n  access_key: {next_key}\n"),
+    )
+    .unwrap();
     assert!(resolve_caller(&bearer_headers(next_key, None), &features).unwrap().is_operator());
   }
 
@@ -230,7 +261,11 @@ mod tests {
     let (_home, features) = feature_context(None);
     let token = run_token::sign_run_token(&claims(), KEY).unwrap();
     let response = resolve_caller(&bearer_headers(&token, None), &features).unwrap_err();
-    assert_unauthorized(response, "invalid run token: run token presented but no signing key is configured").await;
+    assert_unauthorized(
+      response,
+      "invalid run token: run token presented but no signing key is configured",
+    )
+    .await;
   }
 
   #[tokio::test]
@@ -275,7 +310,8 @@ mod tests {
     let claims = claims();
     register_run(&features, &claims, true).await;
     let token = run_token::sign_run_token(&claims, KEY).unwrap();
-    let caller = resolve_caller(&bearer_headers(&token, Some("untrusted-session")), &features).unwrap();
+    let caller =
+      resolve_caller(&bearer_headers(&token, Some("untrusted-session")), &features).unwrap();
 
     assert!(!caller.is_operator());
     assert_eq!(caller.session_id(), Some("session-a"));
@@ -289,19 +325,26 @@ mod tests {
     register_run(&features, &claims, true).await;
     let agent = CallerIdentity::Agent { claims: claims.clone() };
 
-    let first = agent.reply_context(&features.store, "slack reply", "session-b", "the answer").unwrap();
-    let replay = agent.reply_context(&features.store, "slack reply", "session-b", "the answer").unwrap();
+    let first =
+      agent.reply_context(&features.store, "slack reply", "session-b", "the answer").unwrap();
+    let replay =
+      agent.reply_context(&features.store, "slack reply", "session-b", "the answer").unwrap();
     assert_eq!(first, replay, "a replay of one send carries the same request id");
     let (request_id, started_at) = first;
     assert!(request_id.as_deref().is_some_and(|request_id| !request_id.is_empty()));
-    let run = features.store.read_run_sync(&claims.session_id, &claims.run_id).unwrap().expect("the registered run");
+    let run = features
+      .store
+      .read_run_sync(&claims.session_id, &claims.run_id)
+      .unwrap()
+      .expect("the registered run");
     assert_eq!(
       started_at.as_deref(),
       Some(run.started_at.expect("the launched run has a start").to_isoformat_text().as_str()),
       "the reply is created after the run it answers"
     );
 
-    let next_text = agent.reply_context(&features.store, "slack reply", "session-b", "another answer").unwrap();
+    let next_text =
+      agent.reply_context(&features.store, "slack reply", "session-b", "another answer").unwrap();
     assert_ne!(next_text.0, request_id, "a different send derives a different request id");
 
     let operator = CallerIdentity::Operator { session_id: Some("operator-session".into()) };

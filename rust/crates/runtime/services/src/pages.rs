@@ -51,8 +51,9 @@ pub fn web_static_directory(repo_root: &Path) -> PathBuf {
 /// `web/backends/<name>` under `repo_root`. Any other first part (the `runtime.*` registrations, whose directories no
 /// checkout carries) maps under `repo_root` unchanged.
 pub fn package_directory(repo_root: &Path, package: &str) -> PathBuf {
-  let under_web =
-    WEB_PACKAGE_KINDS.iter().any(|kind| package.strip_prefix(kind).is_some_and(|rest| rest.starts_with('.')));
+  let under_web = WEB_PACKAGE_KINDS
+    .iter()
+    .any(|kind| package.strip_prefix(kind).is_some_and(|rest| rest.starts_with('.')));
   let root = if under_web { web_directory(repo_root) } else { repo_root.to_path_buf() };
   package.split('.').fold(root, |path, part| path.join(part))
 }
@@ -74,7 +75,8 @@ pub fn package_static_directory(repo_root: &Path, package: &str) -> PathBuf {
 /// in `WEB_PACKAGE_KINDS`. Any other path under the frontend root, such as a test, the package manifest or a package's
 /// own script, is not served.
 pub fn is_served_path(path: &str) -> bool {
-  let Some(under_web) = path.strip_prefix(WEB_DIR_NAME).and_then(|rest| rest.strip_prefix('/')) else {
+  let Some(under_web) = path.strip_prefix(WEB_DIR_NAME).and_then(|rest| rest.strip_prefix('/'))
+  else {
     return false;
   };
   let parts: Vec<&str> = under_web.split('/').collect();
@@ -112,15 +114,18 @@ pub fn package_static_prefix(package: &str) -> String {
 /// `packages` is the registry's [`RuntimeHooks::page_packages`]. An unknown slot fails.
 pub fn page_parts(repo_root: &Path, packages: &[&str], slot: &str) -> Result<Vec<String>, String> {
   if !PAGE_SLOTS.contains(&slot) {
-    let slots = PAGE_SLOTS.iter().map(|name| text_repr::str_repr(name)).collect::<Vec<_>>().join(", ");
+    let slots =
+      PAGE_SLOTS.iter().map(|name| text_repr::str_repr(name)).collect::<Vec<_>>().join(", ");
     return Err(format!("page slot {} is not one of ({slots})", text_repr::str_repr(slot)));
   }
   Ok(
     packages
       .iter()
       .filter_map(|package| {
-        let name =
-          format!("{}/page_{slot}.html", package.rsplit('.').next().expect("rsplit yields at least one piece"));
+        let name = format!(
+          "{}/page_{slot}.html",
+          package.rsplit('.').next().expect("rsplit yields at least one piece")
+        );
         package_templates_directory(repo_root, package).join(&name).is_file().then_some(name)
       })
       .collect(),

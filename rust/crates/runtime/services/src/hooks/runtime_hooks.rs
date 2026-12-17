@@ -2,12 +2,13 @@
 //! take the feature context.
 
 use super::contracts::{
-  BackendFactory, BackendReadingLimitsRegistration, BackendTraits, CheckFn, ChildEnvFn, CompactionRunFn, DiffRootFn,
-  EmitFn, EventRenderer, ForkAssertionsFn, HomeCard, HookError, HookTable, HostLogin, IdleStartGate, Launch,
-  LaunchContext, LaunchRefused, LaunchWatch, ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim,
-  Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
-  ServeTransport, SessionContextStateFn, SudoIsPendingFn, TemplateGlobalScope, UsageResolverConstructor,
-  WebSocketRequest, WorktreeRemovalFn,
+  BackendFactory, BackendReadingLimitsRegistration, BackendTraits, CheckFn, ChildEnvFn,
+  CompactionRunFn, DiffRootFn, EmitFn, EventRenderer, ForkAssertionsFn, HomeCard, HookError,
+  HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused, LaunchWatch,
+  ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase, PlanAnswer,
+  PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
+  ServeTransport, SessionContextStateFn, SudoIsPendingFn, TemplateGlobalScope,
+  UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
 use crate::child_env::Env;
@@ -25,7 +26,9 @@ use axum::Router;
 use axum::http::request::Parts;
 use axum::response::Response;
 use charliebot_core::RepoRoot;
-use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigError, ConfigSchema, ConfigSection, OptionField};
+use charliebot_core::config::{
+  BackendOption, CharlieBotConfig, ConfigError, ConfigSchema, ConfigSection, OptionField,
+};
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, MetadataSlotValidator};
@@ -187,7 +190,11 @@ impl RuntimeHooks {
   }
 
   /// The REST base a platform's clients call in place of its production base. A second value for one platform fails.
-  pub fn set_api_base_override(&mut self, platform: &'static str, base: String) -> Result<(), HookError> {
+  pub fn set_api_base_override(
+    &mut self,
+    platform: &'static str,
+    base: String,
+  ) -> Result<(), HookError> {
     self.api_base_overrides.insert(platform, base)
   }
 
@@ -226,7 +233,11 @@ impl RuntimeHooks {
     ConfigSchema {
       sections: self.config_sections.values().copied().collect(),
       legacy_keys: self.config_legacy_keys.pairs().map(|(old, new)| (old, *new)).collect(),
-      backend_types: self.backend_types.values().map(|registration| registration.type_name).collect(),
+      backend_types: self
+        .backend_types
+        .values()
+        .map(|registration| registration.type_name)
+        .collect(),
     }
   }
 
@@ -236,8 +247,10 @@ impl RuntimeHooks {
     let cfg = charliebot_core::config::load_config(home, &self.config_schema())?;
     let config_file = paths::display(&cfg.config_file());
     for option in &cfg.backends.options {
-      let registration =
-        self.backend_types.get(&option.backend_type).expect("the loader accepts only registered backend types");
+      let registration = self
+        .backend_types
+        .get(&option.backend_type)
+        .expect("the loader accepts only registered backend types");
       (registration.option_model)(&option.type_fields).map_err(|message| {
         ConfigError(format!("{config_file}: backends.options: backend {:?}: {message}", option.id))
       })?;
@@ -256,8 +269,15 @@ impl RuntimeHooks {
   /// The registration of the top-level metadata keys one package owns in one file, in registration order. A second
   /// owner registration on one file fails (`metadata_slot_registration.register_metadata_fields`).
   pub fn metadata_slot(&mut self, slot: MetadataSlot) -> Result<(), HookError> {
-    if self.metadata_slots.iter().any(|registered| registered.owner == slot.owner && registered.on == slot.on) {
-      return Err(HookError(format!("metadata owner {:?} is already registered for {:?}", slot.owner, slot.on)));
+    if self
+      .metadata_slots
+      .iter()
+      .any(|registered| registered.owner == slot.owner && registered.on == slot.on)
+    {
+      return Err(HookError(format!(
+        "metadata owner {:?} is already registered for {:?}",
+        slot.owner, slot.on
+      )));
     }
     self.metadata_slots.push(slot);
     Ok(())
@@ -277,11 +297,17 @@ impl RuntimeHooks {
   }
 
   /// The validator registered for one slot, if that package supplied one.
-  pub fn metadata_slot_validator(&self, owner: &str, on: MetadataFile) -> Option<MetadataSlotValidator> {
+  pub fn metadata_slot_validator(
+    &self,
+    owner: &str,
+    on: MetadataFile,
+  ) -> Option<MetadataSlotValidator> {
     self
       .metadata_slot_validators
       .iter()
-      .find(|(registered_owner, registered_on, _)| *registered_owner == owner && *registered_on == on)
+      .find(|(registered_owner, registered_on, _)| {
+        *registered_owner == owner && *registered_on == on
+      })
       .map(|(_, _, validator)| *validator)
   }
 
@@ -293,10 +319,19 @@ impl RuntimeHooks {
   /// The registration of the field that a chat platform's metadata slot holds as its thread origin, with the platform's
   /// name (`slack`, `discord`, `feishu`). The field must name a field of a metadata slot already registered, so a
   /// platform cannot name an origin it does not store.
-  pub fn thread_origin_field(&mut self, platform: &'static str, field: &'static str) -> Result<(), HookError> {
-    let stored = self.metadata_slots.iter().any(|slot| slot.fields.iter().any(|slot_field| slot_field.name == field));
+  pub fn thread_origin_field(
+    &mut self,
+    platform: &'static str,
+    field: &'static str,
+  ) -> Result<(), HookError> {
+    let stored = self
+      .metadata_slots
+      .iter()
+      .any(|slot| slot.fields.iter().any(|slot_field| slot_field.name == field));
     if !stored {
-      return Err(HookError(format!("thread origin field {field:?} is not a field of a registered metadata slot")));
+      return Err(HookError(format!(
+        "thread origin field {field:?} is not a field of a registered metadata slot"
+      )));
     }
     crate::thread_origin::register_origin_field(platform, field);
     Ok(())
@@ -309,7 +344,10 @@ impl RuntimeHooks {
   }
 
   /// The registration of retired top-level keys that no section owns (`config_registry.register_legacy_keys`).
-  pub fn legacy_keys(&mut self, legacy_keys: &[(&'static str, &'static str)]) -> Result<(), HookError> {
+  pub fn legacy_keys(
+    &mut self,
+    legacy_keys: &[(&'static str, &'static str)],
+  ) -> Result<(), HookError> {
     for &(old, new) in legacy_keys {
       self.config_legacy_keys.insert(old, new)?;
     }
@@ -321,7 +359,11 @@ impl RuntimeHooks {
   ///
   /// `charliebot config get backends` renders an option from this schema. A backend package registers its own
   /// schema next to its [`RuntimeHooks::backend_type`] registration.
-  pub fn option_schema(&mut self, backend_type: &'static str, schema: &'static [OptionField]) -> Result<(), HookError> {
+  pub fn option_schema(
+    &mut self,
+    backend_type: &'static str,
+    schema: &'static [OptionField],
+  ) -> Result<(), HookError> {
     self.option_schemas.insert(backend_type, schema)
   }
 
@@ -332,7 +374,9 @@ impl RuntimeHooks {
 
   /// The registration of a backend type's traits, option model, factory and lifecycle (`register_backend_type`).
   pub fn backend_type(&mut self, registration: BackendTypeRegistration) -> Result<(), HookError> {
-    if registration.translate_fallback && self.backend_types.values().any(|known| known.translate_fallback) {
+    if registration.translate_fallback
+      && self.backend_types.values().any(|known| known.translate_fallback)
+    {
       return Err(HookError(format!(
         "backend type {:?} cannot serve the translate fallback: another type does",
         registration.type_name
@@ -355,7 +399,8 @@ pub struct BackendTypeRegistration {
 }
 
 /// The reader of the derived Waiting on you items, the whole home's list (`derived_waiting_items`).
-pub type OpenWaitingItemsFn = for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<Vec<OpenWaitingRow>>>;
+pub type OpenWaitingItemsFn =
+  for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<Vec<OpenWaitingRow>>>;
 
 /// The reader of the sessions that an enabled scheduled task binds with a valid cron, at the given time
 /// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.
@@ -366,14 +411,17 @@ pub type HostLoginsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLogin>>;
 
 /// Probe one host now over a new connection, write the result back, and return the host's record
 /// (`host_auth.probe_alias_now`).
-pub type HostProbeFn = for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<HostLogin>>;
+pub type HostProbeFn =
+  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<HostLogin>>;
 
 /// The reader of the configured login rows and their cached state (`host_auth.host_login_rows`).
 pub type HostLoginRowsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLoginRow>>;
 
 /// The row check that `/host-auth` and the write-time gate both run (`host_auth.host_row_check`).
-pub type HostRowCheckFn =
-  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>>;
+pub type HostRowCheckFn = for<'a> fn(
+  &'a FeatureContext,
+  &'a str,
+) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>>;
 
 /// The readers that `features/host_auth` registers as one set: the login catalog and the row check.
 #[derive(Clone, Copy)]
@@ -393,8 +441,11 @@ pub struct SudoRequestReaders {
 }
 
 /// The reader of a scheduled task's binding by name, or `None` when no valid task has that name.
-pub type ScheduledBindingFn =
-  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<Option<ScheduledBinding>>>;
+pub type ScheduledBindingFn = for<'a> fn(
+  &'a FeatureContext,
+  &'a str,
+)
+  -> BoxFuture<'a, anyhow::Result<Option<ScheduledBinding>>>;
 
 /// The starter of a scheduled task's round for a note (`None` for no note): the round's request id, arrival time, task
 /// spec and backends. A task named by no valid file is an error. The owner implements it over the backend pool that
@@ -410,7 +461,8 @@ pub trait ScheduledRoundStarter: Send + Sync {
 
 /// The reader of the round of `task` that a session's bound node holds in flight, as `(features, task, session)`: the
 /// worker session's id, or `None` when no round of the task runs there.
-pub type ScheduledRoundInFlightFn = fn(&FeatureContext, &str, &str) -> anyhow::Result<Option<String>>;
+pub type ScheduledRoundInFlightFn =
+  fn(&FeatureContext, &str, &str) -> anyhow::Result<Option<String>>;
 
 /// The three readers a bound delegate reads a scheduled task through, registered together by `features/cron`.
 #[derive(Clone)]
@@ -421,13 +473,16 @@ pub struct BoundRoundReaders {
 }
 
 /// The owner's reaction to a turn that ended on a quota error with scheduled-trigger inputs, `features/cron`'s.
-pub type LostTriggerFn = for<'a> fn(&'a FeatureContext, LostTurn) -> BoxFuture<'a, anyhow::Result<()>>;
+pub type LostTriggerFn =
+  for<'a> fn(&'a FeatureContext, LostTurn) -> BoxFuture<'a, anyhow::Result<()>>;
 
 /// The sender of a DM to a user (`slack.user_dm`).
-pub type UserDmFn = for<'a> fn(&'a FeatureContext, &'a str, &'a str) -> BoxFuture<'a, anyhow::Result<String>>;
+pub type UserDmFn =
+  for<'a> fn(&'a FeatureContext, &'a str, &'a str) -> BoxFuture<'a, anyhow::Result<String>>;
 
 /// The sender of a DM to the host owner (`slack.owner_dm`).
-pub type OwnerDmFn = for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<String>>;
+pub type OwnerDmFn =
+  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<String>>;
 
 /// The `backend_kwargs` key that carries a lifecycle's extra CLI flags. The Claude lifecycle writes it, and the task
 /// layer and the Claude factory read it, so they match this name instead of spelling it.
@@ -554,14 +609,22 @@ pub trait BackendLifecycle: Send + Sync {
     _launch: &'a Launch,
     _native_id: Option<&'a str>,
   ) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
-    Box::pin(async { panic!("next_launch is called only for a lifecycle whose watch asks for a relay") })
+    Box::pin(async {
+      panic!("next_launch is called only for a lifecycle whose watch asks for a relay")
+    })
   }
 
   /// The hold the login that a recovered run's process already uses takes for that run, read from
   /// the process's environment (`/proc/<pid>/environ`). `keyed` names a keyed round. The startup
   /// recovery takes it before it starts the run's follow, so the next placement's selection sees
   /// the reattached run; the follow holds it until the run's follow ends. The default takes none.
-  fn reattach_hold(&self, _cfg: &CharlieBotConfig, _pid: u32, _run_id: &str, _keyed: bool) -> ReattachHold {
+  fn reattach_hold(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _pid: u32,
+    _run_id: &str,
+    _keyed: bool,
+  ) -> ReattachHold {
     ReattachHold::none()
   }
 
@@ -593,13 +656,19 @@ pub trait BackendLifecycle: Send + Sync {
   }
 
   /// Arms the session's idle compaction after a round (`claude_idle_compaction.arm`). The default arms none.
-  fn arm_idle_compaction<'a>(&'a self, _ctx: IdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn arm_idle_compaction<'a>(
+    &'a self,
+    _ctx: IdleArmContext<'a>,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
   /// Arms a worker session's idle compaction for its latest run's transcript, once its turn ended with a pending
   /// trigger (`claude_idle_worker.arm`). The default arms none.
-  fn arm_worker_idle_compaction<'a>(&'a self, _ctx: WorkerIdleArmContext<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn arm_worker_idle_compaction<'a>(
+    &'a self,
+    _ctx: WorkerIdleArmContext<'a>,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -608,7 +677,10 @@ pub trait BackendLifecycle: Send + Sync {
 
   /// The wait for the session's running idle compaction before a turn starts
   /// (`claude_idle_compaction.settle_for_turn`). The default has none to wait for.
-  fn settle_idle_compaction<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn settle_idle_compaction<'a>(
+    &'a self,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -648,7 +720,11 @@ pub trait BackendLifecycle: Send + Sync {
   /// Whether the backend still holds the native conversation `native_id` on this host. A run that resumes a
   /// conversation asks first, so a conversation that is gone starts fresh with its handoff. The default holds every
   /// conversation.
-  fn holds_native_conversation(&self, _cfg: &CharlieBotConfig, _native_id: &str) -> anyhow::Result<bool> {
+  fn holds_native_conversation(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _native_id: &str,
+  ) -> anyhow::Result<bool> {
     Ok(true)
   }
 
@@ -666,7 +742,8 @@ pub trait BackendLifecycle: Send + Sync {
 pub type RouterBuilder = Arc<dyn Fn(&Arc<FeatureContext>) -> Router + Send + Sync>;
 
 /// One WebSocket handler. The gate supplies the same feature context used to build package routers.
-pub type WebSocketHandler = fn(Arc<FeatureContext>, WebSocketRequest) -> BoxFuture<'static, Response>;
+pub type WebSocketHandler =
+  fn(Arc<FeatureContext>, WebSocketRequest) -> BoxFuture<'static, Response>;
 
 /// One registered router.
 pub struct RouterRegistration {
@@ -709,8 +786,10 @@ pub type StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), Str
 /// A scheduled handler (`scheduled_handlers.register_handler`): a cron task with `handler: <name>` awaits it with the
 /// task's `handler_args` (an empty map when the task sets none). The `Ok` string is the fire's summary; an empty summary
 /// posts nothing to the task's bound session, and an `Err` posts its message there as a failure.
-pub type ScheduledHandlerFn =
-  fn(Arc<FeatureContext>, serde_json::Map<String, serde_json::Value>) -> BoxFuture<'static, anyhow::Result<String>>;
+pub type ScheduledHandlerFn = fn(
+  Arc<FeatureContext>,
+  serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>>;
 
 /// A zero-argument callable a template calls at render (`page_render.register_template_global`). The function sees
 /// the live config and credentials through the feature context. An `Err` fails the render with its message.
@@ -751,7 +830,11 @@ pub trait TurnContribution: Send + Sync {
   /// contributions can apply to one session (a Manager bound to a thread gets the web checks and the thread's reply
   /// check); each check runs on the applicable contribution that names it. The answer reads the stored metadata and the
   /// session's listener files.
-  fn applies_to_turn(&self, _features: &FeatureContext, _meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    _meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(false)
   }
 
@@ -845,4 +928,5 @@ pub trait TurnContribution: Send + Sync {
 
 /// One lifespan step: it runs with the feature context and resolves when the step is done. A failure stops startup or
 /// is returned by the step runner.
-pub type StepFn = Arc<dyn Fn(Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+pub type StepFn =
+  Arc<dyn Fn(Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;

@@ -11,6 +11,11 @@ impl RuntimeHooks {
 
   /// The registered host row readers; a server with none fails rather than showing login waits it cannot check.
   pub fn host_row_readers(&self) -> anyhow::Result<HostRowReaders> {
-    self.host_rows.values().next().copied().ok_or_else(|| anyhow::anyhow!("no package registers the host row readers"))
+    self
+      .host_rows
+      .values()
+      .next()
+      .copied()
+      .ok_or_else(|| anyhow::anyhow!("no package registers the host row readers"))
   }
 }

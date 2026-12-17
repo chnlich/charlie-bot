@@ -51,7 +51,9 @@ pub fn served(lookup: InlineJsLookup, name: &str, source: &str) -> Result<String
   if sha256_bytes_hex(source.as_bytes()) != row.sha256 {
     return Err(Error::new(
       ErrorKind::InvalidOperation,
-      format!("{name} changed after the minified inline script table was built; rebuild charliebot-server"),
+      format!(
+        "{name} changed after the minified inline script table was built; rebuild charliebot-server"
+      ),
     ));
   }
   Ok(match row.minified {
@@ -98,7 +100,10 @@ mod tests {
   #[test]
   fn a_compressed_name_serves_its_table_text_and_a_pass_through_name_its_source() {
     assert_eq!(served(lookup, "js/tiny.js", "let x = 1;\n").unwrap(), "let x=1;");
-    assert_eq!(served(lookup, "js/pass.js", "var pass = 2; // note\n").unwrap(), "var pass = 2; // note\n");
+    assert_eq!(
+      served(lookup, "js/pass.js", "var pass = 2; // note\n").unwrap(),
+      "var pass = 2; // note\n"
+    );
   }
 
   #[test]

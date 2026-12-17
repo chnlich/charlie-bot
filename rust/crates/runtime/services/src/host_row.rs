@@ -48,7 +48,10 @@ impl ProbeStatus {
 
   /// Whether this verdict waits for the user to approve the host's login.
   pub fn awaits_approval(self) -> bool {
-    matches!(self, ProbeStatus::NeedsOkta | ProbeStatus::NeedsInteractiveAuth | ProbeStatus::RouterRejected)
+    matches!(
+      self,
+      ProbeStatus::NeedsOkta | ProbeStatus::NeedsInteractiveAuth | ProbeStatus::RouterRejected
+    )
   }
 }
 

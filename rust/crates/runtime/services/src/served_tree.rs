@@ -18,6 +18,7 @@ use crate::pages::web_directory;
 /// that runs.
 pub fn served_root(repo_root: &Path) -> io::Result<PathBuf> {
   let exe = std::env::current_exe()?;
-  let dir = exe.parent().ok_or_else(|| io::Error::other(format!("{} has no directory", exe.display())))?;
+  let dir =
+    exe.parent().ok_or_else(|| io::Error::other(format!("{} has no directory", exe.display())))?;
   if web_directory(dir).is_dir() { Ok(dir.to_path_buf()) } else { Ok(repo_root.to_path_buf()) }
 }

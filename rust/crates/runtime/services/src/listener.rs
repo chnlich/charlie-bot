@@ -27,7 +27,9 @@ impl RuntimeHooks {
   }
 
   /// Every registered listener hook with its platform name, in registration order.
-  pub fn listener_platforms(&self) -> impl Iterator<Item = (&'static str, Arc<dyn ListenerPlatform>)> {
+  pub fn listener_platforms(
+    &self,
+  ) -> impl Iterator<Item = (&'static str, Arc<dyn ListenerPlatform>)> {
     self.listener_platforms.entries.iter().map(|(name, platform)| (*name, Arc::clone(platform)))
   }
 }

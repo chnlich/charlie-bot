@@ -9,7 +9,9 @@ impl RuntimeHooks {
   /// declaration cannot name a handler that is absent.
   pub fn must_be_scheduled(&mut self, name: &'static str) -> Result<(), HookError> {
     if self.scheduled_handlers.get(name).is_none() {
-      return Err(HookError(format!("must-be-scheduled handler {name:?} has no scheduled_handler registration")));
+      return Err(HookError(format!(
+        "must-be-scheduled handler {name:?} has no scheduled_handler registration"
+      )));
     }
     self.must_scheduled_handlers.insert(name, ())
   }

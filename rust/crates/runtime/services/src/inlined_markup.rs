@@ -107,9 +107,20 @@ fn tag_end(markup: &str, start: usize) -> usize {
 /// it is text.
 fn raw_text_name(tag: &str) -> Option<&'static str> {
   let rest = &tag[1..];
-  ["script", "style", "textarea", "title", "pre", "xmp", "iframe", "noembed", "noframes", "plaintext"]
-    .into_iter()
-    .find(|name| name_follows(rest, name))
+  [
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "pre",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "plaintext",
+  ]
+  .into_iter()
+  .find(|name| name_follows(rest, name))
 }
 
 /// Whether `rest` starts with the element name `name` as a whole name: the bytes after it end a tag name.
@@ -153,7 +164,10 @@ mod tests {
   #[test]
   fn a_markup_comment_leaves_the_text_and_its_neighbours_keep_every_byte() {
     assert_eq!(without_comments("<p>a</p><!-- note --><p>b</p>"), "<p>a</p><p>b</p>");
-    assert_eq!(without_comments("<!DOCTYPE html>\n<!-- x -->\n<html></html>"), "<!DOCTYPE html>\n\n<html></html>");
+    assert_eq!(
+      without_comments("<!DOCTYPE html>\n<!-- x -->\n<html></html>"),
+      "<!DOCTYPE html>\n\n<html></html>"
+    );
     assert_eq!(without_comments("中文<!-- 注释 -->中文"), "中文中文");
   }
 
@@ -165,8 +179,7 @@ mod tests {
 
   #[test]
   fn a_script_or_style_keeps_its_bytes_and_a_comment_after_it_goes() {
-    let markup =
-      "<script>const url = '<!-- keep -->'; // <!-- keep\n</script><!-- gone --><style>/* <!-- keep --> */</style>";
+    let markup = "<script>const url = '<!-- keep -->'; // <!-- keep\n</script><!-- gone --><style>/* <!-- keep --> */</style>";
     assert_eq!(
       without_comments(markup),
       "<script>const url = '<!-- keep -->'; // <!-- keep\n</script><style>/* <!-- keep --> */</style>"

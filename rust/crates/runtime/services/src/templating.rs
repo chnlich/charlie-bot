@@ -26,7 +26,9 @@ use axum::http::header;
 use axum::http::request::Parts;
 use axum::response::Response;
 use bytes::Bytes;
-use charliebot_compat::compression::{CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, coded_response};
+use charliebot_compat::compression::{
+  CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, coded_response,
+};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::{jinja, responses};
@@ -40,7 +42,9 @@ use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 use crate::icons::{IconError, Icons};
-use crate::pages::{self, STATIC_URL_PREFIX, package_static_directory, package_templates_directory};
+use crate::pages::{
+  self, STATIC_URL_PREFIX, package_static_directory, package_templates_directory,
+};
 use crate::watch::TreeWatch;
 
 use page_compression::{PageCompressed, page_compressed};
@@ -210,7 +214,8 @@ impl Templating {
     inline_js: Option<InlineJsLookup>,
   ) -> Templating {
     let mut directories = vec![pages::web_templates_directory(web_root)];
-    directories.extend(packages.iter().map(|package| package_templates_directory(web_root, package)));
+    directories
+      .extend(packages.iter().map(|package| package_templates_directory(web_root, package)));
     let mut trees = directories.clone();
     trees.push(pages::web_static_directory(web_root));
     trees.extend(packages.iter().map(|package| package_static_directory(web_root, package)));
@@ -240,8 +245,11 @@ impl Templating {
   pub fn git_version(&self) -> &str {
     self.git_version.get_or_init(|| {
       let version = git::head_sha(&self.repo_root, git::VERSION_TIMEOUT).and_then(|sha| {
-        let date =
-          git::run(&self.repo_root, &["log", "-1", "--format=%cd", "--date=format:%m-%d"], git::VERSION_TIMEOUT)?;
+        let date = git::run(
+          &self.repo_root,
+          &["log", "-1", "--format=%cd", "--date=format:%m-%d"],
+          git::VERSION_TIMEOUT,
+        )?;
         Some(format!("{sha} \u{b7} {date}"))
       });
       version.unwrap_or_else(|| {
@@ -320,16 +328,23 @@ impl Templating {
       combined.update(digests[rel]);
     }
     let value: String =
-      combined.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..12].to_string();
-    *state = AssetDigestState { revision: Some(revision), signature: pairs, digests, digest: value.clone() };
+      combined.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..12]
+        .to_string();
+    *state = AssetDigestState {
+      revision: Some(revision),
+      signature: pairs,
+      digests,
+      digest: value.clone(),
+    };
     Ok(value)
   }
 
   /// The response of a page body the caller already holds, with the headers and the compressed form
   /// [`Self::render_page`] serves for it.
   pub fn page_response(&self, name: &str, html: String, request: &Parts) -> Response {
-    let coding =
-      ResponseEncoding::for_request(&request.headers).compressed().filter(|_| html.len() >= MINIMUM_DEFLATE_BYTES);
+    let coding = ResponseEncoding::for_request(&request.headers)
+      .compressed()
+      .filter(|_| html.len() >= MINIMUM_DEFLATE_BYTES);
     // `no-store` names this body as a page: a page must never come out of a cache, because it names the static asset
     // version it was built against and an older body runs an older script. The transport's entity-tag layer, outside
     // this one, replaces the marker with `no-cache` and the body's tag, so every navigation still reaches the server
@@ -366,11 +381,14 @@ impl Templating {
     let sources = self.template_sources(revision)?;
     let (environment, tail_marker) = {
       let mut cache = self.render_cache.lock().expect("the render cache mutex is not poisoned");
-      let reused =
-        cache.as_ref().is_some_and(|entry| Arc::ptr_eq(&entry.sources, &sources) && entry.globals == globals);
+      let reused = cache
+        .as_ref()
+        .is_some_and(|entry| Arc::ptr_eq(&entry.sources, &sources) && entry.globals == globals);
       if !reused {
         let marker = Arc::new(static_tail_marker());
-        let icons = self.icons_at_revision(revision).map_err(|error| RenderError::Icons(error.to_string()))?;
+        let icons = self
+          .icons_at_revision(revision)
+          .map_err(|error| RenderError::Icons(error.to_string()))?;
         *cache = Some(RenderCache {
           sources,
           globals: globals.clone(),
@@ -428,15 +446,23 @@ impl Templating {
 
   /// One static tail's served form: its template rendered with no context and stripped of its comments, once per
   /// watch revision.
-  fn static_tail(&self, environment: &Environment<'_>, path: &str, revision: u64) -> Result<Arc<String>, RenderError> {
+  fn static_tail(
+    &self,
+    environment: &Environment<'_>,
+    path: &str,
+    revision: u64,
+  ) -> Result<Arc<String>, RenderError> {
     {
       let kept = self.static_tails.lock().expect("the static tail mutex is not poisoned");
-      if let Some(entry) = kept.iter().find(|entry| entry.revision == revision && entry.path == path) {
+      if let Some(entry) =
+        kept.iter().find(|entry| entry.revision == revision && entry.path == path)
+      {
         return Ok(Arc::clone(&entry.html));
       }
     }
     let template = environment.get_template(path).map_err(RenderError::Template)?;
-    let rendered = template.render(Value::from_serialize(json!({}))).map_err(RenderError::Template)?;
+    let rendered =
+      template.render(Value::from_serialize(json!({}))).map_err(RenderError::Template)?;
     let html = Arc::new(crate::inlined_markup::without_comments(&rendered));
     let mut kept = self.static_tails.lock().expect("the static tail mutex is not poisoned");
     kept.retain(|entry| entry.revision == revision);
@@ -488,37 +514,51 @@ impl Templating {
       let source = loader(name)?;
       let Some(text) = source else { return Ok(None) };
       let text = match minify_inline_js {
-        Some(lookup) if name.ends_with(".js") => minified_inline_script::served(lookup, name, &text)?,
+        Some(lookup) if name.ends_with(".js") => {
+          minified_inline_script::served(lookup, name, &text)?
+        }
         _ => text,
       };
       Ok(Some(text))
     };
     let mut environment = jinja::environment(loader);
     let icon_renderer = Arc::clone(&icons);
-    environment.add_function("icon", move |key: String, size: u32, cls: Option<String>, attrs: Option<String>| {
-      let svg = icon_renderer
-        .svg(&key, size, cls.as_deref().unwrap_or(""), attrs.as_deref().unwrap_or(""))
-        .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
-      Ok(Value::from_safe_string(svg))
-    });
+    environment.add_function(
+      "icon",
+      move |key: String, size: u32, cls: Option<String>, attrs: Option<String>| {
+        let svg = icon_renderer
+          .svg(&key, size, cls.as_deref().unwrap_or(""), attrs.as_deref().unwrap_or(""))
+          .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
+        Ok(Value::from_safe_string(svg))
+      },
+    );
     environment.add_function("icon_script", move |keys: Option<Vec<String>>| {
-      let keys: Option<Vec<&str>> = keys.as_deref().map(|keys| keys.iter().map(String::as_str).collect());
-      let script =
-        icons.script(keys.as_deref()).map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
+      let keys: Option<Vec<&str>> =
+        keys.as_deref().map(|keys| keys.iter().map(String::as_str).collect());
+      let script = icons
+        .script(keys.as_deref())
+        .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
       Ok(Value::from_safe_string(script))
     });
     let web_root = self.web_root.clone();
     let packages = self.packages.clone();
     // A page part is a template source, so this environment lives only while every source holds its value. A part
     // added, removed or moved on disk rebuilds the environment and drops the cache with it.
-    let parts_cache: Arc<Mutex<HashMap<String, Vec<String>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let parts_cache: Arc<Mutex<HashMap<String, Vec<String>>>> =
+      Arc::new(Mutex::new(HashMap::new()));
     environment.add_function("page_parts", move |slot: String| {
-      if let Some(parts) = parts_cache.lock().expect("the page parts cache mutex is not poisoned").get(&slot) {
+      if let Some(parts) =
+        parts_cache.lock().expect("the page parts cache mutex is not poisoned").get(&slot)
+      {
         return Ok(parts.clone());
       }
-      let parts = pages::page_parts(&web_root, &packages, &slot)
-        .map_err(|message| Error::new(ErrorKind::InvalidOperation, format!("ValueError: {message}")))?;
-      parts_cache.lock().expect("the page parts cache mutex is not poisoned").insert(slot, parts.clone());
+      let parts = pages::page_parts(&web_root, &packages, &slot).map_err(|message| {
+        Error::new(ErrorKind::InvalidOperation, format!("ValueError: {message}"))
+      })?;
+      parts_cache
+        .lock()
+        .expect("the page parts cache mutex is not poisoned")
+        .insert(slot, parts.clone());
       Ok(parts)
     });
     for (name, value) in globals {
@@ -541,7 +581,10 @@ impl Templating {
 /// A tag that states any attribute beside `rel` and `href`, such as a media query or a disabled flag, stays a
 /// link. A URL outside the static tree also stays a link, and so does a file the loader cannot hold. Inlining any
 /// of them would change what the page means.
-fn inline_local_stylesheets(environment: &Environment<'_>, html: String) -> Result<String, RenderError> {
+fn inline_local_stylesheets(
+  environment: &Environment<'_>,
+  html: String,
+) -> Result<String, RenderError> {
   const LINK: &str = "<link";
   if !html.contains(LINK) {
     return Ok(html);
@@ -573,7 +616,10 @@ fn inline_local_stylesheets(environment: &Environment<'_>, html: String) -> Resu
 }
 
 /// The text of the stylesheet one `<link>` tag names, when the tag names a file under the served static tree.
-fn linked_stylesheet(environment: &Environment<'_>, tag: &str) -> Result<Option<String>, RenderError> {
+fn linked_stylesheet(
+  environment: &Environment<'_>,
+  tag: &str,
+) -> Result<Option<String>, RenderError> {
   let Some(attributes) = link_attributes(tag) else { return Ok(None) };
   let mut rel = None;
   let mut href = None;
@@ -587,7 +633,9 @@ fn linked_stylesheet(environment: &Environment<'_>, tag: &str) -> Result<Option<
   if rel != Some("stylesheet") {
     return Ok(None);
   }
-  let Some(path) = href.and_then(|url| url.strip_prefix(STATIC_URL_PREFIX)) else { return Ok(None) };
+  let Some(path) = href.and_then(|url| url.strip_prefix(STATIC_URL_PREFIX)) else {
+    return Ok(None);
+  };
   let path = path.split(['?', '#']).next().unwrap_or(path);
   match environment.get_template(path) {
     Ok(template) => Ok(Some(template.source().to_string())),
@@ -648,7 +696,10 @@ pub fn substitute_placeholders(
   let mut copied = 0;
   let mut cursor = 0;
   while let Some(at) = next_opener(&openers, &bytes[cursor..]).map(|at| cursor + at) {
-    match substitutions.iter().position(|(placeholder, _)| bytes[at..].starts_with(placeholder.as_bytes())) {
+    match substitutions
+      .iter()
+      .position(|(placeholder, _)| bytes[at..].starts_with(placeholder.as_bytes()))
+    {
       Some(index) => {
         found[index] = true;
         if !built {
@@ -665,7 +716,8 @@ pub fn substitute_placeholders(
   }
   if let Some(index) = found.iter().position(|found| !found) {
     let placeholder = substitutions[index].0;
-    let message = format!("{name}: the rendered page does not carry the placeholder {placeholder:?}");
+    let message =
+      format!("{name}: the rendered page does not carry the placeholder {placeholder:?}");
     return Err(RenderError::Template(Error::new(ErrorKind::InvalidOperation, message)));
   }
   if !built {
@@ -696,7 +748,8 @@ fn substitute_placeholders_one_at_a_time(
 ) -> Result<String, RenderError> {
   for (placeholder, text) in substitutions {
     if !html.contains(placeholder) {
-      let message = format!("{name}: the rendered page does not carry the placeholder {placeholder:?}");
+      let message =
+        format!("{name}: the rendered page does not carry the placeholder {placeholder:?}");
       return Err(RenderError::Template(Error::new(ErrorKind::InvalidOperation, message)));
     }
     html = html.replace(placeholder, text);
@@ -722,9 +775,13 @@ impl RenderError {
   /// The exception class the same failure raises, for the request log.
   pub fn kind(&self) -> &'static str {
     match self {
-      RenderError::DuplicateName(_) | RenderError::Global(_) | RenderError::Icons(_) => "ValueError",
+      RenderError::DuplicateName(_) | RenderError::Global(_) | RenderError::Icons(_) => {
+        "ValueError"
+      }
       RenderError::Source(_) => "OSError",
-      RenderError::Template(error) if error.kind() == ErrorKind::TemplateNotFound => "TemplateNotFound",
+      RenderError::Template(error) if error.kind() == ErrorKind::TemplateNotFound => {
+        "TemplateNotFound"
+      }
       RenderError::Template(error) if error.kind() == ErrorKind::UndefinedError => "UndefinedError",
       RenderError::Template(_) => "TemplateError",
     }
@@ -734,9 +791,9 @@ impl RenderError {
 impl Display for RenderError {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
-      RenderError::DuplicateName(message) | RenderError::Global(message) | RenderError::Icons(message) => {
-        formatter.write_str(message)
-      }
+      RenderError::DuplicateName(message)
+      | RenderError::Global(message)
+      | RenderError::Icons(message) => formatter.write_str(message),
       RenderError::Source(error) => write!(formatter, "{error}"),
       RenderError::Template(error) => write!(formatter, "{error:#}"),
     }
@@ -761,7 +818,12 @@ fn compressed_html(coding: CompressedEncoding, body: Bytes, tag: &str) -> Respon
 /// A recursive walk that applies no hidden-file or ignore-file filters.
 fn filesystem_walk(directory: &Path, follow_links: bool) -> WalkBuilder {
   let mut builder = WalkBuilder::new(directory);
-  builder.min_depth(Some(1)).follow_links(follow_links).hidden(false).standard_filters(false).parents(true);
+  builder
+    .min_depth(Some(1))
+    .follow_links(follow_links)
+    .hidden(false)
+    .standard_filters(false)
+    .parents(true);
   builder
 }
 
@@ -878,7 +940,11 @@ fn collect_html_names(directory: &Path, names: &mut Vec<String>) {
         continue;
       }
     };
-    let relative = entry.path().strip_prefix(directory).expect("a walk yields paths under its root").to_path_buf();
+    let relative = entry
+      .path()
+      .strip_prefix(directory)
+      .expect("a walk yields paths under its root")
+      .to_path_buf();
     let rel = relative.to_string_lossy().into_owned();
     if rel.ends_with(".html") {
       names.push(rel);

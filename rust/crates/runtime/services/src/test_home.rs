@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
-use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig, ConfigError};
+use charliebot_core::config::{
+  CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig, ConfigError,
+};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
 use charliebot_core::hot_reload::HotReload;
@@ -36,7 +38,12 @@ pub fn features_over(home: &Path, hooks: Arc<RuntimeHooks>) -> Arc<FeatureContex
 
 /// The feature context over `home`, with the checkout at `repo_root` and the agent base environment `agent_env`. The
 /// config reloads from the home's config file.
-pub fn features_at(home: &Path, repo_root: &Path, agent_env: Env, hooks: Arc<RuntimeHooks>) -> Arc<FeatureContext> {
+pub fn features_at(
+  home: &Path,
+  repo_root: &Path,
+  agent_env: Env,
+  hooks: Arc<RuntimeHooks>,
+) -> Arc<FeatureContext> {
   let cfg = hooks.load_config(home).expect("the synthetic config loads");
   let reload_hooks = Arc::clone(&hooks);
   let reload_home = home.to_path_buf();
@@ -86,7 +93,11 @@ pub fn features_with_reload(
 }
 
 /// The feature context over `store`, which the caller opened over `home`. The config reloads the config the store holds.
-pub fn features_over_store(home: &Path, store: Arc<Store>, hooks: Arc<RuntimeHooks>) -> Arc<FeatureContext> {
+pub fn features_over_store(
+  home: &Path,
+  store: Arc<Store>,
+  hooks: Arc<RuntimeHooks>,
+) -> Arc<FeatureContext> {
   let served = store.config().clone();
   let reload: ConfigLoader = Box::new(move || Ok(served.clone()));
   assemble_over_store(home, home, Env::new(), hooks, store, reload)
@@ -100,7 +111,8 @@ fn assemble(
   cfg: CharlieBotConfig,
   reload: ConfigLoader,
 ) -> Arc<FeatureContext> {
-  let store = Store::new(cfg, hooks.metadata_slots(), hooks.store_hooks()).expect("the synthetic store opens");
+  let store = Store::new(cfg, hooks.metadata_slots(), hooks.store_hooks())
+    .expect("the synthetic store opens");
   assemble_over_store(home, repo_root, agent_env, hooks, Arc::new(store), reload)
 }
 
@@ -112,16 +124,19 @@ fn assemble_over_store(
   store: Arc<Store>,
   reload: ConfigLoader,
 ) -> Arc<FeatureContext> {
-  let config = Arc::new(HotReload::new(home.join(CONFIG_FILENAME), CONFIG_RELOAD_FAILED_EVENT, reload));
+  let config =
+    Arc::new(HotReload::new(home.join(CONFIG_FILENAME), CONFIG_RELOAD_FAILED_EVENT, reload));
   let credentials_home = home.to_path_buf();
   let credentials = Arc::new(HotReload::new(
     home.join(CREDENTIALS_FILENAME),
     CREDENTIALS_RELOAD_FAILED_EVENT,
     Box::new(move || load_credentials(&credentials_home)),
   ));
-  let repo = RepoRoot::new(Some(repo_root.as_os_str().to_owned())).expect("the synthetic checkout is a path");
+  let repo = RepoRoot::new(Some(repo_root.as_os_str().to_owned()))
+    .expect("the synthetic checkout is a path");
   let templating = Arc::new(Templating::new(repo_root, repo_root, hooks.page_packages(), None));
   let agent_base = Arc::new(AgentBaseEnvironment { values: agent_env });
-  let services = RuntimeServices::new(Arc::new(repo), templating, agent_base, StartupStop::default());
+  let services =
+    RuntimeServices::new(Arc::new(repo), templating, agent_base, StartupStop::default());
   Arc::new(FeatureContext::new(config, credentials, store, hooks, services))
 }

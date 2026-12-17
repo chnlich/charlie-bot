@@ -66,18 +66,24 @@ impl Icons {
   pub fn load(served_root: &Path) -> Result<Icons, IconError> {
     let icon_root = served_root.join("web/static/icons");
     let license_path = icon_root.join("LICENSE");
-    fs::read(&license_path)
-      .map_err(|error| IconError::new(format!("read icon license {}: {error}", license_path.display())))?;
+    fs::read(&license_path).map_err(|error| {
+      IconError::new(format!("read icon license {}: {error}", license_path.display()))
+    })?;
 
     let table_path = icon_root.join("icons.json");
-    let table = fs::read_to_string(&table_path)
-      .map_err(|error| IconError::new(format!("read icon table {}: {error}", table_path.display())))?;
-    let definitions: BTreeMap<String, Definition> = serde_json::from_str(&table)
-      .map_err(|error| IconError::new(format!("parse icon table {}: {error}", table_path.display())))?;
+    let table = fs::read_to_string(&table_path).map_err(|error| {
+      IconError::new(format!("read icon table {}: {error}", table_path.display()))
+    })?;
+    let definitions: BTreeMap<String, Definition> =
+      serde_json::from_str(&table).map_err(|error| {
+        IconError::new(format!("parse icon table {}: {error}", table_path.display()))
+      })?;
 
     let mut combinations = HashMap::new();
     for (key, definition) in &definitions {
-      if let Some(previous) = combinations.insert((definition.lucide.as_str(), definition.fill), key.as_str()) {
+      if let Some(previous) =
+        combinations.insert((definition.lucide.as_str(), definition.fill), key.as_str())
+      {
         return Err(IconError::new(format!(
           "icon meanings '{previous}' and '{key}' share the same (lucide, fill) combination ({}, {})",
           definition.lucide, definition.fill
@@ -87,10 +93,11 @@ impl Icons {
 
     let lucide_dir = icon_root.join("lucide");
     let mut files = BTreeMap::new();
-    for entry in fs::read_dir(&lucide_dir)
-      .map_err(|error| IconError::new(format!("read Lucide directory {}: {error}", lucide_dir.display())))?
-    {
-      let entry = entry.map_err(|error| IconError::new(format!("read Lucide directory entry: {error}")))?;
+    for entry in fs::read_dir(&lucide_dir).map_err(|error| {
+      IconError::new(format!("read Lucide directory {}: {error}", lucide_dir.display()))
+    })? {
+      let entry =
+        entry.map_err(|error| IconError::new(format!("read Lucide directory entry: {error}")))?;
       let path = entry.path();
       if path.extension().is_none_or(|extension| extension != "svg") {
         continue;
@@ -102,12 +109,13 @@ impl Icons {
         .to_string();
       let source = fs::read_to_string(&path)
         .map_err(|error| IconError::new(format!("read Lucide SVG {}: {error}", path.display())))?;
-      if !source
-        .lines()
-        .next()
-        .is_some_and(|line| line.starts_with("<!-- @license lucide-static ") && line.ends_with(" - ISC -->"))
-      {
-        return Err(IconError::new(format!("Lucide SVG {} is missing its ISC license header", path.display())));
+      if !source.lines().next().is_some_and(|line| {
+        line.starts_with("<!-- @license lucide-static ") && line.ends_with(" - ISC -->")
+      }) {
+        return Err(IconError::new(format!(
+          "Lucide SVG {} is missing its ISC license header",
+          path.display()
+        )));
       }
       let shapes = svg_children(&source, &path)?;
       if files.insert(name.clone(), shapes).is_some() {
@@ -119,10 +127,16 @@ impl Icons {
     let mut entries = BTreeMap::new();
     for (key, definition) in definitions {
       let shapes = files.get(&definition.lucide).ok_or_else(|| {
-        IconError::new(format!("icon meaning '{key}' names missing Lucide SVG '{}.svg'", definition.lucide))
+        IconError::new(format!(
+          "icon meaning '{key}' names missing Lucide SVG '{}.svg'",
+          definition.lucide
+        ))
       })?;
       used.insert(definition.lucide.clone());
-      entries.insert(key, Icon { lucide: definition.lucide, fill: definition.fill, shapes: shapes.clone() });
+      entries.insert(
+        key,
+        Icon { lucide: definition.lucide, fill: definition.fill, shapes: shapes.clone() },
+      );
     }
     if let Some(name) = files.keys().find(|name| !used.contains(*name)) {
       return Err(IconError::new(format!("Lucide SVG '{name}.svg' is not used by icons.json")));
@@ -165,9 +179,14 @@ impl Icons {
       if index > 0 {
         script.push(',');
       }
-      let key = serde_json::to_string(key).map_err(|error| IconError::new(format!("encode icon key: {error}")))?;
-      let value = serde_json::to_string(&ScriptIcon { lucide: &icon.lucide, fill: icon.fill, shapes: &icon.shapes })
-        .map_err(|error| IconError::new(format!("encode icon script entry: {error}")))?;
+      let key = serde_json::to_string(key)
+        .map_err(|error| IconError::new(format!("encode icon key: {error}")))?;
+      let value = serde_json::to_string(&ScriptIcon {
+        lucide: &icon.lucide,
+        fill: icon.fill,
+        shapes: &icon.shapes,
+      })
+      .map_err(|error| IconError::new(format!("encode icon script entry: {error}")))?;
       write!(&mut script, "{key}:{value}").expect("writing to a String succeeds");
     }
     script.push_str("};\n");
@@ -175,25 +194,28 @@ impl Icons {
   }
 
   fn entry(&self, key: &str) -> Result<&Icon, IconError> {
-    self
-      .entries
-      .get(key)
-      .ok_or_else(|| IconError::new(format!("unknown icon key '{key}' in web/static/icons/icons.json")))
+    self.entries.get(key).ok_or_else(|| {
+      IconError::new(format!("unknown icon key '{key}' in web/static/icons/icons.json"))
+    })
   }
 }
 
 fn svg_children(source: &str, path: &Path) -> Result<String, IconError> {
-  let open =
-    source.find("<svg").ok_or_else(|| IconError::new(format!("Lucide SVG has no <svg> root: {}", path.display())))?;
-  let content_start = source[open..]
-    .find('>')
-    .map(|offset| open + offset + 1)
-    .ok_or_else(|| IconError::new(format!("Lucide SVG has an unfinished <svg> root: {}", path.display())))?;
+  let open = source
+    .find("<svg")
+    .ok_or_else(|| IconError::new(format!("Lucide SVG has no <svg> root: {}", path.display())))?;
+  let content_start =
+    source[open..].find('>').map(|offset| open + offset + 1).ok_or_else(|| {
+      IconError::new(format!("Lucide SVG has an unfinished <svg> root: {}", path.display()))
+    })?;
   let content_end = source
     .rfind("</svg>")
     .ok_or_else(|| IconError::new(format!("Lucide SVG has no </svg> root: {}", path.display())))?;
   if content_end < content_start || !source[content_end + "</svg>".len()..].trim().is_empty() {
-    return Err(IconError::new(format!("Lucide SVG has malformed root content: {}", path.display())));
+    return Err(IconError::new(format!(
+      "Lucide SVG has malformed root content: {}",
+      path.display()
+    )));
   }
   Ok(source[content_start..content_end].to_string())
 }
@@ -204,7 +226,8 @@ pub(crate) fn write_minimal_icon_tree(repo_root: &Path) {
   let icon_root = repo_root.join("web/static/icons");
   fs::create_dir_all(icon_root.join("lucide")).expect("create the test icon directory");
   fs::write(icon_root.join("LICENSE"), "ISC\n").expect("write the test icon license");
-  fs::write(icon_root.join("icons.json"), r#"{"close":{"lucide":"x"}}"#).expect("write the test icon table");
+  fs::write(icon_root.join("icons.json"), r#"{"close":{"lucide":"x"}}"#)
+    .expect("write the test icon table");
   fs::write(
     icon_root.join("lucide/x.svg"),
     "<!-- @license lucide-static v1.76.0 - ISC -->\n<svg viewBox=\"0 0 24 24\"><path d=\"M18 6 6 18\"/></svg>\n",
@@ -264,7 +287,8 @@ mod tests {
     let mut count = 0;
     for key in icons.keys() {
       let svg = icons.svg(key, 16, "", "").unwrap();
-      let document = Document::parse(&svg).unwrap_or_else(|error| panic!("icon '{key}' is not valid XML: {error}"));
+      let document = Document::parse(&svg)
+        .unwrap_or_else(|error| panic!("icon '{key}' is not valid XML: {error}"));
       assert_eq!(document.root_element().tag_name().name(), "svg", "icon '{key}' has an SVG root");
       count += 1;
     }
@@ -303,7 +327,11 @@ mod tests {
   #[test]
   fn an_unused_svg_fails_validation_with_its_name() {
     let root = fixture_root();
-    write_table(root.path(), r#"{"dot":{"lucide":"circle"}}"#, &[("circle", CIRCLE_SVG), ("unused", CIRCLE_SVG)]);
+    write_table(
+      root.path(),
+      r#"{"dot":{"lucide":"circle"}}"#,
+      &[("circle", CIRCLE_SVG), ("unused", CIRCLE_SVG)],
+    );
     let error = Icons::load(root.path()).unwrap_err();
     assert!(error.to_string().contains("unused.svg"));
   }

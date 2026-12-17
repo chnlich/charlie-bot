@@ -25,7 +25,9 @@ impl MemberFailure {
   pub fn availability_reason(self) -> Option<&'static str> {
     match self {
       Self::Quota => Some(charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR),
-      Self::AccessRefused | Self::PolicyRefused => Some(charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED),
+      Self::AccessRefused | Self::PolicyRefused => {
+        Some(charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED)
+      }
       Self::TokenShort | Self::Other => None,
     }
   }

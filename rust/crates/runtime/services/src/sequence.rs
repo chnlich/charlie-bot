@@ -13,7 +13,9 @@ use std::sync::Arc;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
-use charliebot_store::{ChatEvent, ControlGuard, RunRecord, SharedChatEvent, StopRequest, Store, StoreResult};
+use charliebot_store::{
+  ChatEvent, ControlGuard, RunRecord, SharedChatEvent, StopRequest, Store, StoreResult,
+};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
@@ -37,7 +39,11 @@ pub struct QuotaFailure {
 pub trait SequenceBinding: Send + Sync {
   fn name(&self) -> &str;
   /// The reason a backend switch of the node to `backend` is refused, or `None` when the switch may proceed.
-  fn backend_refusal(&self, cfg: &CharlieBotConfig, backend: &str) -> anyhow::Result<Option<String>>;
+  fn backend_refusal(
+    &self,
+    cfg: &CharlieBotConfig,
+    backend: &str,
+  ) -> anyhow::Result<Option<String>>;
   /// The node's wake duties, which return an optional turn-input prefix.
   fn on_wake<'a>(
     &'a self,
@@ -65,7 +71,11 @@ pub trait SequenceController: Send + Sync {
   fn sequence_kind(&self) -> &'static str;
 
   /// Redrive the sequence that owns a durable run reference.
-  fn redrive<'a>(&'a self, session_id: &'a str, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>>;
+  fn redrive<'a>(
+    &'a self,
+    session_id: &'a str,
+    tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// Compose one sequence run's task and input context.
   fn launch_context<'a>(
@@ -94,12 +104,19 @@ pub trait SequenceController: Send + Sync {
   ) -> BoxFuture<'a, anyhow::Result<bool>>;
 
   /// Reconcile sequence state before ordinary run recovery.
-  fn reconcile_interrupted<'a>(&'a self, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>>;
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// The stop that a run of this sequence takes at its launch decision when the sequence has ended, or `None` when the
   /// run may launch. Each launch decision reads it, a fresh launch and a held run's start alike, so a run held while its
   /// sequence ended ends instead of starting. The default is for a sequence that never ends its runs this way.
-  fn ended_run_stop(&self, _cfg: &CharlieBotConfig, _run: &RunRecord) -> anyhow::Result<Option<EndedRunStop>> {
+  fn ended_run_stop(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _run: &RunRecord,
+  ) -> anyhow::Result<Option<EndedRunStop>> {
     Ok(None)
   }
 
@@ -125,7 +142,11 @@ pub trait SequenceController: Send + Sync {
   ///
   /// The map is an overlay on the row writer's defaults, so an omitted session renders the same row as one whose
   /// entry repeats those defaults.
-  fn listing_fields(&self, session_ids: &[String], now: UtcDateTime) -> HashMap<String, Map<String, Value>>;
+  fn listing_fields(
+    &self,
+    session_ids: &[String],
+    now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>>;
 
   /// The sessions [`listing_fields`](Self::listing_fields) can give an entry for, or `None` when it cannot name them.
   ///
@@ -141,7 +162,11 @@ pub trait SequenceController: Send + Sync {
   /// A controller that loads a snapshot to answer either reads that snapshot once here, so a page request that walks
   /// the listing does not reread it for the same answer. The default reads the two separately. `rows` names the
   /// listing's rows for a controller whose [`bound_session_ids`](Self::bound_session_ids) answers `None`.
-  fn listing_bound_and_fields(&self, rows: &[Arc<SessionMetadata>], now: UtcDateTime) -> ListingContribution {
+  fn listing_bound_and_fields(
+    &self,
+    rows: &[Arc<SessionMetadata>],
+    now: UtcDateTime,
+  ) -> ListingContribution {
     let bound = self.bound_session_ids();
     let ids = match &bound {
       Some(ids) => ids.clone(),
@@ -159,7 +184,11 @@ pub trait SequenceController: Send + Sync {
   }
 
   /// The move of every binding of `source` onto `new`, the node that replaced it. `true` when a binding moved.
-  fn move_bindings<'a>(&'a self, _source: &'a str, _new: &'a str) -> BoxFuture<'a, anyhow::Result<bool>> {
+  fn move_bindings<'a>(
+    &'a self,
+    _source: &'a str,
+    _new: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async { Ok(false) })
   }
 }
@@ -219,7 +248,8 @@ pub trait SequenceDispatch: Send + Sync {
 
   fn dispatch_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<()>>;
 
-  fn report_source_event(&self, child_session_id: &str, child_kind: &str) -> StoreResult<ChatEvent>;
+  fn report_source_event(&self, child_session_id: &str, child_kind: &str)
+  -> StoreResult<ChatEvent>;
 
   #[allow(clippy::too_many_arguments)]
   fn deliver_child_report_locked<'a>(
@@ -243,7 +273,11 @@ pub trait SequenceDispatch: Send + Sync {
     recipient: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<(ChatEvent, bool)>>;
 
-  fn wake_parent<'a>(&'a self, parent_id: &'a str, report: ChatEvent) -> BoxFuture<'a, StoreResult<bool>>;
+  fn wake_parent<'a>(
+    &'a self,
+    parent_id: &'a str,
+    report: ChatEvent,
+  ) -> BoxFuture<'a, StoreResult<bool>>;
 }
 
 /// A restore's result: the restored ids, topmost first, and one
@@ -322,7 +356,10 @@ pub struct SequenceTreeRuntime {
 pub trait SequenceTree: Send + Sync {
   fn startup_stop(&self) -> StartupStop;
 
-  fn load_meta<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Option<SessionMetadata>>>;
+  fn load_meta<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<Option<SessionMetadata>>>;
 
   fn task_state(&self, session_id: &str) -> StoreResult<String>;
 
@@ -334,7 +371,11 @@ pub trait SequenceTree: Send + Sync {
 
   fn read_run_sync(&self, session_id: &str, run_id: &str) -> StoreResult<Option<RunRecord>>;
 
-  fn get_run<'a>(&'a self, session_id: &'a str, run_id: &'a str) -> BoxFuture<'a, StoreResult<Option<RunRecord>>>;
+  fn get_run<'a>(
+    &'a self,
+    session_id: &'a str,
+    run_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<Option<RunRecord>>>;
 
   fn list_run_records_sync(&self, session_id: &str) -> StoreResult<Vec<RunRecord>>;
 
@@ -410,7 +451,10 @@ impl SequenceTree for StoreSequenceTree {
     self.runtime.startup_stop.clone()
   }
 
-  fn load_meta<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, StoreResult<Option<SessionMetadata>>> {
+  fn load_meta<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<Option<SessionMetadata>>> {
     Box::pin(async move { self.store.load_meta(session_id).await })
   }
 
@@ -434,7 +478,11 @@ impl SequenceTree for StoreSequenceTree {
     self.store.read_run_sync(session_id, run_id)
   }
 
-  fn get_run<'a>(&'a self, session_id: &'a str, run_id: &'a str) -> BoxFuture<'a, StoreResult<Option<RunRecord>>> {
+  fn get_run<'a>(
+    &'a self,
+    session_id: &'a str,
+    run_id: &'a str,
+  ) -> BoxFuture<'a, StoreResult<Option<RunRecord>>> {
     Box::pin(async move { self.store.read_run_sync(session_id, run_id) })
   }
 
@@ -494,9 +542,9 @@ impl SequenceTree for StoreSequenceTree {
     owner: &'a str,
     values: Map<String, Value>,
   ) -> BoxFuture<'a, StoreResult<()>> {
-    Box::pin(
-      async move { self.store.update_task_slot_fields_locked(guard, session_id, owner, values).await.map(|_| ()) },
-    )
+    Box::pin(async move {
+      self.store.update_task_slot_fields_locked(guard, session_id, owner, values).await.map(|_| ())
+    })
   }
 
   fn request_stop<'a>(
@@ -542,7 +590,8 @@ mod tests {
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use charliebot_store::{
     AccountLabelKeeper, AnchorFieldReconciler, CreateTask, RunKind, RunRecord, SequenceArchiveHook,
-    SequenceBindingMover, SequenceListingFields, StoreError, StoreHookFuture, StoreHooks, TaskCaller,
+    SequenceBindingMover, SequenceListingFields, StoreError, StoreHookFuture, StoreHooks,
+    TaskCaller,
   };
   use serde_json::{Map, Value};
 
@@ -551,7 +600,11 @@ mod tests {
   struct TestAccountLabels;
 
   impl AccountLabelKeeper for TestAccountLabels {
-    fn record_account_label(&self, _meta: &mut SessionMetadata, _label: Option<&str>) -> Result<bool, StoreError> {
+    fn record_account_label(
+      &self,
+      _meta: &mut SessionMetadata,
+      _label: Option<&str>,
+    ) -> Result<bool, StoreError> {
       Ok(false)
     }
 
@@ -563,7 +616,11 @@ mod tests {
   struct TestAnchorReconciler;
 
   impl AnchorFieldReconciler for TestAnchorReconciler {
-    fn reconcile(&self, _disk: &SessionMetadata, _attempted: &mut SessionMetadata) -> Result<(), StoreError> {
+    fn reconcile(
+      &self,
+      _disk: &SessionMetadata,
+      _attempted: &mut SessionMetadata,
+    ) -> Result<(), StoreError> {
       Ok(())
     }
   }
@@ -583,7 +640,10 @@ mod tests {
       Ok(HashMap::new())
     }
 
-    fn sequence_subtree_roots(&self, _metas: &[Arc<SessionMetadata>]) -> StoreResult<HashMap<String, String>> {
+    fn sequence_subtree_roots(
+      &self,
+      _metas: &[Arc<SessionMetadata>],
+    ) -> StoreResult<HashMap<String, String>> {
       Ok(HashMap::new())
     }
 
@@ -625,7 +685,11 @@ mod tests {
       Box::pin(async { Err(StoreError::new("dispatch test seam was called")) })
     }
 
-    fn report_source_event(&self, _child_session_id: &str, _child_kind: &str) -> StoreResult<ChatEvent> {
+    fn report_source_event(
+      &self,
+      _child_session_id: &str,
+      _child_kind: &str,
+    ) -> StoreResult<ChatEvent> {
       Err(StoreError::new("dispatch test seam was called"))
     }
 
@@ -654,7 +718,11 @@ mod tests {
       Box::pin(async { Err(StoreError::new("dispatch test seam was called")) })
     }
 
-    fn wake_parent<'a>(&'a self, _parent_id: &'a str, _report: ChatEvent) -> BoxFuture<'a, StoreResult<bool>> {
+    fn wake_parent<'a>(
+      &'a self,
+      _parent_id: &'a str,
+      _report: ChatEvent,
+    ) -> BoxFuture<'a, StoreResult<bool>> {
       Box::pin(async { Err(StoreError::new("dispatch test seam was called")) })
     }
   }
@@ -738,7 +806,11 @@ mod tests {
       "synthetic"
     }
 
-    fn redrive<'a>(&'a self, session_id: &'a str, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn redrive<'a>(
+      &'a self,
+      session_id: &'a str,
+      tree: &'a dyn SequenceTree,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
       Box::pin(async move {
         assert_eq!(tree.task_state(session_id)?, "open");
         assert!(tree.load_meta(session_id).await?.is_some());
@@ -789,7 +861,10 @@ mod tests {
       })
     }
 
-    fn reconcile_interrupted<'a>(&'a self, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn reconcile_interrupted<'a>(
+      &'a self,
+      tree: &'a dyn SequenceTree,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
       Box::pin(async move {
         let _guard = tree.control_lock().await;
         assert!(!tree.load_events_sync(&self.session_id)?.is_empty());
@@ -806,7 +881,11 @@ mod tests {
       false
     }
 
-    fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+    fn listing_fields(
+      &self,
+      _session_ids: &[String],
+      _now: UtcDateTime,
+    ) -> HashMap<String, Map<String, Value>> {
       HashMap::new()
     }
 
@@ -821,7 +900,11 @@ mod tests {
   }
 
   fn naming_controller(bound: Option<Vec<String>>) -> Arc<dyn SequenceController> {
-    Arc::new(TestController { session_id: "sequence-node".to_string(), calls: controller_calls(), bound })
+    Arc::new(TestController {
+      session_id: "sequence-node".to_string(),
+      calls: controller_calls(),
+      bound,
+    })
   }
 
   #[test]
@@ -847,12 +930,18 @@ mod tests {
   #[tokio::test]
   async fn controller_drives_every_run_method_over_store_sequence_tree() {
     controller_calls().lock().unwrap().clear();
-    let controller: Arc<dyn SequenceController> =
-      Arc::new(TestController { session_id: "sequence-node".to_string(), calls: controller_calls(), bound: None });
+    let controller: Arc<dyn SequenceController> = Arc::new(TestController {
+      session_id: "sequence-node".to_string(),
+      calls: controller_calls(),
+      bound: None,
+    });
 
     let home = tempfile::tempdir().unwrap();
-    let cfg =
-      charliebot_core::config::load_config(home.path(), &charliebot_core::config::ConfigSchema::default()).unwrap();
+    let cfg = charliebot_core::config::load_config(
+      home.path(),
+      &charliebot_core::config::ConfigSchema::default(),
+    )
+    .unwrap();
     let hooks = Arc::new(TestSequenceHooks);
     let store = Arc::new(
       Store::new(
@@ -945,7 +1034,10 @@ mod tests {
     assert_eq!(reads_after_first_facts, reads_before_facts + 1);
     assert_eq!(tree_store.history_work().file_reads, reads_after_first_facts);
     controller.redrive(session_id, &tree).await.unwrap();
-    assert_eq!(controller.launch_context(&meta, &run, "launch").await.unwrap().as_deref(), Some("sequence-run:launch"));
+    assert_eq!(
+      controller.launch_context(&meta, &run, "launch").await.unwrap().as_deref(),
+      Some("sequence-run:launch")
+    );
     controller.after_run(session_id, &run, None, &tree).await.unwrap();
     assert!(controller.recover_run(session_id, &run, Some("success"), &tree).await.unwrap());
     controller.reconcile_interrupted(&tree).await.unwrap();

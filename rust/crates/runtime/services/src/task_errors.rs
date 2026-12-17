@@ -15,9 +15,15 @@ pub fn task_http_error(error: StoreError) -> Response {
     StoreError::Archived(_) | StoreError::ArchivedRefusal(_) => {
       responses::json(StatusCode::CONFLICT, &serde_json::json!({ "detail": message }))
     }
-    StoreError::Invalid(_) => responses::json(StatusCode::BAD_REQUEST, &serde_json::json!({ "detail": message })),
-    StoreError::NotFound(_) => responses::json(StatusCode::NOT_FOUND, &serde_json::json!({ "detail": message })),
-    StoreError::Forbidden(_) => responses::json(StatusCode::FORBIDDEN, &serde_json::json!({ "detail": message })),
+    StoreError::Invalid(_) => {
+      responses::json(StatusCode::BAD_REQUEST, &serde_json::json!({ "detail": message }))
+    }
+    StoreError::NotFound(_) => {
+      responses::json(StatusCode::NOT_FOUND, &serde_json::json!({ "detail": message }))
+    }
+    StoreError::Forbidden(_) => {
+      responses::json(StatusCode::FORBIDDEN, &serde_json::json!({ "detail": message }))
+    }
     StoreError::Conflict(blockers) => responses::json(
       StatusCode::CONFLICT,
       &serde_json::json!({ "detail": { "message": message, "blockers": blockers } }),
@@ -163,7 +169,9 @@ mod tests {
 
   #[tokio::test]
   async fn a_history_read_failure_answers_under_its_own_kind_and_the_same_body() {
-    let response = store_error(StoreError::HistoryRead("synthetic archive does not cover archive_offset".into()));
+    let response = store_error(StoreError::HistoryRead(
+      "synthetic archive does not cover archive_offset".into(),
+    ));
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let failure = response.extensions().get::<Failure>().unwrap();
     assert_eq!(failure.kind, "HistoryRead");

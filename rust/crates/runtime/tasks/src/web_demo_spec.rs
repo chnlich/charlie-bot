@@ -5,9 +5,9 @@
 //! a reviewed fix that reaches that refusal ends blocked after its review run. Dispatch states the same requirement for
 //! the spec: an implement task with a repository whose path sections (Source Files, Required Behavior, Acceptance Tests
 //! or Reviewer Checklist) name a `web/` path or a path that `protected::counts_as_web` marks names its demo. A build
-//! output under `web/` that git ignores, such as `web/target/`, is no part of a change and names no demo. The `Demo:`
-//! line is read by the land check's own reading (`web_screenshots::demo_names`), so a line that dispatch accepts has
-//! the form that the land check reads.
+//! output under `web/` that git ignores and the checkout does not track, such as `web/target/`, is no part of a change
+//! and names no demo. The `Demo:` line is read by the land check's own reading (`web_screenshots::demo_names`), so a
+//! line that dispatch accepts has the form that the land check reads.
 
 use std::path::Path;
 
@@ -78,16 +78,40 @@ fn web_repo_path(word: &str) -> Option<&str> {
   (!rest.is_empty()).then_some(path)
 }
 
-/// Whether `path` is a build output: a path under the web directory that git ignores. A protected path outside the web
-/// directory is never one, so it still names its demo.
+/// Whether `path` is a build output: a path under the web directory that git ignores and the checkout does not track. A
+/// protected path outside the web directory is never one, so it still names its demo.
 fn is_build_output(repo: &Path, path: &str) -> Result<bool, String> {
   let under_web_dir = path.strip_prefix(WEB_DIR_NAME).is_some_and(|rest| rest.starts_with('/'));
-  Ok(under_web_dir && is_ignored(repo, path)?)
+  Ok(under_web_dir && !is_tracked(repo, path)? && is_ignored(repo, path)?)
 }
 
-/// Whether git ignores the path in `repo`. `git check-ignore` exits 0 for an ignored path and 1 for a path it does not
-/// ignore, and a tracked path reads as not ignored, so a file in the diff is never skipped. Any other exit is an error.
+/// Whether the index of `repo` tracks the path, as a file or as a directory with tracked files in it. A trailing slash
+/// is shed first, because `git ls-files` matches no file under a name with a trailing slash.
+fn is_tracked(repo: &Path, path: &str) -> Result<bool, String> {
+  let name = path.trim_end_matches('/');
+  let output = charliebot_core::git::output(repo, &["ls-files", "-z", "--", name], &[])
+    .map_err(|error| format!("run git ls-files in {}: {error}", repo.display()))?;
+  if !output.status.success() {
+    return Err(format!(
+      "git ls-files {name} in {} failed: {}",
+      repo.display(),
+      String::from_utf8_lossy(&output.stderr).trim_end()
+    ));
+  }
+  Ok(!output.stdout.is_empty())
+}
+
+/// Whether git ignores the path in `repo`, judged as a file and as a directory. Git judges a path without a trailing
+/// slash as a directory only when the checkout holds it, so a build directory absent from a fresh checkout, such as
+/// `web/target`, reads as a file that the directory pattern `web/target/` does not match.
 fn is_ignored(repo: &Path, path: &str) -> Result<bool, String> {
+  let name = path.trim_end_matches('/');
+  Ok(check_ignore(repo, name)? || check_ignore(repo, &format!("{name}/"))?)
+}
+
+/// Whether git ignores `path` as given. `git check-ignore` exits 0 for an ignored path and 1 for a path it does not
+/// ignore. Any other exit is an error.
+fn check_ignore(repo: &Path, path: &str) -> Result<bool, String> {
   let output = charliebot_core::git::output(repo, &["check-ignore", "-q", "--", path], &[])
     .map_err(|error| format!("run git check-ignore in {}: {error}", repo.display()))?;
   match output.status.code() {
@@ -142,6 +166,15 @@ mod tests {
     repo_ignoring("web/target/\n")
   }
 
+  /// Writes `file` in `repo` and stages it past the ignore rules, so that the index tracks it as a checkout does.
+  fn track(repo: &Path, file: &str) {
+    let path = repo.join(file);
+    std::fs::create_dir_all(path.parent().expect("a file has a parent directory")).expect("the directory is created");
+    std::fs::write(&path, "tracked\n").expect("the file is written");
+    let add = charliebot_core::git::output(repo, &["add", "-f", "--", file], &[]).expect("git runs");
+    assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+  }
+
   #[test]
   fn a_web_path_without_a_demo_is_refused_and_the_message_names_the_demo_line() {
     let repo = repo_ignoring_web_build();
@@ -193,6 +226,36 @@ mod tests {
     let build_output = "## Goal\nKeep the Status suite green.\n\n## Acceptance Tests\n\
       - The suite's report is `web/target/node-test/junit.xml`.\n";
     assert_eq!(refuse_unnamed_web_demo(build_output, Some(TaskType::Implement), Some(repo.path())), Ok(()));
+  }
+
+  #[test]
+  fn a_build_directory_named_without_a_trailing_slash_names_no_demo() {
+    let repo = repo_ignoring_web_build();
+    let spec = "## Goal\nClean the web build output.\n\n## Required Behavior\n\
+      - The remote-run clean removes `web/target`.\n\n\
+      ## Acceptance Tests\n- The clean leaves the sources as they were.\n";
+    assert_eq!(refuse_unnamed_web_demo(spec, Some(TaskType::Implement), Some(repo.path())), Ok(()));
+  }
+
+  #[test]
+  fn a_web_source_directory_named_without_a_trailing_slash_still_needs_its_demo() {
+    let repo = repo_ignoring_web_build();
+    let spec = WEB_NO_DEMO.replace("`web/static/js/chat/status-panel.js`", "`web/static/js/chat`");
+    let refusal = refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path()))
+      .expect_err("a web source directory with no demo is refused");
+    assert!(refusal.contains("'web/static/js/chat'"), "{refusal}");
+  }
+
+  #[test]
+  fn a_tracked_web_file_that_an_ignore_rule_matches_still_needs_its_demo_with_or_without_a_slash() {
+    let repo = repo_ignoring("web/target/\n*.min.js\n");
+    track(repo.path(), "web/static/js/lib.min.js");
+    for path in ["web/static/js/lib.min.js", "web/static/js/lib.min.js/"] {
+      let spec = WEB_NO_DEMO.replace("`web/static/js/chat/status-panel.js`", &format!("`{path}`"));
+      let refusal = refuse_unnamed_web_demo(&spec, Some(TaskType::Implement), Some(repo.path()))
+        .expect_err("a tracked web path is refused whether or not an ignore rule matches it");
+      assert!(refusal.contains(path), "{refusal}");
+    }
   }
 
   #[test]

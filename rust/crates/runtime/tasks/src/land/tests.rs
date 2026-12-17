@@ -3,7 +3,8 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
-  Expectation, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, read_check_runs, workflow_jobs,
+  Expectation, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, newest_pull_request_runs,
+  read_check_runs, workflow_jobs,
 };
 use super::delivery::ignored_note;
 use super::expectation::parse_required_checks;
@@ -227,6 +228,7 @@ fn node_job_run() -> ObservedRun {
     jobs_url: Some("https://api.github.com/repos/chnlich/charlie-bot/actions/runs/49529210456/jobs".to_string()),
     queued: false,
     started_at: None,
+    rerun: false,
     id: 152488760325,
   }
 }
@@ -482,6 +484,7 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
     jobs_url: None,
     queued: false,
     started_at: None,
+    rerun: false,
     id: 0,
   };
   // After a merge each required check waits for its push run, and the push run that is missing is named. A pull_request
@@ -512,6 +515,7 @@ fn main_red_checks_ignore_jobs_that_only_run_on_pull_requests() {
     jobs_url: None,
     queued: false,
     started_at: None,
+    rerun: false,
   };
   assert_eq!(expectation.red(std::slice::from_ref(&run)).len(), 1, "the pull request head has a red run");
   assert!(expectation.red_on_main(&[run]).is_empty(), "main does not expect this pull-request-only check");
@@ -536,6 +540,7 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
     jobs_url: None,
     queued: false,
     started_at: None,
+    rerun: false,
   };
   // A job that had failed before its workflow run was cancelled is superseded with the run: its artifact is not read.
   let finished = ObservedRun { run_conclusion: Some("cancelled".to_string()), ..run("pull_request", "failure") };
@@ -544,6 +549,40 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
   assert!(expectation.missing(&cancelled).is_empty());
   assert!(expectation.red(&cancelled).is_empty());
   assert_eq!(expectation.red(&[run("push", "cancelled")]).len(), 1);
+}
+
+/// The newest pull_request run of a check is kept, and it is marked a rerun only when an older pull_request run of that
+/// check ran on the commit. A push run of the same check is never dropped or marked.
+#[test]
+fn a_newest_pull_request_run_is_a_rerun_only_when_an_older_run_of_its_check_ran() {
+  let run = |name: &str, event: &str, id: i64| ObservedRun {
+    id,
+    name: name.to_string(),
+    conclusion: Some("cancelled".to_string()),
+    url: None,
+    completed_at: None,
+    event: Some(event.to_string()),
+    run_conclusion: None,
+    run_id: None,
+    jobs_url: None,
+    queued: false,
+    started_at: None,
+    rerun: false,
+  };
+  let kept = newest_pull_request_runs(vec![
+    run("rust-test", "pull_request", 1),
+    run("rust-test", "pull_request", 2),
+    run("Lint", "pull_request", 3),
+    run("rust-test", "push", 1),
+  ]);
+  let kept_run = |name: &str, event: &str| {
+    let found = kept.iter().find(|run| run.name == name && run.event.as_deref() == Some(event));
+    found.map(|run| (run.id, run.rerun))
+  };
+  assert_eq!(kept.len(), 3, "the older pull_request run of rust-test is dropped");
+  assert_eq!(kept_run("rust-test", "pull_request"), Some((2, true)));
+  assert_eq!(kept_run("Lint", "pull_request"), Some((3, false)));
+  assert_eq!(kept_run("rust-test", "push"), Some((1, false)));
 }
 
 /// A pull request run from a closed event remains visible to the head gate, but its skipped job leaves no landed row.
@@ -664,6 +703,7 @@ fn a_pull_request_only_check_the_merge_cancelled_is_recorded_as_not_run() {
     jobs_url: None,
     queued: false,
     started_at: None,
+    rerun: false,
   };
   let cancelled = [pull_request_run(Some("cancelled"))];
   let filled = expectation.with_not_run(&cancelled);

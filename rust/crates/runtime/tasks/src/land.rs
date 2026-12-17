@@ -31,11 +31,13 @@
 //! commit also has does not count. A failure that it lacks is inherited when the base commit the head was cut from, a
 //! newer main commit, has it once that commit's pending runs conclude (`main_verdict::concluded_main`). Any other
 //! failure records `ci-failed` with `new_failures` and the head does not enter the queue; a check that does not start
-//! or end within its bound records `ci-not-started` or `ci-timeout` and names the check. The newest run of a check
-//! that is cancelled or skipped, with no newer run of that check, holds no verdict and records `ci-timeout` the same
-//! way, except a push run that GitHub replaced before it started (`replaced`): that check takes the verdict of the first
-//! later main commit whose run of it concluded. A head that passes a check that the newest concluded main commit fails
-//! goes to the front of the queue.
+//! or end within its bound records `ci-not-started` or `ci-timeout` and names the check. While none of main's last ten
+//! commits has concluded its runs, a failing head waits for one (`concluded_wait`). A required job that GitHub cancelled
+//! from outside is judged with the rest of the head, then rerun once (`job_rerun`), and a job cancelled again records
+//! `ci-timeout`. The newest run of a check that is skipped, with no newer run of that check, holds no verdict and records
+//! `ci-timeout` the same way, except a push run that GitHub replaced before it started (`replaced`): that check takes the
+//! verdict of the first later main commit whose run of it concluded. A head that passes a check that the newest concluded
+//! main commit fails goes to the front of the queue.
 //! The entry then takes the turn, rebases
 //! onto the base, pushes the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and
 //! the entry. The rebase does not wait for the head's checks again. The command then observes the required checks of
@@ -96,11 +98,13 @@ use applicability::{GateApplicability, gate_applicability};
 mod already_landed;
 mod applicability;
 pub(crate) mod ci_gate;
+mod concluded_wait;
 pub(crate) mod delivery;
 mod expectation;
 mod failure_key;
 mod head_gate;
 mod history;
+mod job_rerun;
 mod junit;
 mod main_verdict;
 #[cfg(test)]
@@ -938,6 +942,10 @@ impl LandRemote for GitHub {
 
   async fn failed_steps(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<Vec<String>> {
     post_merge::github_failed_steps(&ctx.worktree, &ctx.repo, run).await
+  }
+
+  async fn rerun_job(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<()> {
+    job_rerun::github_rerun(&ctx.worktree, &ctx.repo, &self.reads, run).await
   }
 
   async fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {

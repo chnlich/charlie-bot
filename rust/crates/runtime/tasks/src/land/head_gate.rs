@@ -2,13 +2,15 @@
 //! CLI queues it.
 //!
 //! The gate waits, with no queue entry and no turn, until the pull_request checks of the reviewed head have all
-//! concluded. Each check counts by its newest run; a newest run that was cancelled or skipped is unsettled. A head whose
-//! checks are all green enters at once. A head with a failure is compared with the newest main commit whose runs have
-//! concluded: a failure that commit also has does not stop the change, and any other failure does. Only a failure that
-//! commit lacks waits for the head's base commit, and only while that commit's runs are pending, or while a push check of
-//! it that GitHub replaced waits for the run of a later main commit (`replaced::settle`). A check that does not
-//! start or does not end within its bound ends the wait with a result that names it. A result that cannot be read is
-//! never a pass.
+//! concluded. Each check counts by its newest run. A head whose checks are all green enters at once. A head with a
+//! failure is compared with the newest main commit whose runs have concluded: a failure that commit also has does not
+//! stop the change, and any other failure does. While no commit of main's walk has concluded, the wait holds the head
+//! for one (`concluded_wait`). Only a failure that commit lacks waits for the head's base commit, and only while that
+//! commit's runs are pending, or while a push check of it that GitHub replaced waits for the run of a later main commit
+//! (`replaced::settle`). A check that does not start or does not end within its bound ends the wait with a result that
+//! names it. A newest run that GitHub cancelled from outside is judged with the rest of the head first: a head that is
+//! still clear then has that job rerun once (`job_rerun`) and waits for the rerun; a job that is cancelled again, or a
+//! run that is skipped, holds no verdict and ends the wait. A result that cannot be read is never a pass.
 //!
 //! A pull request's merge in a repository that holds no `dev/required-checks.txt` is judged by `reported_head` instead:
 //! the checks that GitHub reports for the head decide it, and main is not read.
@@ -17,8 +19,10 @@ use anyhow::Context as _;
 use time::OffsetDateTime;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, RunsRead};
+use super::concluded_wait::{self, ConcludedWait};
 use super::expectation::{expectation_at, has_required_checks};
 use super::history;
+use super::job_rerun::{self, Reruns};
 use super::main_verdict::{self, ConcludedMain, Failed, Finding, Reds, Watch};
 use super::post_merge;
 use super::queue_round::{Lane, Round, stopped_record};
@@ -63,31 +67,59 @@ pub(crate) async fn await_head<R: LandRemote>(
 ) -> anyhow::Result<HeadGate> {
   let expectation = expectation_at(ctx, sha).await?;
   let mut clock = WatchClock::start(watch.since, watch.cadence.poll)?;
-  let runs = match await_head_runs(remote, ctx, sha, &expectation, &mut clock, watch).await? {
-    Ok(runs) => runs,
-    Err(gate) => return Ok(gate),
-  };
+  let mut reruns = Reruns::new();
   loop {
-    match judge_head(remote, ctx, sha, &expectation, &runs, &mut clock, watch).await {
-      Ok(gate) => return Ok(gate),
-      Err(error) => {
-        let limited = error.downcast::<RateLimited>()?;
-        if !clock.wait_out(limited.reset).await {
-          let named = format!("the checks of {sha} could not be judged: {}", watch_clock::reason(&limited));
-          return Ok(HeadGate::Unsettled { runs, not_started: false, named });
+    let runs = match await_head_runs(remote, ctx, sha, &expectation, &reruns, &mut clock, watch).await? {
+      Ok(runs) => runs,
+      Err(gate) => return Ok(gate),
+    };
+    let gate = loop {
+      match judge_head(remote, ctx, sha, &expectation, &runs, &mut clock, watch).await {
+        Ok(gate) => break gate,
+        Err(error) => {
+          let limited = error.downcast::<RateLimited>()?;
+          if !clock.wait_out(limited.reset).await {
+            let named = format!("the checks of {sha} could not be judged: {}", watch_clock::reason(&limited));
+            return Ok(HeadGate::Unsettled { runs, not_started: false, named });
+          }
         }
+      }
+    };
+    // A failure that counts ends the head here, so no cancelled job is rerun past it.
+    if !matches!(gate, HeadGate::Clear { .. }) {
+      return Ok(gate);
+    }
+    let candidates = job_rerun::rerun_candidates(&expectation, &runs, &reruns);
+    if candidates.is_empty() {
+      let ended = expectation.head_ended_without_verdict(&runs);
+      if ended.is_empty() {
+        return Ok(gate);
+      }
+      let named = format!(
+        "the checks of {sha} ended with no verdict: {}. Each holds no verdict: rerun it, then land again.",
+        ended.join(", ")
+      );
+      return Ok(HeadGate::Unsettled { runs, not_started: false, named });
+    }
+    if let Err(error) = job_rerun::rerun_jobs(remote, ctx, &candidates, &mut reruns).await {
+      let limited = error.downcast::<RateLimited>()?;
+      if !clock.wait_out(limited.reset).await {
+        let named = format!("the jobs of {sha} could not be rerun: {}", watch_clock::reason(&limited));
+        return Ok(HeadGate::Unsettled { runs, not_started: false, named });
       }
     }
   }
 }
 
 /// Waits until the pull_request checks of `sha` have all concluded and returns their runs. `Err` carries the gate that
-/// ends the wait: a check that ended with no newer run, one that never started, or one still unsettled at the bound.
+/// ends the wait: a check that never started, or one still unsettled at the bound. A job this wait has rerun holds the
+/// wait until its new run is listed.
 async fn await_head_runs<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   sha: &str,
   expectation: &Expectation,
+  reruns: &Reruns,
   clock: &mut WatchClock,
   watch: Watch<'_>,
 ) -> anyhow::Result<Result<Vec<ObservedRun>, HeadGate>> {
@@ -103,17 +135,10 @@ async fn await_head_runs<R: LandRemote>(
         return Ok(Err(rate_limited_gate(sha, reset)?));
       }
     };
-    let ended = expectation.head_ended_without_verdict(&runs);
-    if !ended.is_empty() {
-      let named = format!(
-        "the checks of {sha} ended with no newer run of them: {}. Each holds no verdict: rerun it, then land again.",
-        ended.join(", ")
-      );
-      return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
-    }
     let missing = expectation.head_missing(&runs);
     let running = expectation.head_running(&runs);
-    if missing.is_empty() && running.is_empty() {
+    let rerunning = job_rerun::rerun_pending(&runs, reruns);
+    if missing.is_empty() && running.is_empty() && rerunning.is_empty() {
       return Ok(Ok(runs));
     }
     if !missing.is_empty() && elapsed > NOT_STARTED_SECS {
@@ -122,7 +147,7 @@ async fn await_head_runs<R: LandRemote>(
       return Ok(Err(HeadGate::Unsettled { runs, not_started: true, named }));
     }
     if elapsed > watch.limit_secs {
-      let awaited = missing.into_iter().chain(running).collect::<Vec<_>>().join(", ");
+      let awaited = missing.into_iter().chain(running).chain(rerunning).collect::<Vec<_>>().join(", ");
       let named = format!("the checks of {sha} have not finished within {} s: {awaited}", watch.limit_secs);
       return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
     }
@@ -152,23 +177,23 @@ async fn judge_head<R: LandRemote>(
   let published = review_text::review_published_branch(&ctx.base_branch);
   let tip = remote_main_tip(&ctx.worktree, published).await?;
   fetch_base(&ctx.worktree, published).await?;
-  let concluded = main_verdict::concluded_main(remote, ctx, &tip, expectation).await?;
   if findings.is_empty() {
     // A green head enters the queue at once: main's newest concluded commit only tells whether the head repairs one of
-    // its failures.
-    let repairs = match &concluded {
-      ConcludedMain::Found { reds, .. } => main_verdict::repairs(reds, runs, &findings),
+    // its failures, so nothing is waited for here.
+    let repairs = match main_verdict::concluded_main(remote, ctx, &tip, expectation, None).await? {
+      ConcludedMain::Found { reds, .. } => main_verdict::repairs(&reds, runs, &findings),
       ConcludedMain::NoneConcluded { .. } => false,
     };
     return Ok(HeadGate::Clear { repairs });
   }
-  let (commit, reds) = match concluded {
-    ConcludedMain::Found { commit, reds } => (commit, reds),
-    ConcludedMain::NoneConcluded { pending } => {
+  let (commit, reds) = match concluded_wait::await_concluded(remote, ctx, &tip, expectation, clock, watch).await? {
+    ConcludedWait::Found { commit, reds } => (commit, reds),
+    ConcludedWait::Pending { pending } => {
       let named = format!(
-        "none of main's last {} commits with a required-checks list has concluded its runs, so the failures {} of {sha} \
-         have no comparison: the tip {tip} waits on {}. Land again once they finish.",
+        "none of main's last {} commits with a required-checks list has concluded its runs within {} s, so the failures \
+         {} of {sha} have no comparison: the tip {tip} waits on {}. Land again once they finish.",
         main_verdict::MAIN_WALK,
+        watch.limit_secs,
         finding_names(&findings),
         pending.join(", ")
       );
@@ -432,6 +457,10 @@ mod tests {
       unreachable!("the wait reads only the check runs")
     }
 
+    async fn rerun_job(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<()> {
+      unreachable!("the wait reads only the check runs")
+    }
+
     async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<ResolvedPrText> {
       unreachable!("the wait reads only the check runs")
     }
@@ -501,8 +530,9 @@ mod tests {
     let cadence = Cadence { poll: Duration::from_secs(30), check_poll, beat: Duration::from_secs(60) };
     let watch = Watch { since: &since, cadence, limit_secs: ci_gate::TIMEOUT_SECS };
     let mut clock = WatchClock::start(watch.since, watch.cadence.poll).expect("the clock");
-    let outcome =
-      await_head_runs(&remote, &ctx, SHA, &expectation, &mut clock, watch).await.expect("the wait reads the checks");
+    let outcome = await_head_runs(&remote, &ctx, SHA, &expectation, &Reruns::new(), &mut clock, watch)
+      .await
+      .expect("the wait reads the checks");
     assert!(outcome.is_ok(), "the check concluded, so the wait returns its runs");
     (remote.reads.into_inner(), remote.gh_starts.get())
   }

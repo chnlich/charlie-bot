@@ -339,15 +339,17 @@ pub(crate) enum ConcludedMain {
 /// Walks the first `MAIN_WALK` first-parent commits from `tip` for the newest one whose runs have all concluded. A commit
 /// is judged by the checks its own required list names, and its reds are read for the checks of `head`, the expectation
 /// of the head being judged. The walk never waits: a commit with pending runs is passed over, a rate limit on a commit's
-/// read is the `RateLimited` error, and the walk ends at a commit that holds no required list.
+/// read is the `RateLimited` error, and the walk ends at a commit that holds no required list. With `clock`, the queue
+/// spans of each commit's expected runs are noted on it, so the clock pauses while a required check waits for a runner.
 pub(crate) async fn concluded_main<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   tip: &str,
   head: &Expectation,
+  clock: Option<&mut WatchClock>,
 ) -> anyhow::Result<ConcludedMain> {
   let commits = history::first_parent_commits(&ctx.worktree, tip, MAIN_WALK).await?;
-  concluded_walk(remote, ctx, &commits, head, |own, runs| own.pending_on_main(runs).is_empty()).await
+  concluded_walk(remote, ctx, &commits, head, clock, |own, runs| own.pending_on_main(runs).is_empty()).await
 }
 
 /// Walks `commits`, newest first, for the first commit whose runs `complete` accepts. A commit is judged by the checks
@@ -360,6 +362,7 @@ async fn concluded_walk<R: LandRemote>(
   ctx: &TaskLanding,
   commits: &[String],
   head: &Expectation,
+  mut clock: Option<&mut WatchClock>,
   complete: impl Fn(&Expectation, &[ObservedRun]) -> bool,
 ) -> anyhow::Result<ConcludedMain> {
   let mut passed: Option<Vec<String>> = None;
@@ -369,6 +372,9 @@ async fn concluded_walk<R: LandRemote>(
     }
     let own = expectation_at(ctx, commit).await?;
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
+    if let Some(clock) = clock.as_deref_mut() {
+      clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &own, commit, &runs).await?;
+    }
     if complete(&own, &runs) {
       return Ok(ConcludedMain::Found { reds: reds(remote, ctx, head, &runs).await?, commit: commit.clone() });
     }
@@ -477,7 +483,7 @@ async fn clearing_verdict<R: LandRemote>(
   fetch_base(&ctx.worktree, published).await?;
   let commits = history::first_parent_commits(&ctx.worktree, &format!("{head}..{tip}"), MAIN_WALK).await?;
   let ConcludedMain::Found { commit, reds } =
-    concluded_walk(remote, ctx, &commits, expectation, verdict_complete).await?
+    concluded_walk(remote, ctx, &commits, expectation, None, verdict_complete).await?
   else {
     return Ok(None);
   };

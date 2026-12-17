@@ -74,7 +74,8 @@ commit. A branch of several commits lands with an explicit `--title` and `--body
 the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
 each failure in `new_failures` names its check and run link: fix only failures that are the diff's, or rerun the failed \
 job when it looks unrelated, then land again. On `ci-not-started` or `ci-timeout`, a check did not start, did not \
-finish, or ended cancelled or skipped with no newer run: end the run blocked and name the state and check in `error`. \
+finish, or ended with no verdict (skipped, or cancelled again after the landing's own rerun): end the run blocked \
+and name the state and check in `error`. \
 When `error` says that main's runs have not finished, end the run blocked with that `error`: the owner lands again once \
   they finish. On `rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote \
   nothing; `error` names the conflicting paths and base commit. That is a fix round of this task: fetch, rebase the task \

@@ -57,6 +57,10 @@ impl LandRemote for BusyMain<'_> {
     self.inner.run_jobs(ctx, jobs_url).await
   }
 
+  async fn rerun_job(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<()> {
+    self.inner.rerun_job(ctx, run).await
+  }
+
   async fn failing_tests(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
     self.inner.failing_tests(ctx, run).await
   }

@@ -14,6 +14,8 @@ use super::watch_clock::RateLimited;
 
 use super::*;
 
+mod concluded_wait;
+mod job_rerun;
 mod newest_main;
 mod replaced_runs;
 mod unlisted_head;
@@ -1236,6 +1238,8 @@ const SYNTHETIC_CHECKS: [&str; 2] = ["rust-test", "Lint"];
 const SYNTHETIC_EVENTS: [&str; 2] = ["pull_request", "push"];
 /// The start of every synthetic check run: long before any push, so no run waited for a runner inside a watch.
 const SYNTHETIC_STARTED: &str = "2000-01-01T00:00:00Z";
+/// A push time long before any test runs: a watch that starts from it has its whole bound elapsed at its first poll.
+const LONG_AGO: &str = "2020-01-01T00:00:00Z";
 /// The jobs URL of every synthetic workflow run; the fake answers the jobs read whatever URL it is given.
 const SYNTHETIC_JOBS_URL: &str = "https://api.github.com/repos/synthetic/charlie-bot/actions/runs/1/jobs";
 
@@ -1252,6 +1256,7 @@ fn synthetic_run(name: &str, event: &str, conclusion: Option<&str>) -> ObservedR
     jobs_url: Some(SYNTHETIC_JOBS_URL.to_string()),
     queued: false,
     started_at: Some(SYNTHETIC_STARTED.to_string()),
+    rerun: false,
     id: 1,
   }
 }
@@ -1314,6 +1319,8 @@ struct QueueRemote {
   report_limits: Mutex<HashMap<String, i64>>,
   /// The `created_at` of each job of the scripted workflow runs, by job name.
   created: Mutex<HashMap<String, String>>,
+  /// The check name of each job that the landing reran, in the order it reran them.
+  reruns: Mutex<Vec<String>>,
 }
 
 /// The runs of a commit whose checks are all still running: every synthetic run with no conclusion.
@@ -1342,6 +1349,7 @@ impl QueueRemote {
       rate_limits: Mutex::new(HashMap::new()),
       report_limits: Mutex::new(HashMap::new()),
       created: Mutex::new(HashMap::new()),
+      reruns: Mutex::new(Vec::new()),
     }
   }
 
@@ -1474,6 +1482,11 @@ impl LandRemote for QueueRemote {
   }
 
   async fn ready_pr(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<()> {
+    Ok(())
+  }
+
+  async fn rerun_job(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<()> {
+    self.reruns.lock().expect("the reruns lock").push(run.name.clone());
     Ok(())
   }
 
@@ -5268,26 +5281,6 @@ async fn a_cancelled_older_run_of_a_check_does_not_hold_a_head_whose_newer_run_p
   assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the newer run passes, so the head enters the queue");
 }
 
-/// A head whose only run of a required check was cancelled is unsettled: the record names the check, nothing is written
-/// and no queue entry is made.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_head_whose_only_run_of_a_check_was_cancelled_is_unsettled_with_no_queue_entry() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, ctx, sha, base, _) = head_task_verdict(root.path()).await;
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
-  let cancelled = synthetic_run("rust-test", "pull_request", Some("cancelled"));
-  remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&cancelled))]);
-  let record = land_scripted(&home, &ctx, &sha, &remote).await;
-  assert_eq!(record.state, STATE_CI_TIMEOUT, "the cancelled check is unsettled");
-  let error = record.error.as_deref().unwrap_or_default();
-  assert!(error.contains("rust-test (pull_request) cancelled"), "the result names the check: {error}");
-  assert_eq!(record.pushed_at, None, "nothing reached main");
-  assert_eq!(main_tip(&outside).await, base, "main is unchanged");
-  assert!(ctx.queue_site().read().await.expect("the queue reads").entries.is_empty(), "no queue entry is made");
-}
-
 /// The newest pull request run is unsettled when its workflow ended skipped, even if an older run passed.
 #[tokio::test]
 #[ignore = "integration"]
@@ -5377,11 +5370,12 @@ async fn a_head_base_still_pending_at_the_bound_leaves_its_failure_unjudged() {
   assert!(named.contains("Land again"), "the result tells the owner to land again: {named}");
 }
 
-/// A head's failure is left unjudged while no commit of main's walk has concluded: the result names the failure and the
-/// change stays out of the queue, with no comparison to name a new failure by.
+/// A head's failure is left unjudged once the bound passes with no commit of main's walk concluded: the result names the
+/// failure and the change stays out of the queue, with no comparison to name a new failure by. The push time lies past
+/// the bound, so the wait ends at its first poll.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_failure_is_unsettled_while_no_walked_main_commit_has_concluded() {
+async fn a_failure_is_unsettled_once_the_bound_passes_with_no_walked_main_commit_concluded() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (_home, ctx, sha, _base, _) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
@@ -5390,8 +5384,7 @@ async fn a_failure_is_unsettled_while_no_walked_main_commit_has_concluded() {
   let failing_head = red("rust-test", "pull_request");
   remote.fails(&sha, &failing_head, &["x"]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
-  let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: 600 };
+  let watch = main_verdict::Watch { since: LONG_AGO, cadence: CADENCE, limit_secs: 600 };
   let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
   let head_gate::HeadGate::Unsettled { named, .. } = gate else {
     panic!("no concluded main commit leaves the failure unjudged");

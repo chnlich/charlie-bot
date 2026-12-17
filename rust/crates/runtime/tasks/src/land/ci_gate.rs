@@ -67,6 +67,9 @@ pub(crate) struct ObservedRun {
   /// The check run's id. GitHub assigns it in creation order, so a rerun of a job holds a higher id than the run it
   /// replaces.
   pub(crate) id: i64,
+  /// Whether an older pull_request run of the same check ran on the commit, so this newest run is a rerun of its job.
+  /// `newest_pull_request_runs` sets it; a job is rerun by the landing only while this is false (`job_rerun`).
+  pub(crate) rerun: bool,
 }
 
 impl ObservedRun {
@@ -205,16 +208,27 @@ pub(crate) async fn observed_runs(
 }
 
 /// The runs with each pull_request check's newest run only, by check run id. A rerun of a job leaves its older run beside
-/// the newer one, and only the newest run gives the commit its verdict. The runs of other events are kept as they are,
-/// and runs that tie on the newest id all count.
+/// the newer one, and only the newest run gives the commit its verdict; that run is marked `rerun` when an older run of
+/// its check exists. The runs of other events are kept as they are, and runs that tie on the newest id all count.
 pub(crate) fn newest_pull_request_runs(runs: Vec<ObservedRun>) -> Vec<ObservedRun> {
   let mut newest: BTreeMap<String, i64> = BTreeMap::new();
   for run in runs.iter().filter(|run| run.event.as_deref() == Some("pull_request")) {
     newest.entry(run.name.clone()).and_modify(|id| *id = (*id).max(run.id)).or_insert(run.id);
   }
+  let reran: BTreeSet<String> = runs
+    .iter()
+    .filter(|run| run.event.as_deref() == Some("pull_request") && newest.get(&run.name).is_some_and(|id| run.id < *id))
+    .map(|run| run.name.clone())
+    .collect();
   runs
     .into_iter()
     .filter(|run| run.event.as_deref() != Some("pull_request") || newest.get(&run.name) == Some(&run.id))
+    .map(|mut run| {
+      if run.event.as_deref() == Some("pull_request") {
+        run.rerun = reran.contains(&run.name);
+      }
+      run
+    })
     .collect()
 }
 
@@ -280,6 +294,7 @@ where
       jobs_url: joined.map(|(_, _, jobs_url, _)| jobs_url.clone()),
       queued: string_field(check, "status").as_deref() == Some("queued"),
       started_at: string_field(check, "started_at").filter(|started_at| !started_at.is_empty()),
+      rerun: false,
     });
   }
   Ok(RunsRead::Runs(newest_pull_request_runs(observed)))
@@ -324,7 +339,7 @@ impl Expectation {
   }
 
   /// Whether a required check runs on the event of `run`, cancelled or not.
-  fn requires(&self, run: &ObservedRun) -> bool {
+  pub(crate) fn requires(&self, run: &ObservedRun) -> bool {
     run.event.as_ref().is_some_and(|event| self.events.get(&run.name).is_some_and(|set| set.contains(event)))
   }
 
@@ -385,6 +400,7 @@ impl Expectation {
           jobs_url: None,
           queued: false,
           started_at: None,
+          rerun: false,
         });
       }
     }
@@ -447,8 +463,9 @@ impl Expectation {
       .collect()
   }
 
-  /// The `name (pull_request) conclusion` of each expected pull_request run that concluded `cancelled` or `skipped`. Such
-  /// a run holds no verdict on its head, so a head whose newest run of a check is one of these is unsettled.
+  /// The `name (pull_request) conclusion` of each expected pull_request run that concluded `cancelled` or `skipped`, with
+  /// `after its rerun` when the run is a rerun. Such a run holds no verdict on its head, so a head whose newest run of a
+  /// check is one of these is unsettled.
   pub(crate) fn head_ended_without_verdict(&self, runs: &[ObservedRun]) -> Vec<String> {
     runs
       .iter()
@@ -458,7 +475,8 @@ impl Expectation {
           run.conclusion.as_deref().filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped")).or_else(
             || run.run_conclusion.as_deref().filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped")),
           )?;
-        Some(format!("{} (pull_request) {conclusion}", run.name))
+        let after = if run.rerun { " after its rerun" } else { "" };
+        Some(format!("{} (pull_request) {conclusion}{after}", run.name))
       })
       .collect()
   }

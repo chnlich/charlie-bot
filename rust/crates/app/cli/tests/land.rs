@@ -46,6 +46,29 @@ case "$*" in
 esac
 exec 'REAL_GIT' "$@"
 "#;
+/// A `git` stand-in for the calls on the task branch. Each fetch, push and ls-remote of the task branch is appended to
+/// CALLS. While the marker FAIL_MARKER exists, the first INJECTED call of the task branch runs for real and then
+/// reports a timed-out connection; the marker is removed when it is used.
+const TASK_BRANCH_GIT_STUB: &str = r#"#!/bin/sh
+verb=
+case "$*" in
+  *'TASK_BRANCH'*)
+    for word in "$@"; do
+      case "$word" in
+        fetch | push | ls-remote) verb="$word"; break ;;
+      esac
+    done
+    ;;
+esac
+if [ -n "$verb" ]; then echo "$verb" >>'CALLS'; fi
+if [ "$verb" = 'INJECTED' ] && [ -f 'FAIL_MARKER' ]; then
+  rm -f 'FAIL_MARKER'
+  'REAL_GIT' "$@" || exit $?
+  echo "fatal: unable to access 'origin': Connection timed out" >&2
+  exit 128
+fi
+exec 'REAL_GIT' "$@"
+"#;
 /// The `charliebot` stand-in on the venue's `PATH`. A landing registers its wake with `charliebot session trigger`, and
 /// the venue has no server: the stand-in appends that call's arguments to the trigger log and exits 0. Every other verb
 /// runs the built binary, which the registered command reaches.
@@ -346,6 +369,24 @@ impl Venue {
       .replace("PUSH_LOG", &self.gh_state.join("main-pushes").display().to_string())
       .replace("REAL_GIT", &real_git().display().to_string());
     charliebot_shell_harness::write_executable(&self.stub_bin.join("git"), stub);
+  }
+
+  /// Makes the first `call` of the task branch, `fetch` or `push`, time out after it runs; see `TASK_BRANCH_GIT_STUB`.
+  fn inject_task_branch_timeout(&self, call: &str) {
+    let marker = self.gh_state.join("fail-task-branch-call");
+    fs::write(&marker, "").expect("the injected timeout is staged");
+    let stub = TASK_BRANCH_GIT_STUB
+      .replace("INJECTED", call)
+      .replace("TASK_BRANCH", TASK_BRANCH)
+      .replace("FAIL_MARKER", &marker.display().to_string())
+      .replace("CALLS", &self.gh_state.join("task-branch-calls").display().to_string())
+      .replace("REAL_GIT", &real_git().display().to_string());
+    charliebot_shell_harness::write_executable(&self.stub_bin.join("git"), stub);
+  }
+
+  /// The task-branch calls the stand-in logged, one verb per line.
+  fn task_branch_calls(&self) -> String {
+    fs::read_to_string(self.gh_state.join("task-branch-calls")).expect("the task-branch calls are logged")
   }
 
   /// Run `charliebot land --task` from the task worktree; returns the process output.
@@ -689,6 +730,46 @@ fn a_main_push_whose_answer_was_lost_is_not_written_again() {
   assert!(!venue.gh_state.join("lose-main-push").exists(), "the lost answer was injected");
   let pushes = fs::read_to_string(venue.gh_state.join("main-pushes")).expect("the pushes to main are logged");
   assert_eq!(pushes.lines().count(), 1, "one push to main:\n{pushes}");
+  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(venue.pr_state(), "MERGED");
+}
+
+/// Origin holds the worker's earlier head, so the landing fetches the task branch to lease against it. That fetch
+/// times out once on a dropped connection; the landing tries the fetch again and lands the amended head.
+#[test]
+#[ignore = "integration"]
+fn a_timed_out_fetch_of_the_task_branch_is_tried_again_and_the_change_lands() {
+  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  venue.open_worker_pr_with_text("Add routing support", "Keep callers on a stable path.");
+  git(&venue.worktree, &["commit", "-q", "--amend", "-m", "Add routing support.\n\nKeep callers on a stable path."]);
+  venue.inject_task_branch_timeout("fetch");
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed");
+  assert!(!venue.gh_state.join("fail-task-branch-call").exists(), "the timed-out fetch was injected");
+  let calls = venue.task_branch_calls();
+  assert!(calls.starts_with("ls-remote\nfetch\nls-remote\nfetch\npush\n"), "{calls}");
+  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(venue.pr_state(), "MERGED");
+}
+
+/// The landing's first push of the task branch reaches origin and then reports a timed-out connection. The landing
+/// reads the branch back, finds its head there, and goes on without pushing that head again.
+#[test]
+#[ignore = "integration"]
+fn a_timed_out_task_branch_push_that_reached_origin_is_not_pushed_again() {
+  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  venue.inject_task_branch_timeout("push");
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed");
+  assert!(!venue.gh_state.join("fail-task-branch-call").exists(), "the timed-out push was injected");
+  let calls = venue.task_branch_calls();
+  assert!(calls.starts_with("ls-remote\npush\nls-remote\n"), "{calls}");
   assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
   assert_eq!(venue.pr_state(), "MERGED");
 }

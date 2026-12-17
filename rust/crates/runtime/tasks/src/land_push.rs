@@ -1,5 +1,5 @@
-//! Task-branch push diagnostics, including a dry run with the same lease, and the retry of a call whose connection to
-//! origin died.
+//! Task-branch push diagnostics, including a dry run with the same lease, and the retry of a base-branch fetch whose
+//! connection to origin died. The retry of the task-branch push is `land::task_branch`.
 
 use std::future::Future;
 use std::path::Path;
@@ -7,15 +7,14 @@ use std::time::Duration;
 
 use crate::git;
 
-/// How many times one fetch or task-branch push runs when each try ends on a dead connection.
+/// How many times one base-branch fetch runs when each try ends on a dead connection.
 const TRANSPORT_ATTEMPTS: usize = 3;
-/// The pause between two tries of a call whose connection died.
+/// The pause between two tries of a fetch whose connection died.
 pub(crate) const TRANSPORT_RETRY_PAUSE: Duration = Duration::from_secs(5);
 
-/// Run a fetch or a task-branch push, again while it fails on a dead connection (`PushRejection::Transport`), up to
-/// `TRANSPORT_ATTEMPTS` tries. Both calls are safe to repeat: a fetch writes nothing on origin, and the task-branch
-/// push sends the same head under the same lease. Every other failure, a timeout included, returns at once, so a
-/// refusal is never retried and a slow origin costs one timeout. The push of the base branch never runs through here.
+/// Run a base-branch fetch again while it fails on a dead connection (`PushRejection::Transport`), up to
+/// `TRANSPORT_ATTEMPTS` tries. A fetch writes nothing on origin, so repeating it is safe. Every other failure, a
+/// timeout included, returns at once. The task-branch push never runs through here.
 pub(crate) async fn retry_dead_transport<Call, Run>(pause: Duration, mut call: Call) -> (bool, String, String)
 where
   Call: FnMut() -> Run,
@@ -33,6 +32,9 @@ where
   }
 }
 
+/// One push of the worktree's HEAD to `branch` under `lease`. A push that timed out or lost its connection returns at
+/// once with its own output: a dry run would wait on the same origin, and `land::task_branch` tries the push again. Any
+/// other refusal gets a dry run, which tells a refusal of the server from a failure of the push itself.
 pub(crate) async fn push_task_branch(
   worktree: &Path,
   remote: &str,
@@ -41,11 +43,14 @@ pub(crate) async fn push_task_branch(
   lease: &str,
   timeout: Duration,
 ) -> anyhow::Result<()> {
-  let args = ["push", lease, remote, refspec];
-  let push = || git::git_output(worktree, &args, timeout, "git push task branch");
-  let (ok, stdout, stderr) = retry_dead_transport(TRANSPORT_RETRY_PAUSE, push).await;
+  let (ok, stdout, stderr) =
+    git::git_output(worktree, &["push", lease, remote, refspec], timeout, "git push task branch").await;
   if ok {
     return Ok(());
+  }
+  let kind = push_rejection_kind(&stderr);
+  if matches!(kind, PushRejection::Timeout | PushRejection::Transport) {
+    anyhow::bail!("pushing task branch {branch} failed ({kind:?}): push stdout:\n{stdout}\npush stderr:\n{stderr}")
   }
   let (dry_ok, dry_stdout, dry_stderr) =
     git::git_output(worktree, &["push", "--dry-run", lease, remote, refspec], timeout, "git push --dry-run").await;

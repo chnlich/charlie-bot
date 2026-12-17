@@ -412,6 +412,13 @@ pub(super) async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow:
   out.split_whitespace().next().map(str::to_string).ok_or_else(|| anyhow::anyhow!("origin has no {refname}"))
 }
 
+/// The sha of the worktree's HEAD.
+pub(crate) async fn head_sha(worktree: &Path) -> anyhow::Result<String> {
+  git::git_rev_parse(worktree, "HEAD")
+    .await
+    .ok_or_else(|| anyhow::anyhow!("HEAD does not resolve in {}", worktree.display()))
+}
+
 /// Fetches `published` from origin into `worktree`, retrying a dead transport. A failed fetch names the worktree and the
 /// branch.
 pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {

@@ -77,7 +77,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
 use charliebot_backend_check::{Vocabulary, gate};
-use charliebot_core::git::{REMOTE_NAME, remote_ref};
+use charliebot_core::git::remote_ref;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
 use charliebot_services::RuntimeHooks;
@@ -128,6 +128,7 @@ mod shared;
 mod squash;
 pub(crate) mod standing;
 mod status_post;
+mod task_branch;
 mod time_limit;
 pub(crate) mod watch_clock;
 pub mod write_credential;
@@ -145,10 +146,12 @@ pub(crate) use record::{fix_rounds_left, write_landing_record};
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{
-  GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
-  remote_main_tip, resolve_pr_text,
+  GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout, remote_main_tip,
+  resolve_pr_text,
 };
-pub(crate) use shared::{TaskLanding, fetch_base};
+pub(crate) use shared::{TaskLanding, fetch_base, head_sha};
+pub(crate) use task_branch::push_task_branch;
+use task_branch::{origin_tip, push_task_branch_in_turn};
 use write_credential::StatusRoute;
 
 /// Rebase rounds one landing call allows before it refuses to keep racing main.
@@ -1195,7 +1198,9 @@ async fn hold_and_publish<R: LandRemote>(
     squash::squash_queued(ctx, &tested_base, lane.prev.pr_url.as_deref(), remote).await?;
     let head = head_sha(&ctx.worktree).await?;
     if head != round.sha {
-      push_task_branch(ctx, &ctx.branch_name).await?;
+      if let Some(end) = push_task_branch_in_turn(lane, claim, &head, &ctx.branch_name).await? {
+        return Ok(end);
+      }
       round.sha = head;
       round.head_pushed_at = Some(now_rfc3339());
       if let land_queue::Renewal::Removed(err) = claim.renew_on(&round.sha).await? {
@@ -1257,7 +1262,9 @@ async fn hold_and_publish<R: LandRemote>(
       lane.home,
     )? {
       StatusRoute::Write(commands) => {
-        push_task_branch(ctx, &ctx.branch_name).await?;
+        if let Some(end) = push_task_branch_in_turn(lane, claim, &round.sha, &ctx.branch_name).await? {
+          return Ok(end);
+        }
         if let Some(end) = github_retry::commit_status(lane, claim, &commands, round).await? {
           return Ok(end);
         }
@@ -1392,12 +1399,6 @@ async fn carry_view_trailers(worktree: &Path, views: &[web_screenshots::ViewLine
   Ok(())
 }
 
-pub(crate) async fn head_sha(worktree: &Path) -> anyhow::Result<String> {
-  git::git_rev_parse(worktree, "HEAD")
-    .await
-    .ok_or_else(|| anyhow::anyhow!("HEAD does not resolve in {}", worktree.display()))
-}
-
 async fn abort_rebase(worktree: &Path) {
   let (ok, _, err) = git::git_stdout(worktree, &["rebase", "--abort"], GIT_WRITE_TIMEOUT, "git rebase --abort").await;
   if !ok {
@@ -1434,44 +1435,6 @@ enum RebaseStep {
   /// The base moved past a branch that holds a merge. The branch is not rebased, since a rebase would replay its
   /// merges: the squash step writes its one commit on the base instead.
   Squash,
-}
-
-/// The task branch push under `--force-with-lease`, so a rebase never clobbers another push. It pushes the worktree's
-/// HEAD, not the local branch: a queued landing rebases in its scratch worktree, which leaves the session's local
-/// branch where it was.
-///
-/// With the branch on origin, the push fetches it first and leases against the fetched tip. Without it
-/// — a merged branch GitHub deleted — the push leases against an explicitly absent ref,
-/// `--force-with-lease=refs/heads/<branch>:`. The empty expected value means the ref must not exist on
-/// origin; without it, git falls back to the local `refs/remotes/origin/<branch>`, which still holds the
-/// merged tip and makes the push fail as `stale info`.
-pub(crate) async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()> {
-  let lease = if origin_has_branch(ctx, branch).await? {
-    let (fetched, _, fetch_err) =
-      git::git_stdout(&ctx.worktree, &["fetch", REMOTE_NAME, branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
-    if !fetched {
-      anyhow::bail!("git fetch origin {branch} failed: {fetch_err}");
-    }
-    "--force-with-lease".to_string()
-  } else {
-    format!("--force-with-lease=refs/heads/{branch}:")
-  };
-  let refspec = format!("HEAD:refs/heads/{branch}");
-  crate::land_push::push_task_branch(&ctx.worktree, REMOTE_NAME, branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
-}
-
-async fn origin_has_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<bool> {
-  let (ok, out, err) = git::git_stdout(
-    &ctx.worktree,
-    &["ls-remote", REMOTE_NAME, &format!("refs/heads/{branch}")],
-    GIT_READ_TIMEOUT,
-    "git ls-remote",
-  )
-  .await;
-  if !ok {
-    anyhow::bail!("git ls-remote origin {branch} failed: {err}");
-  }
-  Ok(!out.trim().is_empty())
 }
 
 /// Whether a rebase that rewrote the head counts as a retry: the landing's first rebase of a task
@@ -1606,7 +1569,7 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
   if !ctx.origin_on_github {
     return Ok(());
   }
-  if !origin_has_branch(ctx, &ctx.branch_name).await? {
+  if origin_tip(ctx, &ctx.branch_name).await?.is_none() {
     return Ok(());
   }
   let deadline = tokio::time::Instant::now() + PR_MERGE_WAIT;

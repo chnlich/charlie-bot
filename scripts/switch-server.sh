@@ -704,10 +704,11 @@ assistant_messages() {
 }
 
 # check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. It
-# returns 2 when the wait's end passed before the read's request, so the caller reports that end, and 1 when the
-# bootstrap does not answer 200. After a run's success the read runs until the later of the wait's end and
-# OUTPUTS_READ_S from its start, so a success that lands at the wait's end still gets its read and is never stopped by
-# that end.
+# returns 2 when the wait's end passed before the read got an answer, so the caller reports that end, and 1 when the
+# bootstrap does not answer 200. A run still open is read with the wait's end as the read's limit, so a read with no
+# answer means that end passed; check_api logs curl's error at its first miss. After a run's success the read runs
+# until the later of the wait's end and OUTPUTS_READ_S from its start, so a success that lands at the wait's end still
+# gets its read and is never stopped by that end; a read with no answer there keeps "the bootstrap answered 000".
 check_read_outputs() {
   local end=$CHECK_END floor
   if [ "$CHECK_STATE" = success ]; then
@@ -717,6 +718,11 @@ check_read_outputs() {
     fi
   fi
   check_api "$end" GET "/api/sessions/$CHECK_SESSION/bootstrap" "" || return 2
+  # check_api returns 000 only once its limit has passed, so for a run still open this is the wait's end. A run that
+  # has ended keeps its verdict: its state is known, and the wait's end is not what stopped its read.
+  if [ "$API_STATUS" = 000 ] && ! run_ended "$CHECK_STATE"; then
+    return 2
+  fi
   [ "$API_STATUS" = 200 ] || {
     log "$CHECK_LABEL: the bootstrap answered $API_STATUS"
     return 1
@@ -731,7 +737,8 @@ check_read_outputs() {
 # names its assistant message count.
 probe_wait_output() {
   while :; do
-    # A read starts only before the wait's end, so its request has time to answer within the wait.
+    # A read starts only before the wait's end, but it can still be unanswered at that end: it then returns 2, and this
+    # check reports the end.
     if [ "$(check_clock)" -ge "$CHECK_END" ]; then
       check_log "run did not end success within ${PROBE_WAIT_S}s, with $CHECK_OUTPUTS assistant message(s)"
       return 1
@@ -745,7 +752,7 @@ probe_wait_output() {
     check_read_outputs
     case $? in
       0) ;;
-      2) continue ;;   # the wait ended before the bootstrap read; the loop's top check reports it
+      2) continue ;;   # the wait ended before the bootstrap read's answer; the loop's top check reports it
       *) return 1 ;;
     esac
     if [ "$CHECK_STATE" = success ]; then

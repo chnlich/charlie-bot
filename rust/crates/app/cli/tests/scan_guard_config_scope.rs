@@ -1,13 +1,14 @@
 //! The scan-guard hooks' verdicts depend on their own config section only. A host_auth row that fails rule R1h makes
-//! the full config load fail, and no hook refuses a command for it: the ssh GPU guard and the tmpfs guard still decide
-//! each command from their own rules. Each case runs the built `charliebot scan-guard` with a synthetic
-//! `CHARLIEBOT_HOME`. Hosts, logins and the working directory are synthetic.
+//! the full config load fail, and no hook refuses a command for it: the ssh GPU guard, the tmpfs guard and the worktree
+//! guard still decide each command from their own rules. Each case runs the built `charliebot scan-guard` with a
+//! synthetic `CHARLIEBOT_HOME`. Hosts, logins and the working directory are synthetic.
 
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -89,6 +90,24 @@ fn a_host_auth_defect_refuses_no_command_of_the_ssh_guard_or_the_tmpfs_guard() {
   let reason = hook_reason(home.path(), "UV_CACHE_DIR=/tmp/synthetic-cache uv sync")
     .expect("a cache under a tmpfs root is still refused");
   assert!(reason.contains("/tmp/synthetic-cache"), "{reason}");
+}
+
+#[test]
+fn the_worktree_root_is_read_from_the_paths_section_alone() {
+  let home = home_with(&format!("{HOST_AUTH_R1H}paths:\n  worktree_dir: /synthetic/worktree-root\n"));
+  let reason = hook_reason(home.path(), "git worktree add /synthetic/elsewhere/wt")
+    .expect("a worktree outside the configured root is refused");
+  assert!(reason.contains("/synthetic/worktree-root"), "{reason}");
+  assert_eq!(hook_reason(home.path(), "git worktree add /synthetic/worktree-root/wt"), None);
+}
+
+#[test]
+fn an_omitted_paths_section_names_the_default_worktree_root() {
+  let home = home_with("ssh_gpu_guard:\n  hosts: []\n");
+  let default_root = paths::expanduser("~/worktrees");
+  let reason = hook_reason(home.path(), "git worktree add /synthetic/elsewhere/wt")
+    .expect("a worktree outside the default root is refused");
+  assert!(reason.contains(&default_root), "{reason}");
 }
 
 #[test]

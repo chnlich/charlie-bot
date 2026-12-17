@@ -1,8 +1,13 @@
 //! Reads the words of one simple command for the scan guards: the environment it sets, the command it runs after
-//! its wrappers, the shell text it runs, and the ssh calls it makes. The ssh GPU guard and the tmpfs environment guard
-//! share these readings.
+//! its wrappers, the shell text it runs, and the ssh calls it makes. The ssh GPU guard, the tmpfs environment guard and
+//! the worktree guard share these readings, and the walk that tracks each command's directory.
+
+use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 use charliebot_core::systemd::RUN_BINARY;
+
+use crate::commands::shell_lexer::{self, Command};
 
 /// The reserved words that can stand before a command word. They are skipped, not read as a command name.
 pub(super) const KEYWORDS: &[&str] =
@@ -414,6 +419,32 @@ pub(super) fn ssh_call(args: &[String]) -> Result<Option<(String, Vec<String>)>,
 pub(super) fn ssh_host(destination: &str) -> &str {
   let host = destination.rsplit_once('@').map_or(destination, |(_, host)| host);
   host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(host)
+}
+
+/// Calls `visit` on each simple command of `text`, with the directory the command runs in, starting from `dir`. The
+/// directory is per subshell scope: a `cd` that `visit` makes moves it for the commands after it in the same scope.
+/// The first `Break` ends the walk and gives its value; `None` when no command breaks it.
+pub(super) fn each_command_in_dir<T>(
+  text: &str,
+  dir: &str,
+  mut visit: impl FnMut(&Command, &mut String) -> Result<ControlFlow<T>, String>,
+) -> Result<Option<T>, String> {
+  let mut directories = HashMap::from([(Vec::<usize>::new(), dir.to_string())]);
+  for command in shell_lexer::commands(text)? {
+    for depth in 1..=command.scope.len() {
+      let scope = command.scope[..depth].to_vec();
+      if !directories.contains_key(&scope) {
+        let parent = command.scope[..depth - 1].to_vec();
+        let inherited = directories.get(&parent).expect("a command scope has a parent").clone();
+        directories.insert(scope, inherited);
+      }
+    }
+    let dir = directories.get_mut(&command.scope).expect("the command scope has a directory");
+    if let ControlFlow::Break(value) = visit(&command, dir)? {
+      return Ok(Some(value));
+    }
+  }
+  Ok(None)
 }
 
 #[cfg(test)]

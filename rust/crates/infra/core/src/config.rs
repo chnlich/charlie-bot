@@ -437,6 +437,10 @@ pub struct PathsConfig {
   pub scratch_dir: String,
 }
 
+impl SectionModel for PathsConfig {
+  const KEY: &'static str = PATHS_KEY;
+}
+
 fn default_workspace_dirs() -> Vec<String> {
   vec!["~/workspace".to_string()]
 }

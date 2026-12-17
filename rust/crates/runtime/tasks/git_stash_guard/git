@@ -24,9 +24,10 @@ NOTICE=$(cat <<'EOF'
 CharlieBot worker runs refuse git stash writes: every worktree of this
 repository shares one stash stack, so a pop can take another task's entry.
 Set changes aside by committing them on the task branch.
-Compare against a clean tree in a separate snapshot:
-  git worktree add --detach "$(mktemp -d)" HEAD
-  (remove it afterwards with: git worktree remove <dir>)
+Compare against a clean tree in a separate snapshot under paths.worktree_dir
+from $CHARLIEBOT_HOME/config.yaml, shown below as <worktree_dir>:
+  git worktree add --detach "<worktree_dir>/<name>" HEAD
+  (remove it afterwards with: git worktree remove "<worktree_dir>/<name>")
 EOF
 )
 

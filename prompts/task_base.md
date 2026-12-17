@@ -119,7 +119,7 @@ Place local outputs by lifetime:
 - Put files kept for a few days in that scratch directory.
 - Put files kept long term in the session directory.
 
-Do not create entries directly in the home directory. Continue using existing entries there.
+Do not create entries directly in the home directory. Continue using existing entries there. Any `git worktree add` you run places its target under `paths.worktree_dir` from `$CHARLIEBOT_HOME/config.yaml`; the `scan-guard` hook refuses other paths.
 
 ## Skills Discovery
 - **Before starting any task**, check for skills relevant to the target repo or task domain.

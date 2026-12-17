@@ -7,7 +7,7 @@
 //! and `cd` moves the directory that relative paths resolve against. A word with an unexpanded `$` or a substitution
 //! names no known path, so it is read as outside the roots. A command the guard cannot read is refused.
 
-use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 use charliebot_core::paths::VENV_DIR_NAME;
 
@@ -84,22 +84,9 @@ fn refusal_text(path: &str) -> String {
 
 /// The tmpfs path that the first refused command of `text` puts an environment or cache under, reading `text` in `dir`.
 fn check_text(text: &str, dir: &str) -> Result<Option<String>, String> {
-  let mut directories = HashMap::from([(Vec::<usize>::new(), dir.to_string())]);
-  for command in shell_lexer::commands(text)? {
-    for depth in 1..=command.scope.len() {
-      let scope = command.scope[..depth].to_vec();
-      if !directories.contains_key(&scope) {
-        let parent = command.scope[..depth - 1].to_vec();
-        let inherited = directories.get(&parent).expect("a command scope has a parent").clone();
-        directories.insert(scope, inherited);
-      }
-    }
-    let dir = directories.get_mut(&command.scope).expect("the command scope has a directory");
-    if let Some(path) = check_command(&command, dir)? {
-      return Ok(Some(path));
-    }
-  }
-  Ok(None)
+  words::each_command_in_dir(text, dir, |command, dir| {
+    Ok(check_command(command, dir)?.map_or(ControlFlow::Continue(()), ControlFlow::Break))
+  })
 }
 
 /// The tmpfs path that one simple command refuses, or `None`. `dir` is the directory the command runs in, and a `cd`

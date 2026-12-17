@@ -15,7 +15,8 @@
 //! The hook also refuses the writes a run's boundary forbids: a `metadata.json` or a run's `task_spec.md` written
 //! outside the store, a review run's writes outside its worktree and declared outputs, and a verify run's writes
 //! outside `/tmp` or its writing Git invocations. A registered plan version file that its session's `plans.json` binds
-//! is fixed, so a write that would overwrite it is refused too.
+//! is fixed, so a write that would overwrite it is refused too. A `git worktree add` whose target lies outside
+//! `paths.worktree_dir` is refused by `worktree_add`.
 
 mod command;
 mod home_output;
@@ -29,6 +30,7 @@ mod substitution;
 mod tmp_env;
 mod verify_write;
 mod words;
+mod worktree_add;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -187,6 +189,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     }
     let cwd = hook_io::required_cwd(event)?;
     if let Some(reason) = tmp_env::refusal(command, &cwd) {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = worktree_add::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
     let forms = scan_forms(command, &cwd)?;

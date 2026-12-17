@@ -45,6 +45,8 @@ use tokio::time::Instant;
 use super::cgroup::{self, SessionCgroup, SessionCgroupConfig};
 use super::identity::{self, ProcessIdentity};
 
+mod child_retry;
+
 const TURN_TREE_NICE: i32 = 10;
 pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 
@@ -163,7 +165,7 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   }
   let raw = OpenOptions::new().create(true).append(true).mode(0o644).open(raw_path)?;
   let stderr = OpenOptions::new().create(true).append(true).mode(0o644).open(stderr_path)?;
-  let cgroup = spec.prepare_cgroup()?;
+  let mut cgroup = spec.prepare_cgroup()?;
   let (child_stdin, parent_stdin) = match stdin {
     RawStdin::Piped => piped_stdin()?,
     RawStdin::Null => (devnull_fd()?, None),
@@ -194,7 +196,7 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   })
   .await
   .map_err(io::Error::other)??;
-  apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
+  apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   Ok((SpawnedChild { child, cgroup }, claimed))
 }
 
@@ -219,12 +221,30 @@ pub async fn spawn_with_setup(
     | SpawnSetup::ChildSideTurnTree
     | SpawnSetup::ChildSideCgroup => spec.prepare_cgroup()?,
   };
+  let child_side = matches!(setup, SpawnSetup::ChildSideTurnTree | SpawnSetup::ChildSideCgroup);
+  child_retry::retry_removed_cgroup(
+    child_side,
+    cgroup,
+    || spec.prepare_cgroup(),
+    |cgroup| spawn_once(spec, pdeathsig, stdin, setup, cgroup),
+  )
+  .await
+}
+
+/// One spawn into `cgroup`, with the parent-side attach after the spawn when `setup` asks for it.
+async fn spawn_once(
+  spec: &SpawnSpec,
+  pdeathsig: Option<Signal>,
+  stdin: ChildStdin,
+  setup: SpawnSetup,
+  mut cgroup: Option<SessionCgroup>,
+) -> io::Result<SpawnedChild> {
   let (child_fds, parent_io) = captured_io(stdin)?;
   let prepared = PreparedSpawn::new(spec, pdeathsig, setup, cgroup.clone(), child_fds)?;
   let (outcome, status) = spawn_prepared(prepared).await?;
   let child = AgentChild::new(outcome, parent_io, status)?;
   if setup == SpawnSetup::ParentSideTurnTree {
-    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
+    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
   Ok(SpawnedChild { child, cgroup })
 }
@@ -244,7 +264,7 @@ pub async fn spawn_detached_files(
   }
   let stdout = OpenOptions::new().create(true).append(true).mode(0o644).open(stdout_path)?;
   let stderr = OpenOptions::new().create(true).append(true).mode(0o644).open(stderr_path)?;
-  let cgroup = match setup {
+  let mut cgroup = match setup {
     SpawnSetup::None => None,
     SpawnSetup::ParentSideTurnTree
     | SpawnSetup::ChildSideTurnTree
@@ -262,7 +282,7 @@ pub async fn spawn_detached_files(
   let child =
     AgentChild::new(outcome, ParentIo { stdin: None, stdout: None, stderr: None }, status)?;
   if setup == SpawnSetup::ParentSideTurnTree {
-    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_ref());
+    apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
   Ok(SpawnedChild { child, cgroup })
 }
@@ -1140,7 +1160,7 @@ fn reap_pid(pid: u32) {
   }
 }
 
-fn apply_turn_tree_limits(pid: u32, cgroup: Option<&SessionCgroup>) {
+fn apply_turn_tree_limits(pid: u32, cgroup: Option<&mut SessionCgroup>) {
   if let Some(cgroup) = cgroup {
     cgroup::move_process_to_cgroup(pid, cgroup);
   }

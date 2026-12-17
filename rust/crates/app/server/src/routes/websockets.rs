@@ -151,6 +151,7 @@ mod tests {
       build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
       static_mounts: Vec::new(),
       mime_types: charliebot_compat::mimetypes::MimeTypes::builtin(),
+      lazy_highlight: true,
     });
     (state, home)
   }

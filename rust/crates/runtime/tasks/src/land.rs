@@ -1222,12 +1222,19 @@ async fn hold_and_publish<R: LandRemote>(
       lane.home,
     )
     .await?;
-    match write_credential::status_route(ctx.origin_on_github, lane.registry, lane.home)? {
+    match write_credential::status_route(
+      ctx.origin_on_github,
+      ctx.charliebot_repo.as_deref(),
+      &ctx.repo,
+      lane.registry,
+      lane.home,
+    )? {
       StatusRoute::Write(commands) => {
         push_task_branch(ctx, &ctx.branch_name).await?;
-        status_post::write_success(&commands, &ctx.repo, &round.sha).await?;
+        status_post::write_success(&ctx.status_api, &commands, &ctx.repo, &round.sha).await?;
       }
       StatusRoute::Unset => eprintln!("{}", status_post::unset_line(&round.sha)),
+      StatusRoute::NoReader => eprintln!("{}", status_post::no_reader_line(&round.sha, &ctx.repo)),
       StatusRoute::NoGithub => {}
     }
     if lane.gated {

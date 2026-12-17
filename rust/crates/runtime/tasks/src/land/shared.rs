@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use charliebot_core::git::{REMOTE_NAME, strip_remote_ref};
+use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::{self, RunRecord};
@@ -17,6 +18,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::junit::JobFailures;
+use super::status_post;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue;
@@ -68,6 +70,11 @@ pub(crate) struct TaskLanding {
   pub(crate) repo: String,
   /// Whether origin is a GitHub repository. Only a GitHub origin has PRs to close after a landing.
   pub(crate) origin_on_github: bool,
+  /// The CharlieBot repository, `owner/name`, whose checkout `CHARLIEBOT_REPO_ROOT` names: the repository whose
+  /// `charliebot/screenshots` status the gh gate reads. `None` where the origin is not GitHub or the variable is unset.
+  pub(crate) charliebot_repo: Option<String>,
+  /// The GitHub REST API that the status write posts to: `status_post::API_BASE`, or a test's stand-in.
+  pub(crate) status_api: String,
   pub(crate) worktree: PathBuf,
   pub(crate) repo_path: PathBuf,
   pub(crate) base_branch: String,
@@ -82,12 +89,14 @@ pub(crate) struct TaskLanding {
 impl TaskLanding {
   /// The venue of a check on a pull request's head, when no task session holds it: the repository, its base branch and
   /// the worktree that reads them. The checks and their base read need no other field, so the session fields stay
-  /// empty and no landing writes through this venue.
+  /// empty and no landing writes through this venue, and it names no CharlieBot checkout: no status route reads it.
   pub(crate) fn for_pull_request(worktree: &Path, repo: &str, base_branch: &str) -> Self {
     Self {
       session_id: String::new(),
       repo: repo.to_string(),
       origin_on_github: true,
+      charliebot_repo: None,
+      status_api: status_post::API_BASE.to_string(),
       worktree: worktree.to_path_buf(),
       repo_path: worktree.to_path_buf(),
       base_branch: base_branch.to_string(),
@@ -196,6 +205,9 @@ impl TaskLanding {
       session_id: session_id.to_string(),
       repo,
       origin_on_github,
+      // Only a GitHub origin has a status route that reads the CharlieBot repository, so only it reads the checkout.
+      charliebot_repo: if origin_on_github { charliebot_repo().await? } else { None },
+      status_api: status_post::API_BASE.to_string(),
       worktree: PathBuf::from(worktree),
       repo_path: PathBuf::from(repo_path),
       base_branch: base_branch.to_string(),
@@ -205,6 +217,19 @@ impl TaskLanding {
       queue_wait: land_queue::merge::QueueWait::WAKE,
     })
   }
+}
+
+/// The CharlieBot repository, `owner/name`, that the checkout named by `CHARLIEBOT_REPO_ROOT` has as its origin, or
+/// `None` where the variable is unset. The venue constructor calls it for a GitHub origin only, and the status route
+/// reads the venue's field rather than the variable.
+pub(super) async fn charliebot_repo() -> anyhow::Result<Option<String>> {
+  let value = std::env::var_os(REPO_ROOT_ENV);
+  if value.is_none() {
+    return Ok(None);
+  }
+  let root = RepoRoot::new(value)?;
+  let (repo, _) = git::origin_repo_info(root.path()).await?;
+  Ok(Some(repo))
 }
 
 /// The GitHub calls of a queued landing: CI reads, task PR updates, and the close of a landed branch's PRs. The queued

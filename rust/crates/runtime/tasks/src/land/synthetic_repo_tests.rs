@@ -3,12 +3,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_shell_harness::write_executable;
 use charliebot_store::{layout, run_records};
 
 use super::ci_gate::{ObservedRun, PagedRead, QUEUE_WAIT, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
 use super::junit::{JobFailures, TestId};
-use super::record::MAX_FIX_ROUNDS;
+use super::record::{MAX_FIX_ROUNDS, STATE_LANDING_ERROR, read_landing_record};
 use super::tests::{ADDED_INTEGRATION, PARENT_INTEGRATION};
 use super::watch_clock::RateLimited;
 
@@ -134,12 +135,15 @@ async fn fetch_main(repo: &Path) {
   assert!(git::git_stdout(repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0);
 }
 
-/// A landing venue over *worktree* on *branch*: the push reads only the worktree.
+/// A landing venue over *worktree* on *branch*: the push reads only the worktree. Its GitHub origin is no CharlieBot
+/// checkout's origin, so no gate reads its status and the venue names another CharlieBot repository.
 fn landing_ctx(worktree: &Path, branch: &str) -> TaskLanding {
   TaskLanding {
     session_id: "synthetic-task".to_string(),
     repo: "synthetic/synthetic".to_string(),
     origin_on_github: true,
+    charliebot_repo: Some("synthetic/charlie-bot".to_string()),
+    status_api: status_post::API_BASE.to_string(),
     worktree: worktree.to_path_buf(),
     repo_path: worktree.to_path_buf(),
     base_branch: "main".to_string(),
@@ -1098,8 +1102,8 @@ async fn a_corrupt_gz_blob_refuses_the_check() {
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use charliebot_store::run_records::RunKind;
 use serde_json::json;
@@ -1744,6 +1748,8 @@ const CHILD_ORIGIN_GITHUB_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_ORIGIN_GITHUB"
 /// A set `CHILD_CI_PENDING_ENV` makes the commit that the child writes report checks that are still running. The head
 /// and main's tip conclude green, as a head must before it is queued.
 const CHILD_CI_PENDING_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_CI_PENDING";
+/// The GitHub API base that a GitHub child's status write posts to: the parent's stand-in, which counts the writes.
+const CHILD_STATUS_API_ENV: &str = "CHARLIEBOT_LAND_TEST_CHILD_STATUS_API";
 
 #[tokio::test]
 #[ignore = "integration"]
@@ -3406,6 +3412,10 @@ async fn queued_landing_child() {
   let mut ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
   if std::env::var_os(CHILD_ORIGIN_GITHUB_ENV).is_some() {
     ctx.origin_on_github = true;
+    // The synthetic origin is no GitHub URL, so the venue read left the CharlieBot repository unset. A GitHub venue
+    // reads the checkout that `CHARLIEBOT_REPO_ROOT` names, so the child reads it as well.
+    ctx.charliebot_repo = super::shared::charliebot_repo().await.expect("the child's checkout has an origin");
+    ctx.status_api = std::env::var(CHILD_STATUS_API_ENV).expect("the child receives the status API base");
   }
   let mut remote = QueueRemote::new(&remote_work);
   remote.ci_pending = std::env::var_os(CHILD_CI_PENDING_ENV).is_some();
@@ -3423,9 +3433,17 @@ async fn queued_landing_child() {
   fs::write(&result, outcome).expect("the child writes its outcome");
 }
 
-/// Runs the queued landing of `sha` in a child process whose origin is GitHub, under `home`. Returns how the landing
-/// ended and what the child printed on stderr.
-fn github_landing_child(home: &Path, sha: &str, remote: &Path, result: &Path) -> (String, String) {
+/// Runs the queued landing of `sha` in a child process whose origin is GitHub, under `home`. `checkout` is the CharlieBot
+/// checkout that the child's status route names through `CHARLIEBOT_REPO_ROOT`, and `status_api` is the GitHub API base
+/// that its status write posts to. Returns how the landing ended and what the child printed on stderr.
+fn github_landing_child(
+  home: &Path,
+  sha: &str,
+  remote: &Path,
+  result: &Path,
+  checkout: &Path,
+  status_api: &str,
+) -> (String, String) {
   let output = Command::new(std::env::current_exe().expect("the test binary path reads"))
     .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
     .env(CHILD_HOME_ENV, home)
@@ -3433,6 +3451,8 @@ fn github_landing_child(home: &Path, sha: &str, remote: &Path, result: &Path) ->
     .env(CHILD_REMOTE_ENV, remote)
     .env(CHILD_RESULT_ENV, result)
     .env(CHILD_ORIGIN_GITHUB_ENV, "1")
+    .env(CHILD_STATUS_API_ENV, status_api)
+    .env(REPO_ROOT_ENV, checkout)
     .output()
     .expect("the child starts");
   assert!(output.status.success(), "the child exits: {}", String::from_utf8_lossy(&output.stderr));
@@ -3440,17 +3460,144 @@ fn github_landing_child(home: &Path, sha: &str, remote: &Path, result: &Path) ->
   (outcome, String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
-/// The landing route on a GitHub origin prints the status line when the host sets no App token command. When the host
-/// sets one, the route takes the write instead: a command that does not exist fails that write here, and the line is
-/// absent.
+/// The origin URL that the queued task's clones fetch from: the synthetic origin under `root`.
+fn synthetic_origin_url(root: &Path) -> String {
+  format!("file://{}", root.join("origin.git").display())
+}
+
+/// A checkout under `root` whose origin is `origin_url`: the CharlieBot checkout that a child's status route names.
+fn checkout_with_origin(root: &Path, origin_url: &str) -> PathBuf {
+  let checkout = root.join("charlie-checkout");
+  fs::create_dir_all(&checkout).expect("the checkout directory is created");
+  git_ok(&checkout, &["init", "-q"]);
+  git_ok(&checkout, &["remote", "add", "origin", origin_url]);
+  checkout
+}
+
+/// Writes `home`'s config with an App token command that prints a token and exits 0, so a status write under it
+/// reaches the GitHub API base without a real credential.
+fn write_app_token_config(home: &Path, root: &Path) {
+  let command = root.join("app-token");
+  write_executable(&command, "#!/bin/sh\nprintf 'synthetic-token\\n'\n");
+  fs::write(home.join("config.yaml"), format!("github:\n  app_token_command: {}\n", command.display()))
+    .expect("the config is written");
+}
+
+/// A stand-in GitHub API that answers every request with 403 and counts the requests it reads, the way GitHub refuses a
+/// commit status that the App may not write. The listener thread serves for the rest of the test process.
+fn refusing_status_endpoint() -> (String, Arc<AtomicUsize>) {
+  use std::io::Write;
+  let body = r#"{"message":"Resource not accessible by integration"}"#;
+  let answer = format!(
+    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    body.len()
+  );
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port is free");
+  let base = format!("http://{}/", listener.local_addr().expect("the listener has an address"));
+  let requests = Arc::new(AtomicUsize::new(0));
+  let counted = requests.clone();
+  std::thread::spawn(move || {
+    for stream in listener.incoming() {
+      let mut stream = stream.expect("the connection arrives");
+      read_request(&mut stream);
+      counted.fetch_add(1, Ordering::SeqCst);
+      stream.write_all(answer.as_bytes()).expect("the answer writes");
+    }
+  });
+  (base, requests)
+}
+
+/// Reads one request's head and the body that its `Content-Length` declares, so the connection closes with nothing
+/// unread. A request that declares no length has no body.
+fn read_request(stream: &mut std::net::TcpStream) {
+  use std::io::Read;
+  let mut buf = Vec::new();
+  let head_end = loop {
+    if let Some(at) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+      break at + 4;
+    }
+    let mut chunk = [0u8; 1024];
+    let read = stream.read(&mut chunk).expect("the request head reads");
+    assert!(read > 0, "the request ends inside its head");
+    buf.extend_from_slice(&chunk[..read]);
+  };
+  let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+  let length = head
+    .lines()
+    .find_map(|line| line.strip_prefix("content-length:"))
+    .map_or(0, |value| value.trim().parse::<usize>().expect("the content length is a number"));
+  while buf.len() < head_end + length {
+    let mut chunk = [0u8; 1024];
+    let read = stream.read(&mut chunk).expect("the request body reads");
+    assert!(read > 0, "the request ends inside its body");
+    buf.extend_from_slice(&chunk[..read]);
+  }
+}
+
+/// A landing on a repository that the gh gate does not read writes no status, even though the host sets the App token
+/// command and GitHub would refuse the write: the landing moves main and records itself landed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_on_a_repository_no_gate_reads_writes_no_status() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  write_app_token_config(&home, root.path());
+  let remote = task_clone(root.path(), "outside");
+  let checkout = checkout_with_origin(root.path(), "https://github.com/synthetic-owner/charlie-bot.git");
+  let (status_api, status_requests) = refusing_status_endpoint();
+  let main_before = origin_main(&remote);
+
+  let (outcome, stderr) =
+    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), &checkout, &status_api);
+
+  assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
+  assert_eq!(status_requests.load(Ordering::SeqCst), 0, "the landing wrote a status to a repository no gate reads");
+  assert_ne!(origin_main(&remote), main_before, "the landing moves main");
+  assert!(stderr.lines().any(|line| line.contains(&sha)), "the landing prints the one line that says so: {stderr}");
+}
+
+/// A landing on the repository that the gh gate reads writes the status with the App token command, and a refusal
+/// there still stops the landing: it records landing-error and leaves main where it was.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_on_the_status_reader_stops_when_the_status_is_refused() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  write_app_token_config(&home, root.path());
+  let remote = task_clone(root.path(), "outside");
+  let checkout = checkout_with_origin(root.path(), &synthetic_origin_url(root.path()));
+  let (status_api, status_requests) = refusing_status_endpoint();
+  let main_before = origin_main(&remote);
+
+  let (_, stderr) = github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), &checkout, &status_api);
+
+  assert_eq!(status_requests.load(Ordering::SeqCst), 1, "the landing posts its status once: {stderr}");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let record = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(record.state, STATE_LANDING_ERROR);
+  assert_eq!(origin_main(&remote), main_before, "a refused status leaves main where it was");
+}
+
+/// The landing on the status reader's repository prints the status line when the host sets no App token command. When
+/// the host sets one, the route takes the write instead: a command that does not exist fails that write here, and the
+/// line is absent.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_github_landing_prints_the_status_line_only_without_the_app_token_command() {
+  // No write reaches this endpoint: the unset route prints the line, and the missing command fails before the POST.
+  let unreached_api = "http://127.0.0.1:1/";
   let unset_root = tempfile::tempdir().expect("temporary directory is available");
   let (unset_home, _, unset_sha) = queued_task(unset_root.path(), SESSION_SIGNAL).await;
   let unset_remote = task_clone(unset_root.path(), "outside");
-  let (unset_outcome, unset_stderr) =
-    github_landing_child(&unset_home, &unset_sha, &unset_remote, &unset_root.path().join("result.txt"));
+  let unset_checkout = checkout_with_origin(unset_root.path(), &synthetic_origin_url(unset_root.path()));
+  let (unset_outcome, unset_stderr) = github_landing_child(
+    &unset_home,
+    &unset_sha,
+    &unset_remote,
+    &unset_root.path().join("result.txt"),
+    &unset_checkout,
+    unreached_api,
+  );
   assert!(unset_outcome.starts_with("record "), "the unset landing ends with a record: {unset_outcome}");
   let line = status_post::unset_line(&unset_sha);
   assert!(unset_stderr.lines().any(|printed| printed == line), "the unset landing prints the line: {unset_stderr}");
@@ -3461,8 +3608,15 @@ async fn a_github_landing_prints_the_status_line_only_without_the_app_token_comm
   fs::write(set_home.join("config.yaml"), format!("github:\n  app_token_command: {}\n", missing_command.display()))
     .expect("the config is written");
   let set_remote = task_clone(set_root.path(), "outside");
-  let (set_outcome, set_stderr) =
-    github_landing_child(&set_home, &set_sha, &set_remote, &set_root.path().join("result.txt"));
+  let set_checkout = checkout_with_origin(set_root.path(), &synthetic_origin_url(set_root.path()));
+  let (set_outcome, set_stderr) = github_landing_child(
+    &set_home,
+    &set_sha,
+    &set_remote,
+    &set_root.path().join("result.txt"),
+    &set_checkout,
+    unreached_api,
+  );
   assert!(
     set_outcome.starts_with("error:") && set_outcome.contains(&missing_command.display().to_string()),
     "the set landing takes the write, which the missing command fails: {set_outcome}"

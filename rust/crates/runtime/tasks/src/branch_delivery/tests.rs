@@ -68,6 +68,8 @@ impl Venue {
       session_id: "synthetic-task".to_string(),
       repo: "synthetic/synthetic".to_string(),
       origin_on_github: false,
+      charliebot_repo: None,
+      status_api: String::new(),
       worktree: self.repo.clone(),
       repo_path: self.repo.clone(),
       base_branch: "origin/main".to_string(),

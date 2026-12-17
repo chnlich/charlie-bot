@@ -1,4 +1,6 @@
 //! The `charliebot/screenshots` commit status that a landing writes on the head commit once its screenshot check passes.
+//! Only a landing on the CharlieBot repository writes it, the one repository whose status the gh gate reads
+//! (`write_credential::status_route`).
 //!
 //! The write is one REST call with the token that `write_credential::write_token` chooses for the repository: the App's
 //! where the App is installed, the host identity's where it is not. It does not run through `gh`: the agent's gh
@@ -20,14 +22,9 @@ pub const SCREENSHOTS_CONTEXT: &str = "charliebot/screenshots";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Writes a success status for `sha` in `repo` (`owner/name`), with the token that `commands` chooses for it.
-pub(super) async fn write_success(commands: &TokenCommands, repo: &str, sha: &str) -> anyhow::Result<()> {
-  write_success_at(API_BASE, commands, repo, sha).await
-}
-
-/// The status write against `api_base`, with the token that `commands` chooses for `repo`. `write_success` names the
-/// GitHub API; a test names a stand-in server.
-pub(super) async fn write_success_at(
+/// Writes a success status for `sha` in `repo` (`owner/name`) to the GitHub API at `api_base`, with the token that
+/// `commands` chooses for `repo`.
+pub(super) async fn write_success(
   api_base: &str,
   commands: &TokenCommands,
   repo: &str,
@@ -37,12 +34,20 @@ pub(super) async fn write_success_at(
   post_success(api_base, &token, repo, sha).await
 }
 
-/// The line that a landing on a GitHub origin prints when the host sets no App token command. The landing then writes
-/// no status, so GitHub has none for `sha`, and the line names the setting that governs the write.
+/// The line that a landing on the CharlieBot repository prints when the host sets no App token command. The landing
+/// then writes no status, so GitHub has none for `sha`, and the line names the setting that governs the write.
 pub fn unset_line(sha: &str) -> String {
   format!(
     "the {SCREENSHOTS_CONTEXT} status on {sha} was not written: github.app_token_command is unset on this host, so \
      GitHub has no status for the commit"
+  )
+}
+
+/// The line that a landing on a GitHub repository other than the CharlieBot repository prints. No gate reads the status
+/// there, so the landing writes none, and the line names the repository.
+pub fn no_reader_line(sha: &str, repo: &str) -> String {
+  format!(
+    "the {SCREENSHOTS_CONTEXT} status on {sha} was not written: no gate reads it on {repo}, so the landing writes none"
   )
 }
 

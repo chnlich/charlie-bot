@@ -35,28 +35,45 @@ pub(super) struct TokenCommands {
 pub(super) enum StatusRoute {
   /// The origin is not GitHub, so the landing names no commit status.
   NoGithub,
-  /// The origin is GitHub and the host sets no App token command: the landing writes no status.
+  /// The origin is a GitHub repository that no gate reads the status of: the landing writes none.
+  NoReader,
+  /// The origin is the CharlieBot repository and the host sets no App token command: the landing writes none.
   Unset,
   /// The landing writes the status with these token commands.
   Write(TokenCommands),
 }
 
-/// The status route of a landing. The origin decides whether a status applies; the host's config under `home` decides
-/// whether the landing writes one, and the token commands that write it. The gh gate reads the status only where the
-/// App token command is set, so a GitHub origin without it writes no status.
+/// The status route of a landing. The gh gate reads the status only on the CharlieBot repository, so a landing writes
+/// one only there, and only where the host's App token command under `home` can write it. `origin_on_github` decides
+/// whether a status applies at all. A GitHub origin needs `charliebot_repo`, the venue's CharlieBot repository, to tell
+/// the two apart; `repo` is the landing's own repository. The fields are passed in rather than the venue, so this
+/// module imports nothing from `shared`, which imports `status_post`.
 pub(super) fn status_route(
   origin_on_github: bool,
+  charliebot_repo: Option<&str>,
+  repo: &str,
   registry: &RuntimeHooks,
   home: &Path,
 ) -> anyhow::Result<StatusRoute> {
   if !origin_on_github {
     return Ok(StatusRoute::NoGithub);
   }
+  let charliebot = charliebot_repo.context(
+    "the landing is on GitHub, so CHARLIEBOT_REPO_ROOT must name the charlie-bot checkout the server serves",
+  )?;
   let github = registry.load_config(home)?.github;
-  Ok(match github.app_token_command {
-    Some(app) => StatusRoute::Write(TokenCommands { app, host: github.user_token_command }),
+  Ok(route_for(charliebot.eq_ignore_ascii_case(repo), github.app_token_command, github.user_token_command))
+}
+
+/// The route of a GitHub origin. `reader` says whether the gh gate reads the status of the landing's repository.
+pub(super) fn route_for(reader: bool, app: Option<String>, host: Option<String>) -> StatusRoute {
+  if !reader {
+    return StatusRoute::NoReader;
+  }
+  match app {
+    Some(app) => StatusRoute::Write(TokenCommands { app, host }),
     None => StatusRoute::Unset,
-  })
+  }
 }
 
 /// The token that a write to `repo` (`owner/name`) goes out with: the App's where the App is installed, the host

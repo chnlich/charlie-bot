@@ -985,12 +985,12 @@ pub struct TelegramConfig {
 #[serde(deny_unknown_fields)]
 pub struct GithubConfig {
   /// The command line whose standard output is the operator's own GitHub token. The draft sender runs it without a
-  /// shell. A landing's status write takes this token where the App is not installed on the repository; absent, a
-  /// GitHub draft cannot be sent from the operator's account, and such a landing stops.
+  /// shell. A landing's status write takes this token on the CharlieBot repository where the App is not
+  /// installed; absent, a GitHub draft cannot be sent from the operator's account, and such a landing stops.
   #[serde(default)]
   pub user_token_command: Option<String>,
   /// The executable the wrapper calls with `--write <owner>/<repo>`. Absent, the wrapper refuses every
-  /// text-carrying write. A landing's status write calls it the same way.
+  /// text-carrying write. A landing's status write on the CharlieBot repository calls it the same way.
   #[serde(default)]
   pub app_token_command: Option<String>,
 }

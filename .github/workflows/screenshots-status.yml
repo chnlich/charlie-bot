@@ -2,7 +2,8 @@
 # protected file gets the charliebot/screenshots success status here. A change to a web page or a protected file gets
 # no status, and the run passes: its route is `charliebot land` or pr-merge, which write the status once their
 # screenshot check passes. On a push to main it requires that status for such a change, so main shows each landing's
-# true state: `charliebot land` writes main as the pull request's head commit, which carries the pull request run too.
+# true state: on this repository `charliebot land` writes main as the pull request's head commit, which carries the pull
+# request run too.
 #
 # GitHub blocks pull_request_target on public repositories, so that trigger never starts this job. GitHub runs the
 # pull request's own copy of this file, so a pull request that edits it can post its own status and request other token
@@ -108,8 +109,8 @@ jobs:
             echo "No web page or protected file changed; the push needs no charliebot/screenshots status."
             exit 0
           fi
-          # `charliebot land` writes the status on the commit it pushes; pr-merge writes it on the head of the pull
-          # request that GitHub squashes into this commit.
+          # On this repository `charliebot land` writes the status on the commit it pushes, and pr-merge writes it on
+          # the head of the pull request that GitHub squashes into this commit.
           gh api "repos/$REPO/commits/$HEAD_SHA/pulls" > pulls.json
           heads=("$HEAD_SHA")
           mapfile -t -O 1 heads < <(jq -r --arg sha "$HEAD_SHA" '.[] | select(.merge_commit_sha == $sha) | .head.sha' pulls.json)

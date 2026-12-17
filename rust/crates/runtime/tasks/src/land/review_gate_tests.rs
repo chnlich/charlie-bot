@@ -13,7 +13,7 @@ use charliebot_store::{layout, run_records};
 
 use super::review_gate::SCREENSHOTS_LANDING_ENV;
 use super::status_post;
-use super::write_credential::{StatusRoute, TokenCommands, status_route};
+use super::write_credential::{StatusRoute, TokenCommands, route_for, status_route};
 use crate::land_queue::{Change, Pushed, Site};
 use crate::landing_caller::require_review_caller;
 
@@ -170,7 +170,7 @@ async fn screenshots_status_child() {
   let app = std::env::var(STATUS_TOKEN_COMMAND_ENV).expect("the token command is named");
   let sha = std::env::var(STATUS_SHA_ENV).expect("the head sha is named");
   let commands = TokenCommands { app, host: None };
-  status_post::write_success_at(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+  status_post::write_success(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
 }
 
 /// A stand-in token command that prints `token` on stdout and exits `status`. Returns its path.
@@ -193,7 +193,7 @@ async fn a_status_with_the_app_installed_posts_with_the_app_token() {
   let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
   let sha = "d".repeat(40);
 
-  status_post::write_success_at(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+  status_post::write_success(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
 
   let request = request.join().expect("the stand-in GitHub finishes");
   assert!(request.contains("Bearer synthetic-app-token"), "{request}");
@@ -211,7 +211,7 @@ async fn a_status_without_the_app_installed_posts_with_the_host_identity() {
   let (base, request) = status_post::serve_once(SUCCESS_RESPONSE);
   let sha = "e".repeat(40);
 
-  status_post::write_success_at(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
+  status_post::write_success(&base, &commands, "owner/repo", &sha).await.expect("the status is written");
 
   let request = request.join().expect("the stand-in GitHub finishes");
   assert!(request.contains("Bearer synthetic-host-token"), "{request}");
@@ -232,7 +232,7 @@ async fn a_status_whose_app_token_fails_stops_before_any_write() {
   };
   let sha = "f".repeat(40);
 
-  let refusal = status_post::write_success_at("http://127.0.0.1:1/", &commands, "owner/repo", &sha)
+  let refusal = status_post::write_success("http://127.0.0.1:1/", &commands, "owner/repo", &sha)
     .await
     .expect_err("the status write stops");
 
@@ -250,30 +250,37 @@ fn home_with_app_token_command(command: Option<&str>) -> tempfile::TempDir {
   home
 }
 
-/// A GitHub origin on a host that sets the App token command writes the status with that command.
+/// The CharlieBot repository on a host that sets the App token command writes the status with that command, and the
+/// host identity's token rides along for a repository the App is not installed on.
 #[test]
-fn a_github_origin_with_the_token_command_writes_the_status() {
-  let home = home_with_app_token_command(Some("/synthetic/app-token"));
-  let route = status_route(true, &RuntimeHooks::new(), home.path()).expect("the config loads");
+fn a_reader_origin_with_the_token_command_writes_the_status() {
   let app = "/synthetic/app-token".to_string();
+  let route = route_for(true, Some(app.clone()), None);
   assert_eq!(route, StatusRoute::Write(TokenCommands { app, host: None }));
 }
 
-/// A GitHub origin on a host without the App token command writes no status, and the landing prints the line that
-/// names the setting.
+/// The CharlieBot repository on a host without the App token command writes no status, and the landing prints the line
+/// that names the setting.
 #[test]
-fn a_github_origin_without_the_token_command_prints_the_unset_line() {
-  let home = home_with_app_token_command(None);
-  let route = status_route(true, &RuntimeHooks::new(), home.path()).expect("the config loads");
-  assert_eq!(route, StatusRoute::Unset);
+fn a_reader_origin_without_the_token_command_prints_the_unset_line() {
+  assert_eq!(route_for(true, None, None), StatusRoute::Unset);
   let line = status_post::unset_line(&"d".repeat(40));
   assert!(line.contains("github.app_token_command"), "{line}");
+}
+
+/// A GitHub repository that no gate reads writes no status even where the App token command is set, so a refused write
+/// cannot stop its landing.
+#[test]
+fn a_github_origin_no_gate_reads_writes_no_status() {
+  let app = "/synthetic/app-token".to_string();
+  assert_eq!(route_for(false, Some(app), None), StatusRoute::NoReader);
+  assert_eq!(route_for(false, None, None), StatusRoute::NoReader);
 }
 
 /// A landing whose origin is not GitHub names no commit status, so it prints no line, set or unset.
 #[test]
 fn a_non_github_origin_writes_no_status_and_prints_no_line() {
-  let home = home_with_app_token_command(None);
-  let route = status_route(false, &RuntimeHooks::new(), home.path()).expect("the config loads");
+  let home = home_with_app_token_command(Some("/synthetic/app-token"));
+  let route = status_route(false, None, "owner/repo", &RuntimeHooks::new(), home.path()).expect("the route resolves");
   assert_eq!(route, StatusRoute::NoGithub);
 }

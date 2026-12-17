@@ -122,7 +122,9 @@ fn web_change(venue: &Venue) -> std::path::PathBuf {
 }
 
 /// One landing venue: a bare origin, the main checkout, and a task worktree with one commit on the task branch.
-/// The venue also holds the task's session in a synthetic profile home and the gh stand-in's state.
+/// The venue also holds the task's session in a synthetic profile home and the gh stand-in's state. Each `charliebot`
+/// process of the venue names the main checkout as `CHARLIEBOT_REPO_ROOT`, whose GitHub origin is the venue's own
+/// repository, so a GitHub landing reads that repository as the CharlieBot repository.
 struct Venue {
   _root: TempDir,
   origin: PathBuf,
@@ -359,6 +361,7 @@ impl Venue {
       .current_dir(&self.worktree)
       .env("CHARLIEBOT_HOME", &self.home)
       .env_remove("CHARLIEBOT_SESSION_ID")
+      .env("CHARLIEBOT_REPO_ROOT", &self.repo)
       .env("PATH", self.path_with_stub())
       .env("GH_STUB_STATE", &self.gh_state)
       .env("GH_STUB_ORIGIN", &self.origin)
@@ -481,6 +484,7 @@ impl Venue {
       .args(args)
       .current_dir(&self.worktree)
       .env("CHARLIEBOT_HOME", &self.home)
+      .env("CHARLIEBOT_REPO_ROOT", &self.repo)
       .env("CHARLIEBOT_SESSION_ID", TASK_SESSION)
       .env("PATH", self.path_with_stub())
       .env("GH_STUB_STATE", &self.gh_state)
@@ -512,6 +516,7 @@ impl Venue {
       .arg(commands[0])
       .current_dir(&self.worktree)
       .env("CHARLIEBOT_HOME", &self.home)
+      .env("CHARLIEBOT_REPO_ROOT", &self.repo)
       .env("CHARLIEBOT_SESSION_ID", TASK_SESSION)
       .env("PATH", self.path_with_stub())
       .env("GH_STUB_STATE", &self.gh_state)
@@ -1232,7 +1237,7 @@ fn a_hook_refused_base_push_fails_on_the_first_round_with_the_hooks_message() {
 
   assert_eq!(output.status.code(), Some(1));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  // A GitHub origin without the App token command prints its status line before the JSON error, the last line.
+  // The CharlieBot repository without the App token command prints its status line, before the JSON error.
   let json_error = stderr.lines().last().expect("the failure prints a JSON error");
   let parsed = serde_json::from_str::<Value>(json_error).expect("the failure's last stderr line is a JSON error");
   let error = parsed["error"].as_str().expect("the error is a string").to_string();

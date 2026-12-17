@@ -1,10 +1,10 @@
 //! The screenshot step of a landing. The first call judges the web page change that the landing carries, and records the
 //! check's inputs in the landing record. The queued push judges the change again on the rebased head before it writes
-//! `main`. A landing then writes the `charliebot/screenshots` status on its head commit when its origin is GitHub and the
-//! host sets an App token command, because the gh gate reads that status only where the token command is set. On a
-//! GitHub origin without the command, the landing prints `status_post::unset_line` instead. The status route and its
-//! token come from `write_credential`. A web page change needs the review run that lands it
-//! (`landing_caller::require_review_caller`).
+//! `main`. A landing then writes the `charliebot/screenshots` status on its head commit when its origin is the
+//! CharlieBot repository and the host sets an App token command, because the gh gate reads that status only on that
+//! repository. On the CharlieBot repository without the command, the landing prints `status_post::unset_line`; on any
+//! other GitHub origin it prints `status_post::no_reader_line`. The status route and its token come from
+//! `write_credential`. A web page change needs the review run that lands it (`landing_caller::require_review_caller`).
 
 use std::path::Path;
 

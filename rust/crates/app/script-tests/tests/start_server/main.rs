@@ -1,7 +1,10 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::RangeInclusive;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,7 +45,7 @@ printf '%s\n' "fake_release_ready"
 // The server waits in `wait`, not in a foreground `sleep`. Bash runs a trap only after its foreground child ends. A
 // sleep forked but not yet exec'd when the group's SIGINT arrives keeps bash's handler, misses the signal, and runs
 // for an hour. `wait` returns on the trapped signal whatever the child did. The sleep's output goes to /dev/null, so
-// the pipe to tee closes when the server exits.
+// the pipe to the log writer closes when the server exits.
 const SIGINT_RELEASE_BINARY: &str = r#"#!/usr/bin/env bash
 if [ "${1:-}" = "--check-config" ]; then
   exit 0
@@ -61,7 +64,7 @@ printf '%s\n' "fake_server_ready"
 
 #[test]
 #[ignore = "integration"]
-fn launcher_tee_outlives_sigint_and_records_the_exit_line() {
+fn launcher_log_writer_outlives_sigint_and_records_the_exit_line() {
   let sandbox = Sandbox::new();
   sandbox.install_systemd_stubs();
   let releases = sandbox.dir("releases");
@@ -577,6 +580,175 @@ fn launcher_rejects_an_unknown_argument_before_writing_a_server_log() {
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("usage: start-server.sh [--preflight [--installed-units DIR]]"));
   assert!(!log_dir.exists());
+}
+
+/// A full disk fails the writer's appends. A `ulimit -f` limit on the log fails each append past it the same way, and
+/// truncating the log frees the space. The console copy goes on through the failure, and the first append after it
+/// writes the marker line before the line.
+#[test]
+#[ignore = "integration"]
+fn log_writer_keeps_the_console_copy_and_resumes_the_log_after_a_failed_append() {
+  let sandbox = Sandbox::new();
+  let log = sandbox.root().join("server.log");
+  let mut command = harness::command("bash", &sandbox.env());
+  // The shell sets the limit, then execs the writer. The writer ignores the SIGXFSZ that the limit raises.
+  command.args(["-c", r#"ulimit -f 1 && exec "$@""#, "bash"]).arg(log_writer()).arg(&log);
+  let (mut child, mut console) = spawn_log_writer(&mut command);
+  let mut stdin = child.stdin.take().expect("the writer's stdin");
+
+  write_lines(&mut stdin, 1..=500);
+  console.wait_for(&writer_line(500));
+  // Line 500 reached the console while the 1 KiB limit kept only the first few lines in the log.
+  let before = fs::read_to_string(&log).expect("read the log before it is freed");
+  let kept = before.matches('\n').count();
+  assert!(kept > 0 && kept < 500, "the log held {kept} complete lines: {before:?}");
+
+  // Freeing the space: the writer appends with O_APPEND, so its next append lands after the truncation.
+  fs::write(&log, "").expect("free the log's space");
+  write_lines(&mut stdin, 501..=510);
+  console.wait_for(&writer_line(510));
+  drop(stdin);
+  let status = wait_for_exit(&mut child);
+  console.drain();
+  let mut stderr = String::new();
+  child
+    .stderr
+    .take()
+    .expect("the writer's stderr")
+    .read_to_string(&mut stderr)
+    .expect("read the writer's notices");
+
+  assert_eq!(status.code(), Some(0), "stderr: {stderr:?}");
+  let all_lines = (1..=510).map(writer_line).collect::<Vec<_>>();
+  assert_eq!(console.seen, all_lines, "the console copy must hold every line, in order");
+  assert!(stderr.contains("log-writer: append to"), "no failure notice: {stderr:?}");
+
+  let after = fs::read_to_string(&log).expect("read the recovered log");
+  let (blank, rest) = after.split_once('\n').expect("the recovered log starts with a line break");
+  assert_eq!(blank, "", "the marker starts on a line of its own");
+  let (marker, recovered) = rest.split_once('\n').expect("the marker line");
+  let pattern = Regex::new(concat!(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} log-writer: (\d+) lines dropped ",
+    r"since the first failed write at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
+  ))
+  .expect("the marker pattern");
+  let captures = pattern.captures(marker).unwrap_or_else(|| panic!("no marker in {marker:?}"));
+  assert_eq!(captures[1].parse::<usize>(), Ok(500 - kept), "the marker counts the dropped lines");
+  let expected = (501..=510).map(|number| format!("{}\n", writer_line(number))).collect::<String>();
+  assert_eq!(recovered, expected, "the lines after the marker, in order");
+  assert!(stderr.lines().any(|line| line == marker), "the console did not show the marker");
+}
+
+/// Ctrl-C reaches the foreground group. The writer ignores it, records every line written after it, and ends at EOF.
+#[test]
+#[ignore = "integration"]
+fn log_writer_records_lines_written_after_sigint_and_ends_at_eof() {
+  let sandbox = Sandbox::new();
+  let log = sandbox.root().join("server.log");
+  let mut command = harness::command("bash", &sandbox.env());
+  // A group of its own, so the signal below reaches the writer alone.
+  command.arg(log_writer()).arg(&log).process_group(0);
+  let (mut child, mut console) = spawn_log_writer(&mut command);
+  let mut stdin = child.stdin.take().expect("the writer's stdin");
+
+  write_lines(&mut stdin, 1..=1);
+  // The first line on the console means the writer has set its trap. A signal before that would end it.
+  console.wait_for(&writer_line(1));
+  killpg(Pid::from_raw(child.id() as i32), Signal::SIGINT).expect("signal the writer's group");
+  // The lines below follow the signal. A writer without the trap would end here and fail the writes.
+  thread::sleep(Duration::from_millis(100));
+  write_lines(&mut stdin, 2..=20);
+  drop(stdin);
+  let status = wait_for_exit(&mut child);
+  console.drain();
+
+  assert_eq!(status.code(), Some(0));
+  let all_lines = (1..=20).map(writer_line).collect::<Vec<_>>();
+  assert_eq!(console.seen, all_lines);
+  let text = fs::read_to_string(&log).expect("read the log");
+  let expected = all_lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+  assert_eq!(text, expected, "the log holds every line, including those after the signal");
+}
+
+/// The log writer script the launcher pipes the server's output through.
+fn log_writer() -> PathBuf {
+  harness::repo_root().join("scripts/log-writer.sh")
+}
+
+/// Input line `number` for the writer: 70 bytes with its newline.
+fn writer_line(number: usize) -> String {
+  format!("line {number:03} {}", "x".repeat(60))
+}
+
+/// How long a writer test waits for the console or for the writer to end. A writer that does not block on the log
+/// finishes in well under a second.
+const LOG_WRITER_WAIT: Duration = Duration::from_secs(20);
+
+fn write_lines(stdin: &mut ChildStdin, numbers: RangeInclusive<usize>) {
+  for number in numbers {
+    writeln!(stdin, "{}", writer_line(number)).expect("write a line to the writer");
+  }
+  stdin.flush().expect("flush the writer's input");
+}
+
+/// Starts the log writer from `command`, with its stdin, stdout and stderr piped. The console copy is read on a
+/// thread, so a test waits for a line with a deadline.
+fn spawn_log_writer(command: &mut Command) -> (Child, Console) {
+  command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+  let mut child = harness::spawn(command);
+  let console = Console::new(child.stdout.take().expect("the writer's stdout"));
+  (child, console)
+}
+
+/// The writer's exit, waited for with a deadline so a writer that does not end fails the test.
+fn wait_for_exit(child: &mut Child) -> ExitStatus {
+  let deadline = Instant::now() + LOG_WRITER_WAIT;
+  loop {
+    if let Some(status) = child.try_wait().expect("check the writer's status") {
+      return status;
+    }
+    assert!(Instant::now() < deadline, "the log writer did not end at EOF");
+    thread::sleep(Duration::from_millis(20));
+  }
+}
+
+/// The writer's console copy: its stdout lines, received on a channel from a reader thread.
+struct Console {
+  lines: mpsc::Receiver<String>,
+  seen: Vec<String>,
+}
+
+impl Console {
+  fn new(stdout: ChildStdout) -> Self {
+    let (sender, lines) = mpsc::channel();
+    thread::spawn(move || {
+      for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if sender.send(line).is_err() {
+          break;
+        }
+      }
+    });
+    Console { lines, seen: Vec::new() }
+  }
+
+  /// Waits until `wanted` has reached the console, keeping each line before it.
+  fn wait_for(&mut self, wanted: &str) {
+    let deadline = Instant::now() + LOG_WRITER_WAIT;
+    while !self.seen.iter().any(|line| line == wanted) {
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      match self.lines.recv_timeout(remaining) {
+        Ok(line) => self.seen.push(line),
+        Err(error) => panic!("the console did not show {wanted:?}: {error}; saw {:?}", self.seen),
+      }
+    }
+  }
+
+  /// Keeps every line until the console closes, which happens when the writer ends.
+  fn drain(&mut self) {
+    while let Ok(line) = self.lines.recv_timeout(LOG_WRITER_WAIT) {
+      self.seen.push(line);
+    }
+  }
 }
 
 #[test]

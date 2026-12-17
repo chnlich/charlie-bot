@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CharlieBot server launcher — tees server logs to /tmp so they persist on disk.
+# CharlieBot server launcher — writes server logs to /tmp, through scripts/log-writer.sh, so they persist on disk.
 # Start/stop stays manual: runs in the foreground, Ctrl-C to stop. When the boot unit
 # (scripts/systemd/charliebot-boot.service) is enabled, it types this launcher into a tmux pane at boot.
 # The current link in the release root selects the Rust release; without it the launcher refuses to start.
@@ -225,10 +225,9 @@ main() {
     exit 1
   fi
 
-  # tee keeps console output and writes the file; PIPESTATUS preserves the real exit code.
-  # -i makes tee ignore SIGINT: Ctrl-C reaches the whole foreground process group, and
-  # tee must outlive it to record the server's shutdown lines, then ends on EOF when
-  # the server exits.
+  # The log writer keeps console output and appends each line to the log, and it survives a failed append (see
+  # log-writer.sh). It ignores SIGINT, so it records the server's shutdown lines and ends on EOF when the server exits.
+  # PIPESTATUS preserves the real exit code.
   # The release reads its configuration root from this variable. --check-config validates the home without taking its
   # writer lock or starting the server; a failure stops here with the binary's error and the rollback.
   export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
@@ -238,7 +237,7 @@ main() {
     echo "launcher: --check-config failed (rc=${CHECK_RC}); roll back with: scripts/switch-server.sh rust <previous-sha>"
     exit "$CHECK_RC"
   fi
-  run_in_scope "$SERVER_SCOPE_NAME" "$CURRENT/charliebot-server" 2>&1 | tee -i -a "$LOG"
+  run_in_scope "$SERVER_SCOPE_NAME" "$CURRENT/charliebot-server" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
   SERVER_RC="${PIPESTATUS[0]}"
   EXIT_LINE="$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: server exited rc=${SERVER_RC}"
   echo "$EXIT_LINE" >> "$LOG"

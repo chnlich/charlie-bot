@@ -199,6 +199,7 @@ impl World {
       .expect("the fake mountinfo");
 
     copy_repo_file("scripts/start-server.sh", &scripts.join("start-server.sh"));
+    copy_repo_file("scripts/log-writer.sh", &scripts.join("log-writer.sh"));
     copy_repo_file("scripts/switch-server.sh", &scripts.join("switch-server.sh"));
     fs::write(clone.join(".gitignore"), "*.log\n").expect("the ignored switch link");
     copy_repo_file("scripts/install-slice-units.sh", &scripts.join("install-slice-units.sh"));
@@ -1380,7 +1381,7 @@ preflight
 
   /// A server launched at `launch` (YYYY-MM-DD HH:MM:SS.mmm, the local clock), as scripts/start-server.sh logs it: its
   /// launcher line, then a record line for each of `records`. The log is named for the launch's second, and a launch in
-  /// that second appends to the same log, as the launcher's `tee -a` does.
+  /// that second appends to the same log, as scripts/log-writer.sh does.
   pub fn seed_server_log_launched_at(&self, launch: &str, records: &[(&str, &str)]) {
     let name =
       format!("server_{}_{}.log", launch[..10].replace('-', ""), launch[11..19].replace(':', ""));

@@ -56,7 +56,7 @@ function loadNameContext() {
 // and the group container the row sits in (null for a row outside any group).
 // The name defaults to the title: a row whose title is not shortened.
 function rowElement({title, name = title, groupKey}) {
-  const nameEl = {textContent: title, title: name};
+  const nameEl = {innerHTML: title, title: name};
   const groupEl = groupKey === undefined ? null : {dataset: {sgroupKey: groupKey}};
   const row = {
     querySelector: (sel) => (sel === '.session-name' ? nameEl : null),
@@ -78,6 +78,20 @@ test('the title rule: a grouped Threads row drops the header label, every other 
     'a title that does not start with its header keeps itself');
 });
 
+test('a title that ends in a session number draws the number in its own span, other titles as escaped text', () => {
+  const {sessionNameHtml} = loadNameContext();
+
+  assert.equal(sessionNameHtml('Plan cards in the first frame #841'),
+    '<span class="session-name-head">Plan cards in the first frame </span>'
+    + '<span class="session-name-num">#841</span>');
+  assert.equal(sessionNameHtml('Slack #docs-review 2026-11-10 12:17'), 'Slack #docs-review 2026-11-10 12:17',
+    'a title that ends in a time has no session number');
+  assert.equal(sessionNameHtml('#823'), '#823', 'a title with no word before its number keeps itself');
+  assert.equal(sessionNameHtml('A <b> #7'),
+    '<span class="session-name-head">A &lt;b&gt; </span><span class="session-name-num">#7</span>',
+    'the title is escaped in both spans');
+});
+
 test('a live rename repaints the shortened title and the hover text is the new full name', () => {
   const context = loadNameContext();
   const elements = new Map();
@@ -89,14 +103,14 @@ test('a live rename repaints the shortened title and the hover text is the new f
 
   context.updateSidebarSessionName('s1', 'Slack #docs-review 2026-11-10 12:17');
 
-  assert.equal(nameEl.textContent, '2026-11-10 12:17', 'the title reads like the next list repaint');
+  assert.equal(nameEl.innerHTML, '2026-11-10 12:17', 'the title reads like the next list repaint');
   assert.equal(nameEl.title, 'Slack #docs-review 2026-11-10 12:17', 'the hover text is the full name');
 
   // A rename away from the label: the next repaint would show the whole name,
   // so the live write shows it too, and the hover text follows the new name.
   context.updateSidebarSessionName('s1', 'Renamed thread');
 
-  assert.equal(nameEl.textContent, 'Renamed thread');
+  assert.equal(nameEl.innerHTML, 'Renamed thread');
   assert.equal(nameEl.title, 'Renamed thread', 'the hover text follows the rename');
 });
 
@@ -111,7 +125,7 @@ test('a live rename of a child row follows the rule its root’s header sets', (
 
   context.updateSidebarSessionName('s1', 'Slack #docs-review 2026-11-08 09:30');
 
-  assert.equal(nameEl.textContent, '2026-11-08 09:30');
+  assert.equal(nameEl.innerHTML, '2026-11-08 09:30');
   assert.equal(nameEl.title, 'Slack #docs-review 2026-11-08 09:30');
 });
 
@@ -126,13 +140,13 @@ test('a live rename outside Threads, and outside any group, writes the full name
 
   context.currentFilter = 'all';
   context.updateSidebarSessionName('ws', 'Slack #docs-review 2026-11-10 12:17');
-  assert.equal(workspace.nameEl.textContent, 'Slack #docs-review 2026-11-10 12:17',
+  assert.equal(workspace.nameEl.innerHTML, 'Slack #docs-review 2026-11-10 12:17',
     'the Workspace keeps the full name, whatever the row’s header');
   assert.equal(workspace.nameEl.title, 'Slack #docs-review 2026-11-10 12:17');
 
   context.currentFilter = 'threads';
   context.updateSidebarSessionName('ug', 'Slack #ops-misc 2026-11-09 10:20');
-  assert.equal(ungrouped.nameEl.textContent, 'Slack #ops-misc 2026-11-09 10:20',
+  assert.equal(ungrouped.nameEl.innerHTML, 'Slack #ops-misc 2026-11-09 10:20',
     'the keyless bucket keeps the full name');
   assert.equal(ungrouped.nameEl.title, 'Slack #ops-misc 2026-11-09 10:20');
 });

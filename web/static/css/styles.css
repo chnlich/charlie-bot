@@ -197,6 +197,17 @@
    of the same 12 px the row already holds above the labels keeps the clipped line clear of them.
    No row, strip or control is added. The labels keep their place. */
 #chat-view-toggle { padding-bottom: 0.75rem; }
+/* The active view reads by its underline. An underline keeps each label's width, so the tabs hold their places when
+   the selection moves. */
+#chat-view-toggle [data-chat-view-option][aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; }
+/* The For you empty row's one action: the Everything switch, drawn as a filled control in the active-tab blue. It keeps
+   the button's own 36 px box (py-2 around a 20 px line), so the row's height does not change. */
+.for-you-empty-action {
+  padding: 0.5rem 0.75rem; font-size: 0.875rem; line-height: 1.25rem; font-weight: 500;
+  color: #93c5fd; background-color: rgba(37, 99, 235, 0.2); border-radius: 0.375rem;
+  transition: background-color 0.15s, color 0.15s;
+}
+.for-you-empty-action:hover { color: #bfdbfe; background-color: rgba(37, 99, 235, 0.32); }
 .turn-collapse:hover { color: #cbd5e1; }
 /* A round's controls — clone, Elon-e, explain, the two ratings and Collapse — draw a 14 px glyph in a
    2 px pad. That is an 18 px box, under the 24 px pointer floor. Each takes a 24 px box with its glyph
@@ -531,6 +542,24 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 /* A pool row's label is a block line under the date. It wraps at its words, and breaks inside a token that has none,
    so the whole label shows at every sidebar width. */
 .session-row .session-backend.block { overflow-wrap: anywhere; }
+/* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 52 px
+   height, its top offset and its bottom edge. The title keeps the flexible space and ends in an ellipsis. */
+.session-row .session-name { font-weight: 500; }
+/* A title that ends in a session number draws as a head and a number (sessionNameHtml, status.js). The head takes the
+   flexible space and ends in an ellipsis; the number takes no shrink, so the ellipsis never cuts it. The margin stands
+   in for the space before the number, which the split takes out of the head. */
+.session-row .session-name:has(> .session-name-num) { display: flex; }
+.session-row .session-name-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-row .session-name-num { flex: none; margin-left: 0.25em; }
+.session-row .session-time,
+.session-row .session-backend { font-size: 0.8125rem; line-height: 1rem; }
+/* The sidebar's loading line sits where the first loaded row starts. That row starts 52 px below the list's content
+   top (the group header and its spacing fill that space), so the line starts there and takes one row's 52 px box,
+   with its text centred. index.html gives the line its text-slate-500 class. */
+#session-list > p.text-slate-500 {
+  display: flex; align-items: center; box-sizing: border-box; height: 52px; margin-top: 52px;
+  padding-top: 0; padding-bottom: 0;
+}
 /* Pointer floor: a row action draws a 14px glyph in p-1's 8px, a 22px box. A named group
    header's two actions draw a 12px glyph in p-0.5's 4px, a 16px box. Both sit under the 24px
    minimum. The row's hover boxes are out of flow, so a 24px minimum grows each into the gap without

@@ -139,8 +139,9 @@ function roundButtonRows(entries) {
 // The row an empty For you shows, built once per session. A session with no message at all has nothing
 // for the Everything view to show, so the row names the composer instead of opening a blank pane. A
 // session whose messages For you hides keeps one button that switches to Everything, where those
-// messages are. The line names that view, because it is the pane's only pointer to the record, and the
-// underline marks the button at rest. The hover tone is the only other cue, and a touch screen has none.
+// messages are. The line names that view, because it is the pane's only pointer to the record. The button
+// is the row's one action: styles.css draws it as a filled control in the active-tab blue, so it reads as
+// the next step without a hover, on a touch screen too.
 function buildEmptyLine() {
   emptyRow = document.createElement('div');
   emptyRow.className = 'for-you-empty block w-full';
@@ -163,7 +164,7 @@ function renderEmptyRow() {
   }
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'block w-full py-2 text-sm text-slate-400 hover:text-slate-200 transition-colors';
+  btn.className = 'for-you-empty-action block w-full';
   btn.innerHTML = 'Nothing for you yet &middot; <span class="underline">open Everything</span>';
   btn.onclick = () => setChatView(EVERYTHING);
   emptyRowLine = emptyRow.appendChild(btn);

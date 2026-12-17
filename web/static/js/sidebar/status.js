@@ -196,6 +196,17 @@ function sessionRowTitle(s, filter, groupHeader) {
   return s.name.slice(label.length);
 }
 
+// The markup of a row's title. A title that ends in a session number ("#823") draws the number in its own span, which
+// takes no shrink, so the title's words take the space and end in an ellipsis and the number is never cut (styles.css).
+// Any other title draws as its escaped text.
+function sessionNameHtml(title) {
+  const number = /\s#\d+$/.exec(title);
+  if (!number) return escapeHtml(title);
+  const cut = number.index + 1;
+  return `<span class="session-name-head">${escapeHtml(title.slice(0, cut))}</span>`
+    + `<span class="session-name-num">${escapeHtml(title.slice(cut))}</span>`;
+}
+
 function updateSidebarSessionName(sessionId, name) {
   const link = document.getElementById('session-' + sessionId);
   if (!link) return;
@@ -206,7 +217,7 @@ function updateSidebarSessionName(sessionId, name) {
   // header the row's own group container carries). Everywhere else the title is
   // the name. The hover text is the full name, as renderSessionRowShell paints it.
   const group = link.closest('.session-group');
-  nameEl.textContent = sessionRowTitle({name}, currentFilter, group ? group.dataset.sgroupKey : '');
+  nameEl.innerHTML = sessionNameHtml(sessionRowTitle({name}, currentFilter, group ? group.dataset.sgroupKey : ''));
   nameEl.title = name;
 }
 
@@ -738,6 +749,7 @@ const API = {
   recordRenderedSessionStatus,
   recordTreeShape,
   sessionRowTitle,
+  sessionNameHtml,
   updateBackendHeaderControls,
   updateSidebarSessionName,
   getSessionIndicatorState,

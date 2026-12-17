@@ -118,8 +118,15 @@ When `error` says that main's runs have not finished, end the run blocked with t
   nothing; `error` names the conflicting paths and base commit. Resolving it is a fix round of this task, which step 9 allows \
   while a fix round is left: fetch, rebase the task branch onto the base branch's `origin` ref, resolve each named path, \
   check the resolved change against the review checklist, commit, and land again. With none left, end the run blocked \
-  and name the paths in `error`. A `landing-error` past the last fix round \
-names its paths in `error`: end the run blocked and name them. On `review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
+  and name the paths in `error`. On `landing-error` whose `error` names a GitHub server failure (a 5xx answer, GraphQL's \
+`Something went wrong while executing your query`, a dropped connection, or a timeout), the approved head holds no change \
+this review must make: run `charliebot land` again and act on its state; a call that finds the commit on main \
+reports `landed`. \
+Any other `landing-error`, a rebase conflict past the last fix round included, names its paths in `error`: end the run \
+blocked and name them. On `review-needed` \
+from this run's own `charliebot land`, the head holds a change that this review did not read, such as a repair this run \
+committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that \
+head. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \

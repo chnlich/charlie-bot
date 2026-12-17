@@ -29,6 +29,23 @@ const FAILING_GH_STUB: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >>"$GH_STUB_STATE/calls"
 exit 1
 "#;
+/// A `git` stand-in for the landing's push to main. While the marker file LOSE_MARKER exists, the first push to main
+/// takes effect and then the call reports the dropped connection GitHub answers with, so the push's answer is lost.
+/// Each push to main is appended to PUSH_LOG.
+const LOSING_MAIN_PUSH_GIT_STUB: &str = r#"#!/bin/sh
+case "$*" in
+  *:refs/heads/main*)
+    echo push >>'PUSH_LOG'
+    if [ -f 'LOSE_MARKER' ]; then
+      rm -f 'LOSE_MARKER'
+      'REAL_GIT' "$@" || exit $?
+      echo 'error: RPC failed; the remote end hung up unexpectedly' >&2
+      exit 1
+    fi
+    ;;
+esac
+exec 'REAL_GIT' "$@"
+"#;
 /// The `charliebot` stand-in on the venue's `PATH`. A landing registers its wake with `charliebot session trigger`, and
 /// the venue has no server: the stand-in appends that call's arguments to the trigger log and exits 0. Every other verb
 /// runs the built binary, which the registered command reaches.
@@ -120,6 +137,14 @@ fn web_change(venue: &Venue) -> std::path::PathBuf {
   fs::create_dir(&shots).expect("the screenshot directory is created");
   commit_with_message(&venue.worktree, "web/static/js/tray.js", "Open the choice tray", "");
   shots
+}
+
+/// The `git` this test run resolves, found before the venue's stand-ins come first on `PATH`.
+fn real_git() -> PathBuf {
+  std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set"))
+    .map(|dir| dir.join("git"))
+    .find(|path| path.is_file())
+    .expect("git is on PATH")
 }
 
 /// One landing venue: a bare origin, the main checkout, and a task worktree with one commit on the task branch.
@@ -310,6 +335,17 @@ impl Venue {
 
   fn gh_calls(&self) -> String {
     fs::read_to_string(self.gh_state.join("calls")).unwrap_or_default()
+  }
+
+  /// Makes the landing's next push to main take effect and then lose its answer; see `LOSING_MAIN_PUSH_GIT_STUB`.
+  fn lose_the_next_main_push_answer(&self) {
+    let marker = self.gh_state.join("lose-main-push");
+    fs::write(&marker, "").expect("the lost-answer marker is staged");
+    let stub = LOSING_MAIN_PUSH_GIT_STUB
+      .replace("LOSE_MARKER", &marker.display().to_string())
+      .replace("PUSH_LOG", &self.gh_state.join("main-pushes").display().to_string())
+      .replace("REAL_GIT", &real_git().display().to_string());
+    charliebot_shell_harness::write_executable(&self.stub_bin.join("git"), stub);
   }
 
   /// Run `charliebot land --task` from the task worktree; returns the process output.
@@ -596,6 +632,65 @@ fn landing_marks_its_draft_pr_ready_before_main_merges_it() {
   assert_eq!(venue.pr_state(), "MERGED");
   assert_eq!(fs::read_to_string(venue.gh_state.join("prs/1/draft")).expect("the PR draft state reads"), "false");
   assert!(calls.lines().any(|call| call == "pr ready 1 --repo owner/repo"), "the PR is marked ready: {calls}");
+}
+
+/// GitHub answers the first two `gh pr ready` calls with its GraphQL server error. The queued landing tries the call again
+/// inside its own turn, so the change lands once and the record reads `landed`; the failed tries write nothing else.
+#[test]
+#[ignore = "integration"]
+fn a_server_error_on_marking_the_pr_ready_is_tried_again_and_the_change_lands_once() {
+  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  fs::write(venue.gh_state.join("fail-pr-ready"), "2").expect("the injected failures are staged");
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed");
+  assert_eq!(fs::read_to_string(venue.gh_state.join("fail-pr-ready")).expect("the failure count reads"), "0");
+  let calls = venue.gh_calls();
+  let ready = calls.lines().filter(|call| call.starts_with("pr ready ")).count();
+  assert_eq!(ready, 3, "two failed tries and the one that sets the draft state:\n{calls}");
+  assert_eq!(venue.pr_state(), "MERGED");
+  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+}
+
+/// GitHub answers the first two `gh pr list` calls with its GraphQL server error. The landing's draft-PR step tries the
+/// listing again, so the change lands once and exactly one PR is created.
+#[test]
+#[ignore = "integration"]
+fn a_server_error_on_listing_the_task_prs_is_tried_again_and_the_change_lands_once() {
+  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  fs::write(venue.gh_state.join("fail-pr-list"), "2").expect("the injected failures are staged");
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed");
+  assert_eq!(fs::read_to_string(venue.gh_state.join("fail-pr-list")).expect("the failure count reads"), "0");
+  let calls = venue.gh_calls();
+  let creates = calls.lines().filter(|call| call.starts_with("pr create ")).count();
+  assert_eq!(creates, 1, "one PR is created:\n{calls}");
+  assert_eq!(venue.pr_state(), "MERGED");
+  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+}
+
+/// The landing's push to main takes effect, and its answer is lost to a dropped connection. The landing reads main back,
+/// finds its change there, and records it `landed` without a second push to main.
+#[test]
+#[ignore = "integration"]
+fn a_main_push_whose_answer_was_lost_is_not_written_again() {
+  let venue = Venue::with_feature_message(true, "feature.txt", "Add routing support", "Keep callers on a stable path.");
+  venue.lose_the_next_main_push_answer();
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed");
+  assert!(!venue.gh_state.join("lose-main-push").exists(), "the lost answer was injected");
+  let pushes = fs::read_to_string(venue.gh_state.join("main-pushes")).expect("the pushes to main are logged");
+  assert_eq!(pushes.lines().count(), 1, "one push to main:\n{pushes}");
+  assert_eq!(venue.origin_tip("main"), record["sha"].as_str().expect("the record names the landed sha"));
+  assert_eq!(venue.pr_state(), "MERGED");
 }
 
 #[test]

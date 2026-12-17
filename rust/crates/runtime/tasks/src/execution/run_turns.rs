@@ -503,7 +503,7 @@ impl TaskExecutionAdapter {
     run.worktree_path = latest.worktree_path.clone();
     if latest.kind == RunKind::Review
       && facts.runs.terminal_outcome(&latest.id)? == Some(RunOutcomeKind::Success)
-      && !self.blocked_report_sent(meta)?
+      && !self.blocked_report_since_run(meta, &latest)?
     {
       let work_run_id = latest
         .review_of_run_id
@@ -520,13 +520,29 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
-  pub(super) fn blocked_report_sent(&self, meta: &SessionMetadata) -> StoreResult<bool> {
+  /// Whether the parent received a blocked report from this worker at or after `run` started. A report that an earlier
+  /// run delivered describes that run, so it does not keep `run` from continuing the review that came before it.
+  pub(super) fn blocked_report_since_run(&self, meta: &SessionMetadata, run: &RunRecord) -> StoreResult<bool> {
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
-    Ok(self.features.store.load_all_facts_view_sync(parent_id)?.iter().any(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(event_types::CHILD_REPORT)
-        && event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) == Some(meta.id.as_str())
-        && event.get("outcome").and_then(CompactValue::as_str) == Some("blocked")
-    }))
+    let started_at = run.started_at.ok_or_else(|| StoreError::invalid(format!("run {} has no start time", run.id)))?;
+    for event in self.features.store.load_all_facts_view_sync(parent_id)?.iter() {
+      if event.get("type").and_then(CompactValue::as_str) != Some(event_types::CHILD_REPORT)
+        || event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) != Some(meta.id.as_str())
+        || event.get("outcome").and_then(CompactValue::as_str) != Some("blocked")
+      {
+        continue;
+      }
+      let timestamp = event
+        .get("timestamp")
+        .and_then(CompactValue::as_str)
+        .ok_or_else(|| StoreError::invalid(format!("child report to {parent_id} has no timestamp")))?;
+      let delivered_at = UtcDateTime::parse(timestamp)
+        .map_err(|error| StoreError::invalid(format!("child report timestamp {timestamp:?}: {error}")))?;
+      if delivered_at >= started_at {
+        return Ok(true);
+      }
+    }
+    Ok(false)
   }
 
   pub(super) fn run_continuation(

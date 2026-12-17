@@ -735,6 +735,13 @@ function statusBlockParagraphLines(text) {
       if (typeof src === 'string' && src.startsWith('~')) return { type: 'text', raw: '~', text: '~' };
       return undefined;
     },
+    // marked 15 keeps CommonMark's flanking, which never closes ** beside a
+    // full-width colon or a Chinese character. cjkEmphasisToken decides each *
+    // run with a CJK neighbour (cjk-emphasis.js); false hands every other run
+    // to marked's stock emStrong, so English and non-CJK text render as before.
+    emStrong(src, maskedSrc, prevChar) {
+      return cjkEmphasisToken(this, src, maskedSrc, prevChar);
+    },
     // A chat URL is a maximal printable-ASCII run [\x21-\x7E]+. Anything glued
     // onto it that is not printable ASCII (CJK, full-width punctuation, curly
     // quotes, emoji, any non-ASCII prose) is prose. The link ends just before

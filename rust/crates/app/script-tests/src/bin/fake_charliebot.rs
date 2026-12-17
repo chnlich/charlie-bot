@@ -14,6 +14,7 @@ use charliebot_cli_common::client;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_tasks::web_screenshots::window_sizes;
+use serde::Serialize;
 use serde_json::json;
 
 fn main() {
@@ -34,7 +35,7 @@ fn main() {
   }
 }
 
-fn exit_with_failure<T: serde::Serialize>(body: &T, code: i32) -> ! {
+fn exit_with_failure<T: Serialize>(body: &T, code: i32) -> ! {
   match serde_json::to_string(body) {
     Ok(text) => eprintln!("{text}"),
     Err(error) => eprintln!("cannot render the failure: {error}"),

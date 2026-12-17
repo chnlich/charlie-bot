@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types;
+use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{layout, metadata, run_records};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
@@ -287,7 +288,7 @@ fn write_search_matches(home: &Path, rng: &mut Rng, language: Language) -> Resul
         id,
         name: format!("{} match {index:03}", set.query),
         status: "archived",
-        profile: metadata::TaskProfile::Manager.as_str(),
+        profile: TaskProfile::Manager.as_str(),
         backend: "mock-backend",
         created_at: stamp_text.clone(),
         updated_at: stamp_text,
@@ -350,18 +351,11 @@ fn write_home(
     let log_path = layout::chat_events_path(&session_dir);
     let (planned_bytes, event_count) =
       write_event_log(&log_path, size, &mut rng, &text, started_at, &final_text)?;
-    let replies = replies::add_to_node(
-      &log_path,
-      None,
-      metadata::TaskProfile::Manager,
-      &id,
-      language,
-      0,
-      planned_bytes,
-    )?;
+    let replies =
+      replies::add_to_node(&log_path, None, TaskProfile::Manager, &id, language, 0, planned_bytes)?;
     let card_bytes = artifact_cards::add_to_node(&CardNode {
       id: &id,
-      profile: metadata::TaskProfile::Manager,
+      profile: TaskProfile::Manager,
       index,
       language,
       log: &log_path,
@@ -370,7 +364,7 @@ fn write_home(
     })?;
     plan_pass.add_to_node(&PlanNode {
       id: &id,
-      profile: metadata::TaskProfile::Manager,
+      profile: TaskProfile::Manager,
       started_at,
       staged: &session_dir,
     })?;
@@ -379,7 +373,7 @@ fn write_home(
       id: id.clone(),
       name: text::title(&mut rng, language),
       status: "active",
-      profile: metadata::TaskProfile::Manager.as_str(),
+      profile: TaskProfile::Manager.as_str(),
       backend: "mock-backend",
       created_at: stamp(started_at),
       updated_at: stamp(started_at + TimeDelta::seconds(event_count as i64)),

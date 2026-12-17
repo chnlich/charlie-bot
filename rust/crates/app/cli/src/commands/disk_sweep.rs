@@ -15,6 +15,7 @@ use charliebot_core::release_start;
 use charliebot_disk_sweep::config::{self, DiskSweepConfig};
 use charliebot_disk_sweep::release_retention::{RetentionRequest, apply_for_release, select_for_release};
 use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
+use charliebot_disk_sweep::standing::records::PathResult;
 use charliebot_disk_sweep::standing::{host_services, list_lines};
 use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
 use charliebot_disk_sweep::{UnreadableProcesses, withheld_lines};
@@ -141,7 +142,7 @@ fn release_logs(lazy_host: &LazyHost, should_apply: bool) -> Result<(), CliExit>
   for item in outcome.outcomes {
     writeln!(stdout, "result\t{}\t{:?}", item.path.display(), item.result)
       .map_err(|error| CliExit::error(format!("writing release log results: {error}")))?;
-    if matches!(item.result, charliebot_disk_sweep::standing::records::PathResult::Failed(_)) {
+    if matches!(item.result, PathResult::Failed(_)) {
       failed.push(item.path.display().to_string());
     }
   }

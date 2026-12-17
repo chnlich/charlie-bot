@@ -33,7 +33,8 @@ pub(crate) struct Quota {
 pub(crate) struct Change {
   pub(crate) at_ms: i64,
   pub(crate) kind: Kind,
-  /// The percent the change adds to the overall quota (the mean over the readable logins). Zero for a limit hit.
+  /// The percent the change adds to the overall quota: the rounded percent after the change less the rounded
+  /// percent now, so the two numbers on the bar agree. Zero for a limit hit.
   pub(crate) add: i64,
   pub(crate) who: Vec<String>,
 }
@@ -149,6 +150,7 @@ pub(crate) fn read(
     events.extend(forecast_limit(login, left_now, now_ms));
   }
 
+  let percent = (total_left / count).round_ties_even() as i64;
   // Array#sort-style stable order: the earliest moment first, and the kind of that first event.
   events.sort_by_key(|event| event.at_ms);
   let next = events.first().map(|first| {
@@ -157,14 +159,17 @@ pub(crate) fn read(
       .filter(|event| event.kind == first.kind && event.at_ms == first.at_ms)
       .collect();
     let gained: f64 = same.iter().map(|event| event.add).sum();
+    // The bar shows two rounded numbers, so the share is their difference: the percent after the change less the
+    // percent now.
+    let after = ((total_left + gained) / count).round_ties_even() as i64;
     Change {
       at_ms: first.at_ms,
       kind: first.kind,
-      add: (gained / count).round_ties_even() as i64,
+      add: after - percent,
       who: same.iter().map(|event| event.who.to_string()).collect(),
     }
   });
-  Ok(Some(Quota { percent: Some((total_left / count).round_ties_even() as i64), next, unread }))
+  Ok(Some(Quota { percent: Some(percent), next, unread }))
 }
 
 /// One login's readings, or `None` when its account-wide 5-hour or 7-day window has no number (the login is unread).
@@ -225,9 +230,10 @@ fn left(five_used: f64, seven_used: f64) -> f64 {
   (100.0 - five_used).min(FIVE_HOUR_PER_SEVEN_DAY * (100.0 - seven_used)).max(0.0)
 }
 
-/// The resets of a login that restore quota, one event per moment. A 5-hour and a 7-day reset at the same moment are one
-/// event with their joint gain: the login's quota left after both, less its quota left now. A reset at or before `now`
-/// already shows in the reading.
+/// The resets of a login that restore quota, one event per moment. At a moment, a window whose reset lies at or
+/// before it counts as unused, and the other window keeps its reading. A 5-hour and a 7-day reset at the same moment
+/// are one event with their joint gain: the login's quota left after both, less its quota left now. A reset at or
+/// before `now` already shows in the reading.
 fn reset_events<'a>(login: &Login<'a>, left_now: f64, now_ms: i64) -> Vec<Event<'a>> {
   let mut moments: Vec<i64> =
     [login.five_reset, login.seven_reset].into_iter().flatten().filter(|at| *at > now_ms).collect();
@@ -236,8 +242,10 @@ fn reset_events<'a>(login: &Login<'a>, left_now: f64, now_ms: i64) -> Vec<Event<
   moments
     .into_iter()
     .filter_map(|at_ms| {
-      let five_used = if login.five_reset == Some(at_ms) { 0.0 } else { login.five_used };
-      let seven_used = if login.seven_reset == Some(at_ms) { 0.0 } else { login.seven_used };
+      let five_used =
+        if login.five_reset.is_some_and(|reset| reset <= at_ms) { 0.0 } else { login.five_used };
+      let seven_used =
+        if login.seven_reset.is_some_and(|reset| reset <= at_ms) { 0.0 } else { login.seven_used };
       let gain = left(five_used, seven_used) - left_now;
       (gain > 0.0).then_some(Event { at_ms, kind: Kind::Reset, who: login.name, add: gain })
     })
@@ -361,6 +369,46 @@ mod tests {
         who: vec!["north".to_string()],
       })
     );
+  }
+
+  #[test]
+  fn a_reset_after_an_earlier_reset_of_the_same_login_gains_what_the_login_holds_at_its_moment() {
+    // 5-hour used 50 and 7-day used 95 leave 45 left. The 5-hour reset at 30 minutes leaves the login at 45, so it is
+    // no event. At the 7-day reset the 5-hour window is unused already: 100 left, so +55. Counting the 5-hour window
+    // at its current 50 used would give +5.
+    let login = Login {
+      name: "north",
+      five_used: 50.0,
+      five_reset: Some(millis_of(IN_30_MIN)),
+      seven_used: 95.0,
+      seven_reset: Some(millis_of(IN_3_DAYS)),
+    };
+    let events = reset_events(&login, left(50.0, 95.0), millis_of(NOW));
+    assert_eq!(
+      events.iter().map(|event| (event.at_ms, event.kind, event.add)).collect::<Vec<_>>(),
+      vec![(millis_of(IN_3_DAYS), Kind::Reset, 55.0)]
+    );
+  }
+
+  #[test]
+  fn the_added_share_is_the_rounded_percent_after_the_reset_less_the_rounded_percent_now() {
+    // north has 19.6 left, and its 5-hour reset at 30 minutes restores it to 100. south has 99.2 left and no reset. The
+    // mean is 59.4 now, shown as 59, and 99.6 after the reset, shown as 100. The share is 41, so 59 plus 41 is 100. The
+    // mean of the gains would give 40.
+    let quota = read(
+      &providers(vec![
+        login("north", vec![window(300, 80.4, Some(IN_30_MIN)), window(10_080, 50.0, None)]),
+        login("south", vec![window(300, 0.8, None), window(10_080, 10.0, None)]),
+      ]),
+      now(),
+    )
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(quota.percent, Some(59));
+    let next = quota.next.unwrap();
+    assert_eq!((next.kind, next.at_ms, next.add), (Kind::Reset, millis_of(IN_30_MIN), 41));
+    assert_eq!(quota.percent.map(|percent| percent + next.add), Some(100));
   }
 
   #[test]

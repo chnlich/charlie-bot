@@ -168,7 +168,7 @@ mod tests {
   const THREAD: &str = "1700000000.000100";
 
   fn config() -> SlackConfig {
-    SlackConfig { allowed_user_ids: vec!["U_ALLOWED".to_string()] }
+    SlackConfig { allowed_user_ids: vec!["U_ALLOWED".to_string()], ..SlackConfig::default() }
   }
 
   fn message(ts: &str, user: &str, text: &str) -> Value {

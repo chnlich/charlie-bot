@@ -35,6 +35,7 @@ use serde_json::{Map, Value, json};
 
 use crate::listener::sender_role::SenderRole;
 use crate::platforms::slack::api::{ACK_PATH, PICTURES, REPLY_PATH, THREAD};
+use crate::platforms::slack::auto_reply::cli::{AutoReplyCommand, auto_reply};
 use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_target;
@@ -63,6 +64,8 @@ enum SlackCommand {
   Download(DownloadCommand),
   /// Register a message in the operator's name; `[AI auto reply]` sends without a click
   Draft(DraftArgs),
+  /// The auto-reply's read-only verbs, such as `backfill`, which records its decisions for past messages
+  AutoReply(AutoReplyCommand),
 }
 
 #[derive(Args)]
@@ -147,6 +150,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
     SlackCommand::Draft(args) => draft(&args, host),
+    SlackCommand::AutoReply(args) => auto_reply(&args, host),
   }
 }
 

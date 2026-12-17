@@ -3219,6 +3219,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     file: "rust/crates/runtime/tasks/src/cold_read_context.rs",
     reason: "The naming phrases 名为, 称为 and 叫 that the context check matches in the visible text; no page shows them.",
   },
+  UiTextExemption {
+    file: "rust/crates/features/chat_threads/src/platforms/slack/auto_reply/fixed_text.rs",
+    reason: "The two fixed Chinese replies a colleague reads in Slack, which is a chat message and not CharlieBot page text.",
+  },
 ];
 
 /// One line of a surface that holds a Han, kana or Hangul letter.

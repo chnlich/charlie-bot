@@ -15,7 +15,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use charliebot_agents::backend_pool::{self, BackendPool};
-use charliebot_agents::backend_types::{self, BuiltBackend};
+use charliebot_agents::backend_types;
+use charliebot_agents::one_shot::native_one_shot_text;
 use charliebot_agents::slot_environment;
 use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::{Choice, SelectionContext};
@@ -306,57 +307,6 @@ async fn attempt(
   })
 }
 
-/// Why one native one-shot produced no answer.
-#[derive(Debug)]
-pub struct NativeOneShotError {
-  message: String,
-  timed_out: bool,
-}
-
-impl NativeOneShotError {
-  fn other(message: impl Into<String>) -> NativeOneShotError {
-    NativeOneShotError { message: message.into(), timed_out: false }
-  }
-
-  fn timeout(message: impl Into<String>) -> NativeOneShotError {
-    NativeOneShotError { message: message.into(), timed_out: true }
-  }
-
-  /// Whether the judge's cap ended the call.
-  pub fn timed_out(&self) -> bool {
-    self.timed_out
-  }
-}
-
-impl Display for NativeOneShotError {
-  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-    formatter.write_str(&self.message)
-  }
-}
-
-impl std::error::Error for NativeOneShotError {}
-
-/// One native, tool-less one-shot with the judge's cap. A backend without the native path is an error, not a
-/// fallback to the tool-capable one-shot.
-pub async fn native_one_shot_text(
-  mut built: BuiltBackend,
-  base_env: &Env,
-  prompt: &str,
-  system: &str,
-  timeout: Duration,
-) -> Result<String, NativeOneShotError> {
-  let Some(call) = built.backend.one_shot_text(base_env, prompt, system, Some(timeout)) else {
-    return Err(NativeOneShotError::other("the backend has no native one-shot path"));
-  };
-  match tokio::time::timeout(timeout, call).await {
-    Ok(Ok(answer)) => Ok(answer),
-    Ok(Err(error)) => Err(NativeOneShotError::other(format!("{error:#}"))),
-    Err(error) => Err(NativeOneShotError::timeout(format!(
-      "the judge call timed out after {timeout:?}: {error}"
-    ))),
-  }
-}
-
 /// One judge call for one signature, as the scan drives it. It takes `&self` because a scan keeps several calls in
 /// flight. Each call's state lives in [`Judgement`] or in the caller.
 pub trait JudgeRunner {
@@ -398,6 +348,7 @@ fn strip_fences(text: &str) -> &str {
 mod tests {
   use std::path::Path;
 
+  use charliebot_agents::backend_types::BuiltBackend;
   use charliebot_agents::quota_ledger::{
     CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger,
   };

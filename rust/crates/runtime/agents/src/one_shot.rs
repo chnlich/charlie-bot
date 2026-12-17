@@ -59,6 +59,57 @@ pub async fn agent_one_shot_text(
   result.text()
 }
 
+/// Why one native, tool-less one-shot produced no answer.
+#[derive(Debug)]
+pub struct NativeOneShotError {
+  message: String,
+  timed_out: bool,
+}
+
+impl NativeOneShotError {
+  fn other(message: impl Into<String>) -> NativeOneShotError {
+    NativeOneShotError { message: message.into(), timed_out: false }
+  }
+
+  fn timeout(message: impl Into<String>) -> NativeOneShotError {
+    NativeOneShotError { message: message.into(), timed_out: true }
+  }
+
+  /// Whether the caller's cap ended the call.
+  pub fn timed_out(&self) -> bool {
+    self.timed_out
+  }
+}
+
+impl std::fmt::Display for NativeOneShotError {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for NativeOneShotError {}
+
+/// The one tool-less call: a backend's native one-shot under `timeout`. It starts no tools. A backend without the native
+/// path is an error, never a fallback to the tool-capable one-shot.
+pub async fn native_one_shot_text(
+  mut built: BuiltBackend,
+  base_env: &Env,
+  prompt: &str,
+  system: &str,
+  timeout: Duration,
+) -> Result<String, NativeOneShotError> {
+  let Some(call) = built.backend.one_shot_text(base_env, prompt, system, Some(timeout)) else {
+    return Err(NativeOneShotError::other("the backend has no native one-shot path"));
+  };
+  match time::timeout(timeout, call).await {
+    Ok(Ok(answer)) => Ok(answer),
+    Ok(Err(error)) => Err(NativeOneShotError::other(format!("{error:#}"))),
+    Err(error) => {
+      Err(NativeOneShotError::timeout(format!("the call timed out after {timeout:?}: {error}")))
+    }
+  }
+}
+
 /// The final answer of a run: the `result` text of its first result event. Each backend's translator writes its final
 /// answer into that event, and Claude Code writes it there itself, so the assistant text before it is never joined.
 /// Cloning shares the collector, so the event callback and the reader see the same result.

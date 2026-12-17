@@ -31,6 +31,7 @@ const OCTET_STREAM: &str = "application/octet-stream";
 pub(crate) const AUTH_TEST: &str = "auth.test";
 pub(crate) const APPS_CONNECTIONS_OPEN: &str = "apps.connections.open";
 pub(crate) const CHAT_DELETE: &str = "chat.delete";
+pub(crate) const CHAT_GET_PERMALINK: &str = "chat.getPermalink";
 pub(crate) const CHAT_POST_MESSAGE: &str = "chat.postMessage";
 pub(crate) const CONVERSATIONS_HISTORY: &str = "conversations.history";
 pub(crate) const CONVERSATIONS_INFO: &str = "conversations.info";
@@ -652,7 +653,7 @@ fn payload_text<'a>(payload: &'a Value, field: &str) -> Result<&'a str> {
     .context(format!("{FILES_GET_UPLOAD_URL_EXTERNAL} response has no string {field}"))
 }
 
-async fn checked_payload(response: Response, method: &str) -> Result<Value> {
+pub(crate) async fn checked_payload(response: Response, method: &str) -> Result<Value> {
   let payload = response_json(response).await?;
   if !payload.get("ok").is_some_and(text_repr::is_truthy) {
     bail!("{method} failed: {}", text_repr::value_str(&payload));

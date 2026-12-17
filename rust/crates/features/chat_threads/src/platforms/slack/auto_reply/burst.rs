@@ -1,0 +1,89 @@
+//! A burst: one asker's messages in one place, each within ten minutes of the one before. The pipeline reads a burst as
+//! it stood at its as-of time, and the backfill finds each burst from a message sent to the operator.
+
+use anyhow::Result;
+
+use super::ts::SlackTs;
+
+/// The longest pause inside a burst, in seconds.
+pub const BURST_GAP_SECS: i64 = 600;
+
+/// The as-of time of a burst: this many seconds after its last message.
+pub const AS_OF_DELAY_SECS: i64 = 600;
+
+/// The read before a message when its burst is traced, in seconds. A burst that reaches the start of this window widens it.
+pub const TRACE_WINDOW_SECS: i64 = 3600;
+
+/// The widest trace window a burst is read in, in seconds. A burst that still reaches the start of this window is refused.
+pub const MAX_TRACE_WINDOW_SECS: i64 = 24 * 3600;
+
+/// A burst's first message lies within the gap of its read window's start, so a message before the window could still
+/// belong to the burst.
+#[derive(Debug)]
+pub struct ReachesWindowStart {
+  pub first: SlackTs,
+}
+
+impl std::fmt::Display for ReachesWindowStart {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "the burst at {} starts at the edge of its read window", self.first)
+  }
+}
+
+impl std::error::Error for ReachesWindowStart {}
+
+/// The index of the first message of the burst that holds `times[hit]`. `times` is the asker's messages in order.
+pub fn burst_start(times: &[SlackTs], hit: usize) -> usize {
+  let mut start = hit;
+  while start > 0 && times[start].within_secs_after(times[start - 1], BURST_GAP_SECS) {
+    start -= 1;
+  }
+  start
+}
+
+/// The index of the last message of the burst that holds `times[hit]`.
+pub fn burst_end(times: &[SlackTs], hit: usize) -> usize {
+  let mut end = hit;
+  while end + 1 < times.len() && times[end + 1].within_secs_after(times[end], BURST_GAP_SECS) {
+    end += 1;
+  }
+  end
+}
+
+/// Fails with `ReachesWindowStart` when a burst's first message lies within the gap of its read window's start. The end
+/// of a burst is no such edge: a read whose end is settled is made by `burst_read::read_settled`.
+pub fn check_window_start(times: &[SlackTs], start: usize, window_start: SlackTs) -> Result<()> {
+  if start == 0 && times[0].within_secs_after(window_start, BURST_GAP_SECS) {
+    return Err(ReachesWindowStart { first: times[0] }.into());
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{ReachesWindowStart, burst_end, burst_start, check_window_start};
+  use crate::platforms::slack::auto_reply::ts::SlackTs;
+
+  fn times(secs: &[i64]) -> Vec<SlackTs> {
+    secs.iter().map(|secs| SlackTs::from_secs(1_800_000_000 + secs)).collect()
+  }
+
+  #[test]
+  fn a_burst_runs_while_each_pause_stays_under_the_gap() {
+    // Gaps of 300, 500 and then 700 seconds: the chain through the third message ends at the second.
+    let times = times(&[0, 300, 800, 1500]);
+    assert_eq!((burst_start(&times, 1), burst_end(&times, 1)), (0, 2));
+    assert_eq!((burst_start(&times, 3), burst_end(&times, 3)), (3, 3));
+  }
+
+  #[test]
+  fn a_burst_that_starts_at_the_edge_of_its_window_is_refused() {
+    let times = times(&[100, 200]);
+    let window_start = SlackTs::from_secs(1_800_000_000);
+    let error =
+      check_window_start(&times, 0, window_start).expect_err("the burst reaches the edge");
+    assert!(error.is::<ReachesWindowStart>());
+    let wide = SlackTs::from_secs(1_799_000_000);
+    assert!(check_window_start(&times, 0, wide).is_ok());
+  }
+}

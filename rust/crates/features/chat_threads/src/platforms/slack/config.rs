@@ -23,6 +23,10 @@ pub(crate) struct SlackConfig {
   /// does not start. The first id is the host owner, and a failed backup sends that id a DM.
   #[serde(default)]
   pub allowed_user_ids: Vec<String>,
+  /// The GitHub organizations whose public and internal repositories the auto-reply may read. Empty means no GitHub
+  /// material reaches a reply.
+  #[serde(default)]
+  pub auto_reply_orgs: Vec<String>,
 }
 
 /// The name of the registered `slack:` config section, and of the `slack` section of `credentials.yaml`.

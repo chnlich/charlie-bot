@@ -65,6 +65,15 @@ pub const VERIFY_PROMPT_FILE: &str = "verify.md";
 pub const MODEL_OVERLAYS_DIR_NAME: &str = "model_overlays";
 /// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
 pub const FAILURE_TRIAGE_JUDGE: &str = include_str!("../../../../../../prompts/failure_triage_judge.md");
+
+/// The auto-reply classifier's system prompt: it sorts a message and proposes search words, and answers nothing.
+pub const SLACK_AUTO_REPLY_CLASSIFY: &str = include_str!("../../../../../../prompts/slack_auto_reply_classify.md");
+
+/// The auto-reply writer's system prompt: it writes the reply from the material it is given.
+pub const SLACK_AUTO_REPLY_WRITE: &str = include_str!("../../../../../../prompts/slack_auto_reply_write.md");
+
+/// The auto-reply checker's system prompt: it passes or fails a drafted reply against the material.
+pub const SLACK_AUTO_REPLY_CHECK: &str = include_str!("../../../../../../prompts/slack_auto_reply_check.md");
 /// The explain genre's template: the head and style of every explain page, and its body's blocks (`EXPLAIN_TEMPLATE`).
 pub const EXPLAIN_TEMPLATE: &str = include_str!("../../../../../../prompts/explain_template.html");
 /// The debug genre's template (`DEBUG_TEMPLATE`).

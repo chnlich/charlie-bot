@@ -172,11 +172,11 @@ mod gate_tests {
     let (_dir, complete_credentials) = credentials("slack:\n  bot_token: bot\n  app_token: app\n");
     assert!(!configured_settings(&SlackConfig::default(), &complete_credentials));
     assert!(!configured_settings(
-      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()] },
+      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()], ..SlackConfig::default() },
       &credentials("slack:\n  bot_token: bot\n").1,
     ));
     assert!(configured_settings(
-      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()] },
+      &SlackConfig { allowed_user_ids: vec!["U0SYNTHETIC".to_string()], ..SlackConfig::default() },
       &complete_credentials,
     ));
   }

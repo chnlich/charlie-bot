@@ -1,0 +1,103 @@
+//! One Slack message the pipeline reads: its reference and the fields the pipeline uses. A field that changes a decision
+//! is read strictly: a missing one is an error, never a default.
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+use super::ts::SlackTs;
+
+/// A message in one channel: its channel, its time and, for a thread reply, the time of its thread's parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageRef {
+  pub channel: String,
+  pub ts: SlackTs,
+  /// The parent's time for a thread reply; None for a top-level message and for a thread's parent.
+  pub thread_ts: Option<SlackTs>,
+}
+
+/// The message's time.
+pub fn ts(message: &Value) -> Result<SlackTs> {
+  message.get("ts").and_then(Value::as_str).context("Slack message has no ts")?.parse()
+}
+
+/// The time of the parent of the thread the message replies in. Slack also sets `thread_ts` on a thread's parent, equal
+/// to its own `ts`; that parent is top-level, so it gives None, as does a message with no `thread_ts`.
+pub fn reply_root(message: &Value) -> Result<Option<SlackTs>> {
+  let own = ts(message)?;
+  let root: Option<SlackTs> =
+    message.get("thread_ts").and_then(Value::as_str).map(str::parse).transpose()?;
+  Ok(root.filter(|root| *root != own))
+}
+
+/// The reference to `message`, which the read sent in `channel`.
+pub fn reference(channel: &str, message: &Value) -> Result<MessageRef> {
+  Ok(MessageRef { channel: channel.to_string(), ts: ts(message)?, thread_ts: reply_root(message)? })
+}
+
+/// The user who sent the message.
+pub fn user(message: &Value) -> Option<&str> {
+  message.get("user").and_then(Value::as_str)
+}
+
+/// The text the message carries.
+pub fn text(message: &Value) -> Result<&str> {
+  message.get("text").and_then(Value::as_str).context("Slack message has no text")
+}
+
+/// Who a conversation line names: the user who sent the message, or `bot` for a bot's post. A message with neither fails.
+pub fn speaker(message: &Value) -> Result<&str> {
+  match user(message) {
+    Some(user) => Ok(user),
+    None if is_bot(message) => Ok("bot"),
+    None => bail!("Slack message names no user and is not a bot's post"),
+  }
+}
+
+/// A boolean field of a Slack object. A missing or non-boolean field is an error.
+pub fn flag(object: &Value, name: &str) -> Result<bool> {
+  object
+    .get(name)
+    .and_then(Value::as_bool)
+    .with_context(|| format!("Slack object has no boolean {name}"))
+}
+
+/// Whether a bot sent the message: a bot's post carries a `bot_id`, or the `bot_message` subtype.
+pub fn is_bot(message: &Value) -> bool {
+  message.get("bot_id").is_some()
+    || message.get("subtype").and_then(Value::as_str) == Some("bot_message")
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::{flag, is_bot, reply_root, speaker, text};
+  use crate::platforms::slack::auto_reply::ts::SlackTs;
+
+  #[test]
+  fn a_thread_parent_is_top_level_and_only_a_reply_names_its_root() {
+    let parent = json!({"ts": "1765800000.000100", "thread_ts": "1765800000.000100"});
+    let reply = json!({"ts": "1765800030.000200", "thread_ts": "1765800000.000100"});
+    let plain = json!({"ts": "1765800060.000300"});
+    assert_eq!(reply_root(&parent).unwrap(), None);
+    assert_eq!(reply_root(&plain).unwrap(), None);
+    let root: SlackTs = "1765800000.000100".parse().unwrap();
+    assert_eq!(reply_root(&reply).unwrap(), Some(root));
+  }
+
+  #[test]
+  fn a_bot_post_is_recognised_by_its_bot_id_or_subtype() {
+    assert!(is_bot(&json!({"bot_id": "B_TEST", "text": "x"})));
+    assert!(is_bot(&json!({"subtype": "bot_message"})));
+    assert!(!is_bot(&json!({"user": "U_TEST", "text": "x"})));
+  }
+
+  #[test]
+  fn a_missing_field_that_decides_is_an_error_not_a_default() {
+    assert!(text(&json!({"user": "U_TEST"})).is_err());
+    assert!(speaker(&json!({"text": "x"})).is_err());
+    assert_eq!(speaker(&json!({"bot_id": "B_TEST"})).unwrap(), "bot");
+    assert!(flag(&json!({"is_channel": true}), "is_private").is_err());
+    assert!(flag(&json!({"is_private": "false"}), "is_private").is_err());
+  }
+}

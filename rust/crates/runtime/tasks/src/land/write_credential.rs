@@ -79,7 +79,7 @@ pub(super) async fn write_token(commands: &TokenCommands, repo: &str) -> anyhow:
 }
 
 /// The host identity's token. `command` is a command line run without a shell, as the draft sender runs the same key.
-async fn host_token(command: &str) -> anyhow::Result<String> {
+pub async fn host_token(command: &str) -> anyhow::Result<String> {
   let parts = shlex::split(command)
     .filter(|parts| !parts.is_empty())
     .context("github.user_token_command is not a valid command line")?;

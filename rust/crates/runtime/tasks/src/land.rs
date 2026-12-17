@@ -116,7 +116,7 @@ pub(crate) mod standing;
 mod status_post;
 mod time_limit;
 pub(crate) mod watch_clock;
-mod write_credential;
+pub mod write_credential;
 pub use ci_gate::CheckRow;
 pub use head_gate::PrHeadGate;
 use queue_round::{Lane, Round, stopped_record};

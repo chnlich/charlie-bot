@@ -34,6 +34,9 @@ mod stdin_write_error;
 pub mod temporary_unavailable;
 #[cfg(feature = "test-support")]
 pub mod test_final_stdout;
+#[cfg(feature = "test-support")]
+pub mod test_scripted;
+pub mod tool_less_pool;
 pub mod transport;
 pub mod upstream_refusal;
 pub mod usage;

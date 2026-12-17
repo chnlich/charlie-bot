@@ -1381,14 +1381,14 @@ start_server() {
   return 1
 }
 
-# check_sweep_names LABEL: the startup sweep of the Rust server that wrote SERVER_LOG removed only session cgroups named
-# for sessions under the trial home. `charliebot release-helper sweep-check` is the shared check. A populated cgroup
+# check_sweep_names LABEL: the startup sweep of the Rust server that wrote SERVER_LOG removed only session cgroups, the
+# `charliebot-sess-*` names, of any home. `charliebot release-helper sweep-check` is the shared check. A populated cgroup
 # that ends when its run ends is not a sweep removal, so the check reads only what the sweep logged. The check exits 1
 # for a foreign removal and also for its own errors, so only its report (output starting `sweep_removed_lines=`, naming
-# a foreign session) is a failed sweep; any other nonzero exit means the check could not run.
+# a foreign name) is a failed sweep; any other nonzero exit means the check could not run.
 check_sweep_names() {
   local label=$1 output rc
-  output=$("$TRIAL_CLI" release-helper sweep-check "$SERVER_LOG" "$SESSIONS_DIR" 2>&1)
+  output=$("$TRIAL_CLI" release-helper sweep-check "$SERVER_LOG" 2>&1)
   rc=$?
   if (( rc == 0 )); then
     printf 'SWEEP_NAMES PASS %s: %s\n' "$label" "$output"
@@ -1396,7 +1396,7 @@ check_sweep_names() {
   fi
   if (( rc == 1 )) && [[ $output == sweep_removed_lines=* && $output =~ foreign=([^[:space:]]+)$ ]] &&
     [[ ${BASH_REMATCH[1]} != none ]]; then
-    printf 'SWEEP_NAMES FAIL %s: a startup sweep removed a directory not named for a session under the trial home: %s\n' "$label" "$output"
+    printf 'SWEEP_NAMES FAIL %s: a startup sweep removed a name without the charliebot-sess- prefix: %s\n' "$label" "$output"
     return 1
   fi
   printf 'SWEEP_NAMES ERROR %s: the sweep check could not run (exit %s): %s\n' "$label" "$rc" "$output"

@@ -16,7 +16,9 @@ use std::process::exit;
 use charliebot_agents::call_resolve::{self, RESOLVE_PATH};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::cgroup::{self, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_SWEEP_REMOVED_EVENT};
+use charliebot_core::cgroup::{
+  SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_PREFIX, SESSION_CGROUP_SWEEP_REMOVED_EVENT,
+};
 use charliebot_core::config;
 use charliebot_core::config::CallClass;
 use charliebot_core::credentials::{self, CredentialValue};
@@ -48,7 +50,7 @@ const VERBS: &[(&str, &str)] = &[
   ("self-test", ""),
   ("session-weights", "CONFIG_PATH"),
   ("stand-in-options", "CRON_DEFAULTS CONFIG_EXAMPLE"),
-  ("sweep-check", "SERVER_LOG SESSIONS_DIR"),
+  ("sweep-check", "SERVER_LOG"),
   ("xattr", "PATH NAME"),
 ];
 
@@ -286,23 +288,6 @@ fn created_cgroups(args: &[String]) -> Result<i32, String> {
 
 // ---- the log check a release's stage scripts read ------------------------------------------------------------------
 
-fn session_cgroup_names(sessions: &str) -> Result<BTreeSet<String>, String> {
-  let root = Path::new(sessions);
-  if !root.is_dir() {
-    return Ok(BTreeSet::new());
-  }
-  let mut names = BTreeSet::new();
-  for entry in fs::read_dir(root).map_err(|error| format!("{sessions}: {error}"))? {
-    let entry = entry.map_err(|error| error.to_string())?;
-    if !entry.path().is_dir() {
-      continue;
-    }
-    let name = entry.file_name().to_string_lossy().into_owned();
-    names.insert(cgroup::session_cgroup_name(&name));
-  }
-  Ok(names)
-}
-
 /// The names a `session_cgroup_sweep_removed` line removed, or `None` for any other line.
 fn sweep_removed_names(line: &str) -> Result<Option<Vec<String>>, String> {
   let Some(row) = logline::parse(line) else { return Ok(None) };
@@ -317,9 +302,10 @@ fn sweep_removed_names(line: &str) -> Result<Option<Vec<String>>, String> {
   }
 }
 
+/// The sweep removes every empty session cgroup of any home and nothing else, so a removed name outside the session
+/// prefix is the foreign one that fails the check.
 fn sweep_check(args: &[String]) -> Result<i32, String> {
-  let [log, sessions] = arguments::<2>(args, "sweep-check")?;
-  let own = session_cgroup_names(sessions)?;
+  let [log] = arguments::<1>(args, "sweep-check")?;
   let text = read_text_lossy(log)?;
   let mut lines = 0;
   let mut removed = Vec::new();
@@ -331,7 +317,8 @@ fn sweep_check(args: &[String]) -> Result<i32, String> {
       removed.extend(names);
     }
   }
-  let mut foreign: Vec<String> = removed.iter().filter(|name| !own.contains(*name)).cloned().collect();
+  let mut foreign: Vec<String> =
+    removed.iter().filter(|name| !name.starts_with(SESSION_CGROUP_PREFIX)).cloned().collect();
   let mut removed: Vec<String> = removed;
   foreign.sort();
   removed.sort();

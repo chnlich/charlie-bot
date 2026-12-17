@@ -5,16 +5,19 @@
 .prose-msg pre { background: #0d1117; padding: 0.75rem; border-radius: 0.375rem; overflow-x: auto; max-width: 100%; margin: 0.5rem 0; }
 /* An inline code span breaks at the hyphens and slashes its text allows, and inside a token only when the token is
    wider than the line. Each piece of a broken span keeps its own frame (clone): under the default slice, the piece
-   that ends a line draws no right edge. */
-.prose-msg code { background: #0f172a; border: 1px solid #92400e; padding: 0.1rem 0.3rem; border-radius: 0.25rem; font-size: 0.8rem; font-family: ui-monospace, monospace; color: #fbbf24; overflow-wrap: break-word; word-break: normal; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-/* Code draws in Fira Code only after highlight-lazy.js has set code-font-ready on the root element. Until then the
-   fallback above and the mono font of pre (tailwind.css) stand. The turn row's time label (.turn-row-meta, below)
-   is not gated here and draws in Fira Code at once. */
+   that ends a line draws no right edge. An inline span's line-height is 0, so its inline box adds nothing to the line:
+   the line box is the paragraph's strut in the fallback font and in Fira Code alike, and the code font swap moves no
+   row. */
+.prose-msg code { background: #0f172a; border: 1px solid #92400e; padding: 0.1rem 0.3rem; border-radius: 0.25rem; font-size: 0.8rem; font-family: ui-monospace, monospace; color: #fbbf24; overflow-wrap: break-word; word-break: normal; -webkit-box-decoration-break: clone; box-decoration-break: clone; line-height: 0; }
+/* Fira Code draws only after highlight-lazy.js has set code-font-ready on the root element, for code and for the other
+   text that names the family (.turn-row-meta below, .tray-mono in triggers-tray.css). Until then the fallback stands:
+   ui-monospace here, and the mono font of pre (tailwind.css). */
 .code-font-ready .prose-msg code, .code-font-ready .prose-msg pre { font-family: 'Fira Code', ui-monospace, monospace; }
 /* A fenced block paints its own frame and 12 px padding. Its code element keeps
    no frame of its own, so the block's frame is the only one and the code starts
-   at the block's padding edge. */
-.prose-msg pre code { background: transparent; padding: 0; border: 0; }
+   at the block's padding edge. It keeps the block's line height, not the inline
+   span's zero above. */
+.prose-msg pre code { background: transparent; padding: 0; border: 0; line-height: inherit; }
 /* Wide chars in code blocks and tool-output pres sit in fixed 2ch boxes so
    monospace CJK ASCII diagrams keep their column grid (wrapped by
    wrapWideChars in markdown-renderer.js). Glyph stays left in its box. */
@@ -142,7 +145,8 @@
    background, under the 4.5:1 floor for text this small. #94a3b8 renders
    6.96:1, the tone the row's own label already uses. */
 .turn-row-arrow { margin-right: 0.25rem; color: #94a3b8; }
-.turn-row-meta { flex: 0 0 auto; font-family: 'Fira Code', ui-monospace, monospace; font-size: 0.65rem; color: #94a3b8; }
+.turn-row-meta { flex: 0 0 auto; font-family: ui-monospace, monospace; font-size: 0.65rem; color: #94a3b8; }
+.code-font-ready .turn-row-meta { font-family: 'Fira Code', ui-monospace, monospace; }
 /* The middle dot separates the step count from the time. A hex escape consumes
    its terminating space, so the trailing space is spelled `\0020`. */
 .turn-row-meta > span:not(:empty) ~ span:not(:empty)::before { content: " \00b7\0020"; }

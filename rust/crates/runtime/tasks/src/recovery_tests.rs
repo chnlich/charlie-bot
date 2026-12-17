@@ -71,7 +71,7 @@ fn a_work_run_with_a_reservation_and_no_start_time_counts_as_a_follower() {
 }
 
 #[test]
-fn a_review_is_superseded_only_by_a_later_successful_review_of_its_own_work_run() {
+fn a_review_is_superseded_by_a_later_live_or_ended_review_of_its_own_work_run() {
   let review = |id: &str, work: &str, started_at: Option<&str>| RunRecord {
     review_of_run_id: Some(work.to_string()),
     ..run(id, RunKind::Review, started_at)
@@ -107,6 +107,31 @@ fn a_review_is_superseded_only_by_a_later_successful_review_of_its_own_work_run(
   assert!(
     !review_superseded(&reserved, &[reserved.clone(), other_reserved.clone()], all_succeeded).unwrap(),
     "two unstarted reviews supersede neither, so each keeps its replay"
+  );
+
+  let launched = |id: &str| RunRecord { pid: Some(4242), ..review(id, "work", Some("2026-10-18T12:00:00Z")) };
+  let live_later = [older.clone(), launched("live")];
+  let no_outcome = |_: &str| Ok(None);
+  assert!(
+    review_superseded(&older, &live_later, no_outcome).unwrap(),
+    "a later launched review that has not ended is live, so the earlier review's replay sends nothing"
+  );
+  let interrupted =
+    |id: &str| Ok(Some(if id == "live" { RunOutcomeKind::Interrupted } else { RunOutcomeKind::Success }));
+  assert!(
+    review_superseded(&older, &live_later, interrupted).unwrap(),
+    "a later review that ended interrupted reports its own outcome, so the earlier review owes no follow-up"
+  );
+  let unlaunched_later = [older.clone(), review("queued", "work", Some("2026-10-18T12:00:00Z"))];
+  assert!(
+    !review_superseded(&older, &unlaunched_later, no_outcome).unwrap(),
+    "a later review that never launched has no process to end, so the earlier review still reports"
+  );
+  let launched_failed =
+    |id: &str| Ok(Some(if id == "live" { RunOutcomeKind::Failed } else { RunOutcomeKind::Success }));
+  assert!(
+    !review_superseded(&older, &live_later, launched_failed).unwrap(),
+    "a later review that failed supersedes nothing"
   );
 }
 

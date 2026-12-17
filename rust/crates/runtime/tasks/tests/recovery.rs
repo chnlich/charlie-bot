@@ -601,9 +601,9 @@ fn checked_out_branch(worktree: &Path) -> anyhow::Result<String> {
   Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
-/// A kept worktree keeps its task branch while a re-attached review of its work run is live. The restart replays the
-/// delivery of an earlier successful review of that work run, and the replay reaches the worktree's release. The
-/// release waits for the live review, which lands from the same checkout. When the live review ends, the release runs.
+/// A kept worktree keeps its task branch while a re-attached review of its work run is live. The restart sends nothing
+/// for an earlier successful review of that work run, which the live review supersedes, and the worktree stays on its
+/// branch. The live review lands from the same checkout. When it ends, it reports once and the release runs.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached_review() -> anyhow::Result<()> {
@@ -626,7 +626,9 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
     review_of_run_id: Some("run-work".to_string()),
     ..queued_run(&worker.id, run_id, RunKind::Review)
   };
-  stack.register(review("review-done")).await?;
+  // A launched review carries its start time, which orders it against the live review.
+  let started = RunRecord { started_at: Some(UtcDateTime::parse("2026-12-16T12:00:00Z")?), ..review("review-done") };
+  stack.register(started).await?;
   stack.finish(&worker.id, "review-done", RunOutcomeKind::Success).await?;
 
   let live_dir = stack.store().run_dir(&worker.id, "review-live");
@@ -644,7 +646,10 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
   stack.node_pass(&worker.id).await?;
 
   let replayed = child_reports(&stack, &manager.id)?;
-  assert_eq!(replayed.len(), 1, "the restart replayed review-done's delivery: {replayed:?}");
+  assert!(
+    replayed.is_empty(),
+    "the restart sends nothing for review-done while its later review is live: {replayed:?}"
+  );
   assert_eq!(checked_out_branch(&worktree)?, branch, "the replay released the worktree under the live review");
 
   let mut raw = std::fs::read_to_string(live_dir.join(RAW_LOG_NAME))?;
@@ -654,6 +659,8 @@ async fn a_restart_replay_keeps_a_kept_worktree_on_its_branch_under_a_reattached
   live.wait()?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "review-live").await?, RunOutcomeKind::Success);
   settle_until(|| Ok(checked_out_branch(&worktree)? == "HEAD")).await?;
+  let reported = child_reports(&stack, &manager.id)?;
+  assert_eq!(reported.len(), 1, "the live review reports once when it ends: {reported:?}");
   Ok(())
 }
 
@@ -3325,7 +3332,7 @@ fn write_pending_trigger(
   label: &str,
   created_at: &str,
   fire_at: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PendingTrigger> {
   let trigger = PendingTrigger {
     id: trigger_files::fresh_uuid(),
     session_id: session_id.to_string(),
@@ -3338,7 +3345,132 @@ fn write_pending_trigger(
     fire_reason: None,
     renewed_at: Vec::new(),
   };
-  trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)
+  trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)?;
+  Ok(trigger)
+}
+
+/// Mark `trigger` fired, as its wake does, so a pause that reads pending triggers no longer holds.
+fn fire_trigger(stack: &Stack, session_id: &str, trigger: &PendingTrigger) -> anyhow::Result<()> {
+  let fired = PendingTrigger { status: TriggerStatus::Fired, fired_at: Some(UtcDateTime::now()), ..trigger.clone() };
+  trigger_files::write_trigger(&stack.store().session_dir(session_id), &fired)
+}
+
+/// A review of `work_run_id` registered as started at `started_at`: it has not ended, and no process is launched yet.
+async fn started_review_of(
+  stack: &Stack,
+  session_id: &str,
+  review_id: &str,
+  work_run_id: &str,
+  started_at: &str,
+) -> anyhow::Result<RunRecord> {
+  let record = RunRecord {
+    review_of_run_id: Some(work_run_id.to_string()),
+    started_at: Some(UtcDateTime::parse(started_at)?),
+    ..queued_run(session_id, review_id, RunKind::Review)
+  };
+  stack.register(record).await
+}
+
+/// A review of a work run that ended on a pending trigger: its delivery pauses and sends the parent nothing. Its
+/// work run is an unlanded success, so the delivery would otherwise report it.
+async fn unlanded_work_with_paused_review(
+  repo: &SyntheticRepo,
+  stack: &Stack,
+  worker_id: &str,
+) -> anyhow::Result<PendingTrigger> {
+  let (branch, worktree) = worktree(repo, stack, worker_id, "run-work")?;
+  let commit = Command::new("git")
+    .arg("-C")
+    .arg(&worktree)
+    .args(["commit", "--allow-empty", "-m", "unlanded synthetic change"])
+    .output()?;
+  anyhow::ensure!(commit.status.success(), "the synthetic worktree commit succeeds");
+  finished_work_run(stack, worker_id, "run-work", repo, &branch, &worktree, None).await?;
+  started_review_of(stack, worker_id, "review-paused", "run-work", "2026-12-17T13:30:00Z").await?;
+  let trigger = write_pending_trigger(stack, worker_id, "ci gate", "2026-12-17T13:30:01Z", "2099-01-01T00:00:00Z")?;
+  stack.finish(worker_id, "review-paused", RunOutcomeKind::Success).await?;
+  Ok(trigger)
+}
+
+/// The incident of release 6fd278ee37: a review paused on a trigger, and a later review of the same work run starts on
+/// that trigger's input. While the later review is live, a restart sends the parent nothing for the paused review. The
+/// later review's own end reports once, and a second restart adds nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_while_a_later_review_is_live_reports_only_the_later_review() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let trigger = unlanded_work_with_paused_review(&repo, &stack, &worker.id).await?;
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "the paused review's live end sends nothing");
+
+  fire_trigger(&stack, &worker.id, &trigger)?;
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "ci gate fired", "user", json!({})).await?;
+  started_review_of(&stack, &worker.id, "review-live", "run-work", "2026-12-17T13:33:54Z").await?;
+  let claimed = stack.claim(&worker.id, "review-live").await?;
+  anyhow::ensure!(!claimed.is_empty(), "the later review claims the trigger's input");
+  let live_dir = stack.store().run_dir(&worker.id, "review-live");
+  std::fs::create_dir_all(&live_dir)?;
+  let assistant =
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "reviewed"}]}});
+  std::fs::write(live_dir.join(RAW_LOG_NAME), format!("{assistant}\n"))?;
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id()).pid_start.expect("the live process has a stat line");
+  stack.launch(&worker.id, "review-live", live.id(), &pid_start).await?;
+
+  for _ in 0..2 {
+    stack.node_pass(&worker.id).await?;
+    assert!(
+      child_reports(&stack, &manager.id)?.is_empty(),
+      "a restart while the later review is live replays nothing for the paused review"
+    );
+  }
+
+  let mut raw = std::fs::read_to_string(live_dir.join(RAW_LOG_NAME))?;
+  raw.push_str("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"reviewed\"}\n");
+  std::fs::write(live_dir.join(RAW_LOG_NAME), raw)?;
+  live.kill()?;
+  live.wait()?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "review-live").await?, RunOutcomeKind::Success);
+
+  for _ in 0..2 {
+    stack.node_pass(&worker.id).await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "the later review reports once: {reports:?}");
+    assert_eq!(reports[0]["outcome"], "blocked");
+    assert!(reports[0]["summary"].as_str().unwrap_or_default().contains("review-live"));
+  }
+  Ok(())
+}
+
+/// A review paused on a trigger, then a later review of the same work run that ended interrupted while no server ran.
+/// The restart replays the later review's interruption once: the paused review sends nothing, and a second restart adds
+/// nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_reports_a_later_review_ended_interrupted_once_and_not_the_paused_review() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  stack.dispatch.set_executor(None);
+  let trigger = unlanded_work_with_paused_review(&repo, &stack, &worker.id).await?;
+  fire_trigger(&stack, &worker.id, &trigger)?;
+  started_review_of(&stack, &worker.id, "review-later", "run-work", "2026-12-17T13:33:54Z").await?;
+  stack.record_terminal(&worker.id, "review-later", RunOutcomeKind::Interrupted).await?;
+
+  for _ in 0..2 {
+    stack.node_pass(&worker.id).await?;
+    let reports = child_reports(&stack, &manager.id)?;
+    assert_eq!(reports.len(), 1, "exactly one report reaches the parent: {reports:?}");
+    assert_eq!(reports[0]["outcome"], "interrupted");
+    assert!(reports[0]["summary"].as_str().unwrap_or_default().contains("review-later"));
+  }
+  Ok(())
 }
 
 /// A worker run that ended on a pending trigger of the worker's own sends the manager nothing, at its live end and when

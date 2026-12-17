@@ -8,6 +8,7 @@ use crate::completion::{CompletionEvidence, LandingEvidence};
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
 use crate::page_read;
+use crate::review_supersession::review_superseded;
 use crate::spawner_backends;
 use crate::spawner_prompt;
 use crate::work_landing::WorkLanding;
@@ -483,6 +484,21 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
       .ok_or_else(|| anyhow!("review run {} names no recorded work Run", run.id))?;
+    // The startup replay skips a superseded review with the same rule, so a live end and a replay agree on whether
+    // this review's follow-up is owed.
+    let runs = self.features.store.list_run_records_sync(session_id)?;
+    let node_facts = self.features.store.node_facts(session_id)?;
+    let task_facts = node_facts.task()?;
+    if review_superseded(run, &runs, |id| task_facts.terminal_run_outcome(id))? {
+      tracing::debug!(
+        target: "charliebot_tasks",
+        session_id,
+        run_id = %run.id,
+        work_run = %work_run.id,
+        "review_followup_superseded"
+      );
+      return Ok(());
+    }
     // A moved head's review that ended without a verdict is started once more before its failure is reported.
     if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted))
       && self.retry_moved_head_review(session_id, &work_run, run).await?

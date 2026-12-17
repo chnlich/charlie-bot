@@ -1,10 +1,10 @@
 //! The reference guard: a unit that a pending trigger, the host config, a cron file, a systemd unit or a crontab names
 //! is kept. The guard matches the paths a record writes literally, as `references::names` does (`~/…`, the absolute
-//! path or the real path). A record that cannot be read fails the whole run.
+//! path or the real path). A record that cannot be read fails the whole run, and so does one that is gone after the
+//! load found it present.
 
 use std::borrow::Cow;
 use std::fs::{self, Metadata};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,6 +14,7 @@ use charliebot_core::paths;
 use charliebot_triggers::pending_scan::pending_in_sessions;
 use serde_json::Value;
 
+use super::observed;
 use super::types::{Candidate, HostServices, Inputs};
 
 /// The command that prints the user's crontab. With no crontab it exits 1 and says `no crontab for <user>` on stderr.
@@ -45,8 +46,8 @@ pub(super) struct NamingRecord {
 }
 
 /// The records the guard matches: each pending trigger, the host config file if present, every YAML file directly
-/// under `config.d/cron.d/`, the systemd units of the user and the system, and the crontabs. A missing file or
-/// directory names nothing; any other read failure fails the run.
+/// under `config.d/cron.d/`, the systemd units of the user and the system, and the crontabs. A file or directory that
+/// the load finds absent names nothing; one it finds present and then cannot read fails the run.
 pub(super) fn load(inputs: &Inputs, sessions: &Path) -> Result<Vec<NamingRecord>> {
   let home = &inputs.home;
   let mut records = Vec::new();
@@ -180,13 +181,9 @@ fn read_text(path: &Path) -> Result<String> {
   fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }
 
-/// The text of the file at `path`, or `None` when the file is absent.
+/// The text of the file at `path`, or `None` when the file is absent when the load looks at it.
 fn read_optional_text(path: &Path) -> Result<Option<String>> {
-  match fs::read_to_string(path) {
-    Ok(text) => Ok(Some(text)),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
-  }
+  observed::read_if_present(path, |path: &Path| fs::read_to_string(path))
 }
 
 fn yaml_value(path: &Path, text: &str) -> Result<Value> {
@@ -200,15 +197,16 @@ fn cron_files(dir: &Path) -> Result<Vec<PathBuf>> {
   regular_files(dir, |name| name.ends_with(".yaml"))
 }
 
-/// The paths directly under `dir`, sorted. A missing directory has none; any other read failure is an error.
+/// The paths directly under `dir`, sorted. A directory that is absent when the load looks at it has none; one that is
+/// present and then cannot be listed is an error.
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
-  let listing = match fs::read_dir(dir) {
-    Ok(listing) => listing,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(error) => {
-      return Err(error).with_context(|| format!("reading directory {}", dir.display()));
-    }
-  };
+  if !observed::present(dir)? {
+    return Ok(Vec::new());
+  }
+  #[cfg(test)]
+  super::age::vanish_if_armed(dir);
+  let listing =
+    fs::read_dir(dir).with_context(|| format!("reading directory {}", dir.display()))?;
   let mut paths = Vec::new();
   for entry in listing {
     let entry = entry.with_context(|| format!("reading directory {}", dir.display()))?;

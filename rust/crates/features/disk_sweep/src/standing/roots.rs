@@ -17,8 +17,17 @@ pub(super) struct Child {
   pub(super) metadata: Metadata,
 }
 
+/// What a listing does with an entry that vanished after the listing saw it.
+#[derive(Clone, Copy)]
+pub(super) enum Vanished {
+  /// The entry is left out: its class selects from the entries that remain.
+  Skip,
+  /// The run fails: the caller ranks the whole listing, and a missing entry would move the ranks of the others.
+  Fail,
+}
+
 /// The direct children of `root`, or `None` when the root does not exist, so the class has nothing to select there.
-pub(super) fn children_of(root: &Path) -> Result<Option<Vec<Child>>> {
+pub(super) fn children_of(root: &Path, vanished: Vanished) -> Result<Option<Vec<Child>>> {
   if !root_is_present(root)? {
     return Ok(None);
   }
@@ -27,10 +36,18 @@ pub(super) fn children_of(root: &Path) -> Result<Option<Vec<Child>>> {
   let mut children = Vec::new();
   for entry in entries {
     let entry = entry.with_context(|| format!("reading standing class root {}", root.display()))?;
+    #[cfg(test)]
+    super::age::vanish_if_armed(&entry.path());
     match entry.metadata() {
       Ok(metadata) => children.push(Child { path: entry.path(), metadata }),
-      // An entry that vanished after the listing is gone; there is nothing to select.
-      Err(error) if age::is_gone(&error) => {}
+      Err(error) if age::is_gone(&error) => match vanished {
+        Vanished::Skip => {}
+        Vanished::Fail => bail!(
+          "{} vanished after the listing of standing class root {}",
+          entry.path().display(),
+          root.display()
+        ),
+      },
       Err(error) => {
         return Err(error).with_context(|| format!("inspecting {}", entry.path().display()));
       }

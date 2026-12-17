@@ -14,7 +14,8 @@ use charliebot_core::paths;
 
 use super::age::{self, TreeScan};
 use super::deadline::Deadline;
-use super::roots::{Child, children_of, expanded};
+use super::observed;
+use super::roots::{Child, Vanished, children_of, expanded};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
@@ -36,7 +37,7 @@ pub(super) fn select(
   let mut candidates = Vec::new();
   for root in keys::roots(CLASS, settings)? {
     let root = expanded(root);
-    let Some(children) = children_of(&root)? else {
+    let Some(children) = children_of(&root, Vanished::Skip)? else {
       continue;
     };
     let real_root = paths::realpath(&root);
@@ -110,8 +111,12 @@ fn current_and_rollback(releases: &Path) -> Result<(String, Option<String>)> {
   let link = releases.join("current");
   let current_dir =
     fs::canonicalize(&link).with_context(|| format!("resolving {}", link.display()))?;
+  #[cfg(test)]
+  super::age::vanish_if_armed(&current_dir);
   let current = release_name(&current_dir)?;
-  let children = children_of(releases)?
+  // The rollback is the release after `current` in this order, so a release that vanished after the listing would
+  // move it to an older release and unprotect that release's logs. The listing must be complete.
+  let children = children_of(releases, Vanished::Fail)?
     .with_context(|| format!("release root {} is missing", releases.display()))?;
   let mut by_newest = Vec::new();
   for child in children {
@@ -121,11 +126,15 @@ fn current_and_rollback(releases: &Path) -> Result<(String, Option<String>)> {
     by_newest.push((age::mtime_nanos(&child.metadata), release_name(&child.path)?));
   }
   by_newest.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-  let rollback = by_newest
-    .iter()
-    .position(|(_, name)| *name == current)
-    .and_then(|index| by_newest.get(index + 1))
-    .map(|(_, name)| name.clone());
+  let rollback = match by_newest.iter().position(|(_, name)| *name == current) {
+    Some(index) => by_newest.get(index + 1).map(|(_, name)| name.clone()),
+    // A current release outside the releases root names no rollback. One the look found and the listing missed
+    // vanished between them, and that fails the run.
+    None => {
+      observed::require(&current_dir)?;
+      None
+    }
+  };
   Ok((current, rollback))
 }
 

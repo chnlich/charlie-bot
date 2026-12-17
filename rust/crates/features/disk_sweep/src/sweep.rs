@@ -20,6 +20,7 @@ use crate::git::WorktreeInspection;
 use crate::process::{Unreadable, UnreadableProcesses};
 use crate::realpath_memo::RealpathMemo;
 use crate::standing::deadline::Deadline;
+use crate::standing::observed;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
 use crate::standing::{ApplyContext, ClassSelection, HostServices, Inputs, TreeScan};
@@ -180,7 +181,8 @@ impl SweepRow {
           return Ok(PreparedApply::Skip(self));
         }
       }
-      // A worktree that vanished holds no inode, so its tree frees nothing.
+      // A worktree that vanished, or changed under its scan, has no inode count here, so its removal counts no
+      // freed bytes.
       let tree = TreeScan::of(&self.path)?.map(|scan| scan.tree).unwrap_or_default();
       Ok(PreparedApply::RemoveWorktree(self, tree))
     })();
@@ -512,19 +514,26 @@ fn load_run_groups(sessions_root: &Path) -> Result<RunGroups> {
     return Ok(groups);
   }
   for session_dir in git::sorted_entries(sessions_root)? {
-    if !session_dir.path().is_dir() {
+    let session_path = session_dir.path();
+    if !observed::listed_dir(&session_path)? {
       continue;
     }
-    let runs_dir = layout::runs_dir(&session_dir.path());
+    let runs_dir = layout::runs_dir(&session_path);
     if !runs_dir.is_dir() {
+      // A session without runs has none to load. A session the listing named that is gone now fails the load,
+      // since its runs would otherwise leave their worktrees' owners.
+      observed::listed_dir(&session_path)?;
       continue;
     }
     for run_dir in git::sorted_entries(&runs_dir)? {
-      if !run_dir.path().is_dir() {
+      let run_path = run_dir.path();
+      if !observed::listed_dir(&run_path)? {
         continue;
       }
-      let metadata_path = run_dir.path().join(RUN_METADATA_NAME);
+      let metadata_path = run_path.join(RUN_METADATA_NAME);
       if !metadata_path.is_file() {
+        // A run without a record names no worktree. A run the listing named that is gone now fails the load.
+        observed::listed_dir(&run_path)?;
         continue;
       }
       let record: RunRecord = match read_run_record_file(&metadata_path) {

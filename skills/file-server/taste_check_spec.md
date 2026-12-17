@@ -18,16 +18,29 @@ An item takes the first of these categories that fits:
 - `omitted-taste`: an open decision has a matching row that does not settle it, and `{page}` omits that row's `T<id>`.
 - `uncovered`: no row or earlier answer matches the item.
 Each verdict follows the item's kind:
-- open decision: `mismatch` for `settled-by-taste` and `omitted-taste`; for `stays-with-user`, `confirmed` when `{page}` cites every matching active `T<id>` and every bearing active `T<id>` that the recommended or settled option departs from, else `mismatch`;
+- open decision: `mismatch` for `settled-by-taste` and `omitted-taste`; for `stays-with-user`, `confirmed` when `{page}` cites every matching active `T<id>` and every bearing active `T<id>` that the recommended or settled option departs from, else `mismatch`, or `mismatch-approval` when the mismatch invalidates a term of the plan's approval object, which the plan-approval skill defines as the sole authority;
   for `uncovered`, `confirmed` when Action Boundaries in `prompts/master.md` keep the decision with the user, and `mismatch` when they let its step proceed directly: the page settles that decision on its recommendation.
 - settled line: `confirmed` for `settled-by-taste`; `mismatch` for every other category.
+### Allowed Verdicts
+A verdict word that this table does not give for an item's kind and category is refused. `unverifiable` is in no row.
+
+| Item | Category | Verdict words |
+| --- | --- | --- |
+| open decision | settled-by-taste | `mismatch` |
+| open decision | omitted-taste | `mismatch` |
+| open decision | stays-with-user | `confirmed`, `mismatch`, `mismatch-approval` |
+| open decision | uncovered | `confirmed`, `mismatch` |
+| settled line | settled-by-taste | `confirmed` |
+| settled line | omitted-taste | `mismatch` |
+| settled line | stays-with-user | `mismatch` |
+| settled line | uncovered | `mismatch` |
 ### Items Checked
 {items_list}
 ### Earlier Answers
 {earlier_answers}
 ## Acceptance Tests
 - Each listed item has one harness verify line `<verdict> | <claim> | <anchor> | <one-line evidence>`.
-  `<verdict>` is the line's first field alone, one of `confirmed`, `mismatch`, `mismatch-approval`, `unverifiable`.
+  `<verdict>` is the line's first field alone, and one of the words that the Allowed Verdicts table gives for the item's kind and category.
   `<claim>` begins with the item's listed tag (`[F1]` for an open decision, `[S1]` for a settled line).
   `<anchor>` holds only its single category, its matching active `T<id>`s, the bearing active `T<id>`s that the recommended or settled option departs from, and earlier-answer tags (`A1`), or `none` after the category.
   `<one-line evidence>` names the step that the item decides, each matching or bearing row and earlier answer with its option, and each considered `T<id>` that neither matches nor bears on the item, with the step its situation lacks.

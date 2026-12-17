@@ -61,6 +61,15 @@ pub fn shape_of(line: &str) -> Option<Shape<'_>> {
   None
 }
 
+/// The verdict word that names `verdict`.
+pub fn word(verdict: Verdict) -> &'static str {
+  VERDICTS
+    .iter()
+    .find(|(_, known)| *known == verdict)
+    .map(|(name, _)| *name)
+    .expect("every verdict has a word in VERDICTS")
+}
+
 /// The verdict a slot names: its text after any leading label, when that text is a verdict word.
 fn verdict_word(slot: &str) -> Option<Verdict> {
   let word = fork_tag::strip_leading(slot).trim();

@@ -5,12 +5,13 @@
 //! so prose in the evidence never changes it. Leading prose before the first verdict line is a preamble and is ignored
 //! when it has no `|`. A verdict word that carries a label before it is read without the label (`verdict_line`). When
 //! exactly one verdict line has no verdict word, the trailer's mismatch count decides it: equal to the other lines'
-//! mismatches means confirmed, one more means mismatch, and any other count refuses the report. Every other non-verdict
-//! line is refused: a line with a `|` that is not a verdict, even before the first verdict line, and a prose line after
-//! the first verdict line and before the trailer. The trailer is the report's last `RESULT:` line; prose after it is a
-//! trailing note and is ignored, but a verdict line after it is refused. The parser checks that the trailer's counts
-//! agree with the verdict lines, and that no taste finding hides under a clean trailer. A report that fails a check is
-//! unusable, and the gate refuses the page it judges.
+//! mismatches means confirmed, one more means mismatch, and any other count is a fault. Every other non-verdict line is
+//! a fault: a line with a `|` that is not a verdict, even before the first verdict line, and a prose line after the
+//! first verdict line and before the trailer. The trailer is the report's last `RESULT:` line; prose after it is a
+//! trailing note and is ignored, but a verdict line after it is a fault. The parser checks that the trailer's counts
+//! agree with the verdict lines, and that no taste finding hides under a clean trailer. `faults` lists every fault a
+//! report holds, each with the rule it breaks; `parse` refuses the report with its first fault, and the gate refuses the
+//! page it judges.
 
 use std::sync::LazyLock;
 
@@ -25,6 +26,21 @@ const OMITTED: &str = "omitted-taste";
 const SETTLED: &str = "settled-by-taste";
 const STAYS_WITH_USER: &str = "stays-with-user";
 const UNCOVERED: &str = "uncovered";
+
+/// The rules a report breaks. Each states the whole form that a report must take, so a fault names the rule it breaks.
+const RULE_TRAILER: &str = "the report holds a `RESULT:` trailer line after its verdict lines.";
+const RULE_TRAILER_LAST: &str = "no verdict line follows the `RESULT:` trailer.";
+const RULE_NON_VERDICT: &str = "before the trailer, each line is a verdict line, or preamble prose with no `|` that comes before the first verdict line.";
+const RULE_VERDICT_LINES: &str =
+  "the report holds one verdict line for each checked open decision and each settled line.";
+const RULE_MISSING_WORD: &str = "each verdict line starts with its verdict word. One line may omit it only when the trailer's counts settle it: \
+   `confirmed` when the other lines' mismatches equal the count, `mismatch` when they are one fewer.";
+const RULE_FIELDS: &str = "each verdict line has four `|`-separated fields: the verdict word, the claim, the anchor and the evidence.";
+const RULE_EMPTY: &str = "each of the four fields of a verdict line has text.";
+const RULE_UNVERIFIABLE: &str = "each item takes a verdict word from the allowed-verdicts table, and `unverifiable` is in no row of it.";
+const RULE_CATEGORY: &str = "the anchor names exactly one decision category: `settled-by-taste`, `omitted-taste`, `stays-with-user` or `uncovered`.";
+const RULE_COUNTS: &str = "the trailer's mismatch and approval counts equal those of the verdict lines, and `RESULT: clean` appears only when \
+   no verdict line is a mismatch.";
 
 static TRAILER: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$"))
@@ -42,6 +58,39 @@ pub enum Category {
   OmittedTaste,
   StaysWithUser,
   Uncovered,
+}
+
+/// Every category, in the order the rewrite request and the template list them.
+pub const CATEGORIES: [Category; 4] =
+  [Category::SettledByTaste, Category::OmittedTaste, Category::StaysWithUser, Category::Uncovered];
+
+/// The verdict words a verdict line may carry for its item. A settled line (`settled` true) takes one verdict per
+/// category: `confirmed` when a precedent settles it, and `mismatch` otherwise. An open decision takes `mismatch` for
+/// `settled-by-taste` and `omitted-taste`, `confirmed` or `mismatch` (or `mismatch-approval`) for `stays-with-user`,
+/// and `confirmed` or `mismatch` for `uncovered`. `unverifiable` is in no row.
+pub fn allowed_verdicts(settled: bool, category: Category) -> &'static [Verdict] {
+  match (settled, category) {
+    (true, Category::SettledByTaste) => &[Verdict::Confirmed],
+    (true, _) => &[Verdict::Mismatch],
+    (false, Category::SettledByTaste | Category::OmittedTaste) => &[Verdict::Mismatch],
+    (false, Category::StaysWithUser) => {
+      &[Verdict::Confirmed, Verdict::Mismatch, Verdict::MismatchApproval]
+    }
+    (false, Category::Uncovered) => &[Verdict::Confirmed, Verdict::Mismatch],
+  }
+}
+
+/// One fault a report holds: the message that names the line or the trailer, and the rule the report breaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fault {
+  pub message: String,
+  pub rule: String,
+}
+
+impl Fault {
+  fn new(message: impl Into<String>, rule: impl Into<String>) -> Self {
+    Self { message: message.into(), rule: rule.into() }
+  }
 }
 
 /// One verdict line of a report: its parsed verdict and category, its claim and anchor fields, and its full text.
@@ -81,70 +130,137 @@ impl Line {
 /// both is truncated, and its run's conclusion holds the full report.
 pub fn is_complete(text: &str) -> bool {
   let lines = trimmed_lines(text);
-  split_trailer(&lines)
-    .is_ok_and(|(body, _)| body.iter().any(|line| verdict_line::shape_of(line).is_some()))
+  match find_trailer(&lines) {
+    Some((at, _)) => {
+      verdict_after(&lines, at).is_none()
+        && lines[..at].iter().any(|line| verdict_line::shape_of(line).is_some())
+    }
+    None => false,
+  }
 }
 
-/// The verdict lines of a complete report, in report order. Each error names the check the report fails.
+/// The verdict lines of a complete report, in report order. The error names the report's first fault; `faults` lists
+/// every fault the report holds.
 pub fn parse(text: &str) -> Result<Vec<Line>, String> {
+  let checked = check(text);
+  match checked.faults.first() {
+    Some(fault) => Err(fault.message.clone()),
+    None => Ok(checked.lines),
+  }
+}
+
+/// Every fault the report holds, in report order, each with the rule it breaks. Empty exactly when `parse` accepts the
+/// report.
+pub fn faults(text: &str) -> Vec<Fault> {
+  check(text).faults
+}
+
+/// The verdict lines the report reads, and every fault it holds. A check that needs a value another fault left unread,
+/// such as a verdict or a category, is not run, so one pass names every fault it can read.
+struct Checked {
+  lines: Vec<Line>,
+  faults: Vec<Fault>,
+}
+
+fn check(text: &str) -> Checked {
   let lines = trimmed_lines(text);
-  let (body, trailer_counts) = split_trailer(&lines)?;
-  let mut shapes = Vec::new();
-  for line in body {
-    let Some(shape) = verdict_line::shape_of(line) else {
-      // Before the first verdict line, a line without `|` is preamble prose. Any other non-verdict line is a cut or
-      // corrupt verdict block, so it is refused.
-      if shapes.is_empty() && !line.contains('|') {
-        continue;
+  let mut faults = Vec::new();
+  let trailer = find_trailer(&lines);
+  let body_end = match &trailer {
+    Some((at, _)) => {
+      if let Some(after) = verdict_after(&lines, *at) {
+        faults.push(Fault::new(
+          format!("a verdict line follows the RESULT: trailer: {after}"),
+          RULE_TRAILER_LAST,
+        ));
       }
-      return Err(format!("a non-verdict line appears before the RESULT: trailer: {line}"));
-    };
-    shapes.push((*line, shape));
+      *at
+    }
+    None => {
+      faults.push(Fault::new("the report holds no RESULT: trailer line", RULE_TRAILER));
+      lines.len()
+    }
+  };
+  let trailer_counts = trailer.as_ref().map(|(_, counts)| counts);
+  let mut shapes = Vec::new();
+  for line in &lines[..body_end] {
+    match verdict_line::shape_of(line) {
+      Some(shape) => shapes.push((*line, shape)),
+      // Before the first verdict line, a line without `|` is preamble prose. Any other non-verdict line is a cut or
+      // corrupt verdict block, so it is a fault.
+      None if shapes.is_empty() && !line.contains('|') => {}
+      None => faults.push(Fault::new(
+        format!("a non-verdict line appears before the RESULT: trailer: {line}"),
+        RULE_NON_VERDICT,
+      )),
+    }
   }
   if shapes.is_empty() {
-    return Err("the report has no verdict line".to_owned());
+    faults.push(Fault::new("the report has no verdict line", RULE_VERDICT_LINES));
   }
   let known: Vec<Verdict> = shapes.iter().filter_map(|(_, shape)| shape.verdict).collect();
   let missing = shapes.len() - known.len();
   if missing > 1 {
-    return Err(format!(
-      "{missing} verdict lines have no verdict word, and the RESULT: trailer settles only one"
+    faults.push(Fault::new(
+      format!(
+        "{missing} verdict lines have no verdict word, and the RESULT: trailer settles only one"
+      ),
+      RULE_MISSING_WORD,
     ));
   }
+  let mut parsed = Vec::new();
   let mut verdicts = Vec::new();
+  let mut all_read = true;
   for (line, shape) in shapes {
-    let verdict = match shape.verdict {
-      Some(verdict) => verdict,
-      None => read_missing_verdict(line, &known, &trailer_counts)?,
+    let verdict = match (shape.verdict, missing) {
+      (Some(verdict), _) => Some(verdict),
+      (None, 1) => match read_missing_verdict(line, &known, trailer_counts) {
+        Ok(verdict) => Some(verdict),
+        Err(message) => {
+          faults.push(Fault::new(message, RULE_MISSING_WORD));
+          None
+        }
+      },
+      (None, _) => None,
     };
+    match verdict {
+      Some(verdict) => verdicts.push(verdict),
+      None => all_read = false,
+    }
     let fields = shape.fields;
     if fields.len() != 3 {
-      return Err(format!("a verdict line does not have four fields: {line}"));
+      faults
+        .push(Fault::new(format!("a verdict line does not have four fields: {line}"), RULE_FIELDS));
+      continue;
     }
     if fields.iter().any(|field| field.is_empty()) {
-      return Err(format!("a verdict line has an empty field: {line}"));
+      faults.push(Fault::new(format!("a verdict line has an empty field: {line}"), RULE_EMPTY));
     }
-    if verdict == Verdict::Unverifiable {
-      return Err(format!("a taste-match decision is unverifiable: {line}"));
-    }
-    let (claim, anchor) = (fields[0], fields[1]);
-    let category = category_of(anchor, line)?;
-    let settled = fork_tag::tags_in(claim).iter().any(|(kind, _)| *kind == Kind::Settled);
-    let valid_verdict = match (settled, category) {
-      // A settled line that the page settles by a precedent is confirmed; any other settled line is a mismatch.
-      (true, Category::SettledByTaste) => verdict == Verdict::Confirmed,
-      (true, _) => verdict == Verdict::Mismatch,
-      (false, Category::SettledByTaste | Category::OmittedTaste) => verdict == Verdict::Mismatch,
-      (false, Category::StaysWithUser) => verdict != Verdict::Unverifiable,
-      (false, Category::Uncovered) => matches!(verdict, Verdict::Confirmed | Verdict::Mismatch),
-    };
-    if !valid_verdict {
-      return Err(format!(
-        "the verdict contradicts the {} category: {line}",
-        category_name(category)
+    if verdict == Some(Verdict::Unverifiable) {
+      faults.push(Fault::new(
+        format!("a taste-match decision is unverifiable: {line}"),
+        RULE_UNVERIFIABLE,
       ));
     }
-    verdicts.push(Line {
+    let (claim, anchor) = (fields[0], fields[1]);
+    let category = match category_of(anchor, line) {
+      Ok(category) => Some(category),
+      Err(message) => {
+        faults.push(Fault::new(message, RULE_CATEGORY));
+        None
+      }
+    };
+    let (Some(verdict), Some(category)) = (verdict, category) else {
+      continue;
+    };
+    let settled = fork_tag::tags_in(claim).iter().any(|(kind, _)| *kind == Kind::Settled);
+    if verdict != Verdict::Unverifiable && !allowed_verdicts(settled, category).contains(&verdict) {
+      faults.push(Fault::new(
+        format!("the verdict contradicts the {} category: {line}", category_name(category)),
+        allowed_rule(settled, category),
+      ));
+    }
+    parsed.push(Line {
       verdict,
       category,
       claim: claim.to_owned(),
@@ -152,39 +268,60 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
       text: line.to_owned(),
     });
   }
-  let mismatches = verdicts.iter().filter(|line| line.is_mismatch()).count();
-  let approvals = verdicts.iter().filter(|line| line.verdict == Verdict::MismatchApproval).count();
-  match trailer_counts {
-    Counts::Clean if mismatches > 0 => {
-      return Err(format!("RESULT: clean contradicts {mismatches} mismatch line(s)"));
-    }
-    Counts::Clean => {}
-    Counts::Counted { mismatches: stated, approvals: stated_approvals }
-      if stated != mismatches || stated_approvals != approvals =>
-    {
-      return Err(format!(
-        "the RESULT: trailer states {stated} mismatch(es) and {stated_approvals} approval(s), but the lines hold \
-         {mismatches} and {approvals}"
-      ));
-    }
-    Counts::Counted { .. } => {}
+  let counted = trailer_counts.filter(|_| all_read);
+  if let Some(message) = counted.and_then(|counts| count_fault(counts, &verdicts)) {
+    faults.push(Fault::new(message, RULE_COUNTS));
   }
-  Ok(verdicts)
+  Checked { lines: parsed, faults }
 }
 
-/// The report's lines before its trailer, and the trailer's counts. The trailer is the last line that is a `RESULT:`
-/// trailer; a verdict line after it is refused, and any other line after it is a trailing note.
-fn split_trailer<'a>(lines: &'a [&'a str]) -> Result<(&'a [&'a str], Counts), String> {
-  let (at, trailer_counts) = lines
+/// The fault that the trailer's counts make against the verdict lines, when they disagree.
+fn count_fault(trailer: &Counts, verdicts: &[Verdict]) -> Option<String> {
+  let mismatches = verdicts
     .iter()
-    .enumerate()
-    .rev()
-    .find_map(|(index, line)| counts(line).map(|found| (index, found)))
-    .ok_or_else(|| "the report holds no RESULT: trailer line".to_owned())?;
-  if let Some(after) = lines[at + 1..].iter().find(|line| verdict_line::shape_of(line).is_some()) {
-    return Err(format!("a verdict line follows the RESULT: trailer: {after}"));
+    .filter(|verdict| matches!(verdict, Verdict::Mismatch | Verdict::MismatchApproval))
+    .count();
+  let approvals = verdicts.iter().filter(|verdict| **verdict == Verdict::MismatchApproval).count();
+  match trailer {
+    Counts::Clean if mismatches > 0 => {
+      Some(format!("RESULT: clean contradicts {mismatches} mismatch line(s)"))
+    }
+    Counts::Clean => None,
+    Counts::Counted { mismatches: stated, approvals: stated_approvals }
+      if *stated != mismatches || *stated_approvals != approvals =>
+    {
+      Some(format!(
+        "the RESULT: trailer states {stated} mismatch(es) and {stated_approvals} approval(s), but the lines hold \
+         {mismatches} and {approvals}"
+      ))
+    }
+    Counts::Counted { .. } => None,
   }
-  Ok((&lines[..at], trailer_counts))
+}
+
+/// The index of the report's last `RESULT:` trailer line and the counts it states, or `None` when it has none.
+fn find_trailer(lines: &[&str]) -> Option<(usize, Counts)> {
+  lines.iter().enumerate().rev().find_map(|(index, line)| counts(line).map(|found| (index, found)))
+}
+
+/// The first verdict line after the trailer at `at`, which the report refuses. Any other line after the trailer is a
+/// trailing note.
+fn verdict_after<'a>(lines: &[&'a str], at: usize) -> Option<&'a str> {
+  lines[at + 1..].iter().copied().find(|line| verdict_line::shape_of(line).is_some())
+}
+
+/// The rule a verdict line breaks when its verdict is not in the allowed row for its item's kind and category.
+fn allowed_rule(settled: bool, category: Category) -> String {
+  let kind = if settled { "a settled line" } else { "an open decision" };
+  let words: Vec<String> = allowed_verdicts(settled, category)
+    .iter()
+    .map(|verdict| format!("`{}`", verdict_line::word(*verdict)))
+    .collect();
+  format!(
+    "{kind} whose anchor names `{}` takes only {}.",
+    category_name(category),
+    words.join(", ")
+  )
 }
 
 /// The one category the anchor names. `line` is the whole verdict line, which the error names.
@@ -209,7 +346,8 @@ fn category_of(anchor: &str, line: &str) -> Result<Category, String> {
   }
 }
 
-fn category_name(category: Category) -> &'static str {
+/// The category word that names `category` in an anchor.
+pub fn category_name(category: Category) -> &'static str {
   match category {
     Category::SettledByTaste => SETTLED,
     Category::OmittedTaste => OMITTED,
@@ -251,12 +389,18 @@ fn counts(line: &str) -> Option<Counts> {
 
 /// The verdict of the one line whose verdict slot holds no verdict word, read from the trailer's count. Its verdict is
 /// confirmed when the other lines' mismatches equal the trailer's count, and a mismatch when they are one fewer. The
-/// approvals must agree, since this reading never adds an approval. `known` holds the other lines' verdicts.
+/// approvals must agree, since this reading never adds an approval. `known` holds the other lines' verdicts. Without a
+/// trailer, no count settles the line.
 fn read_missing_verdict(
   line: &str,
   known: &[Verdict],
-  trailer: &Counts,
+  trailer: Option<&Counts>,
 ) -> Result<Verdict, String> {
+  let Some(trailer) = trailer else {
+    return Err(format!(
+      "a verdict line omits its verdict word, and no RESULT: trailer settles it: {line}"
+    ));
+  };
   let mismatches = known
     .iter()
     .filter(|verdict| matches!(verdict, Verdict::Mismatch | Verdict::MismatchApproval))

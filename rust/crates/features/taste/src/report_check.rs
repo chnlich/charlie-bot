@@ -1,6 +1,7 @@
 //! The turn-end check of a taste-match verify run: the run's final report must parse as a verdict report before its
-//! turn ends. The first malformed report hands the same run back with the parse error, so the run rewrites the report.
-//! A report that still does not parse after that rewrite fails the run with the parse error. Every other turn passes.
+//! turn ends. The first refused report hands the same run back with every fault it holds, each with the rule it breaks,
+//! and with the form and allowed verdicts that the parser enforces, so one rewrite can settle them all. A report that
+//! still does not parse after that rewrite fails the run with its faults. Every other turn passes.
 
 use anyhow::Context;
 use charliebot_services::FeatureContext;
@@ -11,7 +12,8 @@ use charliebot_tasks::review::read_worker_summary_file;
 use charliebot_tasks::turn_handbacks;
 
 use crate::check_history::SCOPE_LINE;
-use crate::verdict_report;
+use crate::verdict_line;
+use crate::verdict_report::{self, Fault};
 
 /// The turn-end check name that `hooks/turn_end.json` lists for this check.
 pub const REPORT_CHECK: &str = "taste-match-report";
@@ -56,28 +58,79 @@ pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Resu
 }
 
 /// The check's answer for a run's final `report` when this check has handed the run back `handbacks` times: `Pass` when
-/// the report parses, a handback with the parse error the first time, and a failure of the run after that.
+/// the report parses, a handback that names every fault the first time, and a failure of the run after that.
 fn answer(report: &str, handbacks: usize) -> CheckResult {
-  let Err(error) = verdict_report::parse(report) else {
+  let faults = verdict_report::faults(report);
+  if faults.is_empty() {
     return CheckResult::Pass;
-  };
+  }
   if handbacks == 0 {
-    CheckResult::Block(format!(
-      "The taste-match report does not parse: {error}. Send the final report again. Each checked open decision and \
-       each settled line has one verdict line of four `|`-separated fields, in this order: the verdict word alone \
-       (`confirmed`, `mismatch`, `mismatch-approval` or `unverifiable`), the claim (which begins with the item's tag), \
-       the anchor, and the evidence. Then the RESULT: trailer."
-    ))
+    CheckResult::Block(rewrite_request(&faults))
   } else {
     CheckResult::Fail(format!(
-      "The taste-match report still does not parse after its rewrite: {error}."
+      "The taste-match report still does not parse after its rewrite:\n{}",
+      fault_list(&faults)
     ))
   }
 }
 
+/// The request that hands a refused report back: each fault it holds with the rule that fault breaks, the form that each
+/// verdict line and the trailer take, and the table of allowed verdicts.
+fn rewrite_request(faults: &[Fault]) -> String {
+  format!(
+    "The taste-match report does not parse. Fix every fault below in this rewrite, then send the final report again.\n\
+     {}\n\
+     Each checked open decision and each settled line has one verdict line of four `|`-separated fields, in this order: \
+     the verdict word alone, the claim (which begins with the item's tag), the anchor, and the evidence. The anchor holds \
+     the item's one decision category, then the matching active `T<id>`s, the bearing active `T<id>`s that the recommended \
+     or settled option departs from, and the earlier-answer tags (`A1`), or `none` after the category, as in \
+     `uncovered; none`.\n\
+     The verdict word is one of the words that this table allows for the item's kind and category:\n\n\
+     {}\n\
+     The `RESULT:` trailer comes last and counts the verdict lines as written. A line that reads `mismatch` or \
+     `mismatch-approval` is a mismatch, and a line that reads `mismatch-approval` is also an approval. The trailer reads \
+     `RESULT: clean` only when no line is a mismatch; otherwise it reads `RESULT: N mismatch(es) (K approval)`, with N the \
+     mismatch lines and K the approval lines.",
+    fault_list(faults),
+    allowed_table()
+  )
+}
+
+/// Each fault as a list item: its message, then the rule it breaks.
+fn fault_list(faults: &[Fault]) -> String {
+  faults
+    .iter()
+    .map(|fault| format!("- {}\n  Rule: {}", fault.message, fault.rule))
+    .collect::<Vec<String>>()
+    .join("\n")
+}
+
+/// The table of allowed verdicts, one row for each item kind and category, with the words the parser accepts there.
+fn allowed_table() -> String {
+  let rows =
+    [(false, "open decision"), (true, "settled line")].into_iter().flat_map(|(settled, item)| {
+      verdict_report::CATEGORIES.into_iter().map(move |category| {
+        let words: Vec<String> = verdict_report::allowed_verdicts(settled, category)
+          .iter()
+          .map(|verdict| format!("`{}`", verdict_line::word(*verdict)))
+          .collect();
+        format!("| {item} | {} | {} |", verdict_report::category_name(category), words.join(", "))
+      })
+    });
+  ["| Item | Category | Verdict words |", "| --- | --- | --- |"]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(rows)
+    .map(|row| row + "\n")
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
+  use std::collections::{BTreeMap, BTreeSet};
+
   use super::*;
+  use crate::verdict_report::Category;
 
   /// The report of taste check `5eb4f4d1`: its verdict lines are sound, but its verdict words are backticked and its
   /// trailer is a backticked `RESULT` with a full-width colon, so it has no `RESULT:` trailer line.
@@ -155,5 +208,110 @@ mod tests {
   fn a_rewrite_with_the_canonical_first_line_passes() {
     let rewritten = SAVED_160E1DE6.replacen("[F1] confirmed | ", "confirmed | ", 1);
     assert_eq!(answer(&rewritten, 1), CheckResult::Pass);
+  }
+
+  /// A report with both faults of the 2026-12-17 refusals: line 1's anchor names no category, and line 2 gives a
+  /// settled line the `mismatch-approval` verdict. Its trailer counts the lines as written.
+  const TWO_FAULTS: &str = "confirmed | [F1] Which store? stays-with-user | plan_sac-fix-landing_v18.html:212 | a boundary applies\n\
+     mismatch-approval | [S4] Which label? | settled-by-taste; T507 | one row matches\n\
+     RESULT: 1 mismatch (1 approval)";
+
+  #[test]
+  fn a_report_with_two_faults_gets_one_request_that_names_both_lines_and_their_rules() {
+    let faults = verdict_report::faults(TWO_FAULTS);
+    assert_eq!(faults.len(), 2, "{faults:?}");
+    let CheckResult::Block(request) = answer(TWO_FAULTS, 0) else {
+      panic!("a refused report is handed back");
+    };
+    for fault in &faults {
+      assert!(request.contains(&fault.message), "{request}");
+      assert!(request.contains(&fault.rule), "{request}");
+    }
+    assert!(request.contains("plan_sac-fix-landing_v18.html:212"), "{request}");
+    assert!(request.contains("mismatch-approval | [S4] Which label?"), "{request}");
+  }
+
+  #[test]
+  fn a_rewrite_that_keeps_a_fault_fails_the_run_with_every_fault() {
+    let CheckResult::Fail(reason) = answer(TWO_FAULTS, 1) else {
+      panic!("a refusal after a handback fails the run");
+    };
+    for fault in verdict_report::faults(TWO_FAULTS) {
+      assert!(reason.contains(&fault.message), "{reason}");
+    }
+  }
+
+  #[test]
+  fn the_rewrite_request_states_each_category_and_the_verdicts_each_item_allows() {
+    let CheckResult::Block(request) = answer(TWO_FAULTS, 0) else {
+      panic!("a refused report is handed back");
+    };
+    assert!(request.contains("The anchor holds the item's one decision category"), "{request}");
+    assert!(request.contains("or `none` after the category"), "{request}");
+    for category in verdict_report::CATEGORIES {
+      assert!(request.contains(verdict_report::category_name(category)), "{request}");
+    }
+    assert_eq!(table_rows(&request), parser_accepts(), "{request}");
+  }
+
+  const TEMPLATE: &str = include_str!("../../../../../skills/file-server/taste_check_spec.md");
+
+  #[test]
+  fn the_template_and_the_request_allow_the_verdicts_the_parser_accepts() {
+    let accepted = parser_accepts();
+    assert_eq!(table_rows(TEMPLATE), accepted, "the template's allowed verdicts");
+    assert_eq!(table_rows(&allowed_table()), accepted, "the request's allowed verdicts");
+  }
+
+  const VERDICT_WORDS: [&str; 4] = ["confirmed", "mismatch", "mismatch-approval", "unverifiable"];
+
+  /// The verdict words the parser accepts for each item kind and category. Each is read by parsing a one-line report
+  /// that holds the word, under the item's kind and category, with the trailer its count needs.
+  fn parser_accepts() -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut accepted = BTreeMap::new();
+    for (settled, item) in [(false, "open decision"), (true, "settled line")] {
+      for category in verdict_report::CATEGORIES {
+        let words: BTreeSet<String> = VERDICT_WORDS
+          .into_iter()
+          .filter(|word| accepted_by_parser(settled, category, word))
+          .map(str::to_owned)
+          .collect();
+        accepted
+          .insert((item.to_owned(), verdict_report::category_name(category).to_owned()), words);
+      }
+    }
+    accepted
+  }
+
+  fn accepted_by_parser(settled: bool, category: Category, word: &str) -> bool {
+    let claim = if settled { "[S1] Which store?" } else { "[F1] Which store?" };
+    let trailer = match word {
+      "confirmed" => "RESULT: clean",
+      "mismatch-approval" => "RESULT: 1 mismatch (1 approval)",
+      _ => "RESULT: 1 mismatch (0 approval)",
+    };
+    let line =
+      format!("{word} | {claim} | {}; T1 | a reason", verdict_report::category_name(category));
+    verdict_report::parse(&format!("{line}\n{trailer}")).is_ok()
+  }
+
+  /// The verdict words of each row of the allowed-verdicts table in `text`, keyed by item kind and category name.
+  fn table_rows(text: &str) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut rows = BTreeMap::new();
+    for line in text.lines() {
+      let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+      let [item, category, words] = cells.as_slice() else {
+        continue;
+      };
+      let known_category = verdict_report::CATEGORIES
+        .iter()
+        .any(|known| verdict_report::category_name(*known) == *category);
+      if matches!(*item, "open decision" | "settled line") && known_category {
+        let words: BTreeSet<String> =
+          words.split(',').map(|word| word.trim().trim_matches('`').to_owned()).collect();
+        rows.insert((item.to_string(), category.to_string()), words);
+      }
+    }
+    rows
   }
 }

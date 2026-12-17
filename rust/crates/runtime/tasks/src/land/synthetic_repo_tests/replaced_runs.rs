@@ -1,6 +1,14 @@
-//! The verdict of a head whose push check GitHub replaced before it started: the verdict comes from the first later commit
-//! of main that ran the check, and a failure of that run counts against that commit alone.
+//! The verdict of a head whose push check GitHub replaced before it started: the verdict comes
+//! from the first later commit of main that ran the check, and a failure of that run counts
+//! against that commit alone. A push run that waits for its turn is pending until it concludes.
 
+use serde_json::{Value, json};
+
+use crate::github_api::EtagCache;
+
+use super::super::ci_gate::{NOT_STARTED_SECS, RunsRead, join_runs};
+use super::super::shared::workflow_files_at;
+use super::super::tests::scripted_gh;
 use super::newest_main::WATCH_LEFT_SECS;
 use super::*;
 
@@ -90,4 +98,129 @@ async fn a_replaced_check_with_no_later_run_inside_the_bound_times_out() {
     post_merge::observe(&remote, &ctx, written_after(&sha, &base), CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_CI_TIMEOUT, "{:?}", record.error);
   assert!(record.error.as_deref().unwrap_or_default().contains("rust-test"), "{record:?}");
+}
+
+/// The head's CI push run was cancelled before any job started, as GitHub cancelled the CI push run
+/// of 79ac7d538b: no check run of that run exists, its jobs join as replaced push rows, and the
+/// first later commit of main that ran each job gives its verdict. The record lands and names that
+/// commit.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_push_run_cancelled_before_any_job_takes_the_verdict_of_a_later_green_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let head = replayed_runs(&ctx, &sha, cancelled_before_start_answers()).await;
+  remote.script(&sha, vec![head]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  let record =
+    post_merge::observe(&remote, &ctx, written_after(&sha, &base), CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+  assert!(record.error.as_deref().unwrap_or_default().contains(&later), "{record:?}");
+}
+
+/// The head's CI push run waited for its turn in main's concurrency group past the not-started
+/// bound, with no job created, as PR #7293's Integration run did. The wait is CI time that
+/// `TIMEOUT_SECS` bounds, not a missing check: the watch keeps waiting, and the head lands once the
+/// run concluded green.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_push_run_waiting_for_its_turn_past_the_not_started_bound_lands_on_its_conclusion() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let waiting = replayed_runs(&ctx, &sha, waiting_for_turn_answers()).await;
+  let concluded = replayed_runs(&ctx, &sha, concluded_answers()).await;
+  remote.script(&sha, vec![waiting, concluded]);
+  let pushed_at = seconds_ago(NOT_STARTED_SECS + 100);
+  let written = LandingRecord { pushed_at: Some(pushed_at), base_before: Some(base), ..queue_record(701, &sha) };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+  assert!(record.error.is_none(), "{record:?}");
+}
+
+/// The head's required push checks have no run at all: their CI push run is absent, and the
+/// pull_request runs are skipped. Nothing replaced them, so the watch cannot settle and ends as
+/// `ci-not-started`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_required_push_check_with_no_run_on_the_head_ends_ci_not_started() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let checks = json!({ "check_runs": [
+    { "id": 1001, "name": "rust-test", "status": "completed", "conclusion": "skipped",
+      "started_at": SYNTHETIC_STARTED, "check_suite": { "id": 702 } },
+    { "id": 1002, "name": "Lint", "status": "completed", "conclusion": "skipped",
+      "started_at": SYNTHETIC_STARTED, "check_suite": { "id": 702 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 51, "check_suite_id": 702, "event": "pull_request", "conclusion": "skipped",
+      "path": ".github/workflows/ci.yml", "jobs_url": SYNTHETIC_JOBS_URL },
+  ] });
+  let head = replayed_runs(&ctx, &sha, (checks, workflow_runs)).await;
+  remote.script(&sha, vec![head]);
+  let record =
+    post_merge::observe(&remote, &ctx, written_after(&sha, &base), CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_CI_NOT_STARTED, "{:?}", record.error);
+}
+
+/// The head's runs as `join_runs` reads GitHub's `(check runs, workflow runs)` answers for it, with
+/// the workflow files of the head's own commit.
+async fn replayed_runs(ctx: &TaskLanding, sha: &str, answers: (Value, Value)) -> Vec<ObservedRun> {
+  let workflows = workflow_files_at(&ctx.worktree, sha).await.expect("the head's workflow files read");
+  let gh = scripted_gh(vec![("check-runs", answers.0), ("actions/runs", answers.1)]);
+  let joined =
+    join_runs(&gh, &EtagCache::default(), "synthetic/charlie-bot", sha, &workflows).await.expect("the runs read");
+  let RunsRead::Runs(runs) = joined else {
+    panic!("the limit is not spent");
+  };
+  runs
+}
+
+/// GitHub's answers for a head whose CI push run waits for its turn: the run has no job yet, so it
+/// holds no check run.
+fn waiting_for_turn_answers() -> (Value, Value) {
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 50, "check_suite_id": 701, "event": "push", "conclusion": null,
+      "path": ".github/workflows/ci.yml", "jobs_url": SYNTHETIC_JOBS_URL },
+  ] });
+  (json!({ "check_runs": [] }), workflow_runs)
+}
+
+/// GitHub's answers once that run's jobs ran and the run concluded green.
+fn concluded_answers() -> (Value, Value) {
+  let checks = json!({ "check_runs": [
+    { "id": 1001, "name": "rust-test", "status": "completed", "conclusion": "success",
+      "started_at": SYNTHETIC_STARTED, "check_suite": { "id": 701 } },
+    { "id": 1002, "name": "Lint", "status": "completed", "conclusion": "success",
+      "started_at": SYNTHETIC_STARTED, "check_suite": { "id": 701 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 50, "check_suite_id": 701, "event": "push", "conclusion": "success",
+      "path": ".github/workflows/ci.yml", "jobs_url": SYNTHETIC_JOBS_URL },
+  ] });
+  (checks, workflow_runs)
+}
+
+/// GitHub's answers for a head whose CI push run was cancelled before any job started: the run
+/// holds no check run, and its pull_request run of the same head was skipped.
+fn cancelled_before_start_answers() -> (Value, Value) {
+  let checks = json!({ "check_runs": [
+    { "id": 1001, "name": "rust-test", "status": "completed", "conclusion": "skipped",
+      "started_at": SYNTHETIC_STARTED, "check_suite": { "id": 702 } },
+    { "id": 1002, "name": "Lint", "status": "completed", "conclusion": "skipped",
+      "started_at": SYNTHETIC_STARTED, "check_suite": { "id": 702 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 50, "check_suite_id": 701, "event": "push", "conclusion": "cancelled",
+      "path": ".github/workflows/ci.yml", "jobs_url": SYNTHETIC_JOBS_URL },
+    { "id": 51, "check_suite_id": 702, "event": "pull_request", "conclusion": "skipped",
+      "path": ".github/workflows/ci.yml", "jobs_url": SYNTHETIC_JOBS_URL },
+  ] });
+  (checks, workflow_runs)
 }

@@ -28,7 +28,7 @@ use charliebot_core::text_repr::string_field;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::ci_gate::{Expectation, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead};
+use super::ci_gate::{Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead};
 
 /// A read that GitHub's rate limit refused. The read may be made again at `reset`, an epoch second.
 #[derive(Debug)]
@@ -189,7 +189,8 @@ impl WatchClock {
   /// A queued check's span starts at its `started_at`, which GitHub sets to the queue time while the check waits, and
   /// it is open until now. A check that has started ran from its job's `created_at`, the queue time, to its `started_at`,
   /// the runner start. A check that started at or before the push waited outside the watch, so it needs no span and no
-  /// job read.
+  /// job read. A job with no check run has no span either: its wait for a concurrency turn is CI time, which
+  /// `TIMEOUT_SECS` bounds.
   pub(crate) async fn note<F, Fut>(
     &mut self,
     read_jobs: F,
@@ -202,7 +203,7 @@ impl WatchClock {
     Fut: Future<Output = anyhow::Result<PagedRead>>,
   {
     self.spans.retain(|(held, _, _), _| held != sha);
-    for run in runs.iter().filter(|run| expectation.expects(run)) {
+    for run in runs.iter().filter(|run| expectation.expects(run) && run.id != NO_CHECK_RUN) {
       let Some(jobs_url) = run.jobs_url.as_deref() else {
         anyhow::bail!("{} of {sha} joins no workflow run", run.name);
       };

@@ -925,7 +925,8 @@ pub(crate) struct GitHub {
 
 impl LandRemote for GitHub {
   async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
-    ci_gate::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha).await
+    let workflows = shared::workflow_files_at(&ctx.worktree, sha).await?;
+    ci_gate::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha, &workflows).await
   }
 
   async fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {

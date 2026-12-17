@@ -434,7 +434,7 @@ mod tests {
         self.gh_starts.set(self.gh_starts.get() + 1);
         std::future::ready(Ok(answer(&args, done)))
       };
-      ci_gate::join_runs(&run, &self.cache, "acme/widgets", sha).await
+      ci_gate::join_runs(&run, &self.cache, "acme/widgets", sha, &[]).await
     }
 
     async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {

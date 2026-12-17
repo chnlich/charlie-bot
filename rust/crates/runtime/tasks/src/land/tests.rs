@@ -607,7 +607,7 @@ async fn a_merged_head_records_only_the_runs_that_really_ran() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -642,7 +642,7 @@ async fn a_pull_request_closed_and_reopened_on_one_head_is_judged_by_the_reopene
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -665,7 +665,7 @@ async fn a_job_a_normal_pull_request_run_skips_stays_a_green_row() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -1015,7 +1015,7 @@ fn a_backend_literal_in_a_changed_file_refuses_the_landing_and_a_clean_file_pass
 }
 
 /// A `gh api` runner that answers each endpoint with the body whose needle the endpoint contains.
-fn scripted_gh(
+pub(super) fn scripted_gh(
   answers: Vec<(&'static str, Value)>,
 ) -> impl Fn(Vec<String>) -> std::future::Ready<anyhow::Result<GhOutput>> {
   move |args: Vec<String>| {
@@ -1039,14 +1039,14 @@ async fn a_check_run_joins_the_workflow_run_of_its_check_suite() {
     { "id": 23, "name": "orphan", "status": "queued", "conclusion": null, "check_suite": { "id": 13 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [
-    { "id": 100, "check_suite_id": 11, "event": "push",
+    { "id": 100, "check_suite_id": 11, "event": "push", "conclusion": "success",
       "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" },
     { "id": 101, "check_suite_id": 12, "event": "pull_request",
       "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -1079,12 +1079,12 @@ async fn a_pull_request_check_keeps_its_newest_run() {
       "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" },
     { "id": 101, "check_suite_id": 12, "event": "pull_request",
       "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
-    { "id": 102, "check_suite_id": 13, "event": "push",
+    { "id": 102, "check_suite_id": 13, "event": "push", "conclusion": "success",
       "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/102/jobs" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   let RunsRead::Runs(observed) =
-    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.expect("the runs read")
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.expect("the runs read")
   else {
     panic!("the limit is not spent");
   };
@@ -1104,7 +1104,7 @@ async fn two_workflow_runs_of_one_check_suite_are_an_error() {
       "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/101/jobs" },
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
-  assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123").await.is_err());
+  assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "abc123", &[]).await.is_err());
 }
 
 /// A failure of the test `name` in the binary `suite`, with its `detail`.
@@ -1413,7 +1413,7 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
       "html_url": "https://runs/rust-test", "check_suite": { "id": 11 } },
   ] });
   let workflow_runs = json!({ "workflow_runs": [ { "id": 100, "check_suite_id": 11, "event": "push",
-    "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" } ] });
+    "conclusion": "success", "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" } ] });
   let answers = [("check-runs", checks.to_string()), ("actions/runs", workflow_runs.to_string())];
   let counted = std::cell::Cell::new(0);
   let conditional = std::cell::Cell::new(0);
@@ -1444,7 +1444,7 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
     let before = counted.get();
     for (watch, cache) in caches.iter().enumerate() {
       let sha = format!("commit-{watch}");
-      join_runs(&run, cache, "acme/widgets", &sha).await.expect("the runs read");
+      join_runs(&run, cache, "acme/widgets", &sha, &[]).await.expect("the runs read");
     }
     // The first poll reads the check list and the workflow runs once per watch; later polls read them conditionally.
     let expected = if poll == 0 { 2 * WATCHES } else { 0 };
@@ -1453,16 +1453,124 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
   assert_eq!(conditional.get(), 2 * WATCHES * (POLLS - 1), "the later polls are conditional reads");
 }
 
-/// A commit with no check run has nothing to join to its workflow runs, so one `gh` process answers its read.
+/// A commit with no check run still reads its workflow runs: a push run that GitHub replaced before
+/// any job started holds no check run, and only its workflow run shows it. With neither kind of
+/// run, each read is one `gh` process.
 #[tokio::test]
-async fn a_commit_without_check_runs_is_read_by_one_process() {
+async fn a_commit_without_check_runs_reads_its_workflow_runs_too() {
   let starts = std::cell::Cell::new(0);
-  let run = |_args: Vec<String>| {
+  let run = |args: Vec<String>| {
     starts.set(starts.get() + 1);
-    let stdout = b"HTTP/2.0 200 OK\r\netag: \"check-runs\"\r\n\r\n{\"check_runs\":[]}".to_vec();
+    let check_runs = args.iter().any(|arg| arg.contains("check-runs"));
+    let body = if check_runs { "{\"check_runs\":[]}" } else { "{\"workflow_runs\":[]}" };
+    let stdout = format!("HTTP/2.0 200 OK\r\netag: \"runs\"\r\n\r\n{body}").into_bytes();
     std::future::ready(Ok(GhOutput { success: true, stdout, stderr: String::new() }))
   };
-  let observed = join_runs(&run, &EtagCache::default(), "acme/widgets", "commit").await.expect("the runs read");
+  let observed = join_runs(&run, &EtagCache::default(), "acme/widgets", "commit", &[]).await.expect("the runs read");
   assert!(matches!(observed, RunsRead::Runs(ref runs) if runs.is_empty()), "no run is observed");
-  assert_eq!(starts.get(), 1, "the workflow runs are not read");
+  assert_eq!(starts.get(), 2, "the check runs and the workflow runs are each read once");
+}
+
+/// The workflow files of the replay: the CI workflow of `CI_WORKFLOW`, the contract check and the
+/// integration jobs.
+fn replay_workflows() -> [(String, String); 3] {
+  [
+    workflow(".github/workflows/ci.yml", CI_WORKFLOW),
+    workflow(
+      ".github/workflows/pr-body.yml",
+      "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  contract-check: {}\n",
+    ),
+    workflow(
+      ".github/workflows/integration.yml",
+      "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  node-integration: {}\n",
+    ),
+  ]
+}
+
+/// The answers GitHub gave for commit 79ac7d538b, which PR #7290 landed. Its CI and Integration
+/// push runs were cancelled before any job started, so no check run of their suites exists; its
+/// pull_request runs of the same commit were skipped; its contract-check push run succeeded. The
+/// cancelled jobs join as replaced push rows, so no required check is missing.
+#[tokio::test]
+async fn a_push_run_cancelled_before_any_job_joins_as_replaced_rows_of_its_jobs() {
+  let checks = json!({ "check_runs": [
+    { "id": 31, "name": "contract-check", "status": "completed", "conclusion": "success",
+      "completed_at": "2026-12-17T17:16:05Z", "html_url": "https://runs/contract-check",
+      "check_suite": { "id": 22 } },
+    { "id": 32, "name": "rust-test", "status": "completed", "conclusion": "skipped",
+      "started_at": "2026-12-17T17:15:47Z", "check_suite": { "id": 23 } },
+    { "id": 33, "name": "Lint", "status": "completed", "conclusion": "skipped",
+      "started_at": "2026-12-17T17:15:47Z", "check_suite": { "id": 23 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 50, "check_suite_id": 21, "event": "push", "conclusion": "cancelled",
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/50/jobs" },
+    { "id": 51, "check_suite_id": 23, "event": "pull_request", "conclusion": "skipped",
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/51/jobs" },
+    { "id": 52, "check_suite_id": 22, "event": "push", "conclusion": "success",
+      "path": ".github/workflows/pr-body.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/52/jobs" },
+    { "id": 53, "check_suite_id": 24, "event": "push", "conclusion": "cancelled",
+      "path": ".github/workflows/integration.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/53/jobs" },
+  ] });
+  let workflows = replay_workflows();
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let required: Vec<String> = ["rust-test", "Lint", "contract-check", "node-integration"].map(str::to_string).into();
+  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+    .expect("the required checks have push workflows");
+  assert_eq!(expectation.missing(&observed), Vec::<String>::new(), "no required push check lacks a run");
+  assert_eq!(expectation.replaced_on_main(&observed), ["Lint", "node-integration", "rust-test"]);
+  let replaced: Vec<(&str, Option<i64>)> =
+    observed.iter().filter(|run| ci_gate::replaced(run)).map(|run| (run.name.as_str(), run.run_id)).collect();
+  assert_eq!(replaced, [("rust-test", Some(50)), ("Lint", Some(50)), ("node-integration", Some(53))]);
+}
+
+/// A push run still waiting for its turn has no job yet, so no check run of it exists. Each job it
+/// declares joins as a row with no conclusion: the watch counts it as running, not as missing, and
+/// the row is not replaced.
+#[tokio::test]
+async fn a_queued_push_run_stands_for_each_job_it_has_not_started() {
+  let checks = json!({ "check_runs": [] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 50, "check_suite_id": 21, "event": "push", "conclusion": null,
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/50/jobs" },
+  ] });
+  let workflows = replay_workflows();
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let names: Vec<&str> = observed.iter().map(|run| run.name.as_str()).collect();
+  assert_eq!(names, ["rust-test", "Lint"], "each job of the waiting run joins: {observed:?}");
+  assert!(observed.iter().all(|run| run.conclusion.is_none() && !ci_gate::replaced(run)), "{observed:?}");
+  let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
+  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+    .expect("the required checks have push workflows");
+  assert!(expectation.missing(&observed).is_empty(), "a waiting job is not missing: {observed:?}");
+  assert!(expectation.running(&observed), "a waiting job is running: {observed:?}");
+}
+
+/// A cancelled push run names the workflow file it ran; a commit that does not hold that file has
+/// no jobs to read for it, so the read is an error rather than a run with no jobs.
+#[tokio::test]
+async fn a_cancelled_push_run_of_a_workflow_the_commit_lacks_is_an_error() {
+  let checks = json!({ "check_runs": [] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 50, "check_suite_id": 21, "event": "push", "conclusion": "cancelled",
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/50/jobs" },
+  ] });
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &[]).await.is_err());
 }

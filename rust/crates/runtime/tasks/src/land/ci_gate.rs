@@ -93,6 +93,10 @@ const GREEN: [&str; 3] = ["success", "skipped", "neutral"];
 /// wrote: the check did not run there. It passes nothing and fails nothing, and the record names it.
 pub(crate) const NOT_RUN: &str = "not-run";
 
+/// The id of a row that stands for a job with no check run, since GitHub has created none for it: a row with the
+/// `NOT_RUN` conclusion and each row of `unstarted_push_jobs`. No check run has this id.
+pub(crate) const NO_CHECK_RUN: i64 = 0;
+
 /// Whether a conclusion passes a check.
 pub(crate) fn is_green(conclusion: &str) -> bool {
   GREEN.contains(&conclusion)
@@ -113,10 +117,12 @@ pub(crate) fn superseded(run: &ObservedRun) -> bool {
     && (run.conclusion.as_deref() == Some("cancelled") || run.run_conclusion.as_deref() == Some("cancelled"))
 }
 
-/// Whether a push run holds no verdict of its commit because GitHub replaced it before it started, or a person cancelled
-/// it: its workflow run concluded `cancelled` and its check never concluded or concluded `cancelled`. Such a commit has
-/// no verdict on the check; the verdict comes from the first later commit of main whose run of the check concluded
-/// (`replaced::verdict_run`). That commit contains this one, so its run verifies this commit too.
+/// Whether a push run holds no verdict of its commit because GitHub replaced it before it started,
+/// or a person cancelled it: its workflow run concluded `cancelled` and its check never concluded
+/// or concluded `cancelled`. A job of such a run that never started has no check run;
+/// `unstarted_push_jobs` adds its row. Such a commit has no verdict on the check; the verdict comes
+/// from the first later commit of main whose run of the check concluded (`replaced::verdict_run`).
+/// That commit contains this one, so its run verifies this commit too.
 pub(crate) fn replaced(run: &ObservedRun) -> bool {
   run.event.as_deref() == Some("push")
     && run.run_conclusion.as_deref() == Some("cancelled")
@@ -195,16 +201,19 @@ where
   }
 }
 
-/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit holds the read. `cache`
-/// is the poller's own, so a repeated poll of an unchanged list costs no counted call.
+/// Every check run of `sha`, joined to its workflow run; `RateLimited` when GitHub's rate limit
+/// holds the read. `cache` is the poller's own, so a repeated poll of an unchanged list costs no
+/// counted call. `workflows` are the workflow files at `sha` (`shared::workflow_files_at`), which
+/// name the jobs of a push run that has no check run yet (`unstarted_push_jobs`).
 pub(crate) async fn observed_runs(
   workdir: &Path,
   cache: &EtagCache,
   repo: &str,
   sha: &str,
+  workflows: &[(String, String)],
 ) -> anyhow::Result<RunsRead> {
   let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
-  join_runs(&run, cache, repo, sha).await
+  join_runs(&run, cache, repo, sha, workflows).await
 }
 
 /// The runs with each pull_request check's newest run only, by check run id. A rerun of a job leaves its older run beside
@@ -232,9 +241,27 @@ pub(crate) fn newest_pull_request_runs(runs: Vec<ObservedRun>) -> Vec<ObservedRu
     .collect()
 }
 
-/// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow run of its suite, with
-/// each pull_request check's newest run only (`newest_pull_request_runs`).
-pub(crate) async fn join_runs<Run, Fut>(run: &Run, cache: &EtagCache, repo: &str, sha: &str) -> anyhow::Result<RunsRead>
+/// One workflow run of a commit, as the join reads it: the check suite it holds is its key.
+struct SuiteRun {
+  id: i64,
+  /// The workflow file the run ran, such as `.github/workflows/ci.yml`; GitHub names it on every
+  /// run.
+  path: Option<String>,
+  event: String,
+  jobs_url: String,
+  run_conclusion: Option<String>,
+}
+
+/// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow
+/// run of its suite, with each pull_request check's newest run only
+/// (`newest_pull_request_runs`). `workflows` are the workflow files at `sha`.
+pub(crate) async fn join_runs<Run, Fut>(
+  run: &Run,
+  cache: &EtagCache,
+  repo: &str,
+  sha: &str,
+  workflows: &[(String, String)],
+) -> anyhow::Result<RunsRead>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
@@ -243,17 +270,15 @@ where
     PagedRead::Items(items) => items,
     PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
   };
-  // With no check run there is nothing to join, so the workflow read is skipped: one process decides the round.
-  if checks.is_empty() {
-    return Ok(RunsRead::Runs(Vec::new()));
-  }
-  let workflow_runs =
-    match read_paged(run, cache, &format!("repos/{repo}/actions/runs?head_sha={sha}"), Some("workflow_runs")).await? {
-      PagedRead::Items(items) => items,
-      PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
-    };
-  // Per check suite: the workflow run's id, event, jobs URL and conclusion.
-  let mut by_suite: HashMap<i64, (i64, String, String, Option<String>)> = HashMap::new();
+  // A push run that GitHub cancelled, or that still waits for its turn, before any job started has
+  // no check run, so the workflow runs are read even when the check list is empty: they are the
+  // only record of such a run.
+  let runs_url = format!("repos/{repo}/actions/runs?head_sha={sha}");
+  let workflow_runs = match read_paged(run, cache, &runs_url, Some("workflow_runs")).await? {
+    PagedRead::Items(items) => items,
+    PagedRead::RateLimited { reset } => return Ok(RunsRead::RateLimited { reset }),
+  };
+  let mut by_suite: HashMap<i64, SuiteRun> = HashMap::new();
   for workflow_run in &workflow_runs {
     let suite =
       workflow_run.get("check_suite_id").and_then(Value::as_i64).context("a workflow run has no check suite")?;
@@ -261,16 +286,20 @@ where
     let event = string_field(workflow_run, "event").context("a workflow run has no event")?;
     let jobs_url = string_field(workflow_run, "jobs_url").context("a workflow run has no jobs_url")?;
     let run_conclusion = string_field(workflow_run, "conclusion");
-    if by_suite.insert(suite, (id, event, jobs_url, run_conclusion)).is_some() {
+    let path = string_field(workflow_run, "path");
+    let joined = SuiteRun { id, path, event, jobs_url, run_conclusion };
+    if by_suite.insert(suite, joined).is_some() {
       anyhow::bail!("check suite {suite} of {sha} holds two workflow runs");
     }
   }
+  // The check names each suite holds, so that a job without a check run can be found.
+  let mut checked: HashMap<i64, BTreeSet<String>> = HashMap::new();
   let mut observed = Vec::with_capacity(checks.len());
   for check in &checks {
     let suite = check.pointer("/check_suite/id").and_then(Value::as_i64);
     let joined = suite.and_then(|suite| by_suite.get(&suite));
-    let event = joined.map(|(_, event, _, _)| event.clone());
-    let run_conclusion = joined.and_then(|(_, _, _, conclusion)| conclusion.clone());
+    let event = joined.map(|joined| joined.event.clone());
+    let run_conclusion = joined.and_then(|joined| joined.run_conclusion.clone());
     let conclusion = string_field(check, "conclusion");
     // A skipped job of a pull request run that has not concluded may be the closed event's skip, which the run's
     // conclusion decides, so it has no conclusion until then.
@@ -282,22 +311,81 @@ where
     } else {
       conclusion
     };
+    let name = string_field(check, "name").context("a check run has no name")?;
+    if let Some(suite) = suite {
+      checked.entry(suite).or_default().insert(name.clone());
+    }
     observed.push(ObservedRun {
       id: check.get("id").and_then(Value::as_i64).context("a check run has no id")?,
-      name: string_field(check, "name").context("a check run has no name")?,
+      name,
       conclusion,
       url: string_field(check, "html_url"),
       completed_at: string_field(check, "completed_at").filter(|completed_at| !completed_at.is_empty()),
       event,
       run_conclusion,
-      run_id: joined.map(|(id, _, _, _)| *id),
-      jobs_url: joined.map(|(_, _, jobs_url, _)| jobs_url.clone()),
+      run_id: joined.map(|joined| joined.id),
+      jobs_url: joined.map(|joined| joined.jobs_url.clone()),
       queued: string_field(check, "status").as_deref() == Some("queued"),
       started_at: string_field(check, "started_at").filter(|started_at| !started_at.is_empty()),
       rerun: false,
     });
   }
+  observed.extend(unstarted_push_jobs(&by_suite, &checked, workflows, sha)?);
   Ok(RunsRead::Runs(newest_pull_request_runs(observed)))
+}
+
+/// The push jobs that have no check run because their run has not started them: a push run that
+/// waits for its turn in main's concurrency group, or that a newer push cancelled, before any of its
+/// jobs started. Only its workflow run shows such a job, so each job that the run's workflow file
+/// declares and that its check suite holds no check run of is a row with the run's own conclusion,
+/// `None` while it waits and `cancelled` once cancelled, and with the run's id and jobs URL. `replaced`
+/// reads a cancelled row as replaced. A waiting row has no conclusion, so the watch counts it as
+/// running until its run concludes.
+fn unstarted_push_jobs(
+  by_suite: &HashMap<i64, SuiteRun>,
+  checked: &HashMap<i64, BTreeSet<String>>,
+  workflows: &[(String, String)],
+  sha: &str,
+) -> anyhow::Result<Vec<ObservedRun>> {
+  let mut unstarted: Vec<(&i64, &SuiteRun)> = by_suite
+    .iter()
+    .filter(|(_, run)| run.event == "push" && matches!(run.run_conclusion.as_deref(), None | Some("cancelled")))
+    .collect();
+  if unstarted.is_empty() {
+    return Ok(Vec::new());
+  }
+  unstarted.sort_by_key(|(suite, _)| **suite);
+  let declared = workflow_jobs(workflows)?;
+  let mut rows = Vec::new();
+  for (suite, run) in unstarted {
+    let path =
+      run.path.as_deref().with_context(|| format!("workflow run {} of {sha} names no workflow file", run.id))?;
+    let workflow = declared
+      .iter()
+      .find(|workflow| workflow.path == path)
+      .with_context(|| format!("workflow run {} of {sha} ran {path}, which the commit does not hold", run.id))?;
+    let held = checked.get(suite);
+    for job in &workflow.jobs {
+      if held.is_some_and(|names| names.contains(job)) {
+        continue;
+      }
+      rows.push(ObservedRun {
+        id: NO_CHECK_RUN,
+        name: job.clone(),
+        conclusion: None,
+        url: None,
+        completed_at: None,
+        event: Some("push".to_string()),
+        run_conclusion: run.run_conclusion.clone(),
+        run_id: Some(run.id),
+        jobs_url: Some(run.jobs_url.clone()),
+        queued: false,
+        started_at: None,
+        rerun: false,
+      });
+    }
+  }
+  Ok(rows)
 }
 
 /// The jobs of the workflow run at `jobs_url`, page by page; `RateLimited` when GitHub's rate limit holds the list. A
@@ -389,7 +477,7 @@ impl Expectation {
       });
       if !live {
         filled.push(ObservedRun {
-          id: 0,
+          id: NO_CHECK_RUN,
           name: name.clone(),
           conclusion: Some(NOT_RUN.to_string()),
           url: None,

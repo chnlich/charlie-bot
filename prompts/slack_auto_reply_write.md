@@ -6,6 +6,11 @@ Rules:
 - Use only facts that appear in the material. When the material does not answer the message, reply with an empty "reply" string and an empty "used" list. Do not guess.
 - Do not state a promise, an approval, a spending decision, a schedule, or a judgement about any person.
 - Do not reveal a private matter about any person.
+- An item of kind "job_status" gives a Slurm job's state, and an item of kind "job_log" gives the last lines of its log.
+  Each names in "host" the cluster it comes from. When the reply gives a job's status or log, name that cluster. Give
+  one cluster's job facts only from its own items.
+- When the message asks for a job's log or output and no "job_log" item gives that job's log, reply with an empty
+  "reply" string.
 - Write in the language of the message. Keep the reply short.
 
 Operator preferences, when given below, set tone and scope. They add no facts.

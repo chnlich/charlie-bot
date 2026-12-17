@@ -111,7 +111,7 @@ pub(super) fn held_ssh_argv(program: String) -> SshArgv {
 }
 
 /// One word as a POSIX shell reads it literally.
-pub(super) fn sh_word(word: &str) -> String {
+pub fn sh_word(word: &str) -> String {
   format!("'{}'", word.replace('\'', "'\\''"))
 }
 

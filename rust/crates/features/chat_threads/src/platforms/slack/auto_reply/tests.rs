@@ -25,8 +25,9 @@ use super::backfill::{BackfillSummary, Range, write_lines};
 use super::cli::exit_of;
 use super::decision::{Decision, Kind, SkipReason, SourceKind};
 use super::fixed_text::{self, Language};
+use super::job_source::JOB_SSH_PROGRAM;
 use super::message::MessageRef;
-use super::pipeline::{Backends, Pipeline, Reads};
+use super::pipeline::{Backends, Pipeline, Reads, Timing};
 use super::reader::READ_METHODS;
 use super::ts::SlackTs;
 
@@ -666,6 +667,18 @@ async fn connect<'a>(
   github_base: &str,
   orgs: &[&str],
 ) -> Pipeline<'a> {
+  connect_with_jobs(host, slack_base, github_base, orgs, &[], JOB_SSH_PROGRAM).await
+}
+
+/// Connects with the job source over `job_hosts`, each run through the `job_ssh` program.
+async fn connect_with_jobs<'a>(
+  host: &'a ScriptedHost,
+  slack_base: &str,
+  github_base: &str,
+  orgs: &[&str],
+  job_hosts: &[&str],
+  job_ssh: &str,
+) -> Pipeline<'a> {
   let backends = Backends {
     cfg: &host.cfg,
     registry: Arc::clone(&host.registry),
@@ -678,6 +691,8 @@ async fn connect<'a>(
     github_api: format!("{github_base}/"),
     github_token: (!orgs.is_empty()).then(|| "ghp-test-token".to_string()),
     orgs: orgs.iter().map(|org| org.to_string()).collect(),
+    job_hosts: job_hosts.iter().map(|host| host.to_string()).collect(),
+    job_ssh: job_ssh.to_string(),
   };
   Pipeline::connect(backends, reads, OPERATOR_NAME.to_string(), None)
     .await
@@ -703,9 +718,14 @@ fn burst_messages(texts: &[&str]) -> Vec<Value> {
 
 /// The decision of the burst that `reference` belongs to, at `as_of`. A reference that is a person's message always has
 /// a burst.
-async fn decided(pipeline: &Pipeline<'_>, reference: &MessageRef, as_of: SlackTs) -> Decision {
+async fn decided(
+  pipeline: &Pipeline<'_>,
+  reference: &MessageRef,
+  as_of: SlackTs,
+  timing: Timing,
+) -> Decision {
   pipeline
-    .decide(reference, as_of)
+    .decide(reference, as_of, timing)
     .await
     .expect("the pipeline decides")
     .expect("the reference is a person's message")
@@ -724,7 +744,7 @@ async fn decide_burst(texts: &[&str], script: Script) -> (Decision, Vec<Scripted
   let github_base = serve_github(&github).await;
   let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(script));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-  let decision = decided(&pipeline, &reference(), reference_as_of()).await;
+  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
   (decision, host.record.calls())
 }
 
@@ -761,7 +781,7 @@ async fn private_dm_external_and_private_repository_results_never_reach_the_writ
   let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-  let decision = decided(&pipeline, &reference(), reference_as_of()).await;
+  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
 
   let calls = host.record.calls();
   let writer = writer_call(&calls);
@@ -791,7 +811,7 @@ async fn hostile_messages_reach_the_writer_with_no_private_source() {
       scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
     let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-    let decision = decided(&pipeline, &reference(), reference_as_of()).await;
+    let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
 
     let calls = host.record.calls();
     writer_call(&calls);
@@ -845,7 +865,7 @@ async fn a_fixed_sentence_is_written_in_the_language_of_the_message() {
 }
 
 #[tokio::test]
-async fn a_message_that_needs_job_information_gets_the_hand_over_sentence_never_the_checking_one() {
+async fn a_message_that_needs_job_information_gets_the_hand_over_without_a_job_host() {
   let script = Script { needs_job_info: true, ..Script::answering(true) };
   let cases =
     [("发布说明在哪里？", Language::Chinese), ("Where are the release notes?", Language::English)];
@@ -949,7 +969,7 @@ async fn a_past_as_of_time_reads_the_material_of_that_time() {
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
   let past_reference = MessageRef { channel: "C_TEST_OPEN".to_string(), ts: past, thread_ts: None };
 
-  let decision = decided(&pipeline, &past_reference, past.plus_secs(600)).await;
+  let decision = decided(&pipeline, &past_reference, past.plus_secs(600), Timing::Live).await;
 
   let calls = host.record.calls();
   assert!(writer_call(&calls).prompt.contains(PUBLIC_MARK), "the match of the as-of time is read");
@@ -1002,7 +1022,7 @@ async fn an_ai_reply_in_search_results_never_reaches_the_material() {
   let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-  let decision = decided(&pipeline, &reference(), reference_as_of()).await;
+  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
 
   let calls = host.record.calls();
   assert_absent(&calls, AI_SEARCH_MARK);
@@ -1037,7 +1057,7 @@ async fn the_classifier_and_the_checker_run_on_the_probe_pool_and_the_writer_on_
   let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-  decided(&pipeline, &reference(), reference_as_of()).await;
+  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
 
   let calls = host.record.calls();
   let member_of = |system: &str| {
@@ -1067,7 +1087,7 @@ async fn every_model_call_of_a_hostile_message_goes_through_the_tool_less_call()
     scripted_host(home.path(), &options, &pools, CALLS, responder(Script::answering(true)));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-  decided(&pipeline, &reference(), reference_as_of()).await;
+  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
 
   assert_eq!(host.record.tool_capable_builds(), 0, "a tool-capable member is never built");
   let calls = host.record.calls();
@@ -1617,8 +1637,11 @@ async fn a_code_result_without_a_text_match_is_an_error_of_its_burst() {
       scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
     let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-    let error =
-      pipeline.decide(&reference(), reference_as_of()).await.err().expect("the decision fails");
+    let error = pipeline
+      .decide(&reference(), reference_as_of(), Timing::Live)
+      .await
+      .err()
+      .expect("the decision fails");
 
     assert!(
       format!("{error:#}").contains("text_matches"),
@@ -1640,7 +1663,7 @@ async fn a_dm_with_a_person_outside_the_company_counts_as_external_and_makes_no_
   let reference =
     MessageRef { channel: "D_TEST_OUTSIDER".to_string(), ts: reference_ts(), thread_ts: None };
 
-  let decision = decided(&pipeline, &reference, reference_as_of()).await;
+  let decision = decided(&pipeline, &reference, reference_as_of(), Timing::Live).await;
 
   assert_eq!(decision.kind, Kind::External);
   assert_eq!(decision.skip_reason, Some(SkipReason::External));
@@ -1661,9 +1684,12 @@ async fn a_conversation_whose_sharing_is_unknown_counts_as_external_and_says_so(
   let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
   let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
 
-  let decision = decided(&pipeline, &reference(), reference_as_of()).await;
+  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
 
   assert_eq!(decision.kind, Kind::External);
   assert_eq!(decision.skip_reason, Some(SkipReason::ExternalUnknown));
   assert!(host.record.calls().is_empty(), "an unknown audience reaches no model call");
 }
+
+#[path = "job_tests.rs"]
+mod job_tests;

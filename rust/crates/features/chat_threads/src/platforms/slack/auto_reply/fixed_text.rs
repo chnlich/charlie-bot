@@ -29,7 +29,9 @@ pub fn hand_over(language: Language, operator: &str) -> String {
   }
 }
 
-/// The sentence that says the answer is being looked up and will follow in the same place.
+/// The sentence that says the answer is being looked up and will follow in the same place. The live
+/// handler sends it, and that handler lands in its own task, so nothing on this branch calls it.
+#[allow(dead_code)]
 pub fn checking(language: Language) -> &'static str {
   match language {
     Language::Chinese => "我在查，查到了会在这里回复。",

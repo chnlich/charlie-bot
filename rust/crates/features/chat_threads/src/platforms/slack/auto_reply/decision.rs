@@ -38,6 +38,10 @@ pub enum SourceKind {
   GithubCode,
   GithubPull,
   GithubIssue,
+  /// A Slurm job's status, from a host the job source reads.
+  JobStatus,
+  /// The readable log lines of a Slurm job, from a host the job source reads.
+  JobLog,
 }
 
 impl SourceKind {
@@ -49,6 +53,8 @@ impl SourceKind {
       SourceKind::GithubCode => "github_code",
       SourceKind::GithubPull => "github_pull",
       SourceKind::GithubIssue => "github_issue",
+      SourceKind::JobStatus => "job_status",
+      SourceKind::JobLog => "job_log",
     }
   }
 }
@@ -68,7 +74,7 @@ pub struct Decision {
   pub reply: Option<String>,
   pub sources: Vec<Source>,
   pub skip_reason: Option<SkipReason>,
-  /// True when the answer depends on the status of a job or run, which this pipeline cannot read yet.
+  /// True when the burst needs a job's status or log and the job source gave none, so the burst went to the operator.
   pub job_info_missing: bool,
   /// The kinds of sources that had material newer than the as-of time. Their material was left out.
   pub newer_source_kinds: Vec<SourceKind>,

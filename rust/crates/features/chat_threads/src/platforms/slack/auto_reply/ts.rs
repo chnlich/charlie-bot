@@ -20,6 +20,11 @@ impl SlackTs {
     SlackTs(secs * MICROS_PER_SEC)
   }
 
+  /// The time in microseconds since the epoch.
+  pub fn as_micros(self) -> i64 {
+    self.0
+  }
+
   pub fn plus_secs(self, secs: i64) -> SlackTs {
     SlackTs(self.0 + secs * MICROS_PER_SEC)
   }

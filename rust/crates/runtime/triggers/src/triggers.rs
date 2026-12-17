@@ -42,6 +42,7 @@ use fire_log::log_remote_fired;
 use launch_end::{CommandEndFailed, CommandUnverified, timed_command_ends};
 use local_verify::verify_local_pids;
 pub use model::*;
+pub use probe::sh_word;
 use probe::{held_ssh_argv, pid_probe_command, pidfd_available, program_available};
 use renewal_record::{RenewalState, is_not_found};
 pub use routes::{TriggerRouteState, routes};

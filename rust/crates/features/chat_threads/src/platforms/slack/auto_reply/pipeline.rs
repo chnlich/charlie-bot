@@ -23,6 +23,7 @@ use super::calls::{self, ModelKind};
 use super::decision::{Decision, Kind, SkipReason, SourceKind};
 use super::fixed_text::{self, Language};
 use super::github::{GITHUB_API_BASE, GithubReader, Hit, RepoFacts, linked_issues};
+use super::job_source::{JOB_SSH_PROGRAM, JobSource, JobTime};
 use super::material::{Item, Material};
 use super::message::{self, MessageRef};
 use super::reader::{Operator, SlackReader};
@@ -48,13 +49,16 @@ pub struct Backends<'a> {
   pub pool: Arc<BackendPool>,
 }
 
-/// The read side of a pipeline: the Slack and GitHub endpoints and tokens, and the orgs whose repositories may be read.
+/// The read side of a pipeline: the Slack and GitHub endpoints and tokens, the orgs whose
+/// repositories may be read, and the Slurm hosts the job source reads through the `ssh` program.
 pub struct Reads {
   pub slack_api: String,
   pub slack_token: String,
   pub github_api: String,
   pub github_token: Option<String>,
   pub orgs: Vec<String>,
+  pub job_hosts: Vec<String>,
+  pub job_ssh: String,
 }
 
 pub struct Pipeline<'a> {
@@ -62,9 +66,31 @@ pub struct Pipeline<'a> {
   slack: SlackReader,
   github: Option<GithubReader>,
   orgs: Vec<String>,
+  jobs: JobSource,
   operator: Operator,
   operator_name: String,
   preferences: Option<String>,
+}
+
+/// What a decision is made for. A live decision reads the job material as it is now. A backfill
+/// answers as the job stood when the burst's last message was sent, which is the cutoff of the
+/// backfill rule in `job_source`.
+#[derive(Clone, Copy, Debug)]
+pub enum Timing {
+  // The live handler makes the live decision. It lands in its own task, so nothing on this branch
+  // constructs this variant.
+  #[allow(dead_code)]
+  Live,
+  Backfill,
+}
+
+impl Timing {
+  fn job_time(self, last: SlackTs) -> JobTime {
+    match self {
+      Timing::Live => JobTime::Live,
+      Timing::Backfill => JobTime::Backfill(last),
+    }
+  }
 }
 
 /// One pipeline run's outcome: the decision and the burst it was made on. The record of the burst takes its text from
@@ -79,7 +105,8 @@ impl<'a> Pipeline<'a> {
   /// org, the operator's name from `ui.user_name`, and the preference note from the profile home.
   pub async fn open(host: &'a CliHost) -> Result<Pipeline<'a>> {
     let cfg = &host.cfg;
-    let orgs = cfg.section::<SlackConfig>(NAME).auto_reply_orgs.clone();
+    let slack_cfg = cfg.section::<SlackConfig>(NAME);
+    let orgs = slack_cfg.auto_reply_orgs.clone();
     let github_token = if orgs.is_empty() {
       None
     } else {
@@ -94,6 +121,8 @@ impl<'a> Pipeline<'a> {
       github_api: host.registry.api_base_override("github").unwrap_or(GITHUB_API_BASE).to_string(),
       github_token,
       orgs,
+      job_hosts: slack_cfg.auto_reply_job_hosts.clone(),
+      job_ssh: JOB_SSH_PROGRAM.to_string(),
     };
     let operator_name = cfg
       .ui
@@ -124,8 +153,18 @@ impl<'a> Pipeline<'a> {
       let token = reads.github_token.context("the GitHub token is unset for the orgs it reads")?;
       Some(GithubReader::new(reads.github_api, token)?)
     };
+    let jobs = JobSource::new(reads.job_hosts, reads.job_ssh)?;
     let operator = slack.operator().await?;
-    Ok(Pipeline { backends, slack, github, orgs: reads.orgs, operator, operator_name, preferences })
+    Ok(Pipeline {
+      backends,
+      slack,
+      github,
+      orgs: reads.orgs,
+      jobs,
+      operator,
+      operator_name,
+      preferences,
+    })
   }
 
   /// The operator's Slack user id.
@@ -138,14 +177,19 @@ impl<'a> Pipeline<'a> {
     &self.slack
   }
 
-  /// The decision for the burst that holds `reference`, read as it stood at `as_of`. None when `reference` is a bot's post,
-  /// which no decision is made for.
-  pub async fn decide(&self, reference: &MessageRef, as_of: SlackTs) -> Result<Option<Decided>> {
+  /// The decision for the burst that holds `reference`, read as it stood at `as_of`, and made as
+  /// `timing` says. None when `reference` is a bot's post, which no decision is made for.
+  pub async fn decide(
+    &self,
+    reference: &MessageRef,
+    as_of: SlackTs,
+    timing: Timing,
+  ) -> Result<Option<Decided>> {
     let started = Instant::now();
     let Some(burst) = burst_read::read(&self.slack, reference, as_of).await? else {
       return Ok(None);
     };
-    let decision = self.decide_burst(&burst, as_of, started).await?;
+    let decision = self.decide_burst(&burst, as_of, timing, started).await?;
     Ok(Some(Decided { burst, decision }))
   }
 
@@ -155,6 +199,7 @@ impl<'a> Pipeline<'a> {
     &self,
     burst: &Burst,
     as_of: SlackTs,
+    timing: Timing,
     started: Instant,
   ) -> Result<Decision> {
     let channel = self.slack.channel(&burst.channel).await?;
@@ -187,23 +232,21 @@ impl<'a> Pipeline<'a> {
       }
       ModelKind::Answer => {}
     }
-    if classified.needs_job_info {
-      // The checking sentence promises a later reply, so it goes out only when a job source can still answer.
-      if self.job_source_can_answer() {
-        return Ok(Decision {
-          kind: Kind::NeedsOperator,
-          reply: Some(fixed_text::marked(fixed_text::checking(language))),
-          sources: Vec::new(),
-          skip_reason: Some(SkipReason::NeedsOperator),
-          job_info_missing: true,
-          newer_source_kinds: Vec::new(),
-          elapsed: started.elapsed(),
-        });
+    // A message that needs a job's status or log gets that job material from the job source, and
+    // the other sources add to it. With no job material, the burst goes to the operator as a
+    // hand-over.
+    let job_items = if classified.needs_job_info {
+      let items = self.jobs.material(&burst_text, timing.job_time(burst.last.ts)).await;
+      if items.is_empty() {
+        let mut decision =
+          self.handed_over(SkipReason::NeedsOperator, language, started, Vec::new());
+        decision.job_info_missing = true;
+        return Ok(decision);
       }
-      let mut decision = self.handed_over(SkipReason::NeedsOperator, language, started, Vec::new());
-      decision.job_info_missing = true;
-      return Ok(decision);
-    }
+      items
+    } else {
+      Vec::new()
+    };
 
     let mut material = Material::default();
     for (_, conversation_message) in &burst.context {
@@ -213,7 +256,11 @@ impl<'a> Pipeline<'a> {
         text: format!("{}: {text}", message::speaker(conversation_message)?),
         link: None,
         context_only: fixed_text::is_ai_reply(text),
+        host: None,
       });
+    }
+    for item in job_items {
+      material.admit(item);
     }
     let query = sources::search_query(&classified.search_words);
     let mut repos = RepoFacts::default();
@@ -316,6 +363,7 @@ impl<'a> Pipeline<'a> {
           text: format!("{user}: {text}"),
           link: sources::link_of(hit.get("permalink").and_then(Value::as_str)),
           context_only: false,
+          host: None,
         });
       }
       page += 1;
@@ -399,14 +447,14 @@ impl<'a> Pipeline<'a> {
       material.note_newer(hit.kind);
       return Ok(());
     }
-    material.admit(Item { kind: hit.kind, text: hit.text, link: hit.link, context_only: false });
+    material.admit(Item {
+      kind: hit.kind,
+      text: hit.text,
+      link: hit.link,
+      context_only: false,
+      host: None,
+    });
     Ok(())
-  }
-
-  /// Whether a job source can still answer a message that needs job information. No job source is wired yet, so none
-  /// can; a job source wired later answers here for the bursts it can reach.
-  fn job_source_can_answer(&self) -> bool {
-    false
   }
 
   /// The decision that hands the burst to the operator: the hand-over sentence in the burst's language, with no sources.

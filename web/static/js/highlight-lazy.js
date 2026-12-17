@@ -5,9 +5,10 @@
 // messages hold no code block never fetches the library. The first code block
 // that needs it calls requestHighlight. The script is added once, and the
 // callbacks given while it travels run when the library has run. A block
-// rendered before then shows its code plain: the deferred flush settles it
-// once the library is in (markdown-render.js), and a direct render emits the
-// plain form until its next paint.
+// rendered before then shows its code plain, and its record waits on the
+// library: the flush the render registers settles it once the library is in
+// (markdown-render.js). Only a growing streaming tail stays plain until its
+// next paint.
 //
 // The library is highlight-11.9.0.min.js, the same file the diff page loads.
 // Its build is the common one, which the highlighted bytes depend on.

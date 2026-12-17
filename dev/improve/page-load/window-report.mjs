@@ -10,12 +10,23 @@
 //     check prints its name, the first position at which its two lists differ, and the two list lengths. No list value
 //     is printed. The check names are pages, rows, <page>.fetch_list, <page>.<kind>.bytes and code_block_transient.
 //     Exit 1 when any check fails, 0 when none does.
+//   Either mode refuses a refused record (a match refusal's preload-refused file): it names the file and exits nonzero,
+//   and prints no row.
 import fs from 'node:fs';
 
 const BAND_MS = [5000, 6000];
 const [mode, ...files] = process.argv.slice(2);
 
-const load = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+// A refused record (pageloads.mjs's preload-refused-<label>-<page>.json) holds no row value, so both modes refuse it.
+const load = (file) => {
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (json.refused === true) {
+    throw new Error(
+      `window-report.mjs: ${file} is a refused record, which gives no row value: ${json.refusal.message}`,
+    );
+  }
+  return json;
+};
 
 // row name ("page.kind") -> the row's reps; every rep must carry a finite interval_ms and bytes, or the report stops.
 function rowsOf(json) {

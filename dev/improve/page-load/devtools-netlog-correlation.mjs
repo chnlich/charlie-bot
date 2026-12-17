@@ -14,8 +14,9 @@
 // pairs (isOwnLoader). One candidate pairs whatever its corrected difference.
 // Two or more candidates pair when exactly one of them has a corrected difference below the pairing tolerance. When
 // none or several are below it, the navigation's DevTools requests with the same URL and method pair with their NetLog
-// candidates in start order, if the counts are equal and every ordered pair is below the pairing tolerance; any other
-// case refuses the load. When the pairing's NetLog request is an abandoned attempt (no status, no body), the request
+// candidates in start order, if the counts are equal and each ordered pair is one of its DevTools request's candidates
+// and is closer than every other candidate pair that either of its two requests could form in the group; any other case
+// refuses the load. When the pairing's NetLog request is an abandoned attempt (no status, no body), the request
 // pairs with the one later attempt that carries its status instead (abandoned-attempt.mjs). A DevTools navigation with
 // no NetLog navigation is counted only when the caller sets
 // countServiceWorkerNavigations and the navigation is one the service worker served without a request
@@ -308,8 +309,9 @@ const signedMs = (value) => `${value >= 0 ? '+' : ''}${value.toFixed(REPORT_DECI
 // The NetLog request that a DevTools request pairs with in start order, for a request whose candidates the close rule
 // cannot decide. The group is the navigation's own-loader DevTools requests with the request's URL and method, and the
 // NetLog candidates of that group. With equal counts, the k-th DevTools request in start order pairs with the k-th
-// candidate in start order, and each such pair must lie within the pairing tolerance. Any other case refuses the load,
-// and the refusal names the URL, both counts and each corrected delta.
+// candidate in start order, and each such pair must be closer than every other pair that its two requests could form
+// in the group (isClosestPairOf). Any other case refuses the load, and the refusal names the URL, both counts and each
+// corrected delta.
 function orderedPairOf(devtoolsRequest, netlogRequests, clock, trace) {
   const group = trace.requests.filter((request) => isOwnLoader(request, trace)
     && request.href === devtoolsRequest.href && request.method === devtoolsRequest.method);
@@ -327,12 +329,33 @@ function orderedPairOf(devtoolsRequest, netlogRequests, clock, trace) {
       + tolerance, devtoolsRequest.href);
   }
   const pairs = sent.map((request, index) => ({ request, netlogRequest: netlog[index] }));
-  if (pairs.some(({ request, netlogRequest }) => !isClose(startDifferenceOf(netlogRequest, request, clock)))) {
+  const isClosest = ({ request, netlogRequest }) =>
+    isClosestPairOf(request, netlogRequest, group, netlogRequests, clock);
+  if (!pairs.every(isClosest)) {
     const deltas = pairs.map(({ request, netlogRequest }) => deltaOf(request, netlogRequest));
-    throw matchGateError(`${where}, and in start order a pair lies beyond the pairing tolerance. Corrected deltas in `
-      + `start order: ${deltas.join('; ')}. ${tolerance}`, devtoolsRequest.href);
+    throw matchGateError(`${where}, and in start order a pair is not closer than every other pair its two requests `
+      + `could form. Corrected deltas in start order: ${deltas.join('; ')}.`, devtoolsRequest.href);
   }
   return pairs.find(({ request }) => request === devtoolsRequest).netlogRequest;
+}
+
+// Whether an ordered pair is closer than every other pair that either of its two requests could form in the group. The
+// pair must itself be a candidate pair, so the candidate window still bounds it. The rivals are the other candidates of
+// the DevTools request and the other group requests that have the NetLog request as a candidate. Ties are not closer,
+// so they refuse.
+function isClosestPairOf(request, netlogRequest, group, netlogRequests, clock) {
+  const candidates = candidatesOf(request, netlogRequests, clock);
+  if (!candidates.includes(netlogRequest)) return false;
+  const sizeOf = (devtoolsRequest, candidate) =>
+    Math.abs(startDifferenceOf(candidate, devtoolsRequest, clock).correctedMs);
+  const own = sizeOf(request, netlogRequest);
+  const sharers = group.filter((other) => other !== request
+    && candidatesOf(other, netlogRequests, clock).includes(netlogRequest));
+  const rivals = [
+    ...candidates.filter((candidate) => candidate !== netlogRequest).map((candidate) => [request, candidate]),
+    ...sharers.map((other) => [other, netlogRequest]),
+  ];
+  return rivals.every(([devtoolsRequest, candidate]) => sizeOf(devtoolsRequest, candidate) > own);
 }
 
 // The report for a DevTools request with no candidate: "absent" when no NetLog request has its URL and method;

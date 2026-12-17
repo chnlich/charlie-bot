@@ -106,3 +106,29 @@ test('acceptance 3: a pair that differs in two checks lists both by name and exi
   assert.match(lines[1], /^FAIL home\.warm\.bytes /);
   assert.doesNotMatch(result.stdout, new RegExp(CREDENTIAL));
 });
+
+// A refused record, as pageloads.mjs writes it on a match refusal: it names the refused leg, rep and text, and it has
+// no pages and no row value. Both modes refuse it by name, with its refusal text, and print no row.
+test('a refused record is refused by summary and by compare, and prints no row', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'window-report-test-'));
+  try {
+    const refused = path.join(dir, 'preload-refused-synthetic-chat.json');
+    const origin = path.join(dir, 'origin.json');
+    fs.writeFileSync(refused, JSON.stringify({
+      label: 'synthetic',
+      page: 'chat',
+      refused: true,
+      refusal: { leg: 'off', rep: 2, message: 'synthetic refusal text' },
+      reps: [],
+    }));
+    fs.writeFileSync(origin, JSON.stringify(pageloads()));
+    for (const args of [['summary', refused], ['compare', origin, refused], ['compare', refused, origin]]) {
+      const result = spawnSync(process.execPath, [REPORT, ...args], { encoding: 'utf8' });
+      assert.notEqual(result.status, 0, JSON.stringify(args));
+      assert.match(result.stderr, /is a refused record, which gives no row value: synthetic refusal text/);
+      assert.equal(result.stdout, '', JSON.stringify(args));
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

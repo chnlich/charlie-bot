@@ -1054,7 +1054,8 @@ test('a clean load writes the matching-delta file with every counted request and
 // no earlier than its DevTools start minus the pairing tolerance, no later than its DevTools end plus the pairing
 // tolerance, and before the next navigation starts, with DevTools times corrected by the clock offset. One candidate
 // pairs whatever its corrected difference; two or more pair when exactly one lies below the pairing tolerance, or when
-// the navigation's group of that URL and method pairs in start order with every pair below the tolerance.
+// the navigation's group of that URL and method pairs in start order, each pair being a candidate pair that is closer
+// than every other pair its two requests could form in the group.
 // Each fixture is labelled by its shape. The check reads the floating-point value of a corrected difference, which
 // differs from its decimal by less than 1e-12 at the boundaries.
 const roundedMs = (value) => Number(value.toFixed(3));
@@ -1289,9 +1290,10 @@ test('a start-order group whose counts differ refuses, and names the URL, both c
 });
 
 // Two DevTools requests, A at 1000 ms and B at 1010 ms, and two NetLog candidates, at 1001 and 1002 ms. A has both
-// candidates close, so the close rule refuses it. In start order A pairs with 1001 at +1.000 ms, and B pairs with 1002
-// at -8.000 ms, which lies outside the pairing tolerance, so the refusal names both deltas.
-test('a start-order pair outside the pairing tolerance refuses, and names the counts and each delta', () => {
+// candidates close, so the close rule cannot decide it. In start order A pairs with 1001 at +1.000 ms, and B pairs with
+// 1002 at -8.000 ms. That delta lies outside B's candidate window, so B is not a candidate of 1002 and the pair is
+// refused. The refusal names both deltas.
+test('a start-order pair that its DevTools request cannot form refuses, and names the counts and each delta', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
   const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1100 };
   const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
@@ -1304,6 +1306,26 @@ test('a start-order pair outside the pairing tolerance refuses, and names the co
       && error.message.includes('2 DevTools requests and 2 netlog candidates')
       && error.message.includes('DevTools A with netlog 1 +1.000 ms')
       && error.message.includes('DevTools B with netlog 2 -8.000 ms'),
+  );
+});
+
+// Two DevTools requests, A at 1000 ms and B at 1000.4 ms, and two NetLog candidates, at 1001 and 1002 ms. Both
+// candidates of both requests are close, so the close rule cannot decide them. In start order A pairs with 1001 at
+// +1.000 ms and B pairs with 1002 at +1.600 ms, each within the tolerance. But B lies 0.6 ms from 1001, which is closer
+// to A's pair with 1001 than A is, so the two starts are too close to tell apart and the refusal names both deltas.
+test('two DevTools starts too close to tell apart refuse, though each start-order pair is within the tolerance', () => {
+  const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
+  const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1100 };
+  const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1000.4, endMs: 1100 };
+  const netlogRequests = [1001, 1002].map((begin, index) => ({
+    sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
+  }));
+  assert.throws(
+    () => pairingOf(first, netlogRequests, clock, { requests: [first, second] }),
+    (error) => error.gate?.kind === 'match'
+      && error.message.includes('2 DevTools requests and 2 netlog candidates')
+      && error.message.includes('DevTools A with netlog 1 +1.000 ms')
+      && error.message.includes('DevTools B with netlog 2 +1.600 ms'),
   );
 });
 

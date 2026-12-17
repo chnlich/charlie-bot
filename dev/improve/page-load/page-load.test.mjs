@@ -1,8 +1,9 @@
 // Tests of the page-load driver: its statistics, its fetch list and the idle voice prefetch's split from it, its kit
 // revision, its argument parse, the capture window that feeds the fetch list, the navigation watch's settle rule, the
 // tab's code-block read with the switch off and on (a fake browser), and the server-side measure's fields on one procfs
-// sample. The cases use fixed arrays, synthetic captures and synthetic DevTools events,
-// with no browser; the measure case starts a loopback HTTP server. The page-load interval itself is tested in
+// sample, and a match refusal's record of the finished reps of a preload pair. The cases use fixed arrays, synthetic
+// captures and synthetic DevTools events, with no browser; the measure case starts a loopback HTTP server, and the
+// run-without-refusal case runs main with no page and a stub Chrome binary. The page-load interval itself is tested in
 // netlog-page-load-interval.test.mjs. A test file's name ends in .test.mjs, so the bench-lock naming check reads it as
 // a test.
 //   node --test dev/improve/page-load/page-load.test.mjs
@@ -22,7 +23,8 @@ import { main as measureMain } from './measure-server.mjs';
 import { repeatVisit } from './shell-wait.mjs';
 import { median } from './statistics.mjs';
 import {
-  countedAndBackground, fetchListFromCapture, kitRevisionOf, main, parseArgs, quartiles, resultsHeader, summarize,
+  countedAndBackground, fetchListFromCapture, keepingFinishedReps, kitRevisionOf, main, parseArgs, quartiles,
+  resultsHeader, summarize,
 } from './pageloads.mjs';
 
 const ORIGIN = 'http://serve.test:8080';
@@ -565,4 +567,117 @@ test('a chat load with block_count 0 under the code-block switch is an error', (
   const load = (blockCount) => ({ code_block_transient: { block_count: blockCount } });
   assert.throws(() => assertChatBlocksShown(load(0), 'row chat'), /block_count 0/);
   assertChatBlocksShown(load(3), 'row chat');
+});
+
+// The error that readPageSamples raises for a match refusal: the gate error, wrapped with the NetLog's file name.
+function matchRefusalOf(text) {
+  const gate = Object.assign(new Error(text), { gate: { kind: 'match', href: ORIGIN, toleranceMs: 3 } });
+  return new Error(`synthetic-netlog.json: ${text}`, { cause: gate });
+}
+
+// One leg as readLeg leaves it: the accepted runs, each with its visit's fields, and the details of the reps read so
+// far, each with its document's bytes. `visits` is [shellStored, primeToRepeatMs] per run.
+function legReadOf(leg, visits, bytes) {
+  return {
+    leg,
+    runs: visits.map(([shellStored, primeToRepeatMs]) => ({ visit: { shellStored, primeToRepeatMs } })),
+    details: bytes.map((value) => ({ document: { status: 200, bytes: value } })),
+  };
+}
+
+test('a match refusal keeps each finished rep on disk, and names the refused leg, rep and text', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-test-'));
+  try {
+    const refusal = matchRefusalOf('DevTools 1000.000 with netlog 1 +4.000 ms; no close candidate');
+    const legsRead = [];
+    await assert.rejects(keepingFinishedReps({ outDir: dir, label: 'synthetic', page: 'chat', legsRead }, async () => {
+      // The on leg reads its three reps. The off leg reads two, and its third rep is the refused one.
+      legsRead.push(legReadOf('on', [[true, 100], [true, 101], [false, 102]], [5000, 5001, 5002]));
+      legsRead.push(legReadOf('off', [[true, 200], [true, 201], [true, 202]], [5003, 5004]));
+      throw refusal;
+    }), refusal);
+    const record = JSON.parse(fs.readFileSync(path.join(dir, 'preload-refused-synthetic-chat.json'), 'utf8'));
+    assert.deepEqual(Object.keys(record).sort(), ['label', 'page', 'refusal', 'refused', 'reps']);
+    assert.equal(record.refused, true);
+    assert.deepEqual(record.refusal, { leg: 'off', rep: 2, message: refusal.message });
+    assert.deepEqual(record.reps, [
+      { leg: 'on', rep: 0, shell_stored: true, prime_to_repeat_ms: 100, document_bytes: 5000 },
+      { leg: 'on', rep: 1, shell_stored: true, prime_to_repeat_ms: 101, document_bytes: 5001 },
+      { leg: 'on', rep: 2, shell_stored: false, prime_to_repeat_ms: 102, document_bytes: 5002 },
+      { leg: 'off', rep: 0, shell_stored: true, prime_to_repeat_ms: 200, document_bytes: 5003 },
+      { leg: 'off', rep: 1, shell_stored: true, prime_to_repeat_ms: 201, document_bytes: 5004 },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a refusal other than a match writes no refusal record, and is rethrown as raised', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-test-'));
+  try {
+    const clock = Object.assign(new Error('the clock check refused'), { gate: { kind: 'clock' } });
+    const measure = async () => { throw clock; };
+    await assert.rejects(
+      keepingFinishedReps({ outDir: dir, label: 'synthetic', page: 'chat', legsRead: [] }, measure),
+      (error) => error === clock,
+    );
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a refusal record that cannot be written is logged, and the match refusal is rethrown unchanged', async (t) => {
+  const logged = [];
+  t.mock.method(console, 'error', (line) => logged.push(line));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-test-'));
+  const missing = path.join(dir, 'no-such-out-dir');
+  const refusal = matchRefusalOf('DevTools 1000.000 with netlog 1 +4.000 ms; no close candidate');
+  try {
+    await assert.rejects(
+      keepingFinishedReps({
+        outDir: missing, label: 'synthetic', page: 'chat', legsRead: [legReadOf('on', [[true, 100]], [5000])],
+      }, async () => { throw refusal; }),
+      (error) => error === refusal,
+    );
+    assert.equal(logged.length, 1);
+    assert.match(
+      logged[0],
+      /^pageloads\.mjs: the refusal record preload-refused-synthetic-chat\.json was not written: /,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A run with no refusal writes its pageloads file as before: the header and the pages, and no refusal record. The
+// Chrome binary is a stub that no page launches, because the run measures no page; the TLS front binds an ephemeral
+// port.
+test('a run without a refusal writes the same pageloads file as before, and no refusal record', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-test-'));
+  const stub = path.join(dir, 'chrome-stub');
+  fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const env = {
+    IMPROVE_KIT_REVISION: KIT_REVISION,
+    CHARLIEBOT_SERVE_URL: ORIGIN,
+    CHARLIEBOT_SERVE_AUTH_HEADER: 'Authorization: Bearer synthetic-key',
+    POOR_NETWORK_CHROME: stub,
+  };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.mock.method(console, 'log', () => {});
+  try {
+    const outDir = path.join(dir, 'out');
+    fs.mkdirSync(outDir);
+    assert.equal(await main(['synthetic', outDir], { pages: [] }), 0);
+    const written = JSON.parse(fs.readFileSync(path.join(outDir, 'pageloads-synthetic.json'), 'utf8'));
+    assert.deepEqual(written, { ...resultsHeader('synthetic', { IMPROVE_KIT_REVISION: KIT_REVISION }), pages: {} });
+    assert.deepEqual(fs.readdirSync(outDir).filter((name) => name.startsWith('preload-refused-')), []);
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

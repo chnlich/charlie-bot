@@ -247,8 +247,11 @@ The start-order rule uses the group: the navigation's main-frame loader requests
 DevTools request, including that request. The group's DevTools requests are in start order (by DevTools start), and the
 group's candidates are the union of each member's candidates, in start order (by NetLog begin). When the DevTools count
 and the candidate count are equal, the k-th DevTools request pairs with the k-th candidate, and each such pair must be
-close. Unequal counts, or a pair that is not close, refuse the load at the match gate; the refusal names the URL, both
-counts and each corrected difference.
+closer than every other pair that either of its two requests could form in the group: the pair is one of its DevTools
+request's candidates, and its absolute corrected difference is smaller than the absolute corrected difference of every
+other candidate pair that either request could form (a tie refuses). Unequal counts, or a pair that is not the closest
+of its requests' pairs, refuse the load at the match gate; the refusal names the URL, both counts and each corrected
+difference.
 
 An abandoned attempt is a NetLog request that ended with no status and no body bytes. When the pairing above picks one
 for a DevTools request, the DevTools request pairs with a later NetLog request instead, if all of these hold:

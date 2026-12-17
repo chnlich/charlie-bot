@@ -13,8 +13,10 @@
 // --preload-pair measures a repeat row (--only-row NAME with a repeat kind) as two legs in this one run: a
 // preload-on leg and a preload-off leg, each of the row's repeat reps, with the navigation preload off on the harness
 // side for the off leg (preload-pair.mjs). Each rep's record and each cache listing go to the JSON and to PRELOAD_REP
-// and PRELOAD_CACHE lines; a row that gives no value exits 1 after the records are written. Without the flag the output
-// is unchanged. The switches come in either order, before the label and the out dir; an unknown flag, or an argument
+// and PRELOAD_CACHE lines; a row that gives no value exits 1 after the records are written. A match refusal of the
+// pair writes preload-refused-<label>-<page>.json instead: each finished rep of each leg that ran, marked refused, with
+// the refused leg, rep and refusal text, and no row value (keepingFinishedReps). Without the flag the output is
+// unchanged. The switches come in either order, before the label and the out dir; an unknown flag, or an argument
 // after the out dir, exits 2.
 //
 // Each load runs in a Chrome behind the bench's link (browser-load.mjs): the shaping proxy at the bench's LINK profile,
@@ -434,6 +436,45 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
   return byKind;
 }
 
+// The record of a match refusal: each finished rep of each leg that ran, and the refused leg, its rep and the refusal
+// text. It is marked refused and has no row value, so no reader takes it as a finished row (window-report.mjs refuses
+// it). `legsRead` holds each leg as readLeg read it, in order: { leg, runs, details }, where details holds the reps
+// read so far. The refused leg is the last one, and its refused rep is the first one that was not read.
+export function preloadRefusalRecordOf({ label, page, legsRead, error }) {
+  const refused = legsRead[legsRead.length - 1];
+  return {
+    label,
+    page,
+    refused: true,
+    refusal: { leg: refused.leg, rep: refused.details.length, message: error.message },
+    reps: legsRead.flatMap(({ leg, runs, details }) => details.map((detail, rep) => ({
+      leg,
+      rep,
+      shell_stored: runs[rep].visit.shellStored,
+      prime_to_repeat_ms: runs[rep].visit.primeToRepeatMs,
+      document_bytes: detail.document.bytes,
+    }))),
+  };
+}
+
+// Runs a pair's measurement. A match refusal writes its refusal record before the refusal is rethrown unchanged; a
+// record that cannot be written is logged, and it does not replace the refusal. Any other error is rethrown as raised.
+export async function keepingFinishedReps({ outDir, label, page, legsRead }, measure) {
+  try {
+    return await measure();
+  } catch (error) {
+    if (error.cause?.gate?.kind !== 'match') throw error;
+    const record = preloadRefusalRecordOf({ label, page, legsRead, error });
+    const file = path.join(outDir, `preload-refused-${label}-${page}.json`);
+    try {
+      fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+    } catch (writeError) {
+      console.error(`pageloads.mjs: the refusal record ${path.basename(file)} was not written: ${writeError.message}`);
+    }
+    throw error;
+  }
+}
+
 // Measures one page's samples of the kinds that `kinds` names. Each session's profile is fresh and removed after it.
 // With `preloadPair` the one kind is the repeat kind, measured as the two navigation-preload legs (preload-pair.mjs).
 async function measurePage({
@@ -474,7 +515,9 @@ async function measurePage({
     label: checkLabel, page, outDir, counting, deltaRows,
   });
   if (preloadPair) {
-    const pair = await measurePreloadLegs({
+    // Each leg as readLeg reads it, so that a match refusal can write the reps read before it (keepingFinishedReps).
+    const legsRead = [];
+    const pair = await keepingFinishedReps({ outDir, label, page, legsRead }, () => measurePreloadLegs({
       label,
       page,
       samples,
@@ -484,14 +527,16 @@ async function measurePage({
       session,
       check: (legLabel, run) => clockCheckOf(legLabel)(run),
       readLeg: (legLabel, legRuns) => {
-        const details = [];
+        // The leg's name is the label's last part: `<label>-preload-on` or `<label>-preload-off`.
+        const leg = { leg: legLabel.slice(legLabel.lastIndexOf('-') + 1), runs: legRuns, details: [] };
+        legsRead.push(leg);
         readPageSamples({
           page, label: legLabel, outDir, counting, runs: legRuns, deltaRows,
-          onSample: (detail) => details.push({ ...detail, netlog: path.basename(detail.file) }),
+          onSample: (detail) => leg.details.push({ ...detail, netlog: path.basename(detail.file) }),
         });
-        return details;
+        return leg.details;
       },
-    });
+    }));
     return { fetch_list: expected, preload_pair: pair };
   }
 

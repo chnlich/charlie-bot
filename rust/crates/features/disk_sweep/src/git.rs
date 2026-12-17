@@ -24,7 +24,8 @@ pub(crate) struct WorktreeInspection {
 }
 
 /// Caches and the one env file that a checkout rebuilds, so a removal may drop them. The 11-22 audit allowed exactly
-/// these. A real `.venv` directory is not among them.
+/// these. A `.venv` entry is judged by `venv_entry_is_rebuildable`: a real `.venv` directory in a linked task worktree
+/// is rebuildable too, since the env is rebuilt from the lockfile.
 const REBUILDABLE_CACHE_DIRS: [&str; 4] =
   ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
 const TORCH_LOCK_NAME: &str = ".torch-runtime.lock";
@@ -118,7 +119,7 @@ fn head_keeping(path: &Path) -> Result<HeadKeeping> {
 
 /// Whether the checkout holds an ignored entry that a removal would destroy. Ignored entries are listed as the
 /// untracked-ignored files and as the collapsed `!!` entries of `status --ignored`. Each must be a cache directory,
-/// a `.venv` symlink to the main checkout's env (or a dangling one), or a 0-byte `.torch-runtime.lock`.
+/// a `.venv` entry that `venv_entry_is_rebuildable` accepts, or a 0-byte `.torch-runtime.lock`.
 fn has_non_rebuildable_ignored(repo: &Path) -> Result<bool> {
   let listed = git_output(repo, &["ls-files", "-o", "-i", "--exclude-standard", "-z"], None)?;
   let collapsed =
@@ -145,7 +146,7 @@ fn is_rebuildable(repo: &Path, relative: &Path, main_venv: &Path) -> Result<bool
     prefix.push(component);
     let name = component.as_os_str();
     if name == OsStr::new(VENV_DIR_NAME) {
-      return venv_link_is_rebuildable(&repo.join(&prefix), main_venv);
+      return venv_entry_is_rebuildable(&repo.join(&prefix), main_venv);
     }
     if REBUILDABLE_CACHE_DIRS.iter().any(|cache| name == OsStr::new(cache)) {
       return Ok(true);
@@ -159,20 +160,26 @@ fn is_rebuildable(repo: &Path, relative: &Path, main_venv: &Path) -> Result<bool
   Ok(false)
 }
 
-/// A `.venv` entry is rebuildable only as a symlink that dangles or resolves to the main checkout's `.venv`. A real
-/// directory is refused without looking inside it.
-fn venv_link_is_rebuildable(link: &Path, main_venv: &Path) -> Result<bool> {
-  let metadata = fs::symlink_metadata(link)
-    .with_context(|| format!("inspecting ignored path {}", link.display()))?;
+/// A `.venv` entry of a linked task worktree is rebuildable when it is a real directory, or a symlink that dangles or
+/// resolves to the main checkout's `.venv`. A real directory is accepted without looking inside it. A regular file, or
+/// a symlink to any other target, is refused.
+fn venv_entry_is_rebuildable(entry: &Path, main_venv: &Path) -> Result<bool> {
+  let metadata = fs::symlink_metadata(entry)
+    .with_context(|| format!("inspecting ignored path {}", entry.display()))?;
+  if metadata.file_type().is_dir() {
+    return Ok(true);
+  }
   if !metadata.file_type().is_symlink() {
     return Ok(false);
   }
-  match fs::metadata(link) {
+  match fs::metadata(entry) {
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
-    Err(error) => Err(error).with_context(|| format!("inspecting ignored path {}", link.display())),
+    Err(error) => {
+      Err(error).with_context(|| format!("inspecting ignored path {}", entry.display()))
+    }
     Ok(_) => {
       let target =
-        fs::canonicalize(link).with_context(|| format!("resolving {}", link.display()))?;
+        fs::canonicalize(entry).with_context(|| format!("resolving {}", entry.display()))?;
       match fs::canonicalize(main_venv) {
         Ok(main) => Ok(target == main),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),

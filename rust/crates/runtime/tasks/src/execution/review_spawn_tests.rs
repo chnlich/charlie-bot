@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::UtcDateTime;
 use crate::land::{LandingRecord, STATE_FINAL_REVIEW_NEEDED, STATE_REVIEW_NEEDED, write_landing_record};
+use crate::later_run::EndSource;
 use crate::test_fixtures;
 use crate::work_commits::first_review_run_id;
 
@@ -304,4 +305,25 @@ async fn a_first_review_that_fails_is_retried_at_the_first_review_start() {
 async fn first_review_run_failed(fixture: &Fixture) -> RunRecord {
   let first_id = first_review_run_id(&fixture.meta.id, WORK_RUN);
   fixture.register_review(&first_id, "reviewer-a", Some(&first_start()), Some("failed")).await
+}
+
+#[tokio::test]
+async fn a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queued() {
+  let fixture = fixture("review-recovered-later-queued").await;
+  let failed = first_review_run_failed(&fixture).await;
+  let store = &fixture.tasks.features.store;
+  let guard = store.control_lock().await;
+  let later = RunRecord { started_at: None, ..super::worker_run_record(&fixture.meta.id, "run-later", "fable", None) };
+  store.register_run_locked(&guard, &fixture.meta.id, later, None).await.unwrap();
+  drop(guard);
+  fixture
+    .adapter()
+    .after_worker_run_inner(&fixture.meta, &failed, "failed", false, EndSource::Recovered)
+    .await
+    .unwrap();
+  assert_eq!(
+    fixture.reviews_reading(&first_start()).len(),
+    1,
+    "a failed review that a start settles starts no retry while the queued later run waits"
+  );
 }

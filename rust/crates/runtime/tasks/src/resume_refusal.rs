@@ -11,9 +11,10 @@ use anyhow::Context;
 use charliebot_agents::transport::identity::ProcessIdentity;
 use charliebot_agents::transport::kill;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use charliebot_store::run_records::{RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
 
 use crate::execution::TaskExecutionAdapter;
+use crate::later_run::later_run_follows_in_store;
 use crate::master_state::ResumeLiveness;
 
 impl TaskExecutionAdapter {
@@ -47,8 +48,16 @@ impl TaskExecutionAdapter {
     self.land_launch_failure(meta, run, error, "ValueError").await;
     if meta.profile == TaskProfile::Manager {
       // A worker's failed end reports itself to its parent; a manager turn's failed end does not, so the refusal
-      // reports here.
-      let summary = format!("{error:#}");
+      // reports here. A later turn that goes on is named in the report, so the parent does not dispatch the same work
+      // again.
+      let refusal = format!("{error:#}");
+      let later_turn_goes_on =
+        later_run_follows_in_store(&self.features.store, session_id, run, &[RunKind::ManagerTurn])?;
+      let summary = if later_turn_goes_on {
+        format!("this turn could not start: {refusal}; a later turn of the same session goes on")
+      } else {
+        refusal
+      };
       self.report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&summary)).await?;
     }
     Ok(())

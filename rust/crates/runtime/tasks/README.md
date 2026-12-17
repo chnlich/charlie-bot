@@ -360,13 +360,43 @@ backends.
 
 `recovery.rs` unit tests cover the review-owed rule
 (`a_review_is_owed_only_to_the_newest_unfollowed_work_run_of_an_open_task`), the superseded-review rule
-(`a_review_is_superseded_only_by_a_later_successful_review_of_its_own_work_run`, in `review_supersession.rs`), the
+(`a_review_is_superseded_by_a_later_live_or_ended_review_of_its_own_work_run`, in `recovery_tests.rs`), the
 closed-task stop id, and the end-landing retry rounds. `tests/recovery.rs` covers the manager-turn MASTER_DONE
 out-of-space case over the store's write-fault seam (`write-faults` feature) and a live `/bin/sh` turn, with the retry
 interval replaced through the `test-hooks` feature. Its review replay cases (`restart_replays_only_the_newest_of_several_successful_reviews`,
 `restart_delivers_the_newest_review_follow_up_once`) restart a work run with five unfollowed successful reviews, and
 `restart_delivers_an_earlier_success_that_a_later_failed_review_does_not_supersede` restarts one unfollowed success
-followed by a failed review.
+followed by a failed review. `restart_while_a_later_review_is_live_reports_only_the_later_review` and
+`restart_reports_a_later_review_ended_interrupted_once_and_not_the_paused_review` restart a work run whose paused review
+is followed by a later review that is live, or that ended interrupted.
+An ended review's report, of any outcome, and an ended work run's failure or interruption, is held while a later run of its
+task is queued or live, and it is superseded once a later run ends failed or interrupted, or reports to the parent
+(`later_run.rs`, unit-tested in `later_run_tests.rs`). A successful work run is not held, except a drained success whose declared blocker is held
+(`report_declared_blocker_to_parent`). A manager turn's close request is not held by that rule:
+`close_now` refuses a session while a run is live or waits to start (`run_blockers`), and
+`boot_replay_holds_a_close_while_a_queued_later_manager_turn_waits` pins that.
+`restart_holds_a_failed_work_runs_report_while_a_later_work_run_is_live`,
+`restart_holds_a_failed_review_while_a_later_review_is_held_then_reports_the_later_review_once` and
+`restart_releases_a_failed_work_runs_report_once_its_later_run_can_never_start` restart an undelivered failure under
+each of those later runs, and `recovery_replays_a_failed_run_whose_retry_an_operator_registered_once_the_retry_cannot_start`
+holds the report behind a queued operator retry until the retry is stopped.
+The start-only paths (a drained run, a worker run whose backend is gone at its resume, and a queued run whose backend is
+gone at its launch, before or after the server is ready) settle their end as `EndSource::Recovered` and hold the same
+report: `a_drained_failed_run_holds_its_report_while_a_later_run_waits`, `a_refused_start_holds_its_report_while_a_later_run_waits`,
+`a_boot_launch_refusal_holds_its_report_while_a_later_run_waits`, `a_refused_launch_after_readiness_holds_its_report_while_a_later_run_waits`
+and `a_refusal_the_boot_defers_and_the_drain_launches_holds_its_report_while_a_later_run_waits`. The gate covers a review too, before the review's retry or
+blocked report starts: `a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queued`, and a drained
+successful review's blocked verdict: `a_drained_review_holds_its_blocked_report_while_a_later_review_waits`, and a drained
+success's declared blocker: `a_drained_blocker_holds_its_report_while_a_later_run_waits`. A later run's own end sends its report on a live server, so
+the held failure follows nothing: `a_later_run_that_succeeds_reports_once_and_the_held_failure_follows_nothing`,
+`a_later_run_that_fails_reports_once_and_the_held_failure_follows_nothing`,
+`a_later_run_cancelled_before_start_reports_once_and_the_held_failure_follows_nothing` and
+`a_later_run_refused_at_its_start_reports_once_and_the_held_failure_follows_nothing` each pin one report without a
+restart. A refused manager turn's report names the later turn that goes on:
+`a_refused_manager_turn_names_the_later_turn_that_goes_on`.
+The startup replay of a failed review owes no report when a later review of its session outlives it, or when the parent
+already holds the review's own failure report (`replayed_failure_superseded`, `run_reported_in_store`):
+`restart_after_a_later_review_reported_its_failure_sends_no_second_report` pins that.
 Other startup-recovery cases are not covered yet. The cases that replay a named follow-up above
 (failed-run report, review spawn) need that replay before they can pass, and the rest need a store fixture with live
 run processes.

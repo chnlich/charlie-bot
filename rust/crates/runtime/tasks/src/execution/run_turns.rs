@@ -11,6 +11,7 @@ use super::wake::*;
 use crate::delivery_mode;
 use crate::git;
 use crate::handoff::HandoffSource;
+use crate::later_run::EndSource;
 use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskRunBinding, TaskSpawnCallback};
 use crate::no_work;
@@ -374,7 +375,7 @@ impl TaskExecutionAdapter {
     if process_result.is_err() {
       worker.terminate().await?;
     }
-    self.end_worker_run(meta, run, option, process_result, None).await
+    self.end_worker_run(meta, run, option, process_result, None, EndSource::Observed).await
   }
 
   /// The one end-of-run handling of a worker run: it classifies the process result, records the run's end, and runs
@@ -386,6 +387,7 @@ impl TaskExecutionAdapter {
     option: &BackendOption,
     process_result: anyhow::Result<i32>,
     ended_at: Option<UtcDateTime>,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     // Open before the finish writes the terminal fact, so a driver that reads the fact also sees the end open.
     let _run_end = self.open_run_end(&meta.id, &run.id);
@@ -434,7 +436,7 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(&meta.id, &run.id)?
       .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(&run.id, &meta.id)))?;
-    self.after_worker_run(meta, &fresh, &durable, outside_stop).await
+    self.after_worker_run(meta, &fresh, &durable, outside_stop, source).await
   }
 
   /// Record the error that ended a worker run. A refused launch keeps its own event, and a member failure that fails

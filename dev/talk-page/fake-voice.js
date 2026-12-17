@@ -1,0 +1,109 @@
+// ---------------------------------------------------------------------------
+// The browser-side fakes the talk page harness injects before the page's own scripts run: a voice endpoint that
+// answers the token request, a live socket the harness answers frame by frame, a silent microphone, the task tree and
+// the events of the sessions the test holds, and the chat route's send. The page's code is the real code; only the
+// network, the socket and the microphone are fake. The harness reads `window.__fake` and drives `window.__emit`.
+// ---------------------------------------------------------------------------
+module.exports = `
+(() => {
+  // The target opens on about:blank first, which has no media devices; the fakes apply to the talk page's document.
+  if (!location.href.startsWith('http')) return;
+  const state = window.__fake = {
+    socket: null, sockets: 0, sent: [], chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
+    micPermission: 'granted', micBlocked: false,
+  };
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}});
+  const realFetch = window.fetch.bind(window);
+
+  window.fetch = async (path, init = {}) => {
+    const url = new URL(String(path), location.href);
+    const method = (init.method || 'GET').toUpperCase();
+    if (url.pathname === '/api/voice/talk') {
+      state.tokens += 1;
+      state.lastTalkBody = JSON.parse(init.body);
+      if (state.tokenFails > 0) {
+        state.tokenFails -= 1;
+        return json({detail: 'synthetic token failure'}, 503);
+      }
+      return json({id: 'synthetic-interaction-' + state.tokens, url: 'wss://fake.invalid/live', token: 'synthetic-token'});
+    }
+    if (url.pathname === '/api/sessions/tree') {
+      const items = state.sessions.map((s) => ({
+        id: s.id, name: s.name, task_state: 'open', has_unread: s.unread, child_count: 0,
+      }));
+      return json({items, next_cursor: null});
+    }
+    const events = url.pathname.match(/^\\/api\\/sessions\\/([^/]+)\\/events$/);
+    if (events) {
+      const s = state.sessions.find((x) => x.id === decodeURIComponent(events[1]));
+      if (state.eventsFail === s.id) return json({detail: 'synthetic read failure'}, 500);
+      const limit = Number(url.searchParams.get('limit') || 40);
+      const before = url.searchParams.get('before');
+      if (before === null) return json({detail: [{type: 'missing', loc: ['query', 'before'], msg: 'Field required'}]}, 422);
+      const all = s.messages.filter((m) => m.event_index < Number(before));
+      const page = all.slice(-limit);
+      return json({messages: page, has_more: page.length < all.length, next_before: page.length ? page[0].event_index : null});
+    }
+    const read = url.pathname.match(/^\\/api\\/sessions\\/([^/]+)\\/read$/);
+    if (read && method === 'POST') {
+      const s = state.sessions.find((x) => x.id === decodeURIComponent(read[1]));
+      s.unread = false;
+      state.reads.push(s.id);
+      return json({ok: true});
+    }
+    const chat = url.pathname.match(/^\\/api\\/chat\\/([^/]+)\\/message$/);
+    if (chat && method === 'POST') {
+      state.chat.push({session: decodeURIComponent(chat[1]), body: JSON.parse(init.body)});
+      return json({ok: true, event_index: 99});
+    }
+    return realFetch(path, init);
+  };
+
+  class FakeSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.frames = [];
+      state.sockets += 1;
+      state.socket = this;
+      setTimeout(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        if (this.onopen) this.onopen({});
+      }, 5);
+    }
+    send(data) {
+      const frame = JSON.parse(data);
+      this.frames.push(frame);
+      state.sent.push(frame);
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      setTimeout(() => { if (this.onclose) this.onclose({}); }, 0);
+    }
+    // The live socket sends binary messages; with binaryType 'arraybuffer' the page gets each frame as an ArrayBuffer.
+    emit(frame) {
+      if (!this.onmessage) return;
+      const text = JSON.stringify(frame);
+      this.onmessage({data: this.binaryType === 'arraybuffer' ? new TextEncoder().encode(text).buffer : text});
+    }
+  }
+  window.WebSocket = FakeSocket;
+  window.__emit = (frame) => state.socket.emit(frame);
+
+  navigator.permissions.query = async () => ({state: state.micPermission});
+  navigator.mediaDevices.getUserMedia = async () => {
+    if (state.micBlocked) throw new DOMException('the synthetic microphone is blocked', 'NotAllowedError');
+    const context = new AudioContext();
+    const destination = context.createMediaStreamDestination();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    gain.gain.value = 0;
+    oscillator.connect(gain).connect(destination);
+    oscillator.start();
+    return destination.stream;
+  };
+})();
+`;

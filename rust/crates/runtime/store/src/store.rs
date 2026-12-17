@@ -1229,6 +1229,7 @@ impl Store {
       }
       meta.has_unread = false;
       self.save_metadata_locked(&mut meta, false)?;
+      self.invalidate_tree_index_session(session_id);
       self.read_metadata_fresh(session_id)?
     };
     let Some(meta) = meta else { return Ok(None) };
@@ -1351,6 +1352,7 @@ impl Store {
       }
       meta.has_unread = true;
       self.save_metadata_locked(&mut meta, false)?;
+      self.invalidate_tree_index_session(session_id);
       self.read_metadata_fresh(session_id)?
     };
     let Some(meta) = meta else { return Ok(None) };

@@ -43,6 +43,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of a login's start
   "rust/crates/features/host_auth/src/page.rs", // /host-auth
   "rust/crates/features/slack_auto_reply/src/routes.rs", // /slack-auto-reply, the list page
+  "rust/crates/features/talk/src/api.rs", // GET /talk, the talk page's document
   "rust/crates/features/trace/src/api.rs", // /perfetto and /perfetto/merged
   "rust/crates/features/usage/src/api.rs", // GET /api/ext-usage, the body of the usage panel
   "rust/crates/features/usage/src/ext_usage.rs", // the usage panel's cache, its annotated entries and its poll loop

@@ -3197,6 +3197,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Discord thread contract a model reads on each turn; its Chinese text is the instruction.",
   },
   UiTextExemption {
+    file: "rust/crates/features/voice/src/talk/languages.rs",
+    reason: "The talk page's Chinese set, read by the live talk session's model, by the page's match of a yes or an approval word, and by the two sentences the chief receives; the page's screen text stays English.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/web_reply/src/reply.rs",
     reason: "The Han-character pattern that detects Chinese in reply text a user or a model writes.",
   },

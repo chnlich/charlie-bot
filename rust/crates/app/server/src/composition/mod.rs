@@ -81,6 +81,7 @@ mod tests {
     "features.trace",
     "features.usage",
     "features.voice",
+    "features.talk",
     "backends.claude_code",
     "backends.codex",
   ];

@@ -1,0 +1,46 @@
+{% include 'partials/prologue.html' %}
+<title>Talk to the chief</title>
+<style>
+  {% include 'partials/standalone_base_styles.html' %}
+</style>
+<link rel="stylesheet" href="/static/features/talk/talk.css?v={{ static_asset_version|urlencode }}">
+</head>
+<body>
+<main class="talk">
+  <section id="talk-start" class="start">
+    <h1 id="talk-title"></h1>
+    <p id="talk-parked-note" class="parked"></p>
+    <label class="check">
+      <input id="talk-parked" type="checkbox">
+      <span id="talk-parked-label"></span>
+    </label>
+    <label class="chief">
+      <span id="talk-chief-label"></span>
+      <select id="talk-chief"></select>
+    </label>
+  </section>
+  <section id="talk-main" class="live" hidden>
+    <p id="talk-state" class="state" data-key="idle" aria-live="polite"></p>
+    <p id="talk-notice" class="notice" role="alert" hidden></p>
+    <ol id="talk-log" class="log"></ol>
+  </section>
+  <div class="actions">
+    <button id="talk-toggle" class="toggle" type="button"></button>
+    <button id="talk-retry" class="retry" type="button" hidden></button>
+  </div>
+</main>
+<script>window.TALK_TABLE = {{ talk_table()|tojson }};</script>
+<script src="/static/js/chat/pending-send.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-text.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-approval.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-message.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-replies.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-api.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-send.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-live.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-audio.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-sessions.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-controller.js?v={{ static_asset_version|urlencode }}"></script>
+<script src="/static/features/talk/talk-page.js?v={{ static_asset_version|urlencode }}"></script>
+</body>
+</html>

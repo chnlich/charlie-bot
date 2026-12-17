@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use charliebot_core::event_types::{self, EventFields};
+use charliebot_core::event_types::{self, EventFields, is_truthy};
 use serde_json::{Value, json};
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass, is_untyped_session_marker};
+use crate::event_text::event_str;
+use crate::input_receipts;
 use crate::{StoreError, StoreResult};
 
 const ATTACHED_FILES_MARKER: &str = "\n\n[Attached files]\n";
@@ -94,15 +96,33 @@ pub fn build_agent_input_content(content: &str, uploaded_files: &[Value]) -> Str
   }
 }
 
+/// How the aggregator takes one projected event. A plain event is fed whole. A deferred user message is held where it
+/// arrived, which is where the live feed held it, and is sent again where the page shows it. The held message is
+/// the one a later turn's delivery row can receive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+  Whole,
+  Hold,
+  Emit,
+}
+
 /// The events with ordinary user inputs moved to the end of each completed attached-run interval. Each event is
-/// returned by reference with its source index, so the projection reads the cached events in place.
-pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreResult<Vec<(usize, &'a E)>> {
+/// returned by reference with its source index and how the aggregator takes it, so the projection reads the cached
+/// events in place.
+pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreResult<Vec<(usize, &'a E, Feed)>> {
   let (complete_intervals, _) = interval_scan(events.iter().copied());
+  // The deferred rows of each interval: its index, and whether the row is a plain user message that the aggregator
+  // holds. A subagent's user row keeps the whole-event feed it always had.
   let mut deferred_indices = HashSet::new();
-  let mut deferred_by_end: HashMap<usize, Vec<(usize, &'a E)>> = HashMap::new();
+  let mut held_indices = HashSet::new();
+  let mut deferred_by_end: HashMap<usize, Vec<(usize, &'a E, bool)>> = HashMap::new();
   for (start, end) in complete_intervals {
     let mut deferred = Vec::new();
-    let window_events = events.iter().copied().enumerate().take(end).skip(start + 1);
+    let window_events: Vec<(usize, &'a E)> = events.iter().copied().enumerate().take(end).skip(start + 1).collect();
+    // A message that the run closing this interval received stays at its arrival, where the live feed put it.
+    let closing_run_id =
+      events.get(end).and_then(|event| event.field(event_types::RUN_ID)).and_then(EventFields::as_str_field);
+    let received = input_receipts::delivered_input_ids(window_events.iter().map(|(_, event)| *event), closing_run_id);
     for (index, event) in window_events {
       if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::USER) {
         continue;
@@ -116,21 +136,32 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
       if content.starts_with('/') {
         continue;
       }
+      if input_receipts::user_input_id(event).is_some_and(|id| received.contains(&id)) {
+        continue;
+      }
+      let plain = event.field(event_types::PARENT_TOOL_USE_ID).filter(|value| event_types::is_truthy(*value)).is_none();
       deferred_indices.insert(index);
-      deferred.push((index, event));
+      if plain {
+        held_indices.insert(index);
+      }
+      deferred.push((index, event, plain));
     }
     if !deferred.is_empty() {
       deferred_by_end.insert(end, deferred);
     }
   }
   let mut projected = Vec::new();
-  let indexed_events = events.iter().copied().enumerate();
-  for (index, event) in indexed_events {
-    if !deferred_indices.contains(&index) {
-      projected.push((index, event));
+  for (index, event) in events.iter().copied().enumerate() {
+    if held_indices.contains(&index) {
+      projected.push((index, event, Feed::Hold));
+    } else if !deferred_indices.contains(&index) {
+      projected.push((index, event, Feed::Whole));
     }
     if let Some(deferred) = deferred_by_end.get(&index) {
-      projected.extend(deferred.iter().cloned());
+      for &(deferred_index, deferred_event, plain) in deferred {
+        let feed = if plain { Feed::Emit } else { Feed::Whole };
+        projected.push((deferred_index, deferred_event, feed));
+      }
     }
   }
   Ok(projected)
@@ -265,6 +296,32 @@ fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E
 fn filename_from_path(path: &str) -> String {
   let normalized = path.replace('\\', "/");
   normalized.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(path).to_string()
+}
+
+/// The id a user event's message carries: the event's own id, or its legacy position when it has none.
+pub(crate) fn event_id_of<E: EventFields>(event: &E, index: usize) -> String {
+  event.field("id").filter(|value| is_truthy(*value)).map(event_str).unwrap_or_else(|| format!("legacy:{index}"))
+}
+
+/// The message a plain user event becomes in the chat: its normalized content, its attachments and its place.
+pub(crate) fn user_message<E: EventFields>(event: &E, index: usize, event_id: &str) -> StoreResult<Value> {
+  let normalized = normalize_user_message_event(event)?;
+  let mut message = json!({
+    "role": "user",
+    "content": normalized.content,
+    (event_types::UPLOADED_FILES): normalized.uploaded_files,
+    (event_types::INPUT_MODE): event
+      .field(event_types::INPUT_MODE)
+      .map(EventFields::to_owned_value)
+      .unwrap_or(Value::Null),
+    (event_types::EVENT_INDEX): index,
+    "id": event_id,
+    "timestamp": event.field("timestamp").map(EventFields::to_owned_value).unwrap_or(Value::Null),
+  });
+  if let Some(request_id) = event.field(event_types::REQUEST_ID) {
+    message[event_types::REQUEST_ID] = request_id.to_owned_value();
+  }
+  Ok(message)
 }
 
 #[cfg(test)]

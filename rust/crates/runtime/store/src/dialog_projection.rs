@@ -48,9 +48,9 @@ impl Store {
       return Ok(Vec::new());
     }
     let refs: Vec<&ChatEvent> = relevant.iter().map(|(_, event)| *event).collect();
-    let indexed: Vec<(usize, &ChatEvent)> = message_events::stable_history_projection(&refs)?
+    let indexed: Vec<_> = message_events::stable_history_projection(&refs)?
       .into_iter()
-      .map(|(position, event)| (relevant[position].0, event))
+      .map(|(position, event, feed)| (relevant[position].0, event, feed))
       .collect();
     let mut aggregator = MessageAggregator::with_renderers(
       event_index_offset,

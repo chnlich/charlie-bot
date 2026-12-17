@@ -5,6 +5,12 @@
     VIEW_EVERYTHING, VIEW_FOR_YOU, registered, setChildren, isStable, separatorPanels, activeEngines,
     supportsTurnEngine, TurnEngine, MAX_WINDOW_TURNS
   } = Chat.turnEngineParts;
+  // Re-orders a pending tail's entries in place, where its received inputs' receipts put them.
+  function placeTailInPlace(entries) {
+    const placed = placeMessageEntries(entries);
+    if (placed !== entries) entries.splice(0, entries.length, ...placed);
+  }
+
   const methods = Object.getOwnPropertyDescriptors({
     // ---- For-you view -------------------------------------------------------
     // The list reads the store flat: each shown message's own node in place, or
@@ -481,6 +487,7 @@
       }
       const pending = this.segments[this.segments.length - 1];
       pending.entries.push(entry);
+      if (receivedIndexOf(msg) !== null) placeTailInPlace(pending.entries);
       pending.cachedSig = null;
 
       let closed = null;
@@ -497,7 +504,7 @@
         // bottom: they open the next pending flat tail until the handling
         // round's separator arrives.
         if (result.carried.length) {
-          this.segments.push({kind: 'flat', entries: result.carried.slice(), pending: true});
+          this.segments.push({kind: 'flat', entries: placeMessageEntries(result.carried.slice()), pending: true});
         }
         this.stats.derivations++;
       }
@@ -521,23 +528,55 @@
     // projection does. The last entry with that id takes the new message where
     // it stands. Its segment is invalidated, so the projection rebuilds that
     // segment's DOM and the message stays under its turn.
+    // Derives every segment from the entries, as a page load does. The DOM of each segment the derivation replaced
+    // is removed; the window projects the new segments on its next pass.
+    rederiveSegments() {
+      const derived = this.deriveSegments(this.entries);
+      this.segments = derived.segments;
+      if (derived.tailSpan.length) {
+        this.segments.push({kind: 'flat', entries: derived.tailSpan.slice(), pending: true});
+      }
+      this.domBySeg.forEach((el, seg) => {
+        if (!this.segments.includes(seg)) {
+          el.remove();
+          this.domBySeg.delete(seg);
+        }
+      });
+      this.offsetsDirty = true;
+    },
     replaceMessage(msg) {
       const entry = this.entries.findLast((candidate) => candidate.msg.id === msg.id);
-      if (!entry) throw new Error('message_update names no message in this list: ' + msg.id);
+      // A receipt for a message the list does not hold has no place to move. The live feed keeps the events after it.
+      if (!entry) {
+        console.error('message_update names no message in this list: ' + msg.id);
+        return;
+      }
       const seg = this.segments.find((candidate) => candidate.entries.includes(entry));
+      const receiptChanged = receivedIndexOf(entry.msg) !== receivedIndexOf(msg);
+      // A receipt moves the message inside the pending tail. Past a closed turn's separator it moves the message into
+      // a later turn, so every segment derives again, as the page load derives it.
+      const closedMove = receiptChanged && !(seg.kind === 'flat' && seg.pending);
       this.rekeyMessage(entry.msg, msg);
       entry.msg = msg;
+      if (receiptChanged && !closedMove) placeTailInPlace(seg.entries);
       // An entry the pre-render queue has not reached yet has no node to carry the reader's open blocks from.
       const previous = entry.node;
       this.renderAtom(entry, true);
       if (previous) Chat.carryOpenBlocks(previous, entry.node);
-      seg.cachedSig = null;
-      if (seg.kind === 'turn') {
-        this.measuredFolded.delete(seg.key);
-        this.measuredOpen.delete(seg.key + '|open-c');
-        this.measuredOpen.delete(seg.key + '|open-x');
+      if (closedMove) {
+        // The turns the receipt moved change their members, so their measured heights are stale.
+        this.measuredFolded.clear();
+        this.measuredOpen.clear();
+        this.rederiveSegments();
       } else {
-        this.measuredFlat.delete(seg);
+        seg.cachedSig = null;
+        if (seg.kind === 'turn') {
+          this.measuredFolded.delete(seg.key);
+          this.measuredOpen.delete(seg.key + '|open-c');
+          this.measuredOpen.delete(seg.key + '|open-x');
+        } else {
+          this.measuredFlat.delete(seg);
+        }
       }
       this.offsetsDirty = true;
       // For you lists no tool rows, so its projection has nothing to redraw. A switch back to Everything
@@ -581,7 +620,9 @@
       const content = btn.nextElementSibling;
       const expanded = Boolean(content && content.classList.contains('hidden'));
       this.state(key).nStepsExpanded = expanded;
-      Chat.setTurnFoldExpanded(btn, expanded);
+      // Every bar of the turn shares its key and its state, so each bar takes the state.
+      btn.closest('.turn-wrap').querySelectorAll('.turn-fold-bar')
+          .forEach((bar) => Chat.setTurnFoldExpanded(bar, expanded));
       const seg = this.segments.find((s) => s.kind === 'turn' && s.key === key);
       if (seg) {
         seg.cachedSig = null;

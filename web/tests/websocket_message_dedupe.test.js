@@ -286,14 +286,21 @@ test('a message_update replaces the committed message where it stands and its ca
       'the card sits under the Agent row, above that row\'s output');
 });
 
-test('a message_update for a message the list does not hold throws and leaves the list as it was', () => {
+test('a message_update for a message the list does not hold is logged and leaves the list as it was', () => {
   const page = buildPage([], 'session-a', {renderMessages: true});
   deliver(page.socket, committedDraft(subagentOf('running', 1)));
   const before = page.engine.entries.map((entry) => entry.msg);
+  const logged = [];
+  const consoleError = page.context.console.error;
+  page.context.console.error = (line) => logged.push(String(line));
+  try {
+    deliverUpdate(page.socket, {...committedDraft(subagentOf('completed', 3)), id: 'draft-unknown'});
+  } finally {
+    page.context.console.error = consoleError;
+  }
 
-  assert.throws(
-      () => deliverUpdate(page.socket, {...committedDraft(subagentOf('completed', 3)), id: 'draft-unknown'}),
-      /message_update names no message in this list: draft-unknown/);
+  assert.equal(logged.length, 1, 'one line logged');
+  assert.match(logged[0], /message_update names no message in this list: draft-unknown/);
   assert.deepEqual(page.engine.entries.map((entry) => entry.msg), before);
 });
 

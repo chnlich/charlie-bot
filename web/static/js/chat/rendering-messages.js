@@ -595,9 +595,8 @@ function renderMessage(msg, sessionId) {
   // needs, so the marker draws nothing.
   if (msg.role === 'web_reply_check') return '';
   if (msg.role === SEPARATOR_ROLE) {
-    const eventIndexAttr = msg.event_index != null ? ' data-event-index="' + msg.event_index + '"' : '';
     return '<div class="' + SEPARATOR_ROW_CLASS + '"'
-      + messageIdentityAttrs(msg) + eventIndexAttr + '>'
+      + messageIdentityAttrs(msg) + '>'
       + separatorRowInnerHtml(sessionId, msg) + '</div>';
   }
   // A role outside the core branches and the registry has no renderer, so the page cannot show the message

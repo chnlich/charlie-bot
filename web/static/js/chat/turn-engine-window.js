@@ -508,12 +508,7 @@
       this.domBySeg.clear();
       this.window = null;
 
-      const derived = this.deriveSegments(this.entries);
-      this.segments = derived.segments;
-      if (derived.tailSpan.length) {
-        this.segments.push({kind: 'flat', entries: derived.tailSpan.slice(), pending: true});
-      }
-      this.offsetsDirty = true;
+      this.rederiveSegments();
 
       const pinned = options.pinned !== false;
       const anchor = pinned ? null : (options.readingAnchor || null);

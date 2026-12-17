@@ -106,21 +106,23 @@
   // The 9953270 rule over message JSON, computed by the one shared span rule
   // (shared.js). Any separator-terminated span with a non-empty body is a
   // turn. Its own inputs sit before its first assistant message, and later
-  // stimuli are carried out to the next span. The fold holds the work
-  // between the first assistant message and the conclusion. An empty-body
-  // bare separator stays flat.
+  // stimuli are carried out to the next span, except the inputs the round
+  // received, which stay at their receipt point. The folds hold the work
+  // between the first assistant message and the conclusion, cut at each
+  // received input. An empty-body bare separator stays flat.
   function describeSpan(span) {
     const stable = span.filter((entry) => isStable(entry.msg));
     const separator = stable[stable.length - 1];
     if (!separator) return null;
     const body = stable.slice(0, -1);
-    const split = splitTurnSpan(body, (entry) => entry.msg.role);
+    const split = splitTurnSpan(body, (entry) => entry.msg.role, (entry) => receivedIndexOf(entry.msg) !== null);
     if (!split.head) return null;
     return {
       head: split.head,
       conclusion: split.conclusion,
       separator,
       fold: split.fold,
+      folds: split.folds,
       carried: split.carried,
     };
   }
@@ -343,7 +345,7 @@
         }
       });
       this.stats.derivations++;
-      return {segments, tailSpan: span};
+      return {segments, tailSpan: placeMessageEntries(span)};
     }
 
     // Closes one separator-terminated span into its segment. Entries a later
@@ -352,20 +354,29 @@
     // appendMessage drops them into a new pending flat tail, and the
     // pagination merge feeds them to the following settled segment.
     closeSpan(span) {
-      const turn = describeSpan(span);
+      const separator = span[span.length - 1];
+      // An input whose receipt is logged past this separator was received by a later turn. It leaves this span
+      // whatever its list position, as the page load leaves it, and comes back as carried.
+      const leaving = new Set(span.slice(0, -1).filter((entry) => receivedAfterSeparator(entry.msg, separator.msg)));
+      // The separator closes the span and stays last. The inputs a receipt moved go to their receipt point.
+      const ordered = placeMessageEntries(span.slice(0, -1).filter((entry) => !leaving.has(entry))).concat(separator);
+      const turn = describeSpan(ordered);
       if (!turn) {
-        return {segment: {kind: 'flat', entries: span.slice(), pending: false}, carried: []};
+        return {
+          segment: {kind: 'flat', entries: ordered.slice(), pending: false},
+          carried: span.filter((entry) => leaving.has(entry)),
+        };
       }
-      const carriedSet = new Set(turn.carried);
-      const entries = span.filter((entry) => !carriedSet.has(entry));
-      const foldEntries = turn.fold.slice();
-      // The fold counts and folds this segment's own entries. installTurnFold
-      // uses the first fold entry as its insertion reference inside the wrap
-      // being built. An entry outside `entries` would point at a node another
-      // segment owns and throw only when the turn opens. The shared
-      // rule guarantees the fold is disjoint from the carry — a rule change
+      const carriedSet = new Set([...turn.carried, ...leaving]);
+      const carried = span.filter((entry) => carriedSet.has(entry));
+      const entries = ordered.filter((entry) => !carriedSet.has(entry));
+      // The folds count and fold this segment's own entries. installTurnFold
+      // uses each group's first entry as its insertion reference inside the
+      // wrap being built. An entry outside `entries` would point at a node
+      // another segment owns and throw only when the turn opens. The shared
+      // rule guarantees the folds are disjoint from the carry — a rule change
       // that breaks that fails here, at derivation, not deep in buildTurnWrap.
-      for (const entry of foldEntries) {
+      for (const entry of turn.fold) {
         if (!entries.includes(entry)) {
           throw new Error(
               'fold entry ' + entry.msg.id + ' is outside segment ' + turnKeyOf(turn));
@@ -375,11 +386,11 @@
         kind: 'turn',
         key: turnKeyOf(turn),
         entries,
-        foldEntries,
+        foldGroups: turn.folds,
         separatorEntry: turn.separator,
         rowSpec: rowSpecOf(turn),
       };
-      return {segment, carried: turn.carried.slice()};
+      return {segment, carried};
     }
 
     // A new entry for one message. The caller places it in `this.entries`.
@@ -525,11 +536,10 @@
         stripBubbleRoundButtons(entry);
         wrap.appendChild(entry.node);
       });
-      Chat.installTurnFold(wrap, seg.foldEntries.map((entry) => entry.node), seg.key);
+      seg.foldGroups.forEach((group) => Chat.installTurnFold(wrap, group.map((entry) => entry.node), seg.key));
       Chat.installTurnCollapseControl(seg.separatorEntry.node);
       if (seg.rowSpec.foldCount > 0 && this.effectiveNStepsExpanded(seg)) {
-        const bar = wrap.querySelector('.turn-fold-bar');
-        if (bar) Chat.setTurnFoldExpanded(bar, true);
+        wrap.querySelectorAll('.turn-fold-bar').forEach((bar) => Chat.setTurnFoldExpanded(bar, true));
       }
       this.restoreSeparatorPanels(seg);
       this.stats.segmentMaterializations++;

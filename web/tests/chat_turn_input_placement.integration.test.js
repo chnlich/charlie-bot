@@ -246,7 +246,7 @@ function engineTurns(engine) {
     headRole: seg.rowSpec.headRole,
     headText: seg.rowSpec.headText,
     conclusionText: seg.rowSpec.conclusionText,
-    foldIds: [...seg.foldEntries].map((entry) => entry.msg.id),
+    foldIds: [...seg.foldGroups.flat()].map((entry) => entry.msg.id),
     entryIds: [...seg.entries].map((entry) => entry.msg.id),
   }));
 }
@@ -286,8 +286,8 @@ function messageChildren(el) {
 }
 
 function foldIdsOf(wrap) {
-  const content = wrap.querySelector('.turn-fold-content');
-  return content ? messageChildren(content).map((el) => el.dataset.messageId) : [];
+  return wrap.querySelectorAll('.turn-fold-content')
+      .flatMap((content) => messageChildren(content).map((el) => el.dataset.messageId));
 }
 
 function directIdsOf(wrap) {
@@ -632,7 +632,7 @@ test('(j) every closed segment folds only its own entries, and no stimulus lands
     const segments = [...engine.segments].map((seg) => ({
       kind: seg.kind,
       entryIds: [...seg.entries].map((entry) => entry.msg.id),
-      foldIds: seg.kind === 'turn' ? [...seg.foldEntries].map((entry) => entry.msg.id) : [],
+      foldIds: seg.kind === 'turn' ? [...seg.foldGroups.flat()].map((entry) => entry.msg.id) : [],
       stimulusIds: [...seg.entries]
           .filter((entry) => STIMULUS_ROLES.includes(entry.msg.role))
           .map((entry) => entry.msg.id),
@@ -689,10 +689,363 @@ test('the shared rule exports one stimulus list both consumers read', () => {
   // realm's prototypes: compare field by field.
   const split = context.splitTurnSpan(
       [{role: 'agent_message', id: 1}, {role: 'assistant', id: 2}],
-      (message) => message.role);
+      (message) => message.role,
+      () => false);
   assert.deepEqual([...split.ownInputs].map((message) => message.id), [1], 'own inputs');
   assert.deepEqual([...split.carried].map((message) => message.id), [], 'carried');
   assert.equal(split.head.id, 1, 'head');
   assert.equal(split.conclusion.id, 2, 'conclusion');
   assert.deepEqual([...split.fold].map((message) => message.id), [], 'fold');
+});
+
+// --- (k) a received input is drawn at its receipt point ------------------------
+// The log of one turn: u1, u2 and u3 are received during it, u4 is not yet. A
+// received input's received_index is the log index of its delivery row; it is
+// drawn after the steps before that index and before the rest of the turn.
+function receiptLog() {
+  return [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('user', 'u1', 'first input', {event_index: 2, received_index: 4}),
+    m('assistant', 's2', 'step two', {event_index: 3}),
+    m('user', 'u2', 'second input', {event_index: 5, received_index: 7}),
+    m('assistant', 's3', 'step three', {event_index: 6}),
+    m('user', 'u3', 'third input', {event_index: 8, received_index: 10}),
+    m('assistant', 's4', 'step four', {event_index: 9}),
+    m('user', 'u4', 'fourth input, not received', {event_index: 11}),
+    m('assistant', 'final', 'the answer', {event_index: 12}),
+    sep('sep1'),
+  ];
+}
+
+// The live feed as the server emits it: a receipt ('!id') arrives as a
+// message_update after the steps that precede the delivery row.
+const LIVE_FEED = ['u0', 's1', 'u1', 's2', '!u1', 'u2', 's3', '!u2', 'u3', 's4', '!u3', 'u4', 'final', 'sep1'];
+
+function withoutReceipt(message) {
+  const copy = Object.assign({}, message);
+  delete copy.received_index;
+  return copy;
+}
+
+function feedLive(engine, byId, steps) {
+  steps.forEach((step) => {
+    if (step.startsWith('!')) {
+      engine.replaceMessage(Object.assign({}, byId.get(step.slice(1))));
+    } else {
+      engine.appendMessage(withoutReceipt(byId.get(step)), false);
+    }
+  });
+}
+
+// The segments an engine draws, as ids: each turn's key, text and entries,
+// and the ids of its pending flat tail.
+function summaryOf(engine) {
+  const turns = [...engine.segments].filter((seg) => seg.kind === 'turn').map((seg) => ({
+    key: seg.key,
+    headText: seg.rowSpec.headText,
+    conclusionText: seg.rowSpec.conclusionText,
+    entryIds: [...seg.entries].map((entry) => entry.msg.id),
+  }));
+  const pendingIds = [...engine.segments].filter((seg) => seg.kind === 'flat' && seg.pending)
+      .flatMap((seg) => [...seg.entries].map((entry) => entry.msg.id));
+  return {turns, pendingIds};
+}
+
+// Each turn's fold groups, as ids: one group per run of steps between receipts.
+function foldGroupsOf(engine) {
+  return [...engine.segments].filter((seg) => seg.kind === 'turn')
+      .flatMap((seg) => [...seg.foldGroups].map((group) => [...group].map((entry) => entry.msg.id)));
+}
+
+// The wrapper's children in draw order: a fold bar as 'bar', each fold group's
+// steps in place, and every other message node by id.
+function wrapSequenceOf(wrap) {
+  return wrap.children.flatMap((child) => {
+    if (child.classList.contains('turn-fold-bar')) return ['bar'];
+    if (child.classList.contains('turn-fold-content')) {
+      return messageChildren(child).map((el) => el.dataset.messageId);
+    }
+    return child.dataset.messageId ? [child.dataset.messageId] : [];
+  });
+}
+
+function domItem(message) {
+  return Object.assign(messageItem(message),
+      {eventIndex: message.event_index, receivedIndex: message.received_index});
+}
+
+const RECEIPT_TURN = {
+  key: 'u0|final|sep1',
+  headText: 'ask zero',
+  conclusionText: 'the answer',
+  entryIds: ['u0', 's1', 's2', 'u1', 's3', 'u2', 's4', 'u3', 'final', 'sep1'],
+};
+const RECEIPT_FOLD_GROUPS = [['s1', 's2'], ['s3'], ['s4']];
+
+test('(k) a received input sits inside its turn at the receipt, live and on page load', () => {
+  const log = receiptLog();
+  const byId = new Map(log.map((message) => [message.id, message]));
+
+  const mounted = mountEngine(log);
+  settle(mounted.timers);
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, LIVE_FEED);
+  settle(live.timers);
+
+  const expected = {turns: [RECEIPT_TURN], pendingIds: ['u4']};
+  assert.deepEqual(summaryOf(mounted.engine), expected, 'page load');
+  assert.deepEqual(summaryOf(live.engine), expected, 'live append');
+  assert.deepEqual(foldGroupsOf(mounted.engine), RECEIPT_FOLD_GROUPS, 'page load folds');
+  assert.deepEqual(foldGroupsOf(live.engine), RECEIPT_FOLD_GROUPS, 'live append folds');
+  assertEngineInvariants(live.context, live.root, live.root.children[live.root.children.length - 1],
+      'live append');
+
+  // The same log, one turn still running (no closing separator yet): the
+  // receipts are placed in the pending tail on both paths.
+  const openMount = mountEngine(log.slice(0, -1));
+  settle(openMount.timers);
+  const openLive = mountEngine([]);
+  feedLive(openLive.engine, byId, LIVE_FEED.slice(0, -1));
+  settle(openLive.timers);
+  const openExpected = {
+    turns: [],
+    pendingIds: ['u0', 's1', 's2', 'u1', 's3', 'u2', 's4', 'u3', 'u4', 'final'],
+  };
+  assert.deepEqual(summaryOf(openMount.engine), openExpected, 'page load, turn running');
+  assert.deepEqual(summaryOf(openLive.engine), openExpected, 'live append, turn running');
+});
+
+test('(k) the legacy DOM path draws the received inputs in the same places', () => {
+  const log = receiptLog();
+  const dom = mountCase(log.map(domItem));
+  dom.context.applyTurnOutline(dom.root);
+
+  const found = wrappers(dom.root);
+  assert.equal(found.length, 1, 'one turn wrapper');
+  assert.deepEqual(wrapSequenceOf(found[0]),
+      ['u0', 'bar', 's1', 's2', 'u1', 'bar', 's3', 'u2', 'bar', 's4', 'u3', 'final', 'sep1']);
+  const below = dom.root.children[dom.root.children.indexOf(found[0]) + 1];
+  assert.equal(below.dataset.messageId, 'u4', 'the input no turn has received waits below the turn');
+});
+
+// Runs `action` with the engine's console.error captured, and returns the lines it logged.
+function capturedErrors(context, action) {
+  const original = context.console.error;
+  const lines = [];
+  context.console.error = (line) => lines.push(String(line));
+  try {
+    action();
+  } finally {
+    context.console.error = original;
+  }
+  return lines;
+}
+
+test('(k) a repeated receipt changes nothing', () => {
+  const byId = new Map(receiptLog().map((message) => [message.id, message]));
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, LIVE_FEED);
+  settle(live.timers);
+  const before = summaryOf(live.engine);
+
+  live.engine.replaceMessage(Object.assign({}, byId.get('u1')));
+  settle(live.timers);
+  assert.deepEqual(summaryOf(live.engine), before, 'the same receipt again');
+});
+
+test('(k) a receipt that moves a message within a closed turn draws the turn as the page load does', () => {
+  const log = receiptLog();
+  const byId = new Map(log.map((message) => [message.id, message]));
+  const moved = log.map((message) => (message.id === 'u1' ? Object.assign({}, message, {received_index: 9}) : message));
+  const mounted = mountEngine(moved);
+  settle(mounted.timers);
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, LIVE_FEED);
+  live.engine.replaceMessage(Object.assign({}, byId.get('u1'), {received_index: 9}));
+  settle(live.timers);
+
+  assert.deepEqual(summaryOf(live.engine), summaryOf(mounted.engine), 'live feed matches page load');
+  assert.deepEqual(foldGroupsOf(live.engine), foldGroupsOf(mounted.engine), 'folds match page load');
+  assertEngineInvariants(live.context, live.root, live.root.children[live.root.children.length - 1],
+      'live append');
+});
+
+test('(k) a receipt for a message the list does not hold is logged, and the later events still appear', () => {
+  const byId = new Map(receiptLog().map((message) => [message.id, message]));
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, ['u0', 's1']);
+  const logged = capturedErrors(live.context, () => live.engine.replaceMessage(
+      m('user', 'ghost', 'before the loaded history', {event_index: 0, received_index: 1})));
+  assert.equal(logged.length, 1, 'one line logged');
+  assert.match(logged[0], /ghost/);
+  feedLive(live.engine, byId, ['s2', 'final', 'sep1']);
+  settle(live.timers);
+
+  assert.deepEqual(entryIdsOf(summaryOf(live.engine)), [['u0', 's1', 's2', 'final', 'sep1']], 'later events');
+});
+
+// --- (k) a message that arrives before the turn's first output ---------------
+// The same turn takes the message, so the page log and the live feed agree
+// wherever the delivery row sits: before the first step or between steps.
+function entryIdsOf(summary) {
+  return summary.turns.map((turn) => turn.entryIds);
+}
+
+test('(k) a message received before the turn\'s first output sits at its receipt, live and on page load', () => {
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('user', 'u1', 'arrived before any output', {event_index: 1, received_index: 2}),
+    m('assistant', 's1', 'step one', {event_index: 3}),
+    m('assistant', 'final', 'the answer', {event_index: 4}),
+    sep('sepA'),
+  ];
+  const byId = new Map(log.map((message) => [message.id, message]));
+  const mounted = mountEngine(log);
+  settle(mounted.timers);
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, ['u0', 'u1', '!u1', 's1', 'final', 'sepA']);
+  settle(live.timers);
+
+  const expected = [['u0', 'u1', 's1', 'final', 'sepA']];
+  assert.deepEqual(entryIdsOf(summaryOf(mounted.engine)), expected, 'page load');
+  assert.deepEqual(entryIdsOf(summaryOf(live.engine)), expected, 'live append');
+  assert.deepEqual(summaryOf(mounted.engine).pendingIds, [], 'page load pending');
+  assert.deepEqual(summaryOf(live.engine).pendingIds, [], 'live append pending');
+  assert.deepEqual(foldGroupsOf(live.engine), foldGroupsOf(mounted.engine), 'folds agree');
+  assertEngineInvariants(live.context, live.root, live.root.children[live.root.children.length - 1],
+      'live append');
+});
+
+test('(k) a message received after the first output splits the steps at its receipt, live and on page load', () => {
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('user', 'u1', 'arrived after step one', {event_index: 2, received_index: 3}),
+    m('assistant', 'final', 'the answer', {event_index: 4}),
+    sep('sepA'),
+  ];
+  const byId = new Map(log.map((message) => [message.id, message]));
+  const mounted = mountEngine(log);
+  settle(mounted.timers);
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, ['u0', 's1', 'u1', '!u1', 'final', 'sepA']);
+  settle(live.timers);
+
+  const expected = [['u0', 's1', 'u1', 'final', 'sepA']];
+  assert.deepEqual(entryIdsOf(summaryOf(mounted.engine)), expected, 'page load');
+  assert.deepEqual(entryIdsOf(summaryOf(live.engine)), expected, 'live append');
+  assert.deepEqual(summaryOf(mounted.engine).pendingIds, [], 'page load pending');
+  assert.deepEqual(summaryOf(live.engine).pendingIds, [], 'live append pending');
+  assertEngineInvariants(live.context, live.root, live.root.children[live.root.children.length - 1],
+      'live append');
+});
+
+test('(l) a message no turn has received yet stays at the bottom, live and on page load', () => {
+  const waiting = m('user', 'u1', 'still waiting', {event_index: 2});
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('assistant', 's2', 'step two', {event_index: 3}),
+    sep('sepA'),
+    waiting,
+  ];
+  const byId = new Map(log.map((message) => [message.id, message]));
+  const mounted = mountEngine(log);
+  settle(mounted.timers);
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, ['u0', 's1', 'u1', 's2', 'sepA']);
+  settle(live.timers);
+
+  assert.deepEqual(entryIdsOf(summaryOf(mounted.engine)), [['u0', 's1', 's2', 'sepA']], 'page load');
+  assert.deepEqual(entryIdsOf(summaryOf(live.engine)), [['u0', 's1', 's2', 'sepA']], 'live append');
+  assert.deepEqual(summaryOf(mounted.engine).pendingIds, ['u1'], 'page load pending');
+  assert.deepEqual(summaryOf(live.engine).pendingIds, ['u1'], 'live append pending');
+});
+
+// --- (k) a message a later turn receives --------------------------------------
+// A receipt is logged past the separator of the turn that the message arrived in, so the next turn draws the
+// message at its receipt. The separator carries its log index, which the placement compares with the receipt.
+function closing(id, eventIndex) {
+  return m('separator', id, '', {thinking_seconds: 42, event_index: eventIndex});
+}
+
+// Mounts the page log and feeds the live steps, then checks the turns each path draws. Returns both engines.
+function assertSameTurns(log, liveFeed, expectedTurns, expectedPending, label) {
+  const byId = new Map(log.map((message) => [message.id, message]));
+  const mounted = mountEngine(log);
+  settle(mounted.timers);
+  const live = mountEngine([]);
+  feedLive(live.engine, byId, liveFeed);
+  settle(live.timers);
+
+  assert.deepEqual(entryIdsOf(summaryOf(mounted.engine)), expectedTurns, label + ': page load');
+  assert.deepEqual(entryIdsOf(summaryOf(live.engine)), expectedTurns, label + ': live feed');
+  assert.deepEqual(summaryOf(mounted.engine).pendingIds, expectedPending, label + ': page load pending');
+  assert.deepEqual(summaryOf(live.engine).pendingIds, expectedPending, label + ': live feed pending');
+  assert.deepEqual(foldGroupsOf(live.engine), foldGroupsOf(mounted.engine), label + ': folds agree');
+  assertEngineInvariants(live.context, live.root, live.root.children[live.root.children.length - 1], label);
+  return {mounted, live};
+}
+
+test('(k) a message that arrives before turn A\'s first output is drawn in turn B at its receipt', () => {
+  // u1 arrives while A has no output yet. A never takes it: the delivery row sits after A's separator, inside B.
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('user', 'u1', 'arrived before the first output', {event_index: 1, received_index: 6}),
+    m('assistant', 's1', 'step one', {event_index: 2}),
+    m('assistant', 'final', 'the answer', {event_index: 3}),
+    closing('sepA', 4),
+    m('assistant', 's3', 'step three', {event_index: 5}),
+    m('assistant', 's4', 'step four', {event_index: 7}),
+    m('assistant', 'final2', 'the second answer', {event_index: 8}),
+    closing('sepB', 9),
+  ];
+  const liveFeed = ['u0', 'u1', 's1', 'final', 'sepA', 's3', '!u1', 's4', 'final2', 'sepB'];
+  assertSameTurns(log, liveFeed,
+      [['u0', 's1', 'final', 'sepA'], ['s3', 'u1', 's4', 'final2', 'sepB']], [], 'before first output, later turn');
+});
+
+test('(k) a message that arrives after turn A\'s first output splits turn B at its receipt', () => {
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('user', 'u1', 'arrived after the first output', {event_index: 2, received_index: 6}),
+    m('assistant', 's2', 'step two', {event_index: 3}),
+    closing('sepA', 4),
+    m('assistant', 's3', 'step three', {event_index: 5}),
+    m('assistant', 's4', 'step four', {event_index: 7}),
+    m('assistant', 'final', 'the answer', {event_index: 8}),
+    closing('sepB', 9),
+  ];
+  const liveFeed = ['u0', 's1', 'u1', 's2', 'sepA', 's3', '!u1', 's4', 'final', 'sepB'];
+  assertSameTurns(log, liveFeed,
+      [['u0', 's1', 's2', 'sepA'], ['s3', 'u1', 's4', 'final', 'sepB']], [], 'after first output, later turn');
+});
+
+test('(k) a message no turn has received stays at the bottom after a turn ends, live and on page load', () => {
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0}),
+    m('assistant', 's1', 'step one', {event_index: 1}),
+    m('assistant', 's2', 'step two', {event_index: 3}),
+    closing('sepA', 4),
+    m('user', 'u1', 'still waiting', {event_index: 5}),
+  ];
+  assertSameTurns(log, ['u0', 's1', 's2', 'sepA', 'u1'], [['u0', 's1', 's2', 'sepA']], ['u1'],
+      'received by no turn');
+});
+
+test('(k) a message no turn receives, arriving before turn A\'s first output, stays at the bottom once A ends', () => {
+  // A receives u0 at its delivery row and never takes u1, which arrived before A's first output. The page load
+  // draws u1 after A's separator, as the server projects it. The live feed holds u1 where it arrived, and the
+  // separator moves it to the same place.
+  const log = [
+    m('user', 'u0', 'ask zero', {event_index: 0, received_index: 1}),
+    m('assistant', 's1', 'step one', {event_index: 3}),
+    m('assistant', 'final', 'the answer', {event_index: 4}),
+    closing('sepA', 5),
+    m('user', 'u1', 'arrived before the first output', {event_index: 2}),
+  ];
+  assertSameTurns(log, ['u0', '!u0', 'u1', 's1', 'final', 'sepA'], [['u0', 's1', 'final', 'sepA']], ['u1'],
+      'arrived before the first output, received by no turn');
 });

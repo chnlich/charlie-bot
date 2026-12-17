@@ -418,7 +418,8 @@ fn an_unnamed_event_type_is_skipped_and_the_replay_goes_on() {
 fn many_records_of_one_unnamed_type_log_one_line_per_replay_pass() {
   let records: Vec<Value> =
     (0..1000).map(|index| json!({"type": "a_writer_added_later", "id": format!("r{index}")})).collect();
-  let indexed: Vec<(usize, &Value)> = records.iter().enumerate().collect();
+  let indexed: Vec<(usize, &Value, Feed)> =
+    records.iter().enumerate().map(|(index, record)| (index, record, Feed::Whole)).collect();
   let log = LogCapture::default();
   let _capture = log.install();
   let mut replayed = MessageAggregator::new(0, false, BackendsConfig::default());

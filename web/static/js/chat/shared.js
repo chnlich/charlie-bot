@@ -35,14 +35,20 @@ function disclosureIcon(open, size, cls = '') {
 // elements — call this one pure function. Neither keeps a second copy of the
 // rule.
 //
-// `items` is one separator-terminated span's messages in arrival order (the
-// separator itself excluded). `roleOf(item)` reads the message's role, which
-// is what lets the two consumers share the function. Inputs a round queued
-// while an earlier round was still running arrive after that round's first
-// assistant message. They are carried out of this span, and the caller moves
-// them ahead of the next span in arrival order. There they become that span's
-// own inputs, at its front before its first assistant.
-function splitTurnSpan(items, roleOf) {
+// `items` is one separator-terminated span's messages in drawing order (the
+// separator itself excluded; placeReceivedInputs gives that order). `roleOf(item)`
+// reads the message's role, which is what lets the two consumers share the
+// function. `isReceived(item)` tells an input that a round received. Inputs a
+// round queued while an earlier round was still running arrive after that
+// round's first assistant message. They are carried out of this span, and the
+// caller moves them ahead of the next span in arrival order. There they become
+// that span's own inputs, at its front before its first assistant. A received
+// input is never carried: it stays in its round, and the steps split at it.
+// A round that records receipts takes its inputs by receipt, so an input that
+// arrived before its first assistant message and has no receipt is carried too,
+// except the span's first input, which opened the round. A span with no
+// receipt keeps its inputs before the first assistant message as its own.
+function splitTurnSpan(items, roleOf, isReceived) {
   let conclusion = null;
   for (let i = items.length - 1; i >= 0; i--) {
     if (roleOf(items[i]) === 'assistant') { conclusion = items[i]; break; }
@@ -52,11 +58,20 @@ function splitTurnSpan(items, roleOf) {
   for (let i = 0; i < items.length; i++) {
     if (roleOf(items[i]) === 'assistant') { firstAssistantIdx = i; break; }
   }
+  const isStimulus = (item) => STIMULUS_ROLES.includes(roleOf(item));
+  const firstStimulusIdx = items.findIndex(isStimulus);
+  const roundHasReceipts = items.some((item) => isStimulus(item) && isReceived(item));
   const ownInputs = [];
   const carried = [];
   items.forEach((item, i) => {
-    if (!STIMULUS_ROLES.includes(roleOf(item))) return;
-    (i < firstAssistantIdx ? ownInputs : carried).push(item);
+    if (!isStimulus(item) || isReceived(item)) return;
+    if (i >= firstAssistantIdx) {
+      carried.push(item);
+    } else if (i === firstStimulusIdx || !roundHasReceipts) {
+      ownInputs.push(item);
+    } else {
+      carried.push(item);
+    }
   });
   // Head: the priority over the span's inputs, carried-in ones included —
   // the last user input, else the last input of any stimulus role, else
@@ -73,16 +88,73 @@ function splitTurnSpan(items, roleOf) {
   }
   if (!head && ownInputs.length) head = ownInputs[ownInputs.length - 1];
   if (!head) head = items[0] || null;
-  if (!head) return {ownInputs, carried, head: null, conclusion: null, fold: []};
-  let fold = [];
+  if (!head) return {ownInputs, carried, head: null, conclusion: null, fold: [], folds: []};
+  // The folds are the steps between head and conclusion, cut at each received input: the steps before a
+  // receipt and the steps after it are two folds with the input between them.
+  const folds = [];
   if (conclusion) {
     const queued = new Set(carried);
     const foldStart = ownInputs.length ? firstAssistantIdx : 1;
+    let group = [];
     for (let i = foldStart; i < conclusionIdx; i++) {
-      if (!queued.has(items[i])) fold.push(items[i]);
+      if (isReceived(items[i])) {
+        if (group.length) folds.push(group);
+        group = [];
+      } else if (!queued.has(items[i])) {
+        group.push(items[i]);
+      }
     }
+    if (group.length) folds.push(group);
   }
-  return {ownInputs, carried, head, conclusion, fold};
+  return {ownInputs, carried, head, conclusion, fold: folds.flat(), folds};
+}
+
+// A user message that a round received carries `received_index`: the log index of the delivery row that named it.
+// It is drawn at that receipt point, before the first item whose event_index is past the index. An item with no
+// event_index is pending on this page, so it counts as past every receipt. The other items keep their order. With
+// no received item the function returns `items` itself. The caller keeps the separator out of `items`.
+function placeReceivedInputs(items, receivedOf, eventOf) {
+  const receipts = [];
+  const rest = [];
+  items.forEach((item) => {
+    const received = receivedOf(item);
+    if (received === null) rest.push(item);
+    else receipts.push({item, received});
+  });
+  if (!receipts.length) return items;
+  receipts.sort((a, b) => a.received - b.received);
+  const placed = [];
+  let next = 0;
+  rest.forEach((item) => {
+    const eventIndex = eventOf(item);
+    while (next < receipts.length && (eventIndex === null || receipts[next].received < eventIndex)) {
+      placed.push(receipts[next++].item);
+    }
+    placed.push(item);
+  });
+  receipts.slice(next).forEach((receipt) => placed.push(receipt.item));
+  return placed;
+}
+
+function receivedIndexOf(msg) {
+  return msg.received_index == null ? null : msg.received_index;
+}
+
+function eventIndexOf(msg) {
+  return msg.event_index == null ? null : msg.event_index;
+}
+
+// The placement over message-list entries, each holding its message as `entry.msg`.
+function placeMessageEntries(entries) {
+  return placeReceivedInputs(entries, (entry) => receivedIndexOf(entry.msg), (entry) => eventIndexOf(entry.msg));
+}
+
+// A received input whose receipt is logged past a separator belongs to a later turn: the separator ends the turn
+// that the input was not received in. Both the live feed and the page load split the turns with this test.
+function receivedAfterSeparator(msg, separator) {
+  const received = receivedIndexOf(msg);
+  const end = eventIndexOf(separator);
+  return received !== null && end !== null && received > end;
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +290,10 @@ function messageIdentityAttrs(msg) {
   // The turn fold row reads its time field from here — a message without a
   // timestamp emits no attribute and the row's time field stays empty.
   if (msg && msg.timestamp) attrs += ' data-message-ts="' + escapeHtmlAttr(msg.timestamp) + '"';
+  // The legacy turn layout places a rendered message by these two indexes (placeReceivedInputs). They come last, so
+  // a row that already carried its event index keeps its attribute order.
+  if (msg && msg.event_index != null) attrs += ' data-event-index="' + escapeHtmlAttr(msg.event_index) + '"';
+  if (msg && msg.received_index != null) attrs += ' data-received-index="' + escapeHtmlAttr(msg.received_index) + '"';
   return attrs;
 }
 
@@ -383,6 +459,10 @@ const GLOBALS = {
   setActiveSessionBackend,
   getActiveSessionBackend,
   splitTurnSpan,
+  placeReceivedInputs,
+  placeMessageEntries,
+  receivedAfterSeparator,
+  receivedIndexOf,
   shouldAutoScroll,
   captureReadingPosition,
   restoreReadingPosition,

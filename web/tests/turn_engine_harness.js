@@ -440,6 +440,8 @@ function buildElement(item) {
   el.dataset.messageId = item.id;
   el.dataset.messageRole = item.role;
   if (item.ts) el.dataset.messageTs = item.ts;
+  if (item.eventIndex != null) el.dataset.eventIndex = String(item.eventIndex);
+  if (item.receivedIndex != null) el.dataset.receivedIndex = String(item.receivedIndex);
 
   if (item.role === 'separator') {
     el.className = 'separator-line group/sep';

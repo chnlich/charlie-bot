@@ -221,7 +221,7 @@ fn fold_messages(
   let refs = events.iter().map(|event| event.as_ref()).collect::<Vec<&ChatEvent>>();
   let indexed = message_events::stable_history_projection(&refs)?
     .into_iter()
-    .map(|(index, event)| (base + index, event))
+    .map(|(index, event, feed)| (base + index, event, feed))
     .collect::<Vec<_>>();
   let mut messages = Vec::new();
   let mut separators = Vec::new();
@@ -252,6 +252,7 @@ fn fold_messages(
 mod tests {
   use super::*;
   use crate::compact::object_copy_count;
+  use crate::input_receipts::tests::{later_turn_events, three_received_events};
   use crate::store::test_support::compact_events;
   use crate::store::test_support::{assistant_event, queued_user_reorder_events};
   use serde_json::json;
@@ -473,6 +474,24 @@ mod tests {
         projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
         events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default()).unwrap()
       );
+    }
+  }
+
+  #[test]
+  fn the_append_path_places_received_messages_as_a_page_load_does() {
+    for events in [later_turn_events(), three_received_events()] {
+      let mut projection = MessageProjection::new(&[], 0, HashMap::new(), BackendsConfig::default()).unwrap();
+      let mut appended = Vec::new();
+      for event in events {
+        projection = projection.advanced(&shared_events(std::slice::from_ref(&event))).unwrap();
+        appended.push(event);
+        assert_eq!(
+          projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),
+          events_to_messages(&compact_events(&appended), 0, HashMap::new(), BackendsConfig::default()).unwrap(),
+          "the append path differs from a page load after {} events",
+          appended.len()
+        );
+      }
     }
   }
 

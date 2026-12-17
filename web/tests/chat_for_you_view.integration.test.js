@@ -748,6 +748,63 @@ test('a live web reply lands at the bottom of For you', () => {
   assert.deepEqual(rowsOf(rig.root).slice(-3), ['system', 'web_reply', 'holder']);
 });
 
+// --- A message a later turn receives, in For you --------------------------------
+// The page load and the live feed give For you the same order. The live feed gets the message at its arrival and
+// its receipt later, as a replacement; the page log holds it at its receipt, past turn A's separator.
+function forYouIdsOf(root) {
+  return root.children.filter((el) => el.dataset.messageRole).map((el) => el.dataset.messageId);
+}
+
+function withoutReceipt(msg) {
+  const {received_index: _receipt, ...rest} = msg;
+  return rest;
+}
+
+function assertForYouSameOrder(pageLog, liveSteps, expected, label) {
+  const byId = new Map(pageLog.map((msg) => [msg.id, msg]));
+  const page = forYouRig(pageLog);
+  settle(page.timers);
+  const live = forYouRig([]);
+  liveSteps.forEach((step) => {
+    if (step.startsWith('!')) live.engine.replaceMessage(Object.assign({}, byId.get(step.slice(1))));
+    else live.engine.appendMessage(withoutReceipt(byId.get(step)), false);
+  });
+  settle(live.timers);
+  assert.deepEqual(forYouIdsOf(page.root), expected, label + ': page load');
+  assert.deepEqual(forYouIdsOf(live.root), expected, label + ': live feed');
+}
+
+test('For you draws a message that arrives before turn A\'s first output at its receipt, in turn B', () => {
+  const pageLog = [
+    eMsg('user', 'u0', 'ask zero', {event_index: 0}),
+    eMsg('user', 'u1', 'arrived before the first output', {event_index: 1, received_index: 6}),
+    eMsg('assistant', 's1', 'step one', {event_index: 2}),
+    eMsg('web_reply', 'r1', 'the first answer', {event_index: 3}),
+    eMsg('separator', 'sepA', '', {thinking_seconds: 42, event_index: 4}),
+    eMsg('assistant', 's3', 'step three', {event_index: 5}),
+    eMsg('web_reply', 'r2', 'the second answer', {event_index: 8}),
+    eMsg('separator', 'sepB', '', {thinking_seconds: 9, event_index: 9}),
+  ];
+  assertForYouSameOrder(pageLog, ['u0', 'u1', 's1', 'r1', 'sepA', 's3', '!u1', 'r2', 'sepB'],
+      ['u0', 'r1', 'u1', 'r2'], 'before first output, later turn');
+});
+
+test('For you draws a message that arrives after turn A\'s first output at its receipt, in turn B', () => {
+  const pageLog = [
+    eMsg('user', 'u0', 'ask zero', {event_index: 0}),
+    eMsg('assistant', 's1', 'step one', {event_index: 1}),
+    eMsg('user', 'u1', 'arrived after the first output', {event_index: 2, received_index: 6}),
+    eMsg('assistant', 's2', 'step two', {event_index: 3}),
+    eMsg('web_reply', 'r1', 'the first answer', {event_index: 4}),
+    eMsg('separator', 'sepA', '', {thinking_seconds: 42, event_index: 5}),
+    eMsg('assistant', 's3', 'step three', {event_index: 7}),
+    eMsg('web_reply', 'r2', 'the second answer', {event_index: 8}),
+    eMsg('separator', 'sepB', '', {thinking_seconds: 9, event_index: 9}),
+  ];
+  assertForYouSameOrder(pageLog, ['u0', 's1', 'u1', 's2', 'r1', 'sepA', 's3', '!u1', 'r2', 'sepB'],
+      ['u0', 'r1', 'u1', 'r2'], 'after first output, later turn');
+});
+
 test('no Working row shows while a turn runs, and the stream output stays in the hidden holder', () => {
   const rig = forYouRig(fixture());
   rig.context.masterThinking = true;

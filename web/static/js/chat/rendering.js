@@ -173,6 +173,19 @@ function isStableRenderedMessage(el) {
   return Boolean(renderedMessageId(el) && renderedMessageRole(el));
 }
 
+// The two log indexes that messageIdentityAttrs writes on a message wrapper; null when the message has none.
+function renderedEventIndex(el) {
+  return el.dataset.eventIndex == null ? null : Number(el.dataset.eventIndex);
+}
+
+function renderedReceivedIndex(el) {
+  return el.dataset.receivedIndex == null ? null : Number(el.dataset.receivedIndex);
+}
+
+function isReceivedRenderedMessage(el) {
+  return renderedReceivedIndex(el) !== null;
+}
+
 // ---------------------------------------------------------------------------
 // Turn outline fold
 //
@@ -222,18 +235,22 @@ function collectTurns(root) {
 // (shared.js) over the rendered elements. Null for a span that stays flat: a
 // bare separator with an empty body. `carried` lists the span's queued
 // inputs. wrapTurn moves their nodes to just after the wrapper.
+// The span's nodes in drawing order: each received input moves to its receipt point. The separator closes the span
+// and stays last.
 function describeTurn(nodes) {
-  const messages = nodes.filter(isStableRenderedMessage);
+  const ordered = placeReceivedInputs(nodes.slice(0, -1), renderedReceivedIndex, renderedEventIndex)
+    .concat(nodes.slice(-1));
+  const messages = ordered.filter(isStableRenderedMessage);
   const separator = messages[messages.length - 1];
   const body = messages.slice(0, -1);
-  const split = splitTurnSpan(body, renderedMessageRole);
+  const split = splitTurnSpan(body, renderedMessageRole, isReceivedRenderedMessage);
   if (!split.head) return null;
   return {
-    nodes,
+    nodes: ordered,
     head: split.head,
     conclusion: split.conclusion,
     separator,
-    foldRange: split.fold,
+    foldGroups: split.folds,
     carried: split.carried,
   };
 }
@@ -292,7 +309,8 @@ function installTurnFold(wrap, foldRange, turnKey) {
 }
 
 function installTurnFoldFromTurn(wrap, turn) {
-  installTurnFold(wrap, turn.foldRange, turnFoldKey(turn));
+  const key = turnFoldKey(turn);
+  turn.foldGroups.forEach(group => installTurnFold(wrap, group, key));
 }
 
 function turnFoldContent(btn) {
@@ -315,7 +333,8 @@ function toggleTurnFold(btn) {
     engine.toggleNSteps(btn);
     return;
   }
-  setTurnFoldExpanded(btn, turnFoldContent(btn).classList.contains('hidden'));
+  const expanded = turnFoldContent(btn).classList.contains('hidden');
+  wrap.querySelectorAll('.turn-fold-bar').forEach(bar => setTurnFoldExpanded(bar, expanded));
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +511,7 @@ function buildTurnRow(turn) {
     headText: messageSourceText(turn.head),
     headTs: turn.head.dataset.messageTs || null,
     conclusionText: turn.conclusion ? messageSourceText(turn.conclusion) : null,
-    foldCount: turn.foldRange.length,
+    foldCount: turn.foldGroups.flat().length,
   });
 }
 

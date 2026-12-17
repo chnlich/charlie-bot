@@ -14,8 +14,10 @@
 // line), the platform summons that started a thread (agent_message with a
 // platform block), draft cards waiting for the user's click (draft), and error
 // rows, and a refused send's rows (refused_send, input.js). Nothing else. It
-// reads the store's server order, never the segment order that Everything shows.
-// The shared span rule (shared.js splitTurnSpan) carries an input that arrives
+// reads the store's order, never the segment order that Everything shows. A
+// message that a later turn received moves to its receipt point in that order
+// (shared.js placeMessageEntries), the same point the page load gives it. The
+// shared span rule (shared.js splitTurnSpan) carries an input that arrives
 // after a turn's first assistant message into the next turn. The segment order
 // would put that input below the web replies that followed it. When none of
 // them is in the store, one row offers Everything, which shows the whole
@@ -108,8 +110,10 @@ let emptyRowNamesComposer = null;
 function items(entries) {
   lastEntryCount = entries.length;
   if (emptyRow && emptyRowNamesComposer !== (lastEntryCount === 0)) renderEmptyRow();
-  if (isWorker()) return entries.filter((entry) => entry.msg.role === 'user' || isRefusedSendRow(entry.msg));
-  return entries.filter((entry) => showsInForYou(entry.msg));
+  // A message a later turn received is drawn at its receipt, as the page load draws it (shared.js placeMessageEntries).
+  const ordered = placeMessageEntries(entries);
+  if (isWorker()) return ordered.filter((entry) => entry.msg.role === 'user' || isRefusedSendRow(entry.msg));
+  return ordered.filter((entry) => showsInForYou(entry.msg));
 }
 
 // The round-end message whose button group each completed round's last reply

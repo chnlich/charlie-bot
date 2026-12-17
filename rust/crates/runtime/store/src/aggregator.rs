@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use crate::chat_event_type::{ChatEventType, SystemSubtype, UnnamedPass};
 use crate::event_text::event_str;
 use crate::hooks::EventRenderer;
+use crate::input_receipts::{self, HeldInputs};
 use crate::listener_render::render_listener;
-use crate::message_events;
+use crate::message_events::{self, Feed};
 use crate::metadata::{
   BASE_BRANCH_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF,
   PARENT_SESSION_ID, REPO_PATH_FIELD, TASK_STATE,
@@ -22,6 +23,8 @@ use crate::tool_rows::{SubagentStatus, ToolRow, ToolRows, Usage, tool_preview};
 use crate::{StoreError, StoreResult};
 
 pub use crate::tool_rows::TOOL_PREVIEW_CHARS;
+
+mod deferred;
 
 // The kind of a handler result row, derived from the stored event at each read. The web draws the
 // row's check or cross from it, so the content carries only the task and the message.
@@ -56,6 +59,8 @@ pub struct MessageAggregator {
   event_renderers: HashMap<String, Arc<dyn EventRenderer>>,
   /// The pools the delegation message's member is checked against; see `render_builtin`.
   backends: BackendsConfig,
+  /// The user messages that no turn has received yet, which a delivery row may still receive.
+  held_inputs: HeldInputs,
 }
 
 impl MessageAggregator {
@@ -90,6 +95,7 @@ impl MessageAggregator {
       streamed_tools: None,
       event_renderers,
       backends,
+      held_inputs: HeldInputs::default(),
     }
   }
 
@@ -106,12 +112,19 @@ impl MessageAggregator {
   }
 
   /// Process borrowed events whose source indexes are already known.
-  pub fn feed_indexed<E: EventFields>(&mut self, events: &[(usize, &E)]) -> StoreResult<Vec<Value>> {
+  pub fn feed_indexed<E: EventFields>(&mut self, events: &[(usize, &E, Feed)]) -> StoreResult<Vec<Value>> {
     let mut unnamed = UnnamedPass::new("MessageAggregator::feed_indexed");
     let mut deltas = Vec::new();
-    for &(index, event) in events {
-      self.processed += 1;
-      deltas.extend(self.feed_at(event, self.event_index_offset + index, &mut unnamed)?);
+    for &(index, event, feed) in events {
+      let index = self.event_index_offset + index;
+      match feed {
+        Feed::Whole => {
+          self.processed += 1;
+          deltas.extend(self.feed_at(event, index, &mut unnamed)?);
+        }
+        Feed::Hold => deltas.extend(self.hold_deferred_user(event, index)?),
+        Feed::Emit => deltas.extend(self.emit_deferred_user(event, index)?),
+      }
     }
     Ok(deltas)
   }
@@ -145,6 +158,7 @@ impl MessageAggregator {
       streamed_tools: self.streamed_tools.clone(),
       event_renderers: self.event_renderers.clone(),
       backends: self.backends.clone(),
+      held_inputs: self.held_inputs.clone(),
     }
   }
 
@@ -196,11 +210,11 @@ impl MessageAggregator {
       return Err(StoreError::new("chat event must be a JSON object"));
     }
     let event_type = ChatEventType::of(event.field("type").and_then(EventFields::as_str_field));
-    let event_id =
-      event.field("id").filter(|value| is_truthy(*value)).map(event_str).unwrap_or_else(|| format!("legacy:{index}"));
+    let event_id = message_events::event_id_of(event, index);
     match event_type {
       ChatEventType::User => self.feed_user(event, index, &event_id),
       ChatEventType::Assistant => self.feed_assistant(event, index, &event_id),
+      ChatEventType::InputDelivered => Ok(self.feed_input_delivered(event, index)),
       ChatEventType::ToolUse => self.feed_tool_use(event, index, &event_id),
       ChatEventType::ToolResult => self.feed_tool_result(event, index),
       ChatEventType::Thinking => self.feed_thinking(event, index, &event_id),
@@ -233,22 +247,8 @@ impl MessageAggregator {
     }
 
     let mut deltas = self.flush_to_message_delta();
-    let normalized = message_events::normalize_user_message_event(event)?;
-    let mut message = json!({
-      "role": "user",
-      "content": normalized.content,
-      (event_types::UPLOADED_FILES): normalized.uploaded_files,
-      (event_types::INPUT_MODE): event
-        .field(event_types::INPUT_MODE)
-        .map(EventFields::to_owned_value)
-        .unwrap_or(Value::Null),
-      (event_types::EVENT_INDEX): index,
-      "id": event_id,
-      "timestamp": event.field("timestamp").map(EventFields::to_owned_value).unwrap_or(Value::Null),
-    });
-    if let Some(request_id) = event.field(event_types::REQUEST_ID) {
-      message[event_types::REQUEST_ID] = request_id.to_owned_value();
-    }
+    let message = message_events::user_message(event, index, event_id)?;
+    input_receipts::hold_user_message(&mut self.held_inputs, event, &message);
     deltas.push(json!({"type": "message", "message": message}));
     Ok(deltas)
   }
@@ -393,6 +393,9 @@ impl MessageAggregator {
     }
     // A run that ends leaves no subagent running: its cards show stopped, committed drafts included.
     let ends_run = matches!(event_type, ChatEventType::MasterDone | ChatEventType::RunEnd | ChatEventType::RunError);
+    if ends_run {
+      self.end_turn_holds(event);
+    }
     let mut deltas = if ends_run { self.tool_rows.end_run() } else { Vec::new() };
     if ends_run {
       // The stop lands in the open draft's rows right before the commit closes it. The live commit leaves out the rows

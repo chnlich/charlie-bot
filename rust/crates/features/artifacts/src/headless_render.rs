@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
+use charliebot_core::home::{CHARLIEBOT_HOME_ENV, charliebot_home_dir};
+use charliebot_core::process_home;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
@@ -210,6 +212,7 @@ impl WarmRenderer {
   }
 
   fn launch(&mut self) -> Result<(), RenderFailure> {
+    let home = charliebot_home_dir().map_err(|error| RenderFailure::Other(error.to_string()))?;
     let owner = renderer_owner::current_process().map_err(|error| RenderFailure::Other(format!("{error:#}")))?;
     let prefix = renderer_owner::profile_prefix(&owner);
     let user_data_dir =
@@ -238,6 +241,7 @@ impl WarmRenderer {
       ])
       .arg(format!("--user-data-dir={}", user_data_path.display()))
       .arg("about:blank")
+      .env(CHARLIEBOT_HOME_ENV, &home)
       .stdout(Stdio::null())
       .stderr(Stdio::from(stderr))
       .spawn();
@@ -555,7 +559,7 @@ pub(crate) fn end_orphaned_renderers() -> anyhow::Result<()> {
     }
   };
   log_permission_refusals(&scan);
-  end_orphaned_renderers_from(&scan).map(|_| ())
+  end_orphaned_renderers_from(&scan, &charliebot_home_dir()?).map(|_| ())
 }
 
 /// Logs each process whose `/proc` fields refused permission.
@@ -571,11 +575,14 @@ fn log_permission_refusals(scan: &ProcessScan) {
   }
 }
 
-fn end_orphaned_renderers_from(scan: &ProcessScan) -> anyhow::Result<usize> {
+/// Ends the orphaned renderer profiles that `home` started. A profile is one launch's, so its browser's home holds for
+/// all of its processes: a profile whose browser another home started is skipped whole, and its directory stays.
+fn end_orphaned_renderers_from(scan: &ProcessScan, home: &Path) -> anyhow::Result<usize> {
   let mut profiles = BTreeSet::new();
-  let renderer_profiles = scan.records.iter().filter_map(renderer_browser_profile);
-  for profile in renderer_profiles {
-    if profile_owner_is_gone(Path::new(profile))? {
+  let renderer_browsers =
+    scan.records.iter().filter_map(|process| Some((process.pid, renderer_browser_profile(process)?)));
+  for (pid, profile) in renderer_browsers {
+    if profile_owner_is_gone(Path::new(profile))? && process_home::may_signal(pid, home, "headless_renderer_orphan")? {
       profiles.insert(PathBuf::from(profile));
     }
   }
@@ -622,6 +629,10 @@ fn end_orphaned_renderer(profile: &Path) -> anyhow::Result<()> {
 /// the kill of their matches.
 #[cfg(test)]
 mod close_tests;
+
+/// Tests for the sweep's home gate: a renderer that another home started stays running.
+#[cfg(test)]
+mod sweep_home_tests;
 
 /// The hook a close test runs between the scan of a profile's renderer processes and the kill of their matches.
 #[cfg(test)]
@@ -707,6 +718,9 @@ fn kill_renderer_process(process: &ProcessRecord, profile: &Path) -> anyhow::Res
   send_sigkill(process.pid)
 }
 
+/// Signals a crashpad handler that a renderer of `profile` names in its argv. Chrome makes its handler non-dumpable, so
+/// its environment cannot be read here. The handler is collected only as the handler of a renderer of a profile that
+/// the sweep or the close has already proven to be this home's (see `end_orphaned_renderers_from`).
 fn kill_crashpad_process(process: &ProcessRecord, profile: &Path) -> anyhow::Result<()> {
   let Some(current) = reread_before_kill(process, profile)? else { return Ok(()) };
   if current.start_time != process.start_time {
@@ -1077,6 +1091,7 @@ mod tests {
     let live_crashpad_bin = crashpad_stub(directory.path(), "live_crashpad");
     let unowned_crashpad_bin = crashpad_stub(directory.path(), "unowned_crashpad");
     let orphan_crashpad_db = directory.path().join("CrashReportsOutsideProfile");
+    let home = charliebot_home_dir().expect("the test home resolves");
     let mut orphan_crashpad = Command::new(orphan_crashpad_bin)
       .arg(format!("--database={}", orphan_crashpad_db.display()))
       .process_group(0)
@@ -1086,6 +1101,7 @@ mod tests {
       .expect("the orphan crashpad handler starts");
     let mut orphan_browser = Command::new(orphan_browser_bin)
       .arg("--headless")
+      .env(CHARLIEBOT_HOME_ENV, &home)
       .arg(format!("--user-data-dir={}", orphan_profile.path().display()))
       .arg(format!("--crashpad-handler-pid={}", orphan_crashpad.id()))
       .process_group(0)
@@ -1159,7 +1175,7 @@ mod tests {
     gone_owner.wait().expect("the owner that ends is reaped");
     assert!(profile_owner_is_gone(orphan_profile.path()).unwrap(), "the orphan's owner has ended");
 
-    assert_eq!(end_orphaned_renderers_from(&scan).unwrap(), 1, "the sweep proceeds past the refused exe read");
+    assert_eq!(end_orphaned_renderers_from(&scan, &home).unwrap(), 1, "the sweep proceeds past the refused exe read");
     let deadline = Instant::now() + Duration::from_secs(5);
     while (process_alive(orphan_browser_pid as i32) || process_alive(orphan_crashpad_pid as i32))
       && Instant::now() < deadline

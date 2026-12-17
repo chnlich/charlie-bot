@@ -13,6 +13,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::proc_identity;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -2439,7 +2440,7 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
   let worker = h.base.create_task("worker", Some(&parent.id), TaskProfile::Worker, "Worker").await;
   let process_guard = ProcessGroupGuard::new();
   let mut command = Command::new("/bin/sleep");
-  command.arg("60").process_group(0);
+  command.arg("60").env(CHARLIEBOT_HOME_ENV, h.base._home.path()).process_group(0);
   let mut process = command.spawn().unwrap();
   let pid = process.id();
   process_guard.track(pid);
@@ -2484,7 +2485,7 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
 
 /// A running copy of the system sleep binary named `name`, whose `/proc/<pid>/exe` file name is `name`. The fake
 /// session cgroup lists its pid, and the close's browser sweep reads that list.
-fn sleep_stub(directory: &Path, name: &str) -> (std::process::Child, std::path::PathBuf) {
+fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (std::process::Child, std::path::PathBuf) {
   let source = ["/bin/sleep", "/usr/bin/sleep"]
     .iter()
     .find(|path| Path::new(path).is_file())
@@ -2492,7 +2493,7 @@ fn sleep_stub(directory: &Path, name: &str) -> (std::process::Child, std::path::
     .to_owned();
   let binary = directory.join(name);
   charliebot_shell_harness::copy_file(Path::new(source), &binary);
-  let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300"));
+  let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home));
   (child, binary)
 }
 
@@ -2509,8 +2510,8 @@ async fn closing_a_task_starts_the_session_browser_sweep() {
   let slice = charliebot_core::cgroup::agents_slice_dir(&base);
   let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, &manager.id);
   fs::create_dir_all(&cgroup).unwrap();
-  let (mut browser, _) = sleep_stub(directory.path(), "chrome");
-  let (mut bystander, _) = sleep_stub(directory.path(), "sleeper");
+  let (mut browser, _) = sleep_stub(directory.path(), "chrome", h.base._home.path());
+  let (mut bystander, _) = sleep_stub(directory.path(), "sleeper", h.base._home.path());
   fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id())).unwrap();
 
   {
@@ -2547,7 +2548,9 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, &worker.id);
   let _remove_cgroup = RemoveSessionCgroup { base: base.clone(), session_id: worker.id.clone() };
   fs::create_dir(&cgroup).expect("the agents slice creates the worker's session cgroup");
-  let mut detached = charliebot_shell_harness::spawn(Command::new("sleep").arg("300").process_group(0));
+  let mut detached = charliebot_shell_harness::spawn(
+    Command::new("sleep").arg("300").env(CHARLIEBOT_HOME_ENV, h.base._home.path()).process_group(0),
+  );
   fs::write(cgroup.join("cgroup.procs"), format!("{}\n", detached.id())).unwrap();
   let before = fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
   assert!(
@@ -2584,7 +2587,7 @@ async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the
   fs::create_dir_all(&cgroup).unwrap();
   let procs = cgroup.join("cgroup.procs");
   // The fake cgroup keeps listing this process after the stop signals it, so the stop cannot empty the cgroup.
-  let (mut stuck, _) = sleep_stub(directory.path(), "sleeper");
+  let (mut stuck, _) = sleep_stub(directory.path(), "sleeper", h.base._home.path());
   fs::write(&procs, format!("{}\n", stuck.id())).unwrap();
   let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
 

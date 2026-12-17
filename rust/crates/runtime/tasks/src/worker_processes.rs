@@ -1,15 +1,19 @@
 //! The process stop of a cancelled worker: after its runs stop, the worker's session cgroup is emptied, and the cancel's
 //! outcome reports what that stop ended.
 
+use std::path::Path;
+
 use charliebot_core::cgroup::{end_session_processes, session_cgroup_base_dir};
 use charliebot_store::{StoreError, StoreResult};
 
 /// End every process left in the worker's session cgroup on the blocking pool, and return how many it signalled. A
-/// cgroup that it cannot empty is an error that names the cgroup and the pids left.
-pub(crate) async fn end_worker_processes(session_id: &str) -> StoreResult<usize> {
+/// process that another home owns is left running. A cgroup that it cannot empty is an error that names the cgroup and
+/// the pids left.
+pub(crate) async fn end_worker_processes(session_id: &str, home: &Path) -> StoreResult<usize> {
   let base_dir = session_cgroup_base_dir();
   let owned_session = session_id.to_string();
-  tokio::task::spawn_blocking(move || end_session_processes(&base_dir, &owned_session))
+  let owned_home = home.to_path_buf();
+  tokio::task::spawn_blocking(move || end_session_processes(&base_dir, &owned_session, &owned_home))
     .await
     .map_err(|error| StoreError::new(format!("ending the processes of session {session_id} failed: {error}")))?
     .map_err(|error| StoreError::new(error.to_string()))

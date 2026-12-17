@@ -22,7 +22,7 @@ use charliebot_core::run_token;
 use charliebot_core::text_repr::{self, JsonStyle};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
-use nix::unistd::{Pid, getpgid};
+use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -43,6 +43,7 @@ pub use crate::run_facts::RunFacts;
 use crate::run_facts::{CachedRunFacts, RunFactsMemo};
 use crate::run_logs;
 pub use crate::run_record::{RunRecord, SequenceRef};
+use crate::run_stop_target::{StopTarget, stop_target, validate_stop_identity};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 pub use charliebot_core::run_kind::RunKind;
 
@@ -1346,7 +1347,12 @@ impl Store {
     let pid = run.pid.expect("a launched run has a pid");
     let raw_pid = i32::try_from(pid).map_err(|error| StoreError::new(error.to_string()))?;
     let process_group = Pid::from_raw(raw_pid);
-    let mut exited = !validate_stop_identity(run)?;
+    let home = &self.cfg.charliebot_home;
+    let mut exited = match stop_target(run, home)? {
+      StopTarget::Signal => false,
+      StopTarget::Exited => true,
+      StopTarget::Left => return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None }),
+    };
     if !exited {
       match killpg(process_group, Signal::SIGTERM) {
         Ok(()) => exited = wait_for_exit(pid, STOP_EXIT_WAIT).await,
@@ -1357,14 +1363,18 @@ impl Store {
       }
     }
     if !exited {
-      exited = !validate_stop_identity(run)?;
-      if !exited {
-        match killpg(process_group, Signal::SIGKILL) {
-          Ok(()) => exited = wait_for_exit(pid, STOP_KILL_EXIT_WAIT).await,
-          Err(Errno::ESRCH) => exited = !validate_stop_identity(run)?,
-          Err(error) => {
-            return Err(StoreError::new(format!("signalling run {} with SIGKILL failed: {error}", run.id)));
-          }
+      exited = match stop_target(run, home)? {
+        StopTarget::Signal => false,
+        StopTarget::Exited => true,
+        StopTarget::Left => return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome: None }),
+      };
+    }
+    if !exited {
+      match killpg(process_group, Signal::SIGKILL) {
+        Ok(()) => exited = wait_for_exit(pid, STOP_KILL_EXIT_WAIT).await,
+        Err(Errno::ESRCH) => exited = !validate_stop_identity(run)?,
+        Err(error) => {
+          return Err(StoreError::new(format!("signalling run {} with SIGKILL failed: {error}", run.id)));
         }
       }
     }
@@ -1476,44 +1486,6 @@ pub fn stop_requested_in_events<T: AsRef<ChatEvent>>(events: &[T], run_id: &str,
       && request_id
         .is_none_or(|request_id| event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id))
   })
-}
-
-fn validate_stop_identity(run: &RunRecord) -> StoreResult<bool> {
-  let pid = run.pid.expect("a launched run has a pid");
-  let Some(stat) = proc_identity::read_pid_stat(pid) else { return Ok(false) };
-  if stat.state == "Z" {
-    return Ok(false);
-  }
-  if run.pid_start.as_deref() != Some(stat.pid_start.as_str()) {
-    return Err(StoreError::conflict(vec![format!(
-      "run {} process identity mismatch: recorded pid_start {:?}, /proc/{pid} reports {:?}",
-      run.id, run.pid_start, stat.pid_start
-    )]));
-  }
-  let started_at = run.started_at.ok_or_else(|| {
-    StoreError::conflict(vec![format!("run {} has no usable started_at for identity validation", run.id)])
-  })?;
-  let boot = proc_identity::read_host_boot_time().map_err(|error| StoreError::new(error.to_string()))?;
-  if started_at.into_inner() <= boot {
-    return Err(StoreError::conflict(vec![format!(
-      "run {} started_at predates the current host boot; recorded identity is stale",
-      run.id
-    )]));
-  }
-  let raw_pid = i32::try_from(pid).map_err(|error| StoreError::new(error.to_string()))?;
-  let process_group = match getpgid(Some(Pid::from_raw(raw_pid))) {
-    Ok(process_group) => process_group,
-    Err(Errno::ESRCH) => return Ok(false),
-    Err(error) => return Err(StoreError::new(format!("reading run {} process group failed: {error}", run.id))),
-  };
-  if process_group.as_raw() != raw_pid {
-    return Err(StoreError::conflict(vec![format!(
-      "run {} process group mismatch: run pid {pid}, process group id {}",
-      run.id,
-      process_group.as_raw()
-    )]));
-  }
-  Ok(true)
 }
 
 async fn wait_for_exit(pid: u32, timeout: Duration) -> bool {

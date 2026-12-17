@@ -61,6 +61,7 @@ pub mod run_identity;
 pub mod run_logs;
 mod run_record;
 pub mod run_records;
+mod run_stop_target;
 mod session_events;
 pub mod session_fork;
 pub mod session_history;

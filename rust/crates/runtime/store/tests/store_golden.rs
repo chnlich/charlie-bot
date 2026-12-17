@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
@@ -1185,7 +1186,7 @@ async fn stop_checks_process_identity_and_reconciles_after_the_fact_is_durable()
     && event["run_id"].as_str() == Some("run-mismatch")));
   assert_ne!(actual_start, "forged-start");
 
-  let mut reconciled = isolated_sleep("30");
+  let mut reconciled = isolated_sleep(root.path(), "30");
   let pid = reconciled.pid;
   let pid_start = reconciled.pid_start.clone();
   register_process_run(&store, "run-reconcile", pid, &pid_start).await;
@@ -1268,7 +1269,7 @@ async fn stopped_run_keeps_its_null_exit_code_after_a_late_process_finish() {
 async fn stop_escalates_to_sigkill_when_the_process_ignores_sigterm() {
   let root = tempfile::tempdir().unwrap();
   let store = make_store(root.path());
-  let mut process = isolated_shell("trap '' TERM; exec sleep 30");
+  let mut process = isolated_shell(root.path(), "trap '' TERM; exec sleep 30");
   let pid = process.pid;
   let pid_start = process.pid_start.clone();
   let guard = store.control_lock().await;
@@ -1303,6 +1304,75 @@ async fn stop_refuses_a_process_that_is_not_its_own_group_leader() {
   let result = store.request_stop(RUN_SESSION_ID, "run-wrong-group", "stop-wrong-group").await;
   assert!(result.is_err(), "a process outside its own process group must not be signalled");
   assert!(process.try_wait().is_none());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_user_stop_leaves_a_process_of_another_home_running() {
+  let root = tempfile::tempdir().unwrap();
+  let other_home = tempfile::tempdir().unwrap();
+  let store = make_store(root.path());
+  let mut process = isolated_sleep(other_home.path(), "30");
+  let pid = process.pid;
+  let pid_start = process.pid_start.clone();
+  let guard = store.control_lock().await;
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-other-home", pid, &pid_start), None)
+    .await
+    .unwrap();
+  drop(guard);
+
+  let result = store.request_stop(RUN_SESSION_ID, "run-other-home", "stop-other-home").await.unwrap();
+  assert_eq!(result.outcome, None);
+  assert!(process.try_wait().is_none(), "a process of another home must stay running");
+  let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
+  assert_eq!(terminal_outcome(&events, "run-other-home").unwrap(), None);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_user_stop_does_not_escalate_to_sigkill_on_a_process_of_another_home() {
+  let root = tempfile::tempdir().unwrap();
+  let other_home = tempfile::tempdir().unwrap();
+  let store = make_store(root.path());
+  let mut process = isolated_shell(other_home.path(), "trap '' TERM; exec sleep 30");
+  let pid = process.pid;
+  let pid_start = process.pid_start.clone();
+  let guard = store.control_lock().await;
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-other-home-term", pid, &pid_start), None)
+    .await
+    .unwrap();
+  drop(guard);
+
+  let result = store.request_stop(RUN_SESSION_ID, "run-other-home-term", "stop-other-home-term").await.unwrap();
+  assert_eq!(result.outcome, None);
+  assert!(process.try_wait().is_none(), "a process of another home must stay running");
+  let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
+  assert_eq!(terminal_outcome(&events, "run-other-home-term").unwrap(), None);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_user_stop_ends_a_run_whose_environment_names_its_home_through_a_symlink() {
+  let root = tempfile::tempdir().unwrap();
+  let links = tempfile::tempdir().unwrap();
+  let link = links.path().join("home");
+  std::os::unix::fs::symlink(root.path(), &link).unwrap();
+  let store = make_store(root.path());
+  let mut process = isolated_sleep(&link, "30");
+  let pid = process.pid;
+  let pid_start = process.pid_start.clone();
+  let guard = store.control_lock().await;
+  store
+    .register_run_locked(&guard, RUN_SESSION_ID, launched_process_run("run-symlink-home", pid, &pid_start), None)
+    .await
+    .unwrap();
+  drop(guard);
+
+  let result = store.request_stop(RUN_SESSION_ID, "run-symlink-home", "stop-symlink-home").await.unwrap();
+  assert_eq!(result.outcome, Some(RunOutcomeKind::Interrupted));
+  assert!(process.try_wait().is_some());
 }
 
 #[tokio::test]
@@ -1637,9 +1707,10 @@ struct GuardedProcess {
 }
 
 impl GuardedProcess {
-  fn isolated(command: &str, args: &[&str]) -> Self {
+  /// A process of its own group that names `home` as its CharlieBot home, so the store under `home` may stop it.
+  fn isolated(home: &Path, command: &str, args: &[&str]) -> Self {
     let mut command = Command::new(command);
-    command.args(args).process_group(0);
+    command.args(args).env(CHARLIEBOT_HOME_ENV, home).process_group(0);
     Self::spawn(command)
   }
 
@@ -1674,12 +1745,12 @@ impl Drop for GuardedProcess {
   }
 }
 
-fn isolated_sleep(seconds: &str) -> GuardedProcess {
-  GuardedProcess::isolated("sleep", &[seconds])
+fn isolated_sleep(home: &Path, seconds: &str) -> GuardedProcess {
+  GuardedProcess::isolated(home, "sleep", &[seconds])
 }
 
-fn isolated_shell(script: &str) -> GuardedProcess {
-  GuardedProcess::isolated("sh", &["-c", script])
+fn isolated_shell(home: &Path, script: &str) -> GuardedProcess {
+  GuardedProcess::isolated(home, "sh", &["-c", script])
 }
 
 fn ordinary_sleep(seconds: &str) -> GuardedProcess {
@@ -2860,7 +2931,7 @@ fn message_aggregator_keeps_plain_tool_row_frames() {
 }
 
 /// A running copy of the system sleep binary named `name`, whose `/proc/<pid>/exe` file name is `name`.
-fn sleep_stub(directory: &Path, name: &str) -> (Child, PathBuf) {
+fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (Child, PathBuf) {
   let source = ["/bin/sleep", "/usr/bin/sleep"]
     .iter()
     .find(|path| Path::new(path).is_file())
@@ -2868,7 +2939,7 @@ fn sleep_stub(directory: &Path, name: &str) -> (Child, PathBuf) {
     .to_owned();
   let binary = directory.join(name);
   charliebot_shell_harness::copy_file(Path::new(source), &binary);
-  let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300"));
+  let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home));
   (child, binary)
 }
 
@@ -2885,8 +2956,8 @@ async fn delete_session_permanently_ends_the_session_browsers_before_the_cgroup_
   let slice = charliebot_core::cgroup::agents_slice_dir(&base);
   let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, SESSION_ID);
   fs::create_dir_all(&cgroup).unwrap();
-  let (mut browser, _) = sleep_stub(root.path(), "chrome");
-  let (mut bystander, _) = sleep_stub(root.path(), "sleeper");
+  let (mut browser, _) = sleep_stub(root.path(), "chrome", &home);
+  let (mut bystander, _) = sleep_stub(root.path(), "sleeper", &home);
   fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id())).unwrap();
 
   {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::transport::kill::GroupOwner;
 use futures_util::future::BoxFuture;
 use std::fs;
 use std::io::Write;
@@ -468,7 +469,9 @@ async fn a_serve_turn_is_not_finished_when_the_pinned_process_identity_is_stale(
   let identity =
     ProcessIdentity { pid: std::process::id(), pid_start: Some("stale-start-tick".to_string()) };
 
-  assert!(terminate_silent_turn(&identity, || true, Some(&serve)).await.is_err());
+  assert!(
+    terminate_silent_turn(&identity, GroupOwner::Spawned, || true, Some(&serve)).await.is_err()
+  );
   assert_eq!(finishes.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -481,10 +484,17 @@ async fn a_completed_serve_turn_wins_a_silence_judgment() {
   let serve = Arc::new(TestServeTransport(Arc::clone(&finishes)));
   let identity = ProcessIdentity { pid: std::process::id(), pid_start: None };
 
-  let (result, silence_message) =
-    supervise_serve_turn(async { "finished" }, watch, identity, serve, || true, || false)
-      .await
-      .unwrap();
+  let (result, silence_message) = supervise_serve_turn(
+    async { "finished" },
+    watch,
+    identity,
+    GroupOwner::Spawned,
+    serve,
+    || true,
+    || false,
+  )
+  .await
+  .unwrap();
 
   assert_eq!(result, "finished");
   assert_eq!(silence_message, None);
@@ -520,8 +530,14 @@ async fn a_silent_process_ignoring_sigterm_is_killed_after_five_seconds() {
   .unwrap();
   let identity = super::super::identity::pin_process_identity(child.id());
   let started = Instant::now();
-  let ended =
-    terminate_silent_turn(&identity, || child.try_wait().unwrap().is_none(), None).await.unwrap();
+  let ended = terminate_silent_turn(
+    &identity,
+    GroupOwner::Spawned,
+    || child.try_wait().unwrap().is_none(),
+    None,
+  )
+  .await
+  .unwrap();
 
   assert!(ended);
   assert!(started.elapsed() >= super::super::kill::KILL_ESCALATION_GRACE);
@@ -576,6 +592,7 @@ async fn a_serve_timeout_finishes_its_turn_and_kills_only_the_private_relay_grou
     run,
     watch,
     identity,
+    GroupOwner::Spawned,
     serve,
     move || child_for_probe.lock().unwrap().try_wait().unwrap().is_none(),
     || false,

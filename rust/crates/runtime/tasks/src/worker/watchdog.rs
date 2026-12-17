@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use charliebot_agents::transport::identity::ProcessIdentity;
+use charliebot_agents::transport::kill::GroupOwner;
 use charliebot_agents::transport::silence::{self, SilenceWatch, SilentTurnError};
 
 use crate::run_support::resumed_turn_watch;
@@ -94,7 +95,15 @@ impl Worker {
     };
     let serve =
       self.backend_option.as_ref().and_then(|option| self.features.hooks.serve_transport(&option.backend_type));
-    if silence::terminate_confirmed_silent_turn(&message, &identity, is_alive, serve.as_deref()).await? {
+    if silence::terminate_confirmed_silent_turn(
+      &message,
+      &identity,
+      GroupOwner::Record(&self.cfg.charliebot_home),
+      is_alive,
+      serve.as_deref(),
+    )
+    .await?
+    {
       anyhow::bail!(SilentTurnError(message));
     }
     Ok(())

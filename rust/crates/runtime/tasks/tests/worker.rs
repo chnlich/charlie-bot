@@ -39,6 +39,7 @@ use charliebot_backends::drivers::codex;
 use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types as ET;
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
@@ -973,6 +974,7 @@ async fn reattach_live_pool_run(
   let mut live = Command::new("/bin/sleep")
     .arg(HOLD_SECONDS.to_string())
     .env("CLAUDE_CONFIG_DIR", root.claude(process_login))
+    .env(CHARLIEBOT_HOME_ENV, root.home())
     .process_group(0)
     .spawn()?;
   setup.guard.track(live.id());
@@ -1437,6 +1439,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let agent_script = format!("printf '%s\\n' '{result_line}' >> '{}'; exec sleep {HOLD_SECONDS}", raw_log.display());
   let agent = Command::new("/bin/sh")
     .args(["-c", &agent_script])
+    .env(CHARLIEBOT_HOME_ENV, root.home())
     .process_group(0)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
@@ -1493,7 +1496,11 @@ async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyho
   let raw_path = data.join(RAW_LOG_NAME);
   fs::write(&raw_path, [])?;
   let _limit = charliebot_agents::transport::silence::test_silence_limit(&raw_path, Duration::from_millis(150))?;
-  let child = Command::new("/bin/sleep").arg(HOLD_SECONDS.to_string()).process_group(0).spawn()?;
+  let child = Command::new("/bin/sleep")
+    .arg(HOLD_SECONDS.to_string())
+    .env(CHARLIEBOT_HOME_ENV, root.home())
+    .process_group(0)
+    .spawn()?;
   let pid = child.id();
   setup.guard.track(pid);
   let child = Arc::new(Mutex::new(child));

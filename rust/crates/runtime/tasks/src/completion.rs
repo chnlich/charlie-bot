@@ -1,7 +1,7 @@
 //! Task close, cancel, reopen, acknowledgement, and completion evidence.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use charliebot_core::event_types;
@@ -1130,7 +1130,7 @@ impl TaskCompletion {
       actor,
     });
     let close_event = self.store().append_control_fact(guard, session_id, close_event).await?;
-    Self::spawn_session_browser_sweep(session_id);
+    Self::spawn_session_browser_sweep(session_id, self.store().config().charliebot_home.clone());
     let report_outcome = sequence_outcome.unwrap_or(outcome);
     let (report, report_created) = self
       .dispatcher()?
@@ -1151,10 +1151,10 @@ impl TaskCompletion {
 
   /// End the closed session's browsers without waiting for them: the close returns while the sweep runs on the
   /// blocking pool, and the sweep logs `session_browsers_ended` with its count.
-  fn spawn_session_browser_sweep(session_id: &str) {
+  fn spawn_session_browser_sweep(session_id: &str, home: PathBuf) {
     let base_dir = charliebot_core::cgroup::session_cgroup_base_dir();
     let session_id = session_id.to_string();
-    tokio::task::spawn_blocking(move || charliebot_core::cgroup::end_session_browsers(&base_dir, &session_id));
+    tokio::task::spawn_blocking(move || charliebot_core::cgroup::end_session_browsers(&base_dir, &session_id, &home));
   }
 
   /// Cancel an open task, stopping non-terminal runs when the target is a worker.
@@ -1364,7 +1364,8 @@ impl TaskCompletion {
       }
     }
     // The runs are stopped; the session cgroup's remaining processes are the ones a run stop cannot reach.
-    let stopped_processes = worker_processes::end_worker_processes(session_id).await;
+    let stopped_processes =
+      worker_processes::end_worker_processes(session_id, &self.store().config().charliebot_home).await;
     // The stopped runs are read before the close is announced, so a read failure is answered with the close.
     let stopped_runs = match self.cancellation_stop_results(session_id, &stop_request_id) {
       Ok(runs) => json!(runs),

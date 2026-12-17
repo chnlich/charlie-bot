@@ -586,9 +586,10 @@ ensure_cli() {
   ln -sfn -- "../improve-sandbox-$commit" "$commit_bin/improve-sandbox"
   ln -sfn -- "../mock-home-$commit" "$commit_bin/mock-home"
   # The round's gh shim and the scanner it runs come from this commit, so a round checks its writes with the code of
-  # the CLI it runs. The kit, the dev/ and scripts/release/ trees of this commit, is the code the round reads and runs,
-  # and the skills, the skills/ tree of this commit, are the rule text it reads. Each part is copied once per commit, and
-  # a part that the bin holds stays as it is: a later round cannot change a copy that a live round runs.
+  # the CLI it runs. The kit, the dev/ and scripts/release/ trees and scripts/home-paths.sh of this commit, is the
+  # code the round reads and runs, and the skills, the skills/ tree of this commit, are the rule text it reads. Each
+  # part is copied once per commit, and a part that the bin holds stays as it is: a later round cannot change a copy
+  # that a live round runs.
   install_commit_bin "$commit" "$commit_bin" "$(cat -- "$LAUNCH_DIR/origin")"
   prune_commit_entries "$commit"
   flock -u "$lock_fd"

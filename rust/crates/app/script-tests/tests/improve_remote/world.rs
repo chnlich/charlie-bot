@@ -1063,6 +1063,12 @@ impl World {
       let entry = entry.expect("a release script entry");
       harness::copy_file(&entry.path(), &release.join(entry.file_name()));
     }
+    // The kit carries scripts/home-paths.sh beside scripts/release/, which trial.sh sources, and the runner installs it
+    // from the commit too.
+    harness::copy_file(
+      &harness::repo_root().join("scripts/home-paths.sh"),
+      &sandbox.root().join("repo/scripts/home-paths.sh"),
+    );
     let local_home = sandbox.dir("local");
     let remote_home = sandbox.dir("remote");
     // The round's browser is the pinned build's Chrome under the runner's home, which the start check runs once.

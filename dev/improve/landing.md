@@ -376,8 +376,10 @@ A file that a later round needs belongs in the evidence directory, since the rou
 Each review's scratch directory sits under one of those `TMPDIR` directories.
 The kept review record (Step 6) lives in the evidence directory, which this removal never touches.
 
-The kit is the set of `dev/improve/` documents and scripts that this protocol names, the `dev/` scripts that those scripts source, and the `scripts/release/` trial that a serve side runs.
-The round reads and runs the kit from `$IMPROVE_KIT_DIR`, which holds the `dev/` and `scripts/release/` trees of the revision that the runner names in `IMPROVE_KIT_REVISION`.
+The kit is the `dev/` and `scripts/release/` trees of the revision, plus `scripts/home-paths.sh`, which the `scripts/release/` trial sources.
+The `dev/improve/` documents and scripts that this protocol names, and the `scripts/release/` trial that a serve side runs, lie within it.
+Every file that a kit script sources lies within it too: `dev/improve/kit-closure.sh` checks that, and the commit-bin test fails on a source that the export lacks.
+The round reads and runs the kit from `$IMPROVE_KIT_DIR`, which holds the `dev/` and `scripts/release/` trees and `scripts/home-paths.sh` of the revision that the runner names in `IMPROVE_KIT_REVISION`.
 That revision is the one that the round's charliebot is built from, and the runner refuses a round whose kit and charliebot differ.
 The clone is not the kit's source: the clone holds the round's own edits, so every `dev/improve/` path that the round reads or runs means its copy under `$IMPROVE_KIT_DIR`.
 Step 9 names the kit revision.

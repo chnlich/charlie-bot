@@ -1756,11 +1756,11 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
       "the switch reloaded units: {}",
       world.report(&run)
     );
-    assert!(
-      !world.user_units().join("charliebot-agents.slice").exists(),
-      "the switch installed units: {}",
-      world.report(&run)
-    );
+    let installed = fs::read_to_string(world.user_units().join("charliebot-agents.slice"))
+      .expect("the seeded unit");
+    let old_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice"))
+      .expect("the old unit");
+    assert_eq!(installed, old_text, "the switch installed units: {}", world.report(&run));
   }
   if let Some(pid) = controller {
     let status = if case == "improve-loop-stopped" { "stopped" } else { "running" };
@@ -2286,6 +2286,69 @@ fn test_a_switch_to_a_release_whose_checkout_predates_the_slice_install_owner_in
   let target_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice"))
     .expect("the target's unit file");
   assert_eq!(installed, target_text, "{}", world.report(&run));
+}
+
+/// The agents slice the user manager runs: the installed copy that the switch's unit install writes.
+fn installed_slice_text(world: &World) -> String {
+  fs::read_to_string(world.user_units().join("charliebot-agents.slice"))
+    .expect("the installed unit")
+}
+
+/// The agents slice that `rev` ships, read from the runtime clone's history.
+fn slice_at(world: &World, rev: &str) -> String {
+  world.git(&world.clone, &["show", &format!("{rev}:scripts/systemd/charliebot-agents.slice")])
+}
+
+fn cpu_weight_of(text: &str) -> &str {
+  text.lines().find_map(|line| line.strip_prefix("CPUWeight=")).expect("a CPUWeight line")
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_carries_a_cpu_weight_change_forward_and_back() {
+  let mut world = World::new();
+  // The serving release's agents slice says 20; the target's says 100.
+  world.retarget_cpu_weight(100);
+  let old = world.old_sha.clone();
+  let target = world.new_sha.clone();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+
+  let run = world.switch(&["rust", &target]);
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(world.serves_release(&target), "the target release does not serve");
+  let installed = installed_slice_text(&world);
+  assert_eq!(installed.trim_end(), slice_at(&world, &target).trim_end(), "{}", world.report(&run));
+  assert_eq!(cpu_weight_of(&installed), "100");
+
+  let run = world.switch(&["rust", &old]);
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(world.serves_release(&old), "the old release does not serve");
+  let installed = installed_slice_text(&world);
+  assert_eq!(installed.trim_end(), slice_at(&world, &old).trim_end(), "{}", world.report(&run));
+  assert_eq!(cpu_weight_of(&installed), "20");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_preflight_refuses_a_live_cpu_weight_that_the_installed_unit_does_not_name() {
+  let mut world = World::new();
+  world.retarget_cpu_weight(100);
+  let target = world.new_sha.clone();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  // The live weight is the target's 100, which the installed unit (20) does not name. A check against the target's
+  // file would pass it and stop the old server; the installed file refuses it before the stop.
+  world.env.insert("SYSTEMCTL_CPU_WEIGHT".to_string(), "100".to_string());
+  let installed_before = installed_slice_text(&world);
+
+  let run = world.switch(&["rust", &target]);
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  let output = format!("{}{}", run.stdout, run.stderr);
+  assert!(output.contains("CPUWeight is '100', unit file says '20'"), "{}", world.report(&run));
+  world.assert_untouched();
+  assert_eq!(installed_slice_text(&world), installed_before, "{}", world.report(&run));
+  world.assert_live_running();
 }
 
 // ---- a pane's shell, whose one child is a stand-in server ----------------------------------------------

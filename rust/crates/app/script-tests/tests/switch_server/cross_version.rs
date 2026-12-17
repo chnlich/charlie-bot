@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::delegation::SPAWN_ERROR;
 use super::world::{World, install_release, replace_charliebot, write_behavior};
+use super::{cpu_weight_of, installed_slice_text, slice_at};
 
 #[test]
 #[ignore = "integration"]
@@ -218,6 +219,12 @@ fn adopt_real_scripts(world: &mut World, rev: &str) -> String {
     &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", rev],
   );
   let sha = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  // The installed agents slice is this revision's unit file, as a host running that release has it.
+  fs::copy(
+    world.clone.join("scripts/systemd/charliebot-agents.slice"),
+    world.user_units().join("charliebot-agents.slice"),
+  )
+  .unwrap();
   let release = world.releases.join(&sha);
   install_release(&world.releases, &sha);
   if rev == E2FE661EA {
@@ -287,6 +294,10 @@ fn real_e2fe661ea_clone_switches_forward_by_the_target_tree() {
   assert!(world.serves_release(&target), "{}", world.report(&run));
   assert_eq!(clone_head(&world), target);
   assert_ne!(target, old);
+  // The serving release says 100 and the target says 20: the forward switch installs the target's weight.
+  assert_eq!(cpu_weight_of(&slice_at(&world, &old)), "100");
+  assert_eq!(cpu_weight_of(&slice_at(&world, &target)), "20");
+  assert_eq!(cpu_weight_of(&installed_slice_text(&world)), "20", "{}", world.report(&run));
 }
 
 #[test]
@@ -342,10 +353,18 @@ fn real_e2fe661ea_is_the_manual_switch_back_from_the_target_tree() {
   let target = world.new_sha.clone();
   let forward = switch_from_runtime_entry(&mut world, &target);
   assert_eq!(forward.code, 0, "{}", world.report(&forward));
+  assert_eq!(cpu_weight_of(&installed_slice_text(&world)), "20", "{}", world.report(&forward));
 
   let back = switch_from_runtime_entry(&mut world, &old);
 
   assert_eq!(back.code, 0, "{}", world.report(&back));
   assert!(world.serves_release(&old), "{}", world.report(&back));
   assert_eq!(clone_head(&world), old);
+  // The switch back installs the serving release's weight: 20 becomes 100 again.
+  assert_eq!(
+    cpu_weight_of(&installed_slice_text(&world)),
+    cpu_weight_of(&slice_at(&world, &old)),
+    "{}",
+    world.report(&back)
+  );
 }

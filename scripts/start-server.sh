@@ -7,7 +7,8 @@
 # Each server start has a timestamp-and-PID scope so earlier runs can keep their processes.
 # Before starting, the launcher checks the agents' slice against its unit file; a missing slice or a memory limit,
 # CPUWeight or IOWeight that differs stops the start visibly. --preflight checks the slice and creates a trial scope
-# without writing a server log.
+# without writing a server log. --preflight --installed-units DIR checks the CPUWeight against the installed unit file
+# in DIR instead, for a switch that checks before it installs this tree's units.
 set -uo pipefail
 
 # Resolve repo root from the script location — no absolute paths (shared repo).
@@ -15,6 +16,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/home-paths.sh"
 UNIT_DIR="$SCRIPT_DIR/systemd"
+# The directory --installed-units names. Empty compares CPUWeight with UNIT_DIR instead.
+INSTALLED_UNIT_DIR=""
 
 # Server and trial scopes use the same slice and swap limit so both starts test the server's resource settings.
 run_in_scope() {
@@ -84,10 +87,26 @@ _systemd_bytes() {
   printf '%s' "$number"
 }
 
+# The CPUWeight the installed agents slice declares, read from the directory --installed-units named. A missing file or
+# weight stops the check: the installed copy is what the live slice must carry.
+_installed_cpu_weight() {
+  local unit="$1" file="$INSTALLED_UNIT_DIR/$1" raw
+  if [ ! -f "$file" ]; then
+    echo "preflight: $unit has no installed unit file at $file" >&2
+    return 1
+  fi
+  raw="$(_unit_setting "$file" CPUWeight)"
+  if ! [[ "$raw" =~ ^[0-9]+$ ]]; then
+    echo "preflight: installed unit file $file has no CPUWeight" >&2
+    return 1
+  fi
+  printf '%s' "$raw"
+}
+
 # Assert the agents' slice is active and carries exactly its unit file's limits. Prints every
 # difference and returns non-zero on any; a missing limit must stop the start, not be inferred.
 preflight_slices() {
-  local rc=0 unit file shown active key expected actual raw
+  local rc=0 unit file shown active key expected actual raw want
   for unit in charliebot-agents.slice; do
     file="$UNIT_DIR/$unit"
     if [ ! -f "$file" ]; then
@@ -133,7 +152,9 @@ preflight_slices() {
     # The weights compare as the memory limits do, except the unit file must declare them: a missing
     # weight is what keeps its controller out of the slice's cgroup.controllers, so it must stop the
     # start, not be inferred. The shown value is the manager's configured value, which it reports even
-    # while the controller cannot reach the slice (io below the user manager, for one).
+    # while the controller cannot reach the slice (io below the user manager, for one). With --installed-units,
+    # CPUWeight is compared with the installed file instead of this tree's: the switch checks before it installs
+    # this tree's units.
     for key in CPUWeight IOWeight; do
       raw="$(_unit_setting "$file" "$key")"
       if ! [[ "$raw" =~ ^[0-9]+$ ]]; then
@@ -141,9 +162,16 @@ preflight_slices() {
         rc=1
         continue
       fi
+      want="$raw"
+      if [ "$key" = CPUWeight ] && [ -n "$INSTALLED_UNIT_DIR" ]; then
+        if ! want="$(_installed_cpu_weight "$unit")"; then
+          rc=1
+          continue
+        fi
+      fi
       actual="$(printf '%s\n' "$shown" | sed -n "s/^$key=//p")"
-      if [ "$actual" != "$raw" ]; then
-        echo "preflight: $unit $key is '${actual:-missing}', unit file says '$raw';" \
+      if [ "$actual" != "$want" ]; then
+        echo "preflight: $unit $key is '${actual:-missing}', unit file says '$want';" \
           "bring the installed units to scripts/systemd with scripts/setup.sh" >&2
         rc=1
       fi
@@ -220,18 +248,25 @@ main() {
 
 # Sourcing the script exposes preflight_slices to the tests without starting anything.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  usage() {
+    echo "usage: start-server.sh [--preflight [--installed-units DIR]]" >&2
+    exit 1
+  }
   case "$#" in
     0) main ;;
     1)
-      [ "$1" = "--preflight" ] || {
-        echo "usage: start-server.sh [--preflight]" >&2
-        exit 1
-      }
+      [ "$1" = "--preflight" ] || usage
       main "$1"
       ;;
-    *)
-      echo "usage: start-server.sh [--preflight]" >&2
-      exit 1
+    3)
+      [ "$1" = "--preflight" ] && [ "$2" = "--installed-units" ] || usage
+      [ -d "$3" ] || {
+        echo "start-server.sh: --installed-units $3 is not a directory" >&2
+        exit 1
+      }
+      INSTALLED_UNIT_DIR="$3"
+      main "$1"
       ;;
+    *) usage ;;
   esac
 fi

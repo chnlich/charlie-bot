@@ -282,7 +282,7 @@ fn preflight_reads_a_unit_file_whose_last_line_has_no_newline() {
   let launcher = stash_launcher(&sandbox);
   let unit_file =
     launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
-  fs::write(&unit_file, "[Slice]\nMemoryMax=80%\nMemorySwapMax=0\nCPUWeight=100\nIOWeight=100")
+  fs::write(&unit_file, "[Slice]\nMemoryMax=80%\nMemorySwapMax=0\nCPUWeight=20\nIOWeight=100")
     .expect("write the unterminated unit file");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
@@ -350,7 +350,7 @@ fn preflight_rejects_a_cpu_weight_that_differs_from_its_unit_file() {
 
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("charliebot-agents.slice CPUWeight is '200', unit file says '100'"),
+    run.stderr.contains("charliebot-agents.slice CPUWeight is '200', unit file says '20'"),
     "{}",
     run.stderr
   );
@@ -382,7 +382,7 @@ fn preflight_rejects_a_unit_file_without_a_required_weight() {
   let launcher = stash_launcher(&sandbox);
   let unit_file =
     launcher.parent().expect("the scripts directory").join("systemd/charliebot-agents.slice");
-  replace_text(&unit_file, "CPUWeight=100\n", "");
+  replace_text(&unit_file, "CPUWeight=20\n", "");
   sandbox.install_systemd_stubs();
   let run = run_preflight(&launcher, &sandbox.env());
 
@@ -406,7 +406,7 @@ fn preflight_rejects_an_unset_live_weight() {
 
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("charliebot-agents.slice CPUWeight is '[not set]', unit file says '100'"),
+    run.stderr.contains("charliebot-agents.slice CPUWeight is '[not set]', unit file says '20'"),
     "{}",
     run.stderr
   );
@@ -499,6 +499,71 @@ fn launcher_preflight_exits_1_when_a_slice_limit_differs() {
 
 #[test]
 #[ignore = "integration"]
+fn launcher_preflight_checks_cpu_weight_against_the_installed_unit_file() {
+  let sandbox = Sandbox::new();
+  let launcher = stash_launcher(&sandbox);
+  sandbox.install_systemd_stubs();
+  // This tree's file says 20; the host installed 100 and runs 100, so the installed file is the reference.
+  let installed = installed_units(&sandbox, 100);
+  let mut env = sandbox.env();
+  env.insert("SYSTEMCTL_CPU_WEIGHT".to_string(), "100".to_string());
+  let log_dir = sandbox.root().join("logs");
+  let run = run_launcher_preflight_with(
+    &launcher,
+    &log_dir,
+    &env,
+    &["--installed-units", installed.to_str().expect("a utf-8 path")],
+  );
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(sandbox.scope_records().len(), 1);
+}
+
+#[test]
+#[ignore = "integration"]
+fn launcher_preflight_refuses_a_cpu_weight_that_only_this_tree_names() {
+  let sandbox = Sandbox::new();
+  let launcher = stash_launcher(&sandbox);
+  sandbox.install_systemd_stubs();
+  // The live 20 matches this tree's file, but the host installed 100: a weight changed by hand refuses.
+  let installed = installed_units(&sandbox, 100);
+  let mut env = sandbox.env();
+  env.insert("SYSTEMCTL_CPU_WEIGHT".to_string(), "20".to_string());
+  let log_dir = sandbox.root().join("logs");
+  let run = run_launcher_preflight_with(
+    &launcher,
+    &log_dir,
+    &env,
+    &["--installed-units", installed.to_str().expect("a utf-8 path")],
+  );
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stderr.contains("charliebot-agents.slice CPUWeight is '20', unit file says '100'"),
+    "{}",
+    run.stderr
+  );
+  assert!(sandbox.scope_records().is_empty());
+}
+
+#[test]
+#[ignore = "integration"]
+fn launcher_preflight_refuses_an_empty_installed_units_value() {
+  let sandbox = Sandbox::new();
+  let launcher = stash_launcher(&sandbox);
+  sandbox.install_systemd_stubs();
+  let log_dir = sandbox.root().join("logs");
+  // An empty value must refuse, not fall back to this tree's file.
+  let run =
+    run_launcher_preflight_with(&launcher, &log_dir, &sandbox.env(), &["--installed-units", ""]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("is not a directory"), "{}", run.stderr);
+  assert!(sandbox.scope_records().is_empty());
+}
+
+#[test]
+#[ignore = "integration"]
 fn launcher_rejects_an_unknown_argument_before_writing_a_server_log() {
   let sandbox = Sandbox::new();
   let launcher = harness::repo_root().join("scripts/start-server.sh");
@@ -510,7 +575,7 @@ fn launcher_rejects_an_unknown_argument_before_writing_a_server_log() {
   let run = harness::run(&mut command);
 
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(run.stderr.contains("usage: start-server.sh [--preflight]"));
+  assert!(run.stderr.contains("usage: start-server.sh [--preflight [--installed-units DIR]]"));
   assert!(!log_dir.exists());
 }
 
@@ -578,6 +643,11 @@ fn run_preflight(launcher: &Path, env: &Env) -> Run {
 }
 
 fn run_launcher_preflight(launcher: &Path, log_dir: &Path, env: &Env) -> Run {
+  run_launcher_preflight_with(launcher, log_dir, env, &[])
+}
+
+/// The launcher's `--preflight` with `flags` after it, such as `--installed-units DIR`.
+fn run_launcher_preflight_with(launcher: &Path, log_dir: &Path, env: &Env, flags: &[&str]) -> Run {
   let mut env = env.clone();
   env.insert(
     "XDG_RUNTIME_DIR".to_string(),
@@ -586,8 +656,16 @@ fn run_launcher_preflight(launcher: &Path, log_dir: &Path, env: &Env) -> Run {
   env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
   env.insert("CHARLIEBOT_LOG_DIR".to_string(), log_dir.display().to_string());
   let mut command = harness::command("bash", &env);
-  command.arg(launcher).arg("--preflight");
+  command.arg(launcher).arg("--preflight").args(flags);
   harness::run(&mut command)
+}
+
+/// A unit directory holding the agents slice that the user manager was installed with, its CPUWeight `weight`.
+fn installed_units(sandbox: &Sandbox, weight: u32) -> PathBuf {
+  let dir = sandbox.dir(&format!("installed-{weight}"));
+  fs::write(dir.join("charliebot-agents.slice"), format!("[Slice]\nCPUWeight={weight}\n"))
+    .expect("the installed agents slice");
+  dir
 }
 
 fn launcher_environment(sandbox: &Sandbox, releases: &Path) -> (Env, PathBuf) {

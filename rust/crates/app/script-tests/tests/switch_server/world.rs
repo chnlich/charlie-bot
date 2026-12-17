@@ -115,7 +115,7 @@ const SWITCH_SYSTEMCTL: &str = r#"case "$*" in
     echo "ActiveState=${SYSTEMCTL_ACTIVE_STATE:-active}"
     echo "MemoryMax=${SYSTEMCTL_MEMORY_MAX:-{memory_max}}"
     echo "MemorySwapMax=${SYSTEMCTL_MEMORY_SWAP_MAX:-0}"
-    echo "CPUWeight=${SYSTEMCTL_CPU_WEIGHT:-100}"
+    echo "CPUWeight=${SYSTEMCTL_CPU_WEIGHT:-$(sed -n 's/^CPUWeight=//p' '{installed_slice}')}"
     echo "IOWeight=${SYSTEMCTL_IO_WEIGHT:-100}"
     ;;
   *)
@@ -286,6 +286,10 @@ impl World {
     // text in the unit directory.
     let slice = clone.join("scripts/systemd/charliebot-agents.slice");
     let slice_text = fs::read_to_string(&slice).expect("the agents slice");
+    // The host's installed agents slice starts as the old release's unit file. A switch that installs the target's
+    // file replaces it, and the systemctl stub reports the CPU weight of the installed file.
+    fs::write(sandbox.dir("user-units").join("charliebot-agents.slice"), &slice_text)
+      .expect("the installed agents slice");
     fs::write(&slice, format!("{slice_text}# the new release's text\n"))
       .expect("the new agents slice");
     git(&git_vars, &clone, &["add", "rust", "scripts"]);
@@ -336,9 +340,12 @@ impl World {
     // The launcher's slice preflight and its systemd-run scope, without the host's user manager. The switch world's
     // systemctl also serves the daemon-reload the slice-unit install runs, and records it (see `reload_records`).
     sandbox.install_systemd_stubs();
+    let installed_slice = sandbox.dir("user-units").join("charliebot-agents.slice");
     sandbox.stub(
       "systemctl",
-      &SWITCH_SYSTEMCTL.replace("{memory_max}", &harness::memtotal_percent_bytes(80).to_string()),
+      &SWITCH_SYSTEMCTL
+        .replace("{memory_max}", &harness::memtotal_percent_bytes(80).to_string())
+        .replace("{installed_slice}", &installed_slice.display().to_string()),
     );
     // A healthy host for the weight-controller check: the agents slice carries every controller a switched-on
     // session-weight switch needs, io included, as it does once setup-io-share.sh has delegated io. The path mirrors
@@ -453,6 +460,32 @@ impl World {
   /// The directory the slice units install into, which the environment redirected into the sandbox.
   pub fn user_units(&self) -> PathBuf {
     self.sandbox.dir("user-units")
+  }
+
+  /// Makes the target a commit on the serving commit's scripts that differs only in the agents slice's CPUWeight,
+  /// set to `weight`. The target's release is installed under the new commit, and the clone returns to the serving one.
+  pub fn retarget_cpu_weight(&mut self, weight: u32) {
+    let slice = self.clone.join("scripts/systemd/charliebot-agents.slice");
+    self.git(&self.clone, &["checkout", "-q", self.new_sha.as_str()]);
+    let text = fs::read_to_string(&slice).expect("the target's agents slice");
+    let text: String = text
+      .lines()
+      .map(|line| {
+        if line.starts_with("CPUWeight=") {
+          format!("CPUWeight={weight}")
+        } else {
+          line.to_string()
+        }
+      })
+      .collect::<Vec<_>>()
+      .join("\n")
+      + "\n";
+    fs::write(&slice, text).expect("the retargeted agents slice");
+    self.git(&self.clone, &["commit", "-qam", "retarget the cpu weight"]);
+    let sha = self.git(&self.clone, &["rev-parse", "HEAD"]);
+    install_release(&self.releases, &sha);
+    self.git(&self.clone, &["checkout", "-q", self.old_sha.as_str()]);
+    self.new_sha = sha;
   }
 
   /// The agents slice's fake `cgroup.controllers`, rewritten.

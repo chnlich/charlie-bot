@@ -34,9 +34,13 @@
 // Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright,
 // then `chromium`, `chromium-browser` and `google-chrome`.
 //
+// The capture waits up to 60 s for the page's load event. LIVE_SHOT_LOAD_TIMEOUT_MS sets another limit in whole
+// milliseconds; a value that is not one exits 2 before Chrome starts.
+//
 // Failure: the message goes to stderr and the process exits 1, so the capture stage reports the failure. A refused
-// input profile names its error class, InputProfileRefused, with the size and both readings. A passing capture prints
-// the page's hover and pointer answers on stdout, one line per capture.
+// input profile names its error class, InputProfileRefused, with the size and both readings. A page whose load event
+// does not come in time names how long the capture waited and how many requests were still open. A passing capture
+// prints the page's hover and pointer answers on stdout, one line per capture.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -71,6 +75,12 @@ if (!key) {
   console.error('live-shot: CHARLIEBOT_ACCESS_KEY is not set');
   process.exit(1);
 }
+const loadTimeoutText = process.env.LIVE_SHOT_LOAD_TIMEOUT_MS ?? '60000';
+if (!/^[1-9][0-9]*$/.test(loadTimeoutText)) {
+  console.error(`live-shot: LIVE_SHOT_LOAD_TIMEOUT_MS is '${loadTimeoutText}', not a whole number of milliseconds`);
+  process.exit(2);
+}
+const LOAD_TIMEOUT_MS = Number(loadTimeoutText);
 
 function chromeBinary() {
   const candidates = [];
@@ -218,6 +228,16 @@ async function capture(browser, url) {
       statuses.set(message.params.loaderId, message.params.response.status);
     }
   });
+  // The requests the page started and has not yet finished or failed: a load timeout names how many are open.
+  const openRequests = new Set();
+  browser.cdp.on('Network.requestWillBeSent', (message) => {
+    if (message.sessionId === sessionId) openRequests.add(message.params.requestId);
+  });
+  const settledRequest = (message) => {
+    if (message.sessionId === sessionId) openRequests.delete(message.params.requestId);
+  };
+  browser.cdp.on('Network.loadingFinished', settledRequest);
+  browser.cdp.on('Network.loadingFailed', settledRequest);
   try {
     await page.send('Page.enable');
     await page.send('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -236,9 +256,14 @@ async function capture(browser, url) {
     await applyInputProfile(page.send, size);
     const { loaderId, errorText } = await page.send('Page.navigate', { url });
     if (errorText) throw new Error(`the navigation failed: ${errorText}`);
-    const deadline = Date.now() + 15000;
+    const started = Date.now();
     while (!loaded.has(loaderId)) {
-      if (Date.now() > deadline) throw new Error('the page never finished loading');
+      if (Date.now() - started > LOAD_TIMEOUT_MS) {
+        const waited = ((Date.now() - started) / 1000).toFixed(1);
+        const open = openRequests.size;
+        const noun = open === 1 ? 'request' : 'requests';
+        throw new Error(`the page never finished loading: waited ${waited} s, with ${open} ${noun} still open`);
+      }
       await sleep(50);
     }
     await sleep(1000);

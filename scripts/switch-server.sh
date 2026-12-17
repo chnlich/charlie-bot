@@ -1528,8 +1528,10 @@ dry_run_disk() {
 }
 
 # install_slice_units COMMIT: installs COMMIT's slice units through install-slice-units.sh, the one owner of the
-# install. The launcher's preflight compares the running slice with the release's unit files, so the installed copy
-# must be the new server's text before it starts. The target tree stays available while the clone moves.
+# install. The launcher's start, which runs after this install, compares the running slice with the unit files it
+# reads from its own tree, so the installed copy must be the new server's text before the new server starts. The
+# preflight before the stop reads the installed copy for CPUWeight only (see preflight). The target tree stays
+# available while the clone moves.
 install_slice_units() {
   "$SLICE_INSTALL" "$REPO_ROOT" "$1"
 }
@@ -1698,7 +1700,12 @@ preflight() {
   fi
   scan_home || fail "cannot read the run records in $HOME_DIR"
   [ -z "$BLOCKERS" ] || fail "a restart would lose live work: ${BLOCKERS//$'\n'/; }"
-  "$SCRIPT_DIR/start-server.sh" --preflight || fail "launcher preflight failed"
+  # The live CPUWeight must match the installed agents slice. A release's units stage installs the target's units before
+  # a switch, and this check runs before the switch installs them, so the target's file is not the reference here. The
+  # target's launcher still reads the rest of its slice (the other limits and the target's file) before the stop.
+  "$SCRIPT_DIR/start-server.sh" --preflight \
+    --installed-units "${CHARLIEBOT_SYSTEMD_USER_DIR:-$HOME/.config/systemd/user}" \
+    || fail "launcher preflight failed"
   weight_controller_check
   if [ -z "$PANE" ]; then
     PANE="$(pane_of_pid "$LISTENER")" || fail "no tmux pane runs the server on port $PORT; pass --pane"

@@ -28,7 +28,9 @@ use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_services::{FeatureContext, RuntimeHooks};
-use charliebot_store::metadata::{HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{
+  HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime,
+};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use serde_json::{Value, json};
@@ -64,7 +66,11 @@ fn lookback_seconds(range: &str) -> Option<i64> {
 }
 
 fn bucket_seconds(range: &str) -> i64 {
-  BUCKETS.iter().find(|(name, _)| *name == range).map(|(_, seconds)| *seconds).expect("the range is one of the three")
+  BUCKETS
+    .iter()
+    .find(|(name, _)| *name == range)
+    .map(|(_, seconds)| *seconds)
+    .expect("the range is one of the three")
 }
 
 /// The paths the trailing-slash redirect claims.
@@ -127,12 +133,17 @@ static LIVE_COUNT_MEMO: LazyLock<Mutex<Option<LiveCountMemo>>> = LazyLock::new(|
 /// archive set and the sidebar state still hold. A busy interval opening or closing, a probe storing a snapshot and a
 /// changed corpus each move the sidebar generation, and a metadata write moves the corpus generation. The hit still
 /// polls the sidebar state, because the periodic self-heal sweep is what catches an edit from outside the server.
-pub(crate) fn live_count(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> StoreResult<LiveCount> {
+pub(crate) fn live_count(
+  store: &Arc<Store>,
+  registry: &Arc<RuntimeHooks>,
+) -> StoreResult<LiveCount> {
   let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
   let archived = store.derived_archived_ids()?;
   let roots = store.subtree_roots_shared()?;
   let sidebar_generation = charliebot_store::sidebar_state::derived_generation();
-  if let Some(count) = memoized_live_count(store, registry, generation, &archived, &roots, sidebar_generation)? {
+  if let Some(count) =
+    memoized_live_count(store, registry, generation, &archived, &roots, sidebar_generation)?
+  {
     return Ok(count);
   }
   let mut listed = store.list_session_rows(Some(SessionStatus::Active), None, Some(false))?;
@@ -146,8 +157,11 @@ pub(crate) fn live_count(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> St
   )?;
   let mut count = LiveCount::default();
   for row in &listed {
-    let has_running_tasks =
-      derived.get(&row.id).and_then(|entry| entry.get(HAS_RUNNING_TASKS)).and_then(Value::as_bool).unwrap_or(false);
+    let has_running_tasks = derived
+      .get(&row.id)
+      .and_then(|entry| entry.get(HAS_RUNNING_TASKS))
+      .and_then(Value::as_bool)
+      .unwrap_or(false);
     if !has_running_tasks && store.busy_since(&row.id).is_none() {
       continue;
     }
@@ -161,17 +175,18 @@ pub(crate) fn live_count(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> St
   // that moved one therefore stores nothing: its overlays were read under the older generation. The next poll
   // rebuilds them under the newer one and stores them.
   if charliebot_store::sidebar_state::derived_generation() == sidebar_generation {
-    *LIVE_COUNT_MEMO.lock().expect("the live count memo mutex is not poisoned") = Some(LiveCountMemo {
-      store: Arc::downgrade(store),
-      registry: Arc::downgrade(registry),
-      generation,
-      archived,
-      sequence_roots: Arc::clone(&roots.sequence),
-      view_roots: Arc::clone(&roots.views),
-      sidebar_generation,
-      rows: listed,
-      count,
-    });
+    *LIVE_COUNT_MEMO.lock().expect("the live count memo mutex is not poisoned") =
+      Some(LiveCountMemo {
+        store: Arc::downgrade(store),
+        registry: Arc::downgrade(registry),
+        generation,
+        archived,
+        sequence_roots: Arc::clone(&roots.sequence),
+        view_roots: Arc::clone(&roots.views),
+        sidebar_generation,
+        rows: listed,
+        count,
+      });
   }
   Ok(count)
 }
@@ -206,7 +221,8 @@ fn memoized_live_count(
 /// Whether one active row appears in a sidebar tab. The Workspace tab lists the rows outside every owned subtree. A
 /// view's tab (the Threads tab for chat threads) lists that view's rows and their descendants.
 fn listed_in_a_tab(roots: &SharedSubtreeRoots, session_id: &str) -> bool {
-  roots.views.values().any(|members| members.contains_key(session_id)) || !roots.sequence.contains_key(session_id)
+  roots.views.values().any(|members| members.contains_key(session_id))
+    || !roots.sequence.contains_key(session_id)
 }
 
 /// One point of the series: the most sessions running at once inside `[at, at + bucket)`.
@@ -467,7 +483,12 @@ fn scan_records(memo: &mut Option<RecordsMemo>, store: &Store) -> StoreResult<Re
     return Ok((Arc::clone(&entry.records), entry.records_generation));
   }
   let records = Arc::new(list_all_run_records(store, USE_PARALLEL_RECORD_SCAN)?);
-  *memo = Some(RecordsMemo { sessions_dir, sessions_mtime, records_generation, records: Arc::clone(&records) });
+  *memo = Some(RecordsMemo {
+    sessions_dir,
+    sessions_mtime,
+    records_generation,
+    records: Arc::clone(&records),
+  });
   Ok((records, records_generation))
 }
 
@@ -477,7 +498,8 @@ fn scan_records(memo: &mut Option<RecordsMemo>, store: &Store) -> StoreResult<Re
 fn sessions_directory_mtime(sessions_dir: &Path) -> StoreResult<Option<SystemTime>> {
   match fs::metadata(sessions_dir) {
     Ok(metadata) => {
-      let modified = metadata.modified().map_err(|error| charliebot_store::path_error(sessions_dir, error))?;
+      let modified =
+        metadata.modified().map_err(|error| charliebot_store::path_error(sessions_dir, error))?;
       Ok(Some(modified))
     }
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -487,7 +509,11 @@ fn sessions_directory_mtime(sessions_dir: &Path) -> StoreResult<Option<SystemTim
 
 /// The series of one range, read from every run record, and the record generation the series was built from.
 #[cfg(test)]
-pub(crate) fn history_series(store: &Store, range: &'static str, now: UtcDateTime) -> StoreResult<(History, u64)> {
+pub(crate) fn history_series(
+  store: &Store,
+  range: &'static str,
+  now: UtcDateTime,
+) -> StoreResult<(History, u64)> {
   let (records, generation) = all_run_records(store)?;
   Ok((series_of(records.as_slice(), range, now), generation))
 }
@@ -497,7 +523,8 @@ pub(crate) fn history_series(store: &Store, range: &'static str, now: UtcDateTim
 /// Buckets stand on the Unix epoch's multiples of their width, so every instant inside one bucket reads one grid.
 fn bucket_end(at: OffsetDateTime, step: i64) -> OffsetDateTime {
   let unix = at.unix_timestamp();
-  OffsetDateTime::from_unix_timestamp(unix.div_euclid(step) * step + step).expect("a Unix instant is in range")
+  OffsetDateTime::from_unix_timestamp(unix.div_euclid(step) * step + step)
+    .expect("a Unix instant is in range")
 }
 
 /// The series of `records` for one range, ending at the bucket that holds `now`.
@@ -508,9 +535,10 @@ fn series_of(records: &[(String, RunRecord)], range: &'static str, now: UtcDateT
   let now = now.into_inner();
   let step = bucket_seconds(range);
   let to = bucket_end(now, step);
-  let first_record_at = records.iter().filter_map(|(_, record)| record.started_at).min().map(UtcDateTime::into_inner);
-  let from =
-    lookback_seconds(range).map_or_else(|| first_record_at.unwrap_or(to), |seconds| to - Duration::seconds(seconds));
+  let first_record_at =
+    records.iter().filter_map(|(_, record)| record.started_at).min().map(UtcDateTime::into_inner);
+  let from = lookback_seconds(range)
+    .map_or_else(|| first_record_at.unwrap_or(to), |seconds| to - Duration::seconds(seconds));
   let buckets = bucket_peaks(&merged_spans(records, now), from, to, step);
   let mut peak: Option<Peak> = None;
   for bucket in &buckets {
@@ -555,7 +583,11 @@ fn merged_spans(records: &[(String, RunRecord)], now: OffsetDateTime) -> Vec<Spa
   let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
   for span in spans {
     match merged.last_mut() {
-      Some(last) if last.session == span.session && last.manager == span.manager && span.start <= last.end => {
+      Some(last)
+        if last.session == span.session
+          && last.manager == span.manager
+          && span.start <= last.end =>
+      {
         last.end = last.end.max(span.end);
       }
       None | Some(_) => merged.push(span),
@@ -575,7 +607,12 @@ struct Bucket {
 /// Events at one instant apply ends before starts. A session counts once however many of its runs are open. The
 /// sweep counts sessions with any open run and sessions with an open manager turn. A point's workers are the
 /// difference.
-fn bucket_peaks(spans: &[Span], from: OffsetDateTime, to: OffsetDateTime, bucket_seconds: i64) -> Vec<Bucket> {
+fn bucket_peaks(
+  spans: &[Span],
+  from: OffsetDateTime,
+  to: OffsetDateTime,
+  bucket_seconds: i64,
+) -> Vec<Bucket> {
   let step = Duration::seconds(bucket_seconds);
   let span_nanos = (to - from).whole_nanoseconds();
   if span_nanos <= 0 {
@@ -603,7 +640,8 @@ fn bucket_peaks(spans: &[Span], from: OffsetDateTime, to: OffsetDateTime, bucket
   for _ in 0..count {
     let end = (start + step).min(to);
     // The carried state is a candidate at the bucket's start only when no event sits exactly there.
-    let mut best = (events.get(next).map(|event| event.0) != Some(start)).then_some((running, manager, start));
+    let mut best =
+      (events.get(next).map(|event| event.0) != Some(start)).then_some((running, manager, start));
     while let Some(&(at, opens, session, is_manager)) = events.get(next) {
       if at >= end {
         break;
@@ -636,7 +674,12 @@ fn bucket_peaks(spans: &[Span], from: OffsetDateTime, to: OffsetDateTime, bucket
     }
     let (peak_running, peak_manager, at_max) = best.expect("a bucket always carries a candidate");
     buckets.push(Bucket {
-      point: Point { at: start, running: peak_running, manager: peak_manager, worker: peak_running - peak_manager },
+      point: Point {
+        at: start,
+        running: peak_running,
+        manager: peak_manager,
+        worker: peak_running - peak_manager,
+      },
       at_max,
     });
     // Every bucket but the last carries its full step, so the next start is this bucket's end.
@@ -648,7 +691,8 @@ fn bucket_peaks(spans: &[Span], from: OffsetDateTime, to: OffsetDateTime, bucket
 async fn now(State(features): State<Arc<FeatureContext>>) -> Response {
   let store = Arc::clone(&features.store);
   let registry = Arc::clone(&features.hooks);
-  match blocking_store(move || Ok(live_count(&store, &registry)?.to_json(UtcDateTime::now()))).await {
+  match blocking_store(move || Ok(live_count(&store, &registry)?.to_json(UtcDateTime::now()))).await
+  {
     Ok(body) => responses::fast_json(StatusCode::OK, &body),
     Err(error) => store_error(error),
   }
@@ -660,7 +704,10 @@ fn requested_range(request: &Request<Body>) -> Result<&'static str, Box<Response
   let name = query.get("range").unwrap_or(DEFAULT_RANGE);
   BUCKETS.iter().find(|(candidate, _)| *candidate == name).map(|(name, _)| *name).ok_or_else(|| {
     let valid = BUCKETS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
-    Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": format!("range must be one of: {valid}")})))
+    Box::new(responses::json(
+      StatusCode::BAD_REQUEST,
+      &json!({"detail": format!("range must be one of: {valid}")}),
+    ))
   })
 }
 
@@ -727,8 +774,9 @@ fn history_answer_with(
   let (records, _) = all_run_records(store)?;
   let to = bucket_end(now.into_inner(), bucket_seconds(range));
   let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
-  let holds =
-    memo.as_ref().is_some_and(|entry| entry.range == range && entry.to == to && Arc::ptr_eq(&entry.records, &records));
+  let holds = memo.as_ref().is_some_and(|entry| {
+    entry.range == range && entry.to == to && Arc::ptr_eq(&entry.records, &records)
+  });
   if !holds {
     let body = Bytes::from(series_of(records.as_slice(), range, now).into_body());
     let build = HISTORY_BUILDS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -747,7 +795,10 @@ fn history_answer_with(
     memo,
     tag.clone(),
     |memo, tag| {
-      memo.as_ref().filter(|entry| entry.tag == *tag).and_then(|entry| CachedEncoding::held(&entry.compressed, coding))
+      memo
+        .as_ref()
+        .filter(|entry| entry.tag == *tag)
+        .and_then(|entry| CachedEncoding::held(&entry.compressed, coding))
     },
     |_| compress(coding, &body[..]),
     |memo, tag, bytes| match memo.as_mut().filter(|entry| entry.tag == tag) {
@@ -770,7 +821,8 @@ mod tests {
   use crate::test_support;
 
   fn at(text: &str) -> OffsetDateTime {
-    OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).expect("a test instant")
+    OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+      .expect("a test instant")
   }
 
   /// The serializer's rendering, the byte contract the direct writer meets.
@@ -816,7 +868,9 @@ mod tests {
       to: ReferenceStamp(history.to),
       bucket_seconds: history.bucket_seconds,
       first_record_at: history.first_record_at.map(ReferenceStamp),
-      peak: history.peak.map(|peak| ReferenceInstant::of(peak.at, peak.running, peak.manager, peak.worker)),
+      peak: history
+        .peak
+        .map(|peak| ReferenceInstant::of(peak.at, peak.running, peak.manager, peak.worker)),
       points: history
         .points
         .iter()
@@ -870,7 +924,12 @@ mod tests {
     }
   }
 
-  fn record(session: &str, kind: &str, start: Option<&str>, end: Option<&str>) -> (String, RunRecord) {
+  fn record(
+    session: &str,
+    kind: &str,
+    start: Option<&str>,
+    end: Option<&str>,
+  ) -> (String, RunRecord) {
     let value = json!({
       "id": format!("{session}-{kind}-{start:?}"),
       "session_id": session,
@@ -884,16 +943,19 @@ mod tests {
   /// One session's metadata, written as the store reads it.
   fn write_session(store: &Store, meta: &SessionMetadata) {
     let path = store.metadata_path(&meta.id);
-    fs::create_dir_all(path.parent().expect("a metadata file has a directory")).expect("a session directory");
+    fs::create_dir_all(path.parent().expect("a metadata file has a directory"))
+      .expect("a session directory");
     fs::write(&path, meta.to_json_string(&[], true)).expect("a metadata file");
   }
 
   /// One running run record: the test process stands in for the launched run, so the liveness check passes.
   fn write_running_run(store: &Store, session_id: &str, kind: &str) {
     let pid = std::process::id();
-    let pid_start = proc_identity::read_pid_stat(pid).expect("the test process has a proc stat").pid_start;
+    let pid_start =
+      proc_identity::read_pid_stat(pid).expect("the test process has a proc stat").pid_start;
     let path = store.run_metadata_path(session_id, "synthetic-run");
-    fs::create_dir_all(path.parent().expect("a run record has a directory")).expect("a run directory");
+    fs::create_dir_all(path.parent().expect("a run record has a directory"))
+      .expect("a run directory");
     let record = json!({
       "id": "synthetic-run",
       "session_id": session_id,
@@ -944,7 +1006,10 @@ mod tests {
       record("w2", "review", Some("2026-10-30T23:05:00Z"), Some("2026-10-30T23:10:00Z")),
     ];
     let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-30T23:00:00Z"), now, 3600);
-    assert_eq!((buckets[0].point.running, buckets[0].point.manager, buckets[0].point.worker), (3, 1, 2));
+    assert_eq!(
+      (buckets[0].point.running, buckets[0].point.manager, buckets[0].point.worker),
+      (3, 1, 2)
+    );
     assert_eq!(buckets[0].at_max, at("2026-10-30T23:05:00Z"));
     assert_eq!(buckets[0].point.manager + buckets[0].point.worker, buckets[0].point.running);
   }
@@ -959,9 +1024,20 @@ mod tests {
       record("w1", "work", Some("2026-10-31T00:04:00Z"), Some("2026-10-31T00:04:30Z")),
     ];
     let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-31T00:00:00Z"), now, 3600);
-    assert_eq!((buckets[0].point.running, buckets[0].point.manager, buckets[0].point.worker), (3, 2, 1));
-    assert_eq!(buckets[0].point.at, at("2026-10-31T00:00:00Z"), "a point stands at its bucket's start");
-    assert_eq!(buckets[0].at_max, at("2026-10-31T00:04:00Z"), "the maximum first holds when w1 starts");
+    assert_eq!(
+      (buckets[0].point.running, buckets[0].point.manager, buckets[0].point.worker),
+      (3, 2, 1)
+    );
+    assert_eq!(
+      buckets[0].point.at,
+      at("2026-10-31T00:00:00Z"),
+      "a point stands at its bucket's start"
+    );
+    assert_eq!(
+      buckets[0].at_max,
+      at("2026-10-31T00:04:00Z"),
+      "the maximum first holds when w1 starts"
+    );
   }
 
   /// Runs that end at one instant leave together: a bucket starting then never reports the state between their ends.
@@ -974,7 +1050,10 @@ mod tests {
     ];
     let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-30T22:00:00Z"), now, 3600);
     assert_eq!(buckets[0].point.running, 2);
-    assert_eq!(buckets[1].point.running, 0, "both runs ended at 23:00, so the bucket starting then holds none");
+    assert_eq!(
+      buckets[1].point.running, 0,
+      "both runs ended at 23:00, so the bucket starting then holds none"
+    );
   }
 
   /// A worker session with its own running run and no busy entry counts, and so does a Threads-tab session. A
@@ -983,13 +1062,18 @@ mod tests {
   async fn the_live_count_reads_both_inputs_over_the_listed_rows() {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
-    let busy = test_support::create_node(&features.store, "live-busy-manager", None, TaskProfile::Manager).await;
-    let worker = test_support::create_node(&features.store, "live-running-worker", None, TaskProfile::Worker).await;
+    let busy =
+      test_support::create_node(&features.store, "live-busy-manager", None, TaskProfile::Manager)
+        .await;
+    let worker =
+      test_support::create_node(&features.store, "live-running-worker", None, TaskProfile::Worker)
+        .await;
     // The Slack thread session is a sidebar view's row, which the Threads tab lists and the Workspace tab hides.
     let mut thread = SessionMetadata::new("live-slack-thread", "Slack thread", TaskProfile::Worker);
     thread.extra.insert("slack_origin".to_string(), json!({"channel": "C0SYNTHETIC"}));
     write_session(&features.store, &thread);
-    let mut scheduled = SessionMetadata::new("sequence-owned-scheduled", "Scheduled", TaskProfile::Manager);
+    let mut scheduled =
+      SessionMetadata::new("sequence-owned-scheduled", "Scheduled", TaskProfile::Manager);
     scheduled.extra.insert(SCHEDULED_TASK.to_string(), json!("code-health"));
     write_session(&features.store, &scheduled);
 
@@ -999,7 +1083,11 @@ mod tests {
     write_running_run(&features.store, &scheduled.id, "manager_turn");
 
     let count = live_count(&features.store, &features.hooks).unwrap();
-    assert_eq!(count, LiveCount { running: 3, manager: 1, worker: 2 }, "the sequence-owned session is not listed");
+    assert_eq!(
+      count,
+      LiveCount { running: 3, manager: 1, worker: 2 },
+      "the sequence-owned session is not listed"
+    );
   }
 
   /// A repeat poll serves the count the earlier poll derived, and a busy change moves the count the next poll derives.
@@ -1007,10 +1095,14 @@ mod tests {
   async fn a_repeat_live_count_follows_a_busy_change() {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
-    let worker = test_support::create_node(&features.store, "memo-worker", None, TaskProfile::Worker).await;
+    let worker =
+      test_support::create_node(&features.store, "memo-worker", None, TaskProfile::Worker).await;
     assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount::default());
     features.store.mark_busy(&worker.id, UtcDateTime::now()).unwrap();
-    assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount { running: 1, manager: 0, worker: 1 });
+    assert_eq!(
+      live_count(&features.store, &features.hooks).unwrap(),
+      LiveCount { running: 1, manager: 0, worker: 1 }
+    );
     features.store.clear_busy(&worker.id);
     assert_eq!(live_count(&features.store, &features.hooks).unwrap(), LiveCount::default());
   }
@@ -1030,7 +1122,8 @@ mod tests {
   async fn the_now_route_answers_the_live_count_shape() {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
-    let worker = test_support::create_node(&features.store, "now-worker", None, TaskProfile::Worker).await;
+    let worker =
+      test_support::create_node(&features.store, "now-worker", None, TaskProfile::Worker).await;
     write_running_run(&features.store, &worker.id, "work");
 
     let response = now(State(Arc::clone(&features))).await;
@@ -1048,8 +1141,10 @@ mod tests {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
     for (range, bucket) in BUCKETS {
-      let request =
-        Request::builder().uri(format!("/api/concurrency/history?range={range}")).body(Body::empty()).unwrap();
+      let request = Request::builder()
+        .uri(format!("/api/concurrency/history?range={range}"))
+        .body(Body::empty())
+        .unwrap();
       assert_eq!(requested_range(&request).unwrap(), range);
       assert_eq!(bucket_seconds(range), bucket);
       let (series, _) = history_series(&features.store, range, UtcDateTime::now()).unwrap();
@@ -1069,9 +1164,16 @@ mod tests {
     assert_eq!(body["bucket_seconds"], 300);
     assert_eq!(body["first_record_at"], Value::Null, "an empty home holds no run record");
     assert_eq!(body["peak"], Value::Null);
-    assert!(body["points"].as_array().expect("points is a list").iter().all(|point| point["running"] == 0));
+    assert!(
+      body["points"]
+        .as_array()
+        .expect("points is a list")
+        .iter()
+        .all(|point| point["running"] == 0)
+    );
 
-    let invalid = Request::builder().uri("/api/concurrency/history?range=1h").body(Body::empty()).unwrap();
+    let invalid =
+      Request::builder().uri("/api/concurrency/history?range=1h").body(Body::empty()).unwrap();
     let response = history(State(Arc::clone(&features)), invalid).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = crate::test_support::answer(response).await.1;
@@ -1101,29 +1203,42 @@ mod tests {
       axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body")
     };
 
-    let request =
-      Request::builder().uri(HISTORY_PATH).header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+    let request = Request::builder()
+      .uri(HISTORY_PATH)
+      .header(header::ACCEPT_ENCODING, "gzip")
+      .body(Body::empty())
+      .unwrap();
     let response = history(State(Arc::clone(&features)), request).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
     assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
     let gzip_tag = response.headers()[header::ETAG].to_str().unwrap().to_string();
     assert!(gzip_tag.ends_with("-gzip\""), "the gzip form names its own tag: {gzip_tag}");
-    let compressed = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
+    let compressed =
+      axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
     assert!(compressed.len() < plain.len(), "the gzip form is smaller than the plain body");
     let mut decoded = Vec::new();
-    flate2::read::GzDecoder::new(&compressed[..]).read_to_end(&mut decoded).expect("the gzip form decodes");
+    flate2::read::GzDecoder::new(&compressed[..])
+      .read_to_end(&mut decoded)
+      .expect("the gzip form decodes");
     let body: Value = serde_json::from_slice(&decoded).expect("the decoded form is JSON");
     assert_eq!(body["range"], "7d");
     assert!(body["points"].as_array().expect("points is a list").len() > 1);
 
-    let zstd_request =
-      Request::builder().uri(HISTORY_PATH).header(header::ACCEPT_ENCODING, "gzip, zstd").body(Body::empty()).unwrap();
+    let zstd_request = Request::builder()
+      .uri(HISTORY_PATH)
+      .header(header::ACCEPT_ENCODING, "gzip, zstd")
+      .body(Body::empty())
+      .unwrap();
     let zstd_response = history(State(Arc::clone(&features)), zstd_request).await;
     assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
     let zstd_tag = zstd_response.headers()[header::ETAG].to_str().unwrap().to_string();
-    assert!(zstd_tag.ends_with("-zstd\"") && zstd_tag != gzip_tag, "the zstd form names its own tag: {zstd_tag}");
-    let zstd_compressed = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
+    assert!(
+      zstd_tag.ends_with("-zstd\"") && zstd_tag != gzip_tag,
+      "the zstd form names its own tag: {zstd_tag}"
+    );
+    let zstd_compressed =
+      axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
     assert_eq!(zstd::decode_all(&zstd_compressed[..]).unwrap(), plain.as_ref());
     assert_eq!(
       zstd_compressed.as_ref(),
@@ -1155,7 +1270,11 @@ mod tests {
     let features = Arc::clone(&handles.features);
     let now = at("2026-11-01T12:02:17.5Z");
     let (series, _) = history_series(&features.store, "7d", UtcDateTime::from(now)).unwrap();
-    assert_eq!(series.to, at("2026-11-01T12:05:00Z"), "the window ends at the current bucket's end");
+    assert_eq!(
+      series.to,
+      at("2026-11-01T12:05:00Z"),
+      "the window ends at the current bucket's end"
+    );
     assert_eq!(series.from, series.to - Duration::seconds(7 * 24 * 60 * 60));
     assert_eq!(series.points.len(), 2016);
     assert_eq!(series.points[0].at, series.from, "the first point stands at the window's start");
@@ -1178,9 +1297,13 @@ mod tests {
       "a client that names no compression reads no compressed form"
     );
 
-    let worker = test_support::create_node(&features.store, "history-memo-worker", None, TaskProfile::Worker).await;
+    let worker =
+      test_support::create_node(&features.store, "history-memo-worker", None, TaskProfile::Worker)
+        .await;
     write_running_run(&features.store, &worker.id, "work");
-    let moved = history_answer(&features.store, "7d", UtcDateTime::now(), ResponseEncoding::Identity).unwrap();
+    let moved =
+      history_answer(&features.store, "7d", UtcDateTime::now(), ResponseEncoding::Identity)
+        .unwrap();
     assert_ne!(moved.tag, first.tag, "a moved record set moves the body's version");
     assert_ne!(moved.body, first.body, "the new record reaches the series");
   }
@@ -1190,7 +1313,8 @@ mod tests {
   async fn the_history_reads_the_run_records_of_the_home() {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
-    let worker = test_support::create_node(&features.store, "history-worker", None, TaskProfile::Worker).await;
+    let worker =
+      test_support::create_node(&features.store, "history-worker", None, TaskProfile::Worker).await;
     write_running_run(&features.store, &worker.id, "work");
 
     let (series, _) = history_series(&features.store, "24h", UtcDateTime::now()).unwrap();
@@ -1208,10 +1332,17 @@ mod tests {
     let (first, first_generation) = scan_records(&mut memo, &features.store).unwrap();
     let (repeat, repeat_generation) = scan_records(&mut memo, &features.store).unwrap();
     assert!(Arc::ptr_eq(&first, &repeat), "an unchanged home takes the scan it already made");
-    assert_eq!(first_generation, repeat_generation, "the repeat names the generation it was scanned under");
+    assert_eq!(
+      first_generation, repeat_generation,
+      "the repeat names the generation it was scanned under"
+    );
 
-    test_support::create_node(&features.store, "memo-new-session", None, TaskProfile::Manager).await;
+    test_support::create_node(&features.store, "memo-new-session", None, TaskProfile::Manager)
+      .await;
     let (after, _) = scan_records(&mut memo, &features.store).unwrap();
-    assert!(!Arc::ptr_eq(&repeat, &after), "a session directory added moves the sessions directory's mtime");
+    assert!(
+      !Arc::ptr_eq(&repeat, &after),
+      "a session directory added moves the sessions directory's mtime"
+    );
   }
 }

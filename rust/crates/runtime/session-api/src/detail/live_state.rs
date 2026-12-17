@@ -54,9 +54,12 @@ pub fn live_state(
   meta: &SessionMetadata,
 ) -> StoreResult<LiveState> {
   let (usage, _active_run_id) = session_usage(usage_owner, &features.store, meta)?;
-  let triggers =
-    list_session_triggers_sync(features, &meta.id).map_err(|error| StoreError::new(format!("{error:#}")))?;
-  Ok(LiveState { usage, pending_triggers: pending_triggers_value(pending_sorted(triggers)).map_err(json_error)? })
+  let triggers = list_session_triggers_sync(features, &meta.id)
+    .map_err(|error| StoreError::new(format!("{error:#}")))?;
+  Ok(LiveState {
+    usage,
+    pending_triggers: pending_triggers_value(pending_sorted(triggers)).map_err(json_error)?,
+  })
 }
 
 /// The session's usage, and the active run a worker's transcript names (`None` for every other session). The body of

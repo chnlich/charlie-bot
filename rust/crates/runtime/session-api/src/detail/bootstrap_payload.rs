@@ -97,11 +97,13 @@ pub fn build_bootstrap_payload(
       .enumerate()
       .filter(|(_, message)| message["role"] != event_types::SEPARATOR_ROLE)
       .map(|(index, _)| index);
-    let newest =
-      NewestTurn::of(messages.len(), &separators, rows, |separator| worker_turn_start_after(&messages, separator));
+    let newest = NewestTurn::of(messages.len(), &separators, rows, |separator| {
+      worker_turn_start_after(&messages, separator)
+    });
     (Tail::Slots { messages, start: oldest }, pending_draft, event_count, newest)
   } else {
-    let archive_offset = usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
+    let archive_offset =
+      usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
     // A turn's events fold to more than one message, so a read of the message budget's count of events can fold to
     // fewer messages than the page shows. The read that ends the loop keeps its fold: the payload's first trim step
     // takes that same tail, and a longer tail only adds whole turns the trim drops. The next read therefore holds
@@ -123,7 +125,10 @@ pub fn build_bootstrap_payload(
       .iter()
       .enumerate()
       .filter(|(_, event)| {
-        matches!(event["type"].as_str(), Some(event_types::MASTER_DONE) | Some(event_types::RUN_END))
+        matches!(
+          event["type"].as_str(),
+          Some(event_types::MASTER_DONE) | Some(event_types::RUN_END)
+        )
       })
       .map(|(index, _)| index)
       .collect();
@@ -132,9 +137,15 @@ pub fn build_bootstrap_payload(
       .filter(|message| message["role"] != event_types::SEPARATOR_ROLE)
       .filter_map(|message| message[event_types::EVENT_INDEX].as_u64())
       .map(|index| index as usize - oldest);
-    let newest =
-      NewestTurn::of(events.len(), &separators, rows, |separator| events_turn_start_after(&events, separator));
-    (Tail::Events { events, start: oldest, messages }, pending_draft, archive_offset + total_count, newest)
+    let newest = NewestTurn::of(events.len(), &separators, rows, |separator| {
+      events_turn_start_after(&events, separator)
+    });
+    (
+      Tail::Events { events, start: oldest, messages },
+      pending_draft,
+      archive_offset + total_count,
+      newest,
+    )
   };
 
   // The payload's fields that no trim step changes, built once: the session's fields and the plan
@@ -198,7 +209,10 @@ pub fn build_bootstrap_payload(
         .enumerate()
         .skip(drop)
         .find(|(_, event)| {
-          matches!(event["type"].as_str(), Some(event_types::MASTER_DONE) | Some(event_types::RUN_END))
+          matches!(
+            event["type"].as_str(),
+            Some(event_types::MASTER_DONE) | Some(event_types::RUN_END)
+          )
         })
         .map(|(index, _)| events_turn_start_after(events, index)),
     }
@@ -206,7 +220,9 @@ pub fn build_bootstrap_payload(
   let (mut value, untrimmed_wire_bytes) = fit_first_screen_payload(&mut build, &next_drop, newest)?;
   // The older rows stay outside the first screen's wire budget: they are the For-you catch-up the page shows before
   // its older pages land, so a trim never drops a turn to make room for them.
-  let oldest = value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().expect("the payload names its oldest ordinal");
+  let oldest = value[api::OLDEST_MESSAGE_ORDINAL_FIELD]
+    .as_u64()
+    .expect("the payload names its oldest ordinal");
   // The execution role decides the manager path; the session's own events decide which rows exist.
   let older_for_you = if meta.profile == TaskProfile::Manager {
     store.for_you_rows_before(&meta.id, usize::try_from(oldest).expect("an ordinal fits usize"))?
@@ -223,7 +239,11 @@ pub fn build_bootstrap_payload(
 /// is logged at warning level, and the cards fall back to the `/plans` path. A registry over the
 /// wire cap is left out the same way. A missing reader is a registration defect and fails the
 /// bootstrap.
-fn plan_answer(hooks: &RuntimeHooks, store: &Store, meta: &SessionMetadata) -> StoreResult<Option<Value>> {
+fn plan_answer(
+  hooks: &RuntimeHooks,
+  store: &Store,
+  meta: &SessionMetadata,
+) -> StoreResult<Option<Value>> {
   let answer = hooks.plan_answer_reader().map_err(plan_failure)?;
   match (answer.read)(&store.session_dir(&meta.id), &meta.id) {
     Ok(plan_registry) => Ok(within_plan_registry_cap(plan_registry)),
@@ -315,7 +335,12 @@ fn events_turn_start_after(events: &[ChatEvent], index: usize) -> usize {
 /// The first message of the run after the separator at `index`. A worker's run closes with its `run_delivery` row right
 /// after the separator, so the next run starts past that row.
 pub(super) fn worker_turn_start_after(messages: &[Value], index: usize) -> usize {
-  index + 1 + messages[index + 1..].iter().take_while(|message| message["role"] == event_types::RUN_DELIVERY).count()
+  index
+    + 1
+    + messages[index + 1..]
+      .iter()
+      .take_while(|message| message["role"] == event_types::RUN_DELIVERY)
+      .count()
 }
 
 /// The payload with the tail kept from unit `drop` on, for the trim's smallest cut whose messages fit
@@ -332,10 +357,12 @@ pub(super) fn fit_first_screen_payload(
   next_drop: &dyn Fn(usize) -> Option<usize>,
   newest: NewestTurn,
 ) -> StoreResult<(Value, usize)> {
-  let wire_of = |payload: &Value| gzip_level_one(&charliebot_compat::json::fast_json_bytes(payload)).len();
+  let wire_of =
+    |payload: &Value| gzip_level_one(&charliebot_compat::json::fast_json_bytes(payload)).len();
   let messages_of = |payload: &Value| payload["messages"].as_array().map_or(0, Vec::len);
   let over_budget = |payload: &Value| {
-    wire_of(payload) > FIRST_SCREEN_WIRE_BUDGET_BYTES || messages_of(payload) > BOOTSTRAP_MESSAGE_LIMIT
+    wire_of(payload) > FIRST_SCREEN_WIRE_BUDGET_BYTES
+      || messages_of(payload) > BOOTSTRAP_MESSAGE_LIMIT
   };
   let mut payload = build(0)?;
   let untrimmed_wire = wire_of(&payload);
@@ -457,7 +484,8 @@ pub(super) fn page_bootstrap_inputs<'a>(
   // The payload renders the displayed backend from the row's own backend, its profile and its bound picker entries,
   // so the row itself carries every input this payload reads.
   let backend = active_backend_payload(store, meta, cfg)?;
-  let listener = listener_overlay::session_listener(hooks, &store.config().charliebot_home, &meta.id)?;
+  let listener =
+    listener_overlay::session_listener(hooks, &store.config().charliebot_home, &meta.id)?;
   Ok(Some(PageBootstrapInputs {
     session_id: &meta.id,
     meta,
@@ -476,7 +504,10 @@ pub(super) fn page_bootstrap_inputs<'a>(
 ///
 /// A payload that reads the log's tail holds this pair. An appended event moves the pair, so the memo no
 /// longer serves the body it built before the append.
-pub(super) fn live_event_log_identity(store: &Store, session_id: &str) -> StoreResult<Option<EventLogIdentity>> {
+pub(super) fn live_event_log_identity(
+  store: &Store,
+  session_id: &str,
+) -> StoreResult<Option<EventLogIdentity>> {
   file_identity(&store.chat_events_path(session_id))
 }
 
@@ -484,7 +515,9 @@ pub(super) fn live_event_log_identity(store: &Store, session_id: &str) -> StoreR
 /// is absent.
 fn file_identity(path: &Path) -> StoreResult<Option<EventLogIdentity>> {
   match fs::metadata(path) {
-    Ok(metadata) => Ok(Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len()))),
+    Ok(metadata) => {
+      Ok(Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len())))
+    }
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(path_error(path, error)),
   }
@@ -501,34 +534,47 @@ pub(super) fn active_backend_payload(
   meta: &SessionMetadata,
   cfg: &CharlieBotConfig,
 ) -> StoreResult<Map<String, Value>> {
-  let live_run_backend = (meta.profile == TaskProfile::Worker).then(|| store.run_backend(&meta.id)).flatten();
+  let live_run_backend =
+    (meta.profile == TaskProfile::Worker).then(|| store.run_backend(&meta.id)).flatten();
   let active_backend = match displayed_backend_id(meta, live_run_backend.as_deref()) {
     Some(backend) => backend,
-    None => cfg.backends.new_session_backend().ok_or_else(|| StoreError::invalid(MISSING_BACKEND_OPTION))?,
+    None => cfg
+      .backends
+      .new_session_backend()
+      .ok_or_else(|| StoreError::invalid(MISSING_BACKEND_OPTION))?,
   };
   let active_option = cfg.get_backend_option(&active_backend);
   let known_active = cfg.backends.pool(&active_backend).is_some() || active_option.is_some();
   // A session whose backend names no configured id keeps that id first, marked "(not in config)" by the page.
   // The picker then shows the current value and lists the configured choices after it.
-  let mut switchable: Vec<String> = if known_active { Vec::new() } else { vec![active_backend.clone()] };
+  let mut switchable: Vec<String> =
+    if known_active { Vec::new() } else { vec![active_backend.clone()] };
   switchable.extend(cfg.backends.options.iter().map(|option| option.id.clone()));
   switchable.extend(cfg.backends.pools.iter().map(|pool| pool.id.clone()));
   // The pickers list only the config's visible entries. The session's own active entry stays exempt, so the
   // header menu still shows it as the current value.
-  let switchable: Vec<String> =
-    switchable.into_iter().filter(|id| id == &active_backend || cfg.backends.picker_visible(id)).collect();
+  let switchable: Vec<String> = switchable
+    .into_iter()
+    .filter(|id| id == &active_backend || cfg.backends.picker_visible(id))
+    .collect();
   let mut payload = Map::new();
   payload.insert(ACTIVE_BACKEND_FIELD.to_string(), Value::String(active_backend.clone()));
   payload.insert(
     ACTIVE_BACKEND_TYPE_FIELD.to_string(),
     Value::String(active_option.map_or_else(String::new, |option| option.backend_type.clone())),
   );
-  payload.insert("switchable_backends".to_string(), Value::Array(switchable.into_iter().map(Value::String).collect()));
+  payload.insert(
+    "switchable_backends".to_string(),
+    Value::Array(switchable.into_iter().map(Value::String).collect()),
+  );
   Ok(payload)
 }
 
 /// The displayed backend: only a worker's in-memory run backend overrides its metadata backend.
-pub(super) fn displayed_backend_id(meta: &SessionMetadata, run_backend: Option<&str>) -> Option<String> {
+pub(super) fn displayed_backend_id(
+  meta: &SessionMetadata,
+  run_backend: Option<&str>,
+) -> Option<String> {
   let active_backend = if meta.profile == TaskProfile::Worker {
     run_backend
       .filter(|backend| !backend.is_empty())
@@ -539,7 +585,10 @@ pub(super) fn displayed_backend_id(meta: &SessionMetadata, run_backend: Option<&
   active_backend.map(str::to_string)
 }
 
-pub(crate) fn response_metadata(store: &Store, meta: &SessionMetadata) -> StoreResult<SessionMetadata> {
+pub(crate) fn response_metadata(
+  store: &Store,
+  meta: &SessionMetadata,
+) -> StoreResult<SessionMetadata> {
   let mut response_meta = meta.clone();
   response_meta.run_backend = listing::run_backend(store, meta)?;
   response_meta.thinking_since = store.busy_since(&meta.id);

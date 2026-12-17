@@ -46,13 +46,14 @@ pub(super) async fn answer(
   limit: usize,
 ) -> Response {
   let before = usize::try_from(before.max(0)).unwrap_or(usize::MAX);
-  let body =
-    match blocking_store(move || selected_answer(&features.store, &session_id, worker, archive_offset, before, limit))
-      .await
-    {
-      Ok(body) => body,
-      Err(error) => return store_error(error),
-    };
+  let body = match blocking_store(move || {
+    selected_answer(&features.store, &session_id, worker, archive_offset, before, limit)
+  })
+  .await
+  {
+    Ok(body) => body,
+    Err(error) => return store_error(error),
+  };
   responses::fast_json_shared(StatusCode::OK, body)
 }
 
@@ -93,7 +94,11 @@ fn dialog_page(
   let end = before.min(archive_offset + live_events);
   let start = end.saturating_sub(limit);
   let range = store.load_chat_events_shared_range_sync(session_id, start, end)?;
-  let messages = store.dialog_messages_at(&range.events[range.range.clone()], start, is_user_or_summon_message)?;
+  let messages = store.dialog_messages_at(
+    &range.events[range.range.clone()],
+    start,
+    is_user_or_summon_message,
+  )?;
   Ok((messages, start, start > 0))
 }
 
@@ -117,8 +122,14 @@ impl Answer {
       body.extend_from_slice(message);
     }
     body.extend_from_slice(
-      format!("],\"{}\":{},\"{}\":{}}}", api::HAS_MORE_FIELD, self.has_more, api::NEXT_BEFORE_FIELD, self.next_before)
-        .as_bytes(),
+      format!(
+        "],\"{}\":{},\"{}\":{}}}",
+        api::HAS_MORE_FIELD,
+        self.has_more,
+        api::NEXT_BEFORE_FIELD,
+        self.next_before
+      )
+      .as_bytes(),
     );
     Bytes::from(body)
   }
@@ -137,7 +148,8 @@ fn walk_selected(
   let mut newest_first: Vec<Vec<Vec<u8>>> = Vec::new();
   while has_more && kept_bytes < max_bytes {
     let (messages, next_before, more) = page(cursor)?;
-    let kept: Vec<Vec<u8>> = messages.iter().map(charliebot_compat::json::fast_json_bytes).collect();
+    let kept: Vec<Vec<u8>> =
+      messages.iter().map(charliebot_compat::json::fast_json_bytes).collect();
     kept_bytes += kept.iter().map(Vec::len).sum::<usize>();
     newest_first.push(kept);
     cursor = next_before;
@@ -171,9 +183,16 @@ mod tests {
   fn the_walk_stops_at_the_page_that_reaches_the_bound_and_the_next_answer_resumes_there() {
     let first = walk_selected(30, 500, page_of_two).unwrap();
     let labels = |messages: &[Value]| -> Vec<String> {
-      messages.iter().map(|message| message["content"].as_str().unwrap().trim_end_matches('x').to_string()).collect()
+      messages
+        .iter()
+        .map(|message| message["content"].as_str().unwrap().trim_end_matches('x').to_string())
+        .collect()
     };
-    assert_eq!(labels(&parsed(&first)), ["p10", "p20"], "the answer holds its kept messages oldest first");
+    assert_eq!(
+      labels(&parsed(&first)),
+      ["p10", "p20"],
+      "the answer holds its kept messages oldest first"
+    );
     assert_eq!(
       (first.next_before, first.has_more),
       (10, true),
@@ -182,7 +201,11 @@ mod tests {
 
     let second = walk_selected(first.next_before, 500, page_of_two).unwrap();
     assert_eq!(labels(&parsed(&second)), ["p0"]);
-    assert_eq!((second.next_before, second.has_more), (0, false), "the history's first page ends the walk");
+    assert_eq!(
+      (second.next_before, second.has_more),
+      (0, false),
+      "the history's first page ends the walk"
+    );
   }
 
   #[test]
@@ -227,11 +250,20 @@ mod tests {
     let store = &handles.features.store;
     let log = mixed_log();
     // The whole log keeps the messages in the projected order: a message inside a run comes after the run's master_done.
-    let whole = store.dialog_messages_at(&log, 0, is_user_or_summon_message).expect("the whole log renders");
-    let contents: Vec<&str> = whole.iter().map(|message| message["content"].as_str().unwrap()).collect();
+    let whole =
+      store.dialog_messages_at(&log, 0, is_user_or_summon_message).expect("the whole log renders");
+    let contents: Vec<&str> =
+      whole.iter().map(|message| message["content"].as_str().unwrap()).collect();
     assert_eq!(
       contents,
-      ["summon", "first ask", "asked inside the run", "/status", "inside the untyped run", "last ask"],
+      [
+        "summon",
+        "first ask",
+        "asked inside the run",
+        "/status",
+        "inside the untyped run",
+        "last ask"
+      ],
       "the test log covers the deferral of a run's user messages"
     );
     for start in 0..log.len() {
@@ -243,7 +275,9 @@ mod tests {
           .into_iter()
           .filter(is_user_or_summon_message)
           .collect();
-        let kept = store.dialog_messages_at(page, start, is_user_or_summon_message).expect("the dialog page renders");
+        let kept = store
+          .dialog_messages_at(page, start, is_user_or_summon_message)
+          .expect("the dialog page renders");
         assert_eq!(kept, full, "the window {start}..{end} keeps the messages of a full read");
       }
     }

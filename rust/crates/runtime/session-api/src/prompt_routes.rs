@@ -79,30 +79,40 @@ async fn effective_prompt(
     preview_meta.backend = backend;
   }
   let selector = handles.0.tasks.pool.selector(&cfg);
-  let backend_id = match charliebot_agents::model_pool::turn_member(&handles.0.tasks.pool, &cfg, &preview_meta) {
-    Ok(Some(backend_id)) => backend_id,
-    Ok(None) => match selector.exhausted_message(&preview_meta.backend, &SelectionContext::new(UtcDateTime::now())) {
-      Ok(message) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &message),
+  let backend_id =
+    match charliebot_agents::model_pool::turn_member(&handles.0.tasks.pool, &cfg, &preview_meta) {
+      Ok(Some(backend_id)) => backend_id,
+      Ok(None) => match selector
+        .exhausted_message(&preview_meta.backend, &SelectionContext::new(UtcDateTime::now()))
+      {
+        Ok(message) => {
+          return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &message);
+        }
+        Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
+      },
+      Err(error) if cfg.backends.check_backend_id(&preview_meta.backend).is_err() => {
+        return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error.to_string());
+      }
       Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-    },
-    Err(error) if cfg.backends.check_backend_id(&preview_meta.backend).is_err() => {
-      return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error.to_string());
-    }
-    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
-  };
-  let option =
-    cfg.get_backend_option(&backend_id).expect("the model-pool resolver returns a configured backends.options id");
+    };
+  let option = cfg
+    .get_backend_option(&backend_id)
+    .expect("the model-pool resolver returns a configured backends.options id");
   let repo_root = features.services.repo_root.clone();
   let env = PromptEnv { cfg: &cfg, registry: &features.hooks, checkout: &repo_root };
-  let coherent = match prompts::assemble_coherent_snapshot(&features.store, &env, &meta, kind, option).await {
-    Ok(coherent) => coherent,
-    Err(error) => {
-      return match error.downcast_ref::<TaskPromptError>() {
-        Some(error) => responses::http_exception_with_detail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
-        None => responses::internal_error("RuntimeError", format!("{error:#}")),
-      };
-    }
-  };
+  let coherent =
+    match prompts::assemble_coherent_snapshot(&features.store, &env, &meta, kind, option).await {
+      Ok(coherent) => coherent,
+      Err(error) => {
+        return match error.downcast_ref::<TaskPromptError>() {
+          Some(error) => responses::http_exception_with_detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &error.to_string(),
+          ),
+          None => responses::internal_error("RuntimeError", format!("{error:#}")),
+        };
+      }
+    };
   let mut payload = json!({
     "session_id": session_id,
     "kind": kind,
@@ -176,7 +186,8 @@ backends:
     std::os::unix::fs::symlink(prompts, _home.path().join("prompts")).expect("the prompts link");
     let features = Arc::clone(&handles.features);
     let mut session_ids = Vec::new();
-    for (request_id, backend) in [("preview-model-ok", "synthetic-a"), ("preview-pool-ok", "auto")] {
+    for (request_id, backend) in [("preview-model-ok", "synthetic-a"), ("preview-pool-ok", "auto")]
+    {
       let created = features
         .store
         .create_task(

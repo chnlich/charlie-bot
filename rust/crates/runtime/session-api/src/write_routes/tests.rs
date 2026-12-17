@@ -10,8 +10,8 @@ use tracing::field::{Field, Visit};
 
 use super::*;
 use crate::test_support::{
-  answer, create_node, feature_context, feature_context_with_auto, feature_context_with_config, json_request,
-  launched_agent_token,
+  answer, create_node, feature_context, feature_context_with_auto, feature_context_with_config,
+  json_request, launched_agent_token,
 };
 
 struct LogMessage(Arc<Mutex<Vec<String>>>);
@@ -20,7 +20,11 @@ impl EventSink for LogMessage {
   fn event(&self, event: &Event<'_>) {
     let mut message = MessageField(String::new());
     event.record(&mut message);
-    self.0.lock().expect("captured logs mutex").push(format!("{} {}", event.metadata().target(), message.0));
+    self.0.lock().expect("captured logs mutex").push(format!(
+      "{} {}",
+      event.metadata().target(),
+      message.0
+    ));
   }
 }
 
@@ -44,7 +48,8 @@ impl Visit for MessageField {
 /// another thread reached first enabled for this thread.
 fn capture_logs() -> (Arc<Mutex<Vec<String>>>, charliebot_core::test_support::CaptureGuard) {
   let logs = Arc::new(Mutex::new(Vec::new()));
-  let guard = charliebot_core::test_support::install_events(Arc::new(LogMessage(Arc::clone(&logs))));
+  let guard =
+    charliebot_core::test_support::install_events(Arc::new(LogMessage(Arc::clone(&logs))));
   (logs, guard)
 }
 
@@ -76,13 +81,16 @@ async fn legacy_create_returns_the_model_logs_and_notifies_after_publishing() {
   assert_eq!(result["backend"], "synthetic-a");
   assert_eq!(result["profile"], "manager");
   let session_id = result["id"].as_str().expect("created session id");
-  let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("task tree notification")).unwrap();
+  let frame: Value =
+    serde_json::from_str(&sidebar.recv().await.expect("task tree notification")).unwrap();
   assert_eq!(frame, json!({"type": "task_tree_changed", "session_id": session_id}));
   let events = features.store.load_chat_events_sync(session_id).expect("created chat events");
   assert_eq!(events.len(), 1);
   assert_eq!(events[0]["type"].as_str(), Some("task_created"));
   assert_eq!(events[0]["actor"].as_str(), Some("user"));
-  assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("creating_session")));
+  assert!(
+    logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("creating_session"))
+  );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -91,7 +99,8 @@ async fn v2_create_returns_the_task_and_logs_its_creation() {
   let features = Arc::clone(&handles.features);
   let (logs, _subscriber) = capture_logs();
   let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
-  let (headers, body) = json_request(json!({"request_id": "api-v2-root", "profile": "manager", "name": "V2 root"}));
+  let (headers, body) =
+    json_request(json!({"request_id": "api-v2-root", "profile": "manager", "name": "V2 root"}));
 
   let (status, result) = answer(create_session(State(features.clone()), headers, body).await).await;
 
@@ -100,13 +109,16 @@ async fn v2_create_returns_the_task_and_logs_its_creation() {
   assert_eq!(result["profile"], "manager");
   assert_eq!(result["backend"], "synthetic-a");
   let session_id = result["id"].as_str().expect("created task id");
-  let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("task tree notification")).unwrap();
+  let frame: Value =
+    serde_json::from_str(&sidebar.recv().await.expect("task tree notification")).unwrap();
   assert_eq!(frame["type"], "task_tree_changed");
   assert_eq!(frame["session_id"], session_id);
   let events = features.store.load_chat_events_sync(session_id).expect("created chat events");
   assert_eq!(events[0]["type"].as_str(), Some("task_created"));
   assert_eq!(events[0]["request_id"].as_str(), Some("api-v2-root"));
-  assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("task_created")));
+  assert!(
+    logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("task_created"))
+  );
 }
 
 #[tokio::test]
@@ -172,7 +184,8 @@ async fn switch_answers_404_for_a_missing_session() {
   let features = Arc::clone(&handles.features);
   let (headers, body) = json_request(json!({"backend": "claude"}));
 
-  let response = switch_backend(State(features), AxumPath("ghost".to_string()), headers, body).await;
+  let response =
+    switch_backend(State(features), AxumPath("ghost".to_string()), headers, body).await;
   let (status, detail) = answer(response).await;
 
   assert_eq!(status, StatusCode::NOT_FOUND);
@@ -187,7 +200,8 @@ async fn switch_refuses_an_unknown_backend_and_a_body_without_one() {
 
   let (headers, body) = json_request(json!({"backend": "missing"}));
   let (status, detail) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
+    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
+      .await;
   assert_eq!(status, StatusCode::BAD_REQUEST);
   assert_eq!(
     detail,
@@ -195,7 +209,8 @@ async fn switch_refuses_an_unknown_backend_and_a_body_without_one() {
   );
 
   let (headers, body) = json_request(json!({}));
-  let (status, detail) = answer(switch_backend(State(features), AxumPath(node.id), headers, body).await).await;
+  let (status, detail) =
+    answer(switch_backend(State(features), AxumPath(node.id), headers, body).await).await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
   assert_eq!(detail["detail"][0]["loc"], json!(["body", "backend"]));
   assert_eq!(detail["detail"][0]["type"], "missing");
@@ -214,33 +229,52 @@ async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audit
 
   let (headers, body) = json_request(json!({"backend": "synthetic-a"}));
   let (status, result) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
+    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
+      .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-a");
-  assert!(tokio::time::timeout(std::time::Duration::from_millis(10), sidebar.recv()).await.is_err());
-  assert!(tokio::time::timeout(std::time::Duration::from_millis(10), session.recv()).await.is_err());
+  assert!(
+    tokio::time::timeout(std::time::Duration::from_millis(10), sidebar.recv()).await.is_err()
+  );
+  assert!(
+    tokio::time::timeout(std::time::Duration::from_millis(10), session.recv()).await.is_err()
+  );
 
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
   let (status, result) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
+    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
+      .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-b");
-  let sidebar_frame: Value = serde_json::from_str(&sidebar.recv().await.expect("backend sidebar broadcast")).unwrap();
-  assert_eq!(sidebar_frame, json!({"type": "backend_switched", "session_id": node.id, "backend": "synthetic-b"}));
+  let sidebar_frame: Value =
+    serde_json::from_str(&sidebar.recv().await.expect("backend sidebar broadcast")).unwrap();
+  assert_eq!(
+    sidebar_frame,
+    json!({"type": "backend_switched", "session_id": node.id, "backend": "synthetic-b"})
+  );
   let message_frame: Value =
     serde_json::from_str(&session.recv().await.expect("backend switch message delta")).unwrap();
   assert_eq!(message_frame["type"], "message");
-  let audit_frame: Value = serde_json::from_str(&session.recv().await.expect("backend audit broadcast")).unwrap();
+  let audit_frame: Value =
+    serde_json::from_str(&session.recv().await.expect("backend audit broadcast")).unwrap();
   assert_eq!(audit_frame["type"], "backend_switched");
   assert_eq!(audit_frame["from"], "synthetic-a");
   assert_eq!(audit_frame["to"], "synthetic-b");
   let events = features.store.load_chat_events_sync(&node.id).expect("backend audit event");
-  let audit =
-    events.iter().find(|event| event["type"].as_str() == Some("backend_switched")).expect("audit event written");
+  let audit = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some("backend_switched"))
+    .expect("audit event written");
   assert_eq!(audit["from"].as_str(), Some("synthetic-a"));
   assert_eq!(audit["to"].as_str(), Some("synthetic-b"));
   assert!(audit["previous_native_backend"].is_null());
-  assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("session_backend_switched")));
+  assert!(
+    logs
+      .lock()
+      .expect("captured logs mutex")
+      .iter()
+      .any(|line| line.contains("session_backend_switched"))
+  );
 }
 
 #[tokio::test]
@@ -254,14 +288,16 @@ async fn backend_switch_backfills_the_native_backend_before_auditing() {
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
 
   let (status, result) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
+    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
+      .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-b");
   let message_frame: Value =
     serde_json::from_str(&session.recv().await.expect("backend switch message delta")).unwrap();
   assert_eq!(message_frame["type"], "message");
-  let event: Value = serde_json::from_str(&session.recv().await.expect("backend audit broadcast")).unwrap();
+  let event: Value =
+    serde_json::from_str(&session.recv().await.expect("backend audit broadcast")).unwrap();
   assert_eq!(event["type"], "backend_switched");
   assert_eq!(event["previous_native_backend"], "synthetic-a");
   assert_eq!(event["previous_native_session_id"], "native-conversation");
@@ -276,17 +312,20 @@ async fn a_backend_switch_reads_back_at_once_through_the_session_detail_route() 
   let node = create_node(&features.store, "read-back-node", None, TaskProfile::Manager).await;
   // The first read builds the task-tree index while the session still holds its first backend.
   let (status, before) =
-    answer(crate::detail::session_detail(State(features.clone()), AxumPath(node.id.clone())).await).await;
+    answer(crate::detail::session_detail(State(features.clone()), AxumPath(node.id.clone())).await)
+      .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(before["backend"], "synthetic-a");
 
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
   let (status, _) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
+    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
+      .await;
   assert_eq!(status, StatusCode::OK);
 
   let (status, after) =
-    answer(crate::detail::session_detail(State(features.clone()), AxumPath(node.id.clone())).await).await;
+    answer(crate::detail::session_detail(State(features.clone()), AxumPath(node.id.clone())).await)
+      .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(after["backend"], "synthetic-b");
 }
@@ -319,10 +358,16 @@ async fn rename_answers_the_session_detail_form() {
   assert_eq!(detail["prompt_rules"], json!({}));
   assert_eq!(detail["run_backend"], Value::Null);
   assert_eq!(detail["ancestors"], json!([]));
-  assert_eq!(features.store.read_metadata_fresh(&node.id).expect("node read").expect("node").name, "Renamed");
-  let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("rename tree notification")).unwrap();
+  assert_eq!(
+    features.store.read_metadata_fresh(&node.id).expect("node read").expect("node").name,
+    "Renamed"
+  );
+  let frame: Value =
+    serde_json::from_str(&sidebar.recv().await.expect("rename tree notification")).unwrap();
   assert_eq!(frame, json!({"type": "task_tree_changed", "session_id": node.id}));
-  assert!(logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("session_renamed")));
+  assert!(
+    logs.lock().expect("captured logs mutex").iter().any(|line| line.contains("session_renamed"))
+  );
 }
 
 #[tokio::test]
@@ -355,8 +400,14 @@ async fn patch_refuses_an_undeclared_key_as_a_model_error() {
   let (headers, body) = json_request(json!({"name": "Renamed", "presentation": "wide"}));
 
   let (status, detail) = answer(
-    patch_session(State(features), State(SessionRouteState(Arc::clone(&handles))), AxumPath(node.id), headers, body)
-      .await,
+    patch_session(
+      State(features),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id),
+      headers,
+      body,
+    )
+    .await,
   )
   .await;
 
@@ -373,8 +424,14 @@ async fn patch_moves_a_task_under_a_missing_parent_as_404() {
   let (headers, body) = json_request(json!({"task_parent_id": "ghost"}));
 
   let (status, detail) = answer(
-    patch_session(State(features), State(SessionRouteState(Arc::clone(&handles))), AxumPath(node.id), headers, body)
-      .await,
+    patch_session(
+      State(features),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(node.id),
+      headers,
+      body,
+    )
+    .await,
   )
   .await;
 
@@ -391,8 +448,14 @@ async fn demoting_a_manager_with_a_child_is_a_conflict_with_its_blocker() {
   let (headers, body) = json_request(json!({"profile": "worker"}));
 
   let (status, detail) = answer(
-    patch_session(State(features), State(SessionRouteState(Arc::clone(&handles))), AxumPath(root.id), headers, body)
-      .await,
+    patch_session(
+      State(features),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(root.id),
+      headers,
+      body,
+    )
+    .await,
   )
   .await;
 
@@ -426,7 +489,8 @@ async fn a_prompt_edit_answers_the_detail_with_its_rule_reference() {
   assert_eq!(detail["prompt_rules"]["subtree"]["ref"], expected);
   assert_eq!(detail["task_state"], "open");
   assert_eq!(detail["name"], "node");
-  let frame: Value = serde_json::from_str(&sidebar.recv().await.expect("prompt change tree notification")).unwrap();
+  let frame: Value =
+    serde_json::from_str(&sidebar.recv().await.expect("prompt change tree notification")).unwrap();
   assert_eq!(frame, json!({"type": "task_tree_changed", "session_id": node.id}));
   let events = features.store.load_chat_events_sync(&node.id).expect("prompt change events");
   assert!(events.iter().any(|event| event["type"].as_str() == Some(event_types::PROMPT_CHANGED)));
@@ -460,9 +524,13 @@ async fn a_child_task_create_from_a_started_run_is_admitted() {
   let features = Arc::clone(&handles.features);
   let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
   let token = launched_agent_token(&home, &features, &manager.id, "manager-run");
-  let (mut headers, body) =
-    json_request(json!({"request_id": "colleague-child", "task_parent_id": manager.id, "profile": "manager"}));
-  headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"));
+  let (mut headers, body) = json_request(
+    json!({"request_id": "colleague-child", "task_parent_id": manager.id, "profile": "manager"}),
+  );
+  headers.insert(
+    AUTHORIZATION,
+    HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"),
+  );
 
   let (status, detail) = answer(create_session(State(features.clone()), headers, body).await).await;
 
@@ -479,23 +547,28 @@ async fn a_run_token_reparents_only_inside_its_own_subtree() {
   let (home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let access_key = "synthetic-access-key";
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {access_key}\n"))
-    .expect("credentials file");
+  std::fs::write(
+    home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {access_key}\n"),
+  )
+  .expect("credentials file");
   let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
   let child = create_node(&features.store, "child", Some(&manager.id), TaskProfile::Manager).await;
-  let grandchild = create_node(&features.store, "grandchild", Some(&child.id), TaskProfile::Manager).await;
-  let sibling = create_node(&features.store, "sibling", Some(&manager.id), TaskProfile::Manager).await;
+  let grandchild =
+    create_node(&features.store, "grandchild", Some(&child.id), TaskProfile::Manager).await;
+  let sibling =
+    create_node(&features.store, "sibling", Some(&manager.id), TaskProfile::Manager).await;
   let run_path = features.store.run_metadata_path(&manager.id, "manager-run");
   std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-  let run =
-    json!({"id": "manager-run", "session_id": manager.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
+  let run = json!({"id": "manager-run", "session_id": manager.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
   std::fs::write(&run_path, run.to_string()).expect("launched run record");
   let claims = RunTokenClaims {
     session_id: manager.id.clone(),
     run_id: "manager-run".to_string(),
     agent: "synthetic".to_string(),
   };
-  let bearer = format!("Bearer {}", run_token::sign_run_token(&claims, access_key).expect("run token"));
+  let bearer =
+    format!("Bearer {}", run_token::sign_run_token(&claims, access_key).expect("run token"));
   let agent_request = |payload: Value| {
     let (mut headers, body) = json_request(payload);
     headers.insert(AUTHORIZATION, HeaderValue::from_str(&bearer).expect("bearer header"));
@@ -515,7 +588,10 @@ async fn a_run_token_reparents_only_inside_its_own_subtree() {
   assert_eq!(status, StatusCode::OK);
   assert_eq!(detail["task_parent_id"], json!(sibling.id));
   let events = features.store.load_chat_events_sync(&grandchild.id).expect("moved task events");
-  let fact = events.iter().find(|event| event["type"].as_str() == Some(event_types::TASK_REPARENTED)).unwrap();
+  let fact = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_REPARENTED))
+    .unwrap();
   assert_eq!(fact["actor"].as_str(), Some("agent"));
   assert_eq!(fact["caller_session_id"].as_str(), Some(manager.id.as_str()));
 
@@ -528,7 +604,10 @@ async fn a_run_token_reparents_only_inside_its_own_subtree() {
     body,
   )
   .await;
-  assert_eq!(answer(response).await, (StatusCode::FORBIDDEN, json!({"detail": AGENT_REPARENT_SCOPE_REFUSAL})));
+  assert_eq!(
+    answer(response).await,
+    (StatusCode::FORBIDDEN, json!({"detail": AGENT_REPARENT_SCOPE_REFUSAL}))
+  );
 
   let (headers, body) = agent_request(json!({"name": "Renamed"}));
   let response = patch_session(
@@ -549,23 +628,27 @@ async fn a_run_token_sets_the_approver_only_inside_its_own_subtree() {
   let (home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let access_key = "synthetic-access-key";
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {access_key}\n"))
-    .expect("credentials file");
+  std::fs::write(
+    home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {access_key}\n"),
+  )
+  .expect("credentials file");
   let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
   let child = create_node(&features.store, "child", Some(&manager.id), TaskProfile::Manager).await;
-  let grandchild = create_node(&features.store, "grandchild", Some(&child.id), TaskProfile::Manager).await;
+  let grandchild =
+    create_node(&features.store, "grandchild", Some(&child.id), TaskProfile::Manager).await;
   let outside = create_node(&features.store, "outside", None, TaskProfile::Manager).await;
   let run_path = features.store.run_metadata_path(&manager.id, "manager-run");
   std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
-  let run =
-    json!({"id": "manager-run", "session_id": manager.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
+  let run = json!({"id": "manager-run", "session_id": manager.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
   std::fs::write(&run_path, run.to_string()).expect("launched run record");
   let claims = RunTokenClaims {
     session_id: manager.id.clone(),
     run_id: "manager-run".to_string(),
     agent: "synthetic".to_string(),
   };
-  let bearer = format!("Bearer {}", run_token::sign_run_token(&claims, access_key).expect("run token"));
+  let bearer =
+    format!("Bearer {}", run_token::sign_run_token(&claims, access_key).expect("run token"));
   let agent_request = |payload: Value| {
     let (mut headers, body) = json_request(payload);
     headers.insert(AUTHORIZATION, HeaderValue::from_str(&bearer).expect("bearer header"));
@@ -615,7 +698,10 @@ async fn a_run_token_sets_the_approver_only_inside_its_own_subtree() {
       body,
     )
     .await;
-    assert_eq!(answer(response).await, (StatusCode::FORBIDDEN, json!({"detail": AGENT_REPARENT_SCOPE_REFUSAL})));
+    assert_eq!(
+      answer(response).await,
+      (StatusCode::FORBIDDEN, json!({"detail": AGENT_REPARENT_SCOPE_REFUSAL}))
+    );
   }
   assert_eq!(approver_of(&manager.id), TaskApprover::User);
 
@@ -672,7 +758,8 @@ async fn patch_refuses_an_approver_inside_the_task_object() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
-  let (headers, body) = json_request(json!({"task": {"goal": "deliver the page", "approver": "parent"}}));
+  let (headers, body) =
+    json_request(json!({"task": {"goal": "deliver the page", "approver": "parent"}}));
   let response = patch_session(
     State(features.clone()),
     State(SessionRouteState(Arc::clone(&handles))),
@@ -698,11 +785,17 @@ async fn a_create_request_with_the_retired_task_lists_stores_the_goal_alone() {
     "profile": "manager",
     "task": {"goal": "deliver the page", "acceptance": ["the page renders"], "context_refs": ["docs/page.md"]},
   }));
-  let (status, created) = answer(create_session(State(features.clone()), headers, body).await).await;
+  let (status, created) =
+    answer(create_session(State(features.clone()), headers, body).await).await;
   assert_eq!(status, StatusCode::OK);
 
   let id = created["id"].as_str().expect("created id");
-  let task = features.store.read_metadata_fresh(id).expect("created task reads").expect("created task exists").task;
+  let task = features
+    .store
+    .read_metadata_fresh(id)
+    .expect("created task reads")
+    .expect("created task exists")
+    .task;
   assert_eq!(task.expect("created task record exists").goal, "deliver the page");
   let saved = std::fs::read_to_string(features.store.metadata_path(id)).expect("metadata is saved");
   assert!(!saved.contains("acceptance") && !saved.contains("context_refs"), "{saved}");
@@ -750,15 +843,18 @@ backends:
 async fn create_and_switch_accept_auto_only_when_the_config_lists_it() {
   let (_home, handles) = feature_context_with_auto(AUTO_CONFIG);
   let features = Arc::clone(&handles.features);
-  let (headers, body) = json_request(json!({"request_id": "auto-root", "profile": "manager", "backend": "auto"}));
-  let (status, created) = answer(create_session(State(features.clone()), headers, body).await).await;
+  let (headers, body) =
+    json_request(json!({"request_id": "auto-root", "profile": "manager", "backend": "auto"}));
+  let (status, created) =
+    answer(create_session(State(features.clone()), headers, body).await).await;
   assert_eq!(status, StatusCode::OK, "{created}");
   assert_eq!(created["backend"], "auto");
 
   let node = create_node(&features.store, "auto-switch-node", None, TaskProfile::Manager).await;
   let (headers, body) = json_request(json!({"backend": "auto"}));
   let (status, switched) =
-    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await).await;
+    answer(switch_backend(State(features.clone()), AxumPath(node.id.clone()), headers, body).await)
+      .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(switched["backend"], "auto");
   assert_eq!(features.store.read_metadata_fresh(&node.id).unwrap().unwrap().backend, "auto");
@@ -778,9 +874,11 @@ backends:
 async fn create_takes_the_new_session_target_when_the_request_names_no_backend() {
   let (_home, handles) = feature_context_with_config(NEW_SESSION_CONFIG);
   let features = Arc::clone(&handles.features);
-  let (headers, body) = json_request(json!({"request_id": "new-session-root", "profile": "manager"}));
+  let (headers, body) =
+    json_request(json!({"request_id": "new-session-root", "profile": "manager"}));
 
-  let (status, created) = answer(create_session(State(features.clone()), headers, body).await).await;
+  let (status, created) =
+    answer(create_session(State(features.clone()), headers, body).await).await;
 
   assert_eq!(status, StatusCode::OK, "{created}");
   assert_eq!(created["backend"], "synthetic-b");
@@ -794,7 +892,8 @@ async fn create_without_a_new_session_target_is_refused_with_missing_backend_opt
   let features = Arc::clone(&handles.features);
   let (headers, body) = json_request(json!({"name": "Synthetic root"}));
 
-  let (status, refused) = answer(create_session(State(features.clone()), headers, body).await).await;
+  let (status, refused) =
+    answer(create_session(State(features.clone()), headers, body).await).await;
 
   assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
   assert_eq!(refused["detail"], MISSING_BACKEND_OPTION);
@@ -808,7 +907,10 @@ async fn the_backend_id_auto_is_refused_when_no_pool_names_it() {
   let (status, detail) = answer(create_session(State(features), headers, body).await).await;
   assert_eq!(status, StatusCode::BAD_REQUEST);
   assert!(
-    detail["detail"].as_str().expect("detail text").contains("valid ids: ['synthetic-a', 'synthetic-b']"),
+    detail["detail"]
+      .as_str()
+      .expect("detail text")
+      .contains("valid ids: ['synthetic-a', 'synthetic-b']"),
     "{detail}"
   );
 }

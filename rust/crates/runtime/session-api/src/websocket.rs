@@ -32,13 +32,21 @@ pub(crate) fn session_websocket(
   request: WebSocketRequest,
 ) -> BoxFuture<'static, Response> {
   let WebSocketRequest { segments, query, upgrade, .. } = request;
-  let session_id = segments.into_iter().next().expect("the session WebSocket route captures its session id");
+  let session_id =
+    segments.into_iter().next().expect("the session WebSocket route captures its session id");
   Box::pin(async move {
-    upgrade.on_upgrade(move |socket| async move { serve_session_socket(features, session_id, query, socket).await })
+    upgrade.on_upgrade(move |socket| async move {
+      serve_session_socket(features, session_id, query, socket).await
+    })
   })
 }
 
-async fn serve_session_socket(features: Arc<FeatureContext>, session_id: String, query: String, socket: WebSocket) {
+async fn serve_session_socket(
+  features: Arc<FeatureContext>,
+  session_id: String,
+  query: String,
+  socket: WebSocket,
+) {
   let (mut sender, mut receiver) = socket.split();
   tracing::info!(session_id, "session_ws_connected");
 
@@ -118,12 +126,23 @@ async fn serve_session_socket(features: Arc<FeatureContext>, session_id: String,
     }
     Ok(Ok(catchup)) => {
       let sent = send_catchup_frames(&mut sender, &catchup.frames, &session_id).await;
-      let complete =
-        catchup_complete_frame(&features, &session_id, HANDSHAKE_SUBSCRIPTION, catchup.total, &asset_version);
+      let complete = catchup_complete_frame(
+        &features,
+        &session_id,
+        HANDSHAKE_SUBSCRIPTION,
+        catchup.total,
+        &asset_version,
+      );
       match sender.send(Message::Text(complete.to_string().into())).await {
         Ok(()) => {
           replayed_through = Some(catchup.total);
-          tracing::debug!(session_id, cursor, total = catchup.total, sent, "session_ws_catchup_sent");
+          tracing::debug!(
+            session_id,
+            cursor,
+            total = catchup.total,
+            sent,
+            "session_ws_catchup_sent"
+          );
         }
         Err(error) => tracing::warn!(session_id, error = %error, "session_ws_catchup_failed"),
       }
@@ -131,7 +150,16 @@ async fn serve_session_socket(features: Arc<FeatureContext>, session_id: String,
   }
 
   let mut state = SessionSocketState { session_id, session_subscription, replayed_through };
-  keepalive(&features, &mut sender, &mut receiver, &store, &mut state, &mut sidebar_subscription, &mut socket).await;
+  keepalive(
+    &features,
+    &mut sender,
+    &mut receiver,
+    &store,
+    &mut state,
+    &mut sidebar_subscription,
+    &mut socket,
+  )
+  .await;
   features.store.unsubscribe(&mut state.session_subscription);
   features.store.unsubscribe(&mut sidebar_subscription);
   tracing::info!(session_id = %state.session_id, "session_ws_disconnected");
@@ -140,7 +168,9 @@ async fn serve_session_socket(features: Arc<FeatureContext>, session_id: String,
 /// The raw value of one key of the handshake query, or `None` when the query has no such key. Repeated
 /// keys read the first value, the way Starlette's `query_params.get` does.
 fn raw_query_value(query: &str, key: &str) -> Option<String> {
-  form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == key).map(|(_, value)| value.into_owned())
+  form_urlencoded::parse(query.as_bytes())
+    .find(|(name, _)| name == key)
+    .map(|(_, value)| value.into_owned())
 }
 
 /// The raw `cursor` value of the handshake query, or `None` when the query has no `cursor`.
@@ -153,10 +183,11 @@ fn raw_cursor(query: &str) -> Option<String> {
 /// failing walk both come back as the error text.
 async fn current_asset_version(features: &FeatureContext) -> Result<String, String> {
   let templating = Arc::clone(&features.services.templating);
-  let version =
-    blocking_store(move || templating.static_asset_version().map_err(|error| StoreError::new(error.to_string())))
-      .await
-      .map_err(|error| error.to_string())?;
+  let version = blocking_store(move || {
+    templating.static_asset_version().map_err(|error| StoreError::new(error.to_string()))
+  })
+  .await
+  .map_err(|error| error.to_string())?;
   Ok(version)
 }
 
@@ -165,7 +196,11 @@ async fn current_asset_version(features: &FeatureContext) -> Result<String, Stri
 /// 19-digit value above `i64::MAX` stays valid and lies past every event total.
 fn parse_handshake_cursor(raw: Option<&str>) -> Option<i128> {
   let raw = raw?;
-  if raw.is_empty() || raw.len() > 19 || !raw.is_ascii() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+  if raw.is_empty()
+    || raw.len() > 19
+    || !raw.is_ascii()
+    || !raw.bytes().all(|byte| byte.is_ascii_digit())
+  {
     return None;
   }
   Some(raw.parse().expect("at most 19 ASCII decimal digits fit i128"))
@@ -186,7 +221,10 @@ async fn prepare_catchup(
     let worker_store = Arc::clone(&store);
     let worker_session_id = session_id.clone();
     let events = blocking_store(move || {
-      Ok(Arc::clone(&crate::worker_transcript::load_worker_transcript(&worker_store, &worker_session_id)?.events))
+      Ok(Arc::clone(
+        &crate::worker_transcript::load_worker_transcript(&worker_store, &worker_session_id)?
+          .events,
+      ))
     })
     .await?;
     let total = events.len();
@@ -197,20 +235,25 @@ async fn prepare_catchup(
   let event_index_offset = meta.as_ref().map_or(0, |meta| meta.archive_offset.max(0) as usize);
   let count_store = Arc::clone(&store);
   let count_session_id = session_id.clone();
-  let event_count = match blocking_store(move || count_store.get_chat_event_count_sync(&count_session_id)).await {
-    Ok(total) => Some(total),
-    Err(error) => {
-      tracing::warn!(session_id, error = %error, "session_ws_event_count_failed");
-      None
-    }
-  };
+  let event_count =
+    match blocking_store(move || count_store.get_chat_event_count_sync(&count_session_id)).await {
+      Ok(total) => Some(total),
+      Err(error) => {
+        tracing::warn!(session_id, error = %error, "session_ws_event_count_failed");
+        None
+      }
+    };
   if event_count.is_some_and(|total| cursor >= total as i128) {
-    return Ok(Catchup { frames: Vec::new(), total: event_count.expect("the event count was checked above") });
+    return Ok(Catchup {
+      frames: Vec::new(),
+      total: event_count.expect("the event count was checked above"),
+    });
   }
 
   let events_store = Arc::clone(&store);
   let events_session_id = session_id.clone();
-  let events = blocking_store(move || events_store.load_chat_events_shared_sync(&events_session_id)).await?;
+  let events =
+    blocking_store(move || events_store.load_chat_events_shared_sync(&events_session_id)).await?;
   // The frames are built from this snapshot, so its end is the replay's end.
   let total = event_index_offset + events.len();
   let frames = replay_events(&store, events, cursor, event_index_offset).await?;
@@ -242,7 +285,11 @@ async fn replay_events<E: CatchupEvent + Send + Sync>(
 ) -> StoreResult<Vec<Value>> {
   // The replay sends no stream frames. The draft it ends with goes out as one frame, and a page replaces its
   // own draft with it. A page that joins mid-reply therefore renders the text it missed.
-  let mut walk = CatchupWalk::new(store.new_message_aggregator(event_index_offset, false), cursor, event_index_offset);
+  let mut walk = CatchupWalk::new(
+    store.new_message_aggregator(event_index_offset, false),
+    cursor,
+    event_index_offset,
+  );
   let slice_starts = (0..events.len()).step_by(CATCHUP_SLICE_EVENTS);
   for start in slice_starts {
     let end = (start + CATCHUP_SLICE_EVENTS).min(events.len());
@@ -264,7 +311,12 @@ impl CatchupWalk {
     Self { aggregator, cursor, event_index_offset, frames: Vec::new() }
   }
 
-  fn feed_slice<E: CatchupEvent>(&mut self, events: &[E], start: usize, end: usize) -> StoreResult<()> {
+  fn feed_slice<E: CatchupEvent>(
+    &mut self,
+    events: &[E],
+    start: usize,
+    end: usize,
+  ) -> StoreResult<()> {
     let indexed_window = events.iter().enumerate().take(end).skip(start);
     for (index, event) in indexed_window {
       let global_index = self.event_index_offset + index;
@@ -310,7 +362,11 @@ fn draft_stream_frame(draft: &Value) -> Value {
   frame
 }
 
-async fn send_catchup_frames(sender: &mut SplitSink<WebSocket, Message>, frames: &[Value], session_id: &str) -> usize {
+async fn send_catchup_frames(
+  sender: &mut SplitSink<WebSocket, Message>,
+  frames: &[Value],
+  session_id: &str,
+) -> usize {
   let mut sent = 0;
   for frame in frames {
     let text = serde_json::to_string(frame).expect("JSON values serialize to WebSocket text");
@@ -360,7 +416,11 @@ fn parse_client_frame(text: &str) -> ClientFrame {
   let Some(subscription) = subscription else {
     return ClientFrame::MalformedSubscribe { subscription: None };
   };
-  ClientFrame::Subscribe(SubscribeRequest { session_id: session_id.to_string(), cursor: cursor as i128, subscription })
+  ClientFrame::Subscribe(SubscribeRequest {
+    session_id: session_id.to_string(),
+    cursor: cursor as i128,
+    subscription,
+  })
 }
 
 /// The outcome of one subscribe request's catch-up read.
@@ -391,7 +451,11 @@ fn catchup_complete_frame(
 
 /// The server's uptime in milliseconds since its readiness. The server marks readiness before it accepts a socket.
 fn uptime_ms(features: &FeatureContext) -> u64 {
-  let ready = features.services.ready_at.get().expect("the server marks its readiness before it accepts sockets");
+  let ready = features
+    .services
+    .ready_at
+    .get()
+    .expect("the server marks its readiness before it accepts sockets");
   ready.elapsed().as_millis() as u64
 }
 
@@ -415,9 +479,9 @@ async fn handle_subscribe(
       match load_store.get_session(&load_session_id).await {
         Err(error) => Err(error),
         Ok(None) => Ok(CatchupLoad::UnknownSession),
-        Ok(Some(meta)) => {
-          prepare_catchup(load_store, load_session_id, cursor, Some(meta)).await.map(CatchupLoad::Loaded)
-        }
+        Ok(Some(meta)) => prepare_catchup(load_store, load_session_id, cursor, Some(meta))
+          .await
+          .map(CatchupLoad::Loaded),
       }
     })
     .await;
@@ -475,8 +539,13 @@ async fn handle_subscribe(
       return false;
     }
   };
-  let complete =
-    catchup_complete_frame(features, &request.session_id, request.subscription, catchup.total, &asset_version);
+  let complete = catchup_complete_frame(
+    features,
+    &request.session_id,
+    request.subscription,
+    catchup.total,
+    &asset_version,
+  );
   if let Err(error) = sender.send(Message::Text(complete.to_string().into())).await {
     tracing::info!(session_id = %request.session_id, reason = %error, "session_ws_closed");
     return false;
@@ -495,7 +564,10 @@ async fn handle_subscribe(
 /// The answer to one refused subscribe request, leaving the socket's subscription untouched. A malformed
 /// frame whose subscription number did not parse answers `null` there, because no number it named
 /// can be trusted.
-async fn send_subscribe_error(sender: &mut SplitSink<WebSocket, Message>, subscription: Option<u64>) -> bool {
+async fn send_subscribe_error(
+  sender: &mut SplitSink<WebSocket, Message>,
+  subscription: Option<u64>,
+) -> bool {
   let error = json!({"type": "error", "subscription": subscription});
   if let Err(send_error) = sender.send(Message::Text(error.to_string().into())).await {
     tracing::info!(reason = %send_error, "session_ws_closed");
@@ -611,7 +683,10 @@ fn covered_by_replay(frame: &str, replayed_through: Option<usize>) -> bool {
   if value.get("type").and_then(Value::as_str) != Some(event_types::STREAM_FRAME) {
     return false;
   }
-  value.get(event_types::EVENT_INDEX).and_then(Value::as_u64).is_some_and(|index| index < replayed_through as u64)
+  value
+    .get(event_types::EVENT_INDEX)
+    .and_then(Value::as_u64)
+    .is_some_and(|index| index < replayed_through as u64)
 }
 
 async fn close_with_code(
@@ -648,19 +723,35 @@ mod tests {
   fn test_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
     let permit = crate::test_support::hold_sidebar_gate();
     let home = tempfile::tempdir().expect("temporary home");
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
-    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")
+      .expect("credentials file");
+    let features =
+      charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     // The server marks its readiness before it accepts sockets; the handshake reads the uptime from that mark.
-    features.services.ready_at.set(std::time::Instant::now()).expect("the test context is ready once");
-    (crate::test_support::GatedHome::hold(home, permit), crate::test_support::handles_over(features))
+    features
+      .services
+      .ready_at
+      .set(std::time::Instant::now())
+      .expect("the test context is ready once");
+    (
+      crate::test_support::GatedHome::hold(home, permit),
+      crate::test_support::handles_over(features),
+    )
   }
 
-  fn write_session(features: &FeatureContext, session_id: &str, profile: TaskProfile, archive_offset: i64) {
+  fn write_session(
+    features: &FeatureContext,
+    session_id: &str,
+    profile: TaskProfile,
+    archive_offset: i64,
+  ) {
     let mut metadata = SessionMetadata::new(session_id, "Synthetic session", profile);
     metadata.archive_offset = archive_offset;
     let path = features.store.metadata_path(session_id);
-    std::fs::create_dir_all(path.parent().expect("metadata path has a parent")).expect("session directory");
-    std::fs::write(path, metadata.to_json_string(&features.hooks.metadata_slots(), true)).expect("session metadata");
+    std::fs::create_dir_all(path.parent().expect("metadata path has a parent"))
+      .expect("session directory");
+    std::fs::write(path, metadata.to_json_string(&features.hooks.metadata_slots(), true))
+      .expect("session metadata");
   }
 
   async fn seed_manager_session(features: &FeatureContext, session_id: &str, archive_offset: i64) {
@@ -681,7 +772,11 @@ mod tests {
       )
       .await
       .expect("append assistant event");
-    features.store.append_chat_event(session_id, json!({"type": "task_created"})).await.expect("append raw event");
+    features
+      .store
+      .append_chat_event(session_id, json!({"type": "task_created"}))
+      .await
+      .expect("append raw event");
   }
 
   #[test]
@@ -690,7 +785,10 @@ mod tests {
     // so leading zeros stay valid and a 19-digit value above i64::MAX parses.
     assert_eq!(parse_handshake_cursor(Some("9")), Some(9));
     assert_eq!(parse_handshake_cursor(Some("007")), Some(7));
-    assert_eq!(parse_handshake_cursor(Some("9999999999999999999")), Some(9_999_999_999_999_999_999));
+    assert_eq!(
+      parse_handshake_cursor(Some("9999999999999999999")),
+      Some(9_999_999_999_999_999_999)
+    );
     assert_eq!(parse_handshake_cursor(None), None);
     assert_eq!(parse_handshake_cursor(Some("")), None);
     assert_eq!(parse_handshake_cursor(Some("-1")), None);
@@ -713,8 +811,11 @@ mod tests {
     seed_manager_session(&features, "synthetic", 0).await;
     let meta = features.store.get_session("synthetic").await.unwrap();
     let at_total =
-      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 3, meta.clone()).await.unwrap();
-    let past_total = prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 4, meta).await.unwrap();
+      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 3, meta.clone())
+        .await
+        .unwrap();
+    let past_total =
+      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 4, meta).await.unwrap();
     assert_eq!(at_total.total, 3);
     assert!(at_total.frames.is_empty());
     assert_eq!(past_total.total, 3);
@@ -728,10 +829,15 @@ mod tests {
     seed_manager_session(&features, "synthetic", 0).await;
     let meta = features.store.get_session("synthetic").await.unwrap();
     let from_zero =
-      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 0, meta.clone()).await.unwrap();
-    let from_middle = prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 1, meta).await.unwrap();
-    let zero_types: Vec<&str> = from_zero.frames.iter().map(|frame| frame["type"].as_str().unwrap()).collect();
-    let middle_types: Vec<&str> = from_middle.frames.iter().map(|frame| frame["type"].as_str().unwrap()).collect();
+      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 0, meta.clone())
+        .await
+        .unwrap();
+    let from_middle =
+      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 1, meta).await.unwrap();
+    let zero_types: Vec<&str> =
+      from_zero.frames.iter().map(|frame| frame["type"].as_str().unwrap()).collect();
+    let middle_types: Vec<&str> =
+      from_middle.frames.iter().map(|frame| frame["type"].as_str().unwrap()).collect();
     assert_eq!(zero_types, ["message", "task_created", "stream"]);
     assert_eq!(middle_types, ["task_created", "stream"]);
     assert_eq!(from_middle.frames[0]["event_index"], 2);
@@ -743,9 +849,11 @@ mod tests {
     let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 7).await;
     let meta = features.store.get_session("synthetic").await.unwrap();
-    let catchup = prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 8, meta).await.unwrap();
+    let catchup =
+      prepare_catchup(Arc::clone(&features.store), "synthetic".to_string(), 8, meta).await.unwrap();
     assert_eq!(catchup.total, 10);
-    let types: Vec<&str> = catchup.frames.iter().map(|frame| frame["type"].as_str().unwrap()).collect();
+    let types: Vec<&str> =
+      catchup.frames.iter().map(|frame| frame["type"].as_str().unwrap()).collect();
     assert_eq!(types, ["task_created", "stream"]);
     assert_eq!(catchup.frames[0]["event_index"], 9);
     assert_eq!(catchup.frames[1]["event_index"], 8);
@@ -767,7 +875,8 @@ mod tests {
     let guard = features.store.control_lock().await;
     features.store.register_run_locked(&guard, "worker-synthetic", run, None).await.unwrap();
     drop(guard);
-    let run_events = features.store.run_dir("worker-synthetic", "run-synthetic").join("events.jsonl");
+    let run_events =
+      features.store.run_dir("worker-synthetic", "run-synthetic").join("events.jsonl");
     std::fs::write(
       run_events,
       concat!(
@@ -778,7 +887,10 @@ mod tests {
     .unwrap();
 
     let meta = features.store.get_session("worker-synthetic").await.unwrap();
-    let catchup = prepare_catchup(Arc::clone(&features.store), "worker-synthetic".to_string(), 0, meta).await.unwrap();
+    let catchup =
+      prepare_catchup(Arc::clone(&features.store), "worker-synthetic".to_string(), 0, meta)
+        .await
+        .unwrap();
     assert_eq!(catchup.total, 3);
     assert_eq!(catchup.frames[0]["type"], "message");
     assert_eq!(catchup.frames[1]["type"], "run_header");
@@ -858,15 +970,20 @@ mod tests {
       json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "first "}]}}),
       json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "second"}]}}),
     ];
-    let mut live =
-      charliebot_store::aggregator::MessageAggregator::new(0, true, charliebot_core::config::BackendsConfig::default());
+    let mut live = charliebot_store::aggregator::MessageAggregator::new(
+      0,
+      true,
+      charliebot_core::config::BackendsConfig::default(),
+    );
     live.set_omit_streamed_content(true);
     let mut live_frames = Vec::new();
     for event in &values {
       live_frames.extend(live.feed(event).unwrap());
     }
-    let events: Vec<SharedChatEvent> =
-      values.iter().map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event))).collect();
+    let events: Vec<SharedChatEvent> = values
+      .iter()
+      .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event)))
+      .collect();
     let catchup_frames = replay_events(&features.store, Arc::new(events), 0, 0).await.unwrap();
 
     assert_eq!(rendered_turns(&live_frames), (vec!["first ".to_string()], "second".to_string()));
@@ -882,8 +999,11 @@ mod tests {
       json!({"type": "master_done", "still_thinking": false, "run_id": "r1", "backend": "b", "total_ms": 5, "id": "m1", "timestamp": "t2"}),
       json!({"type": "result", "result": "", "usage": {"input_tokens": 1}, "id": "x1", "timestamp": "t3"}),
     ];
-    let mut live =
-      charliebot_store::aggregator::MessageAggregator::new(0, true, charliebot_core::config::BackendsConfig::default());
+    let mut live = charliebot_store::aggregator::MessageAggregator::new(
+      0,
+      true,
+      charliebot_core::config::BackendsConfig::default(),
+    );
     live.set_omit_streamed_content(true);
     let mut live_frames = Vec::new();
     let indexed_values = values.iter().enumerate();
@@ -891,12 +1011,18 @@ mod tests {
       let deltas = live.feed_at_absolute(event, index).unwrap();
       live_frames.extend(streaming::socket_frames(event, index, deltas).unwrap());
     }
-    let events: Vec<SharedChatEvent> =
-      values.iter().map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event))).collect();
+    let events: Vec<SharedChatEvent> = values
+      .iter()
+      .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event)))
+      .collect();
     let catchup_frames = replay_events(&features.store, Arc::new(events), 0, 0).await.unwrap();
 
     let round_end = |frames: &[Value]| -> Vec<Value> {
-      frames.iter().filter(|frame| matches!(frame["type"].as_str(), Some("master_done" | "result"))).cloned().collect()
+      frames
+        .iter()
+        .filter(|frame| matches!(frame["type"].as_str(), Some("master_done" | "result")))
+        .cloned()
+        .collect()
     };
     assert_eq!(
       round_end(&live_frames),
@@ -906,18 +1032,28 @@ mod tests {
       ]
     );
     assert_eq!(round_end(&live_frames), round_end(&catchup_frames));
-    assert!(live_frames.iter().chain(&catchup_frames).all(|frame| frame["message"]["role"] != "separator"));
+    assert!(
+      live_frames
+        .iter()
+        .chain(&catchup_frames)
+        .all(|frame| frame["message"]["role"] != "separator")
+    );
     let user_echo = live_frames.iter().find(|frame| frame["type"] == "message").unwrap();
-    assert!(user_echo["message"].get("uploaded_files").is_none() && user_echo["message"].get("input_mode").is_none());
+    assert!(
+      user_echo["message"].get("uploaded_files").is_none()
+        && user_echo["message"].get("input_mode").is_none()
+    );
   }
 
   #[test]
   fn a_queued_frame_is_dropped_when_the_replay_already_covered_its_event() {
-    let stream = json!({"type": "stream", "append": "x", "length": 1, "event_index": 3}).to_string();
+    let stream =
+      json!({"type": "stream", "append": "x", "length": 1, "event_index": 3}).to_string();
     assert!(covered_by_replay(&stream, Some(4)));
     assert!(!covered_by_replay(&stream, Some(3)), "an event past the replay's end is new");
     assert!(!covered_by_replay(&stream, None), "a failed catch-up covers nothing");
-    let message = json!({"type": "message", "message": {"role": "user"}, "event_index": 1}).to_string();
+    let message =
+      json!({"type": "message", "message": {"role": "user"}, "event_index": 1}).to_string();
     assert!(!covered_by_replay(&message, Some(4)), "a repeated message is recognized by its id");
   }
 
@@ -930,7 +1066,10 @@ mod tests {
     let mut sidebar = store.subscribe(streaming::SIDEBAR_CHANNEL);
     let (mut session, events) = store
       .subscribe_session_before_load("synthetic", || async {
-        store.broadcast_only("synthetic", json!({"type": "session_renamed", "name": "Synthetic"})).await.unwrap();
+        store
+          .broadcast_only("synthetic", json!({"type": "session_renamed", "name": "Synthetic"}))
+          .await
+          .unwrap();
         store
           .broadcast_sidebar(
             "synthetic",
@@ -943,8 +1082,14 @@ mod tests {
       })
       .await;
     assert!(events.is_empty());
-    assert_eq!(serde_json::from_str::<Value>(&session.recv().await.unwrap()).unwrap()["type"], "session_renamed");
-    assert_eq!(serde_json::from_str::<Value>(&sidebar.recv().await.unwrap()).unwrap()["type"], "unread_changed");
+    assert_eq!(
+      serde_json::from_str::<Value>(&session.recv().await.unwrap()).unwrap()["type"],
+      "session_renamed"
+    );
+    assert_eq!(
+      serde_json::from_str::<Value>(&sidebar.recv().await.unwrap()).unwrap()["type"],
+      "unread_changed"
+    );
   }
 
   async fn test_route(
@@ -965,10 +1110,13 @@ mod tests {
     .await
   }
 
-  async fn start_server(features: Arc<FeatureContext>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+  async fn start_server(
+    features: Arc<FeatureContext>,
+  ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = Router::new().route("/ws/sessions/{session_id}", get(test_route)).with_state(features);
+    let app =
+      Router::new().route("/ws/sessions/{session_id}", get(test_route)).with_state(features);
     let server = tokio::spawn(async move {
       axum::serve(listener, app).await.unwrap();
     });
@@ -1086,7 +1234,9 @@ mod tests {
       match frame {
         // The close frame or the connection close both prove the handler ended.
         Err(_) | Ok(ServerFrame::Close(_)) => break,
-        Ok(ServerFrame::Text(text)) => assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["type"], "ping"),
+        Ok(ServerFrame::Text(text)) => {
+          assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["type"], "ping")
+        }
       }
     }
     server.abort();
@@ -1234,7 +1384,11 @@ mod tests {
       seed_manager_session(&features, "synthetic", 0).await;
       let (address, server) = start_server(Arc::clone(&features)).await;
       let mut client = connect(address, "synthetic", query).await;
-      match time::timeout(Duration::from_secs(1), receive_frame(&mut client)).await.unwrap().unwrap() {
+      match time::timeout(Duration::from_secs(1), receive_frame(&mut client))
+        .await
+        .unwrap()
+        .unwrap()
+      {
         ServerFrame::Close(Some(4400)) => {}
         other => panic!("the {query:?} handshake ended with {other:?} instead of the 4400 close"),
       }
@@ -1297,8 +1451,12 @@ mod tests {
     let mut client = connect(address, "left", "cursor=999999").await;
     receive_catchup_complete(&mut client).await;
 
-    send_client_frame(&mut client, 1, br#"{"type":"subscribe","session_id":"target","cursor":1,"subscription":7}"#)
-      .await;
+    send_client_frame(
+      &mut client,
+      1,
+      br#"{"type":"subscribe","session_id":"target","cursor":1,"subscription":7}"#,
+    )
+    .await;
     let subscribed = receive_json(&mut client).await;
     assert_eq!(subscribed["type"], "subscribed", "the answer precedes the replay");
     assert_eq!(subscribed["session_id"], "target");
@@ -1315,7 +1473,11 @@ mod tests {
     assert_eq!(complete["event_total"], 3);
 
     // The socket serves the target: its live events arrive, the left session's never do.
-    features.store.persist_and_broadcast("target", json!({"type": "task_created", "content": "live"})).await.unwrap();
+    features
+      .store
+      .persist_and_broadcast("target", json!({"type": "task_created", "content": "live"}))
+      .await
+      .unwrap();
     let live = receive_json(&mut client).await;
     assert_eq!(live["content"], "live");
     features
@@ -1323,7 +1485,11 @@ mod tests {
       .broadcast(&streaming::session_channel("left"), json!({"type": "stream", "sequence": 1}))
       .await
       .unwrap();
-    features.store.persist_and_broadcast("target", json!({"type": "task_created", "content": "second"})).await.unwrap();
+    features
+      .store
+      .persist_and_broadcast("target", json!({"type": "task_created", "content": "second"}))
+      .await
+      .unwrap();
     let next = time::timeout(Duration::from_secs(1), receive_json(&mut client)).await.unwrap();
     assert_eq!(next["content"], "second", "the left session's late frame never reaches the socket");
     server.abort();
@@ -1373,7 +1539,12 @@ mod tests {
     let mut client = connect(address, "synthetic", "cursor=999999").await;
     receive_catchup_complete(&mut client).await;
 
-    send_client_frame(&mut client, 1, br#"{"type":"subscribe","session_id":7,"cursor":0,"subscription":5}"#).await;
+    send_client_frame(
+      &mut client,
+      1,
+      br#"{"type":"subscribe","session_id":7,"cursor":0,"subscription":5}"#,
+    )
+    .await;
     let error = receive_json(&mut client).await;
     assert_eq!(error["type"], "error");
     assert_eq!(error["subscription"], 5, "the answer names the request's subscription");
@@ -1410,7 +1581,9 @@ mod tests {
     let store = Arc::clone(&features.store);
     let load_store = Arc::clone(&store);
     let (mut subscription, events) = store
-      .subscribe_session_before_load("synthetic", || async { load_store.load_chat_events_sync("synthetic").unwrap() })
+      .subscribe_session_before_load("synthetic", || async {
+        load_store.load_chat_events_sync("synthetic").unwrap()
+      })
       .await;
     assert_eq!(events.len(), 1);
     // The append and its broadcast finished before the subscription existed, so nothing targets it
@@ -1438,7 +1611,10 @@ mod tests {
         let events = load_store.load_chat_events_sync("synthetic").unwrap();
         let append = tokio::spawn(async move {
           append_store
-            .persist_and_broadcast("synthetic", json!({"type": "task_created", "content": "mid-flight"}))
+            .persist_and_broadcast(
+              "synthetic",
+              json!({"type": "task_created", "content": "mid-flight"}),
+            )
             .await
             .unwrap();
         });
@@ -1448,7 +1624,8 @@ mod tests {
     let (events, append) = loaded;
     append.await.unwrap();
     assert!(events.is_empty(), "the read's snapshot predates the append it blocked");
-    let frame = time::timeout(Duration::from_millis(500), subscription.recv()).await.unwrap().unwrap();
+    let frame =
+      time::timeout(Duration::from_millis(500), subscription.recv()).await.unwrap().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&frame).unwrap()["content"], "mid-flight");
     // The append finished before the first frame was read, and its broadcast copies the frame into
     // the queue before returning, so a duplicate would already be here. One poll proves there is none.
@@ -1466,10 +1643,14 @@ mod tests {
     let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let (address, server) = start_server(Arc::clone(&features)).await;
-    let mut client = connect_raw(address, "synthetic", &format!("cursor=0&protocol={}", WEB_PROTOCOL + 1)).await;
-    match time::timeout(Duration::from_secs(1), receive_frame(&mut client)).await.unwrap().unwrap() {
+    let mut client =
+      connect_raw(address, "synthetic", &format!("cursor=0&protocol={}", WEB_PROTOCOL + 1)).await;
+    match time::timeout(Duration::from_secs(1), receive_frame(&mut client)).await.unwrap().unwrap()
+    {
       ServerFrame::Close(Some(4409)) => {}
-      other => panic!("the stale-protocol handshake ended with {other:?} instead of the 4409 close"),
+      other => {
+        panic!("the stale-protocol handshake ended with {other:?} instead of the 4409 close")
+      }
     }
     server.abort();
     let _ = server.await;
@@ -1483,8 +1664,10 @@ mod tests {
     let features = Arc::clone(&handles.features);
     seed_manager_session(&features, "synthetic", 0).await;
     let (address, server) = start_server(Arc::clone(&features)).await;
-    let mut client = connect_raw(address, "synthetic", "cursor=0&asset_version=old-page-version").await;
-    match time::timeout(Duration::from_secs(1), receive_frame(&mut client)).await.unwrap().unwrap() {
+    let mut client =
+      connect_raw(address, "synthetic", "cursor=0&asset_version=old-page-version").await;
+    match time::timeout(Duration::from_secs(1), receive_frame(&mut client)).await.unwrap().unwrap()
+    {
       ServerFrame::Close(Some(4409)) => {}
       other => panic!("the protocol-less handshake ended with {other:?} instead of the 4409 close"),
     }
@@ -1502,10 +1685,14 @@ mod tests {
     seed_manager_session(&features, "synthetic", 0).await;
     let current = features.services.templating.static_asset_version().unwrap();
     let (address, server) = start_server(Arc::clone(&features)).await;
-    let mut client = connect(address, "synthetic", "cursor=0&asset_version=stale-page-version").await;
+    let mut client =
+      connect(address, "synthetic", "cursor=0&asset_version=stale-page-version").await;
     let complete = receive_catchup_complete(&mut client).await;
     assert_eq!(complete["asset_version"], current);
-    assert!(complete["uptime_ms"].is_u64(), "the answer carries the uptime in milliseconds: {complete}");
+    assert!(
+      complete["uptime_ms"].is_u64(),
+      "the answer carries the uptime in milliseconds: {complete}"
+    );
     let mut client = connect(address, "synthetic", "cursor=9").await;
     assert_eq!(receive_json(&mut client).await["type"], "catchup_complete");
     server.abort();

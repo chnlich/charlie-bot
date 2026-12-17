@@ -16,13 +16,17 @@ use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
+use charliebot_services::account_usage::{
+  AccountProvider, AccountUsageReading, ProviderAccount, option_bucket,
+};
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_CONFIG_DIR_ENV, Env,
-  LaunchArgs, ResumeStyle,
+  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration,
+  CLAUDE_CONFIG_DIR_ENV, Env, LaunchArgs, ResumeStyle,
 };
 use charliebot_services::listener::ListenerPlatform;
-use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+use charliebot_services::sequence::{
+  QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+};
 use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{CreateTask, RunRecord, Store, TaskCaller};
@@ -95,7 +99,11 @@ impl SequenceController for TestSequenceController {
     "session_api_test"
   }
 
-  fn redrive<'a>(&'a self, _session_id: &'a str, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -128,7 +136,10 @@ impl SequenceController for TestSequenceController {
     Box::pin(async { Ok(false) })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -142,7 +153,11 @@ impl SequenceController for TestSequenceController {
     meta.id.starts_with("sequence-owned-")
   }
 
-  fn listing_fields(&self, _session_ids: &[String], _now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     HashMap::new()
   }
 }
@@ -161,29 +176,43 @@ impl BackendFactory for TestBackendFactory {
 /// The plan answer the shared fixtures register: the session's `plans.json` as written, or the empty
 /// answer when it has none. The artifacts feature's own reader owns the answer's shape; this reader
 /// serves the bootstrap wiring.
-fn register_test_plan_answer(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
-  registry.plan_answer(charliebot_services::hooks::PlanAnswer { read: read_test_plan_answer, files: &["plans.json"] })
+fn register_test_plan_answer(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
+  registry.plan_answer(charliebot_services::hooks::PlanAnswer {
+    read: read_test_plan_answer,
+    files: &["plans.json"],
+  })
 }
 
 /// The plan answer the production wiring registers: the artifacts feature's reader of the session's registry, the
 /// reader the `/plans` path and the bootstrap both read through.
-fn register_production_plan_answer(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_production_plan_answer(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.plan_answer(charliebot_services::hooks::PlanAnswer {
     read: charliebot_artifacts::plans::read_plan_answer,
     files: &[charliebot_artifacts::plans::PLANS_FILE],
   })
 }
 
-fn read_test_plan_answer(session_dir: &std::path::Path, _session_id: &str) -> anyhow::Result<serde_json::Value> {
+fn read_test_plan_answer(
+  session_dir: &std::path::Path,
+  _session_id: &str,
+) -> anyhow::Result<serde_json::Value> {
   let path = session_dir.join("plans.json");
   match std::fs::read_to_string(&path) {
     Ok(text) => Ok(serde_json::from_str(&text)?),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({"plans": [], "errors": []})),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+      Ok(serde_json::json!({"plans": [], "errors": []}))
+    }
     Err(error) => Err(anyhow::anyhow!("{}: {error}", path.display())),
   }
 }
 
-fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_test_backend(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
     traits: BackendTraits {
@@ -194,7 +223,9 @@ fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_s
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool { per_option: true },
+      review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool {
+        per_option: true,
+      },
     },
     option_model: |_| Ok(()),
     factory: Arc::new(TestBackendFactory),
@@ -333,7 +364,13 @@ pub(crate) fn feature_context_with_listener(
   name: &'static str,
   platform: Arc<dyn ListenerPlatform>,
 ) -> (GatedHome, Arc<Handles>) {
-  feature_context_with(SHARED_CONFIG, false, false, Some((name, platform)), register_test_plan_answer)
+  feature_context_with(
+    SHARED_CONFIG,
+    false,
+    false,
+    Some((name, platform)),
+    register_test_plan_answer,
+  )
 }
 
 /// The config of the shared fixture: two synthetic backends, with `synthetic-a` the new-session default.
@@ -371,20 +408,26 @@ fn feature_context_with(
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
   let permit = hold_sidebar_gate();
   let home = tempfile::tempdir().expect("temporary home");
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
+  std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")
+    .expect("credentials file");
   std::fs::write(home.path().join("config.yaml"), config_body).expect("backend config file");
   let mut hooks = RuntimeHooks::new();
   if let Some((name, platform)) = listener {
     hooks.listener_platform(name, platform).expect("the listener platform registers once");
   }
-  hooks.install_package("session_api_test", register_test_backend).expect("register synthetic backend");
+  hooks
+    .install_package("session_api_test", register_test_backend)
+    .expect("register synthetic backend");
   hooks.install_package("session_api_test.plans", plan_answer).expect("register the plan answer");
   if auto_backend {
     hooks
       .install_package("session_api_test.model_pool", charliebot_agents::model_pool::register)
       .expect("register the pool_member slot");
     hooks
-      .install_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)
+      .install_package(
+        charliebot_agents::backend_pool::PACKAGE,
+        charliebot_agents::backend_pool::register,
+      )
       .expect("register the backend pool slots");
   }
   if task_slots {
@@ -398,9 +441,15 @@ fn feature_context_with(
 
 /// The handles over a recovery stack's task objects, for the route tests that drive a stack. The stack's completion
 /// keeps the trigger owner it was built with.
-pub(crate) fn stack_handles(features: &Arc<FeatureContext>, tasks: &Arc<TaskRuntime>) -> Arc<Handles> {
-  let usage =
-    Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)));
+pub(crate) fn stack_handles(
+  features: &Arc<FeatureContext>,
+  tasks: &Arc<TaskRuntime>,
+) -> Arc<Handles> {
+  let usage = Arc::new(SessionUsage::new(
+    Arc::clone(&features.config),
+    Arc::clone(&features.store),
+    Arc::clone(&features.hooks),
+  ));
   let triggers = Arc::new(TriggerManager::new(Arc::clone(features), Arc::clone(&tasks.dispatch)));
   Arc::new(Handles { features: Arc::clone(features), tasks: Arc::clone(tasks), triggers, usage })
 }
@@ -422,8 +471,10 @@ pub(crate) async fn create_node(
     request_id: request_id.to_string(),
     task_parent_id: parent.map(str::to_string),
     profile,
-    task: (profile == TaskProfile::Worker)
-      .then(|| charliebot_store::metadata::TaskSpec { goal: request_id.to_string(), ..Default::default() }),
+    task: (profile == TaskProfile::Worker).then(|| charliebot_store::metadata::TaskSpec {
+      goal: request_id.to_string(),
+      ..Default::default()
+    }),
     name: Some(request_id.to_string()),
     backend: Some("synthetic-a".to_string()),
     group: None,
@@ -447,7 +498,10 @@ pub(crate) async fn answer(response: Response) -> (StatusCode, Value) {
     .unwrap_or_default();
   let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("response body");
   let body = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-    panic!("status {status} ({failure}): the body is not JSON ({error}): {}", String::from_utf8_lossy(&bytes))
+    panic!(
+      "status {status} ({failure}): the body is not JSON ({error}): {}",
+      String::from_utf8_lossy(&bytes)
+    )
   });
   (status, body)
 }

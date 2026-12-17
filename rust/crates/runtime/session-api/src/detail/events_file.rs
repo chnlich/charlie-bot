@@ -19,8 +19,9 @@ use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::compression::HandlerNegotiated;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::static_files::{
-  FILE_BODY_MEMO_ENTRIES, FILE_BODY_MEMO_MAX_BYTES, FileBodyKey, MultipartByteranges, RangeError, content_range,
-  file_identity, file_identity_etag, parse_http_date, parse_range_header, unsatisfiable_content_range,
+  FILE_BODY_MEMO_ENTRIES, FILE_BODY_MEMO_MAX_BYTES, FileBodyKey, MultipartByteranges, RangeError,
+  content_range, file_identity, file_identity_etag, parse_http_date, parse_range_header,
+  unsatisfiable_content_range,
 };
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
@@ -57,8 +58,14 @@ pub(super) fn identity_answer(
 }
 
 /// The identity answer of the events file, computed on a blocking thread from the handler's handle and fstat.
-pub(super) async fn serve_identity(path: PathBuf, file: File, metadata: Metadata, headers: HeaderMap) -> Response {
-  let result = tokio::task::spawn_blocking(move || identity_answer(&path, file, metadata, &headers)).await;
+pub(super) async fn serve_identity(
+  path: PathBuf,
+  file: File,
+  metadata: Metadata,
+  headers: HeaderMap,
+) -> Response {
+  let result =
+    tokio::task::spawn_blocking(move || identity_answer(&path, file, metadata, &headers)).await;
   match result {
     Ok(Ok(response)) => response,
     Ok(Err(error)) => store_error(error),
@@ -68,7 +75,12 @@ pub(super) async fn serve_identity(path: PathBuf, file: File, metadata: Metadata
 
 /// The file an identity answer sends. A range names the events file even when the request accepts brotli. Otherwise a
 /// regular `.br` sibling serves when requested, with its own handle and fstat.
-fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &HeaderMap) -> StoreResult<IdentitySource> {
+fn identity_source(
+  path: &Path,
+  file: File,
+  metadata: Metadata,
+  headers: &HeaderMap,
+) -> StoreResult<IdentitySource> {
   if !accepts_brotli(headers) {
     return Ok(IdentitySource {
       path: path.to_path_buf(),
@@ -85,7 +97,13 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
       Err(error) if error.kind() == ErrorKind::NotFound => false,
       Err(error) => return Err(path_error(&brotli, error)),
     };
-    return Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding });
+    return Ok(IdentitySource {
+      path: path.to_path_buf(),
+      file,
+      metadata,
+      precompressed: false,
+      vary_accept_encoding,
+    });
   }
   let sibling = match File::open(&brotli) {
     Ok(sibling) => sibling,
@@ -110,7 +128,13 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
       vary_accept_encoding: true,
     })
   } else {
-    Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding: true })
+    Ok(IdentitySource {
+      path: path.to_path_buf(),
+      file,
+      metadata,
+      precompressed: false,
+      vary_accept_encoding: true,
+    })
   }
 }
 
@@ -186,8 +210,9 @@ fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResul
   }
 
   let bytes = identity_body(source)?;
-  let mut builder = identity_headers(source, StatusCode::OK, source.metadata.size(), &tag, &last_modified)
-    .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE);
+  let mut builder =
+    identity_headers(source, StatusCode::OK, source.metadata.size(), &tag, &last_modified)
+      .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE);
   if source.precompressed {
     builder = builder.header(header::CONTENT_ENCODING, "br");
   }
@@ -203,7 +228,10 @@ fn is_not_modified(headers: &HeaderMap, tag: &str, last_modified: &str) -> bool 
   if headers.get(&header::IF_MODIFIED_SINCE).is_none() {
     return false;
   }
-  match (parse_http_date(&header_text(headers, &header::IF_MODIFIED_SINCE)), parse_http_date(last_modified)) {
+  match (
+    parse_http_date(&header_text(headers, &header::IF_MODIFIED_SINCE)),
+    parse_http_date(last_modified),
+  ) {
     (Some(since), Some(modified)) => since >= modified,
     (None, _) | (_, None) => false,
   }
@@ -212,11 +240,16 @@ fn is_not_modified(headers: &HeaderMap, tag: &str, last_modified: &str) -> bool 
 /// The whole-file body for this file identity, read through the fstat handle on a memo miss.
 fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
   let key = file_identity(&source.path, &source.metadata);
-  if let Some(bytes) = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key) {
+  if let Some(bytes) =
+    FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key)
+  {
     return Ok(bytes);
   }
   let (bytes, _) = read_fstat(&source.path, &source.file, &source.metadata, source.precompressed)?;
-  FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").store(key, bytes.clone());
+  FILE_BODY_MEMO
+    .lock()
+    .expect("the events file body memo mutex is not poisoned")
+    .store(key, bytes.clone());
   Ok(bytes)
 }
 
@@ -226,7 +259,8 @@ fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
 fn range_parts(source: &IdentitySource, ranges: &[(u64, u64)]) -> StoreResult<Vec<Bytes>> {
   let size = source.metadata.size();
   let key = file_identity(&source.path, &source.metadata);
-  let memoized = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key);
+  let memoized =
+    FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key);
   let mut parts = Vec::with_capacity(ranges.len());
   for &(start, end) in ranges {
     let part = match &memoized {
@@ -265,10 +299,11 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes
   let last_modified = timefmt::http_date(mtime.floor() as i64);
   if let ([(start, end)], [part]) = (ranges, parts) {
     let (start, end) = (*start, *end);
-    let builder = identity_headers(source, StatusCode::PARTIAL_CONTENT, end - start, &tag, &last_modified)
-      .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
-      .header(header::CONTENT_RANGE, content_range(start, end, source.metadata.size()))
-      .extension(HandlerNegotiated);
+    let builder =
+      identity_headers(source, StatusCode::PARTIAL_CONTENT, end - start, &tag, &last_modified)
+        .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
+        .header(header::CONTENT_RANGE, content_range(start, end, source.metadata.size()))
+        .extension(HandlerNegotiated);
     return builder.body(Body::from(part.clone())).expect("a 206 response builds");
   }
 
@@ -279,17 +314,20 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes
   let mut body = Vec::new();
   let range_parts = ranges.iter().zip(parts);
   for (&(start, end), part) in range_parts {
-    body.extend_from_slice(framing.part_head(EVENTS_MEDIA_TYPE, start, end, source.metadata.size()).as_bytes());
+    body.extend_from_slice(
+      framing.part_head(EVENTS_MEDIA_TYPE, start, end, source.metadata.size()).as_bytes(),
+    );
     body.extend_from_slice(part);
     body.extend_from_slice(b"\r\n");
   }
   body.extend_from_slice(framing.close().as_bytes());
   let length = body.len() as u64;
-  let mut response = identity_headers(source, StatusCode::PARTIAL_CONTENT, length, &tag, &last_modified)
-    .header(header::CONTENT_TYPE, framing.content_type())
-    .extension(HandlerNegotiated)
-    .body(Body::from(body))
-    .expect("a multipart response builds");
+  let mut response =
+    identity_headers(source, StatusCode::PARTIAL_CONTENT, length, &tag, &last_modified)
+      .header(header::CONTENT_TYPE, framing.content_type())
+      .extension(HandlerNegotiated)
+      .body(Body::from(body))
+      .expect("a multipart response builds");
   apply_vary(&mut response, source);
   response
 }
@@ -369,14 +407,19 @@ mod tests {
       assert_eq!(decoded.len() as u64, metadata.size(), "the coded body holds the fstat's size");
       assert_eq!(decoded, text);
       let response = events_compressed_response(body, coding, &identity_tag);
-      assert_eq!(response.headers()[header::ETAG], coded_entity_tag(&identity_tag, coding).as_str());
+      assert_eq!(
+        response.headers()[header::ETAG],
+        coded_entity_tag(&identity_tag, coding).as_str()
+      );
     }
 
-    let response = identity_answer(&path, file, metadata, &HeaderMap::new()).expect("the identity answer builds");
+    let response = identity_answer(&path, file, metadata, &HeaderMap::new())
+      .expect("the identity answer builds");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::ETAG], identity_tag.as_str());
     assert_eq!(response.headers()[header::CONTENT_LENGTH], text.len().to_string().as_str());
-    let served = to_bytes(response.into_body(), usize::MAX).await.expect("the identity body is read");
+    let served =
+      to_bytes(response.into_body(), usize::MAX).await.expect("the identity body is read");
     assert_eq!(served.as_ref(), text, "the identity body holds the fstat's size");
   }
 
@@ -397,12 +440,18 @@ mod tests {
     let Err(error) = compress_file(&path, &file, &metadata, CompressedEncoding::Gzip) else {
       panic!("a read shorter than the fstat's size is an error");
     };
-    assert!(error.to_string().contains("the file holds 0 bytes"), "the error names the cause: {error}");
+    assert!(
+      error.to_string().contains("the file holds 0 bytes"),
+      "the error names the cause: {error}"
+    );
 
     let Err(error) = identity_answer(&path, file, metadata, &HeaderMap::new()) else {
       panic!("a read shorter than the fstat's size fails the identity answer");
     };
-    assert!(error.to_string().contains("the file holds 0 bytes"), "the error names the cause: {error}");
+    assert!(
+      error.to_string().contains("the file holds 0 bytes"),
+      "the error names the cause: {error}"
+    );
   }
 
   /// With a `.br` sibling present, a brotli request gets the sibling's bytes under the sibling's own fstat tag. A
@@ -418,15 +467,19 @@ mod tests {
 
     let plain = fs::File::open(&path).expect("the events file opens");
     let plain_metadata = plain.metadata().expect("the events file has an fstat");
-    let plain_source =
-      identity_source(&path, plain, plain_metadata, &HeaderMap::new()).expect("the events file is the source");
-    assert!(!plain_source.precompressed, "a request that does not accept brotli gets the events file");
+    let plain_source = identity_source(&path, plain, plain_metadata, &HeaderMap::new())
+      .expect("the events file is the source");
+    assert!(
+      !plain_source.precompressed,
+      "a request that does not accept brotli gets the events file"
+    );
 
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let events_tag = file_identity_etag(&metadata, false);
     let accept = accepting("br");
-    let sibling_source = identity_source(&path, file, metadata, &accept).expect("the sibling is the source");
+    let sibling_source =
+      identity_source(&path, file, metadata, &accept).expect("the sibling is the source");
     assert!(sibling_source.precompressed, "a brotli request takes the sibling");
     let sibling_tag = file_identity_etag(&sibling_source.metadata, true);
     assert_ne!(sibling_tag, events_tag, "the sibling's tag names its own version");
@@ -436,8 +489,12 @@ mod tests {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(response.headers()[header::ETAG], sibling_tag.as_str());
-    assert_eq!(response.headers()[header::CONTENT_LENGTH], sibling_bytes.len().to_string().as_str());
-    let served = to_bytes(response.into_body(), usize::MAX).await.expect("the sibling body is read");
+    assert_eq!(
+      response.headers()[header::CONTENT_LENGTH],
+      sibling_bytes.len().to_string().as_str()
+    );
+    let served =
+      to_bytes(response.into_body(), usize::MAX).await.expect("the sibling body is read");
     assert_eq!(served.as_ref(), sibling_bytes, "the sibling's bytes, not the appended ones");
   }
 
@@ -451,9 +508,11 @@ mod tests {
     let metadata = file.metadata().expect("the events file has an fstat");
     let tag = file_identity_etag(&metadata, false);
     let mut headers = HeaderMap::new();
-    headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&tag).expect("a tag is a header value"));
+    headers
+      .insert(header::IF_NONE_MATCH, HeaderValue::from_str(&tag).expect("a tag is a header value"));
 
-    let response = identity_answer(&path, file, metadata, &headers).expect("the revalidation answers");
+    let response =
+      identity_answer(&path, file, metadata, &headers).expect("the revalidation answers");
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(response.headers()[header::ETAG], tag.as_str());
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the 304 body is read");
@@ -473,32 +532,40 @@ mod tests {
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=1-1"));
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    let response = identity_answer(&path, file, metadata, &headers).expect("the single range answers");
+    let response =
+      identity_answer(&path, file, metadata, &headers).expect("the single range answers");
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
     assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 1-1/8");
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
-    assert!(response.extensions().get::<HandlerNegotiated>().is_some(), "the transport passes the identity range");
+    assert!(
+      response.extensions().get::<HandlerNegotiated>().is_some(),
+      "the transport passes the identity range"
+    );
     assert_eq!(response.headers()[header::VARY], ACCEPT_ENCODING);
-    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the single range body is read");
+    let body =
+      to_bytes(response.into_body(), usize::MAX).await.expect("the single range body is read");
     assert_eq!(body.as_ref(), b"b", "the range comes from the events handle, not the sibling");
 
     let mut headers = HeaderMap::new();
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=-2"));
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    let response = identity_answer(&path, file, metadata, &headers).expect("the suffix range answers");
+    let response =
+      identity_answer(&path, file, metadata, &headers).expect("the suffix range answers");
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
     assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 6-7/8");
-    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the suffix range body is read");
+    let body =
+      to_bytes(response.into_body(), usize::MAX).await.expect("the suffix range body is read");
     assert_eq!(body.as_ref(), b"gh");
 
     let mut headers = HeaderMap::new();
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=10-"));
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    let response = identity_answer(&path, file, metadata, &headers).expect("the unsatisfiable range answers");
+    let response =
+      identity_answer(&path, file, metadata, &headers).expect("the unsatisfiable range answers");
     assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */8");
     assert!(response.headers().get(header::ACCEPT_RANGES).is_none());
@@ -509,15 +576,23 @@ mod tests {
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-1,6-7"));
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    let response = identity_answer(&path, file, metadata, &headers).expect("the multipart range answers");
+    let response =
+      identity_answer(&path, file, metadata, &headers).expect("the multipart range answers");
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-    assert!(response.extensions().get::<HandlerNegotiated>().is_some(), "the transport passes the multipart range");
+    assert!(
+      response.extensions().get::<HandlerNegotiated>().is_some(),
+      "the transport passes the multipart range"
+    );
     assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
-    let content_type = response.headers()[header::CONTENT_TYPE].to_str().expect("a content type is text");
-    let boundary =
-      content_type.strip_prefix("multipart/byteranges; boundary=").expect("a multipart boundary").to_owned();
+    let content_type =
+      response.headers()[header::CONTENT_TYPE].to_str().expect("a content type is text");
+    let boundary = content_type
+      .strip_prefix("multipart/byteranges; boundary=")
+      .expect("a multipart boundary")
+      .to_owned();
     let content_length = response.headers()[header::CONTENT_LENGTH].clone();
-    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the multipart body is read");
+    let body =
+      to_bytes(response.into_body(), usize::MAX).await.expect("the multipart body is read");
     let expected = format!(
       "--{boundary}\r\nContent-Type: application/x-ndjson\r\nContent-Range: bytes 0-1/8\r\n\r\nab\r\n\
        --{boundary}\r\nContent-Type: application/x-ndjson\r\nContent-Range: bytes 6-7/8\r\n\r\ngh\r\n\
@@ -540,12 +615,14 @@ mod tests {
     };
 
     let plain_dir = tempfile::tempdir().expect("a scratch directory for the events file");
-    fs::write(plain_dir.path().join("chat_events.jsonl"), text).expect("the events file is written");
+    fs::write(plain_dir.path().join("chat_events.jsonl"), text)
+      .expect("the events file is written");
     let plain = answer(plain_dir.path());
 
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     fs::write(dir.path().join("chat_events.jsonl"), text).expect("the events file is written");
-    fs::create_dir(dir.path().join("chat_events.jsonl.br")).expect("the directory sibling is created");
+    fs::create_dir(dir.path().join("chat_events.jsonl.br"))
+      .expect("the directory sibling is created");
     let response = answer(dir.path());
 
     assert_eq!(response.status(), plain.status());
@@ -581,7 +658,8 @@ mod tests {
   fn a_range_over_an_events_file_shrunk_after_its_fstat_fails_with_its_path() {
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     let path = dir.path().join("chat_events.jsonl");
-    fs::write(&path, b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").expect("the events file is written");
+    fs::write(&path, b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n")
+      .expect("the events file is written");
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     fs::OpenOptions::new()
@@ -593,7 +671,9 @@ mod tests {
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-6"));
 
     let Err(error) = identity_answer(&path, file, metadata, &headers) else {
-      panic!("a range over a file shorter than its fstat fails the answer instead of answering 206");
+      panic!(
+        "a range over a file shorter than its fstat fails the answer instead of answering 206"
+      );
     };
     let named = path.to_str().expect("the scratch path is UTF-8");
     assert!(error.to_string().contains(named), "the error names the path: {error}");
@@ -622,7 +702,11 @@ mod tests {
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-6"));
     BYTES_READ.with(|count| count.set(0));
     let response = identity_answer(&path, file, metadata, &headers).expect("the range answers");
-    assert_eq!(BYTES_READ.with(|count| count.get()), 0, "the memoized body serves the range with no file read");
+    assert_eq!(
+      BYTES_READ.with(|count| count.get()),
+      0,
+      "the memoized body serves the range with no file read"
+    );
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     let range = to_bytes(response.into_body(), usize::MAX).await.expect("the range body is read");
     assert_eq!(range.as_ref(), &text[2..7]);
@@ -644,7 +728,10 @@ mod tests {
       panic!("a sibling stat that fails other than not-found fails the range answer");
     };
     let sibling = format!("{}.br", path.display());
-    assert!(error.to_string().starts_with(sibling.as_str()), "the error names the sibling path: {error}");
+    assert!(
+      error.to_string().starts_with(sibling.as_str()),
+      "the error names the sibling path: {error}"
+    );
   }
 
   /// If-Modified-Since uses the fstat's Last-Modified value and returns before reading a changed, shorter file.
@@ -655,17 +742,22 @@ mod tests {
     fs::write(&path, b"events before revalidation\n").expect("the events file is written");
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    let last_modified =
-      timefmt::http_date(timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()).floor() as i64);
+    let last_modified = timefmt::http_date(
+      timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()).floor() as i64,
+    );
     fs::OpenOptions::new()
       .write(true)
       .open(&path)
       .and_then(|shrunk| shrunk.set_len(0))
       .expect("a second handle shrinks the events file");
     let mut headers = HeaderMap::new();
-    headers.insert(header::IF_MODIFIED_SINCE, HeaderValue::from_str(&last_modified).expect("an HTTP date is a header"));
+    headers.insert(
+      header::IF_MODIFIED_SINCE,
+      HeaderValue::from_str(&last_modified).expect("an HTTP date is a header"),
+    );
 
-    let response = identity_answer(&path, file, metadata, &headers).expect("the revalidation answers");
+    let response =
+      identity_answer(&path, file, metadata, &headers).expect("the revalidation answers");
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the 304 body is read");
     assert!(body.is_empty(), "the 304 check runs before the body read");
@@ -695,7 +787,8 @@ mod tests {
       .and_then(|shrunk| shrunk.set_len(0))
       .expect("a second handle shrinks the events file");
 
-    let second = identity_answer(&path, file, metadata, &HeaderMap::new()).expect("the cached identity answer builds");
+    let second = identity_answer(&path, file, metadata, &HeaderMap::new())
+      .expect("the cached identity answer builds");
     let body = to_bytes(second.into_body(), usize::MAX).await.expect("the cached body is read");
     assert_eq!(body.as_ref(), text);
   }

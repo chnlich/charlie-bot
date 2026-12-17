@@ -23,8 +23,9 @@ impl UserMessages {
         .get("timestamp")
         .and_then(CompactValue::as_str)
         .ok_or_else(|| StoreError::new("a user message has no timestamp"))?;
-      let sent_at = UtcDateTime::parse(stamp)
-        .map_err(|error| StoreError::new(format!("user message timestamp {stamp} does not parse: {error}")))?;
+      let sent_at = UtcDateTime::parse(stamp).map_err(|error| {
+        StoreError::new(format!("user message timestamp {stamp} does not parse: {error}"))
+      })?;
       sent.push((sent_at, event.clone()));
     }
     sent.sort_by_key(|(sent_at, _)| *sent_at);

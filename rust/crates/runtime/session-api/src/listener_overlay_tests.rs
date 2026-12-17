@@ -41,7 +41,10 @@ impl ListenerPlatform for FakePlatform {
     "fakechat_origin"
   }
 
-  fn resolve_link<'a>(&'a self, _link: &'a str) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
+  fn resolve_link<'a>(
+    &'a self,
+    _link: &'a str,
+  ) -> BoxFuture<'a, Option<anyhow::Result<ResolvedPlace>>> {
     Box::pin(async { None })
   }
 
@@ -67,7 +70,8 @@ fn write_listener(home: &Path, key: &str, session_id: &str, label: &str) {
   let dir = home.join("listeners").join(FAKE);
   fs::create_dir_all(&dir).expect("the platform directory is created");
   let file = json!({"session_id": session_id, "label": label, "read_points": {}});
-  fs::write(dir.join(format!("{key}.json")), file.to_string()).expect("the listener file is written");
+  fs::write(dir.join(format!("{key}.json")), file.to_string())
+    .expect("the listener file is written");
 }
 
 #[test]
@@ -78,8 +82,14 @@ fn the_listener_map_names_each_session_platform_scope_and_label() {
   write_listener(home.path(), "C2", "s-channel", "Fake #alerts");
   write_listener(home.path(), "C2-171.0001", "s-thread", "Fake #alerts 171");
   let map = listeners_by_session(&hooks, home.path()).expect("the map reads");
-  assert_eq!(map["s-channel"], json!({"platform": FAKE, "label": "Fake #alerts", "scope": "channel"}));
-  assert_eq!(map["s-thread"], json!({"platform": FAKE, "label": "Fake #alerts 171", "scope": "thread"}));
+  assert_eq!(
+    map["s-channel"],
+    json!({"platform": FAKE, "label": "Fake #alerts", "scope": "channel"})
+  );
+  assert_eq!(
+    map["s-thread"],
+    json!({"platform": FAKE, "label": "Fake #alerts 171", "scope": "thread"})
+  );
 }
 
 async fn create_session(features: &FeatureContext, request: &str) -> SessionMetadata {
@@ -118,8 +128,8 @@ async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   let detail: Value = serde_json::from_slice(&body).expect("the detail is JSON");
   assert_eq!(detail["listener"], expected);
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg, &listening).expect("the bootstrap builds");
+  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &listening)
+    .expect("the bootstrap builds");
   assert_eq!(payload.value["session"]["listener"], expected);
 
   // A session that listens to no place carries no `listener` key, as its sidebar row carries none.

@@ -64,10 +64,16 @@ pub(crate) fn routes() -> Router<SessionRouteState> {
     .route(api::SESSION_UNSTAR_PATH, post_only(unstar_session))
     .route(api::SESSION_GROUP_PATH, post_only(set_session_group))
     .route(api::SESSION_ROUND_RATE_PATH, post_only(rate_round))
-    .route(api::SESSION_PERMANENT_PATH, refuse_other_methods(delete(delete_session_permanently), "DELETE"))
+    .route(
+      api::SESSION_PERMANENT_PATH,
+      refuse_other_methods(delete(delete_session_permanently), "DELETE"),
+    )
 }
 
-async fn rename_group(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn rename_group(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let body = match read_body(request).await {
     Ok(body) => body,
     Err(response) => return response,
@@ -84,7 +90,10 @@ async fn rename_group(State(features): State<Arc<FeatureContext>>, request: Requ
   }
 }
 
-async fn delete_group(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn delete_group(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let body = match read_body(request).await {
     Ok(body) => body,
     Err(response) => return response,
@@ -133,7 +142,10 @@ async fn mark_session_read(
   let completion = Arc::clone(&handles.0.tasks.completion);
   match features.store.mark_read(&session_id).await {
     Ok(Some(_)) => match completion.recheck_after_user_view(&session_id).await {
-      Ok(()) => responses::fast_json(StatusCode::OK, &json!({"session_id": session_id, (HAS_UNREAD): false})),
+      Ok(()) => responses::fast_json(
+        StatusCode::OK,
+        &json!({"session_id": session_id, (HAS_UNREAD): false}),
+      ),
       Err(error) => task_http_error(error),
     },
     Ok(None) => session_not_found(),
@@ -141,7 +153,10 @@ async fn mark_session_read(
   }
 }
 
-async fn star_session(State(features): State<Arc<FeatureContext>>, AxumPath(session_id): AxumPath<String>) -> Response {
+async fn star_session(
+  State(features): State<Arc<FeatureContext>>,
+  AxumPath(session_id): AxumPath<String>,
+) -> Response {
   match features.store.star_session(&session_id).await {
     Ok(Some(meta)) => metadata_response(&features.store, meta),
     Ok(None) => session_not_found(),
@@ -185,8 +200,10 @@ async fn set_session_group(
   };
   let mut fields = Map::new();
   fields.insert("group".to_string(), group.map_or(Value::Null, |value| json!(value)));
-  if let Err(error) =
-    features.store.broadcast_sidebar(&session_id, charliebot_core::event_types::SESSION_GROUP_CHANGED, fields).await
+  if let Err(error) = features
+    .store
+    .broadcast_sidebar(&session_id, charliebot_core::event_types::SESSION_GROUP_CHANGED, fields)
+    .await
   {
     return task_http_error(error);
   }
@@ -209,8 +226,10 @@ async fn rate_round(
     Ok(payload) => payload,
     Err(response) => return *response,
   };
-  let rating =
-    payload.rating.as_deref().map(|value| RoundRating::from_wire(value).expect("a validated choice names a rating"));
+  let rating = payload
+    .rating
+    .as_deref()
+    .map(|value| RoundRating::from_wire(value).expect("a validated choice names a rating"));
   match features.store.rate_round(&session_id, &round_id, rating).await {
     Ok(Some(meta)) => metadata_response(&features.store, meta),
     Ok(None) => session_not_found(),
@@ -228,9 +247,10 @@ async fn delete_session_permanently(
     Err(response) => return response,
   };
   match features.store.delete_permanently(&session_id, caller.task_caller()).await {
-    Ok(true) => {
-      Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).expect("a no-content response is valid")
-    }
+    Ok(true) => Response::builder()
+      .status(StatusCode::NO_CONTENT)
+      .body(Body::empty())
+      .expect("a no-content response is valid"),
     Ok(false) => session_not_found(),
     Err(error) => task_http_error(error),
   }
@@ -243,7 +263,10 @@ async fn read_body(request: Request<Body>) -> Result<Option<Value>, Response> {
 }
 
 #[allow(clippy::result_large_err)]
-fn resolve_request_caller(request: &Request<Body>, features: &FeatureContext) -> Result<CallerIdentity, Response> {
+fn resolve_request_caller(
+  request: &Request<Body>,
+  features: &FeatureContext,
+) -> Result<CallerIdentity, Response> {
   caller::resolve_caller(request.headers(), features)
 }
 
@@ -312,13 +335,27 @@ mod tests {
   fn feature_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
     let permit = crate::test_support::hold_sidebar_gate();
     let home = tempfile::tempdir().unwrap();
-    fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n")).unwrap();
-    let features = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
-    (crate::test_support::GatedHome::hold(home, permit), crate::test_support::handles_over(features))
+    fs::write(
+      home.path().join(CREDENTIALS_FILENAME),
+      format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+    )
+    .unwrap();
+    let features =
+      charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    (
+      crate::test_support::GatedHome::hold(home, permit),
+      crate::test_support::handles_over(features),
+    )
   }
 
-  fn add_session(features: &FeatureContext, session_id: &str, group: Option<&str>, has_unread: bool) {
-    let mut meta = SessionMetadata::new(session_id, format!("Synthetic {session_id}"), TaskProfile::Manager);
+  fn add_session(
+    features: &FeatureContext,
+    session_id: &str,
+    group: Option<&str>,
+    has_unread: bool,
+  ) {
+    let mut meta =
+      SessionMetadata::new(session_id, format!("Synthetic {session_id}"), TaskProfile::Manager);
     meta.group = group.map(str::to_string);
     meta.has_unread = has_unread;
     meta.updated_at = UtcDateTime::parse("2026-10-18T10:00:00Z").unwrap();
@@ -373,7 +410,8 @@ mod tests {
     if let Some(authorization) = authorization {
       builder = builder.header(header::AUTHORIZATION, authorization);
     }
-    let body = body.map_or_else(Body::empty, |value| Body::from(serde_json::to_vec(&value).unwrap()));
+    let body =
+      body.map_or_else(Body::empty, |value| Body::from(serde_json::to_vec(&value).unwrap()));
     let response = router.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
     let status = response.status();
     let raw = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -390,22 +428,32 @@ mod tests {
     add_session(&features, "group-session", Some("Old group"), false);
     let router = crate::routes::routes(&handles);
     let messages = Arc::new(StdMutex::new(Vec::new()));
-    let _capture = charliebot_core::test_support::install_events(Arc::new(MessageCapture(Arc::clone(&messages))));
+    let _capture = charliebot_core::test_support::install_events(Arc::new(MessageCapture(
+      Arc::clone(&messages),
+    )));
 
     let mut sidebar = features.store.subscribe(charliebot_store::streaming::SIDEBAR_CHANNEL);
-    let (status, body) = send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/read"), None, None).await;
+    let (status, body) =
+      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/read"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"session_id": SESSION_ID, "has_unread": false}));
     let frame: Value = serde_json::from_str(&sidebar.recv().await.unwrap()).unwrap();
-    assert_eq!(frame, json!({"type": "unread_changed", "session_id": SESSION_ID, "has_unread": false}));
+    assert_eq!(
+      frame,
+      json!({"type": "unread_changed", "session_id": SESSION_ID, "has_unread": false})
+    );
     let stored = features.store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
     assert_eq!(stored.updated_at, UtcDateTime::parse("2026-10-18T10:00:00Z").unwrap());
-    let (status, body) = send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/read"), None, None).await;
+    let (status, body) =
+      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/read"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["has_unread"], false);
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(1), sidebar.recv()).await.is_err());
+    assert!(
+      tokio::time::timeout(std::time::Duration::from_millis(1), sidebar.recv()).await.is_err()
+    );
     // A click's read names the dot the page showed: a dot over a read session is the diverged page state.
-    let read_with_dot = |page_dot: &str| format!("/api/sessions/{SESSION_ID}/read?page_dot={page_dot}");
+    let read_with_dot =
+      |page_dot: &str| format!("/api/sessions/{SESSION_ID}/read?page_dot={page_dot}");
     let (status, _) = send(&router, Method::POST, &read_with_dot("false"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(&router, Method::POST, &read_with_dot("true"), None, None).await;
@@ -421,10 +469,12 @@ mod tests {
     let (status, _) = send(&router, Method::POST, &read_with_dot("maybe"), None, None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let (status, body) = send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/star"), None, None).await;
+    let (status, body) =
+      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/star"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["starred"], true);
-    let (status, body) = send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/unstar"), None, None).await;
+    let (status, body) =
+      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/unstar"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["starred"], false);
 
@@ -439,9 +489,18 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["group"], "New group");
     let frame: Value = serde_json::from_str(&sidebar.recv().await.unwrap()).unwrap();
-    assert_eq!(frame, json!({"type": "session_group_changed", "session_id": SESSION_ID, "group": "New group"}));
-    let (status, body) =
-      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/group"), Some(json!({})), None).await;
+    assert_eq!(
+      frame,
+      json!({"type": "session_group_changed", "session_id": SESSION_ID, "group": "New group"})
+    );
+    let (status, body) = send(
+      &router,
+      Method::POST,
+      &format!("/api/sessions/{SESSION_ID}/group"),
+      Some(json!({})),
+      None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["group"], Value::Null);
     let frame: Value = serde_json::from_str(&sidebar.recv().await.unwrap()).unwrap();
@@ -457,8 +516,14 @@ mod tests {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"updated": 1}));
-    let (status, body) =
-      send(&router, Method::POST, "/api/sessions/groups/delete", Some(json!({"group": "Renamed group"})), None).await;
+    let (status, body) = send(
+      &router,
+      Method::POST,
+      "/api/sessions/groups/delete",
+      Some(json!({"group": "Renamed group"})),
+      None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"updated": 1}));
 
@@ -483,20 +548,29 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["round_ratings"], json!({}));
 
-    let (status, body) = send(&router, Method::POST, "/api/sessions/groups/rename", Some(json!({})), None).await;
+    let (status, body) =
+      send(&router, Method::POST, "/api/sessions/groups/rename", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "missing");
     assert_eq!(body["detail"][0]["loc"], json!(["body", "old_name"]));
     assert_eq!(body["detail"].as_array().map(Vec::len), Some(1));
-    let (status, body) =
-      send(&router, Method::POST, "/api/sessions/groups/rename", Some(json!({"old_name": "Old group"})), None).await;
+    let (status, body) = send(
+      &router,
+      Method::POST,
+      "/api/sessions/groups/rename",
+      Some(json!({"old_name": "Old group"})),
+      None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "missing");
     assert_eq!(body["detail"][0]["loc"], json!(["body", "new_name"]));
-    let (status, body) = send(&router, Method::POST, "/api/sessions/groups/delete", Some(json!({})), None).await;
+    let (status, body) =
+      send(&router, Method::POST, "/api/sessions/groups/delete", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["loc"], json!(["body", "group"]));
-    let (status, body) = send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/group"), None, None).await;
+    let (status, body) =
+      send(&router, Method::POST, &format!("/api/sessions/{SESSION_ID}/group"), None, None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["loc"], json!(["body"]));
     let (status, body) = send(
@@ -516,12 +590,19 @@ mod tests {
       format!("/api/sessions/{SESSION_ID}/unstar"),
       format!("/api/sessions/{SESSION_ID}/read"),
     ] {
-      let (status, body) = send(&router, Method::POST, &path.replace(SESSION_ID, "missing-session"), None, None).await;
+      let (status, body) =
+        send(&router, Method::POST, &path.replace(SESSION_ID, "missing-session"), None, None).await;
       assert_eq!(status, StatusCode::NOT_FOUND);
       assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
     }
-    let (status, body) =
-      send(&router, Method::POST, "/api/sessions/missing-session/group", Some(json!({"group": 1})), None).await;
+    let (status, body) = send(
+      &router,
+      Method::POST,
+      "/api/sessions/missing-session/group",
+      Some(json!({"group": 1})),
+      None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "value_error");
     assert_eq!(body["detail"][0]["loc"], json!(["body", "group"]));
@@ -537,10 +618,18 @@ mod tests {
     assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
 
     let captured = messages.lock().unwrap().clone();
-    for event in
-      ["session_starred", "session_unstarred", "session_group_set", "group_renamed", "group_deleted", "round_rated"]
-    {
-      assert!(captured.iter().any(|message| message == event), "missing log event {event}: {captured:?}");
+    for event in [
+      "session_starred",
+      "session_unstarred",
+      "session_group_set",
+      "group_renamed",
+      "group_deleted",
+      "round_rated",
+    ] {
+      assert!(
+        captured.iter().any(|message| message == event),
+        "missing log event {event}: {captured:?}"
+      );
     }
   }
 
@@ -550,15 +639,18 @@ mod tests {
     let features = Arc::clone(&handles.features);
     add_session(&features, "group-read-back", Some("Old group"), false);
     let router = crate::routes::routes(&handles);
-    let (status, before) = send(&router, Method::GET, "/api/sessions/group-read-back", None, None).await;
+    let (status, before) =
+      send(&router, Method::GET, "/api/sessions/group-read-back", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(before["group"], "Old group");
 
     let group = json!({"group": "New group"});
-    let (status, _) = send(&router, Method::POST, "/api/sessions/group-read-back/group", Some(group), None).await;
+    let (status, _) =
+      send(&router, Method::POST, "/api/sessions/group-read-back/group", Some(group), None).await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, after) = send(&router, Method::GET, "/api/sessions/group-read-back", None, None).await;
+    let (status, after) =
+      send(&router, Method::GET, "/api/sessions/group-read-back", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(after["group"], "New group");
   }
@@ -584,31 +676,49 @@ mod tests {
     let agent_auth = format!("Bearer {token}");
     let router = crate::routes::routes(&handles);
     let messages = Arc::new(StdMutex::new(Vec::new()));
-    let _capture = charliebot_core::test_support::install_events(Arc::new(MessageCapture(Arc::clone(&messages))));
+    let _capture = charliebot_core::test_support::install_events(Arc::new(MessageCapture(
+      Arc::clone(&messages),
+    )));
 
     let conflict_path = features.store.chat_events_path("permanent-conflict");
     fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
-    fs::write(&conflict_path, "{\"id\":\"preserved-user\",\"type\":\"user\",\"content\":\"synthetic\"}\n").unwrap();
+    fs::write(
+      &conflict_path,
+      "{\"id\":\"preserved-user\",\"type\":\"user\",\"content\":\"synthetic\"}\n",
+    )
+    .unwrap();
     features.store.clear_chat_events_cache("permanent-conflict");
     assert_eq!(
-      features.store.facts_of("permanent-conflict").unwrap().events_by_id["preserved-user"]["type"].as_str(),
+      features.store.facts_of("permanent-conflict").unwrap().events_by_id["preserved-user"]["type"]
+        .as_str(),
       Some("user")
     );
-    let (status, body) = send(&router, Method::DELETE, "/api/sessions/permanent-conflict/permanent", None, None).await;
+    let (status, body) =
+      send(&router, Method::DELETE, "/api/sessions/permanent-conflict/permanent", None, None).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["detail"]["blockers"], json!(["has preserved conversation/evidence: user"]));
-    let (status, body) = send(&router, Method::DELETE, "/api/sessions/missing-session/permanent", None, None).await;
+    let (status, body) =
+      send(&router, Method::DELETE, "/api/sessions/missing-session/permanent", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({"detail": "task missing-session not found"}));
-    let (status, body) =
-      send(&router, Method::DELETE, "/api/sessions/permanent-session/permanent", None, Some(&agent_auth)).await;
+    let (status, body) = send(
+      &router,
+      Method::DELETE,
+      "/api/sessions/permanent-session/permanent",
+      None,
+      Some(&agent_auth),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, json!({"detail": "permanent delete requires operator credentials"}));
-    let (status, body) = send(&router, Method::DELETE, "/api/sessions/permanent-session/permanent", None, None).await;
+    let (status, body) =
+      send(&router, Method::DELETE, "/api/sessions/permanent-session/permanent", None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(body, Value::Null);
     assert!(!features.store.session_dir("permanent-session").exists());
-    assert!(messages.lock().unwrap().iter().any(|message| message == "session_deleted_permanently"));
+    assert!(
+      messages.lock().unwrap().iter().any(|message| message == "session_deleted_permanently")
+    );
   }
 
   #[tokio::test(flavor = "current_thread")]
@@ -618,7 +728,8 @@ mod tests {
     let features = Arc::clone(&handles.features);
     add_task(&features, "removed-delete").await;
     let router = crate::routes::routes(&handles);
-    let (status, _) = send(&router, Method::DELETE, "/api/sessions/removed-delete", None, None).await;
+    let (status, _) =
+      send(&router, Method::DELETE, "/api/sessions/removed-delete", None, None).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
   }
 }

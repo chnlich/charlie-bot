@@ -11,11 +11,14 @@ use charliebot_agents::pool_display::{session_metadata_shown, show_display_membe
 use charliebot_core::event_types::POOL;
 use charliebot_services::thread_origin::platform_of;
 use charliebot_store::metadata::{
-  CREATED_AT_FIELD, HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT,
-  ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED, SCHEDULE_FIELDS, SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata,
-  TASK_PARENT_ID_FIELD, THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
+  CREATED_AT_FIELD, HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT,
+  PENDING_TRIGGER_COUNT, ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED, SCHEDULE_FIELDS,
+  SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, THINKING_SINCE,
+  TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
 };
-use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD};
+use charliebot_store::sidebar_state::{
+  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
+};
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -87,7 +90,8 @@ impl PageRows {
 
   /// The rows `ids` name, in page order.
   pub(super) fn rows_named(&self, ids: &[String]) -> Vec<Arc<SessionMetadata>> {
-    let mut found: Vec<u32> = ids.iter().filter_map(|id| self.index.get(id.as_str()).copied()).collect();
+    let mut found: Vec<u32> =
+      ids.iter().filter_map(|id| self.index.get(id.as_str()).copied()).collect();
     found.sort_unstable();
     found.dedup();
     found.into_iter().map(|index| Arc::clone(&self.rows[index as usize])).collect()
@@ -136,7 +140,10 @@ impl RowSchema {
       RowSchema::Page => {
         let mut value = session_metadata_shown(store, meta);
         remove_task_goal(&mut value);
-        insert_channel_platform(value.as_object_mut().expect("session metadata serializes to an object"), meta);
+        insert_channel_platform(
+          value.as_object_mut().expect("session metadata serializes to an object"),
+          meta,
+        );
         Ok(value)
       }
       RowSchema::Listing => metadata_value(store, meta),
@@ -158,7 +165,8 @@ impl RowSchema {
 /// The fields the session-move picker reads. It labels a choice by name, keeps the manager rows, walks the task
 /// parents to drop the moved session's descendants, and names the chosen parent by id. The waiting flag rides along
 /// because every listing shape carries it.
-pub(super) const MOVE_FIELDS: [&str; 5] = [ID_FIELD, "name", "profile", TASK_PARENT_ID_FIELD, HAS_WAITING_ITEMS];
+pub(super) const MOVE_FIELDS: [&str; 5] =
+  [ID_FIELD, "name", "profile", TASK_PARENT_ID_FIELD, HAS_WAITING_ITEMS];
 
 /// The page's whole sidebar text and the inputs it rendered from.
 struct WholePageText {
@@ -201,14 +209,16 @@ impl PageTextSource {
     let rows_hold = if Arc::ptr_eq(&self.rows, &page.rows) {
       true
     } else {
-      let equal =
-        self.rows.len() == page.rows.len() && self.rows.iter().zip(page.rows.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
+      let equal = self.rows.len() == page.rows.len()
+        && self.rows.iter().zip(page.rows.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
       if equal {
         self.rows = Arc::clone(&page.rows);
       }
       equal
     };
-    rows_hold && Arc::ptr_eq(&self.derived, &page.derived) && self.sequence_fields == page.sequence_fields
+    rows_hold
+      && Arc::ptr_eq(&self.derived, &page.derived)
+      && self.sequence_fields == page.sequence_fields
   }
 }
 
@@ -289,8 +299,9 @@ pub(crate) fn page_json_text(
     PageRowsScope::EveryRow => None,
     PageRowsScope::FirstScreen { active } => Some(PageFirstScreen::of(page, active, &memo.screen)),
   };
-  let kept_rows: Option<Vec<Arc<SessionMetadata>>> =
-    screen.as_ref().map(|screen| screen.kept.iter().map(|&index| Arc::clone(&page.rows[index])).collect());
+  let kept_rows: Option<Vec<Arc<SessionMetadata>>> = screen
+    .as_ref()
+    .map(|screen| screen.kept.iter().map(|&index| Arc::clone(&page.rows[index])).collect());
   let selected_rows = kept_rows.as_deref().unwrap_or(page.rows.as_slice());
   let inputs = row_inputs(store, selected_rows, &page.derived, &page.sequence_fields, projection)?;
   let mut state = memo.state.lock().expect("the page row memo mutex is not poisoned");
@@ -301,10 +312,10 @@ pub(crate) fn page_json_text(
   {
     return Ok(Arc::clone(&whole.text));
   }
-  let previous: HashMap<String, RowInputs> = state
-    .whole
-    .take()
-    .map_or_else(HashMap::new, |whole| whole.inputs.into_iter().map(|row| (row.meta.id.clone(), row)).collect());
+  let previous: HashMap<String, RowInputs> =
+    state.whole.take().map_or_else(HashMap::new, |whole| {
+      whole.inputs.into_iter().map(|row| (row.meta.id.clone(), row)).collect()
+    });
   let current: HashSet<&str> = inputs.iter().map(|row| row.meta.id.as_str()).collect();
   state.rows.retain(|session_id, _| current.contains(session_id.as_str()));
   let mut rows = Vec::with_capacity(inputs.len());
@@ -320,7 +331,8 @@ pub(crate) fn page_json_text(
     }
     #[cfg(test)]
     memo.renders.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let row_text = Arc::new(PageRowText::of(page_client_value(store, row, clear, projection, schema)?));
+    let row_text =
+      Arc::new(PageRowText::of(page_client_value(store, row, clear, projection, schema)?));
     if clear {
       // The active row renders without its unread mark, so its fields cannot answer an ordinary request. A row whose
       // inputs moved drops its older fields here, which keeps them from serving the next request with them.
@@ -420,14 +432,20 @@ impl PageFirstScreen {
   /// Only the open session's root picks which roots the screen keeps. Every other part — each row's root, each root's
   /// subtree size and schedule flag, each group's roots and total — follows the corpus alone. The shape is therefore
   /// built once while the corpus holds, and a page that names another session reads it.
-  pub(super) fn of(page: &PageRows, active: Option<&str>, screen: &Mutex<Option<FirstScreenShape>>) -> Self {
+  pub(super) fn of(
+    page: &PageRows,
+    active: Option<&str>,
+    screen: &Mutex<Option<FirstScreenShape>>,
+  ) -> Self {
     let rows = page.rows();
     let mut held = screen.lock().expect("the first-screen memo mutex is not poisoned");
     if !held.as_mut().is_some_and(|shape| shape.source.holds(page)) {
       *held = Some(FirstScreenShape::of(page));
     }
     let shape = held.as_ref().expect("the shape was built from this page");
-    let active_root = active.and_then(|id| page.index.get(id).copied()).and_then(|index| shape.root_of[index as usize]);
+    let active_root = active
+      .and_then(|id| page.index.get(id).copied())
+      .and_then(|index| shape.root_of[index as usize]);
     let mut kept_roots: Vec<bool> = vec![false; rows.len()];
     for roots in shape.group_roots.values() {
       let mut rank = 0;
@@ -442,8 +460,9 @@ impl PageFirstScreen {
         }
       }
     }
-    let kept: Vec<usize> =
-      (0..rows.len()).filter(|&index| shape.root_of[index].is_some_and(|root| kept_roots[root as usize])).collect();
+    let kept: Vec<usize> = (0..rows.len())
+      .filter(|&index| shape.root_of[index].is_some_and(|root| kept_roots[root as usize]))
+      .collect();
     Self { partial: kept.len() < rows.len(), kept, counts: shape.counts.clone() }
   }
 }
@@ -469,8 +488,10 @@ impl FirstScreenShape {
   fn of(page: &PageRows) -> Self {
     let rows = page.rows();
     // A row nests under its `task_parent_id` when the page lists that parent, as the sidebar's tree does.
-    let parent: Vec<Option<u32>> =
-      rows.iter().map(|row| row.task_parent_id.as_deref().and_then(|id| page.index.get(id).copied())).collect();
+    let parent: Vec<Option<u32>> = rows
+      .iter()
+      .map(|row| row.task_parent_id.as_deref().and_then(|id| page.index.get(id).copied()))
+      .collect();
     let group: Vec<&str> = rows.iter().map(|row| row.group.as_deref().unwrap_or("")).collect();
     let has_task: Vec<bool> = rows
       .iter()
@@ -489,7 +510,8 @@ impl FirstScreenShape {
         children[*parent as usize].push(index as u32);
       }
     }
-    let roots: Vec<u32> = (0..rows.len()).filter(|&index| parent[index].is_none()).map(|index| index as u32).collect();
+    let roots: Vec<u32> =
+      (0..rows.len()).filter(|&index| parent[index].is_none()).map(|index| index as u32).collect();
     // Each row belongs to the root its parent chain reaches. A row no root reaches stays unowned, and the sidebar
     // does not paint it either: its renderer walks out from the roots.
     let mut root_of: Vec<Option<u32>> = vec![None; rows.len()];
@@ -513,7 +535,9 @@ impl FirstScreenShape {
     }
     let counts = group_roots
       .iter()
-      .map(|(key, roots)| (key.clone(), roots.iter().map(|root| root_sizes.get(root).copied().unwrap_or(0)).sum()))
+      .map(|(key, roots)| {
+        (key.clone(), roots.iter().map(|root| root_sizes.get(root).copied().unwrap_or(0)).sum())
+      })
       .collect();
     Self { source: PageTextSource::of(page), root_of, group_roots, counts, has_task }
   }
@@ -556,7 +580,9 @@ pub(super) fn page_columns_text(
   };
   let mut text = String::new();
   text.push('{');
-  text.push_str(&charliebot_compat::jinja::tojson_text(&Value::String(COLUMN_ENCODING_KEY.to_string())));
+  text.push_str(&charliebot_compat::jinja::tojson_text(&Value::String(
+    COLUMN_ENCODING_KEY.to_string(),
+  )));
   text.push(':');
   text.push_str(&charliebot_compat::jinja::tojson_text(&Value::Object(Map::from_iter([
     (ID_FIELD.to_string(), Value::String(UUID_ENCODING.to_string())),
@@ -564,13 +590,17 @@ pub(super) fn page_columns_text(
   ]))));
   if let Some(screen) = screen {
     text.push(',');
-    text.push_str(&charliebot_compat::jinja::tojson_text(&Value::String(FIRST_SCREEN_KEY.to_string())));
+    text.push_str(&charliebot_compat::jinja::tojson_text(&Value::String(
+      FIRST_SCREEN_KEY.to_string(),
+    )));
     text.push(':');
     text.push_str(&charliebot_compat::jinja::tojson_text(&Value::Object(Map::from_iter([
       ("partial".to_string(), Value::Bool(screen.partial)),
       (
         "counts".to_string(),
-        Value::Object(screen.counts.iter().map(|(key, count)| (key.clone(), Value::from(*count))).collect()),
+        Value::Object(
+          screen.counts.iter().map(|(key, count)| (key.clone(), Value::from(*count))).collect(),
+        ),
       ),
     ]))));
   }
@@ -650,7 +680,9 @@ fn write_id_cells(text: &mut String, rows: &[Arc<PageRowText>]) {
         text.push_str(&URL_SAFE_NO_PAD.encode(bytes));
         text.push('"');
       }
-      None => text.push_str(&charliebot_compat::jinja::tojson_text(&Value::String(format!("~{id}")))),
+      None => {
+        text.push_str(&charliebot_compat::jinja::tojson_text(&Value::String(format!("~{id}"))))
+      }
     }
   }
   text.push(']');
@@ -727,7 +759,10 @@ fn page_row_value(
     }
   } else {
     // The picker's form carries the waiting flag beside its fields, so every listing shape answers it.
-    insert_waiting_field(value.as_object_mut().expect("a session metadata value is an object"), row);
+    insert_waiting_field(
+      value.as_object_mut().expect("a session metadata value is an object"),
+      row,
+    );
   }
   Ok(value)
 }
@@ -772,7 +807,8 @@ fn drop_unread_fields(value: &mut Value) {
     if UNREAD_PAGE_FIELDS.contains(&field.as_str()) {
       return false;
     }
-    !(field.as_str() == ROUND_RATINGS && value.as_object().is_some_and(|ratings| ratings.is_empty()))
+    !(field.as_str() == ROUND_RATINGS
+      && value.as_object().is_some_and(|ratings| ratings.is_empty()))
   });
 }
 
@@ -794,7 +830,10 @@ pub(super) fn compact_page_fields(value: &mut Value, updated_at: UtcDateTime) {
   if object.get(WORK_STATE).and_then(Value::as_str) == Some("idle") {
     object.remove(WORK_STATE);
   }
-  object.insert(UPDATED_AT_FIELD.to_string(), Value::from(updated_at.into_inner().unix_timestamp().div_euclid(60)));
+  object.insert(
+    UPDATED_AT_FIELD.to_string(),
+    Value::from(updated_at.into_inner().unix_timestamp().div_euclid(60)),
+  );
 }
 
 /// Whether *value* is a value the page's client reads as falsy: null, false, zero or the empty string.
@@ -855,7 +894,10 @@ pub(crate) fn run_backend(store: &Store, meta: &SessionMetadata) -> StoreResult<
   Ok(store.run_backend(&meta.id))
 }
 
-pub(super) fn display_backend(store: &Store, meta: &SessionMetadata) -> StoreResult<Option<String>> {
+pub(super) fn display_backend(
+  store: &Store,
+  meta: &SessionMetadata,
+) -> StoreResult<Option<String>> {
   // Matches displayed_backend_id. The serialized run_backend field remains the
   // thinking_state-only value that the listing reads.
   if meta.profile == TaskProfile::Worker {
@@ -878,7 +920,9 @@ pub(super) fn row_inputs(
       Ok(RowInputs {
         meta: Arc::clone(row),
         derived: derived.get(&row.id).cloned(),
-        thinking_since: store.busy_since(&row.id).map_or(Value::Null, |value| json!(value.to_str())),
+        thinking_since: store
+          .busy_since(&row.id)
+          .map_or(Value::Null, |value| json!(value.to_str())),
         run_backend: if projection.include_run_backend { run_backend(store, row)? } else { None },
         // Only a worker row renders a display backend. Another row keeps the backend its metadata carries.
         display_backend: if projection.display_backend && row.profile == TaskProfile::Worker {
@@ -901,7 +945,11 @@ pub(super) fn row_inputs(
     .collect()
 }
 
-pub(super) fn apply_sidebar_fields(value: &mut Value, row: &RowInputs, projection: SidebarProjection) {
+pub(super) fn apply_sidebar_fields(
+  value: &mut Value,
+  row: &RowInputs,
+  projection: SidebarProjection,
+) {
   let object = value.as_object_mut().expect("session metadata serializes to an object");
   let derived = row.derived.as_ref();
   if projection.include_running {
@@ -916,7 +964,10 @@ pub(super) fn apply_sidebar_fields(value: &mut Value, row: &RowInputs, projectio
   if projection.include_trigger {
     object.insert(
       HAS_PENDING_TRIGGER.to_string(),
-      derived.and_then(|entry| entry.get(HAS_PENDING_TRIGGER)).cloned().unwrap_or(Value::Bool(false)),
+      derived
+        .and_then(|entry| entry.get(HAS_PENDING_TRIGGER))
+        .cloned()
+        .unwrap_or(Value::Bool(false)),
     );
     object.insert(
       PENDING_TRIGGER_COUNT.to_string(),
@@ -930,7 +981,10 @@ pub(super) fn apply_sidebar_fields(value: &mut Value, row: &RowInputs, projectio
   if projection.include_plan {
     object.insert(
       HAS_PENDING_PLAN_APPROVAL.to_string(),
-      derived.and_then(|entry| entry.get(HAS_PENDING_PLAN_APPROVAL)).cloned().unwrap_or(Value::Bool(false)),
+      derived
+        .and_then(|entry| entry.get(HAS_PENDING_PLAN_APPROVAL))
+        .cloned()
+        .unwrap_or(Value::Bool(false)),
     );
   }
   if projection.include_waiting {
@@ -938,7 +992,8 @@ pub(super) fn apply_sidebar_fields(value: &mut Value, row: &RowInputs, projectio
   }
   object.insert(THINKING_SINCE.to_string(), row.thinking_since.clone());
   if projection.include_run_backend {
-    object.insert(RUN_BACKEND.to_string(), row.run_backend.clone().map_or(Value::Null, Value::String));
+    object
+      .insert(RUN_BACKEND.to_string(), row.run_backend.clone().map_or(Value::Null, Value::String));
   }
   if projection.display_backend
     && row.meta.profile == TaskProfile::Worker
@@ -957,7 +1012,11 @@ pub(super) fn apply_sidebar_fields(value: &mut Value, row: &RowInputs, projectio
 /// The row's `has_waiting_items` boolean: whether the session stores a Waiting on you item that no click answered. A
 /// row whose overlay has no entry for it reads false.
 fn insert_waiting_field(object: &mut Map<String, Value>, row: &RowInputs) {
-  let waiting =
-    row.derived.as_ref().and_then(|entry| entry.get(HAS_WAITING_ITEMS)).cloned().unwrap_or(Value::Bool(false));
+  let waiting = row
+    .derived
+    .as_ref()
+    .and_then(|entry| entry.get(HAS_WAITING_ITEMS))
+    .cloned()
+    .unwrap_or(Value::Bool(false));
   object.insert(HAS_WAITING_ITEMS.to_string(), waiting);
 }

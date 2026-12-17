@@ -23,7 +23,9 @@ use crate::{Handles, SessionRouteState};
 
 /// The resolve route over the shared feature context.
 pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
-  Router::new().route(RESOLVE_PATH, post_only(resolve)).with_state(SessionRouteState(Arc::clone(handles)))
+  Router::new()
+    .route(RESOLVE_PATH, post_only(resolve))
+    .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 /// Whether a path is the resolve route, for the trailing-slash redirect.
@@ -38,7 +40,9 @@ enum Target<'a> {
 }
 
 fn target_of(body: &Value) -> Result<Target<'_>, String> {
-  let object = body.as_object().ok_or_else(|| "the body is a JSON object naming call or backend".to_string())?;
+  let object = body
+    .as_object()
+    .ok_or_else(|| "the body is a JSON object naming call or backend".to_string())?;
   match (object.get("call"), object.get("backend"), object.len()) {
     (Some(Value::String(name)), None, 1) => match CallClass::from_key(name) {
       Some(class) => Ok(Target::Call(class)),
@@ -63,7 +67,9 @@ async fn resolve(
 ) -> Response {
   let target = match target_of(&body) {
     Ok(target) => target,
-    Err(message) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &message),
+    Err(message) => {
+      return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &message);
+    }
   };
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
@@ -71,7 +77,8 @@ async fn resolve(
   };
   let needs_author = match &target {
     Target::Call(class) => {
-      *class == CallClass::ImproveReview || matches!(cfg.backends.calls.get(*class), Some(CallTarget::Session))
+      *class == CallClass::ImproveReview
+        || matches!(cfg.backends.calls.get(*class), Some(CallTarget::Session))
     }
     Target::Backend(_) => false,
   };
@@ -102,7 +109,9 @@ async fn resolve(
     Err(ResolveError::Refused(message)) => {
       return responses::http_exception_with_detail(StatusCode::CONFLICT, &message);
     }
-    Err(ResolveError::Failed(error)) => return responses::internal_error("RuntimeError", format!("{error:#}")),
+    Err(ResolveError::Failed(error)) => {
+      return responses::internal_error("RuntimeError", format!("{error:#}"));
+    }
   };
   // The login directory of the slot the answer names, for a backend that keeps one per login.
   let account_env = match slot_environment::account_env(&features.hooks, &cfg, &choice.slot) {
@@ -161,7 +170,11 @@ backends:
     let (_home, handles) = context_with(CONFIG);
     let features = Arc::clone(&handles.features);
     let caller = CallerIdentity::Operator { session_id: None };
-    answer(resolve(State(features), State(SessionRouteState(Arc::clone(&handles))), caller, Json(body)).await).await
+    answer(
+      resolve(State(features), State(SessionRouteState(Arc::clone(&handles))), caller, Json(body))
+        .await,
+    )
+    .await
   }
 
   /// The resolve route answers the option's record for a call class or a backend id, with the credential's name and no
@@ -178,11 +191,17 @@ backends:
 
     let (status, body) = resolve_body(json!({"backend": "pool"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(["synthetic-a", "synthetic-b"].contains(&body["option"]["id"].as_str().unwrap()), "{body}");
+    assert!(
+      ["synthetic-a", "synthetic-b"].contains(&body["option"]["id"].as_str().unwrap()),
+      "{body}"
+    );
 
     let (status, body) = resolve_body(json!({"call": "compaction"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body["detail"].as_str().unwrap().contains("backends.calls.compaction is unset"), "{body}");
+    assert!(
+      body["detail"].as_str().unwrap().contains("backends.calls.compaction is unset"),
+      "{body}"
+    );
 
     let (status, body) = resolve_body(json!({"call": "review"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -226,13 +245,18 @@ backends:
   async fn a_run_token_excludes_the_author_member_on_improve_review() {
     let (_home, handles) = context_with(CONFIG);
     let features = Arc::clone(&handles.features);
-    let mut session = SessionMetadata::new("author-session", "Author session", TaskProfile::Manager);
+    let mut session =
+      SessionMetadata::new("author-session", "Author session", TaskProfile::Manager);
     session.backend = "synthetic-a".to_string();
     let metadata_path = features.store.metadata_path(&session.id);
     std::fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
     std::fs::write(&metadata_path, session.to_json_string(&[], true)).unwrap();
     let caller = CallerIdentity::Agent {
-      claims: RunTokenClaims { session_id: "author-session".into(), run_id: "run-1".into(), agent: "worker".into() },
+      claims: RunTokenClaims {
+        session_id: "author-session".into(),
+        run_id: "run-1".into(),
+        agent: "worker".into(),
+      },
     };
     let (status, body) = answer(
       resolve(
@@ -259,7 +283,11 @@ backends:
     std::fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
     std::fs::write(&metadata_path, session.to_json_string(&[], true)).unwrap();
     let caller = CallerIdentity::Agent {
-      claims: RunTokenClaims { session_id: session.id, run_id: "run-1".into(), agent: "worker".into() },
+      claims: RunTokenClaims {
+        session_id: session.id,
+        run_id: "run-1".into(),
+        agent: "worker".into(),
+      },
     };
 
     let (status, body) = answer(

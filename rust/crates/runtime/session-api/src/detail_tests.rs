@@ -17,7 +17,8 @@ use charliebot_compat::compression::{gzip_level_four, zstd_request_body};
 use super::*;
 use crate::Handles;
 use crate::test_support::{
-  answer, create_node, feature_context, feature_context_with_auto, feature_context_with_production_plans,
+  answer, create_node, feature_context, feature_context_with_auto,
+  feature_context_with_production_plans,
 };
 
 const AUTO_CONFIG: &str = "\
@@ -66,8 +67,8 @@ async fn the_session_detail_returns_the_pool_member_and_lists_the_pools_switchab
     .await
     .expect("the member is recorded");
 
-  let payload =
-    charliebot_agents::pool_display::session_detail_shown(&features.store, &meta.id).expect("the detail reads");
+  let payload = charliebot_agents::pool_display::session_detail_shown(&features.store, &meta.id)
+    .expect("the detail reads");
   assert_eq!(payload["backend"], "auto");
   assert_eq!(payload["pool_member"], "synthetic-a");
 
@@ -81,8 +82,8 @@ async fn the_session_detail_returns_the_pool_member_and_lists_the_pools_switchab
     )
     .await
     .expect("the member is recorded");
-  let payload =
-    charliebot_agents::pool_display::session_detail_shown(&features.store, &meta.id).expect("the detail reads");
+  let payload = charliebot_agents::pool_display::session_detail_shown(&features.store, &meta.id)
+    .expect("the detail reads");
   assert_eq!(payload["backend"], "auto");
   assert_eq!(payload["pool_member"], Value::Null);
 
@@ -132,7 +133,10 @@ async fn a_session_on_a_plain_option_lists_every_pool_as_switchable() {
 
   let backend = active_backend_payload(&features.store, &meta, &cfg).expect("the backend reads");
   assert_eq!(backend["active_backend"], "synthetic-a");
-  assert_eq!(backend["switchable_backends"], json!(["synthetic-a", "synthetic-b", "auto", "light"]));
+  assert_eq!(
+    backend["switchable_backends"],
+    json!(["synthetic-a", "synthetic-b", "auto", "light"])
+  );
 }
 
 /// The two-pools config with one option and one pool hidden from the pickers.
@@ -308,7 +312,11 @@ fn run(id: &str, inputs: &[&str], pid: Option<u32>) -> RunRecord {
 }
 
 /// The body a bootstrap request answers with.
-pub(super) async fn bootstrap_body(handles: &Arc<Handles>, session_id: &str, gzip: bool) -> Vec<u8> {
+pub(super) async fn bootstrap_body(
+  handles: &Arc<Handles>,
+  session_id: &str,
+  gzip: bool,
+) -> Vec<u8> {
   let mut request = Request::builder().uri("/bootstrap");
   if gzip {
     request = request.header(header::ACCEPT_ENCODING, "gzip");
@@ -324,8 +332,15 @@ pub(super) async fn bootstrap_body(handles: &Arc<Handles>, session_id: &str, gzi
 }
 
 /// The payload object a fresh bootstrap request answers with: the payload with the live state the route reads now.
-fn fresh_payload(handles: &Arc<Handles>, cfg: &Arc<CharlieBotConfig>, meta: &SessionMetadata) -> Value {
-  let mut value = build_bootstrap_payload(&handles.features.store, &handles.features.hooks, cfg, meta).unwrap().value;
+fn fresh_payload(
+  handles: &Arc<Handles>,
+  cfg: &Arc<CharlieBotConfig>,
+  meta: &SessionMetadata,
+) -> Value {
+  let mut value =
+    build_bootstrap_payload(&handles.features.store, &handles.features.hooks, cfg, meta)
+      .unwrap()
+      .value;
   live_state(&handles.usage, &handles.features, meta)
     .unwrap()
     .insert_into(value.as_object_mut().expect("the bootstrap payload is an object"));
@@ -339,14 +354,20 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let cfg = features.config.get().expect("the test config loads");
-  let meta = crate::test_support::create_node(&features.store, "gzip-bootstrap", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "gzip-bootstrap", None, TaskProfile::Manager)
+      .await;
   features
     .store
     .append_chat_event(&meta.id, json!({"type": "user", "content": "a question for the gzip memo"}))
     .await
     .unwrap();
   let plain = bootstrap_body(&handles, &meta.id, false).await;
-  assert_eq!(bootstrap_body(&handles, &meta.id, false).await, plain, "an unchanged payload keeps its body");
+  assert_eq!(
+    bootstrap_body(&handles, &meta.id, false).await,
+    plain,
+    "an unchanged payload keeps its body"
+  );
 
   let before = charliebot_compat::compression::level_one_bytes_deflated();
   let first = bootstrap_body(&handles, &meta.id, true).await;
@@ -374,13 +395,21 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
   )
   .await;
   assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
-  let zstd_bytes = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
-  assert_eq!(zstd_bytes.as_ref(), zstd_request_body(&plain), "the bootstrap answer is served at the request level");
+  let zstd_bytes =
+    axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
+  assert_eq!(
+    zstd_bytes.as_ref(),
+    zstd_request_body(&plain),
+    "the bootstrap answer is served at the request level"
+  );
   assert_eq!(zstd::decode_all(&zstd_bytes[..]).unwrap(), plain);
 
   features
     .store
-    .append_chat_event(&meta.id, json!({"type": "assistant", "content": "a reply that moves the projection"}))
+    .append_chat_event(
+      &meta.id,
+      json!({"type": "assistant", "content": "a reply that moves the projection"}),
+    )
     .await
     .unwrap();
   let after = bootstrap_body(&handles, &meta.id, false).await;
@@ -397,7 +426,9 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
 async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "page-bootstrap", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "page-bootstrap", None, TaskProfile::Manager)
+      .await;
   features
     .store
     .append_chat_event(&meta.id, json!({"type": "user", "content": "a question for the page"}))
@@ -436,8 +467,20 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
 async fn a_page_bootstrap_keeps_the_sessions_it_served_before() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let first = crate::test_support::create_node(&features.store, "page-bootstrap-a", None, TaskProfile::Manager).await;
-  let second = crate::test_support::create_node(&features.store, "page-bootstrap-b", None, TaskProfile::Manager).await;
+  let first = crate::test_support::create_node(
+    &features.store,
+    "page-bootstrap-a",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  let second = crate::test_support::create_node(
+    &features.store,
+    "page-bootstrap-b",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");
   let served = |session: &SessionMetadata| {
@@ -450,10 +493,14 @@ async fn a_page_bootstrap_keeps_the_sessions_it_served_before() {
   let again_a = served(&first).unwrap();
   let again_b = served(&second).unwrap();
   assert!(!Arc::ptr_eq(&first_a.text, &first_b.text), "the two sessions build different payloads");
-  assert!(Arc::ptr_eq(&first_a.text, &again_a.text), "the session opened before another one is still kept");
+  assert!(
+    Arc::ptr_eq(&first_a.text, &again_a.text),
+    "the session opened before another one is still kept"
+  );
   assert!(Arc::ptr_eq(&first_b.text, &again_b.text));
   assert!(
-    Arc::ptr_eq(&first_a.session, &again_a.session) && Arc::ptr_eq(&first_b.session, &again_b.session),
+    Arc::ptr_eq(&first_a.session, &again_a.session)
+      && Arc::ptr_eq(&first_b.session, &again_b.session),
     "a served-again payload shares the session object it built instead of copying it"
   );
 }
@@ -484,10 +531,14 @@ fn a_first_screen_fit_keeps_the_largest_turn_aligned_tail_the_budget_holds() {
       (drop..slots).map(|index| json!({"role": "user", "content": slot_text(index)})).collect();
     Ok(json!({"messages": messages}))
   };
-  let next_drop = |drop: usize| if drop + turn_slots <= slots { Some(drop + turn_slots) } else { None };
+  let next_drop =
+    |drop: usize| if drop + turn_slots <= slots { Some(drop + turn_slots) } else { None };
   let newest = NewestTurn { start: slots - turn_slots, last_row: slots - 1 };
   let (payload, untrimmed) = fit_first_screen_payload(&mut build, &next_drop, newest).unwrap();
-  assert!(untrimmed > FIRST_SCREEN_WIRE_BUDGET_BYTES, "the fixture's full payload must exceed the budget");
+  assert!(
+    untrimmed > FIRST_SCREEN_WIRE_BUDGET_BYTES,
+    "the fixture's full payload must exceed the budget"
+  );
   let served_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&payload)).len();
   assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
   let kept = payload["messages"].as_array().unwrap().len();
@@ -498,13 +549,20 @@ fn a_first_screen_fit_keeps_the_largest_turn_aligned_tail_the_budget_holds() {
   let first = payload["messages"][0]["content"].as_str().unwrap();
   assert_eq!(first, slot_text(slots - kept), "the kept slots start at a turn boundary");
   // One turn fewer would not fit: the fit is the largest turn-aligned suffix that does.
-  let one_turn_more: Vec<Value> =
-    ((slots - kept - turn_slots)..slots).map(|index| json!({"role": "user", "content": slot_text(index)})).collect();
-  let one_turn_more_wire =
-    gzip_level_one(&charliebot_compat::json::fast_json_bytes(&json!({ "messages": one_turn_more }))).len();
+  let one_turn_more: Vec<Value> = ((slots - kept - turn_slots)..slots)
+    .map(|index| json!({"role": "user", "content": slot_text(index)}))
+    .collect();
+  let one_turn_more_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(
+    &json!({ "messages": one_turn_more }),
+  ))
+  .len();
   assert!(one_turn_more_wire > FIRST_SCREEN_WIRE_BUDGET_BYTES, "a turn more would also fit");
-  let all: Vec<Value> = (0..slots).map(|index| json!({"role": "user", "content": slot_text(index)})).collect();
-  assert_eq!(untrimmed, gzip_level_one(&charliebot_compat::json::fast_json_bytes(&json!({ "messages": all }))).len());
+  let all: Vec<Value> =
+    (0..slots).map(|index| json!({"role": "user", "content": slot_text(index)})).collect();
+  assert_eq!(
+    untrimmed,
+    gzip_level_one(&charliebot_compat::json::fast_json_bytes(&json!({ "messages": all }))).len()
+  );
 }
 
 /// A turn larger than the whole budget still renders whole: it is the first screen.
@@ -512,7 +570,9 @@ fn a_first_screen_fit_keeps_the_largest_turn_aligned_tail_the_budget_holds() {
 fn a_single_turn_over_the_budget_still_renders() {
   let oversized = fixture_text(7, 20_000);
   let mut build = |drop: usize| -> StoreResult<Value> {
-    Ok(json!({"messages": (drop..1).map(|_| json!({"role": "user", "content": oversized})).collect::<Vec<_>>()}))
+    Ok(
+      json!({"messages": (drop..1).map(|_| json!({"role": "user", "content": oversized})).collect::<Vec<_>>()}),
+    )
   };
   let newest = NewestTurn { start: 0, last_row: 0 };
   let (payload, untrimmed) = fit_first_screen_payload(&mut build, &|_| None, newest).unwrap();
@@ -531,11 +591,19 @@ fn a_cut_inside_the_newest_turn_keeps_the_largest_row_suffix_that_fits() {
   let mut build = |drop: usize| -> StoreResult<Value> { Ok(suffix(drop)) };
   let newest = NewestTurn { start: 0, last_row: rows - 1 };
   let (payload, _) = fit_first_screen_payload(&mut build, &|_| None, newest).unwrap();
-  let wire_of = |value: &Value| gzip_level_one(&charliebot_compat::json::fast_json_bytes(value)).len();
+  let wire_of =
+    |value: &Value| gzip_level_one(&charliebot_compat::json::fast_json_bytes(value)).len();
   let kept = payload["messages"].as_array().unwrap().len();
   assert!(wire_of(&suffix(rows - kept)) <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "the kept rows fit");
-  assert!(wire_of(&suffix(rows - kept - 1)) > FIRST_SCREEN_WIRE_BUDGET_BYTES, "one row more would not fit");
-  assert_eq!(payload["messages"][kept - 1]["content"], json!(row_text(rows - 1)), "the last row renders");
+  assert!(
+    wire_of(&suffix(rows - kept - 1)) > FIRST_SCREEN_WIRE_BUDGET_BYTES,
+    "one row more would not fit"
+  );
+  assert_eq!(
+    payload["messages"][kept - 1]["content"],
+    json!(row_text(rows - 1)),
+    "the last row renders"
+  );
 }
 
 /// A worker's run closes with its delivery row after the separator, so the next run starts past that row.
@@ -573,17 +641,22 @@ fn a_last_row_over_the_budget_alone_is_kept_past_the_budget() {
 async fn a_bootstrap_over_the_first_screen_budget_trims_whole_turns_and_keeps_the_newest_marker() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "trim-bootstrap", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "trim-bootstrap", None, TaskProfile::Manager)
+      .await;
   let mut events = Vec::new();
   for turn in 1..=8usize {
     events.push(json!({"type": "user", "content": fixture_text(turn as u64, 1_600)}));
     let reply = fixture_text(turn as u64 + 100, 1_600);
-    events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
+    events.push(
+      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}),
+    );
     events.push(json!({"type": "master_done"}));
     events.push(json!({"type": "run_finished", "run_id": format!("run-{turn}")}));
   }
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   let kept = messages.len();
   let total_events = features.store.load_chat_events_sync(&meta.id).unwrap().len();
@@ -598,7 +671,8 @@ async fn a_bootstrap_over_the_first_screen_budget_trims_whole_turns_and_keeps_th
   assert_eq!(kept % 3, 0, "the kept events are whole turns");
   assert_eq!(payload.value["oldest_message_ordinal"], json!(total_events - 4 * (kept / 3)));
   assert_eq!(messages[0]["role"], "user", "a kept turn starts at its user message");
-  let newest_marker = messages.iter().find(|message| message["content"] == json!(fixture_text(8, 1_600)));
+  let newest_marker =
+    messages.iter().find(|message| message["content"] == json!(fixture_text(8, 1_600)));
   assert!(newest_marker.is_some(), "the newest turn's user message renders on the first screen");
 }
 
@@ -608,7 +682,9 @@ fn fixture_turn_events(turn: usize, user_chars: usize, with_reply: bool) -> Vec<
   let mut events = vec![json!({"type": "user", "content": fixture_text(turn as u64, user_chars)})];
   if with_reply {
     let reply = fixture_text(turn as u64 + 100, 700);
-    events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
+    events.push(
+      json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}),
+    );
   }
   events.push(json!({"type": "master_done"}));
   events.push(json!({"type": "run_finished", "run_id": format!("run-{turn}")}));
@@ -632,7 +708,13 @@ fn fixture_turn_events(turn: usize, user_chars: usize, with_reply: bool) -> Vec<
 async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolute_ordinals() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "trim-long-bootstrap", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "trim-long-bootstrap",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   features.store.load_chat_events_sync(&meta.id).unwrap();
   let turns = 11usize;
   let mut turn_starts = Vec::new();
@@ -650,7 +732,8 @@ async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolut
     }
   }
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   assert!(start > 0, "the tail starts past the history's first event");
@@ -661,7 +744,11 @@ async fn a_first_screen_trim_past_the_history_start_keeps_whole_turns_at_absolut
     .iter()
     .filter(|event| event["type"] == "run_finished")
     .count();
-  assert_eq!(start + messages.len() + kept_closes, total, "the kept events run to the history's end");
+  assert_eq!(
+    start + messages.len() + kept_closes,
+    total,
+    "the kept events run to the history's end"
+  );
   assert_eq!(
     messages[0]["content"],
     json!(fixture_text(first_turn as u64, 700)),
@@ -700,9 +787,13 @@ fn synthetic_plan_registry(count: u64) -> Value {
           })
         })
         .collect();
-      let takeoff = if id % 2 == 1 { json!({"v": 2, "at": "2026-12-10T12:00:00+00:00"}) } else { Value::Null };
-      let closed =
-        if id % 4 == 0 { json!({"as": "completed", "at": "2026-12-11T09:00:00+00:00"}) } else { Value::Null };
+      let takeoff =
+        if id % 2 == 1 { json!({"v": 2, "at": "2026-12-10T12:00:00+00:00"}) } else { Value::Null };
+      let closed = if id % 4 == 0 {
+        json!({"as": "completed", "at": "2026-12-11T09:00:00+00:00"})
+      } else {
+        Value::Null
+      };
       json!({
         "id": id,
         "title": format!("Plan {id}: split the executor"),
@@ -725,28 +816,47 @@ async fn a_fourteen_plan_registry_within_the_cap_stays_on_the_first_screen_and_k
   let meta = create_node(&features.store, "registry-trim", None, TaskProfile::Manager).await;
   let plans_path = features.store.session_dir(&meta.id).join("plans.json");
   fs::write(&plans_path, synthetic_plan_registry(14).to_string()).unwrap();
-  let served_registry = plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
-  let registry_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
-  assert!(registry_wire <= PLAN_REGISTRY_WIRE_CAP_BYTES, "the fourteen-plan registry is {registry_wire} gzip bytes");
+  let served_registry =
+    plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
+  let registry_wire =
+    gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
+  assert!(
+    registry_wire <= PLAN_REGISTRY_WIRE_CAP_BYTES,
+    "the fourteen-plan registry is {registry_wire} gzip bytes"
+  );
   let mut events = Vec::new();
   for turn in 1..=8usize {
     events.extend(fixture_turn_events(turn, 700, true));
   }
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
-  assert_eq!(payload.value[PLAN_REGISTRY_FIELD], served_registry, "a registry within the cap is carried as read");
+  assert_eq!(
+    payload.value[PLAN_REGISTRY_FIELD], served_registry,
+    "a registry within the cap is carried as read"
+  );
   let served_wire = first_screen_wire(&payload.value);
   assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
-  assert!(payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES, "the untrimmed answer is over the budget");
+  assert!(
+    payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES,
+    "the untrimmed answer is over the budget"
+  );
   assert_eq!(payload.value["has_more"], json!(true));
   // A turn is three messages: its user message, its reply and its separator. The kept messages are whole turns, and
   // the first one starts at its user message.
   assert_eq!(messages.len() % 3, 0, "the kept messages are whole turns");
-  assert!(messages.len() / 3 >= 5, "the first screen keeps {} turns, under the floor of five", messages.len() / 3);
+  assert!(
+    messages.len() / 3 >= 5,
+    "the first screen keeps {} turns, under the floor of five",
+    messages.len() / 3
+  );
   assert_eq!(messages[0]["role"], "user", "a kept turn starts at its user message");
   let total_events = features.store.load_chat_events_sync(&meta.id).unwrap().len();
-  assert_eq!(payload.value["oldest_message_ordinal"], json!(total_events - 4 * (messages.len() / 3)));
+  assert_eq!(
+    payload.value["oldest_message_ordinal"],
+    json!(total_events - 4 * (messages.len() / 3))
+  );
   assert!(
     messages.iter().any(|message| message["content"] == json!(fixture_text(8, 700))),
     "the newest turn renders on the first screen"
@@ -763,16 +873,25 @@ async fn a_hundred_plan_session_leaves_its_registry_to_the_plans_path() {
   let meta = create_node(&features.store, "registry-hundred", None, TaskProfile::Manager).await;
   let plans_path = features.store.session_dir(&meta.id).join("plans.json");
   fs::write(&plans_path, synthetic_plan_registry(100).to_string()).unwrap();
-  let served_registry = plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
-  let registry_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
-  assert!(registry_wire > PLAN_REGISTRY_WIRE_CAP_BYTES, "the hundred-plan registry is {registry_wire} gzip bytes");
+  let served_registry =
+    plans::read_plan_answer(&features.store.session_dir(&meta.id), &meta.id).unwrap();
+  let registry_wire =
+    gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served_registry)).len();
+  assert!(
+    registry_wire > PLAN_REGISTRY_WIRE_CAP_BYTES,
+    "the hundred-plan registry is {registry_wire} gzip bytes"
+  );
   let mut events = Vec::new();
   for turn in 1..=8usize {
     events.extend(fixture_turn_events(turn, 700, true));
   }
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert!(payload.value.get(PLAN_REGISTRY_FIELD).is_none(), "a registry of a hundred plans is over the cap");
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  assert!(
+    payload.value.get(PLAN_REGISTRY_FIELD).is_none(),
+    "a registry of a hundred plans is over the cap"
+  );
   let served_wire = first_screen_wire(&payload.value);
   assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
   let messages = payload.value["messages"].as_array().unwrap();
@@ -786,7 +905,10 @@ async fn a_hundred_plan_session_leaves_its_registry_to_the_plans_path() {
   let plans_answer = plans::read_plans_tolerant(&plans_path, &meta.id).unwrap().into_json();
   let served_plans = plans_answer["plans"].as_array().unwrap();
   assert_eq!(served_plans.len(), 100, "the /plans answer carries all hundred plans");
-  assert!(served_plans.iter().all(|plan| plan.get("state").is_some()), "each plan carries its derived state");
+  assert!(
+    served_plans.iter().all(|plan| plan.get("state").is_some()),
+    "each plan carries its derived state"
+  );
   assert_eq!(plans_answer["errors"], json!([]));
 }
 
@@ -810,7 +932,13 @@ fn a_bootstrap_read_grows_to_the_budget_and_no_further_than_the_log() {
 async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "two-read-bootstrap", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "two-read-bootstrap",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   // Each turn is a user event and a note that folds to nothing, so the first read of the budget's count of events
   // folds to half the budget's messages. The loop then reads again.
   let turns = 100usize;
@@ -826,8 +954,13 @@ async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
   }
   append_all(&features, &meta.id, events);
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
-  assert_eq!(total, 2 * turns + 1, "the fixture's log is its two events per turn and the node's own event");
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  assert_eq!(
+    total,
+    2 * turns + 1,
+    "the fixture's log is its two events per turn and the node's own event"
+  );
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), BOOTSTRAP_MESSAGE_LIMIT, "the second read fills the message budget");
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
@@ -847,15 +980,26 @@ async fn a_log_past_the_first_read_budget_reads_again_for_the_message_budget() {
 async fn a_closed_newest_turn_over_the_budget_keeps_its_last_reply() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "trim-oversized-turn", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "trim-oversized-turn",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   append_all(&features, &meta.id, fixture_turn_events(1, 1_600, true));
   append_all(&features, &meta.id, fixture_turn_events(2, 20_000, true));
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   assert_eq!(messages.len(), 2, "the reply and its separator render");
   assert!(renders(messages, &fixture_text(102, 700)), "the newest turn's reply renders");
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
-  assert_eq!(payload.value["oldest_message_ordinal"], json!(total - 3), "the cursor is the reply's event");
+  assert_eq!(
+    payload.value["oldest_message_ordinal"],
+    json!(total - 3),
+    "the cursor is the reply's event"
+  );
   assert!(payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES);
 }
 
@@ -870,9 +1014,15 @@ fn renders(messages: &[Value], text: &str) -> bool {
 async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "trim-running", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "trim-running", None, TaskProfile::Manager)
+      .await;
   let finished_reply = fixture_text(201, 700);
-  features.store.append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(1, 1_600)})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(1, 1_600)}))
+    .await
+    .unwrap();
   features
     .store
     .append_chat_event(
@@ -882,9 +1032,17 @@ async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
     .await
     .unwrap();
   features.store.append_chat_event(&meta.id, json!({"type": "master_done"})).await.unwrap();
-  features.store.append_chat_event(&meta.id, json!({"type": "run_finished", "run_id": "run-1"})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "run_finished", "run_id": "run-1"}))
+    .await
+    .unwrap();
   // The running turn: its user message and an assistant reply still in progress, with no separator yet.
-  features.store.append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(2, 1_600)})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(2, 1_600)}))
+    .await
+    .unwrap();
   features
     .store
     .append_chat_event(
@@ -893,12 +1051,19 @@ async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
     )
     .await
     .unwrap();
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
-  assert!(payload.untrimmed_wire_bytes <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "the fixture's tail fits the budget");
+  assert!(
+    payload.untrimmed_wire_bytes <= FIRST_SCREEN_WIRE_BUDGET_BYTES,
+    "the fixture's tail fits the budget"
+  );
   assert!(renders(messages, &finished_reply), "the last finished reply renders");
   assert!(renders(messages, &fixture_text(2, 1_600)), "the running turn's user message renders");
-  assert!(payload.value["pending_draft"].to_string().contains(&fixture_text(202, 700)), "the running draft renders");
+  assert!(
+    payload.value["pending_draft"].to_string().contains(&fixture_text(202, 700)),
+    "the running draft renders"
+  );
 }
 
 /// A running turn over the budget is the newest turn, so the cut lands inside it and keeps its newest replies that
@@ -907,9 +1072,19 @@ async fn a_running_session_keeps_the_last_finished_reply_when_both_fit() {
 async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "trim-running-over", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "trim-running-over",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   append_all(&features, &meta.id, fixture_turn_events(1, 700, true));
-  features.store.append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(2, 1_600)})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": fixture_text(2, 1_600)}))
+    .await
+    .unwrap();
   // Four replies of 4,000 characters: the running turn alone is over the budget, and no separator closes it. Each
   // reply folds to a row once the next one starts, so the last reply is the running draft, which the payload carries
   // beside the rows.
@@ -924,26 +1099,39 @@ async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
       .await
       .unwrap();
   }
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   // The For-you catch-up rides outside the first screen's wire budget, so the budget measures the trim's product
   // alone; the payload still carries the older rows the trim's cursor makes room for.
   let mut served = payload.value.clone();
   let older_for_you = served.as_object_mut().unwrap().remove(OLDER_FOR_YOU_FIELD);
   let served_wire = gzip_level_one(&charliebot_compat::json::fast_json_bytes(&served)).len();
-  assert!(payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES, "the running turn is over the budget");
+  assert!(
+    payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES,
+    "the running turn is over the budget"
+  );
   assert!(served_wire <= FIRST_SCREEN_WIRE_BUDGET_BYTES, "served {served_wire} over the budget");
   assert!(
     older_for_you.is_some_and(|rows| rows.as_array().is_some_and(|rows| !rows.is_empty())),
     "the payload carries the trimmed rows back as the For-you catch-up"
   );
   assert!(renders(messages, &replies[2]), "the running turn's newest row renders");
-  assert!(payload.value["pending_draft"].to_string().contains(&replies[3]), "the running draft renders");
-  assert!(!renders(messages, &fixture_text(101, 700)), "the last finished reply drops for the running turn");
+  assert!(
+    payload.value["pending_draft"].to_string().contains(&replies[3]),
+    "the running draft renders"
+  );
+  assert!(
+    !renders(messages, &fixture_text(101, 700)),
+    "the last finished reply drops for the running turn"
+  );
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   // The events are the node's, the finished turn's four, the running user message, and four replies.
-  assert!(start > 5 && start < total, "the cursor lands inside the running turn at {start} of {total}");
+  assert!(
+    start > 5 && start < total,
+    "the cursor lands inside the running turn at {start} of {total}"
+  );
 }
 
 /// A newest turn over the budget keeps the newest of its events that fit, so its cursor lands inside the turn. The
@@ -952,7 +1140,9 @@ async fn a_running_turn_over_the_budget_keeps_its_newest_row() {
 async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "trim-mid-turn", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "trim-mid-turn", None, TaskProfile::Manager)
+      .await;
   let mut events = fixture_turn_events(1, 700, true);
   // Ten user messages in one turn: each folds to one row, and together they are over the budget.
   let turn_users: Vec<String> = (0..10).map(|index| fixture_text(300 + index, 1_600)).collect();
@@ -960,11 +1150,13 @@ async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
     events.push(json!({"type": "user", "content": user}));
   }
   let reply = fixture_text(399, 700);
-  events.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
+  events
+    .push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}));
   events.push(json!({"type": "master_done"}));
   events.push(json!({"type": "run_finished", "run_id": "run-2"}));
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
   // The For-you catch-up rides outside the first screen's wire budget, so the budget measures the trim's product
   // alone; the payload still carries the older rows the trim's cursor makes room for.
@@ -980,10 +1172,16 @@ async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
   assert!(renders(messages, &turn_users[9]), "the newest user message renders");
   assert!(!renders(messages, &turn_users[0]), "the oldest user messages of the turn do not fit");
   let kept_users = turn_users.iter().filter(|user| renders(messages, user)).count();
-  assert!(kept_users >= 2, "the trim keeps the newest events that fit, not only the last row: kept {kept_users}");
+  assert!(
+    kept_users >= 2,
+    "the trim keeps the newest events that fit, not only the last row: kept {kept_users}"
+  );
   let total = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
-  assert!(start > 0 && start < total - 1, "the cursor lands inside the newest turn at {start} of {total}");
+  assert!(
+    start > 0 && start < total - 1,
+    "the cursor lands inside the newest turn at {start} of {total}"
+  );
 }
 
 /// `session.web_status` counts against the budget. When it alone is over the budget, the newest reply still renders.
@@ -991,13 +1189,27 @@ async fn a_newest_turn_over_the_budget_keeps_the_newest_events_that_fit() {
 async fn a_payload_whose_web_status_alone_exceeds_the_budget_keeps_the_newest_reply() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let mut meta = crate::test_support::create_node(&features.store, "trim-web-status", None, TaskProfile::Manager).await;
+  let mut meta = crate::test_support::create_node(
+    &features.store,
+    "trim-web-status",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   append_all(&features, &meta.id, fixture_turn_events(1, 700, true));
   append_all(&features, &meta.id, fixture_turn_events(2, 700, true));
-  meta.set_extra("web_status", json!({"goal": fixture_text(9, 17_000), "now": null, "waiting": []}));
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert!(payload.value["session"]["web_status"].is_object(), "the session object carries web_status");
-  assert!(payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES, "web_status alone is over the budget");
+  meta
+    .set_extra("web_status", json!({"goal": fixture_text(9, 17_000), "now": null, "waiting": []}));
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  assert!(
+    payload.value["session"]["web_status"].is_object(),
+    "the session object carries web_status"
+  );
+  assert!(
+    payload.untrimmed_wire_bytes > FIRST_SCREEN_WIRE_BUDGET_BYTES,
+    "web_status alone is over the budget"
+  );
   let messages = payload.value["messages"].as_array().unwrap();
   assert!(renders(messages, &fixture_text(102, 700)), "the newest reply renders past the budget");
   assert!(messages.len() <= 2, "only the reply and its separator render: {} rows", messages.len());
@@ -1009,7 +1221,9 @@ async fn a_payload_whose_web_status_alone_exceeds_the_budget_keeps_the_newest_re
 async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "malformed-tail", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "malformed-tail", None, TaskProfile::Manager)
+      .await;
   for turn in 1..=3usize {
     append_all(&features, &meta.id, fixture_turn_events(turn, 700, true));
   }
@@ -1019,8 +1233,13 @@ async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
   fs::write(&path, lines).unwrap();
   features.store.clear_chat_events_cache(&meta.id);
 
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert_eq!(payload.value["oldest_message_ordinal"], json!(0), "the tail starts at the log's first line");
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  assert_eq!(
+    payload.value["oldest_message_ordinal"],
+    json!(0),
+    "the tail starts at the log's first line"
+  );
   assert_eq!(payload.value["has_more"], json!(false));
   let messages = payload.value["messages"].as_array().unwrap();
   assert!(
@@ -1035,7 +1254,13 @@ async fn a_malformed_line_does_not_advance_the_first_screen_cursor() {
 async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "budget-bootstrap", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "budget-bootstrap",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   // 45 turns of two events that fold to one message. The budget's count of events folds to 20 messages, so the read
   // doubles to 80 and stops at the budget, leaving events older than the kept tail.
   let mut events = Vec::new();
@@ -1044,9 +1269,14 @@ async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
     events.push(json!({"type": "unrendered_note", "content": "filler"}));
   }
   append_all(&features, &meta.id, events);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let messages = payload.value["messages"].as_array().unwrap();
-  assert_eq!(messages.len(), BOOTSTRAP_MESSAGE_LIMIT, "the first screen carries the budget's messages");
+  assert_eq!(
+    messages.len(),
+    BOOTSTRAP_MESSAGE_LIMIT,
+    "the first screen carries the budget's messages"
+  );
   let total_events = features.store.load_chat_events_sync(&meta.id).unwrap().len();
   let start = payload.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   assert!(start > 0, "the kept messages start past the log's first event");
@@ -1059,7 +1289,13 @@ async fn the_first_screen_fills_its_message_budget_from_turns_of_many_events() {
 async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "header-bootstrap", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "header-bootstrap",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   features
     .store
     .append_chat_event(&meta.id, json!({"type": "user", "content": "a question for the header"}))
@@ -1080,7 +1316,8 @@ async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
     .unwrap()
     .parse::<usize>()
     .unwrap();
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   assert_eq!(untrimmed, payload.untrimmed_wire_bytes);
 }
 
@@ -1128,7 +1365,9 @@ fn hidden_filler() -> Value {
 async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_first_screen() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "for-you-rows", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "for-you-rows", None, TaskProfile::Manager)
+      .await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let mut events = Vec::new();
   // Each shown event with its event index and the content its row carries.
@@ -1145,13 +1384,19 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
   }
   append_all(&features, &meta.id, events);
 
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let start = payload.value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().unwrap() as usize;
   let before_start: Vec<String> =
     shown.iter().filter(|(index, _)| *index < start).map(|(_, content)| content.clone()).collect();
   let expected = before_start[before_start.len().saturating_sub(FOR_YOU_MAX_ROWS)..].to_vec();
-  assert_eq!(expected.len(), FOR_YOU_MAX_ROWS, "the fixture has more rows before the first screen than the cap");
-  let older = payload.value[OLDER_FOR_YOU_FIELD].as_array().expect("the bootstrap carries the older rows");
+  assert_eq!(
+    expected.len(),
+    FOR_YOU_MAX_ROWS,
+    "the fixture has more rows before the first screen than the cap"
+  );
+  let older =
+    payload.value[OLDER_FOR_YOU_FIELD].as_array().expect("the bootstrap carries the older rows");
   assert_eq!(row_contents(older), expected);
   assert!(older.iter().all(for_you::is_for_you_row));
 }
@@ -1162,18 +1407,28 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
 async fn a_repeat_bootstrap_carries_the_plan_answer_of_the_plan_file_it_reads() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "plan-answer", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "plan-answer", None, TaskProfile::Manager)
+      .await;
   let plans_path = features.store.session_dir(&meta.id).join("plans.json");
-  let plan_registry =
-    |body: Vec<u8>| -> Value { serde_json::from_slice::<Value>(&body).unwrap()["plan_registry"].clone() };
+  let plan_registry = |body: Vec<u8>| -> Value {
+    serde_json::from_slice::<Value>(&body).unwrap()["plan_registry"].clone()
+  };
 
   let without_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
-  assert_eq!(without_plans, json!({"plans": [], "errors": []}), "a session without plans carries the empty answer");
+  assert_eq!(
+    without_plans,
+    json!({"plans": [], "errors": []}),
+    "a session without plans carries the empty answer"
+  );
 
   let answer = json!({"plans": [{"id": 1, "title": "Plan one"}], "errors": []});
   std::fs::write(&plans_path, answer.to_string()).unwrap();
   let with_plans = plan_registry(bootstrap_body(&handles, &meta.id, false).await);
-  assert_eq!(with_plans, answer, "a changed plan file moves the memo's key, so the answer follows the file");
+  assert_eq!(
+    with_plans, answer,
+    "a changed plan file moves the memo's key, so the answer follows the file"
+  );
 }
 
 /// A plans file that does not load leaves the plan registry out of the bootstrap, which still
@@ -1182,13 +1437,26 @@ async fn a_repeat_bootstrap_carries_the_plan_answer_of_the_plan_file_it_reads() 
 async fn an_unreadable_plans_file_omits_the_plan_registry_and_logs_its_path() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "plan-unreadable", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "plan-unreadable",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let plans_path = features.store.session_dir(&meta.id).join("plans.json");
   std::fs::create_dir(&plans_path).unwrap();
 
-  let body: Value = serde_json::from_slice(&bootstrap_body(&handles, &meta.id, false).await).unwrap();
-  assert!(body.get(PLAN_REGISTRY_FIELD).is_none(), "a plans file that does not load leaves the field out");
-  assert!(body[OLDER_FOR_YOU_FIELD].is_array(), "the bootstrap still answers the rest of its payload");
+  let body: Value =
+    serde_json::from_slice(&bootstrap_body(&handles, &meta.id, false).await).unwrap();
+  assert!(
+    body.get(PLAN_REGISTRY_FIELD).is_none(),
+    "a plans file that does not load leaves the field out"
+  );
+  assert!(
+    body[OLDER_FOR_YOU_FIELD].is_array(),
+    "the bootstrap still answers the rest of its payload"
+  );
 
   let events = RecordedEvents::default();
   let _capture = install_events(Arc::new(events.clone()));
@@ -1207,22 +1475,32 @@ async fn an_unreadable_plans_file_omits_the_plan_registry_and_logs_its_path() {
 async fn the_for_you_scan_keeps_the_newest_ten_rows_within_16_kib() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "for-you-cap", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "for-you-cap", None, TaskProfile::Manager)
+      .await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
-  let events = (0..30usize).map(|turn| json!({"type": "user", "content": format!("cap {turn}")})).collect();
+  let events =
+    (0..30usize).map(|turn| json!({"type": "user", "content": format!("cap {turn}")})).collect();
   append_all(&features, &meta.id, events);
   let rows = features.store.for_you_rows_before(&meta.id, base + 30).unwrap();
   assert_eq!(row_contents(&rows), (20..30).map(|turn| format!("cap {turn}")).collect::<Vec<_>>());
 
   // Each row takes about 5 KB, so three fit under 16 KiB and a fourth would pass it.
   let bulky = |turn: usize, size: usize| json!({"type": "user", "content": format!("{turn} {}", "x".repeat(size))});
-  let meta = crate::test_support::create_node(&features.store, "for-you-bytes", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "for-you-bytes", None, TaskProfile::Manager)
+      .await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   append_all(&features, &meta.id, (0..6usize).map(|turn| bulky(turn, 5_000)).collect());
   let rows = features.store.for_you_rows_before(&meta.id, base + 6).unwrap();
-  assert_eq!(row_contents(&rows).iter().map(|c| c.split(' ').next().unwrap()).collect::<Vec<_>>(), ["3", "4", "5"]);
+  assert_eq!(
+    row_contents(&rows).iter().map(|c| c.split(' ').next().unwrap()).collect::<Vec<_>>(),
+    ["3", "4", "5"]
+  );
 
-  let meta = crate::test_support::create_node(&features.store, "for-you-newest", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "for-you-newest", None, TaskProfile::Manager)
+      .await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   append_all(&features, &meta.id, vec![bulky(0, 5_000), bulky(1, 20_000)]);
   let rows = features.store.for_you_rows_before(&meta.id, base + 2).unwrap();
@@ -1235,8 +1513,13 @@ async fn the_for_you_scan_keeps_the_newest_ten_rows_within_16_kib() {
 async fn the_for_you_json_cap_counts_the_array_delimiters() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta =
-    crate::test_support::create_node(&features.store, "for-you-json-boundary", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "for-you-json-boundary",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let mut events = vec![
     json!({"type": "user", "content": "x"}),
@@ -1246,10 +1529,12 @@ async fn the_for_you_json_cap_counts_the_array_delimiters() {
   ];
   let compact_events: Vec<CompactValue> = events.iter().map(CompactValue::from_value).collect();
   let projected = features.store.events_to_messages_at(&compact_events, base).unwrap();
-  let reply_rows: Vec<&Value> = projected.iter().filter(|message| for_you::is_reply_row(message)).collect();
+  let reply_rows: Vec<&Value> =
+    projected.iter().filter(|message| for_you::is_reply_row(message)).collect();
   assert_eq!(reply_rows.len(), 2);
   // The old accounting adds one byte per row, but omits the brackets; make it land exactly on the cap.
-  let old_accounting = reply_rows.iter().map(|message| message.to_string().len() + 1).sum::<usize>();
+  let old_accounting =
+    reply_rows.iter().map(|message| message.to_string().len() + 1).sum::<usize>();
   let extra = FOR_YOU_MAX_JSON_BYTES - old_accounting;
   events[2]["content"] = json!("x".repeat(extra + 1));
   append_all(&features, &meta.id, events);
@@ -1266,7 +1551,9 @@ async fn the_for_you_json_cap_counts_the_array_delimiters() {
 async fn the_for_you_scan_stops_at_its_2000_line_bound() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "for-you-bound", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "for-you-bound", None, TaskProfile::Manager)
+      .await;
   let base = features.store.get_chat_event_count_sync(&meta.id).unwrap();
   let mut events = vec![json!({"type": "user", "content": "far"})];
   events.extend((1..700).map(|_| hidden_filler()));
@@ -1285,11 +1572,20 @@ async fn the_for_you_scan_stops_at_its_2000_line_bound() {
 async fn the_for_you_scan_reads_rows_from_the_archive() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "for-you-archive", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "for-you-archive",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let mut events = Vec::new();
   for index in 0..60usize {
-    let mut event =
-      if index % 20 == 0 { json!({"type": "user", "content": format!("archived {index}")}) } else { hidden_filler() };
+    let mut event = if index % 20 == 0 {
+      json!({"type": "user", "content": format!("archived {index}")})
+    } else {
+      hidden_filler()
+    };
     event["timestamp"] = json!("2025-02-01T00:00:00+00:00");
     events.push(event);
   }
@@ -1309,17 +1605,24 @@ async fn the_for_you_scan_reads_rows_from_the_archive() {
     log.push(b'\n');
   }
   std::fs::write(features.store.chat_events_path(&meta.id), log).unwrap();
-  let archived =
-    features.store.archive_events_before(&meta.id, UtcDateTime::parse("2099-01-01T00:00:00Z").unwrap()).await.unwrap();
+  let archived = features
+    .store
+    .archive_events_before(&meta.id, UtcDateTime::parse("2099-01-01T00:00:00Z").unwrap())
+    .await
+    .unwrap();
   assert!(archived.is_some(), "the lines before the cutoff move to the archive");
   // The bootstrap reads the session's own archive offset, which the archive moved.
   let meta = features.store.require_session(&meta.id).await.unwrap();
 
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let start = payload.value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().unwrap() as usize;
   assert!(start > 60, "the first screen starts past the archived lines, at {start}");
   let older = payload.value[OLDER_FOR_YOU_FIELD].as_array().unwrap();
-  assert_eq!(row_contents(older), (0..3usize).map(|slot| format!("archived {}", slot * 20)).collect::<Vec<_>>());
+  assert_eq!(
+    row_contents(older),
+    (0..3usize).map(|slot| format!("archived {}", slot * 20)).collect::<Vec<_>>()
+  );
 }
 
 /// Only a manager session carries older For-you rows: a worker's bootstrap carries none even with such rows in its
@@ -1328,14 +1631,21 @@ async fn the_for_you_scan_reads_rows_from_the_archive() {
 async fn only_a_manager_session_carries_older_for_you_rows() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let worker = crate::test_support::create_node(&features.store, "for-you-worker", None, TaskProfile::Worker).await;
-  let events = (0..3usize).map(|turn| json!({"type": "user", "content": format!("worker {turn}")})).collect();
+  let worker =
+    crate::test_support::create_node(&features.store, "for-you-worker", None, TaskProfile::Worker)
+      .await;
+  let events =
+    (0..3usize).map(|turn| json!({"type": "user", "content": format!("worker {turn}")})).collect();
   append_all(&features, &worker.id, events);
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &worker).unwrap();
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &worker).unwrap();
   assert_eq!(payload.value[OLDER_FOR_YOU_FIELD], json!([]));
 
-  let empty = crate::test_support::create_node(&features.store, "for-you-empty", None, TaskProfile::Manager).await;
-  let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &empty).unwrap();
+  let empty =
+    crate::test_support::create_node(&features.store, "for-you-empty", None, TaskProfile::Manager)
+      .await;
+  let payload =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &empty).unwrap();
   assert_eq!(payload.value[OLDER_FOR_YOU_FIELD], json!([]));
 }
 
@@ -1347,14 +1657,21 @@ fn cfg_of(features: &Arc<FeatureContext>) -> Arc<CharlieBotConfig> {
 async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  features.store.append_chat_event("worker", json!({"type": "run_stop_requested", "run_id": "stopped"})).await.unwrap();
+  features
+    .store
+    .append_chat_event("worker", json!({"type": "run_stop_requested", "run_id": "stopped"}))
+    .await
+    .unwrap();
   let facts = TaskFacts {
     task_state: "open".to_string(),
     run_outcomes: HashMap::new(),
     run_outcome_string_none_ids: HashSet::new(),
     run_finish_positions: HashMap::new(),
     confirmed_input_ids: HashSet::new(),
-    input_candidates: vec![Arc::new(json!({"id": "held"}).into()), Arc::new(json!({"id": "free"}).into())],
+    input_candidates: vec![
+      Arc::new(json!({"id": "held"}).into()),
+      Arc::new(json!({"id": "free"}).into()),
+    ],
     imported_pending_ids: HashSet::new(),
     boundary_index: Some(0),
     boundary_open: true,
@@ -1368,7 +1685,8 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
     covered: 0,
   };
   let run_facts = features.store.run_facts("worker").unwrap();
-  let pending = pending_input_events(&facts, &[run("stopped", &["held"], None)], &run_facts, "worker").unwrap();
+  let pending =
+    pending_input_events(&facts, &[run("stopped", &["held"], None)], &run_facts, "worker").unwrap();
   assert_eq!(pending.len(), 2);
   assert_eq!(pending[0]["id"], "held");
   assert_eq!(pending[1]["id"], "free");
@@ -1400,8 +1718,13 @@ fn pending_inputs_remove_confirmed_and_claimed_ids() {
     covered: 0,
   };
   facts.confirmed_input_ids.insert("confirmed".to_string());
-  let pending =
-    pending_input_events(&facts, &[run("live", &["claimed"], Some(12))], &RunFacts::default(), "worker").unwrap();
+  let pending = pending_input_events(
+    &facts,
+    &[run("live", &["claimed"], Some(12))],
+    &RunFacts::default(),
+    "worker",
+  )
+  .unwrap();
   assert_eq!(pending.len(), 1);
   assert_eq!(pending[0]["id"], "pending");
 }
@@ -1417,20 +1740,31 @@ async fn pending_inputs_fold_the_history_once_per_cache_generation() {
     charliebot_store::metadata::TaskProfile::Manager,
   )
   .await;
-  features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a pending question"})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": "a pending question"}))
+    .await
+    .unwrap();
   let before = features.store.history_work();
 
-  let (status, body) =
-    crate::test_support::answer(pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id.clone())).await)
-      .await;
+  let (status, body) = crate::test_support::answer(
+    pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id.clone())).await,
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(body["items"].as_array().unwrap().len(), 1);
   let after_first = features.store.history_work();
-  assert_eq!(after_first.file_reads - before.file_reads, 0, "the cold fold scans the log and loads none of it");
+  assert_eq!(
+    after_first.file_reads - before.file_reads,
+    0,
+    "the cold fold scans the log and loads none of it"
+  );
   assert_eq!(after_first.full_folds - before.full_folds, 1);
-  let (second_status, _) =
-    crate::test_support::answer(pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id)).await).await;
+  let (second_status, _) = crate::test_support::answer(
+    pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id)).await,
+  )
+  .await;
   assert_eq!(second_status, StatusCode::OK);
   assert_eq!(features.store.history_work(), after_first);
 }
@@ -1441,10 +1775,16 @@ async fn pending_inputs_list_a_no_wake_message_with_its_mark() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let profile = charliebot_store::metadata::TaskProfile::Manager;
-  let meta = crate::test_support::create_node(&features.store, "pending-inputs-held", None, profile).await;
-  let held = json!({"type": "agent_message", "content": "fyi", "from_session": "s", "no_wake": true});
+  let meta =
+    crate::test_support::create_node(&features.store, "pending-inputs-held", None, profile).await;
+  let held =
+    json!({"type": "agent_message", "content": "fyi", "from_session": "s", "no_wake": true});
   features.store.append_chat_event(&meta.id, held).await.unwrap();
-  features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a question"})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": "a question"}))
+    .await
+    .unwrap();
   let answer = pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id)).await;
   let (status, body) = crate::test_support::answer(answer).await;
   assert_eq!(status, StatusCode::OK);
@@ -1486,8 +1826,10 @@ async fn runs_of_a_cold_session_without_a_checkpoint_answer_what_a_warm_read_ans
   features.store.clear_chat_events_cache(&meta.id);
 
   let page = |features: &Arc<FeatureContext>, id: &str| {
-    let request =
-      Request::builder().uri(format!("/api/sessions/{id}/runs?order=asc&limit=500")).body(Body::empty()).unwrap();
+    let request = Request::builder()
+      .uri(format!("/api/sessions/{id}/runs?order=asc&limit=500"))
+      .body(Body::empty())
+      .unwrap();
     session_runs(State(Arc::clone(features)), AxumPath(id.to_string()), request)
   };
   let reads = features.store.history_work().file_reads;
@@ -1524,14 +1866,19 @@ async fn the_runs_page_carries_the_review_start_sha_only_when_the_record_holds_o
     )
     .unwrap();
   }
-  let request =
-    Request::builder().uri(format!("/api/sessions/{}/runs?order=asc&limit=500", meta.id)).body(Body::empty()).unwrap();
-  let (status, body) =
-    crate::test_support::answer(session_runs(State(features), AxumPath(meta.id.clone()), request).await).await;
+  let request = Request::builder()
+    .uri(format!("/api/sessions/{}/runs?order=asc&limit=500", meta.id))
+    .body(Body::empty())
+    .unwrap();
+  let (status, body) = crate::test_support::answer(
+    session_runs(State(features), AxumPath(meta.id.clone()), request).await,
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   let items = body["items"].as_array().expect("the page lists runs");
-  let reviewed = items.iter().find(|item| item["id"] == "run-reviewed").expect("the review run is listed");
+  let reviewed =
+    items.iter().find(|item| item["id"] == "run-reviewed").expect("the review run is listed");
   assert_eq!(reviewed["review_start_sha"], json!("d".repeat(40)));
   let plain = items.iter().find(|item| item["id"] == "run-plain").expect("the plain run is listed");
   assert!(plain.get("review_start_sha").is_none(), "{plain}");
@@ -1539,7 +1886,8 @@ async fn the_runs_page_carries_the_review_start_sha_only_when_the_record_holds_o
 
 #[test]
 fn displayed_backend_uses_worker_map_and_metadata_fallback() {
-  let mut manager = SessionMetadata::new("synthetic-manager", "Synthetic manager", TaskProfile::Manager);
+  let mut manager =
+    SessionMetadata::new("synthetic-manager", "Synthetic manager", TaskProfile::Manager);
   manager.backend = "synthetic-configured-backend".to_string();
   manager.run_backend = Some("synthetic-retired-backend".to_string());
   assert_eq!(
@@ -1547,7 +1895,8 @@ fn displayed_backend_uses_worker_map_and_metadata_fallback() {
     Some("synthetic-configured-backend")
   );
 
-  let mut worker = SessionMetadata::new("synthetic-worker", "Synthetic worker", TaskProfile::Worker);
+  let mut worker =
+    SessionMetadata::new("synthetic-worker", "Synthetic worker", TaskProfile::Worker);
   worker.backend = "synthetic-configured-backend".to_string();
   worker.run_backend = Some("synthetic-retired-backend".to_string());
   assert_eq!(displayed_backend_id(&worker, None).as_deref(), Some("synthetic-configured-backend"));
@@ -1563,19 +1912,28 @@ fn displayed_backend_uses_worker_map_and_metadata_fallback() {
   let payload = active_backend_payload(&features.store, &worker, &cfg).unwrap();
   assert_eq!(payload["active_backend"], "synthetic-retired-backend");
   assert_eq!(payload["active_backend_type"], "");
-  assert_eq!(payload["switchable_backends"], json!(["synthetic-retired-backend", "synthetic-a", "synthetic-b"]));
+  assert_eq!(
+    payload["switchable_backends"],
+    json!(["synthetic-retired-backend", "synthetic-a", "synthetic-b"])
+  );
 }
 
 pub(super) const TRIGGER_SESSION_ID: &str = "synthetic-trigger-session";
 
 pub(super) fn add_trigger_session(features: &FeatureContext) {
-  let metadata = SessionMetadata::new(TRIGGER_SESSION_ID, "Synthetic trigger session", TaskProfile::Manager);
+  let metadata =
+    SessionMetadata::new(TRIGGER_SESSION_ID, "Synthetic trigger session", TaskProfile::Manager);
   let path = features.store.metadata_path(TRIGGER_SESSION_ID);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(&path, metadata.to_json_string(&features.hooks.metadata_slots(), true)).unwrap();
 }
 
-pub(super) fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &str) -> PendingTrigger {
+pub(super) fn trigger_record(
+  id: &str,
+  status: TriggerStatus,
+  fire_at: &str,
+  created_at: &str,
+) -> PendingTrigger {
   PendingTrigger {
     id: id.to_string(),
     session_id: TRIGGER_SESSION_ID.to_string(),
@@ -1593,10 +1951,17 @@ pub(super) fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, cre
 pub(super) fn write_trigger(features: &FeatureContext, trigger: &PendingTrigger) {
   let directory = features.store.session_dir(&trigger.session_id).join("triggers");
   std::fs::create_dir_all(&directory).unwrap();
-  std::fs::write(directory.join(format!("{}.json", trigger.id)), serde_json::to_vec_pretty(trigger).unwrap()).unwrap();
+  std::fs::write(
+    directory.join(format!("{}.json", trigger.id)),
+    serde_json::to_vec_pretty(trigger).unwrap(),
+  )
+  .unwrap();
 }
 
-pub(super) async fn pending_triggers_response(handles: &Arc<Handles>, session_id: &str) -> (StatusCode, Value) {
+pub(super) async fn pending_triggers_response(
+  handles: &Arc<Handles>,
+  session_id: &str,
+) -> (StatusCode, Value) {
   let response = pending_triggers(
     State(Arc::clone(&handles.features)),
     State(SessionRouteState(Arc::clone(handles))),
@@ -1628,7 +1993,12 @@ async fn pending_triggers_list_only_pending_records_by_fire_at() {
     trigger_record("late", TriggerStatus::Pending, "2026-10-18T12:00:00Z", "2026-10-18T09:30:00Z"),
     trigger_record("fired", TriggerStatus::Fired, "2026-10-18T10:00:00Z", "2026-10-18T09:20:00Z"),
     trigger_record("soon", TriggerStatus::Pending, "2026-10-18T10:30:00Z", "2026-10-18T09:00:00Z"),
-    trigger_record("cancelled", TriggerStatus::Cancelled, "2026-10-18T10:15:00Z", "2026-10-18T09:10:00Z"),
+    trigger_record(
+      "cancelled",
+      TriggerStatus::Cancelled,
+      "2026-10-18T10:15:00Z",
+      "2026-10-18T09:10:00Z",
+    ),
     trigger_record("mid", TriggerStatus::Pending, "2026-10-18T11:00:00Z", "2026-10-18T09:05:00Z"),
   ] {
     write_trigger(&features, &trigger);
@@ -1691,8 +2061,12 @@ fn fallback_events_pages_keep_cold_physical_line_indexes() {
   ];
   for (before, limit, next_before, expected_content) in cases {
     let page = events_range_page(&store, session_id, 0, before, limit).unwrap();
-    let content: Vec<&str> =
-      page["messages"].as_array().unwrap().iter().map(|message| message["content"].as_str().unwrap_or("")).collect();
+    let content: Vec<&str> = page["messages"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|message| message["content"].as_str().unwrap_or(""))
+      .collect();
     assert_eq!(content, expected_content, "before={before}, limit={limit}");
     assert_eq!(page["next_before"], next_before, "before={before}, limit={limit}");
     assert_eq!(page["has_more"], next_before > 0, "before={before}, limit={limit}");
@@ -1720,7 +2094,13 @@ async fn events_page_body(features: &Arc<FeatureContext>, session_id: &str, quer
 async fn an_events_page_before_a_mid_turn_cursor_joins_the_first_screen_with_no_gap() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "mid-cursor-join", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "mid-cursor-join",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let mut events = fixture_turn_events(1, 700, true);
   let turn_users: Vec<String> = (0..10).map(|index| fixture_text(300 + index, 1_600)).collect();
   for user in &turn_users {
@@ -1729,18 +2109,26 @@ async fn an_events_page_before_a_mid_turn_cursor_joins_the_first_screen_with_no_
   events.push(json!({"type": "master_done"}));
   events.push(json!({"type": "run_finished", "run_id": "run-2"}));
   append_all(&features, &meta.id, events);
-  let bootstrap = build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
+  let bootstrap =
+    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
   let cursor = bootstrap.value["oldest_message_ordinal"].as_u64().unwrap() as usize;
   let first_screen = bootstrap.value["messages"].as_array().unwrap();
   assert!(!renders(first_screen, &turn_users[0]), "the cursor lands inside the newest turn");
   assert!(renders(first_screen, &turn_users[9]), "the newest turn's last user message renders");
   let page = events_page_body(&features, &meta.id, &format!("before={cursor}&limit=40")).await;
   let older = page["messages"].as_array().unwrap();
-  assert_eq!(page["next_before"], json!(cursor.saturating_sub(40)), "the page starts 40 events before the cursor");
+  assert_eq!(
+    page["next_before"],
+    json!(cursor.saturating_sub(40)),
+    "the page starts 40 events before the cursor"
+  );
   let mut all_users = vec![fixture_text(1, 700)];
   all_users.extend(turn_users.iter().cloned());
   for user in &all_users {
-    assert!(renders(older, user) ^ renders(first_screen, user), "a user message sits on exactly one page");
+    assert!(
+      renders(older, user) ^ renders(first_screen, user),
+      "a user message sits on exactly one page"
+    );
   }
 }
 
@@ -1801,11 +2189,16 @@ fn user_answer_fixture_event(index: usize) -> Value {
 }
 
 /// The messages of each page of a full walk back from the newest event, newest page first, at `limit` events a page.
-async fn walk_pages(features: &Arc<FeatureContext>, session_id: &str, limit: usize) -> Vec<Vec<Value>> {
+async fn walk_pages(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  limit: usize,
+) -> Vec<Vec<Value>> {
   let mut pages = Vec::new();
   let mut before = 1_000_000usize;
   loop {
-    let page = events_page_body(features, session_id, &format!("before={before}&limit={limit}")).await;
+    let page =
+      events_page_body(features, session_id, &format!("before={before}&limit={limit}")).await;
     pages.push(page["messages"].as_array().unwrap().clone());
     if page["has_more"] != json!(true) {
       return pages;
@@ -1826,8 +2219,13 @@ async fn a_user_answer_keeps_the_dialog_messages_of_a_history_of_more_than_a_tho
 
   let pages = walk_pages(&features, &meta.id, 1).await;
   assert!(pages.len() > 1_000, "the fixture spans {} pages", pages.len());
-  let expected: Vec<Value> =
-    pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+  let expected: Vec<Value> = pages
+    .iter()
+    .rev()
+    .flatten()
+    .filter(|message| is_user_or_summon_message(message))
+    .cloned()
+    .collect();
   assert!(expected.len() > 400, "the fixture holds dialog messages on many pages");
 
   let answer = events_page_body(&features, &meta.id, "before=1000000&limit=1&from=user").await;
@@ -1857,8 +2255,13 @@ async fn a_user_answer_defers_the_user_events_of_a_run_across_pages_as_the_page_
   append_all(&features, &meta.id, (0..1_000).map(deferral_fixture_event).collect());
 
   let pages = walk_pages(&features, &meta.id, 200).await;
-  let expected: Vec<Value> =
-    pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+  let expected: Vec<Value> = pages
+    .iter()
+    .rev()
+    .flatten()
+    .filter(|message| is_user_or_summon_message(message))
+    .cloned()
+    .collect();
   assert!(expected.len() > 100, "the fixture holds {} dialog messages", expected.len());
 
   let answer = events_page_body(&features, &meta.id, "before=1000000&limit=200&from=user").await;
@@ -1876,8 +2279,13 @@ async fn a_worker_user_answer_keeps_the_dialog_messages_of_its_transcript_pages(
   append_all(&features, &worker.id, (0..300).map(user_answer_fixture_event).collect());
 
   let pages = walk_pages(&features, &worker.id, 7).await;
-  let expected: Vec<Value> =
-    pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+  let expected: Vec<Value> = pages
+    .iter()
+    .rev()
+    .flatten()
+    .filter(|message| is_user_or_summon_message(message))
+    .cloned()
+    .collect();
   assert!(!expected.is_empty(), "the worker's transcript holds dialog messages");
 
   let answer = events_page_body(&features, &worker.id, "before=1000000&limit=7&from=user").await;
@@ -1895,7 +2303,9 @@ fn blank_and_malformed_user_log(archived: usize) -> String {
     json!({"id": id, "type": kind, "content": content, "timestamp": stamp}).to_string()
   };
   let mut lines: Vec<String> = (0..archived)
-    .map(|index| event(&format!("old-{index}"), "user", &format!("archived question {index}"), OLD_STAMP))
+    .map(|index| {
+      event(&format!("old-{index}"), "user", &format!("archived question {index}"), OLD_STAMP)
+    })
     .collect();
   lines.push(event("live-question", "user", "live question", LIVE_STAMP));
   lines.push(event("live-answer", "assistant", "live answer", LIVE_STAMP));
@@ -1911,9 +2321,14 @@ fn blank_and_malformed_user_log(archived: usize) -> String {
 async fn user_answer_of_a_blank_and_malformed_log_matches_the_walk(archived: bool, warm: bool) {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = create_node(&features.store, "from-user-blank-and-malformed", None, TaskProfile::Manager).await;
+  let meta =
+    create_node(&features.store, "from-user-blank-and-malformed", None, TaskProfile::Manager).await;
   let archived_events = if archived { 12 } else { 0 };
-  std::fs::write(features.store.chat_events_path(&meta.id), blank_and_malformed_user_log(archived_events)).unwrap();
+  std::fs::write(
+    features.store.chat_events_path(&meta.id),
+    blank_and_malformed_user_log(archived_events),
+  )
+  .unwrap();
   if archived {
     let moved = features
       .store
@@ -1928,10 +2343,17 @@ async fn user_answer_of_a_blank_and_malformed_log_matches_the_walk(archived: boo
 
   // Page sizes on both sides of the log's blank and malformed count, so a page boundary falls on each side of them.
   for limit in [1, 2, 3] {
-    let answer = events_page_body(&features, &meta.id, &format!("before=1000000&limit={limit}&from=user")).await;
+    let answer =
+      events_page_body(&features, &meta.id, &format!("before=1000000&limit={limit}&from=user"))
+        .await;
     let pages = walk_pages(&features, &meta.id, limit).await;
-    let expected: Vec<Value> =
-      pages.iter().rev().flatten().filter(|message| is_user_or_summon_message(message)).cloned().collect();
+    let expected: Vec<Value> = pages
+      .iter()
+      .rev()
+      .flatten()
+      .filter(|message| is_user_or_summon_message(message))
+      .cloned()
+      .collect();
     assert!(
       expected.iter().any(|message| message.to_string().contains("newest question")),
       "the walk reaches the newest"
@@ -1998,7 +2420,11 @@ fn an_events_window_walks_back_through_the_lines_of_the_file() {
   assert_eq!(start, 8);
 
   let (body, start) = events_window(&path, size, 2, Some(start)).unwrap();
-  assert_eq!(body.as_ref(), b"{\"n\":1}\n", "a window short of its count starts at the file's first byte");
+  assert_eq!(
+    body.as_ref(),
+    b"{\"n\":1}\n",
+    "a window short of its count starts at the file's first byte"
+  );
   assert_eq!(start, 0);
 
   let (body, start) = events_window(&path, size, 2, Some(0)).unwrap();
@@ -2038,10 +2464,13 @@ fn an_events_window_snaps_into_line_before_a_mid_line_offset() {
 async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_files() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "events-zstd", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "events-zstd", None, TaskProfile::Manager)
+      .await;
   let path = features.store.chat_events_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
-  let raw = "{\"type\":\"user\",\"content\":\"hello\"}\n{\"type\":\"assistant\",\"content\":\"world\"}\n";
+  let raw =
+    "{\"type\":\"user\",\"content\":\"hello\"}\n{\"type\":\"assistant\",\"content\":\"world\"}\n";
   fs::write(&path, raw).unwrap();
 
   let window_req = Request::builder()
@@ -2049,7 +2478,8 @@ async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_
     .header(header::ACCEPT_ENCODING, "gzip, zstd")
     .body(Body::empty())
     .unwrap();
-  let window_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), window_req).await;
+  let window_resp =
+    events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), window_req).await;
   assert_eq!(window_resp.headers()[header::CONTENT_ENCODING], "gzip");
   assert_eq!(window_resp.headers()[header::VARY], "Accept-Encoding");
   let window_bytes = axum::body::to_bytes(window_resp.into_body(), usize::MAX).await.unwrap();
@@ -2057,7 +2487,11 @@ async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_
   let mut decoded = Vec::new();
   flate2::read::GzDecoder::new(&window_bytes[..]).read_to_end(&mut decoded).unwrap();
   assert_eq!(decoded, window);
-  assert_eq!(window_bytes.as_ref(), gzip_level_four(window), "the events tail is served at gzip level four");
+  assert_eq!(
+    window_bytes.as_ref(),
+    gzip_level_four(window),
+    "the events tail is served at gzip level four"
+  );
 
   // A client that does not accept gzip gets the window uncompressed, as the parent serves it.
   for accept in [Some("zstd"), None] {
@@ -2067,15 +2501,22 @@ async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_
     }
     let req = builder.body(Body::empty()).unwrap();
     let resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), req).await;
-    assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "the parent serves identity without gzip");
+    assert!(
+      resp.headers().get(header::CONTENT_ENCODING).is_none(),
+      "the parent serves identity without gzip"
+    );
     assert_eq!(resp.headers()[header::VARY], "Accept-Encoding");
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     assert_eq!(bytes.as_ref(), window);
   }
 
-  let full_req =
-    Request::builder().uri("/events.jsonl").header(header::ACCEPT_ENCODING, "zstd, gzip").body(Body::empty()).unwrap();
-  let full_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), full_req).await;
+  let full_req = Request::builder()
+    .uri("/events.jsonl")
+    .header(header::ACCEPT_ENCODING, "zstd, gzip")
+    .body(Body::empty())
+    .unwrap();
+  let full_resp =
+    events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), full_req).await;
   assert_eq!(full_resp.headers()[header::CONTENT_ENCODING], "zstd");
   assert_eq!(full_resp.headers()[header::VARY], "Accept-Encoding");
   let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();

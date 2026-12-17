@@ -25,12 +25,12 @@ use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{
-  APPROVER_FIELD, COLD_READ_FIELD, PROMPT_RULES_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
-  TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType, WORK_STATE,
+  APPROVER_FIELD, COLD_READ_FIELD, PROMPT_RULES_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD,
+  TASK_STATE, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType, WORK_STATE,
 };
 use charliebot_store::{
-  AGENT_CREATE_SCOPE_REFUSAL, CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreResult,
-  TASK_CREATE_REQUEST_ID_REQUIRED,
+  AGENT_CREATE_SCOPE_REFUSAL, CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError,
+  StoreResult, TASK_CREATE_REQUEST_ID_REQUIRED,
 };
 use charliebot_tasks::routes::ColdReadSpecBody;
 use serde::de::Error as _;
@@ -43,11 +43,20 @@ use crate::route_support::store_error;
 const LOG_TARGET: &str = "charliebot_session_api";
 const PROFILE_REQUIRED: &str = "profile must be 'manager' or 'worker'";
 const RENAME_REQUIRES_NAME: &str = "rename requires a non-empty name";
-const PATCH_TASK_NAMES_NO_APPROVER: &str = "a PATCH sets the approver at its top level, not inside the task object";
+const PATCH_TASK_NAMES_NO_APPROVER: &str =
+  "a PATCH sets the approver at its top level, not inside the task object";
 
 /// The field names a create body declares. Any other key is a registered session slot value.
-const CREATE_FIELD_NAMES: &[&str] =
-  &["name", "backend", "session_id", event_types::REQUEST_ID, TASK_PARENT_ID_FIELD, "profile", "task", "group"];
+const CREATE_FIELD_NAMES: &[&str] = &[
+  "name",
+  "backend",
+  "session_id",
+  event_types::REQUEST_ID,
+  TASK_PARENT_ID_FIELD,
+  "profile",
+  "task",
+  "group",
+];
 
 /// `models.TaskSpec`: the task object of a create or a PATCH. The retired acceptance and context-refs lists stay
 /// accepted, since the record read drops them. The object is checked here and kept as sent.
@@ -133,11 +142,15 @@ fn task_object<'de, D: Deserializer<'de>>(
   Ok(task)
 }
 
-fn create_task<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Value>>, D::Error> {
+fn create_task<'de, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<Option<Value>>, D::Error> {
   task_object(deserializer, cold_read_matches_task_type)
 }
 
-fn patch_task<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Value>>, D::Error> {
+fn patch_task<'de, D: Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<Option<Value>>, D::Error> {
   task_object(deserializer, patch_task_matches)
 }
 
@@ -235,19 +248,24 @@ async fn create(
 ) -> Result<SessionMetadata, Response> {
   let (fields, slot_values) = create_fields(features, json)?;
   let cfg = config(features)?;
-  let v2 =
-    fields.request_id.is_some() || fields.task_parent_id.is_some() || fields.profile.is_some() || fields.task.is_some();
+  let v2 = fields.request_id.is_some()
+    || fields.task_parent_id.is_some()
+    || fields.profile.is_some()
+    || fields.task.is_some();
   if v2 {
     // The task-tree owner binds (parent, request_id) to one node. request_id is required there.
     let Some(request_id) = fields.request_id else {
       return Err(store_error(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED)));
     };
     if let Some(requested) = fields.backend.as_deref() {
-      resolve_requested_backend(Some(requested), &cfg, &features.hooks, None).map_err(store_error)?;
+      resolve_requested_backend(Some(requested), &cfg, &features.hooks, None)
+        .map_err(store_error)?;
     }
     let profile = match fields.profile {
       Some(profile) => profile,
-      None if request_id.is_empty() => return Err(store_error(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED))),
+      None if request_id.is_empty() => {
+        return Err(store_error(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED)));
+      }
       None => return Err(store_error(StoreError::invalid(PROFILE_REQUIRED))),
     };
     let task_parent_id = fields.task_parent_id.clone();
@@ -261,7 +279,11 @@ async fn create(
       group: fields.group,
       session_id: None,
     };
-    let meta = features.store.create_task(request, caller.task_caller(), slot_values).await.map_err(task_http_error)?;
+    let meta = features
+      .store
+      .create_task(request, caller.task_caller(), slot_values)
+      .await
+      .map_err(task_http_error)?;
     tracing::info!(
       target: LOG_TARGET,
       session_id = %meta.id,
@@ -293,7 +315,11 @@ async fn create(
     group: fields.group,
     session_id: fields.session_id,
   };
-  features.store.create_task(request, caller.task_caller(), slot_values).await.map_err(task_http_error)
+  features
+    .store
+    .create_task(request, caller.task_caller(), slot_values)
+    .await
+    .map_err(task_http_error)
 }
 
 /// The validated create body and the keys beyond its declared fields. Each extra key must be a registered session
@@ -303,7 +329,8 @@ fn create_fields(
   json: Option<Value>,
 ) -> Result<(CreateFields, Map<String, Value>), Response> {
   let raw = json.clone();
-  let ValidatedJson(fields) = ValidatedJson::<CreateFields>::from_json(json).map_err(|response| *response)?;
+  let ValidatedJson(fields) =
+    ValidatedJson::<CreateFields>::from_json(json).map_err(|response| *response)?;
   let Some(Value::Object(raw)) = raw else { unreachable!("a validated create body is an object") };
   let mut slot_values: Map<String, Value> = raw
     .iter()
@@ -328,9 +355,12 @@ fn create_fields(
     let mut owner_values: Map<String, Value> = slot
       .fields
       .iter()
-      .filter_map(|field| slot_values.get(field.name).map(|value| (field.name.to_string(), value.clone())))
+      .filter_map(|field| {
+        slot_values.get(field.name).map(|value| (field.name.to_string(), value.clone()))
+      })
       .collect();
-    let Some(validate) = features.hooks.metadata_slot_validator(slot.owner, MetadataFile::Session) else {
+    let Some(validate) = features.hooks.metadata_slot_validator(slot.owner, MetadataFile::Session)
+    else {
       return Err(responses::internal_error(
         "RuntimeError",
         format!("metadata slot owner {:?} has no session request validator", slot.owner),
@@ -360,13 +390,17 @@ async fn switch(
     .binding_for(session_id)
     .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
   if let Some(binding) = binding.as_ref()
-    && let Some(reason) =
-      binding.backend_refusal(&cfg, &target).map_err(|error| store_error(StoreError::new(error.to_string())))?
+    && let Some(reason) = binding
+      .backend_refusal(&cfg, &target)
+      .map_err(|error| store_error(StoreError::new(error.to_string())))?
   {
     return Err(store_error(StoreError::invalid(reason)));
   }
   let effective = if parent.backend.is_empty() {
-    cfg.backends.new_session_backend().ok_or_else(|| store_error(StoreError::invalid(MISSING_BACKEND_OPTION)))?
+    cfg
+      .backends
+      .new_session_backend()
+      .ok_or_else(|| store_error(StoreError::invalid(MISSING_BACKEND_OPTION)))?
   } else {
     parent.backend.clone()
   };
@@ -398,7 +432,8 @@ async fn switch(
 
   // The audit event is the switch history. The durable metadata read here (the backfill included) is what it records.
   let durable = features.store.read_metadata_fresh(session_id).map_err(store_error)?;
-  let held = durable.as_ref().filter(|meta| meta.cc_session_id.as_deref().is_some_and(|id| !id.is_empty()));
+  let held =
+    durable.as_ref().filter(|meta| meta.cc_session_id.as_deref().is_some_and(|id| !id.is_empty()));
   let audit = json!({
     "type": event_types::BACKEND_SWITCHED,
     "from": effective,
@@ -418,8 +453,12 @@ async fn patch(
 ) -> Result<Value, Response> {
   let features = &handles.features;
   let dispatcher = &handles.tasks.dispatch;
-  let name_only = json.as_ref().and_then(Value::as_object).is_some_and(|values| values.keys().all(|key| key == "name"));
-  let ValidatedJson(fields) = ValidatedJson::<PatchFields>::from_json(json).map_err(|response| *response)?;
+  let name_only = json
+    .as_ref()
+    .and_then(Value::as_object)
+    .is_some_and(|values| values.keys().all(|key| key == "name"));
+  let ValidatedJson(fields) =
+    ValidatedJson::<PatchFields>::from_json(json).map_err(|response| *response)?;
   if name_only {
     return rename(features, session_id, fields.name).await;
   }
@@ -432,13 +471,20 @@ async fn patch(
     node_prompt: fields.node_prompt,
     approver: fields.approver,
   };
-  let meta =
-    features.store.patch_task(session_id, patch, caller.task_caller(), &**dispatcher).await.map_err(task_http_error)?;
+  let meta = features
+    .store
+    .patch_task(session_id, patch, caller.task_caller(), &**dispatcher)
+    .await
+    .map_err(task_http_error)?;
   session_detail_shown(&features.store, &meta.id).map_err(task_http_error)
 }
 
 /// The name-only PATCH: the legacy rename, answered with the session detail form.
-async fn rename(features: &FeatureContext, session_id: &str, name: Option<String>) -> Result<Value, Response> {
+async fn rename(
+  features: &FeatureContext,
+  session_id: &str,
+  name: Option<String>,
+) -> Result<Value, Response> {
   let name = match name {
     Some(name) if !name.is_empty() => name,
     _ => return Err(store_error(StoreError::invalid(RENAME_REQUIRES_NAME))),
@@ -470,7 +516,10 @@ fn rename_response(store: &Store, meta: &SessionMetadata) -> Result<Value, Respo
 }
 
 pub(crate) fn config(features: &FeatureContext) -> Result<Arc<CharlieBotConfig>, Response> {
-  features.config.get().map_err(|error| responses::internal_error("RuntimeError", error.to_string()))
+  features
+    .config
+    .get()
+    .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))
 }
 
 /// `_resolve_requested_backend`: a configured id, a family-prefix alias (the first option of that type), or, when no
@@ -486,9 +535,9 @@ pub(crate) fn resolve_requested_backend(
     let backend_id = match cfg.backends.check_backend_id(requested) {
       Ok(()) => requested.to_string(),
       Err(error) => {
-        let family = registry
-          .type_for_family_prefix(requested)
-          .and_then(|family_type| cfg.backends.options.iter().find(|option| option.backend_type == family_type));
+        let family = registry.type_for_family_prefix(requested).and_then(|family_type| {
+          cfg.backends.options.iter().find(|option| option.backend_type == family_type)
+        });
         let Some(option) = family else {
           tracing::warn!(target: LOG_TARGET, requested, "invalid_backend_requested");
           return Err(StoreError::invalid(error));
@@ -501,7 +550,8 @@ pub(crate) fn resolve_requested_backend(
     tracing::info!(target: LOG_TARGET, backend = %backend_id, "using_requested_backend");
     return Ok(backend_id);
   }
-  let fallback_backend = fallback_backend.ok_or_else(|| StoreError::invalid(MISSING_BACKEND_OPTION))?;
+  let fallback_backend =
+    fallback_backend.ok_or_else(|| StoreError::invalid(MISSING_BACKEND_OPTION))?;
   cfg.backends.check_backend_id(fallback_backend).map_err(StoreError::invalid)?;
   tracing::info!(target: LOG_TARGET, fallback = fallback_backend, "using_fallback_backend");
   Ok(fallback_backend.to_string())

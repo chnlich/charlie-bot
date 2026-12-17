@@ -309,9 +309,13 @@ body.resizing { cursor: col-resize; user-select: none; }
    there, the tone the New group name field keeps. */
 #session-move-overlay input::placeholder { color: #cbd5e1; }
 /* A file link the server found nothing at. Sits next to the link it belongs to, and reads as a
-   warning without hiding the link, which stays clickable. */
+   warning without hiding the link, which stays clickable. Its 22 px border box is 2 px taller than the
+   20 px line it sits in; the -2px top and bottom margins keep a marker that arrives after the first paint
+   from growing that line, so the rows below it do not move. */
 .file-link-missing {
   display: inline-block;
+  margin-top: -2px;
+  margin-bottom: -2px;
   margin-left: 0.25rem;
   padding: 0 0.25rem;
   border: 1px solid rgba(248, 113, 113, 0.5);

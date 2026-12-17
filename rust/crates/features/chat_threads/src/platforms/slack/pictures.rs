@@ -1,6 +1,7 @@
 //! The pictures a Slack thread reply attaches, and the checks that refuse a bad picture before anything posts. The upload
 //! is `SlackClient::upload_file` and the share is `SlackClient::complete_upload`.
 
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -31,7 +32,7 @@ fn check_picture(path: &Path) -> Result<(), String> {
     ));
   }
   let mut header = Vec::new();
-  std::fs::File::open(path)
+  File::open(path)
     .and_then(|file| file.take(HEADER_BYTES).read_to_end(&mut header))
     .map_err(|error| format!("it cannot be read: {error}"))?;
   if is_picture(&header) {

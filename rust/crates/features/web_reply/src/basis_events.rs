@@ -3,6 +3,7 @@
 //! is a 0-based physical line index of the session's log, or an event-id prefix that matches exactly one event.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_store::chat_events::{self, LineRule};
@@ -32,13 +33,13 @@ fn resolve_session_dir(sessions_dir: &Path, token: &str) -> Result<Option<PathBu
     return match fs::metadata(&dir) {
       Ok(metadata) if metadata.is_dir() => Ok(Some(dir)),
       Ok(_) => Ok(None),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
       Err(error) => Err(format!("cannot inspect the session directory ({:?})", error.kind())),
     };
   }
   let entries = match fs::read_dir(sessions_dir) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(format!("cannot read the sessions directory ({:?})", error.kind())),
   };
   let mut matched = None;

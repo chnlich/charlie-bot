@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::ask_rounds::{NowRound, Replay};
 use crate::cli_requests::ColdReadCheck;
-use crate::cold_read_record;
+use crate::cold_read_record::{self, CheckRecord};
 use crate::now_read::{self, NowAnswer, NowFinding, NowRead, NowReading, NowTest};
 use crate::reply;
 use crate::reply_shared::WebReplyError;
@@ -52,7 +52,7 @@ pub(crate) async fn record_check(
   cold_read_record::record(
     features,
     session_id,
-    cold_read_record::CheckRecord {
+    CheckRecord {
       name: cold_read::NOW,
       backend,
       answer: Some(answer),

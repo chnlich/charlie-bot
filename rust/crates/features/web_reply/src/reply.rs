@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::Context;
 use axum::http::StatusCode;
-use charliebot_compat::file_urls;
+use charliebot_compat::file_urls::{self, FileLink, ScanContext};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_automata_regex;
 use charliebot_core::str_methods;
@@ -20,7 +20,7 @@ use charliebot_tasks::{cold_read, cold_read_shorthand};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
-use crate::cold_read_record;
+use crate::cold_read_record::{self, CheckRecord};
 use crate::reply_history;
 use crate::reply_holds;
 use crate::reply_probe_inputs;
@@ -140,12 +140,9 @@ pub(crate) fn language_check_holds(user_text: Option<&str>, reply: &str) -> anyh
 
 /// The paths that resolve the file links of a web message in `session_id`: this server's port, the CharlieBot home, the
 /// session directory and the user's home.
-pub fn file_link_scan_context(
-  features: &FeatureContext,
-  session_id: &str,
-) -> Result<file_urls::ScanContext, WebReplyError> {
+pub fn file_link_scan_context(features: &FeatureContext, session_id: &str) -> Result<ScanContext, WebReplyError> {
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
-  Ok(file_urls::ScanContext {
+  Ok(ScanContext {
     server_port: config.server.port,
     charliebot_home: config.charliebot_home.clone(),
     session_dir: features.store.session_dir(session_id),
@@ -157,13 +154,13 @@ pub fn file_link_scan_context(
 /// scan order, so nothing is recorded or stored when any text names one.
 pub fn refuse_dead_links<'a>(
   texts: impl IntoIterator<Item = &'a str>,
-  scan_context: &file_urls::ScanContext,
+  scan_context: &ScanContext,
 ) -> Result<(), WebReplyError> {
   let mut dead = Vec::new();
   for text in texts {
     let findings =
       file_urls::scan_file_links(text, Some(scan_context)).map_err(|error| WebReplyError::Failed(error.into()))?;
-    dead.extend(findings.into_iter().filter(file_urls::FileLink::dead));
+    dead.extend(findings.into_iter().filter(FileLink::dead));
   }
   if dead.is_empty() {
     return Ok(());
@@ -239,7 +236,7 @@ pub async fn record_reply_check(
   cold_read_record::record(
     features,
     session_id,
-    cold_read_record::CheckRecord {
+    CheckRecord {
       name: cold_read::REPLY,
       backend,
       answer,

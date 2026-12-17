@@ -6,7 +6,7 @@
 //       and its bytes are wire bytes of the load. The base refuses this load with the cached-answer refusal.
 //   R1: no later attempt: the pairing keeps the abandoned attempt, and the load refuses.
 //   R2: two later attempts in the DevTools span: the pairing keeps the abandoned attempt, and the load goes on.
-//   R3: a later attempt with another status: the pairing keeps the abandoned attempt, and the load refuses.
+//   R3: a later attempt with another status: the pairing keeps the abandoned attempt, and the span goes on unrefused.
 //   C1: two DevTools fetches of one URL share one abandoned attempt and one later attempt: neither pairs with the
 //       later attempt, so the rule cannot pair two fetches of one URL with one attempt.
 //   C2: a fetch of the same URL from another loader whose span holds the later attempt blocks the pair, finished or
@@ -173,7 +173,7 @@ test('R2: with two later attempts in the DevTools span, the abandoned attempt st
   assert.equal(read.sample.interval_ms, fixture.netlogRequests[0].end - fixture.netlogRequests[0].begin);
 });
 
-test('R3: a later attempt with another status keeps the abandoned attempt, and the load refuses', () => {
+test('R3: a later attempt with another status keeps the abandoned attempt, and the count-mismatch span goes on', () => {
   const notFound = { ...CARRIES_BODY, status: 404 };
   const netlogRequests = netlogRequestsOf([ABANDONED, notFound]);
   const trace = traceOf();
@@ -182,7 +182,16 @@ test('R3: a later attempt with another status keeps the abandoned attempt, and t
   const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
   assert.equal(pairing.netlogRequest, null);
   assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
-  assert.throws(() => readOf(netlogRequests, [trace]), (error) => error.gate?.kind === 'match');
+
+  // The span's group keeps its bytes and times whatever status its later attempt answers, so the load does not refuse.
+  let read;
+  assert.doesNotThrow(() => {
+    read = readOf(netlogRequests, [trace]);
+  }, 'R3: the count-mismatch span does not refuse the load for its 404 attempt');
+  assert.equal(read.sample.abandoned_attempt_pairs, 0);
+  assert.equal(read.matches[1].match, 'netlog-only');
+  assert.equal(read.sample.bytes, fixture.netlogRequests[0].filtered + ABANDONED.filtered + notFound.filtered);
+  assert.equal(read.sample.interval_ms, fixture.netlogRequests[0].end - fixture.netlogRequests[0].begin);
 });
 
 test('C1: two fetches of one URL that share one abandoned attempt pair in start order, and the load refuses', () => {

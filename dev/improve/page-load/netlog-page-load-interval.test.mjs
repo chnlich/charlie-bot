@@ -1413,6 +1413,109 @@ test('a group whose DevTools and netlog counts differ pairs nothing, and its rea
   assert.ok(pairing.spanReason.includes('2 DevTools requests and 3 netlog candidates, so the counts differ'));
 });
 
+// A DevTools request of the first navigation's loader, as NavigationWatch keeps a finished request.
+const FIRST_LOADER = 'loader-0';
+function devtoolsRequestOf(href, startMs, endMs, overrides = {}) {
+  return {
+    requestId: `${href}@${startMs}`, loaderId: FIRST_LOADER, href, method: 'GET', type: 'Other', startMs, endMs,
+    status: 200, fromServiceWorker: false, serviceWorkerResponseSource: null, fromDiskCache: false,
+    fromPrefetchCache: false, servedFromCache: false, finished: true, failed: false, ...overrides,
+  };
+}
+
+// The DevTools trace of the first navigation: its document as devtoolsNavigationsOf reads it, and the given requests.
+function traceOfLoad(netlog, requests) {
+  const [navigation] = devtoolsNavigationsOf(netlog);
+  const document = navigation.requests.find((request) => request.type === 'Document');
+  return { ...navigation, requests: [document, ...requests] };
+}
+
+// The clock of the first navigation, and the NetLog requests it is read with, for the pairing of one DevTools request.
+function firstClockOf(netlog, trace) {
+  const requests = requestsOf(netlog).sort((a, b) => a.begin - b.begin);
+  const [clock] = clockOffsetsOf(requests, { origin: ORIGIN, documentPath: '/', devtoolsNavigations: [trace] });
+  return { requests, clock };
+}
+
+const COUNT_PATH = '/static/app.js';
+const COUNT_HREF = `${ORIGIN}${COUNT_PATH}`;
+const COUNT_COUNTING = { origin: ORIGIN, documentPath: '/', counted: ['/', COUNT_PATH], background: [], load: 0 };
+
+// A count-mismatch span: the load's one DevTools request for app.js runs from 120 to 135 ms, and two NetLog requests of
+// that URL begin inside its window, at 120 and 121 ms. The second answers 404. The span pairs nothing, and its group is
+// both NetLog requests: their bytes are summed, and their begin and end are the group's.
+test('a count-mismatch span whose candidate answers other than 200 or 304 does not refuse the load', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 110, filtered: 359 },
+    { path: COUNT_PATH, begin: 120, end: 140, filtered: 300 },
+    { path: COUNT_PATH, begin: 121, end: 150, filtered: 40, status: 404 },
+  ]);
+  const trace = traceOfLoad(netlog, [devtoolsRequestOf(COUNT_HREF, 120, 135)]);
+  let read;
+  assert.doesNotThrow(() => {
+    read = readLoadFromNetlog(netlog, { ...COUNT_COUNTING, devtoolsNavigations: [trace], clockToleranceMs: 0 });
+  }, 'the count-mismatch span does not refuse the load for its 404 candidate');
+  assert.equal(read.sample.bytes, 359 + 300 + 40, 'the group total keeps both candidates');
+  assert.equal(read.sample.interval_ms, 150 - 100, 'the group ends at the later candidate\'s end');
+  assert.equal(read.sample.last_path, COUNT_PATH);
+  assert.equal(read.sample.abandoned_attempt_pairs, 0);
+  assert.equal(read.matches.find((match) => match.url === COUNT_HREF).match, 'netlog-only', 'no per-request pair');
+  const { requests, clock } = firstClockOf(netlog, trace);
+  const pairing = pairingOf(trace.requests[1], requests, clock, trace);
+  assert.equal(pairing.netlogRequest, null);
+  assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
+});
+
+// The same 404 answer with matching counts is still refused: the path pairs with that request, and its answer is read.
+test('a 404 answer on a span whose DevTools and NetLog counts match still refuses the load', () => {
+  const cases = [
+    ['one request each', [devtoolsRequestOf(COUNT_HREF, 120, 135)], [120]],
+    ['two requests each', [
+      devtoolsRequestOf(COUNT_HREF, 120, 125),
+      devtoolsRequestOf(COUNT_HREF, 121, 130),
+    ], [120, 121]],
+  ];
+  for (const [name, devtoolsRequests, begins] of cases) {
+    const netlog = netlogOf([
+      { path: '/', begin: 100, end: 110, filtered: 359 },
+      ...begins.map((begin) => ({ path: COUNT_PATH, begin, end: begin + 20, filtered: 40, status: 404 })),
+    ]);
+    const trace = traceOfLoad(netlog, devtoolsRequests);
+    assert.throws(() => readLoadFromNetlog(netlog, {
+      ...COUNT_COUNTING, devtoolsNavigations: [trace], clockToleranceMs: 0,
+    }), /the request for \/static\/app\.js answers 404, not 200 or 304/, name);
+  }
+});
+
+// An out-of-window traced path with an equal-count in-load candidate: the app.js request is a zero-length request that
+// the service worker answered at 100 ms, and its one NetLog request begins at 110 ms, beyond its window (100 ms plus
+// the 3 ms pairing tolerance). The counts are equal, so the path is not a count mismatch and stays a cached answer.
+// The other.js pair, at a zero raw delta, keeps the navigation's clock offset at 0 ms.
+test('an out-of-window traced path with an equal-count in-load candidate does not refuse the load', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 110, filtered: 359 },
+    { path: '/static/other.js', begin: 105, end: 106, filtered: 10 },
+    { path: COUNT_PATH, begin: 110, end: 120, filtered: 300 },
+  ]);
+  const trace = traceOfLoad(netlog, [
+    devtoolsRequestOf(COUNT_HREF, 100, 100, { fromServiceWorker: true }),
+    devtoolsRequestOf(`${ORIGIN}/static/other.js`, 105, 106),
+  ]);
+  const { requests, clock } = firstClockOf(netlog, trace);
+  assert.equal(clock.offsetMs, 0);
+  const pairing = pairingOf(trace.requests[1], requests, clock, trace);
+  assert.equal(pairing.netlogRequest, null, 'the in-load candidate lies outside the request\'s window');
+  assert.equal(pairing.spanReason, null, 'equal counts give no span reason');
+  let read;
+  assert.doesNotThrow(() => {
+    read = readLoadFromNetlog(netlog, {
+      ...COUNT_COUNTING, devtoolsNavigations: [trace], clockToleranceMs: 0,
+    });
+  }, 'an out-of-window equal-count traced path does not refuse the load');
+  assert.equal(read.matches.find((match) => match.url === COUNT_HREF).match, 'devtools-cache');
+  assert.equal(read.sample.bytes, 359);
+});
+
 // Fixture (f), last navigation: the DevTools request ends at 1010 ms, so its candidates start by 1013 ms. The in-load
 // request starts at 1007 ms, 7 ms corrected, and is a candidate; the later one starts at 1014 ms, after the end plus
 // 3 ms, so it is not a candidate. Without the end bound both would be candidates, and the load would refuse.

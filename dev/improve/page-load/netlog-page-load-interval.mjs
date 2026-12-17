@@ -15,9 +15,7 @@ import {
   isOwnLoader, isStatusHref, matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer, USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
-import {
-  bodyBytesOf as bytesOf, isAbandonedAttempt, isFailedRequest, isUnsentFailure,
-} from './abandoned-attempt.mjs';
+import { bodyBytesOf as bytesOf, isFailedRequest, isUnsentFailure } from './abandoned-attempt.mjs';
 import { headerNameOf, sendHeaderTypesOf } from './send-request-headers.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -235,8 +233,8 @@ function servedWithoutRequestDocumentOf(devtoolsDocument, offsetMs) {
 // A captured path absent from NetLog is accepted only when DevTools reports a finished Service Worker or Cache Storage
 // response, or a finished memory-cache hit (cachedRequestOf). Its network bytes are zero, and its begin and end are
 // DevTools' times under the navigation's clock offset. A path whose DevTools span and NetLog candidates differ in
-// number is read as its span's group (countMismatchRequestOf), and the load goes on. Other missing paths, unfinished
-// requests, and answers other than 200 or 304 are refused.
+// number is read as its span's group (countMismatchRequestOf), whatever status its candidates answer, and the load goes
+// on. Other missing paths, unfinished requests, and answers other than 200 or 304 are refused.
 export function pageLoadFromNetlog(netlog, options) {
   return readLoadFromNetlog(netlog, options).sample;
 }
@@ -448,20 +446,14 @@ function completedNetlogRequest(request, path, load, documentPath) {
 // The group of a count-mismatch span, read as one request. The span's DevTools requests and NetLog candidates differ in
 // number, so the span pairs nothing (devtools-netlog-correlation.mjs), and the load goes on. The group is the
 // navigation's own-loader DevTools requests with the path's URL and method, with their NetLog candidates. The group's
-// bytes and its begin and end count. A candidate that never ends refuses the load as a broken log, and so does an
-// answer other than 200 or 304 from a candidate that is not an abandoned attempt (abandoned-attempt.mjs).
+// bytes and its begin and end count whatever status each candidate answers: the status is not read here, so the answer
+// rule of completedNetlogRequest does not apply. A candidate that never ends refuses the load as a broken log.
 function countMismatchRequestOf(devtoolsRequest, path, load, documentPath, { netlogRequests, clock, trace }) {
   const group = trace.requests.filter((request) => isOwnLoader(request, trace)
     && request.href === devtoolsRequest.href && request.method === devtoolsRequest.method);
   const candidates = [...new Set(group.flatMap((request) => candidatesOf(request, netlogRequests, clock, trace)))];
-  for (const candidate of candidates) {
-    if (candidate.end === null) {
-      throw new Error(`navigation ${load} of ${documentPath}: the request for ${path} never ends in the netlog`);
-    }
-    if (!isAbandonedAttempt(candidate) && !OK_STATUSES.has(candidate.status)) {
-      throw matchGateError(`navigation ${load} of ${documentPath}: the count-mismatched request for ${path} has a `
-        + `candidate that answers ${candidate.status ?? 'no status'}, not 200 or 304`, devtoolsRequest.href);
-    }
+  if (candidates.some((candidate) => candidate.end === null)) {
+    throw new Error(`navigation ${load} of ${documentPath}: the request for ${path} never ends in the netlog`);
   }
   return {
     href: devtoolsRequest.href,

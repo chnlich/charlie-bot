@@ -1,9 +1,8 @@
 // ---------------------------------------------------------------------------
 // The rows of a session at its first paint, in a headless Chrome at a phone size (954x730, touch). The page is the chat
 // page of chat_page.fixture.js with the artifacts feature's page scripts, and the session is data/row_shift_11row.json:
-// eleven rows of filler text with the row count, data ids, roles and settled heights of a live
-// session. Rows 3, 4, 7, 10 and 11 each carry one artifact link into the session's directory, as
-// the live session's rows do, and the session's
+// eleven rows of filler text with the row count, data ids, roles and settled heights of a live session. Rows 3, 4, 7,
+// 10 and 11 each carry one artifact link into the session's directory, as the live session's rows do, and the session's
 // plan registry registers the plan versions those links name. A registered link renders as a plan card, and the
 // unregistered one renders as an artifact card. Row 5 is a user row long enough to fold, and its "Show full text"
 // control appears when the fold is measured.
@@ -12,6 +11,15 @@
 // animation frame's row boxes, and a failure names each step's frame, row and top. The first-row frame of each open
 // also ends at the list's bottom. The For you case is a manager session, which opens in For you, with three user rows
 // long enough to fold (rows 1, 5 and 8): each unset fold control adds its box to the list before the pin is written.
+//
+// The forced-order case holds the artifact-cards module back until after the first-row frame. The first-row frame
+// paints each plan's link, and the card code then arrives. An off-screen link takes its card at once; an on-screen link
+// keeps its link until its row leaves the viewport. The late-card cases check that a link opens its plan in a tab, that
+// a row scrolled out and back shows its card, and that a new message moves no visible row.
+//
+// The stalled-panel case makes loadPlansPanel never return. The first-row frame still shows each registered link as its
+// plan card, with the plan and version the registry names, because the bootstrap registry renders the card without the
+// panel's script.
 //
 // Each open loads the page into one browser, so the second open runs with the first open's caches.
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
@@ -29,6 +37,8 @@ const {makePlan, makeVersion} = require('./plan_factories_stub');
 const {until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
+const ARTIFACT_CARDS_PATH = '/static/features/artifacts/artifact-cards.js';
+const PLAN_PANEL_PATH = '/static/features/artifacts/plan-panel.js';
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'row_shift_11row.json'), 'utf8'));
 const SESSION_ID = 'row-shift-11row';
 // The For you session: the fixture's rows in a manager session, with three of its user rows long enough to fold.
@@ -40,9 +50,8 @@ const OPENS = 72;
 const SAMPLE_MS = 4000;
 // The viewport height the harness removes once the first row has painted: a resize that adds no scroll range.
 const RESIZE_PX = 40;
-// The registry answer arrives this long after the request. The turn engine swaps a row in after
-// 200 ms without a scroll, so an answer later than that puts the first rows on screen before their
-// cards, the race a live server shows.
+// The plans panel's registry answer (its own fetch, after the panel's script loads) arrives this long after the
+// request. A card that reads that answer, on a page without a bootstrap registry, waits for it.
 const PLANS_ANSWER_DELAY_MS = 400;
 const HALF_PX = 0.5;
 // The most the first-row frame may leave unused below the list's bottom: the open's bound at every window size.
@@ -71,6 +80,12 @@ const PLAN_REGISTRY = {
   ],
   errors: [],
 };
+// The plan card each registered link row shows: the row's index and the "<plan>.v<version>" the registry names for
+// the file the link points at. The sampler records a card's plan and version in that form.
+const REGISTERED_CARD = new Map(PLAN_REGISTRY.plans.flatMap((plan) => plan.versions.map(
+  (version) => [path.basename(version.file), `${plan.id}.v${version.v}`])));
+const PLAN_CARD_ROWS = [...LINK_FILES].filter(([, file]) => REGISTERED_CARD.has(path.basename(file)))
+  .map(([index, file]) => ({index, card: REGISTERED_CARD.get(path.basename(file))}));
 
 // A session's history: each row's filler text, sized by its word count. A linked session's rows carry their artifact
 // links, and its plan registry registers the plan versions those links name. The For you session has neither.
@@ -125,15 +140,32 @@ function ownStaticFile(pathname) {
   return file.startsWith(root + path.sep) && fs.existsSync(file) ? file : null;
 }
 
+// A forced-order open holds the answer to the artifact-cards module until the open releases it, so the module arrives
+// after the first-row frame. Only one open holds it at a time.
+let holdingArtifactCards = false;
+let heldArtifactCards = null;
+// A stalled-panel open answers no request for the plans panel's script, so its loadPlansPanel never returns.
+let stallingPlanPanel = false;
+
+function serveStaticFile(file, res) {
+  const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
+  // The page checks each script's release header before it runs the script, so the server names the page's release.
+  res.writeHead(200, {'Content-Type': type, 'X-Asset-Version': STATIC_ASSET_VERSION});
+  res.end(fs.readFileSync(file));
+}
+
 // The server answers the chat page of the store's session, its page files and the feature assets. A page answer carries
 // the artifact scripts.
 function answer(store, req, res) {
-  const file = ownStaticFile(new URL(req.url, 'http://127.0.0.1').pathname);
+  const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+  const file = ownStaticFile(pathname);
   if (file !== null) {
-    const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
-    // The page checks each script's release header before it runs the script, so the server names the page's release.
-    res.writeHead(200, {'Content-Type': type, 'X-Asset-Version': STATIC_ASSET_VERSION});
-    res.end(fs.readFileSync(file));
+    if (stallingPlanPanel && pathname === PLAN_PANEL_PATH) return;
+    if (holdingArtifactCards && pathname === ARTIFACT_CARDS_PATH) {
+      heldArtifactCards = () => serveStaticFile(file, res);
+      return;
+    }
+    serveStaticFile(file, res);
     return;
   }
   let status = 200;
@@ -181,13 +213,17 @@ function recordRowsPerFrame(sampleMs) {
         .map((el) => {
           const r = el.getBoundingClientRect();
           const more = el.querySelector('.user-msg-more');
+          const plan = el.querySelector('[data-plan-card-plan]');
           return {id: el.getAttribute('data-message-id'), top: r.top, height: r.height,
             card: el.querySelector('.html-artifact') !== null,
+            plan: plan === null ? null
+              : `${plan.getAttribute('data-plan-card-plan')}.v${plan.getAttribute('data-plan-card-version')}`,
             more: more === null ? null : {height: more.getBoundingClientRect().height,
               marginTop: parseFloat(getComputedStyle(more).marginTop)}};
         });
       window.rowSamples.push({innerHeight: window.innerHeight, scrollTop: messages.scrollTop,
-        scrollHeight: messages.scrollHeight, clientHeight: messages.clientHeight, rows});
+        scrollHeight: messages.scrollHeight, clientHeight: messages.clientHeight,
+        cardCode: Boolean(window.Chat && window.Chat.embedLinkedHtmlArtifacts), rows});
       if (now - started < sampleMs) {
         requestAnimationFrame(frame);
       } else {
@@ -201,7 +237,23 @@ function recordRowsPerFrame(sampleMs) {
   requestAnimationFrame(frame);
 }
 
-async function openPage(chrome, base, chatSessionId) {
+// The plans panel's loader, replaced before the page's scripts run: loadPlansPanel is a function that never returns and
+// counts its calls. The page's own assignment of loadPlansPanel reaches the setter, which keeps the stalled function.
+function stallPlansPanel() {
+  const stalled = () => {
+    window.plansPanelCalls += 1;
+    return new Promise(() => {});
+  };
+  window.plansPanelCalls = 0;
+  Object.defineProperty(window, 'loadPlansPanel', {configurable: true, get: () => stalled, set: () => {}});
+}
+
+// holdModule: the artifact-cards module arrives only after the first-row frame. The open releases its answer right
+// after that frame, once the request has reached the server. resize: the viewport shrinks by RESIZE_PX after the first
+// row. act: runs once the module has arrived, and the sampler records through it. sampleMs: the sampler's window, which
+// the late-card cases extend past SAMPLE_MS so their steps fall inside it. stallPanel: loadPlansPanel never returns.
+async function openPage(chrome, base, chatSessionId,
+  {holdModule = false, resize = true, act = null, sampleMs = SAMPLE_MS, stallPanel = false} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -213,17 +265,35 @@ async function openPage(chrome, base, chatSessionId) {
       {width: SIZE.width, height: SIZE.height, deviceScaleFactor: 1, mobile: SIZE.touch});
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     await page.send('Page.addScriptToEvaluateOnNewDocument',
-      {source: `(${recordRowsPerFrame.toString()})(${SAMPLE_MS});`});
+      {source: `(${recordRowsPerFrame.toString()})(${sampleMs});`});
+    if (stallPanel) {
+      await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${stallPlansPanel.toString()})();`});
+    }
+    holdingArtifactCards = holdModule;
+    stallingPlanPanel = stallPanel;
     await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(chatSessionId)}`});
     await until(() => page.evaluate('window.rowSamples.some((s) => s.rows.length > 0)'), 'the first row to paint',
       SAMPLE_MS + 30000);
-    await page.send('Emulation.setDeviceMetricsOverride',
-      {width: SIZE.width, height: SIZE.height - RESIZE_PX, deviceScaleFactor: 1, mobile: SIZE.touch});
+    if (holdModule) {
+      await until(() => heldArtifactCards !== null, 'the artifact-cards module request to reach the server',
+        SAMPLE_MS + 30000);
+      heldArtifactCards();
+      heldArtifactCards = null;
+      holdingArtifactCards = false;
+    }
+    if (act) await act(page);
+    if (resize) {
+      await page.send('Emulation.setDeviceMetricsOverride',
+        {width: SIZE.width, height: SIZE.height - RESIZE_PX, deviceScaleFactor: 1, mobile: SIZE.touch});
+    }
     await until(() => page.evaluate('window.rowSamplingDone === true'), 'the row sampling to finish',
-      SAMPLE_MS + 30000);
+      sampleMs + 30000);
     assert.equal(await page.evaluate('window.rowSamplingError'), null, 'the row sampler ran');
     return await page.evaluate('window.rowSamples');
   } finally {
+    holdingArtifactCards = false;
+    heldArtifactCards = null;
+    stallingPlanPanel = false;
     await chrome.cdp.send('Target.closeTarget', {targetId});
   }
 }
@@ -235,18 +305,12 @@ function resizeFrame(samples) {
   return samples.findIndex((s, i) => i > 0 && s.innerHeight !== samples[i - 1].innerHeight);
 }
 
-// The linked rows the first-row frame draws without their card. A card that arrives after its row
-// is the shift this test is about, so a linked row without its card in that frame fails the open.
-function linkedRowsWithoutCard(samples) {
-  const first = samples.find((s) => s.rows.length > 0);
-  return first.rows
-    .filter((r) => LINK_FILES.has(INDEX_OF_ID.get(r.id)) && !r.card)
-    .map((r) => INDEX_OF_ID.get(r.id));
-}
-
 // Every row that moves in the viewport after the first frame with a row and before the resize, and whose box meets
-// the viewport in the frame before or the frame after the move.
-function viewportSteps(samples) {
+// the viewport in the frame before or the frame after the move. shifts maps a frame to the move the reader's own scroll
+// makes in it, which every row takes; a frame without an entry must move no row. bothFrames: a row counts only when
+// it meets the viewport in both frames. A row that a scroll carries out of the viewport moves in the frame it leaves,
+// and nothing of it is on screen after that frame.
+function viewportSteps(samples, {shifts = new Map(), bothFrames = false} = {}) {
   const first = samples.findIndex((s) => s.rows.length > 0);
   const resize = resizeFrame(samples);
   const end = resize < 0 ? samples.length : resize;
@@ -254,11 +318,13 @@ function viewportSteps(samples) {
   for (let i = first + 1; i < end; i += 1) {
     const prev = samples[i - 1];
     const cur = samples[i];
+    const shift = shifts.get(i) ?? 0;
     const curById = new Map(cur.rows.map((rec) => [rec.id, rec]));
     for (const p of prev.rows) {
       const c = curById.get(p.id);
-      if (c === undefined || Math.abs(c.top - p.top) <= HALF_PX) continue;
-      if (onScreen(p, prev.innerHeight) || onScreen(c, cur.innerHeight)) {
+      if (c === undefined || Math.abs(c.top - p.top - shift) <= HALF_PX) continue;
+      const seen = [onScreen(p, prev.innerHeight), onScreen(c, cur.innerHeight)];
+      if (bothFrames ? seen[0] && seen[1] : seen[0] || seen[1]) {
         steps.push({frame: i, row: INDEX_OF_ID.get(p.id), before: p.top, after: c.top});
       }
     }
@@ -367,10 +433,6 @@ test('no row moves after the first row paints, nor on a resize without growth (9
       const {first, steps} = viewportSteps(samples);
       assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
       checkFirstRowGap(t, open, samples, SLACK_PX, failures);
-      const bare = linkedRowsWithoutCard(samples);
-      if (bare.length > 0) {
-        failures.push(`open ${open}: linked rows ${bare.join(', ')} have no card in the first-row frame ${first}`);
-      }
       if (steps.length > 0) {
         const moves = steps.map((s) =>
           `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
@@ -402,6 +464,269 @@ test('no row moves after the first row paints, nor on a resize without growth (9
   }
   assert.equal(failures.length, 0, failures.join('\n\n'));
 });
+
+// The forced order: the artifact-cards module arrives after the first-row frame. A row that a late card moves fails it.
+// The open does not resize: a resize ends the viewport check at its frame, which is where the late cards land.
+test('no row moves when the artifact-cards module arrives after the first-row frame (954x730 touch)', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+  const chrome = await launchChrome(profileDir, '1280,900');
+  try {
+    const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false});
+    const {first, steps} = viewportSteps(samples);
+    assert.ok(first >= 0, `no row was rendered in ${samples.length} frames`);
+    t.diagnostic(`the module was held past the first-row frame ${first}`);
+    if (steps.length > 0) {
+      const moves = steps.map((s) =>
+        `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);
+      assert.fail(`${steps.length} on-screen row moves after the first-row frame ${first}\n`
+        + `${moves.join('\n')}\n${describeFrames(samples, steps)}`);
+    }
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+});
+
+// The late-card cases. Each holds the artifact-cards module past the first-row frame, so the links are on screen when
+// their cards arrive. The page-side functions below are serialized into the page, so they have no closure.
+// The late-card cases act for longer than SAMPLE_MS, so their sampler window is longer.
+const LATE_SAMPLE_MS = 8000;
+const PLAN_HREF = /\/artifacts\/plan_\d+\.html/;
+const CARD_RENDERED = 'document.querySelectorAll(\'[data-message-role] .html-artifact\').length > 0';
+
+// The rows of #messages that meet the viewport and carry an artifact link, each with whether it shows its card.
+function linkedRowsInView() {
+  const messages = document.getElementById('messages');
+  return Array.from(messages.querySelectorAll('[data-message-role]')).flatMap((row) => {
+    const box = row.getBoundingClientRect();
+    if (!(box.bottom > 0 && box.top < window.innerHeight)) return [];
+    if (row.querySelector('a[href*="/artifacts/"]') === null) return [];
+    return [{id: row.getAttribute('data-message-id'), card: row.querySelector('.html-artifact') !== null}];
+  });
+}
+
+// The artifact links whose first line's centre is inside #messages and the window: each with its row's id, whether
+// the row shows its card, the link's href, its target and the centre of its first line.
+function linksInView() {
+  const messages = document.getElementById('messages');
+  const list = messages.getBoundingClientRect();
+  return Array.from(messages.querySelectorAll('[data-message-role]')).flatMap((row) => {
+    const anchor = row.querySelector('a[href*="/artifacts/"]');
+    const line = anchor === null ? undefined : anchor.getClientRects()[0];
+    if (line === undefined) return [];
+    const x = line.left + line.width / 2;
+    const y = line.top + line.height / 2;
+    const top = Math.max(0, list.top);
+    const bottom = Math.min(window.innerHeight, list.bottom);
+    if (!(y > top && y < bottom && x > 0 && x < window.innerWidth)) return [];
+    return [{id: row.getAttribute('data-message-id'), card: row.querySelector('.html-artifact') !== null,
+      href: anchor.href, target: anchor.target, x, y}];
+  });
+}
+
+// The top of the row with the id, the window height, and whether the row shows its card.
+function rowBox(id) {
+  const row = Array.from(document.querySelectorAll('[data-message-role]'))
+    .find((el) => el.getAttribute('data-message-id') === id);
+  return {top: row.getBoundingClientRect().top, innerHeight: window.innerHeight,
+    card: row.querySelector('.html-artifact') !== null};
+}
+
+// Scrolls #messages by change px. Returns the frame that records the move and the shift every row's viewport top
+// takes.
+function scrollListBy(change) {
+  const messages = document.getElementById('messages');
+  const before = messages.scrollTop;
+  messages.scrollTop = before + change;
+  return {frame: window.rowSamples.length, shift: before - messages.scrollTop};
+}
+
+// Appends an assistant message through the turn engine. Returns the frame that records the append.
+function appendNewMessage(eventIndex) {
+  const frame = window.rowSamples.length;
+  Chat.activeTurnEngineFor(document.getElementById('messages')).appendMessage({id: 'row-shift-appended',
+    role: 'assistant', content: 'A message that lands while the reader is up the list.', event_index: eventIndex,
+    timestamp: null, input_mode: null, uploaded_files: null});
+  return frame;
+}
+
+// Resolves after count animation frames of the page.
+async function waitFrames(page, count) {
+  await page.evaluate(`new Promise((resolve) => {
+    let seen = 0;
+    const tick = () => { seen += 1; if (seen >= ${count}) resolve(); else requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  })`);
+}
+
+// A left click at the point, as a pointer sends it.
+async function clickAt(page, point) {
+  const at = {x: point.x, y: point.y, button: 'left', clickCount: 1};
+  await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', ...at});
+  await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', ...at});
+}
+
+// The file a link's href names.
+function fileOf(href) {
+  return new URL(href).pathname.split('/').pop();
+}
+
+// Waits until a page tab's URL names the file.
+function waitForTabOf(chrome, file) {
+  return until(async () => {
+    const {targetInfos} = await chrome.cdp.send('Target.getTargets');
+    return targetInfos.some((info) => info.type === 'page' && info.url.includes(file));
+  }, `a tab of ${file}`, SAMPLE_MS + 30000);
+}
+
+function moveMessage(samples, steps) {
+  const moves = steps.map((s) => `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ` +
+    `${s.after.toFixed(1)}`);
+  return `${steps.length} on-screen row moves\n${moves.join('\n')}\n${describeFrames(samples, steps)}`;
+}
+
+test('a new message moves no visible row, and each link in view keeps its link (954x730 touch)', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+  const chrome = await launchChrome(profileDir, '1280,900');
+  try {
+    const shifts = new Map();
+    let heldIds = [];
+    let appendFrame = -1;
+    const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+      sampleMs: LATE_SAMPLE_MS,
+      act: async (page) => {
+        await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
+        const up = await page.evaluate(`(${scrollListBy})(-60)`);
+        shifts.set(up.frame, up.shift);
+        await waitFrames(page, 2);
+        heldIds = (await page.evaluate(`(${linkedRowsInView})()`)).filter((r) => !r.card).map((r) => r.id);
+        appendFrame = await page.evaluate(`(${appendNewMessage})(${FIXTURE.rows.length})`);
+        await waitFrames(page, 3);
+      }});
+    const last = samples[samples.length - 1];
+    t.diagnostic(`links in view when the message landed (rows): `
+      + `${heldIds.map((id) => INDEX_OF_ID.get(id)).join(', ') || 'none'}; the message landed at frame ${appendFrame}`);
+    assert.ok(last.rows.some((r) => r.id === 'row-shift-appended'), 'the appended message is in the list');
+    assert.ok(heldIds.length > 0, 'a linked row in view still showed its link when the message landed');
+    const carded = new Set(last.rows.filter((r) => r.card).map((r) => r.id));
+    const swapped = heldIds.filter((id) => carded.has(id)).map((id) => INDEX_OF_ID.get(id));
+    assert.deepEqual(swapped, [], `the linked rows ${swapped.join(', ')} in view took their cards at the new message`);
+    const {steps} = viewportSteps(samples, {shifts});
+    assert.equal(steps.length, 0, moveMessage(samples, steps));
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+});
+
+test('a row scrolled out of view and back shows its card, and no visible row moves (954x730 touch)', async (t) => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+  const chrome = await launchChrome(profileDir, '1280,900');
+  try {
+    const shifts = new Map();
+    let target = null;
+    const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+      sampleMs: LATE_SAMPLE_MS,
+      act: async (page) => {
+        await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
+        const held = (await page.evaluate(`(${linkedRowsInView})()`)).filter((r) => !r.card);
+        assert.ok(held.length > 0, 'a linked row in view still showed its link before the scroll');
+        target = held[held.length - 1].id;
+        // Scrolls the list up until the target's top is below the window's bottom edge.
+        const before = await page.evaluate(`(${rowBox})(${JSON.stringify(target)})`);
+        const out = await page.evaluate(`(${scrollListBy})(${-(before.innerHeight + 4 - before.top)})`);
+        shifts.set(out.frame, out.shift);
+        await until(async () => (await page.evaluate(`(${rowBox})(${JSON.stringify(target)})`)).card,
+          'the scrolled-out row to show its card', SAMPLE_MS);
+        const back = await page.evaluate(`(${scrollListBy})(${Number.MAX_SAFE_INTEGER})`);
+        shifts.set(back.frame, back.shift);
+        await waitFrames(page, 3);
+      }});
+    const last = samples[samples.length - 1];
+    t.diagnostic(`the scrolled-out row is ${INDEX_OF_ID.get(target)}; the list moved by ` +
+      `${[...shifts.values()].join(', ')} px`);
+    const carded = last.rows.find((r) => r.id === target);
+    assert.ok(carded && carded.card, `row ${INDEX_OF_ID.get(target)} shows its card after the scroll back`);
+    const {steps} = viewportSteps(samples, {shifts, bothFrames: true});
+    assert.equal(steps.length, 0, moveMessage(samples, steps));
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+});
+
+test('a visible artifact link opens its plan, in the link state and in the card state (954x730 touch)',
+  async (t) => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+    const chrome = await launchChrome(profileDir, '1280,900');
+    try {
+      await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+      sampleMs: LATE_SAMPLE_MS,
+        act: async (page) => {
+          await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
+          const linkState = (await page.evaluate(`(${linksInView})()`)).find((l) => !l.card && PLAN_HREF.test(l.href));
+          assert.ok(linkState, 'a plan link in view shows its link before the card code runs');
+          t.diagnostic(`link state: row ${INDEX_OF_ID.get(linkState.id)}, target "${linkState.target}"`);
+          await clickAt(page, linkState);
+          await waitForTabOf(chrome, fileOf(linkState.href));
+          // A click that opens a tab hides this page, and a hidden page runs no animation frame: bring it back.
+          await page.send('Page.bringToFront');
+          // Scrolling the row out of view gives it its card; scrolling back shows the card in view.
+          await page.evaluate(`(${scrollListBy})(${-1e6})`);
+          await waitFrames(page, 2);
+          await page.evaluate(`(${scrollListBy})(${1e6})`);
+          await waitFrames(page, 2);
+          const seen = await page.evaluate(`(${linksInView})()`);
+          const cardState = seen.find((l) => l.id === linkState.id);
+          assert.ok(cardState && cardState.card,
+            `the row shows its card once it is back in view: ${JSON.stringify(seen)}`);
+          // The card keeps the row's link in place, so the link still opens the plan in the card state.
+          await clickAt(page, cardState);
+          await waitForTabOf(chrome, fileOf(cardState.href));
+          await page.send('Page.bringToFront');
+        }});
+    } finally {
+      await stopChrome(chrome);
+      fs.rmSync(profileDir, {recursive: true, force: true});
+    }
+  });
+
+// The stalled-panel opens: loadPlansPanel never returns. The card code is loaded at the first-row frame, which then
+// shows each registered link as its plan card, with the plan and version the registry names for the link's file.
+const STALLED_OPENS = 3;
+
+test('with loadPlansPanel never returning, the first-row frame shows each registered plan card (954x730 touch)',
+  async (t) => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+    const chrome = await launchChrome(profileDir, '1280,900');
+    const failures = [];
+    try {
+      for (let open = 1; open <= STALLED_OPENS; open += 1) {
+        const samples = await openPage(chrome, everything.base, SESSION_ID, {resize: false, stallPanel: true});
+        const first = samples.findIndex((s) => s.rows.length > 0);
+        assert.ok(first >= 0, `open ${open}: no row was rendered in ${samples.length} frames`);
+        const frame = samples[first];
+        if (!frame.cardCode) {
+          failures.push(`open ${open}: the card code had not loaded at the first-row frame ${first}`);
+          continue;
+        }
+        const wrong = PLAN_CARD_ROWS.flatMap(({index, card}) => {
+          const rec = frame.rows.find((r) => INDEX_OF_ID.get(r.id) === index);
+          const got = rec === undefined ? 'no row' : rec.plan ?? 'no plan card';
+          return got === card ? [] : [`  row ${index}: want ${card}, got ${got}`];
+        });
+        if (wrong.length > 0) {
+          failures.push(`open ${open}: the first-row frame ${first} shows the wrong plan cards\n${wrong.join('\n')}`);
+        }
+        t.diagnostic(`open ${open}: first-row frame ${first}, plan cards `
+          + PLAN_CARD_ROWS.map(({index, card}) => `row ${index} ${card}`).join(', '));
+      }
+    } finally {
+      await stopChrome(chrome);
+      fs.rmSync(profileDir, {recursive: true, force: true});
+    }
+    assert.equal(failures.length, 0, failures.join('\n\n'));
+  });
 
 test('a session that opens in For you ends its first-row frame at the list bottom (954x730 touch)', async (t) => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));

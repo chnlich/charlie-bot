@@ -54,7 +54,7 @@ const RUN_EVIDENCE_KEYS: [&str; 3] =
 /// The `cool_storage` scheduled handler: the real sweep at the wall clock, off the async runtime.
 pub fn run_handler(
   context: Arc<FeatureContext>,
-  _args: serde_json::Map<String, serde_json::Value>,
+  _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let context_for_sweep = Arc::clone(&context);

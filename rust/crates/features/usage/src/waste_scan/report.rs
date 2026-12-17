@@ -6,7 +6,7 @@ use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRIT
 use charliebot_store::metadata::SCHEMA_VERSION_FIELD;
 use serde_json::{Map, Value, json};
 
-use super::gemini;
+use super::gemini::{self, GeminiTotals};
 use super::types::{Analysis, ExtractedData, UsageCall, Window, median, percentage, run_in_window};
 
 pub(crate) fn to_json(
@@ -194,7 +194,7 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     lines
       .push(format!("- Calling session and descendants: USD {}.", usd_text(number(caller_cost))));
   }
-  let gemini = serde_json::from_value::<gemini::GeminiTotals>(totals["gemini"].clone())
+  let gemini = serde_json::from_value::<GeminiTotals>(totals["gemini"].clone())
     .context("scan snapshot has no totals.gemini block")?;
   lines.extend(gemini::markdown_lines(&gemini));
   lines.extend([String::new(), "## Waste Patterns".to_string()]);

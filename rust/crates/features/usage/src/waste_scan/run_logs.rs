@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hasher};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, anyhow};
@@ -17,6 +18,7 @@ use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Value;
+use zstd::stream::read::Decoder;
 
 use super::types::{CostParts, RunMeta, price_parts};
 
@@ -166,7 +168,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
 }
 
 fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  let mut parts = std::collections::BTreeMap::<u64, PathBuf>::new();
+  let mut parts = BTreeMap::<u64, PathBuf>::new();
   for entry in fs::read_dir(directory)
     .with_context(|| format!("listing run directory {}", directory.display()))?
   {
@@ -200,7 +202,7 @@ fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
 fn open_log(path: &Path) -> anyhow::Result<Box<dyn Read + Send>> {
   let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
   if path.extension().and_then(|extension| extension.to_str()) == Some("zst") {
-    let decoder = zstd::stream::read::Decoder::new(BufReader::new(file))
+    let decoder = Decoder::new(BufReader::new(file))
       .with_context(|| format!("decompressing {}", path.display()))?;
     Ok(Box::new(decoder))
   } else {
@@ -423,30 +425,30 @@ fn event_timestamp(event: &Value) -> anyhow::Result<Option<Timestamp>> {
 fn optional_read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
   match fs::read(path) {
     Ok(bytes) => Ok(Some(bytes)),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
   }
 }
 
 fn user_wake_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(r"(?m)^\[User message\]").expect("the user-wake expression is valid")
   })
 }
 
 fn memo_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| Regex::new(r"memo[\w.-]*\.md").expect("the memo path expression is valid"))
 }
 
 fn sleep_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| Regex::new(r"\bsleep\s+\d").expect("the sleep expression is valid"))
 }
 
 fn ci_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(r"gh (?:pr checks|run (?:watch|view|list)|pr view)|gh api [^|]*(?:runs|check)")
       .expect("the CI polling expression is valid")
@@ -454,7 +456,7 @@ fn ci_regex() -> &'static Regex {
 }
 
 fn queue_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(r"\b(?:squeue|sacct|sbatch|scontrol|scancel)\b")
       .expect("the queue polling expression is valid")
@@ -462,20 +464,20 @@ fn queue_regex() -> &'static Regex {
 }
 
 fn status_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(r"charliebot web status set\b").expect("the status expression is valid")
   })
 }
 
 fn reply_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX
     .get_or_init(|| Regex::new(r"charliebot web reply\b").expect("the reply expression is valid"))
 }
 
 fn read_only_command_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(
       r"charliebot (?:memory query|taste query|session (?:show|tree|conclusion|dialog|pending-triggers|trigger)|web status|config get|plan list|backend check)\b",
@@ -485,7 +487,7 @@ fn read_only_command_regex() -> &'static Regex {
 }
 
 fn read_command_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(
       r"\b(?:cat|sed -n|head|tail|grep|rg|ls|jq|find|awk|wc|git status|git diff|git log)\b",
@@ -495,7 +497,7 @@ fn read_command_regex() -> &'static Regex {
 }
 
 fn held_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(r"Nothing was (?:stored|posted)|(?:exit|rc|EXIT|RC)[ =:]*[34]\b")
       .expect("the held-result expression is valid")
@@ -503,7 +505,7 @@ fn held_regex() -> &'static Regex {
 }
 
 fn done_regex() -> &'static Regex {
-  static REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static REGEX: OnceLock<Regex> = OnceLock::new();
   REGEX.get_or_init(|| {
     Regex::new(r#""posted": ?true|"updated_at"|\bstored\b|\bposted\b|(?:exit|rc)[ =:]*0\b"#)
       .expect("the completed-result expression is valid")

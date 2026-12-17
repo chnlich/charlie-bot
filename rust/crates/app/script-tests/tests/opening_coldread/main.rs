@@ -254,9 +254,10 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
   found
 }
 
-// A pick that runs a make-room request on each host it checks costs a process start per host, so a test with one takes
-// over 0.1 s alone. Such tests are integration tests, which dev/integration-paths.toml selects for dev/opening-coldread
-// changes.
+// Every test here runs the real script, and the processes that the script starts set each test's time. A change that
+// does not touch this suite can push one over the unit-test time gate, so every test is an integration test:
+// dev/integration-paths.toml selects them for dev/opening-coldread changes, and a change under
+// rust/crates/app/script-tests selects them through the package. The unit run of this suite has no test.
 #[test]
 #[ignore = "integration"]
 fn a_build_host_without_a_claude_login_is_picked_when_it_answers() {
@@ -302,6 +303,7 @@ fn a_pinned_build_host_is_used_alone_without_a_connectivity_check() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_pin_that_the_list_does_not_name_stops_before_any_ssh_call() {
   let fx = fixture();
   let mut env = run_env(&fx, "build-a build-b", "");
@@ -395,6 +397,7 @@ fn a_run_names_each_listed_host_with_its_free_space_when_none_can_take_the_build
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_failed_stage_removes_the_gateway_key_copy_it_made() {
   let fx = fixture();
   let mut env = run_env(&fx, "build-a build-b", "");
@@ -415,6 +418,7 @@ fn a_failed_stage_removes_the_gateway_key_copy_it_made() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_completed_stage_keeps_the_gateway_key_and_copies_no_claude_login() {
   let fx = fixture();
   give_login(&fx, "build-b");

@@ -63,7 +63,7 @@ pub(crate) async fn check<R: LandRemote>(
     Ok(verdict) => verdict,
     Err(error) => match error.downcast_ref::<RateLimited>() {
       Some(limited) => {
-        let held = rate_reread::hold(ctx, record.clone(), limited).await?;
+        let held = rate_reread::hold(ctx, record.clone(), limited, false).await?;
         standing::store(ctx, &held.record)?;
         return Ok(refused(held.note));
       }

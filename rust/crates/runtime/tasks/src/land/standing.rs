@@ -13,6 +13,7 @@ use std::path::Path;
 
 use charliebot_core::git::{ancestry_args, object_exists_args};
 
+use super::completion_reread;
 use super::main_verdict;
 use super::post_merge::{self, Read};
 use super::rate_reread;
@@ -76,6 +77,24 @@ pub(crate) async fn settle<R: LandRemote>(
   Ok(Standing { record, on_main: true })
 }
 
+/// `settle` for the completion of a review run. A record whose CI watch ended before the CI settled, on a commit that
+/// main holds, is read again by the landing's rule (`completion_reread`), and the record that the read leaves is
+/// stored.
+pub(crate) async fn settle_completed<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  record: LandingRecord,
+  armed: Option<&str>,
+) -> anyhow::Result<Standing> {
+  let standing = settle(remote, ctx, record, armed).await?;
+  if !standing.on_main || !completion_reread::applies(&standing.record) {
+    return Ok(standing);
+  }
+  let record = completion_reread::read(remote, ctx, standing.record, false).await?;
+  store(ctx, &record)?;
+  Ok(Standing { record, on_main: true })
+}
+
 /// Whether a queued command observes the landing that `sha` names: its wake is registered under `sha` or under `armed`.
 async fn observed(ctx: &TaskLanding, sha: &str, armed: Option<&str>) -> anyhow::Result<bool> {
   let wakes = ctx.queue_owner().pending().await?;
@@ -136,14 +155,12 @@ async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
 /// re-read at the reset instead (`rate_reread::hold`).
 async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingRecord) -> anyhow::Result<Standing> {
   let settled = match post_merge::read_verdict(remote, ctx, &record).await {
-    Ok(Read::Judged { verdict, head }) => {
-      main_verdict::with_verdict(post_merge::with_checks(record, STATE_LANDED, &head), &verdict)
-    }
+    Ok(Read::Judged { verdict, head, testers }) => post_merge::judged_record(record, &head, &testers, &verdict),
     Ok(Read::Pending { detail, head }) => {
       LandingRecord { error: Some(detail), ..post_merge::with_checks(record, STATE_CI_TIMEOUT, &head) }
     }
     Err(error) => match error.downcast_ref::<RateLimited>() {
-      Some(limited) => rate_reread::hold(ctx, record, limited).await?.record,
+      Some(limited) => rate_reread::hold(ctx, record, limited, false).await?.record,
       None => post_merge::errored(record, &error),
     },
   };
@@ -152,15 +169,35 @@ async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingReco
   Ok(Standing { record: settled, on_main: true })
 }
 
+/// The wake of a landing whose write reached main: reads its CI once by the landing's rule (`completion_reread::read`),
+/// and stores the record that the read leaves. A read that still runs arms the next wake itself, so a wake holds no
+/// process. A main that does not hold the commit is an error, which the queued command ends as `landing-error`.
+pub(crate) async fn wake_reread<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  record: LandingRecord,
+) -> anyhow::Result<LandingRecord> {
+  let published = review_text::review_published_branch(&ctx.base_branch).to_string();
+  let target = review_text::review_landing_target(&ctx.base_branch);
+  fetch_base(&ctx.repo_path, &published).await?;
+  if let Some(reason) = missing_from_main(&ctx.repo_path, &target, &record.sha).await? {
+    anyhow::bail!("main does not hold the recorded commit {}: {reason}", record.sha);
+  }
+  let record = completion_reread::read(remote, ctx, record, true).await?;
+  store(ctx, &record)?;
+  Ok(record)
+}
+
 /// The record a repeat `land` call returns: the settled record, with the CI verdict read again when the record needs a
-/// judgment (`main_verdict::needs_reread`), so its new failures are the ones the fix round must answer.
+/// judgment (`main_verdict::needs_reread`), so its new failures are the ones the fix round must answer. A `ci-timeout`
+/// or `ci-not-started` on main is read again by the completion's rule first (`settle_completed`).
 pub(crate) async fn read_back<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: LandingRecord,
   armed: Option<&str>,
 ) -> anyhow::Result<LandingRecord> {
-  let standing = settle(remote, ctx, record, armed).await?;
+  let standing = settle_completed(remote, ctx, record, armed).await?;
   if !standing.on_main || !main_verdict::needs_reread(&standing.record) {
     return Ok(standing.record);
   }

@@ -225,3 +225,23 @@ fn cancelled_before_start_answers() -> (Value, Value) {
   ] });
   (checks, workflow_runs)
 }
+
+/// The head's base has a push run that GitHub cancelled before it started, so the base holds no verdict of that check.
+/// The base wait takes the verdict of the first later commit of main whose run concluded: a green run settles the base.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_base_whose_push_run_was_cancelled_before_it_started_takes_the_verdict_of_a_later_green_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, _, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&base, vec![synthetic_runs(&[replaced_push("rust-test")])]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[synthetic_run("rust-test", "push", Some("success"))])]);
+  let pushed_at = now_rfc3339();
+  let mut clock = super::super::watch_clock::WatchClock::start(&pushed_at, CADENCE.poll).expect("the clock starts");
+  let watch = super::super::main_verdict::Watch { since: &pushed_at, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let read =
+    super::super::head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
+  assert!(matches!(read, super::super::head_gate::BaseRead::Settled(_)), "the base takes the later green verdict");
+}

@@ -262,7 +262,7 @@ fn finding_names(findings: &[Finding]) -> String {
 }
 
 /// The reds of a head's base commit, read once its runs have concluded, or the runs still pending at the bound.
-enum BaseRead {
+pub(super) enum BaseRead {
   Settled(Reds),
   Pending { pending: Vec<String> },
 }
@@ -270,7 +270,7 @@ enum BaseRead {
 /// Reads the base commit's runs, waiting while they are pending until the bound that `watch` counts from the push. A
 /// read that GitHub's rate limit holds is waited out on the same clock; past the allowance the base counts as pending.
 /// A check that the base replaced has its verdict in the later commit of main that ran it (`replaced::settle`).
-async fn await_base<R: LandRemote>(
+pub(super) async fn await_base<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   base: &str,

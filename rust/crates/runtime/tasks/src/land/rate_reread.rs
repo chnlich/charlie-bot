@@ -25,8 +25,14 @@ pub(crate) struct Hold {
 }
 
 /// Holds `record`, whose commit main holds, for the re-read that the rate limit `limited` names. The re-read is
-/// registered once: a queued command that already serves the commit is kept as it is.
-pub(crate) async fn hold(ctx: &TaskLanding, record: LandingRecord, limited: &RateLimited) -> anyhow::Result<Hold> {
+/// registered once: a queued command that already serves the commit is kept as it is, unless `from_wake` (see
+/// `arm_reread`).
+pub(crate) async fn hold(
+  ctx: &TaskLanding,
+  record: LandingRecord,
+  limited: &RateLimited,
+  from_wake: bool,
+) -> anyhow::Result<Hold> {
   let target = review_text::review_landing_target(&ctx.base_branch);
   let wait = limited.reset - OffsetDateTime::now_utc().unix_timestamp();
   if wait > i64::try_from(RATE_LIMIT_WAIT.as_secs())? {
@@ -35,7 +41,7 @@ pub(crate) async fn hold(ctx: &TaskLanding, record: LandingRecord, limited: &Rat
       LandingRecord { state: STATE_CI_TIMEOUT.to_string(), error: Some(note.clone()), queue_ref: None, ..record };
     return Ok(Hold { record, note });
   }
-  arm_reread(&ctx.queue_owner(), &record.sha, wait.max(1)).await?;
+  arm_reread(&ctx.queue_owner(), &record.sha, wait.max(1), from_wake).await?;
   let note = format!("{} is on {target}, and its CI is unread: {limited}; the landing reads it again then", record.sha);
   let record = LandingRecord { state: STATE_WAITING.to_string(), error: Some(note.clone()), queue_ref: None, ..record };
   Ok(Hold { record, note })
@@ -43,10 +49,14 @@ pub(crate) async fn hold(ctx: &TaskLanding, record: LandingRecord, limited: &Rat
 
 /// Registers the re-read of the landing of `sha`: the queued command of `sha`, started `wait_secs` from now, at the
 /// limit's reset. `Existing` when a queued command already serves `sha`, so a repeat registers no second re-read.
-async fn arm_reread(owner: &Owner, sha: &str, wait_secs: i64) -> anyhow::Result<Armed> {
-  let wakes = owner.pending().await?;
-  if land_queue::queued_command_pending(&wakes, sha) {
-    return Ok(Armed::Existing);
+/// `from_wake` names a caller that runs inside that queued command: its own wake stays pending until the command exits,
+/// so the command registers its next re-read whatever the pending wakes say.
+pub(crate) async fn arm_reread(owner: &Owner, sha: &str, wait_secs: i64, from_wake: bool) -> anyhow::Result<Armed> {
+  if !from_wake {
+    let wakes = owner.pending().await?;
+    if land_queue::queued_command_pending(&wakes, sha) {
+      return Ok(Armed::Existing);
+    }
   }
   owner.register(&land_queue::landing_wake_message(sha), &reread_cmd(sha, wait_secs), WAKE_MAX_WAIT_SECS).await?;
   Ok(Armed::Registered)

@@ -2,6 +2,10 @@
 //!
 //! Tests without a store-level write-fault seam exercise the boot retry at the completion boundary.
 
+// The test futures in this file exceed rustc's default query depth once the landing code of main is merged with the
+// landing code of this branch; rustc then stops with "queries overflow the depth limit".
+#![recursion_limit = "256"]
+
 #[allow(dead_code)]
 mod process_guard;
 mod recovery_support;

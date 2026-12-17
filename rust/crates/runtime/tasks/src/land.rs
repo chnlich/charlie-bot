@@ -98,6 +98,7 @@ use applicability::{GateApplicability, gate_applicability};
 mod already_landed;
 mod applicability;
 pub(crate) mod ci_gate;
+mod completion_reread;
 mod concluded_wait;
 pub(crate) mod delivery;
 mod expectation;
@@ -1010,6 +1011,14 @@ pub async fn run_queued(
 ) -> anyhow::Result<QueueEnd> {
   crate::landing_caller::refuse_land_caller(home, caller_run_token, Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
+  // A wake of a waiting record whose write reached main reads its CI once and never writes main again.
+  if let Some(record) = read_landing_record(&ctx.session_dir)?
+    .filter(|record| record.sha == sha && record.state == STATE_WAITING && record.pushed_at.is_some())
+  {
+    let end =
+      standing::wake_reread(&GitHub::default(), &ctx, record).await.map(|record| QueueEnd::Record(Box::new(record)));
+    return post_merge::end_queued(&ctx, sha, end);
+  }
   queued_landing(&ctx, registry, home, sha, &GitHub::default(), cadence).await
 }
 

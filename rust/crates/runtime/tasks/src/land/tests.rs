@@ -1576,3 +1576,26 @@ async fn a_cancelled_push_run_of_a_workflow_the_commit_lacks_is_an_error() {
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &[]).await.is_err());
 }
+
+/// A git that cannot read the revision is an error that names it, so no caller reads it as a repository without
+/// workflow files. A repository whose revision has no workflow directory has none, and that is not an error.
+#[tokio::test]
+async fn a_workflow_read_that_git_cannot_answer_is_an_error_and_a_repository_without_workflows_is_not() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = root.path();
+  let git = |args: &[&str]| {
+    let status = std::process::Command::new("git")
+      .args(["-c", "user.name=test", "-c", "user.email=test@example.test"])
+      .args(args)
+      .current_dir(repo)
+      .status()
+      .expect("git runs");
+    assert!(status.success(), "git {args:?} failed");
+  };
+  git(&["init", "-q"]);
+  git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+  let none = super::shared::workflow_files_at(repo, "HEAD").await.expect("a repository without workflows reads");
+  assert!(none.is_empty(), "{none:?}");
+  let err = super::shared::workflow_files_at(repo, "no-such-rev").await.expect_err("an unknown revision is an error");
+  assert!(format!("{err:#}").contains("no-such-rev"), "{err:#}");
+}

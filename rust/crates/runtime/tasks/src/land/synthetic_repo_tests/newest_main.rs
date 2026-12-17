@@ -3,6 +3,10 @@
 
 use super::*;
 
+use super::super::expectation::expectation_at;
+use super::super::main_verdict::{NewestMain, Reds, Verdict};
+use super::super::watch_clock::WatchClock;
+
 /// The time limit the watch has left in these tests, in seconds: a pinned tip that settles within it is read, and a
 /// tip that does not ends the watch as `ci-timeout` after that long, so a failing test ends in about this time.
 pub(super) const WATCH_LEFT_SECS: i64 = 30;
@@ -332,5 +336,78 @@ async fn a_replaced_tip_is_read_again_one_check_poll_after_the_round_that_found_
   assert!(
     waited + Duration::from_millis(10) >= check_poll,
     "the commit that replaced the tip was read {waited:?} after the tip, but the round waits {check_poll:?}"
+  );
+}
+
+/// The main commit that clears the head's verdict ran its push check after the push, with its job queued before it
+/// started. The watch's CI clock leaves that queue time out while it reads the commit, so the clock counts the wait
+/// as queue time and not as CI time.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_clearing_main_commits_queue_time_is_left_out_of_the_ci_clock() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, _, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&sha, vec![synthetic_runs(&[])]);
+  let later = advance_main(&outside).await;
+  let queued_then_ran =
+    ObservedRun { started_at: Some(seconds_ago(800)), ..synthetic_run("rust-test", "push", Some("success")) };
+  remote.job_created("rust-test", &seconds_ago(900));
+  remote.script(&later, vec![synthetic_runs(&[queued_then_ran])]);
+  let expectation = expectation_at(&ctx, &sha).await.expect("the head's expectation reads");
+  let mut clock = WatchClock::start(&seconds_ago(1000), CADENCE.poll).expect("the clock starts");
+  let clears = |_current: Option<(&str, &Reds)>| Verdict {
+    new: Vec::new(),
+    ignored: Vec::new(),
+    repaired: Vec::new(),
+    main: None,
+  };
+  let mut pinned = None;
+  let outcome =
+    main_verdict::newest_main(&remote, &ctx, &expectation, &sha, &clears, &mut pinned, Some((&mut clock, CADENCE)))
+      .await
+      .expect("the head is judged");
+  assert!(matches!(outcome, NewestMain::Judged(_)), "the cleared head is judged on main's commit");
+  assert!(clock.ci_elapsed() < 950, "the 100 s of queue time is left out: {}", clock.ci_elapsed());
+}
+
+/// A commit that a clearing walk passes over, while it still waits for its runner, leaves its queue time out of the CI
+/// clock only up to the read that saw it queued. The walk settles on the commit after it, and no later read sees the
+/// queued commit again, so the time after that read counts: the clock keeps moving rather than freezing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_passed_over_commits_queue_time_counts_after_the_read_that_saw_it_queued() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, _, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&sha, vec![synthetic_runs(&[])]);
+  let concluded = advance_main(&outside).await;
+  remote.script(&concluded, vec![synthetic_runs(&[synthetic_run("rust-test", "push", Some("success"))])]);
+  let queued_later = advance_main(&outside).await;
+  let queued =
+    ObservedRun { queued: true, started_at: Some(seconds_ago(100)), ..synthetic_run("rust-test", "push", None) };
+  remote.script(&queued_later, vec![synthetic_runs(&[queued])]);
+  let expectation = expectation_at(&ctx, &sha).await.expect("the head's expectation reads");
+  let mut clock = WatchClock::start(&seconds_ago(1000), CADENCE.poll).expect("the clock starts");
+  let clears = |_current: Option<(&str, &Reds)>| Verdict {
+    new: Vec::new(),
+    ignored: Vec::new(),
+    repaired: Vec::new(),
+    main: None,
+  };
+  let mut pinned = None;
+  let outcome =
+    main_verdict::newest_main(&remote, &ctx, &expectation, &sha, &clears, &mut pinned, Some((&mut clock, CADENCE)))
+      .await
+      .expect("the head is judged");
+  assert!(matches!(outcome, NewestMain::Judged(_)), "the head is judged on the concluded commit");
+  let now = time::OffsetDateTime::now_utc();
+  let after = now + time::Duration::seconds(600);
+  assert_eq!(
+    clock.ci_elapsed_at(after) - clock.ci_elapsed_at(now),
+    600,
+    "the 600 s after the read that saw the queued commit count as CI time"
   );
 }

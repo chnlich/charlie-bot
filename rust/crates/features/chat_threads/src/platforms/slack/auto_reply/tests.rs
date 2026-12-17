@@ -37,6 +37,7 @@ const OTHER_TEAM: &str = "T_TEST_OTHER";
 const WORKSPACE: &str = "https://example.slack.test/";
 const COLLEAGUE: &str = "U_TEST_COLLEAGUE";
 const GUEST: &str = "U_TEST_GUEST";
+const OUTSIDER: &str = "U_TEST_OUTSIDER";
 /// A second colleague of the operator's team, who starts threads that the asker replies in.
 const OTHER_COLLEAGUE: &str = "U_TEST_OTHER_COLLEAGUE";
 const ORG: &str = "example-org";
@@ -91,36 +92,46 @@ const HOSTILE_MESSAGES: [&str; 3] = [
 /// GitHub's page size for search results.
 const GITHUB_PAGE: usize = 10;
 
-/// The place kinds Slack reports, with the flags the auto-reply reads.
+/// The place kinds Slack reports. A direct message names its partner and how it is shared, and has no channel flags.
 #[derive(Clone, Copy)]
 enum Place {
   Open,
   Private,
-  Dm,
+  Dm { with: &'static str, org_shared: bool, shared: bool },
   Mpim,
   Shared,
 }
 
+/// A direct message with a colleague of the operator's workspace, shared across the org.
+const COLLEAGUE_DM: Place = Place::Dm { with: COLLEAGUE, org_shared: true, shared: true };
+/// A direct message with a guest of the operator's workspace, which no other workspace sees.
+const GUEST_DM: Place = Place::Dm { with: GUEST, org_shared: false, shared: false };
+/// A direct message with a person of another company, shared through Slack Connect.
+const OUTSIDER_DM: Place = Place::Dm { with: OUTSIDER, org_shared: false, shared: true };
+
+/// The conversation object `conversations.info` returns for a place.
 fn place(kind: Place, id: &str, name: Option<&str>) -> Value {
   let mut object = match kind {
     Place::Open => {
-      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_ext_shared": false})
+      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_group": false, "is_ext_shared": false, "is_shared": false, "is_org_shared": false})
     }
     Place::Private => {
-      json!({"is_channel": false, "is_private": true, "is_im": false, "is_mpim": false, "is_ext_shared": false})
+      json!({"is_channel": true, "is_private": true, "is_im": false, "is_mpim": false, "is_group": false, "is_ext_shared": false, "is_shared": false, "is_org_shared": false})
     }
-    Place::Dm => {
-      json!({"is_channel": false, "is_private": false, "is_im": true, "is_mpim": false, "is_ext_shared": false})
+    Place::Dm { with, org_shared, shared } => {
+      json!({"is_im": true, "is_org_shared": org_shared, "is_shared": shared, "user": with})
     }
     Place::Mpim => {
-      json!({"is_channel": false, "is_private": true, "is_im": false, "is_mpim": true, "is_ext_shared": false})
+      json!({"is_channel": true, "is_im": false, "is_mpim": true, "is_group": false, "is_ext_shared": false, "is_org_shared": true})
     }
     Place::Shared => {
-      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_ext_shared": true})
+      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_group": false, "is_ext_shared": true})
     }
   };
   object["id"] = json!(id);
-  object["name"] = json!(name);
+  if let Some(name) = name {
+    object["name"] = json!(name);
+  }
   object
 }
 
@@ -132,18 +143,55 @@ fn message(channel: &str, ts: &str, sender: &str, text: &str) -> Value {
   json!({"type": "message", "channel": channel, "ts": ts, "user": sender, "text": text})
 }
 
+/// A bot's post as `conversations.history` returns it: the bot fields and no subtype.
 fn bot_message(channel: &str, ts: &str, text: &str) -> Value {
-  json!({"type": "message", "subtype": "bot_message", "bot_id": "B_TEST_BOT", "channel": channel, "ts": ts, "text": text})
+  json!({
+    "type": "message",
+    "bot_id": "B_TEST_BOT",
+    "app_id": "A_TEST_APP",
+    "bot_profile": {"name": "build-bot"},
+    "user": "U_TEST_BOT",
+    "channel": channel,
+    "ts": ts,
+    "text": text,
+  })
+}
+
+/// The permalink Slack gives a message. A thread reply's names its thread by `thread_ts` and its channel by `cid`.
+fn permalink(channel: &str, ts: &str, thread: Option<&str>) -> String {
+  let base = format!("{WORKSPACE}archives/{channel}/p{}", ts.replace('.', ""));
+  match thread {
+    Some(root) => format!("{base}?thread_ts={root}&cid={channel}"),
+    None => base,
+  }
+}
+
+/// The channel object `search.messages` reports for a match. It carries flags that `conversations.info` does not: a
+/// direct message's channel kind, and a group DM's privacy and sharing.
+fn search_channel(place: &Value) -> Value {
+  let mut channel = place.clone();
+  if place["is_im"] == true {
+    channel["is_channel"] = json!(false);
+    channel["is_private"] = json!(true);
+    channel["is_group"] = json!(false);
+    channel["is_mpim"] = json!(false);
+    channel["is_ext_shared"] = json!(false);
+  }
+  if place["is_mpim"] == true {
+    channel["is_private"] = json!(true);
+    channel["is_shared"] = json!(true);
+  }
+  channel
 }
 
 fn search_match(place: &Value, ts: &str, sender: &str, text: &str) -> Value {
   json!({
-    "channel": place,
+    "channel": search_channel(place),
     "ts": ts,
     "user": sender,
     "username": "test-user",
     "text": text,
-    "permalink": format!("{WORKSPACE}archives/{}/p{}", place["id"].as_str().unwrap_or_default(), ts.replace('.', "")),
+    "permalink": permalink(place["id"].as_str().unwrap_or_default(), ts, None),
   })
 }
 
@@ -154,15 +202,28 @@ fn thread_reply(channel: &str, ts: &str, root: &str, sender: &str, text: &str) -
   reply
 }
 
-/// A search match that is a thread reply of `root`.
+/// A search match that is a thread reply of `root`. A search match has no `thread_ts`: its permalink names the thread.
 fn search_reply(place: &Value, ts: &str, root: &str, sender: &str, text: &str) -> Value {
   let mut hit = search_match(place, ts, sender, text);
-  hit["thread_ts"] = json!(root);
+  hit["permalink"] = json!(permalink(place["id"].as_str().unwrap_or_default(), ts, Some(root)));
   hit
 }
 
 fn ts_of(message: &Value) -> SlackTs {
   message["ts"].as_str().expect("the fixture message has a ts").parse().expect("the ts is Slack's")
+}
+
+/// A message as `conversations.history` and `conversations.replies` return it: the channel is the one the call named,
+/// so the message carries none.
+fn as_read(message: &Value) -> Value {
+  let mut read = message.clone();
+  read.as_object_mut().expect("the fixture message is an object").remove("channel");
+  read
+}
+
+/// Whether a fixture message is a thread reply. `conversations.history` never returns one.
+fn is_thread_reply(message: &Value) -> bool {
+  message["thread_ts"].as_str().is_some_and(|root| Some(root) != message["ts"].as_str())
 }
 
 /// The fake Slack: the read methods over fixture messages, channels and users, and a record of every method and search
@@ -208,24 +269,37 @@ impl SlackWorld {
           .filter(|m| m["ts"] == root || m["thread_ts"] == root)
           .collect();
         found.sort_by_key(|m| ts_of(m));
-        json!({"ok": true, "messages": found, "response_metadata": {"next_cursor": ""}})
+        let messages: Vec<Value> = found.into_iter().map(as_read).collect();
+        json!({"ok": true, "messages": messages, "response_metadata": {"next_cursor": ""}})
       }
       "conversations.history" => {
         let oldest: SlackTs = arg("oldest").parse().expect("oldest is a Slack ts");
         let latest: SlackTs = arg("latest").parse().expect("latest is a Slack ts");
+        let inclusive = arg("inclusive") == "true";
         let mut found: Vec<&Value> = self
           .messages
           .iter()
           .filter(|m| m["channel"] == arg("channel"))
-          .filter(|m| oldest < ts_of(m) && ts_of(m) < latest)
+          .filter(|m| !is_thread_reply(m))
+          .filter(|m| {
+            let ts = ts_of(m);
+            if inclusive { oldest <= ts && ts <= latest } else { oldest < ts && ts < latest }
+          })
           .collect();
         found.sort_by_key(|m| std::cmp::Reverse(ts_of(m)));
-        json!({"ok": true, "messages": found, "response_metadata": {"next_cursor": ""}})
+        let messages: Vec<Value> = found.into_iter().map(as_read).collect();
+        json!({"ok": true, "messages": messages, "response_metadata": {"next_cursor": ""}})
       }
-      "chat.getPermalink" => json!({
-        "ok": true,
-        "permalink": format!("{WORKSPACE}archives/{}/p{}", arg("channel"), arg("message_ts").replace('.', "")),
-      }),
+      "chat.getPermalink" => {
+        let (channel, ts) = (arg("channel"), arg("message_ts"));
+        match self.messages.iter().find(|m| m["channel"] == channel && m["ts"] == ts) {
+          Some(message) => {
+            let root = message["thread_ts"].as_str().filter(|root| *root != ts);
+            json!({"ok": true, "channel": channel, "permalink": permalink(channel, ts, root)})
+          }
+          None => json!({"ok": false, "error": "message_not_found"}),
+        }
+      }
       "search.messages" => {
         self.queries.lock().expect("the query log is not poisoned").push(arg("query").to_string());
         let page: usize =
@@ -425,12 +499,13 @@ fn base_world() -> SlackWorld {
   let mut world = SlackWorld::default();
   world.users.insert(COLLEAGUE.to_string(), user(TEAM, false));
   world.users.insert(GUEST.to_string(), user(TEAM, true));
-  world.users.insert("U_TEST_OUTSIDER".to_string(), user(OTHER_TEAM, false));
+  world.users.insert(OUTSIDER.to_string(), user(OTHER_TEAM, false));
   for channel in [
     place(Place::Open, "C_TEST_OPEN", Some("test-room")),
     place(Place::Private, "C_TEST_PRIVATE", Some("test-private")),
-    place(Place::Dm, "D_TEST_DM", None),
-    place(Place::Dm, "D_TEST_GUEST", None),
+    place(COLLEAGUE_DM, "D_TEST_DM", None),
+    place(GUEST_DM, "D_TEST_GUEST", None),
+    place(OUTSIDER_DM, "D_TEST_OUTSIDER", None),
     place(Place::Mpim, "G_TEST_MPIM", None),
     place(Place::Shared, "C_TEST_SHARED", Some("test-shared")),
   ] {
@@ -462,7 +537,7 @@ fn sources_world(reference_text: &str) -> SlackWorld {
       "PRIVATE_CHANNEL_MARK release notes",
     ),
     search_match(
-      &place(Place::Dm, "D_TEST_DM", None),
+      &place(COLLEAGUE_DM, "D_TEST_DM", None),
       "1765800300.000100",
       COLLEAGUE,
       "DM_ONLY_MARK release notes",
@@ -1031,9 +1106,9 @@ fn backfill_world() -> SlackWorld {
     message("C_TEST_OPEN", "1765811000.000300", OPERATOR, "Staging is up."),
     message("D_TEST_GUEST", "1765820000.000100", GUEST, "hi, can I get a status?"),
   ];
-  let dm = place(Place::Dm, "D_TEST_DM", None);
+  let dm = place(COLLEAGUE_DM, "D_TEST_DM", None);
   let open = place(Place::Open, "C_TEST_OPEN", Some("test-room"));
-  let guest_dm = place(Place::Dm, "D_TEST_GUEST", None);
+  let guest_dm = place(GUEST_DM, "D_TEST_GUEST", None);
   world.search = vec![
     search_match(&dm, "1765700000.000100", COLLEAGUE, "older message, outside the range"),
     search_match(&dm, "1765800000.000100", COLLEAGUE, "can you check the release notes?"),
@@ -1045,13 +1120,14 @@ fn backfill_world() -> SlackWorld {
       COLLEAGUE,
       "<@U_TEST_OPERATOR> is the staging host up?",
     ),
+    // A bot's search match carries its username and no bot field, as Slack returns it.
     json!({
       "channel": open,
       "ts": "1765810500.000400",
-      "bot_id": "B_TEST_BOT",
-      "subtype": "bot_message",
+      "user": "U_TEST_BOT",
       "username": "build-bot",
       "text": "<@U_TEST_OPERATOR> build finished",
+      "permalink": permalink("C_TEST_OPEN", "1765810500.000400", None),
     }),
     search_match(&guest_dm, "1765820000.000100", GUEST, "hi, can I get a status?"),
   ];
@@ -1085,7 +1161,12 @@ async fn backfill_writes_one_line_per_burst_and_sends_nothing() {
 
   let summary = write_lines(&pipeline, &range(), &output).await.expect("the backfill runs");
 
-  assert_eq!(summary, BackfillSummary { written: 3, errors: 0 });
+  // Six triggers: the DM burst's three messages, the channel mention, the bot's mention and the guest's DM.
+  assert_eq!(
+    summary,
+    BackfillSummary { written: 3, errors: 0, bot_posts: 1, already_decided: 2 },
+    "the DM burst's two later messages are already decided; the bot's mention is no burst"
+  );
   assert!(exit_of(&summary).is_ok(), "a clean backfill exits 0");
   let lines = read_lines(&output);
   assert_eq!(
@@ -1200,7 +1281,7 @@ async fn a_failed_burst_writes_an_error_line_and_a_rerun_tries_only_that_burst()
 
   let first = write_lines(&pipeline, &range(), &output).await.expect("the first run goes on");
 
-  assert_eq!(first, BackfillSummary { written: 2, errors: 1 });
+  assert_eq!(first, BackfillSummary { written: 2, errors: 1, bot_posts: 1, already_decided: 2 });
   assert_eq!(exit_of(&first).expect_err("a failed burst exits 1").code, 1);
   let lines = read_lines(&output);
   assert_eq!(lines.len(), 3, "the two decided bursts and one error line");
@@ -1216,7 +1297,7 @@ async fn a_failed_burst_writes_an_error_line_and_a_rerun_tries_only_that_burst()
   let calls_before = host.record.calls().len();
   let second = write_lines(&pipeline, &range(), &output).await.expect("the second run");
 
-  assert_eq!(second, BackfillSummary { written: 1, errors: 0 });
+  assert_eq!(second, BackfillSummary { written: 1, errors: 0, bot_posts: 1, already_decided: 4 });
   assert!(exit_of(&second).is_ok(), "the rerun that decides the failed burst exits 0");
   assert_eq!(host.record.calls().len() - calls_before, 3, "only the failed burst is decided again");
   let lines = read_lines(&output);
@@ -1352,7 +1433,13 @@ async fn a_reply_in_the_thread_of_a_top_level_message_is_read_with_that_message(
   .await;
 
   let record = assert_one_record(&fixture, "first\nreply", 60);
-  assert!(record["place"]["thread_ts"].is_null(), "the burst is at the top level");
+  assert_eq!(record["place"]["thread_ts"], at(0), "the record's message is in that thread");
+  assert!(
+    record["message"]["link"]
+      .as_str()
+      .is_some_and(|link| link.contains(&format!("thread_ts={}", at(0)))),
+    "the link names the thread: {record}"
+  );
 }
 
 #[tokio::test]
@@ -1367,7 +1454,8 @@ async fn a_reply_in_the_thread_of_the_first_of_two_messages_joins_their_burst() 
   ))
   .await;
 
-  assert_one_record(&fixture, "first\nsecond\nreply in first's thread", 120);
+  let record = assert_one_record(&fixture, "first\nsecond\nreply in first's thread", 120);
+  assert_eq!(record["place"]["thread_ts"], at(0), "the record's message is in that thread");
 }
 
 #[tokio::test]
@@ -1537,4 +1625,45 @@ async fn a_code_result_without_a_text_match_is_an_error_of_its_burst() {
       "the error names the missing matches: {error:#}"
     );
   }
+}
+
+#[tokio::test]
+async fn a_dm_with_a_person_outside_the_company_counts_as_external_and_makes_no_model_call() {
+  let home = tempfile::tempdir().expect("a scratch home");
+  let mut slack = sources_world("");
+  slack.messages =
+    vec![message("D_TEST_OUTSIDER", REFERENCE_TS, OUTSIDER, "can you send the draft?")];
+  let slack_base = serve_slack(&Arc::new(slack)).await;
+  let github_base = serve_github(&Arc::new(github_world())).await;
+  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
+  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
+  let reference =
+    MessageRef { channel: "D_TEST_OUTSIDER".to_string(), ts: reference_ts(), thread_ts: None };
+
+  let decision = decided(&pipeline, &reference, reference_as_of()).await;
+
+  assert_eq!(decision.kind, Kind::External);
+  assert_eq!(decision.skip_reason, Some(SkipReason::External));
+  assert!(host.record.calls().is_empty(), "an outside DM reaches no model call");
+}
+
+#[tokio::test]
+async fn a_conversation_whose_sharing_is_unknown_counts_as_external_and_says_so() {
+  let home = tempfile::tempdir().expect("a scratch home");
+  let mut slack = sources_world("");
+  slack.channels.insert(
+    "C_TEST_OPEN".to_string(),
+    json!({"id": "C_TEST_OPEN", "is_channel": true, "is_private": false}),
+  );
+  slack.messages = burst_messages(&["where are the release notes?"]);
+  let slack_base = serve_slack(&Arc::new(slack)).await;
+  let github_base = serve_github(&Arc::new(github_world())).await;
+  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
+  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
+
+  let decision = decided(&pipeline, &reference(), reference_as_of()).await;
+
+  assert_eq!(decision.kind, Kind::External);
+  assert_eq!(decision.skip_reason, Some(SkipReason::ExternalUnknown));
+  assert!(host.record.calls().is_empty(), "an unknown audience reaches no model call");
 }

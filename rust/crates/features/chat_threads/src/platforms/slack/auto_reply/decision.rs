@@ -21,6 +21,8 @@ pub enum Kind {
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
   External,
+  /// The conversation's sharing is unknown, so it counts as external.
+  ExternalUnknown,
   Sensitive,
   NoReply,
   NeedsOperator,

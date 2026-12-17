@@ -2,6 +2,7 @@
 //! is read strictly: a missing one is an error, never a default.
 
 use anyhow::{Context, Result, bail};
+use reqwest::Url;
 use serde_json::Value;
 
 use super::ts::SlackTs;
@@ -29,9 +30,20 @@ pub fn reply_root(message: &Value) -> Result<Option<SlackTs>> {
   Ok(root.filter(|root| *root != own))
 }
 
-/// The reference to `message`, which the read sent in `channel`.
-pub fn reference(channel: &str, message: &Value) -> Result<MessageRef> {
-  Ok(MessageRef { channel: channel.to_string(), ts: ts(message)?, thread_ts: reply_root(message)? })
+/// The reference to a search match in `channel`. A search match carries no `thread_ts`: a thread reply's permalink names
+/// its thread in a `thread_ts` query value, which gives the parent's time. A permalink without that value is top-level.
+pub fn search_reference(channel: &str, hit: &Value) -> Result<MessageRef> {
+  let own = ts(hit)?;
+  let permalink =
+    hit.get("permalink").and_then(Value::as_str).context("Slack search match has no permalink")?;
+  let url = Url::parse(permalink).context("Slack search match permalink is not a URL")?;
+  let root = url
+    .query_pairs()
+    .find(|(name, _)| name == "thread_ts")
+    .map(|(_, value)| value.parse::<SlackTs>())
+    .transpose()?
+    .filter(|root| *root != own);
+  Ok(MessageRef { channel: channel.to_string(), ts: own, thread_ts: root })
 }
 
 /// The user who sent the message.
@@ -71,8 +83,24 @@ pub fn is_bot(message: &Value) -> bool {
 mod tests {
   use serde_json::json;
 
-  use super::{flag, is_bot, reply_root, speaker, text};
+  use super::{flag, is_bot, reply_root, search_reference, speaker, text};
   use crate::platforms::slack::auto_reply::ts::SlackTs;
+
+  #[test]
+  fn a_search_match_names_its_thread_by_its_permalink_only() {
+    let reply = json!({
+      "ts": "1765800030.000200",
+      "permalink": "https://example.slack.test/archives/C_TEST/p1765800030000200?thread_ts=1765800000.000100&cid=C_TEST",
+    });
+    let plain = json!({
+      "ts": "1765800060.000300",
+      "permalink": "https://example.slack.test/archives/C_TEST/p1765800060000300",
+    });
+    let root: SlackTs = "1765800000.000100".parse().unwrap();
+    assert_eq!(search_reference("C_TEST", &reply).unwrap().thread_ts, Some(root));
+    assert_eq!(search_reference("C_TEST", &plain).unwrap().thread_ts, None);
+    assert!(search_reference("C_TEST", &json!({"ts": "1765800060.000300"})).is_err());
+  }
 
   #[test]
   fn a_thread_parent_is_top_level_and_only_a_reply_names_its_root() {

@@ -17,6 +17,7 @@ use charliebot_services::backend::Env;
 use charliebot_tasks::land::write_credential::host_token;
 use serde_json::Value;
 
+use super::audience::{self, Audience};
 use super::burst_read::{self, Burst};
 use super::calls::{self, ModelKind};
 use super::decision::{Decision, Kind, SkipReason, SourceKind};
@@ -157,8 +158,18 @@ impl<'a> Pipeline<'a> {
     started: Instant,
   ) -> Result<Decision> {
     let channel = self.slack.channel(&burst.channel).await?;
-    if self.is_external(&burst.asker, &channel).await? {
-      return Ok(Decision::silent(Kind::External, SkipReason::External, started.elapsed()));
+    match self.audience(&burst.asker, &channel).await? {
+      Audience::Internal => {}
+      Audience::External => {
+        return Ok(Decision::silent(Kind::External, SkipReason::External, started.elapsed()));
+      }
+      Audience::Unknown => {
+        return Ok(Decision::silent(
+          Kind::External,
+          SkipReason::ExternalUnknown,
+          started.elapsed(),
+        ));
+      }
     }
 
     let burst_text = burst.text()?;
@@ -246,18 +257,18 @@ impl<'a> Pipeline<'a> {
     })
   }
 
-  /// Whether the asker is outside the operator's workspace or a guest of it, or the channel is shared with another
-  /// workspace. The flags and the team are read strictly: a missing one is an error.
-  async fn is_external(&self, asker: &str, channel: &Value) -> Result<bool> {
-    if message::flag(channel, "is_ext_shared")? {
-      return Ok(true);
+  /// Who can read the burst. A conversation shared outside the company is external without a user read. Otherwise the
+  /// asker decides: a guest or a user of another team is external. Only then does the conversation's own audience stand.
+  async fn audience(&self, asker: &str, channel: &Value) -> Result<Audience> {
+    let conversation = audience::of_conversation(channel);
+    if conversation == Audience::External {
+      return Ok(conversation);
     }
     let user = self.slack.user(asker).await?;
-    let guest =
-      message::flag(&user, "is_restricted")? || message::flag(&user, "is_ultra_restricted")?;
-    let team =
-      user.get("team_id").and_then(Value::as_str).context("users.info user has no team_id")?;
-    Ok(guest || team != self.operator.team_id)
+    if audience::asker_outside(&user, &self.operator.team_id)? {
+      return Ok(Audience::External);
+    }
+    Ok(conversation)
   }
 
   /// Public Slack matches of `query` as of `as_of`, read from the first pages up to `SEARCH_PAGE_LIMIT`, with the search

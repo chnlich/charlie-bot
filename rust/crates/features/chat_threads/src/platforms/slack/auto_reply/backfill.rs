@@ -69,17 +69,34 @@ impl Range {
   }
 }
 
-/// What one backfill run wrote: the bursts it decided, and the bursts whose line records an error.
+/// What one backfill run did with each trigger it found: it wrote a decided line, wrote an error line, or left the
+/// trigger without a line because the trigger is a bot's post or its burst is already decided.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct BackfillSummary {
   pub written: usize,
   pub errors: usize,
+  pub bot_posts: usize,
+  pub already_decided: usize,
 }
 
 impl fmt::Display for BackfillSummary {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "backfill wrote {} burst lines and {} errors", self.written, self.errors)
+    let triggers = self.written + self.errors + self.bot_posts + self.already_decided;
+    write!(
+      f,
+      "backfill read {triggers} triggers: wrote {} burst lines, {} errors, {} bot posts, {} already decided",
+      self.written, self.errors, self.bot_posts, self.already_decided
+    )
   }
+}
+
+/// What one trigger came to.
+enum Outcome {
+  Written(Box<Record>),
+  /// The trigger is a bot's post. The pipeline ignores bots, so it is no burst.
+  BotPost,
+  /// The trigger's burst has a decided line, from this run or an earlier one, or is decided by an earlier trigger.
+  AlreadyDecided,
 }
 
 /// Runs the backfill of `range` with the process host's pipeline and writes `output`.
@@ -108,11 +125,12 @@ pub async fn write_lines(
   let mut summary = BackfillSummary::default();
   for trigger in trigger_messages(pipeline, range).await? {
     match decide_trigger(pipeline, &trigger, &mut handled).await {
-      Ok(Some(record)) => {
+      Ok(Outcome::Written(record)) => {
         append(&mut file, &record)?;
         summary.written += 1;
       }
-      Ok(None) => {}
+      Ok(Outcome::BotPost) => summary.bot_posts += 1,
+      Ok(Outcome::AlreadyDecided) => summary.already_decided += 1,
       Err(error) => {
         let text = format!("{error:#}");
         tracing::warn!(event = "slack_auto_reply_backfill_burst_failed", error = %text, "a burst failed; the run goes on");
@@ -124,24 +142,24 @@ pub async fn write_lines(
   Ok(summary)
 }
 
-/// The line of the burst that holds `trigger`. None when the trigger is a bot's post, or when the burst is already
-/// handled: decided in an earlier run, or handled by an earlier trigger of this run. A burst's key joins `handled`
+/// The line of the burst that holds `trigger`, or why it has none. The read decides whether the trigger is a bot's post:
+/// a search match carries no bot fields, so the message is read before it is judged. A burst's key joins `handled`
 /// before its decision, so a burst that fails is not tried again by its other triggers in the same run.
 async fn decide_trigger(
   pipeline: &Pipeline<'_>,
   trigger: &Value,
   handled: &mut HashSet<(String, String)>,
-) -> Result<Option<Record>> {
+) -> Result<Outcome> {
   let channel = channel_id(trigger)?;
-  let reference = message::reference(&channel, trigger)?;
+  let reference = message::search_reference(&channel, trigger)?;
   let trace_as_of = reference.ts.plus_secs(TRACE_WINDOW_SECS);
   let Some(found) = burst_read::read_settled(pipeline.slack(), &reference, trace_as_of).await?
   else {
-    return Ok(None);
+    return Ok(Outcome::BotPost);
   };
   let last = found.last;
   if !handled.insert((channel.clone(), last.ts.to_string())) {
-    return Ok(None);
+    return Ok(Outcome::AlreadyDecided);
   }
   let as_of = last.ts.plus_secs(AS_OF_DELAY_SECS);
   let Some(decided) = pipeline.decide(&last, as_of).await? else {
@@ -154,11 +172,11 @@ async fn decide_trigger(
   let answer =
     operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst).await?;
   let link = pipeline.slack().permalink(&channel, last.ts).await?;
-  Ok(Some(Record {
+  Ok(Outcome::Written(Box::new(Record {
     place: Place {
       channel_id: channel.clone(),
       channel_name: channel_name(pipeline, &channel).await?,
-      thread_ts: burst.place.thread_ts(),
+      thread_ts: last.thread_ts,
     },
     asker: burst.asker.clone(),
     ts: last.ts,
@@ -170,11 +188,12 @@ async fn decide_trigger(
       ts,
       delay_seconds: ts.secs_since(last.ts),
     }),
-  }))
+  })))
 }
 
 /// The messages sent to the operator in the range: `to:me` matches and messages that mention the operator, from someone
-/// other than the operator and not from a bot, in time order and each once.
+/// other than the operator, in time order and each once. A bot's post can be among them: the search match does not say
+/// it is a bot's, so `decide_trigger` decides that from the read.
 async fn trigger_messages(pipeline: &Pipeline<'_>, range: &Range) -> Result<Vec<Value>> {
   let dates = range.search_dates()?;
   let queries = [format!("to:me {dates}"), format!("<@{}> {dates}", pipeline.operator_id())];
@@ -188,7 +207,7 @@ async fn trigger_messages(pipeline: &Pipeline<'_>, range: &Range) -> Result<Vec<
         if ts < range.start || ts >= range.end {
           continue;
         }
-        if message::user(&hit) == Some(pipeline.operator_id()) || message::is_bot(&hit) {
+        if message::user(&hit) == Some(pipeline.operator_id()) {
           continue;
         }
         found.entry((ts, channel_id(&hit)?)).or_insert(hit);
@@ -281,16 +300,14 @@ fn append(file: &mut File, record: &impl Serialize) -> Result<()> {
 
 /// The error line of a burst that failed, placed by the message that the run found it from.
 fn error_line(trigger: &Value, error: String) -> Result<ErrorLine> {
+  let channel = channel_id(trigger)?;
+  let reference = message::search_reference(&channel, trigger)?;
   Ok(ErrorLine {
-    place: Place {
-      channel_id: channel_id(trigger)?,
-      channel_name: None,
-      thread_ts: message::reply_root(trigger)?,
-    },
+    place: Place { channel_id: channel, channel_name: None, thread_ts: reference.thread_ts },
     asker: message::user(trigger)
       .context("a message sent to the operator names no user")?
       .to_string(),
-    ts: message::ts(trigger)?,
+    ts: reference.ts,
     error,
   })
 }
@@ -321,6 +338,8 @@ struct ErrorLine {
 struct Place {
   channel_id: String,
   channel_name: Option<String>,
+  /// The thread of the record's message: None when that message is at the top level. A burst at the top level can end
+  /// with a reply in a thread of its own messages, and then the record names that thread.
   thread_ts: Option<SlackTs>,
 }
 

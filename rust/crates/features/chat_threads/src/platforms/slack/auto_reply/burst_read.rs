@@ -22,16 +22,6 @@ pub enum BurstPlace {
   Thread(SlackTs),
 }
 
-impl BurstPlace {
-  /// The parent time a record names for the place: None at the top level.
-  pub fn thread_ts(self) -> Option<SlackTs> {
-    match self {
-      BurstPlace::TopLevel => None,
-      BurstPlace::Thread(root) => Some(root),
-    }
-  }
-}
-
 /// One asker's burst, with the conversation it was read in.
 pub struct Burst {
   pub channel: String,

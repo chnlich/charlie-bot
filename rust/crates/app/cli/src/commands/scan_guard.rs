@@ -22,10 +22,13 @@ mod home_output;
 mod metadata_write;
 mod plan_write;
 mod review_write;
+mod search_paths;
 mod shell;
 mod ssh_gpu;
+mod substitution;
 mod tmp_env;
 mod verify_write;
+mod words;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -36,19 +39,20 @@ use charliebot_core::config::SESSIONS_DIR_NAME;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, DEFAULT_HOME_DIR_NAME};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
-use charliebot_core::str_methods;
 use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
 use charliebot_store::run_logs::COMPRESSED_SUFFIX;
 use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME, STDERR_LOG_NAME};
 use regex::{Captures, Regex};
-use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, strip_quotes};
+use search_paths::{find_operands_start, is_find_expression_start};
+use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, without_redirections};
+use words::{WRAPPERS, is_option_or_count, strip_quotes};
 
 use super::hook_io::{self, run_guard};
 
-/// A recursive `grep`: `-r`, `-R` or `--recursive` among its options, alone or grouped with other flags. The
-/// command-word patterns match every `grep` and this checks the flag after the match, so the search patterns stay
-/// inside the fast regular-expression engine's syntax.
-const RECURSIVE_GREP: &str = r"grep\b[^|;&\n]*?\s(?:--recursive|-[a-zA-Z]*[rR][a-zA-Z]*)(?:[\s]|$)";
+/// A recursive `grep`: `-r`, `-R`, `--recursive`, `--dereference-recursive` or `-d recurse` among its options, alone or
+/// grouped with other flags. The command-word patterns match every `grep` and this checks the flag after the match, so
+/// the search patterns stay inside the fast regular-expression engine's syntax.
+const RECURSIVE_GREP: &str = r"grep\b[^|;&\n]*?\s(?:--recursive|--dereference-recursive|--directories(?:=|\s+)recurse|-[a-zA-Z]*[rR][a-zA-Z]*|-[a-zA-Z]*d\s*recurse)(?:[\s]|$)";
 
 /// The file names a run directory holds that a glob can reach as run logs, and examples of them for name matching.
 ///
@@ -97,9 +101,6 @@ const READERS: &[&str] = &[
   "sha256sum",
   "md5sum",
 ];
-
-/// The wrappers a reader may follow, which the glob rule skips.
-const WRAPPERS: &[&str] = &["sudo", "timeout", "nice", "ionice", "time", "env"];
 
 /// The shell builtins a bounded metadata loop's body may run. Any other command in the body starts a process per
 /// session, so the body is refused.
@@ -211,6 +212,8 @@ fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
   Ok(forms)
 }
 
+/// Rule A reads the shell text as written, because its loop check refuses a `<` in a body. The other rules read the
+/// text without its redirections, so a redirection neither cuts a search's arguments nor joins them to the path.
 fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
   let mut forms = Vec::new();
   if ["for", "while", "xargs", "find"].iter().any(|word| shell.contains(word))
@@ -219,10 +222,11 @@ fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
   {
     forms.push(ScanForm::PerFileProcess);
   }
-  if (shell.contains('/') || shell.contains('~') || shell.contains("$HOME"))
-    && ["find", "rg", "grep", "fd"].iter().any(|word| shell.contains(word))
+  let search = without_redirections(shell);
+  if (search.contains('/') || search.contains('~') || search.contains("$HOME"))
+    && ["find", "rg", "grep", "fd"].iter().any(|word| search.contains(word))
   {
-    for captures in rooted_search_pattern()?.captures_iter(shell) {
+    for captures in rooted_search_pattern()?.captures_iter(&search) {
       if non_recursive_grep(&captures)? {
         continue;
       }
@@ -235,10 +239,10 @@ fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
       }
     }
   }
-  if ["rg", "grep"].iter().any(|word| shell.contains(word))
-    && (shell.contains(DEFAULT_HOME_DIR_NAME) || shell.contains(CHARLIEBOT_HOME_ENV))
+  if ["rg", "grep"].iter().any(|word| search.contains(word))
+    && (search.contains(DEFAULT_HOME_DIR_NAME) || search.contains(CHARLIEBOT_HOME_ENV))
   {
-    for captures in run_log_search_pattern()?.captures_iter(shell) {
+    for captures in run_log_search_pattern()?.captures_iter(&search) {
       if non_recursive_grep(&captures)? {
         continue;
       }
@@ -251,8 +255,8 @@ fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
   }
   let mut walks_store = false;
   let mut runs_per_file = false;
-  if shell.contains("find") {
-    for segment in find_segments(shell) {
+  if search.contains("find") {
+    for segment in find_segments(&search) {
       if walks_store_root(&segment)? {
         walks_store = true;
         runs_per_file |= per_file_command_pattern().is_match(&segment.region);
@@ -265,17 +269,20 @@ fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
   if walks_store {
     forms.push(ScanForm::FindWalk);
   }
-  if shell.contains(['*', '?', '['])
-    && (shell.contains(DEFAULT_HOME_DIR_NAME) || shell.contains(CHARLIEBOT_HOME_ENV))
-    && reads_run_logs_by_glob(shell)?
+  if search.contains(['*', '?', '['])
+    && (search.contains(DEFAULT_HOME_DIR_NAME) || search.contains(CHARLIEBOT_HOME_ENV))
+    && reads_run_logs_by_glob(&search)?
   {
     forms.push(ScanForm::RunLogGlob);
   }
   Ok(forms)
 }
 
+/// The text on both sides of the store path, joined by a space. The search pattern consumes the whitespace or `)`
+/// on each side of the path, so joining with nothing would fuse the last word before the path with the first word
+/// after it: `--include=*.json` and `--include=*.toml` would read as one glob, `*.json--include=*.toml`.
 fn groups_text(captures: &Captures<'_>) -> String {
-  [1, 2].into_iter().filter_map(|index| captures.get(index)).map(|group| group.as_str()).collect()
+  [1, 2].into_iter().filter_map(|index| captures.get(index)).map(|group| group.as_str()).collect::<Vec<_>>().join(" ")
 }
 
 fn glob_names(text: &str) -> Vec<String> {
@@ -349,12 +356,14 @@ fn find_segments(shell: &str) -> Vec<FindSegment> {
     let rest = &text[word.end()..];
     let region = find_region_pattern().find(rest).map_or("", |region| region.as_str());
     let args = region.split(['|', '&']).next().unwrap_or("");
+    let words: Vec<&str> = args.split_whitespace().collect();
     let mut roots = Vec::new();
-    for argument in args.split_whitespace() {
-      if argument.starts_with(['-', '(', '!']) || argument.starts_with("\\(") || argument.starts_with("\\!") {
+    for argument in &words[find_operands_start(&words)..] {
+      if is_find_expression_start(argument) {
         break;
       }
-      roots.push(strip_quotes(argument));
+      // A substitution's closing `)` or backtick glued to the last root is not part of the path.
+      roots.push(strip_quotes(argument).trim_end_matches([')', '`']).to_string());
     }
     segments.push(FindSegment { roots, args: args.to_string(), region: region.to_string() });
   }
@@ -426,16 +435,6 @@ fn is_reader_segment(segment: &str) -> bool {
     Some(index) => READERS.contains(&words[index].as_str()),
     None => false,
   }
-}
-
-/// An option (`-n`, `--glob`) or a count with an optional unit (`5`, `10s`), which a wrapper may take before its
-/// command.
-fn is_option_or_count(word: &str) -> bool {
-  if let Some(name) = word.strip_prefix("--").or_else(|| word.strip_prefix('-')) {
-    return !name.is_empty() && name.chars().all(str_methods::is_word_char);
-  }
-  let digits = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
-  !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit())
 }
 
 /// Whether one glob token spans every session and reaches run logs. The token must start at the session store, and
@@ -634,7 +633,10 @@ fn rooted_search_pattern() -> Result<&'static Regex, String> {
   PATTERN
     .get_or_init(|| {
       Regex::new(&format!(
-        concat!(r"\b(?:find|rg|grep|fd)\b([^|;&\n]*?)", r"\s(?:/home/?|/|~|~/|\$HOME|{home}/?)(?:[\s)]|$)([^|;&\n]*)"),
+        concat!(
+          r"\b(?:find|rg|grep|fd)\b([^|;&\n]*?)",
+          r"\s(?:/home/?|/|~|~/|\$HOME|{home}/?)(?:[\s);&|`]|$)([^|;&\n]*)"
+        ),
         home = home_token()?
       ))
       .map_err(parse_error)
@@ -682,7 +684,7 @@ fn run_log_search_pattern() -> Result<&'static Regex, String> {
   PATTERN
     .get_or_init(|| {
       Regex::new(&format!(
-        concat!(r"\b(?:rg|grep)\b([^|;&\n]*?)", r#"\s\"?(?:{store_or_parent})/?\"?(?:[\s)]|$)([^|;&\n]*)"#),
+        concat!(r"\b(?:rg|grep)\b([^|;&\n]*?)", r#"\s\"?(?:{store_or_parent})/?\"?(?:[\s);&|`]|$)([^|;&\n]*)"#),
         store_or_parent = store_or_parent_token()?
       ))
       .map_err(parse_error)
@@ -747,6 +749,10 @@ fn glob_pattern() -> &'static Regex {
 
 #[cfg(test)]
 mod devin_tests;
+#[cfg(test)]
+mod no_path_tests;
+#[cfg(test)]
+mod redirect_tests;
 
 #[cfg(test)]
 mod tests {

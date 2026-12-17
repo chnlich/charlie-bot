@@ -1,6 +1,7 @@
 //! The shell text the scan-guard rules read. Heredoc bodies are removed and `bash -c` strings are unwrapped. Quoted
 //! text keeps the meaning of its bare form. Each relative path word resolves to the absolute path it names, against
-//! the hook's cwd and the latest `cd` before it.
+//! the hook's cwd and the latest `cd` before it. The search rules also read the text without its redirections, which
+//! are not arguments of the search.
 
 use std::sync::OnceLock;
 
@@ -8,16 +9,20 @@ use charliebot_core::config::SESSIONS_DIR_NAME;
 use charliebot_core::home::DEFAULT_HOME_DIR_NAME;
 use regex::{Captures, Regex};
 
+use super::search_paths::with_cwd_paths;
+use super::words::strip_quotes;
+
 /// Replaces a `|`, `;` or `&` inside double quotes, so the quoted character is not a shell separator.
 const QUOTED_SEPARATOR: char = '\u{1}';
 
 /// A `cd` command's byte span, and the directory it moves to: `None` for a bare `cd`, which goes home.
 type CdSpan = (usize, usize, Option<String>);
 
-/// The command with heredoc bodies removed, `bash -c` strings unwrapped, and quoted spans reduced. A single-quoted
-/// string becomes its text when it is one argument. It is dropped when it holds a space or a separator, because that
-/// is script or prose rather than shell. A double-quoted string keeps its text with its separators neutralized, unless
-/// it spans lines or holds a command substitution or backtick.
+/// The command with heredoc bodies removed, `bash -c` strings unwrapped, each search that names no path given the path
+/// `.`, and quoted spans reduced. A single-quoted string becomes its text when it is one argument. It is dropped when it
+/// holds a space or a separator, because that is script or prose rather than shell. A single-quoted argument that holds
+/// `<` or `>` keeps its quotes, so the redirection pass reads the character as text. A double-quoted string keeps its
+/// text with its separators neutralized, unless it spans lines or holds a command substitution or backtick.
 pub fn shell_text(command: &str) -> String {
   let without_heredocs = if command.contains("<<") { mask_heredocs(command) } else { command.to_string() };
   let unwrapped = if without_heredocs.contains("-c") {
@@ -29,6 +34,9 @@ pub fn shell_text(command: &str) -> String {
   } else {
     without_heredocs
   };
+  // The paths go in before the quotes are reduced, because the reduction drops a quoted pattern that holds a space, and
+  // a search's operands are counted from the pattern.
+  let unwrapped = with_cwd_paths(&unwrapped);
   if !unwrapped.contains('"') && !unwrapped.contains('\'') {
     return unwrapped;
   }
@@ -37,6 +45,8 @@ pub fn shell_text(command: &str) -> String {
       let span = captures.get(0).expect("group 0 is the whole match").as_str();
       if span.starts_with('"') {
         neutralize_double_quoted(span)
+      } else if captures.get(1).is_some_and(|argument| argument.as_str().contains(['<', '>'])) {
+        span.to_string()
       } else {
         captures.get(1).map_or_else(String::new, |argument| argument.as_str().to_string())
       }
@@ -49,6 +59,35 @@ fn neutralize_double_quoted(span: &str) -> String {
     return span.to_string();
   }
   span.replace(['|', ';', '&'], &QUOTED_SEPARATOR.to_string())
+}
+
+/// A redirection: an optional file descriptor, an operator, and the word it writes to or reads from.
+const REDIRECTION: &str =
+  concat!(r"(?:(?:^|\s)\d+)?(?:&>>|&>|>>|>&|>\||>|<>|<&|<<<?|<)", r#"[ \t]*(?:"[^"\n]*"|[^\s;&|()<>"]+)?"#,);
+
+/// The command with each redirection removed, target and all, and each one replaced by a space. A redirection is not
+/// an argument of the search it rides on, and its `&` would cut the search at a separator. A quoted span or an escaped
+/// character is kept as written, where a `<` or `>` is text. A double-quoted span with a command substitution or a
+/// backtick has its redirections removed.
+pub fn without_redirections(shell: &str) -> String {
+  if !shell.contains(['<', '>']) {
+    return shell.to_string();
+  }
+  quoted_or_redirection_pattern()
+    .replace_all(shell, |captures: &Captures<'_>| {
+      let whole = captures.get(0).expect("group 0 is the whole match").as_str();
+      if whole.starts_with(['\'', '\\']) {
+        return whole.to_string();
+      }
+      if !whole.starts_with('"') {
+        return " ".to_string();
+      }
+      if whole.contains('`') || whole.contains("$(") {
+        return redirection_pattern().replace_all(whole, " ").into_owned();
+      }
+      whole.to_string()
+    })
+    .into_owned()
 }
 
 /// The command with each relative path word replaced by the absolute path it names. A word resolves against the hook's
@@ -112,9 +151,10 @@ pub(super) fn needs_path_resolution(shell: &str) -> bool {
   })
 }
 
-/// A word without its quotes, resolved against the current directory, or `None` when the word names no path.
+/// A word without its quotes, resolved against the current directory, or `None` when the word names no path. A word
+/// that is only quotes names no path: a quoted `<` or `>` splits its argument into such words.
 fn resolve_word(bare: &str, current: &str, store_root: &Regex) -> Option<String> {
-  if bare.starts_with(['-', '?', '[', '!']) || bare.contains('=') || bare.contains("://") {
+  if bare.is_empty() || bare.starts_with(['-', '?', '[', '!']) || bare.contains('=') || bare.contains("://") {
     return None;
   }
   if bare.starts_with('*') && !bare.starts_with("*/") {
@@ -162,11 +202,6 @@ fn normalize_path(path: &str) -> String {
   } else {
     format!("{head}/{joined}")
   }
-}
-
-/// A word with its quote characters removed: the text it means as a bare argument.
-pub fn strip_quotes(word: &str) -> String {
-  word.chars().filter(|character| !matches!(character, '"' | '\'')).collect()
 }
 
 /// The shell words of a text, as byte spans.
@@ -250,6 +285,22 @@ fn bash_c_pattern() -> &'static Regex {
   PATTERN.get_or_init(|| {
     Regex::new(r#"\b(?:bash|sh|zsh)\s+-[lc]*c\s+(?:'([^'\n]*)'|"((?:[^"\\\n]|\\.)*)")"#)
       .expect("bash -c pattern is valid")
+  })
+}
+
+/// A redirection with its target, wherever it stands.
+fn redirection_pattern() -> &'static Regex {
+  static PATTERN: OnceLock<Regex> = OnceLock::new();
+  PATTERN.get_or_init(|| Regex::new(REDIRECTION).expect("redirection pattern is valid"))
+}
+
+/// A double-quoted or single-quoted span, an escaped character, or a redirection. The span and the escape are tried
+/// first, so a `>` inside quotes or after a backslash is not a redirection.
+fn quoted_or_redirection_pattern() -> &'static Regex {
+  static PATTERN: OnceLock<Regex> = OnceLock::new();
+  PATTERN.get_or_init(|| {
+    Regex::new(&format!(r#"(?s)"(?:[^"\\]|\\.)*"|'[^']*'|\\.|{REDIRECTION}"#))
+      .expect("quoted-or-redirection pattern is valid")
   })
 }
 

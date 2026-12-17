@@ -374,8 +374,10 @@ async fn serve(fake: Arc<Fake>) {
 /// The one-shot path behind the `run` subcommand: records the one-shot's environment, prints the scripted lines, and
 /// exits with the scripted status.
 fn run_once(settings: &Settings) {
-  let data_home =
-    PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("a one-shot sets XDG_DATA_HOME"));
+  let data_home = PathBuf::from(
+    std::env::var_os(charliebot_core::paths::XDG_DATA_HOME_ENV)
+      .expect("a one-shot sets XDG_DATA_HOME"),
+  );
   fs::create_dir_all(data_home.join("opencode/shell")).expect("the shell directory is created");
   let args: Vec<String> = std::env::args().skip(2).collect();
   let prompt_file = args

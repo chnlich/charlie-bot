@@ -25,6 +25,10 @@ pub const VENV_DIR_NAME: &str = ".venv";
 /// backends read or set it in a child's environment map.
 pub const HOME_ENV: &str = "HOME";
 
+/// The environment variable that names a process's XDG data directory. The Devin backend reads it to find its session
+/// store, and the OpenCode backend sets it on each OpenCode process it starts.
+pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
+
 /// The `HOME` variable as a path, or `None` when it is unset. Each caller decides what a missing `HOME` means.
 pub fn process_home() -> Option<OsString> {
   std::env::var_os(HOME_ENV)

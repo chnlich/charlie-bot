@@ -15,6 +15,7 @@ use crate::drivers::opencode::protocol::{self, error_text};
 use crate::drivers::opencode::server::OpenCodeHost;
 use charliebot_agents::transport::spawn::{SpawnSpec, spawn_one_shot};
 use charliebot_core::home;
+use charliebot_core::paths;
 use charliebot_core::proc_status;
 use charliebot_core::str_methods;
 use nix::sys::signal::Signal;
@@ -63,7 +64,7 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
   let mut env = base_env;
   env.extend(host.extra_env.clone());
   env.insert(
-    protocol::XDG_DATA_HOME_VAR.to_string(),
+    paths::XDG_DATA_HOME_ENV.to_string(),
     root.path().join(home::OPENCODE_XDG_DATA_DIR_NAME).display().to_string(),
   );
   env.insert(

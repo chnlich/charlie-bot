@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
+use charliebot_core::paths;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
@@ -758,7 +759,7 @@ fn server_env_drops_the_run_identity_and_points_xdg_at_the_store() {
   let result = harness.server.server_env_from(env, "pw").unwrap();
   assert!(!result.contains_key("CHARLIEBOT_RUN_TOKEN"));
   assert!(!result.contains_key("CHARLIEBOT_SESSION_ID"));
-  assert_eq!(result[protocol::XDG_DATA_HOME_VAR], harness.host.data_dir().display().to_string());
+  assert_eq!(result[paths::XDG_DATA_HOME_ENV], harness.host.data_dir().display().to_string());
   assert_eq!(result[protocol::XDG_STATE_HOME_VAR], harness.host.state_dir().display().to_string());
   assert_eq!(result[protocol::XDG_CACHE_HOME_VAR], harness.host.cache_dir().display().to_string());
   assert_eq!(result["OPENCODE_SERVER_PASSWORD"], "pw");

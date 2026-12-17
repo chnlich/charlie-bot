@@ -523,7 +523,7 @@ impl OpenCodeServer {
     env.remove(RUN_TOKEN_ENV);
     env.remove(SESSION_ID_ENV);
     env.extend(self.pool()?.host.extra_env.clone());
-    env.insert(protocol::XDG_DATA_HOME_VAR.to_string(), host.data_dir().display().to_string());
+    env.insert(paths::XDG_DATA_HOME_ENV.to_string(), host.data_dir().display().to_string());
     env.insert(protocol::XDG_STATE_HOME_VAR.to_string(), host.state_dir().display().to_string());
     env.insert(protocol::XDG_CACHE_HOME_VAR.to_string(), host.cache_dir().display().to_string());
     env.insert("OPENCODE_SERVER_PASSWORD".to_string(), password.to_string());

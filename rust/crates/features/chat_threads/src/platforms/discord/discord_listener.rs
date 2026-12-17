@@ -29,7 +29,9 @@ use tokio::time::Instant;
 
 use crate::platforms::discord::api_base::api_base_of;
 use crate::platforms::discord::config::DiscordConfig;
-use crate::platforms::discord::discord_client::{DiscordClient, Message, is_not_found, nonce_of};
+use crate::platforms::discord::discord_client::{
+  DiscordClient, Message, User, is_not_found, nonce_of,
+};
 use crate::platforms::discord::listener_intake::{self, thread_message};
 use crate::platforms::discord::metadata::DiscordOrigin;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
@@ -260,6 +262,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
           .await?
           .into_iter()
           .map(|message| ThreadMessage {
+            author_name: Some(listener_intake::display_name(&message.author)),
             id: message.id,
             user: Some(message.author.id),
             text: message.content.unwrap_or_default(),
@@ -499,6 +502,20 @@ pub async fn handle_message_create(
   });
   let content =
     thread_entry::summon_content(&DISCORD, message.get("content").and_then(Value::as_str));
+  let author: User = serde_json::from_value(
+    message.get("author").context("a Discord mention carries no author")?.clone(),
+  )?;
+  let sender = adapter
+    .sender_label(&ThreadMessage {
+      id: message_id.to_string(),
+      user: author_id.map(str::to_string),
+      text: String::new(),
+      created_at: None,
+      metadata: None,
+      bot_id: None,
+      author_name: Some(listener_intake::display_name(&author)),
+    })
+    .await?;
   Ok(Some(
     thread_entry::accept_summon(
       &adapter,
@@ -510,6 +527,7 @@ pub async fn handle_message_create(
         block: &block,
         content: &content,
         user: author_id,
+        sender: &sender,
         // The eligibility check above admits only an allowed author, so the summoner is the operator.
         role: SenderRole::Operator,
       },

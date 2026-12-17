@@ -4,7 +4,8 @@
 //! expires. Neither the token nor the secret reaches an error message: a failed call names its method, path, HTTP
 //! status, Feishu's code and Feishu's message.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -24,6 +25,7 @@ const BOT_INFO_PATH: &str = "/open-apis/bot/v3/info";
 pub const BOT_CAPABILITY_CODE: i64 = 11205;
 const MESSAGES_PATH: &str = "/open-apis/im/v1/messages";
 const CHATS_PATH: &str = "/open-apis/im/v1/chats";
+const CONTACT_USERS_PATH: &str = "/open-apis/contact/v3/users";
 /// A tenant token is replaced this long before Feishu says it expires.
 const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(30 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,6 +66,8 @@ pub struct FeishuClient {
   base_url: String,
   app_id: String,
   app_secret: String,
+  /// The names read so far, by open id. Clones share it, so one person's name is read once.
+  user_names: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// What one answer's body holds, as its `Content-Type` announces it: JSON for an Open API answer, and the file's
@@ -89,7 +93,13 @@ impl FeishuClient {
     app_id: impl Into<String>,
     app_secret: impl Into<String>,
   ) -> Self {
-    Self { http, base_url: base_url.into(), app_id: app_id.into(), app_secret: app_secret.into() }
+    Self {
+      http,
+      base_url: base_url.into(),
+      app_id: app_id.into(),
+      app_secret: app_secret.into(),
+      user_names: Arc::new(Mutex::new(HashMap::new())),
+    }
   }
 
   /// The app's tenant token, minted once and reused until it nears expiry.
@@ -277,6 +287,29 @@ impl FeishuClient {
   /// One group's chat object (`GET /open-apis/im/v1/chats/:chat_id`): its name and tenant key.
   pub async fn chat(&self, chat_id: &str) -> anyhow::Result<Value> {
     self.call(Method::GET, &format!("{CHATS_PATH}/{}", path_segment(chat_id)?), &[], None).await
+  }
+
+  /// The name one person goes by, read by open id (`GET /open-apis/contact/v3/users/:id`). The app holds the contact
+  /// read scope for it; the answer's `user.name` is the name, and None when the answer names none. A name read once is
+  /// kept, so a later read of the same person makes no call; an answer with no name is not kept.
+  pub async fn user_name(&self, open_id: &str) -> anyhow::Result<Option<String>> {
+    let cached = self.user_names.lock().await.get(open_id).cloned();
+    if cached.is_some() {
+      return Ok(cached);
+    }
+    let data = self
+      .call(
+        Method::GET,
+        &format!("{CONTACT_USERS_PATH}/{}", path_segment(open_id)?),
+        &[("user_id_type", "open_id".to_string())],
+        None,
+      )
+      .await?;
+    let name = data["user"]["name"].as_str().filter(|name| !name.is_empty()).map(str::to_string);
+    if let Some(name) = &name {
+      self.user_names.lock().await.insert(open_id.to_string(), name.clone());
+    }
+    Ok(name)
   }
 
   /// One message by id (`GET /open-apis/im/v1/messages/:id`), the first of its items.

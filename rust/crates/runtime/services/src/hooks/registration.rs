@@ -656,6 +656,16 @@ impl RuntimeHooks {
     (!preambles.is_empty()).then(|| preambles.join("\n"))
   }
 
+  /// The writer's opener of an agent message input, or `None` when no contribution names one. Two contributions that
+  /// name the writer of one input fail the call.
+  pub fn agent_message_source(&self, meta: &SessionMetadata, input_event: &Value) -> anyhow::Result<Option<String>> {
+    let mut sources =
+      self.turn_contributions.values().filter_map(|contribution| contribution.agent_message_source(meta, input_event));
+    let source = sources.next();
+    anyhow::ensure!(sources.next().is_none(), "two turn contributions name the writer of one agent message");
+    Ok(source)
+  }
+
   /// The status Goal text of `meta`, or `None` when it stores none. One contribution owns the status, so two that
   /// answer fail the call. A contribution that cannot read the status fails the call too.
   pub fn status_goal(&self, meta: &SessionMetadata) -> anyhow::Result<Option<String>> {

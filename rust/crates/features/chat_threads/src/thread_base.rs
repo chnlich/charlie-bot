@@ -66,6 +66,8 @@ pub struct ThreadPlatform {
   pub id_label: &'static str,
   /// The summon-block key of the mention message. A block without it carries no ack to clear.
   pub mention_key: &'static str,
+  /// The form that mentions a user by id in the platform's text (Slack `<@U1>`, Feishu `<at user_id="ou_1"></at>`).
+  pub mention_form: fn(&str) -> String,
   /// The summon-block keys a failed turn copies to its recovery nudge.
   pub block_keys: &'static [&'static str],
   /// The whole summon input: one fixed line naming the platform and the event.
@@ -134,16 +136,22 @@ pub trait ThreadAdapter: Send + Sync {
     Box::pin(async { Ok(false) })
   }
 
-  /// The label that names the person or bot that wrote `message`, as a listener arrival carries it: the display name
-  /// the platform gives it, else its id. The default labels the sender by id.
+  /// The label that names the person or bot that wrote `message`, as a listener arrival carries it: the display name the
+  /// message carries (`author_name`), else its user id, else its bot id. A platform whose message carries no name
+  /// overrides this with its lookup.
   fn sender_label<'a>(
     &'a self,
     message: &'a ThreadMessage,
   ) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
     Box::pin(async move {
-      message.user.clone().or_else(|| message.bot_id.clone()).ok_or_else(|| {
-        ThreadReplyError::failure(format!("the {} message names no sender", self.platform().name))
-      })
+      message
+        .author_name
+        .clone()
+        .or_else(|| message.user.clone())
+        .or_else(|| message.bot_id.clone())
+        .ok_or_else(|| {
+          ThreadReplyError::failure(format!("the {} message names no sender", self.platform().name))
+        })
     })
   }
 

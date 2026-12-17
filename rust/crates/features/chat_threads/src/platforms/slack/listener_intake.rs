@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 
 use crate::platforms::slack::colleague::notify_handler_failure;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
-use crate::platforms::slack::slack_client::{CHANNEL, SlackClient, TEXT, THREAD_TS, USER};
+use crate::platforms::slack::slack_client::{
+  CHANNEL, SlackClient, TEXT, THREAD_TS, USER, bot_name,
+};
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::platforms::slack::thread_contract::SLACK;
 
@@ -40,6 +42,7 @@ pub(crate) fn is_new_message(event: &Value) -> bool {
 /// The message as the listener sees it: its id is its ts.
 fn thread_message(event: &Value) -> Result<ThreadMessage, ThreadReplyError> {
   Ok(ThreadMessage {
+    author_name: bot_name(event),
     id: required_text(event, "ts")?.to_string(),
     user: event.get(USER).and_then(Value::as_str).map(str::to_string),
     text: event.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),

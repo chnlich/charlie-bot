@@ -70,13 +70,17 @@ pub fn compose_input_prompt(
           .filter(|name| !name.is_empty())
           .or_else(|| event.get(event_types::FROM_SESSION).and_then(CompactValue::as_str).filter(|id| !id.is_empty()))
           .unwrap_or("unknown");
+        let opener = match features.hooks.agent_message_source(meta, &value)? {
+          Some(opener) => opener,
+          None => format!("Message from session {source}"),
+        };
         let body = match features.hooks.input_preamble(meta, &value) {
           Some(preamble) => format!("{preamble}\n{body}"),
           None => body,
         };
         match deferred_delivery::delivery_note(event) {
-          Some(note) => format!("[Message from session {source}, {note}] {body}"),
-          None => format!("[Message from session {source}] {body}"),
+          Some(note) => format!("[{opener}, {note}] {body}"),
+          None => format!("[{opener}] {body}"),
         }
       }
       event_types::SCHEDULED_TRIGGER => format!("[Scheduled trigger] {body}"),

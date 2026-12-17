@@ -19,7 +19,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::driver::ChannelDriver;
-use crate::listener::sender_role;
+use crate::listener::{sender_opener, sender_role};
 use crate::reply_event::reply_line;
 use crate::thread_entry::{self, THREAD_REPLY_ENTRY, thread_reply_contract, thread_reply_segment};
 
@@ -61,6 +61,11 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
   /// The line that states a summons' sender role to the turn: the role intake decided, from the platform block.
   fn input_preamble(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {
     sender_role::role_line(input_event, D::platform().name)
+  }
+
+  /// The opener that names the platform message's writer, in place of the session framing.
+  fn agent_message_source(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {
+    sender_opener::opener(input_event, D::platform())
   }
 
   fn applies_to_turn(

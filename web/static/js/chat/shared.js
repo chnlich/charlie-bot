@@ -310,6 +310,23 @@ function inboundUpdateLabel(msg, platform) {
   return 'Channel update';
 }
 
+// The writer of an inbound platform message: the name its listener stored in from_session_name. A summon stored before
+// writers' names were kept holds the platform's label there, so it shows the id its block holds instead.
+function inboundWriterOf(msg, platform) {
+  const stored = msg.from_session_name ?? '';
+  if (stored !== platformLabel(platform)) return stored;
+  const block = msg[platform];
+  return block.sender_user_id ?? block.bot_id ?? '';
+}
+
+// The writer's name before the arrival label, escaped; a message with no writer shows no name.
+function inboundWriterHtml(msg, platform) {
+  const writer = inboundWriterOf(msg, platform);
+  if (writer === '') return '';
+  return '<span class="font-semibold text-slate-200">' + escapeHtml(writer)
+    + '</span><span class="text-slate-500">&middot;</span>';
+}
+
 function isRenderedMessage(msg) {
   const id = messageRenderId(msg);
   if (!id) return false;
@@ -390,6 +407,7 @@ const CHAT_ONLY = {
   threadReplyOf,
   summonPlatformOf,
   inboundUpdateLabel,
+  inboundWriterHtml,
   disclosureIcon,
   escapeJsSingleQuoted,
   messageIdentityAttrs,

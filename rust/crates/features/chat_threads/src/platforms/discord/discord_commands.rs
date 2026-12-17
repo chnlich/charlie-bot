@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::listener::arrival;
 use crate::listener::reply_list;
-use crate::platforms::discord::listener_intake::thread_message;
+use crate::platforms::discord::listener_intake::{display_name, thread_message};
 use crate::thread_base::ThreadAdapter;
 use crate::thread_entry::{self, IdOrdering, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
@@ -37,7 +37,7 @@ fn message_view(
   json!({
     (thread_read::ID): message.id,
     (thread_read::AUTHOR_ID): message.author.id,
-    "author": message.author.global_name.as_deref().filter(|name| !name.is_empty()).unwrap_or(message.author.username.as_str()),
+    "author": display_name(&message.author),
     (thread_read::PERSON): allowed_users.get(&message.author.id),
     (thread_read::TIMESTAMP): message.timestamp,
     (thread_read::CONTENT): message.content.as_deref().unwrap_or_default(),

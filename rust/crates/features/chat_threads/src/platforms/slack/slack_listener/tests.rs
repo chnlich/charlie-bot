@@ -482,6 +482,7 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
     messages,
     [
       ThreadMessage {
+        author_name: None,
         id: "1700000000.000200".to_string(),
         user: Some("U_ALLOWED".to_string()),
         text: "hi".to_string(),
@@ -490,6 +491,7 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
         bot_id: None,
       },
       ThreadMessage {
+        author_name: None,
         id: "1700000000.000300".to_string(),
         user: None,
         text: "bot".to_string(),
@@ -498,6 +500,7 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
         bot_id: Some("B_TEST".to_string()),
       },
       ThreadMessage {
+        author_name: None,
         id: "1700000000.000400".to_string(),
         user: Some("U_OTHER".to_string()),
         text: "lurker".to_string(),

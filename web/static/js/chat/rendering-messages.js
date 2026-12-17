@@ -1,6 +1,7 @@
 (function() {
   const Chat = globalThis.Chat;
   const inboundUpdateLabel = Chat.inboundUpdateLabel;
+  const inboundWriterHtml = Chat.inboundWriterHtml;
   const {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
@@ -449,7 +450,7 @@ function renderMessage(msg, sessionId) {
   if (summonPlatform) {
     return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-200">'
       + '<div class="flex items-center gap-2 mb-1 text-xs text-slate-400">'
-      + platformBadgeHtml(summonPlatform)
+      + platformBadgeHtml(summonPlatform) + inboundWriterHtml(msg, summonPlatform)
       + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>'
       + '<div class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</div>' + timeDiv() + '</div></div>';
   }

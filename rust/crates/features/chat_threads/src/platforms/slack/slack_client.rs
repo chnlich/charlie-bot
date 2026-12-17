@@ -63,6 +63,8 @@ pub struct SlackClient {
   api_base: String,
   bot_token: String,
   app_token: String,
+  // The operator's own token. Only a user's name read (`resolve_user_name`) sends it, and the bot token sends it nothing.
+  user_token: Option<String>,
   channel_name_cache: Mutex<HashMap<String, Option<String>>>,
   user_name_cache: Mutex<HashMap<String, String>>,
   bot_identity: OnceCell<Value>,
@@ -78,6 +80,11 @@ impl SlackClient {
     )
     .map(CredentialValue::value_str)
     .unwrap_or_default();
+    let user_token = crate::platforms::slack::config::credential_value(
+      &credentials,
+      crate::platforms::slack::config::USER_TOKEN_FIELD,
+    )
+    .map(CredentialValue::value_str);
     let api_base = features
       .hooks
       .api_base_override(crate::platforms::slack::config::NAME)
@@ -87,6 +94,7 @@ impl SlackClient {
       http_client::client(&Settings::from_env())?,
       crate::platforms::slack::config::require_credential(&credentials, BOT_TOKEN_FIELD)?,
       app_token,
+      user_token,
       api_base,
     ))
   }
@@ -95,6 +103,7 @@ impl SlackClient {
     http: Client,
     bot_token: String,
     app_token: String,
+    user_token: Option<String>,
     api_base: String,
   ) -> Self {
     Self {
@@ -102,6 +111,7 @@ impl SlackClient {
       api_base,
       bot_token,
       app_token,
+      user_token,
       channel_name_cache: Mutex::new(HashMap::new()),
       user_name_cache: Mutex::new(HashMap::new()),
       bot_identity: OnceCell::new(),
@@ -436,7 +446,11 @@ impl SlackClient {
   async fn resolve_user_name(&self, user_id: &str) -> Result<Option<String>> {
     let mut url = Url::parse(&format!("{}{USERS_INFO}", self.api_base))?;
     url.query_pairs_mut().append_pair(USER, user_id);
-    let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+    // A configured user token reads the name, since a bot token often lacks `users:read`. An empty one is absent,
+    // and then the bot reads it.
+    let token =
+      self.user_token.as_deref().filter(|token| !token.is_empty()).unwrap_or(&self.bot_token);
+    let response = self.request_url(Method::GET, url.as_str(), token).send().await?;
     let payload = response_json(response).await?;
     if !payload.get("ok").is_some_and(text_repr::is_truthy) {
       tracing::warn!(event = "slack_user_name_unresolved", user = user_id, error = ?payload.get("error"));
@@ -575,6 +589,18 @@ pub(crate) enum MemberCheck {
   MissingMpimScope,
 }
 
+/// The name that a bot's message carries in its payload: `bot_profile.name`, else `username`. None when the payload
+/// names neither, so the message's sender is its bot id.
+pub(crate) fn bot_name(message: &Value) -> Option<String> {
+  message
+    .get("bot_profile")
+    .and_then(|profile| profile.get("name"))
+    .and_then(Value::as_str)
+    .filter(|name| !name.is_empty())
+    .or_else(|| message.get("username").and_then(Value::as_str).filter(|name| !name.is_empty()))
+    .map(str::to_string)
+}
+
 /// The member list of a `conversations.members` page. A page without one is an error.
 fn page_members(payload: &Value) -> Result<&[Value]> {
   payload
@@ -642,7 +668,30 @@ async fn response_json(response: Response) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+  use super::SlackClient;
   use crate::platforms::slack::test_support::FakeApi;
+
+  #[tokio::test]
+  async fn an_empty_user_token_reads_the_name_with_the_bot_token() {
+    let api = FakeApi::start(&[]).await;
+    api.set_user_display_name("U_DANA", "Dana Park");
+    let http = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings {
+      https_proxy: None,
+      no_proxy: Some("127.0.0.1,localhost".to_string()),
+      cert_file: None,
+    })
+    .expect("the local Slack test HTTP client builds");
+    let client = SlackClient::with_client(
+      http,
+      "synthetic-bot".to_string(),
+      "synthetic-app".to_string(),
+      Some(String::new()),
+      api.endpoint.clone(),
+    );
+    // The fake answers `missing_scope` to the bot token and a name to any other token. An empty user token read as
+    // present would send an empty bearer and get the name; read as absent, the bot token gets the id back.
+    assert_eq!(client.get_user_name("U_DANA").await, "U_DANA");
+  }
 
   #[tokio::test]
   async fn post_dm_sends_chat_post_message_with_channel_and_text() {

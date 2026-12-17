@@ -317,6 +317,7 @@ mod tests {
       http,
       "synthetic-bot".to_string(),
       "synthetic-app".to_string(),
+      None,
       format!("http://{address}/api/"),
     );
     let home = Home::new();

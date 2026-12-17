@@ -16,6 +16,7 @@ impl OriginShape for SlackShape {
 
 /// The Slack platform as the shared contract reads it.
 pub const SLACK: ThreadPlatform = ThreadPlatform {
+  mention_form: slack_mention,
   name: "slack",
   display_name: "Slack",
   reply_event_type: crate::platforms::slack::event_types::SLACK_REPLY,
@@ -77,4 +78,9 @@ fn reply_rules() -> String {
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 slack 技能读\
      （conversations.replies）。"
   )
+}
+
+/// The form that mentions the user `user_id` in the platform's text.
+fn slack_mention(user_id: &str) -> String {
+  format!("<@{user_id}>")
 }

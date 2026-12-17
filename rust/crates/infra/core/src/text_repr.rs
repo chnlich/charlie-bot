@@ -280,6 +280,15 @@ fn repr_escape(c: char) -> String {
   }
 }
 
+/// Text a person chose (a display name), as one line the prompt can carry: every run of whitespace, line breaks included,
+/// becomes one space, and each square bracket becomes a space, so the text cannot close a bracketed framing or open a
+/// bracketed line of its own. The text keeps its other characters.
+pub fn one_line_text(text: &str) -> String {
+  let bracketless: String =
+    text.chars().map(|c| if c == '[' || c == ']' { ' ' } else { c }).collect();
+  bracketless.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The truth value of a loaded JSON value: `None`, `False`, `0`, `""` and the empty containers are false,
 /// and every other value is true.
 pub fn is_truthy(value: &Value) -> bool {

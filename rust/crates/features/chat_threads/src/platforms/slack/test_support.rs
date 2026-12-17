@@ -240,6 +240,7 @@ impl FakeApi {
       http,
       "synthetic-bot".to_string(),
       "synthetic-app".to_string(),
+      Some("synthetic-user".to_string()),
       api_base.clone(),
     ));
     state.socket_url.lock().expect("socket url slot is never poisoned").replace(socket_url);
@@ -267,7 +268,7 @@ impl FakeApi {
     *self.state.thread_messages.lock().expect("the fake thread is never poisoned") = messages;
   }
 
-  /// The display name `users.info` answers for `user`; a user with none is answered `user_not_found`.
+  /// The display name the user token's `users.info` answers for `user`; a user with none is answered `user_not_found`.
   pub(crate) fn set_user_display_name(&self, user: &str, name: &str) {
     self
       .state
@@ -653,11 +654,18 @@ async fn channel_info(
   Json(json!({"ok": true, "channel": {"id": query.get("channel"), "name": "synthetic-room"}}))
 }
 
+/// `users.info` as the workspace answers it: the bot token lacks `users:read` (`missing_scope`), and the operator's user
+/// token reads the names the fake holds.
 async fn user_info(
   State(state): State<Arc<FakeState>>,
+  headers: HeaderMap,
   Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/users.info", json!(query));
+  let bearer = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+  if bearer == Some("Bearer synthetic-bot") {
+    return Json(json!({"ok": false, "error": "missing_scope"}));
+  }
   let user = query.get("user").cloned().unwrap_or_default();
   let name =
     state.user_names.lock().expect("the fake user names are never poisoned").get(&user).cloned();

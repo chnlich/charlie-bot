@@ -529,6 +529,41 @@ test('an inbound platform message is labelled by its arrival: a mention, channel
   assert.match(label(earlier), /<span>Channel update<\/span>/);
 });
 
+// An inbound platform message shows its writer's name between the platform badge and the arrival label, for a person, the
+// operator and a bot alike. The name is escaped. A summon stored before writers' names were kept holds the platform's
+// label as its stored name, so it shows the id its block holds.
+test('an inbound platform message shows its writer between the platform badge and the arrival label', () => {
+  const rig = forYouRig([]);
+  const card = (msg) => rig.context.renderMessage(msg, 'sess-fy');
+  const thread = {channel_id: 'C1', place: 'C1.5', listener_arrival: 'thread'};
+
+  const person = card(eMsg('agent_message', 'p1', 'Can we add this to the readme?',
+      {from_session_name: 'Dana Park', slack: {...thread, sender_user_id: 'U1', sender_role: 'other'}}));
+  const badgeAt = person.indexOf('>Slack</span>');
+  const nameAt = person.indexOf('Dana Park');
+  const labelAt = person.indexOf('Thread update');
+  assert.ok(badgeAt >= 0 && badgeAt < nameAt && nameAt < labelAt, person);
+
+  const operator = card(eMsg('agent_message', 'o1', 'Please check the run.',
+      {from_session_name: 'Alex Morgan', slack: {channel_id: 'C1', place: 'C1', listener_arrival: 'mention',
+        sender_user_id: 'U0', sender_role: 'operator'}}));
+  assert.match(operator, /Alex Morgan/, 'the operator\'s own message shows the operator\'s name');
+
+  const bot = card(eMsg('agent_message', 'b1', 'Build passed.',
+      {from_session_name: 'Build Bot', slack: {channel_id: 'C1', place: 'C1', listener_arrival: 'channel',
+        bot_id: 'B1', sender_role: 'bot'}}));
+  assert.match(bot, /Build Bot/, 'a bot\'s post shows the bot\'s name');
+
+  const hostile = card(eMsg('agent_message', 'h1', 'hello',
+      {from_session_name: '<img src=x onerror="alert(1)">', slack: {...thread, sender_user_id: 'U1'}}));
+  assert.doesNotMatch(hostile, /<img src=x/, 'a name is escaped, never markup');
+  assert.match(hostile, /&lt;img src=x/);
+
+  const legacy = card(eMsg('agent_message', 'l1', 'What drives the LIST traffic?',
+      {from_session_name: 'Slack', slack: {channel_id: 'C1', thread_ts: '1.5', sender_user_id: 'U1'}}));
+  assert.match(legacy, /U1/, 'a summon stored before writers\' names were kept shows its id');
+});
+
 // A thread-bound manager's bootstrap head carries its thread rows before the first screen, and the same rows arriving as
 // live updates show in For you too. The rule's thread entry decides both, so the two paths show the same rows, and the
 // nudge that a live update carries stays out of both.

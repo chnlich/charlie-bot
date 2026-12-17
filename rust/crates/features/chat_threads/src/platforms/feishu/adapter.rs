@@ -232,6 +232,7 @@ pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
   };
   let is_user = sender_type == "user";
   Ok(ThreadMessage {
+    author_name: None,
     id: composite_id(&create_time, &message_id),
     user: is_user.then(|| sender_id.clone()),
     text,
@@ -264,6 +265,31 @@ impl ThreadAdapter for FeishuThreadAdapter {
   fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
     let message_id = message_id_of(&message.id).map_err(ThreadReplyError::failure)?;
     own_post::posted_session(&self.bot.handles.features, &FEISHU, message_id)
+  }
+
+  /// A person's name from the contact read; the open id when the read fails or the person has no name. A bot's post
+  /// names the bot's app id, since the contact read does not name an app.
+  fn sender_label<'a>(
+    &'a self,
+    message: &'a ThreadMessage,
+  ) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
+    Box::pin(async move {
+      match (message.user.as_deref(), message.bot_id.as_deref()) {
+        (Some(open_id), _) => {
+          let client = self.client().await.map_err(ThreadReplyError::failure)?;
+          match client.user_name(open_id).await {
+            Ok(Some(name)) => Ok(name),
+            Ok(None) => Ok(open_id.to_string()),
+            Err(error) => {
+              tracing::warn!(event = "feishu_user_name_unresolved", user = open_id, error = %error);
+              Ok(open_id.to_string())
+            }
+          }
+        }
+        (None, Some(app_id)) => Ok(app_id.to_string()),
+        (None, None) => Err(ThreadReplyError::failure("the Feishu message names no sender")),
+      }
+    })
   }
 
   fn post<'a>(
@@ -540,6 +566,17 @@ pub async fn accept_summon(
   });
   let label = format!("{SESSION_LABEL}{}", message.chat_id);
   let content = thread_entry::summon_content(&FEISHU, message.text.as_deref());
+  let sender = adapter
+    .sender_label(&ThreadMessage {
+      id: composite_id(&message.create_time, &message.message_id),
+      user: Some(message.sender_id.clone()),
+      text: String::new(),
+      created_at: None,
+      metadata: None,
+      bot_id: None,
+      author_name: None,
+    })
+    .await?;
   let accepted = thread_entry::accept_summon(
     adapter,
     handles,
@@ -550,6 +587,7 @@ pub async fn accept_summon(
       block: &block,
       content: &content,
       user: Some(message.sender_id.as_str()),
+      sender: &sender,
       role: SenderRole::of(false, owners::is_operator(features, &message.sender_id)?),
     },
   )
@@ -562,7 +600,7 @@ mod tests {
   use super::*;
   use crate::platforms::feishu::event::Inbound;
   use crate::platforms::feishu::listener_intake::route_inbound;
-  use crate::platforms::feishu::test_support::{Answer, Home, serve};
+  use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
   use charliebot_compat::http_client;
   use charliebot_tasks::archive_scanner;
   use charliebot_tasks::session_archive;
@@ -635,6 +673,86 @@ mod tests {
       requests.iter().all(|request| !request.target.contains("/reply")),
       "no reply was posted"
     );
+  }
+
+  /// The adapter of the app `app_id`, whose Open API is `stub`.
+  fn name_adapter(home: &Home, stub: &Stub, app_id: &str) -> FeishuThreadAdapter {
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let client = FeishuClient::new(http, stub.base_url.clone(), app_id, "synthetic-secret");
+    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
+    FeishuThreadAdapter::with_client(bot, client)
+  }
+
+  /// A message one person wrote, as the thread reads it: the person's open id, and no bot id.
+  fn person_message(open_id: &str) -> ThreadMessage {
+    ThreadMessage {
+      id: "om_person".to_string(),
+      user: Some(open_id.to_string()),
+      text: "hello".to_string(),
+      created_at: None,
+      metadata: None,
+      bot_id: None,
+      author_name: None,
+    }
+  }
+
+  #[tokio::test]
+  async fn a_feishu_person_is_labeled_by_their_contact_name_read_once() {
+    let stub =
+      serve(|_| Answer::json(json!({"code": 0, "data": {"user": {"name": "Synthetic Person"}}})))
+        .await;
+    let home = Home::new();
+    let adapter = name_adapter(&home, &stub, "cli_name_once");
+    let first = adapter.sender_label(&person_message("ou_synthetic_person")).await.unwrap();
+    let second = adapter.sender_label(&person_message("ou_synthetic_person")).await.unwrap();
+    assert_eq!((first.as_str(), second.as_str()), ("Synthetic Person", "Synthetic Person"));
+    let requests = stub.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "a second label of the same person reads no name again");
+    assert!(
+      requests[0].target.starts_with("/open-apis/contact/v3/users/ou_synthetic_person"),
+      "the name is read by the person's open id: {}",
+      requests[0].target
+    );
+  }
+
+  #[tokio::test]
+  async fn a_feishu_person_whose_contact_answer_names_none_is_labeled_by_id() {
+    let stub = serve(|_| Answer::json(json!({"code": 0, "data": {"user": {}}}))).await;
+    let home = Home::new();
+    let adapter = name_adapter(&home, &stub, "cli_name_none");
+    let label = adapter.sender_label(&person_message("ou_unnamed_person")).await.unwrap();
+    assert_eq!(label, "ou_unnamed_person");
+  }
+
+  #[tokio::test]
+  async fn a_feishu_person_whose_contact_read_fails_is_labeled_by_id() {
+    let stub =
+      serve(|_| Answer::json(json!({"code": 99991672, "msg": "no contact read scope"}))).await;
+    let home = Home::new();
+    let adapter = name_adapter(&home, &stub, "cli_name_failed");
+    let label = adapter.sender_label(&person_message("ou_failed_person")).await.unwrap();
+    assert_eq!(label, "ou_failed_person", "a failed name read leaves the id as the label");
+  }
+
+  #[tokio::test]
+  async fn a_feishu_app_post_is_labeled_by_its_app_id_with_no_contact_read() {
+    let stub =
+      serve(|_| Answer::json(json!({"code": 0, "data": {"user": {"name": "Should Not Be Read"}}})))
+        .await;
+    let home = Home::new();
+    let adapter = name_adapter(&home, &stub, "cli_build_app");
+    let app_post = ThreadMessage {
+      id: "om_app_post".to_string(),
+      user: None,
+      text: "bot post".to_string(),
+      created_at: None,
+      metadata: None,
+      bot_id: Some("cli_build_app".to_string()),
+      author_name: None,
+    };
+    assert_eq!(adapter.sender_label(&app_post).await.unwrap(), "cli_build_app");
+    assert!(stub.requests.lock().unwrap().is_empty(), "an app post reads no contact name");
   }
 
   fn thread_item(message_id: &str, create_time: &str, text: &str) -> Value {

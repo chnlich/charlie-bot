@@ -40,6 +40,7 @@ use crate::platforms::feishu::thread_contract::FEISHU;
 /// the text it shows.
 fn gateway_thread_message(message: &Message) -> anyhow::Result<ThreadMessage> {
   Ok(ThreadMessage {
+    author_name: None,
     id: composite_id(&message.create_time, &message.message_id),
     user: (!message.bot).then(|| message.sender_id.clone()),
     text: message.text.clone().unwrap_or_default(),

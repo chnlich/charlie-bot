@@ -47,6 +47,7 @@ const SCOPE: &str = "fakechat_reply_scope.md";
 
 /// The synthetic platform the cases run under. Its ids sort as integers, so "100" sorts above "99".
 const FAKECHAT: ThreadPlatform = ThreadPlatform {
+  mention_form: fake_mention,
   name: "fakechat",
   display_name: "Fakechat",
   reply_event_type: "fakechat_reply",
@@ -70,6 +71,10 @@ const FAKECHAT: ThreadPlatform = ThreadPlatform {
     thread_origin_in_channel: fake_thread_origin_in_channel,
   },
 };
+
+fn fake_mention(user_id: &str) -> String {
+  format!("<{user_id}>")
+}
 
 /// The fake origin's listener file key: `<channel>-<thread>`.
 fn fake_listener_key(origin: &Value) -> Option<String> {
@@ -144,6 +149,7 @@ fn summon<'a>(origin: &'a Value, block: &'a Value) -> Summon<'a> {
     block,
     content: "fakechat summon",
     user: Some("u1"),
+    sender: "Fake Person",
     role: SenderRole::Operator,
   }
 }
@@ -820,6 +826,7 @@ impl FakeAdapter {
     *adapter.thread.lock().expect("the thread lock is never poisoned") = messages
       .iter()
       .map(|(id, text)| ThreadMessage {
+        author_name: None,
         id: id.to_string(),
         user: Some("u".to_string()),
         text: text.to_string(),
@@ -1630,7 +1637,8 @@ async fn errored_thread_turns_keep_the_nudge_then_notice_path() {
   let summon = home
     .append(
       "s1",
-      json!({"type": event_types::AGENT_MESSAGE, "content": FAKECHAT.summon_line,
+      json!({"type": event_types::AGENT_MESSAGE, "from_session_name": "Fake Person",
+             "content": FAKECHAT.summon_line,
              "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1"}}),
     )
     .await;
@@ -1652,6 +1660,10 @@ async fn errored_thread_turns_keep_the_nudge_then_notice_path() {
     .find(|event| event["fakechat"]["nudge_of"] == summon["id"])
     .expect("the failed summon run leaves a nudge");
   assert_eq!(nudge["type"], event_types::AGENT_MESSAGE);
+  assert_eq!(
+    nudge["from_session_name"], "Fakechat",
+    "the nudge is the session's own guidance: it names the platform, not the person who summoned"
+  );
   let nudge_id = nudge["id"].as_str().expect("the nudge has an id").to_string();
   let nudge_started_at = nudge["timestamp"].as_str().expect("the nudge has a timestamp");
   home.launch_run("s1", "failed-nudge-run", &[nudge_id.as_str()], nudge_started_at);
@@ -1839,6 +1851,7 @@ fn thread_100() -> Value {
 /// A message of the fake thread from `user`.
 fn thread_message(id: &str, user: &str) -> ThreadMessage {
   ThreadMessage {
+    author_name: None,
     id: id.to_string(),
     user: Some(user.to_string()),
     text: "text".to_string(),
@@ -1928,6 +1941,7 @@ async fn a_bot_post_the_session_took_after_a_summon_is_judged_like_any_message()
       thread_message("100", "member"),
       thread_message("200", "outsider"),
       ThreadMessage {
+        author_name: None,
         id: "300".to_string(),
         user: None,
         text: "bot post".to_string(),
@@ -2831,7 +2845,7 @@ async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
     .find(|ev| ev["fakechat"] == stored_summon_block())
     .expect("the summon is persisted under the platform's key");
   assert_eq!(summon_event["type"], event_types::AGENT_MESSAGE);
-  assert_eq!(summon_event["from_session_name"], "Fakechat");
+  assert_eq!(summon_event["from_session_name"], "Fake Person");
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
   let (launched_session, pending) = home.launches().remove(0);
   assert_eq!(launched_session, "s1");
@@ -3191,6 +3205,7 @@ fn fake_origin(channel: &str, thread: &str) -> Value {
 /// A stored thread message of the fake platform, for `arrival::store_messages`.
 fn fake_message(id: &str, text: &str) -> ThreadMessage {
   ThreadMessage {
+    author_name: None,
     id: id.to_string(),
     user: Some("u1".to_string()),
     text: text.to_string(),
@@ -3250,6 +3265,7 @@ async fn an_arrival_stores_the_bot_marker_of_a_bot_post_and_no_marker_for_a_pers
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
   let bot = ThreadMessage {
+    author_name: None,
     user: None,
     bot_id: Some("B_ALERT".to_string()),
     ..fake_message("201", "alert")

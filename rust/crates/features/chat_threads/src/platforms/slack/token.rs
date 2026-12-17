@@ -26,7 +26,7 @@ impl TokenKind {
   /// The `slack` section key this kind reads.
   pub fn key(self) -> &'static str {
     match self {
-      TokenKind::User => "user_token",
+      TokenKind::User => config::USER_TOKEN_FIELD,
       TokenKind::Bot => credentials::BOT_TOKEN_FIELD,
     }
   }

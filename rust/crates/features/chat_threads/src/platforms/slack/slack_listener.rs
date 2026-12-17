@@ -7,7 +7,7 @@ use crate::listener::arrival::SENDER_USER_ID;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, SLACK_NAMESPACE};
-use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadReplyError};
+use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadReplyError};
 use anyhow::{Context, Result, bail};
 use charliebot_compat::ws_client::{self, Message, Receiver, Sender, Settings};
 use charliebot_core::text_repr::is_truthy;
@@ -119,6 +119,17 @@ async fn accept_app_mention(
   let role = SenderRole::of(false, is_operator);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(client)));
+  let sender = adapter
+    .sender_label(&ThreadMessage {
+      id: mention_ts.to_string(),
+      user: Some(user.to_string()),
+      text: String::new(),
+      created_at: None,
+      metadata: None,
+      bot_id: None,
+      author_name: None,
+    })
+    .await?;
   let result = thread_entry::accept_summon(
     &adapter,
     handles,
@@ -129,6 +140,7 @@ async fn accept_app_mention(
       block: &block,
       content: &content,
       user: Some(user),
+      sender: &sender,
       role,
     },
   )

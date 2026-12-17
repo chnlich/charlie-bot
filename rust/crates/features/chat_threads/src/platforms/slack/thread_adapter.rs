@@ -18,7 +18,9 @@ use serde_json::{Map, Value, json};
 use crate::platforms::slack::colleague::speaks_to_operator;
 use crate::platforms::slack::config::SlackConfig;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
-use crate::platforms::slack::slack_client::{MemberCheck, SlackClient, TEXT, THREAD_TS, USER};
+use crate::platforms::slack::slack_client::{
+  MemberCheck, SlackClient, TEXT, THREAD_TS, USER, bot_name,
+};
 use crate::platforms::slack::thread_contract::SLACK;
 
 /// The reaction that marks a summon as acknowledged.
@@ -106,8 +108,9 @@ impl ThreadAdapter for SlackThreadAdapter {
         return Ok(client.get_user_name(user).await);
       }
       message
-        .bot_id
+        .author_name
         .clone()
+        .or_else(|| message.bot_id.clone())
         .ok_or_else(|| ThreadReplyError::failure("the Slack message names no sender"))
     })
   }
@@ -218,6 +221,7 @@ impl ThreadAdapter for SlackThreadAdapter {
             .map(charliebot_core::text_repr::value_str)
             .unwrap_or_default();
           Ok(ThreadMessage {
+            author_name: bot_name(message),
             id,
             user,
             text,
@@ -372,6 +376,7 @@ fn thread_messages_of(messages: Vec<Value>) -> Result<Vec<ThreadMessage>> {
     .into_iter()
     .map(|message| -> Result<ThreadMessage> {
       Ok(ThreadMessage {
+        author_name: bot_name(&message),
         id: message
           .get("ts")
           .and_then(Value::as_str)

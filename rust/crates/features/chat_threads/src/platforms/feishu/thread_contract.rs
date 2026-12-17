@@ -27,6 +27,7 @@ pub const FOLLOW_TRIGGER_PREFIX: &str = "feishu-thread-follow";
 
 /// The Feishu platform as the shared contract reads it.
 pub const FEISHU: ThreadPlatform = ThreadPlatform {
+  mention_form: feishu_mention,
   name: NAME,
   display_name: "Feishu",
   reply_event_type: crate::platforms::feishu::event_types::FEISHU_REPLY,
@@ -68,6 +69,11 @@ fn contract_part(chat_id: Option<&str>) -> String {
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；话题里的其余消息用 `{READ_COMMAND}` 读。",
     FEISHU.platform_line()
   )
+}
+
+/// The form that mentions the user `user_id` in the platform's text.
+fn feishu_mention(user_id: &str) -> String {
+  format!("<at user_id=\"{user_id}\"></at>")
 }
 
 #[cfg(test)]

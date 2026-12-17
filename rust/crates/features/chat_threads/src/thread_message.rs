@@ -90,6 +90,9 @@ pub struct ThreadMessage {
   pub created_at: Option<String>,
   pub metadata: Option<Value>,
   pub bot_id: Option<String>,
+  /// The display name the platform's own message carries for its author, or None where the message carries none. A
+  /// platform without one names the author by its lookup (`ThreadAdapter::sender_label`).
+  pub author_name: Option<String>,
 }
 
 /// The messages whose id sorts strictly above `read_point` under `id_key`. A None `read_point` passes every message

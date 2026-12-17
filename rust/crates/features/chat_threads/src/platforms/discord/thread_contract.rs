@@ -29,6 +29,7 @@ pub const FOLLOW_TRIGGER_PREFIX: &str = "discord-thread-follow";
 
 /// The Discord platform as the shared contract reads it.
 pub const DISCORD: ThreadPlatform = ThreadPlatform {
+  mention_form: discord_mention,
   name: "discord",
   display_name: "Discord",
   reply_event_type: crate::platforms::discord::event_types::DISCORD_REPLY,
@@ -69,6 +70,11 @@ fn contract_part(channel_id: Option<&str>) -> String {
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 `{READ_COMMAND}` 读。",
     DISCORD.platform_line()
   )
+}
+
+/// The form that mentions the user `user_id` in the platform's text.
+fn discord_mention(user_id: &str) -> String {
+  format!("<@{user_id}>")
 }
 
 #[cfg(test)]

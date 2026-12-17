@@ -14,6 +14,7 @@ use charliebot_agents::backend_pool::BackendPool;
 use crate::dispatch::Dispatcher;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::event_types;
+use charliebot_core::text_repr::one_line_text;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
@@ -187,5 +188,5 @@ fn consumed_line(event: &ChatEvent) -> anyhow::Result<String> {
     _ => field("content").with_context(|| format!("consumed {kind} input {id} has no content"))?.to_string(),
   };
   let quoted: String = text.chars().take(QUOTED_INPUT_CHARS).collect();
-  Ok(format!("- {kind} {id} from {sender_name} ({sender_id}): {quoted}"))
+  Ok(format!("- {kind} {id} from {} ({sender_id}): {quoted}", one_line_text(sender_name)))
 }

@@ -795,6 +795,12 @@ pub trait TurnContribution: Send + Sync {
     None
   }
 
+  /// The text that opens an agent message input's bracketed framing in the turn prompt, in place of `Message from
+  /// session <name>`. None when the contribution names no writer for the input.
+  fn agent_message_source(&self, _meta: &SessionMetadata, _input_event: &Value) -> Option<String> {
+    None
+  }
+
   /// The status Goal text `meta` stores, or `None` when it stores none. An unreadable status fails the launch.
   fn status_goal(&self, _meta: &SessionMetadata) -> anyhow::Result<Option<String>> {
     Ok(None)

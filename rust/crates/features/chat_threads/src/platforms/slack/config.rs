@@ -31,6 +31,9 @@ pub(crate) const NAME: &str = "slack";
 /// The `slack` credential field of the app-level token, which Socket Mode connects with.
 pub(crate) const APP_TOKEN_FIELD: &str = "app_token";
 
+/// The `slack` credential field of the operator's user token. It reads a user's name when the bot token cannot.
+pub(crate) const USER_TOKEN_FIELD: &str = "user_token";
+
 /// The `slack` credential field `field`, or `None` when `credentials.yaml` leaves it unset.
 pub(crate) fn credential_value<'a>(
   credentials: &'a Credentials,

@@ -1372,6 +1372,8 @@ pub struct Summon<'a> {
   pub block: &'a Value,
   pub content: &'a str,
   pub user: Option<&'a str>,
+  /// The name the thread's sender goes by (`ThreadAdapter::sender_label`): the name the message's input carries.
+  pub sender: &'a str,
   pub role: SenderRole,
 }
 
@@ -1582,7 +1584,7 @@ pub async fn accept_summon(
       json!({
         (event_types::REQUEST_ID): request_id,
         (event_types::FROM_SESSION): session_id,
-        (event_types::FROM_SESSION_NAME): platform.display_name,
+        (event_types::FROM_SESSION_NAME): summon.sender,
         "fields": {(platform.name): admitted_block},
       }),
     )

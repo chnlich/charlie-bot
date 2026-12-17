@@ -24,7 +24,7 @@ use charliebot_session_api::Handles;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 
-use crate::platforms::discord::discord_client::{DiscordClient, Message, is_thread_kind};
+use crate::platforms::discord::discord_client::{DiscordClient, Message, User, is_thread_kind};
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::platforms::discord::thread_contract::DISCORD;
 
@@ -35,6 +35,7 @@ const NEW_MESSAGE_KINDS: [i64; 2] = [0, 19];
 /// A channel message's read is the same shape as a gateway message's.
 pub fn thread_message(message: &Message) -> ThreadMessage {
   ThreadMessage {
+    author_name: Some(display_name(&message.author)),
     id: message.id.clone(),
     user: Some(message.author.id.clone()),
     text: message.content.clone().unwrap_or_default(),
@@ -42,6 +43,11 @@ pub fn thread_message(message: &Message) -> ThreadMessage {
     metadata: None,
     bot_id: (message.author.bot || message.webhook_id.is_some()).then(|| message.author.id.clone()),
   }
+}
+
+/// The name a Discord user goes by: its display name (`global_name`), else its username.
+pub fn display_name(user: &User) -> String {
+  user.global_name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| user.username.clone())
 }
 
 /// Whether a message carries one of the types a listened place takes.
@@ -251,8 +257,47 @@ async fn catch_up_channel(
 mod tests {
   use serde_json::json;
 
-  use super::is_new_message;
+  use super::{is_new_message, thread_message};
   use crate::platforms::discord::discord_client::Message;
+
+  fn message_by(author: serde_json::Value) -> Message {
+    serde_json::from_value(json!({
+      "id": "900000000000000003",
+      "author": author,
+      "timestamp": "2026-12-11T00:00:00Z",
+      "type": 0,
+    }))
+    .unwrap()
+  }
+
+  #[test]
+  fn a_discord_author_is_named_by_its_display_name_else_its_username() {
+    let named = message_by(json!({
+      "id": "700000000000000002", "username": "synthetic_user", "global_name": "Synthetic Person",
+    }));
+    let unset = message_by(json!({"id": "700000000000000002", "username": "synthetic_user"}));
+    let empty = message_by(json!({
+      "id": "700000000000000002", "username": "synthetic_user", "global_name": "",
+    }));
+    let names = [&named, &unset, &empty].map(|message| thread_message(message).author_name);
+    assert_eq!(
+      names,
+      [
+        Some("Synthetic Person".to_string()),
+        Some("synthetic_user".to_string()),
+        Some("synthetic_user".to_string()),
+      ]
+    );
+  }
+
+  #[test]
+  fn a_discord_bot_post_is_named_by_its_username_and_marked_with_its_bot_id() {
+    let bot =
+      message_by(json!({"id": "700000000000000003", "username": "build_hook", "bot": true}));
+    let message = thread_message(&bot);
+    assert_eq!(message.author_name.as_deref(), Some("build_hook"));
+    assert_eq!(message.bot_id.as_deref(), Some("700000000000000003"));
+  }
 
   #[test]
   fn a_listened_thread_takes_only_default_messages_and_replies() {

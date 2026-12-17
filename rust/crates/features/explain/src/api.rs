@@ -17,6 +17,7 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::slot_selector::{Choice, SelectionContext};
 use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use http::StatusCode;
@@ -64,7 +65,7 @@ pub async fn post_explain(
 /// The slot one explain request runs on. A model id uses the same selection filters as a one-member pool.
 fn explain_backend(
   pool: &BackendPool,
-  cfg: &charliebot_core::config::CharlieBotConfig,
+  cfg: &CharlieBotConfig,
   backend_id: &str,
 ) -> Result<Choice, Box<Response>> {
   cfg.backends.check_backend_id(backend_id).map_err(|error| {

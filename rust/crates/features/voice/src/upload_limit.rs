@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::Response;
-use charliebot_compat::extract;
+use charliebot_compat::extract::{self, Form};
 use charliebot_compat::responses;
 use futures_util::StreamExt;
 use serde_json::json;
@@ -27,7 +27,7 @@ const UPLOAD_LIMIT_BYTES: usize =
 /// `UPLOAD_LIMIT_BYTES` is refused with 413 before any part is parsed or written. No more than the limit plus one chunk
 /// is read, and a refused upload leaves no file behind. The recording route lifts axum's default body limit, which would
 /// otherwise cap the buffered body at 2 MiB in the multipart parser; this limit replaces it.
-pub(crate) async fn read_upload_form(request: Request) -> Result<extract::Form, Box<Response>> {
+pub(crate) async fn read_upload_form(request: Request) -> Result<Form, Box<Response>> {
   let (parts, body) = request.into_parts();
   let mut chunks = body.into_data_stream();
   let mut buffered: Vec<u8> = Vec::new();

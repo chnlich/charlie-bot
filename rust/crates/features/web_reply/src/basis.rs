@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -133,7 +134,7 @@ fn check_memory_ref(entries_dir: &Path, topic: &str, file: &str, line: &str) -> 
     .map_err(|error| format!("{shown}: memory/entries is unavailable ({:?})", error.kind()))?;
   let canonical = match entries_dir.join(topic).join(file).canonicalize() {
     Ok(canonical) => canonical,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(format!("{shown}: no such file")),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Err(format!("{shown}: no such file")),
     Err(error) => return Err(format!("{shown}: cannot resolve the file ({:?})", error.kind())),
   };
   if !canonical.starts_with(&canonical_entries) {

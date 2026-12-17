@@ -112,9 +112,16 @@ pub fn build_bootstrap_payload(
     // the lines the tail covers, not the events they parse to, so a malformed line never advances it.
     let mut read = BOOTSTRAP_MESSAGE_LIMIT;
     let (events, total_count, oldest, messages, pending_draft) = loop {
-      let (events, total_count, _has_more) = store.load_chat_events_tail(&meta.id, read)?;
+      let (tail, total_count, _has_more) = store.load_chat_events_tail(&meta.id, read)?;
       let complete = total_count <= read;
-      let oldest = archive_offset + total_count.saturating_sub(read.min(total_count));
+      let tail_oldest = archive_offset + total_count.saturating_sub(read.min(total_count));
+      let end = archive_offset + total_count;
+      let oldest = store.receipt_safe_window_start(&meta.id, tail_oldest, end)?;
+      let events = if oldest == tail_oldest {
+        tail
+      } else {
+        store.load_chat_events_range(&meta.id, oldest, end)?.0
+      };
       let (messages, pending_draft) = store.events_to_view_at(&events, oldest)?;
       if messages.len() >= BOOTSTRAP_MESSAGE_LIMIT || complete {
         break (events, total_count, oldest, messages, pending_draft);

@@ -16,7 +16,7 @@ pub(super) fn events_range_messages(
   limit: usize,
 ) -> StoreResult<(Vec<Value>, usize, bool)> {
   let end = before.min(archive_offset + live_events);
-  let start = end.saturating_sub(limit);
+  let start = store.receipt_safe_window_start(session_id, end.saturating_sub(limit), end)?;
   let (events, has_more) = store.load_chat_events_range(session_id, start, end)?;
   let messages = store.events_to_messages_at(&events, start)?;
   Ok((messages, start, has_more))

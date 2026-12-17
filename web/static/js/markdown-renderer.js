@@ -1,3 +1,11 @@
+// The code-highlight flush. markdown-render.js loads after this file and registers its flush here at load; the render
+// below requests the flush through this entry. Until a flush registers, the request does nothing.
+let codeHighlightFlush = null;
+
+function registerCodeHighlightFlush(flush) {
+  codeHighlightFlush = flush;
+}
+
 // ---------------------------------------------------------------------------
 // Fix nested code fences so marked.js doesn't close the outer fence early.
 // When an outer ``` fence contains inner ``` fences, upgrade the outer
@@ -191,7 +199,7 @@ function renderMarkdown(btn) {
       // A late load writes only into the window that still shows this render. A closed window, or one now showing other
       // content, keeps its markup, and this render's records leave the flush.
       if (overlay.style.display === 'flex' && contentEl.innerHTML === shown) {
-        scheduleCodeHighlightFlush();
+        if (codeHighlightFlush !== null) codeHighlightFlush();
         return;
       }
       for (let seq = firstSeq + 1; seq <= lastSeq; seq++) deferredBlocks.delete(String(seq));

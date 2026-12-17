@@ -121,6 +121,23 @@ test('a plan card insertion with a pinned engine keeps the reading anchor, with 
   assert.equal(container.scrollTop, 600, 'the reader kept the place the anchor captured');
 });
 
+test('a plan card rendered in a detached row takes no pin or jump, even with a pinned engine', async () => {
+  const container = makeContainer();
+  const { context, engine } = loadWithEngine(container, true);
+  const anchor = makeAnchor(ARTIFACT_HREF);
+  anchor.isConnected = false;
+  const { root, parent, prose } = makeProseRoot({ anchors: [anchor] });
+  prose.isConnected = false;
+  // A turn engine's ready fragment is built detached and joins the page later; its card renders during the build.
+  prose.__turnEngineReadyFragment = true;
+  context.Chat.embedLinkedHtmlArtifacts(root);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(parent.inserted.length, 1, 'the card landed in the detached row');
+  assert.equal(engine.jumpCalls, 0, 'no jump: a pin during the row build re-enters the build');
+  assert.equal(container.scrollTop, 600, 'the list was not moved while the row was being built');
+});
+
 test('an html-artifact-height message with an unpinned engine leaves the scroll position alone', () => {
   const container = makeContainer();
   const frame = { dataset: { frameId: 'f1' }, style: {} };

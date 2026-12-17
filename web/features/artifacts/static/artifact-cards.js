@@ -478,9 +478,13 @@ function renderPlanCompactCard(link, ordinal, prose, reg) {
   // (overflow-anchor: none), so the engine's reading anchor puts the reader's place back. The anchor holds a pinned
   // reader too: the content above grows by what the scroll moves, so the bottom stays in view. A jump to the bottom
   // would re-project the list and move the rows below by its rounding. A detached message has no place on screen.
-  var place = engine && link.el.isConnected ? engine.captureReadingAnchor() : null;
+  var connected = link.el.isConnected;
+  var place = engine && connected ? engine.captureReadingAnchor() : null;
   insertHtmlArtifactCard(prose, card, ordinal);
   link.el.dataset.embedded = '1';
+  // A detached link belongs to a row being built, and the list pins that row at its mount. A pin or a reprojection here
+  // re-enters the build, so the card only lands.
+  if (!connected) return;
   if (place && atBottom) {
     engine.restoreReadingAnchor(place);
   } else if (engine) {

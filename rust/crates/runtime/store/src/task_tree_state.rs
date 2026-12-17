@@ -121,6 +121,21 @@ impl PrefixIndex {
     low
   }
 
+  /// Whether the prefix holds an event with this id, answered from the table and one matching line.
+  pub(crate) fn contains_id(&self, id: &str) -> bool {
+    self.find(id).is_some()
+  }
+
+  /// The table's `(id hash, line offset)` entries in their stored order: sorted by hash, then offset.
+  pub(crate) fn table_entries(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+    (0..self.events).map(move |entry| {
+      let at = self.table_start + entry * ENTRY_BYTES;
+      let hash = u64::from_le_bytes(self.bytes[at..at + 8].try_into().expect("a table entry holds a hash"));
+      let offset = u32::from_le_bytes(self.bytes[at + 8..at + 12].try_into().expect("a table entry holds an offset"));
+      (hash, offset)
+    })
+  }
+
   /// The event whose id is `id`, found through the table without parsing the other lines.
   fn find(&self, id: &str) -> Option<SharedChatEvent> {
     self.find_with_offset(id).map(|(_, event)| event)
@@ -164,8 +179,8 @@ impl EventIdIndex {
   }
 
   /// The index a checkpoint's covered events make, unparsed until a reference-based read asks for them.
-  pub(crate) fn from_prefix(index: PrefixIndex) -> Self {
-    Self { by_hash: HashMap::new(), ordered: Vec::new(), prefix: Some(Arc::new(index)), materialized: OnceLock::new() }
+  pub(crate) fn from_prefix(index: Arc<PrefixIndex>) -> Self {
+    Self { by_hash: HashMap::new(), ordered: Vec::new(), prefix: Some(index), materialized: OnceLock::new() }
   }
 
   pub fn get(&self, id: &str) -> Option<&SharedChatEvent> {

@@ -91,6 +91,8 @@ pub(crate) struct ParsedCheckpoint {
   pub(crate) facts: NodeFacts,
   pub(crate) runs: RunFacts,
   pub(crate) prompt_changes: LivePromptChanges,
+  /// The file's event lines and table, the same view the facts' index reads through.
+  pub(crate) prefix: Arc<PrefixIndex>,
 }
 
 impl FactCheckpoint {
@@ -153,7 +155,7 @@ impl FactCheckpoint {
     }
     let facts: Value = serde_json::from_slice(&bytes[facts_start..facts_end]).ok()?;
     let TaskCheckpointFacts { mut facts, runs, prompt_changes } = task_facts_from_value(&facts)?;
-    facts.events_by_id = EventIdIndex::from_prefix(PrefixIndex {
+    let prefix = Arc::new(PrefixIndex {
       bytes: Arc::clone(bytes),
       lines_start,
       lines_end,
@@ -161,7 +163,8 @@ impl FactCheckpoint {
       events: checkpoint.index_events,
       decode,
     });
-    Some(ParsedCheckpoint { checkpoint, facts: NodeFacts { task: Ok(facts) }, runs, prompt_changes })
+    facts.events_by_id = EventIdIndex::from_prefix(Arc::clone(&prefix));
+    Some(ParsedCheckpoint { checkpoint, facts: NodeFacts { task: Ok(facts) }, runs, prompt_changes, prefix })
   }
 }
 
@@ -173,7 +176,7 @@ struct TaskCheckpointFacts {
 }
 
 /// The digest of the [`WINDOW_BYTES`] window that ends at `end` (or starts at 0 when that is shorter).
-fn window_sha(bytes: &[u8], end: usize) -> String {
+pub(crate) fn window_sha(bytes: &[u8], end: usize) -> String {
   let start = end.saturating_sub(WINDOW_BYTES);
   sha256_bytes_hex(&bytes[start..end])
 }
@@ -181,10 +184,10 @@ fn window_sha(bytes: &[u8], end: usize) -> String {
 /// The checkpoint file a scan of `file` leaves: the facts it folded and the events it kept, which the file holds as
 /// the event index. `None` when the fold failed, because a failed fold writes no checkpoint and rescans every boot.
 pub(crate) struct CheckpointFile {
-  header: String,
-  facts: String,
-  table: Vec<(u64, u32)>,
-  lines: String,
+  pub(crate) header: String,
+  pub(crate) facts: String,
+  pub(crate) table: Vec<(u64, u32)>,
+  pub(crate) lines: Vec<u8>,
 }
 
 /// One scan's fold and the events it kept: what a checkpoint file writes.
@@ -204,32 +207,11 @@ impl CheckpointFile {
     let CheckpointFold { archived, covered, archive_marks, file, facts, runs, prompt_changes, kept } = fold;
     let task = facts.task().ok()?;
     let (lines, table) = encode_index(kept);
-    let mut header = Map::new();
-    header.insert("version".to_string(), json!(CHECKPOINT_VERSION));
-    header.insert("archived".to_string(), json!(archived));
-    header.insert("covered".to_string(), json!(covered));
-    header.insert("offset".to_string(), json!(file.len() as u64));
-    header.insert("head_sha".to_string(), Value::String(window_sha(file, 0)));
-    header.insert("tail_sha".to_string(), Value::String(window_sha(file, file.len())));
-    header.insert(
-      "archives".to_string(),
-      Value::Array(
-        archive_marks
-          .iter()
-          .map(|mark| {
-            json!({"name": mark.name, "size": mark.size, "mtime_ns": i64::try_from(mark.mtime_ns).unwrap_or_default()})
-          })
-          .collect(),
-      ),
-    );
-    header.insert("index_bytes".to_string(), json!(lines.len() as u64));
-    header.insert("index_events".to_string(), json!(table.len()));
-    header.insert("table_bytes".to_string(), json!(table.len() * TABLE_ENTRY_BYTES));
     Some(Self {
-      header: text_repr::json_dumps(&Value::Object(header), &CHECKPOINT_JSON),
+      header: header_text(archived, covered, file, archive_marks, lines.len(), table.len()),
       facts: facts_to_value(task, runs, prompt_changes),
       table,
-      lines,
+      lines: lines.into_bytes(),
     })
   }
 
@@ -248,10 +230,44 @@ impl CheckpointFile {
         stream.write_all(&hash.to_le_bytes())?;
         stream.write_all(&offset.to_le_bytes())?;
       }
-      stream.write_all(self.lines.as_bytes())
+      stream.write_all(&self.lines)
     })
     .map_err(|error: io::Error| crate::path_error(path, error))
   }
+}
+
+/// The header line of a checkpoint over `file`: the fold's counts, the archive files it folded, the byte lengths of the
+/// index section and its table, and the digests of the covered prefix's two ends.
+pub(crate) fn header_text(
+  archived: usize,
+  covered: usize,
+  file: &[u8],
+  archive_marks: &[ArchiveMark],
+  index_bytes: usize,
+  index_events: usize,
+) -> String {
+  let mut header = Map::new();
+  header.insert("version".to_string(), json!(CHECKPOINT_VERSION));
+  header.insert("archived".to_string(), json!(archived));
+  header.insert("covered".to_string(), json!(covered));
+  header.insert("offset".to_string(), json!(file.len() as u64));
+  header.insert("head_sha".to_string(), Value::String(window_sha(file, 0)));
+  header.insert("tail_sha".to_string(), Value::String(window_sha(file, file.len())));
+  header.insert(
+    "archives".to_string(),
+    Value::Array(
+      archive_marks
+        .iter()
+        .map(|mark| {
+          json!({"name": mark.name, "size": mark.size, "mtime_ns": i64::try_from(mark.mtime_ns).unwrap_or_default()})
+        })
+        .collect(),
+    ),
+  );
+  header.insert("index_bytes".to_string(), json!(index_bytes as u64));
+  header.insert("index_events".to_string(), json!(index_events));
+  header.insert("table_bytes".to_string(), json!(index_events * TABLE_ENTRY_BYTES));
+  text_repr::json_dumps(&Value::Object(header), &CHECKPOINT_JSON)
 }
 
 /// The kept events' lines and the table that points into them. A table entry is the event id's stable hash and the
@@ -280,7 +296,7 @@ pub(crate) const STAND_IN_TAG: u8 = b'S';
 pub(crate) const TYPE_ONLY_TAG: u8 = b'T';
 
 /// Append one kept event's line, without its newline.
-fn encode_event(event: &SharedChatEvent, line: &mut String) {
+pub(crate) fn encode_event(event: &SharedChatEvent, line: &mut String) {
   let mut stand_in = String::new();
   if !encode_stand_in(event, &mut stand_in) {
     stand_in.push_str(&text_repr::json_dumps(&event.to_value(), &CHECKPOINT_JSON));
@@ -338,7 +354,7 @@ fn encode_stand_in(event: &SharedChatEvent, line: &mut String) -> bool {
 }
 
 /// The checkpoint's facts line: the folded task and run facts and the newest prompt fact of each scope.
-fn facts_to_value(facts: &TaskFacts, runs: &RunFacts, prompt_changes: &LivePromptChanges) -> String {
+pub(crate) fn facts_to_value(facts: &TaskFacts, runs: &RunFacts, prompt_changes: &LivePromptChanges) -> String {
   let mut object = Map::new();
   object.insert("facts".to_string(), task_facts_value(facts));
   object.insert("runs".to_string(), run_facts_value(runs));

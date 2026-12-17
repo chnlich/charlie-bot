@@ -3127,15 +3127,14 @@ fn fold_task_facts_from(
           facts.imported_pending_ids.insert(input_id.to_string());
         }
         facts.input_candidates.clear();
-        let prior_events = facts.events_by_id.values().enumerate();
-        for (prior_index, prior) in prior_events {
-          if prior_index % TASK_FACTS_STOP_CHECK_INTERVAL == 0 && should_stop() {
+        // Each pending id is found through the index's table, so a checkpoint's prefix parses only matching lines.
+        let pending = facts.events_by_id.events_in_history_order(&facts.imported_pending_ids);
+        for (index, prior) in pending.into_iter().enumerate() {
+          if index % TASK_FACTS_STOP_CHECK_INTERVAL == 0 && should_stop() {
             return Ok(false);
           }
-          if admits_input(prior)
-            && prior.get("id").and_then(CompactValue::as_str).is_some_and(|id| facts.imported_pending_ids.contains(id))
-          {
-            facts.input_candidates.push(Arc::clone(prior));
+          if admits_input(&prior) {
+            facts.input_candidates.push(prior);
           }
         }
       }

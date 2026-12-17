@@ -10,6 +10,10 @@ pub mod boot_proof;
 mod chat_event_type;
 pub mod chat_events;
 mod chat_history_append;
+mod checkpoint_extend;
+pub mod checkpoint_refresh;
+#[cfg(test)]
+mod checkpoint_refresh_tests;
 pub mod compact;
 mod control;
 pub mod control_events;

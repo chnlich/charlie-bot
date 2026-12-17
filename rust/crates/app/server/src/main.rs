@@ -376,6 +376,9 @@ async fn run(
   // for the walk over the home. The store needs its own handle for that, so it is installed once the boot's
   // recovery has finished.
   features.store.enable_tree_index_background_refresh();
+  // The checkpoint refresh folds each session's due tail on a timer, so a boot after long uptime folds a short tail.
+  charliebot_store::checkpoint_refresh::spawn(Arc::clone(&features.store))
+    .expect("the checkpoint refresh thread starts");
   let state = Arc::new(AppState {
     features,
     handles: wired.late.handles.clone(),

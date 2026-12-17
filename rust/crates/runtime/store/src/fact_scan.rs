@@ -28,6 +28,7 @@ use charliebot_core::fsutil::FileBytes;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
+use crate::checkpoint_extend::Extension;
 use crate::compact::{CompactValue, KeySource, ObjectEntry, ParseKeys};
 use crate::control_events::REPORT_TO_FIELD;
 use crate::event_types::{FileIdentity, SharedChatEvent};
@@ -93,8 +94,6 @@ pub struct ScannedLiveFacts {
   read_bytes: u64,
   /// The bytes the scan read from the fact checkpoint, 0 on a full scan.
   checkpoint_bytes: u64,
-  /// The live-log offset the checkpoint covered. A tail of an eighth of it or more is cheaper rescanned whole.
-  resume_offset: u64,
   /// What the scan books on the history counters when it is folded.
   booking: FoldBooking,
   /// Whether the scan has a persisted checkpoint for its history.
@@ -195,9 +194,8 @@ impl Store {
   ///
   /// A checkpoint that still covers the log's prefix answers the scan from the facts it holds and the bytes past its
   /// offset. The scan then reads the folded state and the appended tail, instead of the history the state covers. A
-  /// checkpoint that does not cover this log leaves the full scan to run, as a missing one does. A tail of an eighth of
-  /// the covered offset or more also takes the full scan. That full scan rewrites the checkpoint. So a steady state of
-  /// small appends keeps one checkpoint read per cold scan, and the next full fold amortizes the write.
+  /// checkpoint that does not cover this log leaves the full scan to run, as a missing one does. The scan never
+  /// rewrites a resumed checkpoint: the refresh sweep does that while the server runs.
   pub(crate) fn scan_live_facts_through(
     &self,
     session_id: &str,
@@ -206,11 +204,9 @@ impl Store {
     let archived = self.read_archive_offset(session_id)?;
     let path = self.chat_events_path(session_id);
     let archive_marks = self.archive_marks(session_id)?;
-    if let Some(scanned) = self.scan_from_checkpoint(session_id, &path, identity, archived, archive_marks.clone())? {
-      let appended = scanned.read_bytes;
-      if appended == 0 || appended.saturating_mul(8) < scanned.resume_offset.max(1 << 20) {
-        return Ok(Some(scanned));
-      }
+    let resumed = self.scan_from_checkpoint(session_id, &path, identity, archived, archive_marks.clone(), None)?;
+    if resumed.is_some() {
+      return Ok(resumed);
     }
     let archive = self.scan_archive_events(session_id, archived)?;
     let started = Instant::now();
@@ -248,21 +244,23 @@ impl Store {
       prompt_changes,
       read_bytes: file.len() as u64,
       checkpoint_bytes: 0,
-      resume_offset: file.len() as u64,
       booking: FoldBooking::Full { events: (archived + events.len()) as u64 },
       checkpoint_written: self.leave_checkpoint(session_id, checkpoint),
     }))
   }
 
   /// The scan of a log whose checkpoint still covers its prefix: the checkpoint's folded facts and the bytes past its
-  /// offset, folded as the full scan folds them. `None` when no checkpoint is there or it does not cover this log.
-  fn scan_from_checkpoint(
+  /// offset, folded as the full scan folds them. `None` when no checkpoint is there or it does not cover this log. With
+  /// `refresh_tail_bytes` set, a tail that reaches it also rewrites the checkpoint over the longer prefix; with `None`
+  /// the checkpoint is left as it is.
+  pub(crate) fn scan_from_checkpoint(
     &self,
     session_id: &str,
     path: &Path,
     identity: FileIdentity,
     archived: usize,
     archive_marks: Vec<ArchiveMark>,
+    refresh_tail_bytes: Option<u64>,
   ) -> StoreResult<Option<ScannedLiveFacts>> {
     let checkpoint_path = self.fact_checkpoint_path(session_id);
     let bytes = match fsutil::read_or_map_file(&checkpoint_path) {
@@ -301,9 +299,29 @@ impl Store {
     {
       return Ok(None);
     }
-    let covered = parsed.checkpoint.covered + tail.len();
-    let resume_offset = parsed.checkpoint.offset;
+    let covered_before = parsed.checkpoint.covered;
+    let covered = covered_before + tail.len();
+    let prefix = Arc::clone(&parsed.prefix);
     let (facts, runs, prompt_changes) = fold_checkpoint_and_tail(session_id, parsed, &tail, archived)?;
+    let tail_bytes = (file.len() - offset) as u64;
+    // The checkpoint on disk still covers the log unless this scan rewrites it.
+    let checkpoint_written = match refresh_tail_bytes {
+      Some(refresh_tail_bytes) if tail_bytes >= refresh_tail_bytes => self.leave_checkpoint(
+        session_id,
+        CheckpointFile::extend(Extension {
+          prefix: &prefix,
+          archived,
+          archive_marks: &archive_marks,
+          covered: covered_before,
+          file,
+          facts: &facts,
+          runs: &runs,
+          prompt_changes: &prompt_changes,
+          tail: &tail,
+        }),
+      ),
+      _ => true,
+    };
     Ok(Some(ScannedLiveFacts {
       identity,
       archived,
@@ -311,11 +329,10 @@ impl Store {
       facts: Arc::new(facts),
       runs: Arc::new(runs),
       prompt_changes,
-      read_bytes: (file.len() - offset) as u64,
+      read_bytes: tail_bytes,
       checkpoint_bytes,
-      resume_offset,
       booking: FoldBooking::Suffix { events: tail.len() as u64 },
-      checkpoint_written: true,
+      checkpoint_written,
     }))
   }
 
@@ -576,7 +593,7 @@ fn fold_checkpoint_and_tail(
   tail: &[SharedChatEvent],
   archived: usize,
 ) -> StoreResult<(NodeFacts, RunFacts, LivePromptChanges)> {
-  let ParsedCheckpoint { checkpoint, mut facts, mut runs, prompt_changes } = parsed;
+  let ParsedCheckpoint { checkpoint, mut facts, mut runs, prompt_changes, .. } = parsed;
   let mut changes = prompt_changes;
   changes.subtree = newest_prompt_change(tail, PromptScope::Subtree).or(changes.subtree);
   changes.node = newest_prompt_change(tail, PromptScope::Node).or(changes.node);

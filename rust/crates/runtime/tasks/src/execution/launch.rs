@@ -83,7 +83,7 @@ impl TaskExecutionAdapter {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let meta;
     let run;
-    let decision;
+    let mut decision;
     {
       let _guard = self.features.store.control_lock().await;
       meta = self.features.store.load_task_meta(session_id).await?;
@@ -112,6 +112,18 @@ impl TaskExecutionAdapter {
         || self.ended_sequence_stop(&cfg, &run),
         || disk_headroom_withhold_reason(&cfg, 0),
       );
+    }
+    // A new worker run queues behind the held runs that wait: they start first, oldest first, and this run waits when
+    // one of them cannot start. The check runs outside the control lock, because the held-run pass takes the pass gate
+    // before the control lock.
+    if matches!(&decision, Ok(LaunchDecision::Launch))
+      && meta.profile == TaskProfile::Worker
+      && is_worker_kind(run.kind)
+      && run.started_at.is_none()
+      && !self.held_runs().contains(&(session_id.to_string(), run_id.to_string()))
+      && let Some(reason) = self.admit_new_launch(&(session_id.to_string(), run_id.to_string())).await?
+    {
+      decision = Ok(LaunchDecision::Held { reason });
     }
     // A failed read or settle leaves the run queued with no fact, so it lands on the run as the launch failure.
     let withheld = match decision {
@@ -289,6 +301,7 @@ impl TaskExecutionAdapter {
       let key = (session_id, run_id);
       let mut state = adapter.launches.lock().expect("task execution launch state is not poisoned");
       state.tasks.remove(&key);
+      state.pass_starts.remove(&key);
       if state.held.get(&key) == Some(&true) {
         // A held run that a sequence awaits keeps its entry: the held-run pass starts it again and settles it.
         return;

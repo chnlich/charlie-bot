@@ -14,6 +14,7 @@ use super::disk::disk_headroom_withhold_reason;
 use super::launch_types::LaunchSettlement;
 use super::model::{LaunchKey, LaunchState, TaskExecutionAdapter};
 use crate::prompts;
+use charliebot_core::event_types;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{ChatEvent, StoreError, StoreResult, control_events};
@@ -23,6 +24,29 @@ use tokio::sync::watch;
 
 /// How long a held run waits before its parent gets its one wait report.
 const REPORT_AFTER: Duration = Duration::minutes(30);
+
+/// What one dispatch of a held run tells the pass.
+#[derive(Debug, PartialEq, Eq)]
+enum HeldDispatch {
+  /// The dispatch scheduled the run's launch task.
+  Started,
+  /// The dispatch returned without a launch, so the run still waits.
+  Declined,
+  /// The dispatch is still running after the held-dispatch bound. The run keeps its reserve and holds no newer launch.
+  Pending,
+}
+
+/// Removes a run from the dispatching set when its detached dispatch ends, also when the dispatch unwinds.
+struct DispatchingGuard {
+  adapter: TaskExecutionAdapter,
+  key: LaunchKey,
+}
+
+impl Drop for DispatchingGuard {
+  fn drop(&mut self) {
+    self.adapter.launches.lock().expect("task execution launch state is not poisoned").dispatching.remove(&self.key);
+  }
+}
 
 /// The settlement that releases the waiter of an awaited run which ended before it started: the run's terminal outcome
 /// when it has one, and otherwise the reason it never started.
@@ -59,36 +83,163 @@ impl TaskExecutionAdapter {
   /// one wait report.
   pub async fn start_held_runs(&self, now: UtcDateTime) -> StoreResult<()> {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+    let _gate = self.held_run_pass.clone().lock_owned().await;
+    self.visit_held_runs(&cfg, now, None).await?;
+    Ok(())
+  }
+
+  /// Admit a new launch of a worker run behind the held runs that wait. The held runs are visited first, so an older run
+  /// starts before this one. Returns the reason the launch waits, or `None` when it may start now. A run the held pass
+  /// started is admitted already: its reserve was checked then, so its own launch passes without a second visit.
+  pub(super) async fn admit_new_launch(&self, key: &LaunchKey) -> StoreResult<Option<String>> {
+    let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+    let _gate = self.held_run_pass.clone().lock_owned().await;
+    if self.pass_admitted(key) {
+      return Ok(None);
+    }
+    self.visit_held_runs(&cfg, UtcDateTime::now(), Some(key)).await
+  }
+
+  /// Whether the held pass started the run, or a dispatch the pass left running may still start it.
+  fn pass_admitted(&self, key: &LaunchKey) -> bool {
+    let state = self.launches.lock().expect("task execution launch state is not poisoned");
+    state.pass_starts.contains(key) || state.dispatching.contains(key)
+  }
+
+  /// One pass over the held runs in queue order, under the pass gate the caller holds. The starts still in flight count
+  /// as unseen, because their disk use may not show yet, and so does each run that a launch task or a dispatch runs.
+  /// Each other run starts when the headroom check covers one more start. The pass stops at the first check that fails,
+  /// and each waiting run from there that has waited `REPORT_AFTER` gets its one wait report. `joining` is a new launch,
+  /// admitted after the held runs: the result is the reason it waits, or `None` when it may start.
+  async fn visit_held_runs(
+    &self,
+    cfg: &charliebot_core::config::CharlieBotConfig,
+    now: UtcDateTime,
+    joining: Option<&LaunchKey>,
+  ) -> StoreResult<Option<String>> {
     // A held run that a durable stop ended launches once before the headroom check. Its launch is withheld by the stop,
     // as a stopped queued run's launch is, so the stop does not wait for disk.
     for (session_id, run) in self.stopped_held_runs()? {
       self.schedule_held_run(&session_id, &run.id, run.sequence_ref.is_some())?;
     }
+    let mut unseen = self.in_flight_starts()?;
     let waiting = self.waiting_runs()?;
-    let mut unseen_starts = 0;
+    // A run that nothing runs and that a dispatch declined keeps a joining launch behind it. A dispatch that declines for
+    // its session's own live run holds back nothing: that run ends first, and the joining launch is another session's.
+    let mut blocked = false;
     for (index, (_, session_id, run)) in waiting.iter().enumerate() {
-      match disk_headroom_withhold_reason(&cfg, unseen_starts)? {
-        None => {
-          if run.sequence_ref.is_some() {
-            if self.schedule_held_run(session_id, &run.id, true)? {
-              unseen_starts += 1;
-            }
-          } else {
-            let decision = self.dispatch.dispatch_pending(session_id).await?;
-            if decision["launch"] == Value::Bool(true) {
-              unseen_starts += 1;
-            }
-          }
+      let key: LaunchKey = (session_id.clone(), run.id.clone());
+      if let Some(reason) = disk_headroom_withhold_reason(cfg, unseen.len())? {
+        for (held_since, session_id, run) in &waiting[index..] {
+          self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
         }
-        Some(reason) => {
-          for (held_since, session_id, run) in &waiting[index..] {
-            self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
-          }
-          return Ok(());
+        return Ok(joining.map(|_| reason));
+      }
+      if self.launch_in_progress(session_id, &run.id) || self.dispatch_in_progress(session_id, &run.id) {
+        unseen.insert(key);
+        continue;
+      }
+      let session_busy = self.session_busy(session_id)?;
+      let outcome = if run.sequence_ref.is_some() {
+        if self.schedule_held_run(session_id, &run.id, true)? { HeldDispatch::Started } else { HeldDispatch::Declined }
+      } else {
+        self.dispatch_held_run(session_id, &run.id).await?
+      };
+      match outcome {
+        HeldDispatch::Started | HeldDispatch::Pending => {
+          unseen.insert(key);
         }
+        HeldDispatch::Declined if !session_busy => blocked = true,
+        HeldDispatch::Declined => {}
+      }
+    }
+    if joining.is_none() {
+      return Ok(None);
+    }
+    if blocked {
+      return Ok(Some("waiting for an older held run to start".to_string()));
+    }
+    disk_headroom_withhold_reason(cfg, unseen.len())
+  }
+
+  /// The starts whose disk use may not show yet: the held runs the pass started until their process spawns, and the
+  /// dispatches the pass left running. Each start is counted once, however many sets name it.
+  fn in_flight_starts(&self) -> StoreResult<HashSet<LaunchKey>> {
+    self.prune_pass_starts()?;
+    let state = self.launches.lock().expect("task execution launch state is not poisoned");
+    Ok(state.pass_starts.union(&state.dispatching).cloned().collect())
+  }
+
+  /// Drop each pass start whose process has spawned, whose run record is gone, or whose launch and dispatch both ended
+  /// without a process. A start whose launch still runs keeps its reserve.
+  fn prune_pass_starts(&self) -> StoreResult<()> {
+    let starts: Vec<LaunchKey> =
+      self.launches.lock().expect("task execution launch state is not poisoned").pass_starts.iter().cloned().collect();
+    for key in starts {
+      let spawned = self.features.store.read_run_sync(&key.0, &key.1)?.is_none_or(|run| run.pid.is_some());
+      let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
+      let launching = state.tasks.contains_key(&key) || state.dispatching.contains(&key);
+      if spawned || !launching {
+        state.pass_starts.remove(&key);
       }
     }
     Ok(())
+  }
+
+  /// Whether a run of the session has a process and no terminal outcome. `dispatch_pending` declines the session's queued
+  /// runs while one does.
+  fn session_busy(&self, session_id: &str) -> StoreResult<bool> {
+    let store = &self.features.store;
+    let facts = store.node_state(session_id)?;
+    for run in store.list_run_records_sync(session_id)? {
+      if run.pid.is_some() && facts.runs.terminal_outcome(&run.id)?.is_none() {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether a launch task already runs the run.
+  fn launch_in_progress(&self, session_id: &str, run_id: &str) -> bool {
+    let key: LaunchKey = (session_id.to_string(), run_id.to_string());
+    self.launches.lock().expect("task execution launch state is not poisoned").tasks.contains_key(&key)
+  }
+
+  /// Whether a dispatch the held pass left running after its bounded wait still runs the run.
+  fn dispatch_in_progress(&self, session_id: &str, run_id: &str) -> bool {
+    let key: LaunchKey = (session_id.to_string(), run_id.to_string());
+    self.launches.lock().expect("task execution launch state is not poisoned").dispatching.contains(&key)
+  }
+
+  /// Dispatch a held run that no sequence awaits. The dispatch runs in its own task, and the pass waits for it at most
+  /// the held-dispatch bound. A dispatch that is still running then goes on in its task: the run is recorded as
+  /// dispatching until it returns, so no pass dispatches it again meanwhile, and the pass goes on to the next run.
+  async fn dispatch_held_run(&self, session_id: &str, run_id: &str) -> StoreResult<HeldDispatch> {
+    let key: LaunchKey = (session_id.to_string(), run_id.to_string());
+    self.launches.lock().expect("task execution launch state is not poisoned").dispatching.insert(key.clone());
+    let adapter = self.clone();
+    let session = session_id.to_string();
+    let dispatch = tokio::spawn(async move {
+      let _guard = DispatchingGuard { adapter: adapter.clone(), key };
+      let result = match adapter.dispatch.dispatch_pending(&session).await {
+        Ok(decision) => adapter.record_dispatched_start(&session, decision),
+        Err(error) => Err(error),
+      };
+      if let Err(error) = &result {
+        tracing::error!(target: "charliebot_tasks", session_id = %session, error = %error, "held_run_dispatch_failed");
+      }
+      result
+    });
+    match tokio::time::timeout(self.recovery.held_dispatch_wait(), dispatch).await {
+      Ok(joined) => {
+        let decision = joined.map_err(|error| StoreError::new(error.to_string()))??;
+        Ok(if decision["launch"] == Value::Bool(true) { HeldDispatch::Started } else { HeldDispatch::Declined })
+      }
+      Err(_elapsed) => {
+        tracing::warn!(target: "charliebot_tasks", session_id, run_id, "held_run_dispatch_still_running");
+        Ok(HeldDispatch::Pending)
+      }
+    }
   }
 
   /// Start a held run with a launch task. An awaited run's task runs it again from the launch text the hold persisted,
@@ -103,9 +254,27 @@ impl TaskExecutionAdapter {
       return Ok(false);
     }
     state.inflight.insert(key.clone());
+    state.pass_starts.insert(key.clone());
     state.settlements.entry(key).or_insert_with(|| watch::channel(None).0);
     self.schedule_locked(&mut state, session_id.to_string(), run_id.to_string(), launch_text, None);
     Ok(true)
+  }
+
+  /// Record the run a held dispatch launched as a pass start, so its reserve counts until its process spawns. The
+  /// dispatch returns the launched run's id in `RUN_ID` when it launched one.
+  fn record_dispatched_start(&self, session_id: &str, decision: Value) -> StoreResult<Value> {
+    if decision["launch"] == Value::Bool(true) {
+      let run_id = decision[event_types::RUN_ID]
+        .as_str()
+        .ok_or_else(|| StoreError::new(format!("a launching dispatch of session {session_id} names no run")))?;
+      self
+        .launches
+        .lock()
+        .expect("task execution launch state is not poisoned")
+        .pass_starts
+        .insert((session_id.to_string(), run_id.to_string()));
+    }
+    Ok(decision)
   }
 
   /// The launch text an awaited run persisted when its launch was held. A launch that had no text, as a failover retry
@@ -154,9 +323,8 @@ impl TaskExecutionAdapter {
         None => self.end_held(&session_id, &run_id)?,
       }
     }
-    // Queue order is the input claim time of a run with inputs. A run with no input, such as a review, has its first
-    // hold instead.
-    waiting.sort_by_key(|(held_since, _, run)| (run.claimed_at.unwrap_or(*held_since), run.id.clone()));
+    // Queue order is the first hold time, oldest first, so a run that waited longer starts before a newer one.
+    waiting.sort_by_key(|(held_since, session_id, run)| (*held_since, session_id.clone(), run.id.clone()));
     Ok(waiting)
   }
 

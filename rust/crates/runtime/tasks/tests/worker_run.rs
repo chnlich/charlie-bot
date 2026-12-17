@@ -1183,21 +1183,16 @@ async fn parent_report_enospc_retry_delivers_report_once() -> anyhow::Result<()>
 /// A floor that refuses every launch: far above any disk, so each queued run waits.
 const LOW_FLOOR_GIB: i64 = 1_000_000_000;
 
+/// The GiB a start reserves, as `WORKER_RUN_START_RESERVE_GIB` in `disk.rs` sets it: the headroom arithmetic of the
+/// tests counts each start at this size.
+const START_RESERVE_GIB: f64 = 0.5;
+
 /// The free GiB of the test home's filesystem. The multi-run tests split it into floors.
 fn free_gib(stack: &Stack) -> anyhow::Result<f64> {
   let stat = nix::sys::statvfs::statvfs(stack.home.path())?;
   let free = stat.blocks_available() as f64 * stat.fragment_size() as f64 / 1024f64.powi(3);
   anyhow::ensure!(free >= 4.0, "the test disk needs 4 GiB free, has {free:.1}");
   Ok(free)
-}
-
-/// The claim time of a queued run with inputs, which orders the held-run pass.
-fn claimed_at(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<UtcDateTime> {
-  stack
-    .store()
-    .read_run_sync(session_id, run_id)?
-    .and_then(|run| run.claimed_at)
-    .context("a queued run is claimed at its queue entry")
 }
 
 /// The first hold time of a held run, the instant its wait for the parent's report is measured from.
@@ -1523,18 +1518,14 @@ async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart(
   Ok(())
 }
 
-/// Three held runs and space for all three: one pass starts each of them, in queue order.
+/// Ten held runs and six GiB above a ten GiB floor, enough for twelve starts at 0.5 GiB each: one pass starts as many
+/// held runs as the reserves allow, which is all ten.
 #[tokio::test]
 #[ignore = "integration"]
 async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![
-    result_script("work one"),
-    result_script("work two"),
-    result_script("work three"),
-    result_script("report consumed"),
-    result_script("report consumed again"),
-    result_script("report consumed once more"),
-  ]);
+  let mut script_entries = (0..10).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
+  script_entries.extend((0..10).map(|_| result_script("report consumed")));
+  let scripts = Scripts::new(script_entries);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
     vec![BACKEND_ID.to_string()],
@@ -1544,13 +1535,22 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let held = hold_worker_runs(&stack, &manager.id, 3).await?;
+  let held = hold_worker_runs(&stack, &manager.id, 10).await?;
 
-  // Each start leaves one floor for the runs it has not yet shown on the disk: four floors cover three starts.
-  let floor = (free_gib(&stack)? / 4.0) as i64;
+  let free = free_gib(&stack)?;
+  let floor = free.floor() as i64 - 6;
+  anyhow::ensure!(floor >= 10, "the test disk needs at least 16 GiB free, has {free:.1}");
   stack.set_min_free_disk_gib(floor)?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   process_guard.track_all()?;
+  settle_held_queue(&stack, &held).await?;
+  let headroom = free - floor as f64;
+  let allowed = ((headroom / START_RESERVE_GIB).floor() as usize).min(held.len());
+  let started = started_by_pass(&stack, &held).iter().filter(|left| **left).count();
+  anyhow::ensure!(
+    started == allowed && started > 1,
+    "one pass starts {allowed} held runs with {headroom:.2} GiB above the floor, started {started}"
+  );
   for (worker_id, run_id) in &held {
     assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Success);
     assert_eq!(builds_of_run(&stack, &scripts, worker_id, run_id), 1, "{run_id} starts once");
@@ -1559,15 +1559,97 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
   Ok(())
 }
 
-/// Three held runs and space for one: one pass starts the first run in queue order and leaves the other two held.
+/// Forty held runs and room for one to two GiB above the floor, enough for two or three starts at 0.5 GiB each: one
+/// pass starts the oldest by `held_since` and leaves the newer runs held.
 #[tokio::test]
 #[ignore = "integration"]
-async fn disk_headroom_pass_starts_only_what_the_space_covers() -> anyhow::Result<()> {
+async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_held() -> anyhow::Result<()> {
+  const HELD: usize = 40;
+  let gate_dir = tempfile::tempdir()?;
+  let gate = gate_dir.path().join("release");
+  // Each started run waits at the gate, so none finishes and starts a later pass while this pass is counted.
+  let mut script_entries = (0..HELD)
+    .map(|index| {
+      let gated = format!("while [ ! -e '{}' ]; do sleep 0.05; done; ", gate.display());
+      format!("{gated}{}", result_script(&format!("work {index}")))
+    })
+    .collect::<Vec<_>>();
+  script_entries.extend((0..HELD).map(|_| result_script("report consumed")));
+  let scripts = Scripts::new(script_entries);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let held = hold_worker_runs(&stack, &manager.id, HELD).await?;
+  let mut hold_times = Vec::new();
+  for (worker_id, run_id) in &held {
+    hold_times.push(held_since(&stack, worker_id, run_id)?);
+  }
+  anyhow::ensure!(
+    hold_times.windows(2).all(|pair| pair[0] < pair[1]),
+    "the holds are stamped in creation order, so the held_since order is the hold order"
+  );
+
+  let free = free_gib(&stack)?;
+  let floor = free.floor() as i64 - 1;
+  anyhow::ensure!(floor >= 10, "the test disk needs at least 11 GiB free, has {free:.1}");
+  stack.set_min_free_disk_gib(floor)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  // Each run the pass starts is admitted again by its own launch, after the pass. Those admissions settle before the
+  // starts are counted.
+  settle_held_queue(&stack, &held).await?;
+
+  // A run leaves the held queue when the pass starts it. The pass stops at the first run the headroom refuses, so the
+  // runs that left are the oldest ones.
+  let left = started_by_pass(&stack, &held);
+  let started = left.iter().filter(|left| **left).count();
+  assert!(
+    left.iter().take(started).all(|left| *left),
+    "a newer held run left the queue while an older one stayed held: {left:?}"
+  );
+  let headroom = free - floor as f64;
+  anyhow::ensure!(
+    started as f64 * START_RESERVE_GIB <= headroom,
+    "{started} starts reserve more than the {headroom:.2} GiB above the floor, admissions included"
+  );
+  assert!((2..HELD).contains(&started), "one pass starts more than one and not all held runs, started {started}");
+
+  // Each started run has passed its launch's disk check before the floor goes back: a launch that is still dispatching
+  // when the floor rises is refused and held again. No later pass may start the newer runs, so the floor goes back
+  // before the started runs finish.
+  for ((worker_id, run_id), departed) in held.iter().zip(&left) {
+    if *departed {
+      settle_until(|| Ok(builds_of_run(&stack, &scripts, worker_id, run_id) == 1)).await?;
+    }
+  }
+  stack.set_min_free_disk_gib(LOW_FLOOR_GIB)?;
+  std::fs::write(&gate, "")?;
+  for ((worker_id, run_id), departed) in held.iter().zip(&left) {
+    if *departed {
+      assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Success);
+      assert_eq!(builds_of_run(&stack, &scripts, worker_id, run_id), 1, "{run_id} starts once");
+    }
+  }
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A new launch runs the held pass for the older held runs, which start without waiting for the timer.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -> anyhow::Result<()> {
   let scripts = Scripts::new(vec![
+    result_script("work done"),
+    result_script("work done"),
     result_script("work done"),
     result_script("report consumed"),
     result_script("report consumed again"),
-    result_script("report consumed once more"),
   ]);
   let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1578,27 +1660,47 @@ async fn disk_headroom_pass_starts_only_what_the_space_covers() -> anyhow::Resul
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let held = hold_worker_runs(&stack, &manager.id, 3).await?;
-  let mut queue = Vec::new();
-  for (worker_id, run_id) in &held {
-    queue.push((claimed_at(&stack, worker_id, run_id)?, worker_id.clone(), run_id.clone()));
-  }
-  queue.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
-  let (_, first_worker, first_run) = queue.first().expect("three runs are held").clone();
+  let older = stack.node("older", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let older_run_id = hold_worker_run(&stack, &older.id).await?;
+  let newer = stack.node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
 
-  // The floor is three quarters of the free space: the first start passes, and the second leaves less than a floor.
-  let floor = (free_gib(&stack)? * 0.75) as i64;
-  stack.set_min_free_disk_gib(floor)?;
-  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
-  process_guard.track_all()?;
-  assert_eq!(stack.wait_terminal(&first_worker, &first_run).await?, RunOutcomeKind::Success);
-  assert_eq!(builds_of_run(&stack, &scripts, &first_worker, &first_run), 1, "the first run in queue order starts");
-  for (worker_id, run_id) in held.iter().filter(|(_, run_id)| *run_id != first_run) {
-    let run = stack.store().read_run_sync(worker_id, run_id)?.expect("the held run is recorded");
-    assert!(run.pid.is_none(), "{run_id} stays held");
-    assert_eq!(builds_of_run(&stack, &scripts, worker_id, run_id), 0, "{run_id} never reached its backend");
-    assert!(stack.adapter.held_runs().contains(&(worker_id.clone(), run_id.clone())), "{run_id} stays in the held set");
+  stack.set_min_free_disk_gib(1)?;
+  stack.dispatch.admit_input(&newer.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let newer_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&newer.id).await?)?;
+  // The new launch runs the held pass in its own admission, so the older run starts without the timer's pass. The
+  // order of the two runs' recorded starts is not asserted: each launch task records its start after its own
+  // preparation, so the records can interleave by milliseconds.
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+  while stack
+    .store()
+    .read_run_sync(&older.id, &older_run_id)?
+    .expect("the older held run is recorded")
+    .started_at
+    .is_none()
+  {
+    anyhow::ensure!(std::time::Instant::now() < deadline, "the older held run waited for the timer");
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
   }
+  assert_eq!(stack.wait_terminal(&newer.id, &newer_run_id).await?, RunOutcomeKind::Success);
+  assert_eq!(stack.wait_terminal(&older.id, &older_run_id).await?, RunOutcomeKind::Success);
+  assert_eq!(builds_of_run(&stack, &scripts, &older.id, &older_run_id), 1, "the held run starts once");
+  assert_eq!(builds_of_run(&stack, &scripts, &newer.id, &newer_run_id), 1, "the new run starts once");
+
+  let after_queue_empty =
+    stack.node("after-queue-empty", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  stack.dispatch.admit_input(&after_queue_empty.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let empty_queue_run = launched_run_id(&stack.dispatch.dispatch_pending(&after_queue_empty.id).await?)?;
+  assert_eq!(stack.wait_terminal(&after_queue_empty.id, &empty_queue_run).await?, RunOutcomeKind::Success);
+  assert!(
+    stack
+      .store()
+      .read_run_sync(&after_queue_empty.id, &empty_queue_run)?
+      .expect("the new run is recorded")
+      .started_at
+      .is_some(),
+    "a new run starts immediately when the held queue is empty"
+  );
+  assert_eq!(builds_of_run(&stack, &scripts, &after_queue_empty.id, &empty_queue_run), 1);
   process_guard.track_all()?;
   Ok(())
 }
@@ -1742,6 +1844,179 @@ async fn disk_headroom_held_run_of_a_closed_task_does_not_start() -> anyhow::Res
   Ok(())
 }
 
+/// A dispatch executor whose launch of one session hangs before it reaches the adapter, as a launch that never spawns
+/// would. Every other session launches through the adapter. Once released, the stuck launch goes on through it.
+struct StuckLaunch {
+  inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor>,
+  stuck_session_id: String,
+  entered: Arc<std::sync::atomic::AtomicBool>,
+  release: Arc<tokio::sync::Notify>,
+}
+
+impl charliebot_tasks::dispatch::DispatchExecutor for StuckLaunch {
+  fn launch<'a>(
+    &'a self,
+    session_id: &'a str,
+    pending_inputs: &'a [ChatEvent],
+    launch_run_id: Option<&'a str>,
+  ) -> futures_util::future::BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+    Box::pin(async move {
+      if session_id == self.stuck_session_id {
+        self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.release.notified().await;
+      }
+      self.inner.launch(session_id, pending_inputs, launch_run_id).await
+    })
+  }
+}
+
+/// A launch that never spawns holds neither the held pass nor a new launch: while it hangs, the held runs of other
+/// sessions start and a new launch starts, and once released the stuck run starts once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launch() -> anyhow::Result<()> {
+  let scripts = Scripts::new(
+    (0..4)
+      .map(|index| result_script(&format!("work {index}")))
+      .chain((0..4).map(|_| result_script("report consumed")))
+      .collect(),
+  );
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+
+  // Space runs short: three runs are held, the stuck one first.
+  let stuck = stack.node("stuck", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let stuck_run_id = hold_worker_run(&stack, &stuck.id).await?;
+  let older = stack.node("older", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let older_run_id = hold_worker_run(&stack, &older.id).await?;
+  let other = stack.node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let other_run_id = hold_worker_run(&stack, &other.id).await?;
+
+  // From here on the stuck session's launch hangs before the adapter.
+  let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let release = Arc::new(tokio::sync::Notify::new());
+  let inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor> = stack.adapter.clone();
+  stack.dispatch.set_executor(Some(Arc::new(StuckLaunch {
+    inner,
+    stuck_session_id: stuck.id.clone(),
+    entered: Arc::clone(&entered),
+    release: Arc::clone(&release),
+  })));
+
+  // Space returns. The held pass moves past the stuck launch after its bound, while the launch still hangs, and the
+  // other held runs start.
+  stack.set_min_free_disk_gib(1)?;
+  stack.adapter.set_held_dispatch_wait(Duration::from_millis(20));
+  tokio::time::timeout(TEST_DEADLINE, stack.adapter.start_held_runs(UtcDateTime::now()))
+    .await
+    .map_err(|_| anyhow::anyhow!("the held pass waited on the launch that never spawns"))??;
+  tokio::time::timeout(TEST_DEADLINE, async {
+    while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .map_err(|_| anyhow::anyhow!("the stuck launch was never reached"))?;
+  assert_eq!(stack.wait_terminal(&older.id, &older_run_id).await?, RunOutcomeKind::Success);
+  assert_eq!(stack.wait_terminal(&other.id, &other_run_id).await?, RunOutcomeKind::Success);
+
+  // A new launch starts while the stuck launch still hangs.
+  let newer = stack.node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  stack.dispatch.admit_input(&newer.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let newer_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&newer.id).await?)?;
+  assert_eq!(stack.wait_terminal(&newer.id, &newer_run_id).await?, RunOutcomeKind::Success);
+
+  // Released, the stuck launch goes on, and its run starts once.
+  release.notify_one();
+  assert_eq!(stack.wait_terminal(&stuck.id, &stuck_run_id).await?, RunOutcomeKind::Success);
+  for (session_id, run_id) in
+    [(&stuck.id, &stuck_run_id), (&older.id, &older_run_id), (&other.id, &other_run_id), (&newer.id, &newer_run_id)]
+  {
+    assert_eq!(builds_of_run(&stack, &scripts, session_id, run_id), 1, "{run_id} starts once");
+  }
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A held run that its own session's live run declines holds back no launch in another session. The new launch in the
+/// other session starts at once, and the held run waits for the live run to end.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() -> anyhow::Result<()> {
+  let gate_dir = tempfile::tempdir()?;
+  let gate = gate_dir.path().join("release");
+  let gated = format!("while [ ! -e '{}' ]; do sleep 0.05; done; ", gate.display());
+  let scripts = Scripts::new(vec![
+    format!("{gated}{}", result_script("live work")),
+    result_script("work done"),
+    result_script("work done again"),
+    result_script("report consumed"),
+    result_script("report consumed again"),
+    result_script("report consumed once more"),
+  ]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    1,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let busy = stack.node("busy", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  // The live run keeps its process until the gate opens, so the session stays busy for the whole test.
+  let live = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    ..synthetic_run(&busy.id, "run-live", RunKind::Work)
+  };
+  register_run(&stack, live, "do the work").await?;
+  stack.adapter.launch(&busy.id, "run-live")?;
+  settle_until(|| Ok(stack.store().read_run_sync(&busy.id, "run-live")?.is_some_and(|run| run.pid.is_some()))).await?;
+
+  // The held run waits in the same session, behind the live run.
+  stack.set_min_free_disk_gib(LOW_FLOOR_GIB)?;
+  let held = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    ..synthetic_run(&busy.id, "run-held", RunKind::Work)
+  };
+  register_run(&stack, held, "do the work").await?;
+  stack.adapter.launch(&busy.id, "run-held")?;
+  let held_key = (busy.id.clone(), "run-held".to_string());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&held_key))).await?;
+
+  // A new launch in another session passes the held run: the held run's dispatch declines for its busy session.
+  stack.set_min_free_disk_gib(1)?;
+  let other = stack.node("other", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  stack.dispatch.admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let other_run_id = launched_run_id(&stack.dispatch.dispatch_pending(&other.id).await?)?;
+  assert!(stack.adapter.held_runs().contains(&held_key), "the held run still waits for its busy session");
+  // The launch task decides its admission after the dispatch returns: wait until the run is held or has its process.
+  let other_key = (other.id.clone(), other_run_id.clone());
+  settle_until(|| {
+    let spawned = stack.store().read_run_sync(&other.id, &other_run_id)?.is_some_and(|run| run.pid.is_some());
+    Ok(spawned || stack.adapter.held_runs().contains(&other_key))
+  })
+  .await?;
+  assert!(!stack.adapter.held_runs().contains(&other_key), "the new launch in another session starts at once");
+
+  std::fs::write(&gate, "")?;
+  assert_eq!(stack.wait_terminal(&other.id, &other_run_id).await?, RunOutcomeKind::Success);
+  assert_eq!(stack.wait_terminal(&busy.id, "run-live").await?, RunOutcomeKind::Success);
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  assert_eq!(stack.wait_terminal(&busy.id, "run-held").await?, RunOutcomeKind::Success);
+  process_guard.track_all()?;
+  Ok(())
+}
+
 /// Hold a queued worker run: admit its start input, dispatch it, and wait until the launch records the run as held.
 async fn hold_worker_run(stack: &Stack, worker_id: &str) -> anyhow::Result<String> {
   stack.dispatch.admit_input(worker_id, event_types::USER, "Start the task.", "user", json!({})).await?;
@@ -1762,6 +2037,32 @@ async fn hold_worker_runs(stack: &Stack, manager_id: &str, count: usize) -> anyh
     held.push((worker.id, run_id));
   }
   Ok(held)
+}
+
+/// Whether the held pass has taken each run out of the held queue, in the order of `held`.
+fn started_by_pass(stack: &Stack, held: &[(String, String)]) -> Vec<bool> {
+  let still_held = stack.adapter.held_runs();
+  held.iter().map(|(worker_id, run_id)| !still_held.contains(&(worker_id.clone(), run_id.clone()))).collect()
+}
+
+/// Wait until the held queue has kept its state for one quiet second. A pass's starts are admitted again by their own
+/// launches after the pass returns, so the queue is counted only once those admissions have settled.
+async fn settle_held_queue(stack: &Stack, held: &[(String, String)]) -> anyhow::Result<()> {
+  const QUIET: Duration = Duration::from_secs(1);
+  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let mut state = started_by_pass(stack, held);
+  let mut quiet_since = std::time::Instant::now();
+  loop {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let now_state = started_by_pass(stack, held);
+    if now_state != state {
+      state = now_state;
+      quiet_since = std::time::Instant::now();
+    } else if quiet_since.elapsed() >= QUIET {
+      return Ok(());
+    }
+    anyhow::ensure!(std::time::Instant::now() < deadline, "the held queue kept changing before the test deadline");
+  }
 }
 
 /// The backend builds of one run, counted by its run directory.

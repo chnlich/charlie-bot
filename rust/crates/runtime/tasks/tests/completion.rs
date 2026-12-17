@@ -1096,6 +1096,9 @@ async fn agent_cancels_only_its_own_direct_child() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers() {
+  // The cgroup tests redirect the process-wide cgroup base and list a fake cgroup under this worker's id ("worker"
+  // under "manager"). The lock keeps that redirect from reaching this cancel, so its count is the worker's own.
+  let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::new();
   let caller = CallerIdentity::Operator { session_id: None };
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;

@@ -7,6 +7,10 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::path::Path;
 
+/// Each start reserves 0.5 GiB, for every run kind. The live figures behind the size are 0.27 GiB for one `git reset`,
+/// 0.23 GiB for a fresh clone and about 0.1 GiB per worktree; the reserve is the larger of these with room to spare.
+const WORKER_RUN_START_RESERVE_GIB: f64 = 0.5;
+
 /// Whether an error or one of its sources reports ENOSPC or EDQUOT. The store flattens filesystem errors into its
 /// message text (`StoreError::Failure`), so a message that carries the errno's `(os error N)` suffix counts too.
 pub fn is_out_of_space_error(error: &(dyn Error + 'static)) -> bool {
@@ -43,8 +47,7 @@ pub fn free_disk_gib(path: &Path) -> anyhow::Result<f64> {
 }
 
 /// The worker launch's free-space check for the data and worktree filesystems (`_disk_headroom_withhold_reason`).
-/// `unseen_starts` counts the runs that the current pass started whose disk use is not visible yet; each takes one
-/// floor of space from the check, so one pass does not fill the disk.
+/// `unseen_starts` counts earlier starts in this pass; the candidate start also reserves its measured early use.
 pub(super) fn disk_headroom_withhold_reason(
   cfg: &CharlieBotConfig,
   unseen_starts: usize,
@@ -61,17 +64,14 @@ pub(super) fn disk_headroom_withhold_reason(
   Ok(headroom_reason(&readings, min_free_gib, unseen_starts))
 }
 
-/// The headroom verdict over each path's free GiB: the first path whose free space, less one floor for each unseen
-/// start, is below the floor. `None` when every path keeps its headroom.
+/// The headroom verdict over each path's free GiB: the first path whose free space, less one measured reserve for each
+/// earlier start and this candidate, is below the floor. `None` when every path keeps its headroom.
 pub(super) fn headroom_reason(readings: &[(&Path, f64)], min_free_gib: i64, unseen_starts: usize) -> Option<String> {
   let floor = min_free_gib as f64;
-  let reserved = unseen_starts as f64 * floor;
+  let reserved_starts = unseen_starts + 1;
+  let reserved = reserved_starts as f64 * WORKER_RUN_START_RESERVE_GIB;
   readings.iter().find(|(_, free_gib)| free_gib - reserved < floor).map(|(path, free_gib)| {
-    let reserve = if unseen_starts == 0 {
-      String::new()
-    } else {
-      format!(", {reserved:.1} GiB reserved for {unseen_starts} run(s) started this pass")
-    };
+    let reserve = format!(", {reserved:.3} GiB reserved for {reserved_starts} run(s) in this pass");
     format!("disk free {free_gib:.1} GiB{reserve}, below {min_free_gib} GiB ({})", path.display())
   })
 }
@@ -98,7 +98,7 @@ mod tests {
 
   #[test]
   fn headroom_reason_passes_when_every_path_keeps_the_floor() {
-    let readings = [(Path::new("/data"), 10.0), (Path::new("/worktrees"), 12.5)];
+    let readings = [(Path::new("/data"), 10.5), (Path::new("/worktrees"), 12.5)];
     assert_eq!(headroom_reason(&readings, 10, 0), None);
   }
 
@@ -111,10 +111,18 @@ mod tests {
   }
 
   #[test]
-  fn each_unseen_start_takes_one_floor_from_the_check() {
-    let readings = [(Path::new("/data"), 25.0)];
-    assert_eq!(headroom_reason(&readings, 10, 1), None, "25 - 10 keeps the floor");
-    let reason = headroom_reason(&readings, 10, 2).expect("25 - 20 is below the floor");
-    assert!(reason.contains("reserved for 2 run(s)"), "{reason}");
+  fn sixteen_gib_starts_many_runs_above_a_ten_gib_floor() {
+    let readings = [(Path::new("/data"), 16.0)];
+    for earlier_starts in 0..12 {
+      assert_eq!(headroom_reason(&readings, 10, earlier_starts), None, "start {} keeps the floor", earlier_starts + 1);
+    }
+  }
+
+  #[test]
+  fn each_candidate_and_earlier_start_keeps_its_reserve_above_the_floor() {
+    let readings = [(Path::new("/data"), 16.0)];
+    assert_eq!(headroom_reason(&readings, 10, 11), None, "12 starts reserve exactly 6 GiB");
+    let reason = headroom_reason(&readings, 10, 12).expect("13 starts reserve more than the 6 GiB headroom");
+    assert!(reason.contains("reserved for 13 run(s)"), "{reason}");
   }
 }

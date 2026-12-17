@@ -46,10 +46,19 @@ pub(crate) struct LaunchState {
   /// The queued runs the low-disk check held, each with whether a sequence awaits its settlement. The held-run pass
   /// revisits them; a restart empties the map, and the boot sweep holds again the runs that still wait.
   pub(super) held: HashMap<LaunchKey, bool>,
+  /// The held runs whose dispatch the held pass left running after its bounded wait. Each keeps its disk reserve, and no
+  /// pass dispatches it again, until the dispatch returns.
+  pub(super) dispatching: HashSet<LaunchKey>,
+  /// The held runs the held pass started, from the start until each one's process spawns or its launch ends without one.
+  /// Each visit counts them as unseen starts, and each one's own admission is skipped, because the pass admitted it.
+  pub(super) pass_starts: HashSet<LaunchKey>,
 }
 
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.
 pub const RUN_END_LANDING_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long the held-run pass waits for one held run's dispatch to return before it moves on to the next run.
+pub(crate) const HELD_DISPATCH_WAIT: Duration = Duration::from_secs(5);
 
 /// A recovered review run whose replay waits for readiness before its landing read.
 pub(crate) struct DeferredLanding {
@@ -71,6 +80,8 @@ pub(crate) struct RecoveryState {
   pub(crate) reconcile_node_calls: AtomicUsize,
   #[cfg(feature = "test-hooks")]
   pub(crate) landing_retry_interval: Mutex<Option<Duration>>,
+  #[cfg(feature = "test-hooks")]
+  pub(crate) held_dispatch_wait: Mutex<Option<Duration>>,
   #[cfg(feature = "test-hooks")]
   pub(crate) injected_failures: Mutex<InjectedFailures>,
 }
@@ -96,6 +107,18 @@ impl RecoveryState {
     }
     RUN_END_LANDING_RETRY_INTERVAL
   }
+
+  /// The bound one held-run pass puts on a held run's dispatch: the production constant unless a test hook replaced it.
+  pub(crate) fn held_dispatch_wait(&self) -> Duration {
+    #[cfg(feature = "test-hooks")]
+    {
+      let replaced = *self.held_dispatch_wait.lock().expect("held dispatch wait is not poisoned");
+      if let Some(wait) = replaced {
+        return wait;
+      }
+    }
+    HELD_DISPATCH_WAIT
+  }
 }
 
 /// The stop-request id settling a never-launched run on a closed node. The launch path and the startup pass derive the
@@ -115,6 +138,9 @@ pub struct TaskExecutionAdapter {
   pub(crate) queue: Arc<MasterQueue>,
   pub(crate) dispatch: Arc<Dispatcher>,
   pub(crate) launches: Arc<Mutex<LaunchState>>,
+  /// Held by each held-run pass and each new launch that joins the queue, so two of them never admit against the same
+  /// free space.
+  pub(super) held_run_pass: Arc<tokio::sync::Mutex<()>>,
   pub(crate) recovery: Arc<RecoveryState>,
   pub(super) quota_failures: Arc<Mutex<HashMap<LaunchKey, QuotaFailure>>>,
   /// The members a failover chain has left, keyed by the retry run the failover registered. A token shortage records no

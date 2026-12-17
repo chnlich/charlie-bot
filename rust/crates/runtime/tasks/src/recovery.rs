@@ -157,6 +157,11 @@ impl TaskExecutionAdapter {
     *self.recovery.landing_retry_interval.lock().expect("landing retry interval is not poisoned") = Some(interval);
   }
 
+  /// Replace the bound a held-run pass puts on each held run's dispatch, for every pass this adapter runs from now on.
+  pub fn set_held_dispatch_wait(&self, wait: Duration) {
+    *self.recovery.held_dispatch_wait.lock().expect("held dispatch wait is not poisoned") = Some(wait);
+  }
+
   /// The nodes that have a live end-landing retry task.
   pub fn landing_retry_nodes(&self) -> HashSet<String> {
     self.recovery.landing_retries.lock().expect("landing retry set is not poisoned").clone()

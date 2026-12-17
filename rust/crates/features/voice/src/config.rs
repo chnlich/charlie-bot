@@ -9,6 +9,7 @@ use minijinja::Value;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::talk::block::{RawTalkSettings, TalkSettings};
 use crate::transcription::{self, BackendEntry, CredentialRef};
 use crate::transcription_session;
 
@@ -30,6 +31,8 @@ pub(crate) struct VoiceSettings {
   /// with its `voice.backends` key named. An entry that lacks a field fails the section's parse, and the error names
   /// that field.
   pub(crate) backends: BTreeMap<String, BackendEntry>,
+  /// The `voice.talk` block the talk page's live session runs on, or `None` when the config holds none.
+  pub(crate) talk: Option<TalkSettings>,
 }
 
 /// The section as the file writes it. `try_from` checks it into `VoiceSettings`, so a loaded section is whole.
@@ -47,6 +50,9 @@ struct RawVoiceSettings {
   /// The `voice.backends` key; its effect is on [`VoiceSettings::backends`].
   #[serde(default)]
   backends: BTreeMap<String, RawBackendEntry>,
+  /// The `voice.talk` key; its effect is on [`VoiceSettings::talk`].
+  #[serde(default)]
+  talk: Option<RawTalkSettings>,
 }
 
 #[derive(Deserialize)]
@@ -89,11 +95,13 @@ impl TryFrom<RawVoiceSettings> for VoiceSettings {
       .into_iter()
       .map(|(id, entry)| backend_entry(&id, entry).map(|entry| (id, entry)))
       .collect::<Result<_, _>>()?;
+    let talk = raw.talk.map(TalkSettings::try_from).transpose()?;
     Ok(Self {
       default_backend: raw.default_backend,
       vocabulary: raw.vocabulary,
       languages: raw.languages,
       backends,
+      talk,
     })
   }
 }

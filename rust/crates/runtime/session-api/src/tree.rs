@@ -177,6 +177,30 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_repeat_tree_page_body_shows_each_unread_flip() {
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
+    let root = create_node(&features.store, "tree-unread-root", None, TaskProfile::Manager).await;
+    let child =
+      create_node(&features.store, "tree-unread-child", Some(&root.id), TaskProfile::Manager).await;
+    let body = || tree_page(&features.store, Some(&root.id), true, 100, None).unwrap();
+
+    assert_eq!(rendered_page(&body())["items"][0]["has_unread"], false);
+    features.store.mark_unread(&child.id).await.unwrap();
+    assert_eq!(
+      rendered_page(&body())["items"][0]["has_unread"],
+      true,
+      "an unread flip renders a new body"
+    );
+    features.store.mark_read(&child.id).await.unwrap();
+    assert_eq!(
+      rendered_page(&body())["items"][0]["has_unread"],
+      false,
+      "a read flip renders a new body"
+    );
+  }
+
+  #[tokio::test]
   async fn a_tree_page_builds_one_revision_index_and_visits_each_row_descendant_once() {
     let (_home, handles) = feature_context();
     let features = Arc::clone(&handles.features);

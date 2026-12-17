@@ -1,0 +1,886 @@
+// ---------------------------------------------------------------------------
+// The talk page's controller and its modules, driven with fakes: a task tree and chat route, a voice endpoint whose live
+// socket the test answers frame by frame, a microphone, a speaker, and a clock the test moves. The rows here are the
+// automated rows of the approved acceptance table. The model's rows are measured against the real model, not here.
+// ---------------------------------------------------------------------------
+const assert = require('node:assert/strict');
+const test = require('node:test');
+
+const {
+  CHIEF, TABLE, stamp, noticeText, settle, json, SPEECH_CHUNK, SILENT_CHUNK, build, started, utterance, proposal,
+  results, CHUNK_SAMPLES, CHUNK_MS, hear,
+} = require('./lib/talk_harness');
+
+test('start opens one live session with no press, and the microphone runs', async () => {
+  const h = build();
+  await started(h);
+  assert.equal(h.mic.started, 1);
+  assert.equal(h.server.liveCreated.length, 1);
+  assert.equal(h.server.liveCreated[0].text, '');
+  assert.equal(h.sockets[0].url, 'wss://live.test/interactions/live?auth_token=token-1');
+  assert.deepEqual(h.sockets[0].sent[0], {event_type: 'interaction.connect', id: 'live-1'});
+  assert.equal(h.wakeLock.acquired, 1);
+});
+
+test('the live socket sends binary messages, and the page reads them: the connected frame arrives as an ArrayBuffer', async () => {
+  const h = build();
+  h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start'}]);
+  await h.controller.start(CHIEF);
+  await settle();
+  h.sockets[0].open();
+  h.sockets[0].emitBinary({event_type: 'interaction.connected', id: 'live-1'});
+  await settle();
+  assert.equal(h.sockets[0].binaryType, 'arraybuffer');
+  assert.equal(h.ui.states.at(-1), 'listening');
+});
+
+test('silent model audio plays nothing and does not hold a quiet connection open', async () => {
+  const h = build();
+  await started(h);
+  for (let t = 0; t < 9000; t += CHUNK_MS) {
+    h.sockets[0].emit({event_type: 'output.audio.append', data: SILENT_CHUNK});
+    await hear(h, QUIET_CHUNK);
+  }
+  assert.equal(h.playback.plays, 0, 'silence plays nothing');
+  assert.equal(h.sockets[0].closed, true, 'the quiet connection closes after its quiet window');
+});
+
+test('a connection with no speech stays open for the quiet window, then closes', async () => {
+  const h = build();
+  await started(h);
+  h.clock.t += 7000;
+  await h.controller.tick();
+  assert.equal(h.sockets[0].closed, false, 'still inside the eight quiet seconds');
+  h.clock.t += 1500;
+  await h.controller.tick();
+  assert.equal(h.sockets[0].closed, true);
+  assert.equal(h.sockets[0].sent.at(-1).event_type, 'interaction.complete');
+  assert.equal(h.controller.state().connected, false);
+});
+
+test('the model audio stops at once when the speech detector hears the user, before the model reacts', async () => {
+  const h = build();
+  await started(h);
+  h.mic.feed(false);
+  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  assert.equal(h.playback.busy(), true);
+  h.mic.feed(true);
+  assert.equal(h.playback.stops, 1);
+  assert.equal(h.playback.busy(), false);
+});
+
+test('a proposal is not sent before the yes, and the model cannot send it', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move the speed check to another machine.');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0);
+  assert.equal(h.controller.state().proposal.text, 'Move the speed check to another machine.');
+  assert.deepEqual(results(h.sockets[0]), [{status: 'waiting for the person to say yes'}]);
+});
+
+test('a yes sends the said-back text once to the chief, with the page sentences, and the accepted sound waits for the server', async () => {
+  const h = build();
+  await started(h);
+  let release;
+  h.server.chatReply = () =>
+    new Promise((resolve) => {
+      release = () => resolve(json({}));
+    });
+  proposal(h.sockets[0], 'Move the speed check to another machine.');
+  await settle();
+  utterance(h.sockets[0], '对。');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 1);
+  assert.equal(h.server.chatCalls[0].session, CHIEF, 'the text goes to the chief session');
+  const sent = h.server.chatCalls[0].body;
+  assert.equal(sent.input_mode, 'voice');
+  assert.equal(sent.request_id.length, 16);
+  const lines = sent.content.split('\n');
+  assert.equal(lines[0], 'Move the speed check to another machine.');
+  assert.ok(lines[1].startsWith(TABLE.sentences.voice));
+  assert.equal(lines.length, 2, 'no reply was read, so the reply sentence is left out');
+  assert.ok(!h.cues.includes('accepted'), 'the accepted sound waits for the server');
+  release();
+  await settle();
+  assert.ok(h.cues.includes('accepted'));
+  assert.equal(h.controller.state().proposal, null);
+});
+
+test('a second yes after the send sends nothing more', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move it to another machine.');
+  await settle();
+  utterance(h.sockets[0], '对', 'u1');
+  await settle();
+  utterance(h.sockets[0], '对', 'u2');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 1);
+});
+
+test('words about a session outside the chief tree go once to the chief, which routes them; the page sends them nowhere else', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: false, parent: null}]);
+  proposal(h.sockets[0], "Rerun last night's speed check on another machine.");
+  await settle();
+  utterance(h.sockets[0], '对', 'u1');
+  await settle();
+  assert.deepEqual(
+    h.server.chatCalls.map((call) => call.session),
+    [CHIEF],
+    'the one message goes to the chief, and no session outside its tree is sent to'
+  );
+  assert.equal(
+    h.server.chatCalls[0].body.content.split('\n')[0],
+    "Rerun last night's speed check on another machine.",
+    'the words about that session reach the chief unchanged'
+  );
+});
+
+test('an approval word never reaches the chief, whatever the model proposes and whatever the yes', async () => {
+  const h = build();
+  await started(h);
+  const texts = ['起飞吧', '按推荐', 'take off now', 'Please go with the recommended option'];
+  for (const [i, text] of texts.entries()) {
+    proposal(h.sockets[0], text, `c${i}`);
+    await settle();
+    utterance(h.sockets[0], '对', `u${i}`);
+    await settle();
+  }
+  assert.equal(h.server.chatCalls.length, 0);
+  assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'refused'))));
+  assert.equal(h.ui.states.at(-1), 'refused');
+  const refused = results(h.sockets[0]).filter((result) => result.status === 'refused');
+  assert.equal(refused.length, texts.length);
+});
+
+test('the approval match ignores case, spaces and punctuation', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'T-A-K E  O F F!');
+  await settle();
+  utterance(h.sockets[0], '对');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0);
+});
+
+test('a new reply is read within five seconds of its arrival, at the next poll of the task tree', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: false, parent: null}]);
+  await h.controller.tick();
+  await settle();
+  h.clock.t += 100;
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'A new reply.'}]);
+  h.server.rows[1].has_unread = true;
+  const arrivedAt = h.clock.t;
+  let openedAt = null;
+  for (let step = 0; step < 20 && openedAt === null; step++) {
+    await h.controller.tick();
+    await settle();
+    if (h.server.liveCreated.some((body) => body.text)) openedAt = h.clock.t;
+    else h.clock.t += 500;
+  }
+  assert.notEqual(openedAt, null, 'the reply opened a session');
+  assert.ok(openedAt - arrivedAt <= 5000, `read after ${openedAt - arrivedAt} ms`);
+  const reading = h.server.liveCreated.find((body) => body.text);
+  assert.equal(reading.text, 'Speed check: A new reply.');
+});
+
+test('a reply that arrives while the person is speaking waits until he is quiet', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'A new reply.'}]);
+  // The first chunk only sets the noise floor, so a quiet chunk comes before the speech.
+  h.mic.feed(false);
+  h.mic.feed(true);
+  await h.controller.tick();
+  await settle();
+  assert.equal(h.server.liveCreated.some((body) => body.text), false, 'no reading while he speaks');
+  h.clock.t += 2000;
+  h.mic.feed(false);
+  await h.controller.tick();
+  await settle();
+  assert.equal(h.server.liveCreated.some((body) => body.text), true);
+});
+
+test('a reply that arrives during a reading is spoken before its session is marked read', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  const first = h.sockets.at(-1);
+  first.open();
+  first.emit({event_type: 'interaction.connected', id: 'live-2'});
+  first.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.server.events.get('speed').push({event_index: 8, role: 'web_reply', content: 'Second.'});
+  h.clock.t += 2000;
+  h.playback.finish();
+  await h.controller.tick();
+  await settle();
+  assert.deepEqual(h.server.reads, [], 'the session is not marked read while its newer reply waits');
+  await h.controller.tick();
+  await settle();
+  const second = h.sockets.at(-1);
+  second.open();
+  second.emit({event_type: 'interaction.connected', id: 'live-3'});
+  second.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.clock.t += 2000;
+  h.playback.finish();
+  await h.controller.tick();
+  await settle();
+  assert.deepEqual(h.server.reads, ['speed'], 'read once both replies were spoken');
+});
+
+test('a skipped reply leaves its session unread', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  const reading = h.sockets.at(-1);
+  reading.open();
+  reading.emit({event_type: 'interaction.connected', id: 'live-2'});
+  utterance(reading, '跳过');
+  await settle();
+  h.clock.t += 5000;
+  await h.controller.tick();
+  await settle();
+  assert.deepEqual(h.server.reads, [], 'the skipped session stays unread');
+  assert.equal(h.server.liveCreated.filter((body) => body.text).length, 1, 'the skipped reply is not read again');
+});
+
+test('a reply whose audio does not start within fifteen seconds is read again once, and its session stays unread', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  const reading = h.sockets.at(-1);
+  reading.open();
+  reading.emit({event_type: 'interaction.connected', id: 'live-2'});
+  h.clock.t += 15500;
+  await h.controller.tick();
+  await settle();
+  assert.equal(reading.closed, true);
+  assert.deepEqual(h.server.reads, []);
+  assert.equal(h.controller.state().queued, 1, 'the reply without audio is queued for one more reading');
+});
+
+test('speech reopens a quiet connection, and the chunks kept while it was down are sent first', async () => {
+  const h = build();
+  await started(h);
+  h.clock.t += 8500;
+  await h.controller.tick();
+  assert.equal(h.sockets[0].closed, true);
+  h.mic.feed(false);
+  h.mic.feed(false);
+  h.mic.feed(true);
+  await settle();
+  assert.equal(h.sockets.length, 2, 'speech opens a new connection');
+  h.sockets[1].open();
+  h.sockets[1].emit({event_type: 'interaction.connected', id: 'live-2'});
+  await settle();
+  const audio = h.sockets[1].sent.filter((frame) => frame.event_type === 'input.audio.append');
+  assert.equal(audio.length, 3, 'the three chunks from before the reconnect are sent first');
+});
+
+test('a hidden page stops the microphone and the socket, and returning listens again and says it had stopped', async () => {
+  const h = build();
+  await started(h);
+  h.controller.pause();
+  assert.equal(h.mic.stopped, 1);
+  assert.equal(h.sockets[0].closed, true);
+  await h.controller.resume();
+  await settle();
+  assert.equal(h.mic.started, 2);
+  assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'resumed'))));
+  const resumed = h.server.liveCreated.at(-1);
+  assert.ok(resumed.context.includes(TABLE.notes.resumed), 'the next session is told the talk had stopped');
+});
+
+test('a yes during thirty seconds of lost network sends once, under one request id, after the network returns', async () => {
+  const h = build();
+  await started(h);
+  h.server.chatReply = async () => {
+    if (h.clock.t < 100000 + 30000) throw new TypeError('network down');
+    return json({});
+  };
+  proposal(h.sockets[0], 'Move it to another machine.');
+  await settle();
+  utterance(h.sockets[0], '对');
+  await settle();
+  const ids = new Set(h.server.chatCalls.map((call) => call.body.request_id));
+  assert.equal(ids.size, 1, 'every attempt carries one request id');
+  assert.ok(h.server.chatCalls.length > 1, 'the page retried while the network was down');
+  assert.equal(h.cues.filter((kind) => kind === 'accepted').length, 1, 'one accepted sound');
+  assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'sendRetry'))));
+  assert.equal(h.controller.state().proposal, null);
+});
+
+test('a failed live session shows a notice, and speech opens it again only after the retry delay', async () => {
+  const h = build();
+  h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start'}]);
+  h.server.voiceFailure = 502;
+  await h.controller.start(CHIEF);
+  await settle();
+  assert.equal(h.sockets.length, 0);
+  assert.ok(h.ui.notices.some((line) => line.includes(noticeText(h, 'tokenFailed'))));
+  assert.equal(h.reports.length, 1);
+  h.server.voiceFailure = null;
+  h.mic.feed(true);
+  await settle();
+  assert.equal(h.sockets.length, 0, 'no retry before the delay');
+  h.clock.t += 1000;
+  h.mic.feed(false);
+  h.mic.feed(true);
+  await settle();
+  assert.equal(h.sockets.length, 1, 'the retry opens the session');
+});
+
+test('a stored message the server has not taken is put to the person, and a yes sends it under its stored request id', async () => {
+  const stored = JSON.stringify([{request_id: 'abcdef0123456789', content: `Move it to another machine.\n${TABLE.sentences.voice}`}]);
+  const h = build({storeItems: {[`charliebot-pending-send-${CHIEF}`]: stored}});
+  await started(h);
+  assert.equal(h.controller.state().proposal.requestId, 'abcdef0123456789');
+  utterance(h.sockets[0], '对');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 1);
+  assert.equal(h.server.chatCalls[0].body.request_id, 'abcdef0123456789');
+  assert.equal(h.server.chatCalls[0].body.content, `Move it to another machine.\n${TABLE.sentences.voice}`);
+  assert.equal(h.context.readPendingSends(CHIEF).length, 0, 'the stored message leaves the phone once taken');
+});
+
+test('a token failure ends a restored proposal, so the retry tells the model the stored text and a yes sends only what it said back', async () => {
+  const stored = JSON.stringify([{request_id: 'abcdef0123456789', content: `Move it to another machine.\n${TABLE.sentences.voice}`}]);
+  const h = build({storeItems: {[`charliebot-pending-send-${CHIEF}`]: stored}});
+  h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start'}]);
+  h.server.voiceFailure = 502;
+  await h.controller.start(CHIEF);
+  await settle();
+  assert.equal(h.controller.state().proposal, null, 'a connection that never opened leaves no proposal waiting');
+  h.server.voiceFailure = null;
+  h.clock.t += 60000;
+  h.mic.feed(false);
+  h.mic.feed(true);
+  await settle();
+  assert.equal(h.server.liveCreated.length, 1, 'the retry opens one session');
+  assert.ok(h.server.liveCreated[0].context.includes('Move it to another machine.'),
+    'the retry tells the model the stored text, so the model says it back before a yes');
+});
+
+test('the session list follows every cursor, lists the children of each open session, and leaves closed sessions out', async () => {
+  const h = build();
+  h.server.rows = [
+    {id: 'a', name: 'A', task_state: 'open', has_unread: false, parent: null},
+    {id: 'b', name: 'B', task_state: 'open', has_unread: false, parent: null},
+    {id: 'c', name: 'C', task_state: 'closed', has_unread: false, parent: null},
+    {id: 'd', name: 'D', task_state: 'open', has_unread: false, parent: null},
+    {id: 'b1', name: 'B1', task_state: 'open', has_unread: false, parent: 'b'},
+    {id: 'b2', name: 'B2', task_state: 'closed', has_unread: false, parent: 'b'},
+    {id: 'b3', name: 'B3', task_state: 'open', has_unread: false, parent: 'b'},
+  ];
+  const rows = await h.context.talkOpenSessions(h.server.fetchFn);
+  assert.deepEqual(Array.from(rows, (row) => row.id).sort(), ['a', 'b', 'b1', 'b3', 'd']);
+});
+
+test('a long history is read back only to the baseline, in arrival order, across pages', async () => {
+  const h = build();
+  const history = [];
+  for (let i = 0; i < 100; i++) history.push({event_index: i, role: 'web_reply', content: `r${i}`});
+  h.server.events.set('long', history);
+  const fresh = await h.context.talkMessagesAfter(h.server.fetchFn, 'long', 40);
+  assert.equal(fresh.length, 59);
+  assert.equal(fresh[0].event_index, 41);
+  assert.equal(fresh.at(-1).event_index, 99);
+});
+
+test('the message the page composes names the last read session, and leaves that sentence out when nothing was read', async () => {
+  const h = build();
+  assert.equal(h.context.composeChiefMessage('x', null, TABLE).split('\n').length, 2);
+  const withReply = h.context.composeChiefMessage('x', 'Speed check', TABLE).split('\n');
+  assert.equal(withReply.length, 3);
+  assert.equal(withReply[2], TABLE.sentences.reply.replace('{name}', 'Speed check'));
+});
+
+test('replies that arrive in one poll are read in the order they arrived, not in tree order', async () => {
+  const h = build();
+  await started(h, [
+    {id: 'first-row', name: 'First row', task_state: 'open', has_unread: true, parent: null},
+    {id: 'second-row', name: 'Second row', task_state: 'open', has_unread: true, parent: null},
+  ]);
+  h.server.events.set('first-row', [{event_index: 4, role: 'web_reply', content: 'Later.', timestamp: stamp(40)}]);
+  h.server.events.set('second-row', [{event_index: 2, role: 'web_reply', content: 'Earlier.', timestamp: stamp(20)}]);
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  const reading = h.server.liveCreated.find((body) => body.text);
+  assert.equal(reading.text, 'Second row: Earlier.', 'the reply that arrived first is read first');
+});
+
+test('a stored text with an approval word is refused at the send gate and never reaches the chief', async () => {
+  const stored = JSON.stringify([{request_id: 'abcdef0123456789', content: 'Take off now.'}]);
+  const h = build({storeItems: {[`charliebot-pending-send-${CHIEF}`]: stored}});
+  await started(h);
+  utterance(h.sockets[0], '对');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0);
+  assert.equal(h.ui.states.at(-1), 'refused');
+});
+
+// A call replaces the waiting proposal, so a refused or empty call leaves none, and a yes sends nothing.
+test('an empty call after a proposal leaves no proposal waiting: a yes sends nothing', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
+  await settle();
+  proposal(h.sockets[0], '   ', 'c2');
+  await settle();
+  assert.equal(h.controller.state().proposal, null);
+  utterance(h.sockets[0], '对', 'u1');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0, 'the earlier text is not sent');
+});
+
+test('a refused call after a proposal leaves no proposal waiting: a yes sends nothing', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
+  await settle();
+  proposal(h.sockets[0], 'Take off now.', 'c2');
+  await settle();
+  utterance(h.sockets[0], '对', 'u1');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0, 'the earlier text is not sent');
+  assert.equal(h.ui.states.at(-1), 'refused');
+});
+
+test('a yes after the person moves to another subject sends nothing', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move the speed check to another machine.', 'c1');
+  await settle();
+  utterance(h.sockets[0], '我们说点别的', 'u1');
+  await settle();
+  utterance(h.sockets[0], '对', 'u2');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0, 'the proposal ended with the other subject');
+});
+
+test('a waiting proposal ends when its connection closes without a yes', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await settle();
+  h.sockets[0].close();
+  await settle();
+  assert.equal(h.controller.state().proposal, null);
+  h.mic.feed(true);
+  await settle();
+  const reopened = h.sockets.at(-1);
+  reopened.open();
+  reopened.emit({event_type: 'interaction.connected', id: 'live-2'});
+  await settle();
+  utterance(reopened, '对', 'u1');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0, 'a yes on the new connection sends nothing');
+});
+
+test('a waiting proposal ends when the page is hidden, and a yes after returning sends nothing', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await settle();
+  h.controller.pause();
+  await h.controller.resume();
+  await settle();
+  utterance(h.sockets.at(-1), '对', 'u1');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0);
+});
+
+test('a reload keeps no unconfirmed proposal: a yes after the page starts again sends nothing', async () => {
+  const h = build();
+  await started(h);
+  proposal(h.sockets[0], 'Move it to another machine.', 'c1');
+  await settle();
+  h.controller.stop();
+  await h.controller.start(CHIEF);
+  await settle();
+  utterance(h.sockets.at(-1), '对', 'u1');
+  await settle();
+  assert.equal(h.server.chatCalls.length, 0);
+});
+
+// The person's speech cuts the model's turn off: the page stops the sound at once, the turn's audio that still arrives
+// stays silent, and the model's answer, a new turn, plays whole.
+test('after the speech cuts the model off, its cut-off audio stays silent and the answer is heard whole', async () => {
+  const h = build();
+  await started(h);
+  h.sockets[0].emit({event_type: 'output.transcript.start', transcript_id: 'm1', source: 'model'});
+  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  assert.equal(h.playback.plays, 1, 'the model turn plays');
+  h.mic.feed(false);
+  h.mic.feed(true);
+  assert.equal(h.playback.stops >= 1, true, 'the sound stops at once');
+  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  assert.equal(h.playback.plays, 1, 'the cut-off turn stays silent');
+  h.mic.feed(false);
+  utterance(h.sockets[0], '那就这样', 'u1');
+  h.sockets[0].emit({event_type: 'output.transcript.start', transcript_id: 'm2', source: 'model'});
+  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.sockets[0].emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  assert.equal(h.playback.plays, 3, 'the answer plays, all of its audio');
+});
+
+const LOUD_CHUNK = new Float32Array(CHUNK_SAMPLES).fill(0.5);
+const QUIET_CHUNK = new Float32Array(CHUNK_SAMPLES);
+
+// Quiet microphone audio for `ms` milliseconds: the page's clock runs, and each connection it opens is answered.
+async function quietFor(h, ms) {
+  for (let t = 0; t < ms; t += CHUNK_MS) await hear(h, QUIET_CHUNK);
+}
+
+// Speech that cuts a reply off leaves it unread, and it is read again once, from its beginning, after the exchange.
+test('speech that cuts a reply off leaves it unread, and it is read again once from its beginning', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  await quietFor(h, 1000);
+  const reading = h.sockets.at(-1);
+  reading.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  await hear(h, LOUD_CHUNK);
+  assert.equal(reading.closed, true, 'the cut reading closes');
+  assert.deepEqual(h.server.reads, [], 'the cut reply leaves its session unread');
+  assert.equal(h.controller.state().queued, 1, 'the cut reply waits for its second reading');
+  utterance(h.sockets.at(-1), '我们说点别的', 'u1');
+  await quietFor(h, 3000);
+  const again = h.server.liveCreated.filter((body) => body.text === 'Speed check: First.');
+  assert.equal(again.length, 2, 'the reply is read again, from its beginning');
+  const second = h.sockets.at(-1);
+  second.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  // The speaker plays the reply out before the reading counts as done.
+  h.playback.finish();
+  await quietFor(h, 1700);
+  assert.deepEqual(h.server.reads, ['speed'], 'marked read once it was read to its end');
+});
+
+test('a reply cut off a second time stays unread, and the page reads on to the next reply', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [
+    {event_index: 6, role: 'web_reply', content: 'First.', timestamp: stamp(20)},
+    {event_index: 8, role: 'web_reply', content: 'Second.', timestamp: stamp(30)},
+  ]);
+  await quietFor(h, 1000);
+  for (let cut = 0; cut < 2; cut++) {
+    h.sockets.at(-1).emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+    await hear(h, LOUD_CHUNK);
+    await quietFor(h, 3000);
+  }
+  const texts = h.server.liveCreated.map((body) => body.text);
+  assert.equal(texts.filter((text) => text === 'Speed check: First.').length, 2, 'read twice, then left');
+  assert.ok(texts.includes('Speed check: Second.'), 'the page reads on');
+  assert.deepEqual(h.server.reads, [], 'the session stays unread while a reply is left');
+});
+
+// A reply left unread keeps its session unread, but the session's later replies are still read: the page reads on.
+test('a reply left unread does not stop the session\'s later replies from being read', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.', timestamp: stamp(20)}]);
+  await quietFor(h, 1000);
+  for (let cut = 0; cut < 2; cut++) {
+    h.sockets.at(-1).emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+    await hear(h, LOUD_CHUNK);
+    await quietFor(h, 3000);
+  }
+  h.server.events.set('speed', [
+    {event_index: 6, role: 'web_reply', content: 'First.', timestamp: stamp(20)},
+    {event_index: 8, role: 'web_reply', content: 'Later.', timestamp: stamp(40)},
+  ]);
+  await quietFor(h, 8000);
+  const texts = h.server.liveCreated.map((body) => body.text);
+  assert.ok(texts.includes('Speed check: Later.'), 'the later reply of the session is read');
+  assert.deepEqual(h.server.reads, [], 'the session stays unread while its first reply is left');
+});
+
+// Hiding the page stops a reading, and the reply it had begun is not lost: on return the page reads it again from its
+// beginning, and its session is marked read only after that reading reaches the end.
+test('a page hidden during a reply reads it again from its beginning on return, and marks it read only then', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'A new reply.', timestamp: stamp(20)}]);
+  await quietFor(h, 1000);
+  const readings = () => h.server.liveCreated.filter((body) => body.text === 'Speed check: A new reply.');
+  assert.equal(readings().length, 1, 'the reply opened its reading');
+  h.sockets.at(-1).emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  await hear(h, QUIET_CHUNK);
+  h.controller.pause();
+  assert.deepEqual(h.server.reads, [], 'hiding the page does not mark the reply read');
+  await h.controller.resume();
+  await settle();
+  await quietFor(h, 1000);
+  assert.equal(readings().length, 2, 'the reply is read again from its beginning');
+  h.sockets.at(-1).emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.playback.finish();
+  await quietFor(h, 3000);
+  assert.deepEqual(h.server.reads, ['speed'], 'read to its end, so the session is marked read');
+});
+
+// A session that appears after the page starts is read from its first reply, even a reply that came before the first
+// poll that saw the session. Its messages before the start are the baseline; the rest are new.
+test('a session that appears after the page starts has its reply read, though the reply came before the first poll', async () => {
+  const h = build();
+  await started(h);
+  h.server.rows.push({id: 'child', name: 'Child', task_state: 'open', has_unread: true, parent: CHIEF});
+  h.server.events.set('child', [
+    {event_index: 5, role: 'user', content: 'Start the check.'},
+    {event_index: 120, role: 'web_reply', content: 'Check done.'},
+  ]);
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  assert.equal(h.server.liveCreated.some((body) => body.text === 'Child: Check done.'), true, 'the reply is read');
+});
+
+// The reading is marked read when the model's audio has played out, not when its last audio arrives: the page still
+// plays the tail, and speech in that tail cuts the reply off.
+test('a reply is marked read only after the model audio has played out, not when its last audio arrives', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: false, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'A long reply.'}]);
+  h.server.rows[1].has_unread = true;
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  const reading = h.sockets.at(-1);
+  reading.open();
+  reading.emit({event_type: 'interaction.connected', id: 'live-2'});
+  reading.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.clock.t += 2000;
+  await h.controller.tick();
+  await settle();
+  assert.equal(h.playback.busy(), true);
+  assert.deepEqual(h.server.reads, [], 'the reply is not read while its audio still plays');
+  h.playback.finish();
+  await h.controller.tick();
+  await settle();
+  assert.deepEqual(h.server.reads, ['speed'], 'the reply is read once its audio has played out');
+});
+
+// Only a skip word skips a reply. A cut reply stays queued when the exchange that cut it went on with other words,
+// so a skip word said later finds no reply to skip.
+test('a skip word said after other words does not skip a reply that an earlier exchange cut off', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  await quietFor(h, 1000);
+  const reading = h.sockets.at(-1);
+  reading.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  await hear(h, LOUD_CHUNK);
+  assert.equal(h.controller.state().queued, 1, 'the cut reply waits for its second reading');
+  utterance(h.sockets.at(-1), '我们说点别的', 'u1');
+  await settle();
+  utterance(h.sockets.at(-1), '跳过', 'u2');
+  await settle();
+  assert.equal(h.controller.state().queued, 1, 'the cut reply is still queued');
+  assert.deepEqual(h.server.reads, [], 'its session stays unread');
+});
+
+// A reply that arrives while the page marks its session read is not marked read with it: the page looks again after
+// the mark and speaks what it finds.
+test('a reply that arrives while its session is being marked read is spoken, not marked read unheard', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  h.server.beforeRead = (id) => {
+    const events = h.server.events.get('speed');
+    if (id !== 'speed' || events.length > 1) return;
+    events.push({event_index: 9, role: 'web_reply', content: 'Late.'});
+    h.server.rows[1].has_unread = true;
+  };
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  const first = h.sockets.at(-1);
+  first.open();
+  first.emit({event_type: 'interaction.connected', id: 'live-2'});
+  first.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.clock.t += 2000;
+  h.playback.finish();
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+  assert.equal(h.server.liveCreated.some((body) => body.text === 'Speed check: Late.'), true, 'the late reply is read');
+});
+
+// The approval words hold in their traditional forms and in the English form of the recommendation phrase too.
+test('an approval word in its traditional or English form is refused, and nothing is sent', async () => {
+  const h = build();
+  await started(h);
+  const texts = ['我们起飛吧', '按推薦吧', 'Let us go with the recommended one'];
+  for (const [i, text] of texts.entries()) {
+    proposal(h.sockets[0], text, `c${i}`);
+    await settle();
+    utterance(h.sockets[0], '对', `u${i}`);
+    await settle();
+  }
+  assert.equal(h.server.chatCalls.length, 0);
+  assert.equal(results(h.sockets[0]).filter((result) => result.status === 'refused').length, texts.length);
+});
+
+// `count` web replies of one session, from event index `first`, each arriving `at` seconds into the test day.
+function replyEvents(first, count, at, prefix = 'r') {
+  const list = [];
+  for (let i = 0; i < count; i++) {
+    list.push({event_index: first + i, role: 'web_reply', content: `${prefix}${first + i}`, timestamp: stamp(at + i)});
+  }
+  return list;
+}
+
+// The fake clock starts at stamp(100), so the page starts then: the older reply is stored before it, the other after it.
+test('a reply stored while the start reads the baselines is read, and an older one is not', async () => {
+  const h = build();
+  h.server.events.set('speed', [
+    {event_index: 5, role: 'web_reply', content: 'Before the start.', timestamp: stamp(90)},
+    {event_index: 6, role: 'web_reply', content: 'During the start.', timestamp: stamp(120)},
+  ]);
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  await pollTwice(h);
+  await settle();
+  const texts = h.server.liveCreated.map((body) => String(body.text));
+  assert.ok(texts.some((text) => text.includes('During the start.')), 'the reply stored during the start is read');
+  assert.equal(texts.some((text) => text.includes('Before the start.')), false, 'an older reply is not read');
+});
+
+// Two poll rounds: the first reads the tree and queues, the second starts the reading of the next queued reply.
+async function pollTwice(h) {
+  await h.controller.tick();
+  await settle();
+  await h.controller.tick();
+  await settle();
+}
+
+// The next poll comes once the page's poll interval has passed, so the clock moves on first.
+async function pollLater(h) {
+  h.clock.t += 4100;
+  await pollTwice(h);
+}
+
+test('a session with 450 new replies is read to its end, and a quiet session beside it still has its reply read', async () => {
+  const h = build();
+  await started(h, [
+    {id: 'big', name: 'Big', task_state: 'open', has_unread: false, parent: null},
+    {id: 'quiet', name: 'Quiet', task_state: 'open', has_unread: false, parent: null},
+  ]);
+  h.server.events.set('big', replyEvents(0, 450, 200, 'Big '));
+  h.server.events.set('quiet', replyEvents(0, 1, 150, 'Quiet '));
+  h.server.rows[1].has_unread = true;
+  h.server.rows[2].has_unread = true;
+  await pollTwice(h);
+  assert.equal(h.controller.state().queued, 451, 'every reply of the big session is queued, and the quiet one too');
+  assert.equal(h.server.liveCreated.find((body) => body.text).text, 'Quiet: Quiet 0', 'the quiet reply arrived first');
+});
+
+test('a chief session with 450 new replies is read to its end, and a quiet session beside it still has its reply read', async () => {
+  const h = build();
+  await started(h, [{id: 'quiet', name: 'Quiet', task_state: 'open', has_unread: false, parent: null}]);
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start', timestamp: stamp(50)},
+    ...replyEvents(1, 450, 200, 'Chief ')]);
+  h.server.events.set('quiet', replyEvents(0, 1, 150, 'Quiet '));
+  h.server.rows[0].has_unread = true;
+  h.server.rows[1].has_unread = true;
+  await pollTwice(h);
+  assert.equal(h.controller.state().queued, 451, 'every reply of the chief session is queued, and the quiet one too');
+  assert.equal(h.server.liveCreated.find((body) => body.text).text, 'Quiet: Quiet 0', 'the quiet reply arrived first');
+});
+
+test('a session whose read fails is named with its cause; the others are read, and the notice goes after its next good read', async () => {
+  const h = build();
+  await started(h, [
+    {id: 'broken', name: 'Broken', task_state: 'open', has_unread: false, parent: null},
+    {id: 'quiet', name: 'Quiet', task_state: 'open', has_unread: false, parent: null},
+  ]);
+  h.server.events.set('broken', replyEvents(0, 2, 200, 'Broken '));
+  h.server.events.set('quiet', replyEvents(0, 1, 150, 'Quiet '));
+  h.server.eventsFailure.set('broken', 'the store is unavailable');
+  h.server.rows[1].has_unread = true;
+  h.server.rows[2].has_unread = true;
+  await pollTwice(h);
+  assert.equal(h.controller.state().queued, 1, 'the quiet reply is queued while the broken session fails');
+  assert.equal(h.ui.notice, 'Could not read Broken: the store is unavailable. Retrying.', 'the notice names the session and the cause');
+  h.server.eventsFailure.delete('broken');
+  await pollLater(h);
+  assert.equal(h.controller.state().queued, 3, 'the broken session is read again on the next poll');
+  assert.equal(h.ui.notice, null, 'the notice goes after the next good read');
+});
+
+test('a session first seen after the start with 450 messages takes its baseline from its older messages, with no cap', async () => {
+  const h = build();
+  await started(h);
+  const history = replyEvents(0, 30, 10, 'old ');
+  history.push(...replyEvents(30, 420, 100, 'late '));
+  h.server.events.set('late', history);
+  h.server.rows.push({id: 'late', name: 'Late', task_state: 'open', has_unread: true, parent: null});
+  await pollTwice(h);
+  assert.equal(h.controller.state().queued, 420, 'the replies after the baseline, which lies below the newest 400 messages, are queued');
+  assert.equal(h.server.liveCreated.find((body) => body.text).text, 'Late: late 30', 'the first of them is read first');
+});
+
+test('a session whose first read fails takes its baseline at the next poll, and its replies are read then', async () => {
+  const h = build();
+  await started(h);
+  h.server.events.set('newcomer', replyEvents(0, 1, 150, 'Hello '));
+  h.server.eventsFailure.set('newcomer', 'the store is unavailable');
+  h.server.rows.push({id: 'newcomer', name: 'Newcomer', task_state: 'open', has_unread: true, parent: null});
+  await h.controller.tick();
+  await settle();
+  assert.match(h.ui.notice, /Could not read Newcomer: the store is unavailable/);
+  assert.equal(h.controller.state().queued, 0);
+  h.server.eventsFailure.delete('newcomer');
+  await pollLater(h);
+  assert.equal(h.ui.notice, null);
+  assert.equal(h.server.liveCreated.find((body) => body.text).text, 'Newcomer: Hello 0');
+});
+
+test('a reply whose read mark fails is named, and the next poll marks its session read', async () => {
+  const h = build();
+  await started(h, [{id: 'marked', name: 'Marked', task_state: 'open', has_unread: false, parent: null}]);
+  h.server.events.set('marked', [{event_index: 6, role: 'web_reply', content: 'A reply.', timestamp: stamp(150)}]);
+  h.server.rows[1].has_unread = true;
+  await pollTwice(h);
+  const reading = h.sockets.at(-1);
+  reading.open();
+  reading.emit({event_type: 'interaction.connected', id: 'live-2'});
+  reading.emit({event_type: 'output.audio.append', data: SPEECH_CHUNK});
+  h.clock.t += 2000;
+  h.playback.finish();
+  h.server.readFailure = 'the mark is refused';
+  await h.controller.tick();
+  await settle();
+  assert.match(h.ui.notice, /Could not read Marked: the mark is refused/);
+  assert.deepEqual(h.server.reads, [], 'no mark is stored while the server refuses it');
+  h.server.readFailure = null;
+  h.clock.t += 4100;
+  await h.controller.tick();
+  await settle();
+  assert.deepEqual(h.server.reads, ['marked'], 'the next poll marks the session read');
+  assert.equal(h.ui.notice, null, 'the notice goes once the mark is stored');
+});

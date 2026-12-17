@@ -1,0 +1,221 @@
+// The page's audio: the microphone's samples in the form the live socket takes, the model's audio in the form the
+// speaker plays, the page's own speech detector, and the short buffer that keeps the first words across a reconnect.
+const TALK_MIC_RATE = 16000;
+const TALK_OUT_RATE = 24000;
+// The speech detector follows the noise floor. A chunk is speech when its root-mean-square level (samples in [-1, 1])
+// is TALK_SPEECH_RATIO times the floor, which is 6 dB above the steady noise of a car. The floor is the average of the
+// quiet chunks, so it settles on the noise and not on the speech.
+const TALK_SPEECH_RATIO = 2;
+// The floor's weight for each new quiet chunk, once the average has more than 1 / TALK_FLOOR_WEIGHT chunks: about two
+// seconds of chunks.
+const TALK_FLOOR_WEIGHT = 0.05;
+// A chunk below this level is silence, whatever the floor is.
+const TALK_MIN_RMS = 0.001;
+// Loud chunks with no quiet one for this long mean that the noise rose: the floor is taken again from them.
+const TALK_NOISE_RISE_MS = 3000;
+// Speech ends after this many quiet milliseconds.
+const TALK_SPEECH_END_MS = 700;
+// The microphone audio kept while the socket is down, sent first on the next connection.
+const TALK_PREBUFFER_MS = 1500;
+// Model audio below this RMS is silence (about -66 dBFS). The model holds its line with zeros between turns; those
+// zeros are not speech, so they neither play nor keep a reading or a quiet connection open.
+const TALK_SILENCE_RMS = 0.0005;
+
+function talkBase64FromBytes(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function talkBytesFromBase64(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+// Float samples in [-1, 1] to base64 of little-endian PCM16.
+function talkFloatToPcm16Base64(samples) {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return talkBase64FromBytes(bytes);
+}
+
+// Base64 of little-endian PCM16 to float samples in [-1, 1].
+// True when a block of the model's audio is silence.
+function talkIsSilent(pcm16Base64) {
+  const samples = talkPcm16Base64ToFloat(pcm16Base64);
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.sqrt(sum / samples.length) < TALK_SILENCE_RMS;
+}
+
+function talkPcm16Base64ToFloat(text) {
+  const bytes = talkBytesFromBase64(text);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const samples = new Float32Array(bytes.length / 2);
+  for (let i = 0; i < samples.length; i++) {
+    const s = view.getInt16(i * 2, true);
+    samples[i] = s < 0 ? s / 0x8000 : s / 0x7fff;
+  }
+  return samples;
+}
+
+// Linear resampling from one rate to another. The page resamples the microphone to 16 kHz and the model's audio to the
+// speaker's rate, when a browser does not give the rate the page asks for.
+function talkResample(samples, fromRate, toRate) {
+  if (fromRate === toRate) return samples;
+  const length = Math.floor(samples.length * toRate / fromRate);
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    const at = i * fromRate / toRate;
+    const low = Math.floor(at);
+    const high = Math.min(low + 1, samples.length - 1);
+    const frac = at - low;
+    out[i] = samples[low] * (1 - frac) + samples[high] * frac;
+  }
+  return out;
+}
+
+// The speech detector. `feed` takes one chunk of microphone samples and the time it arrived, and answers 'start' when
+// speech begins, 'end' when it has been quiet for TALK_SPEECH_END_MS, and null otherwise.
+function talkSpeechDetector() {
+  let speaking = false;
+  // The first chunk only gives a provisional floor, since it may be speech; the quiet chunks after it give the floor.
+  let floor = null;
+  let quietCount = 0;
+  let lastLoud = -Infinity;
+  let loudSince = null;
+  let loudMin = Infinity;
+  return {
+    feed(samples, nowMs) {
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+      const rms = Math.sqrt(sum / samples.length);
+      if (floor === null) {
+        floor = rms;
+        return null;
+      }
+      if (rms < Math.max(floor * TALK_SPEECH_RATIO, TALK_MIN_RMS)) {
+        quietCount += 1;
+        floor += Math.max(TALK_FLOOR_WEIGHT, 1 / quietCount) * (rms - floor);
+        loudSince = null;
+        if (speaking && nowMs - lastLoud > TALK_SPEECH_END_MS) {
+          speaking = false;
+          return 'end';
+        }
+        return null;
+      }
+      lastLoud = nowMs;
+      if (loudSince === null) {
+        loudSince = nowMs;
+        loudMin = rms;
+      }
+      loudMin = Math.min(loudMin, rms);
+      if (nowMs - loudSince > TALK_NOISE_RISE_MS) {
+        floor = loudMin;
+        loudSince = nowMs;
+        loudMin = rms;
+      }
+      if (!speaking) {
+        speaking = true;
+        return 'start';
+      }
+      return null;
+    },
+    speaking() {
+      return speaking;
+    },
+  };
+}
+
+// The microphone frames kept while no socket is open: the newest TALK_PREBUFFER_MS of them, in arrival order.
+function talkPreBuffer() {
+  let frames = [];
+  let totalMs = 0;
+  return {
+    push(frame, durationMs) {
+      frames.push({frame, durationMs});
+      totalMs += durationMs;
+      while (totalMs > TALK_PREBUFFER_MS && frames.length > 1) {
+        totalMs -= frames.shift().durationMs;
+      }
+    },
+    drain() {
+      const drained = frames.map((item) => item.frame);
+      frames = [];
+      totalMs = 0;
+      return drained;
+    },
+  };
+}
+
+// Plays the model's audio through `audioContext` (an AudioContext at TALK_OUT_RATE). `stop` ends everything queued at once.
+function talkPlayback(audioContext) {
+  let sources = [];
+  let endsAt = 0;
+  return {
+    play(pcm16Base64) {
+      const samples = talkPcm16Base64ToFloat(pcm16Base64);
+      const buffer = audioContext.createBuffer(1, samples.length, TALK_OUT_RATE);
+      buffer.copyToChannel(samples, 0);
+      const source = audioContext.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audioContext.destination);
+      const startAt = Math.max(audioContext.currentTime, endsAt);
+      source.start(startAt);
+      endsAt = startAt + buffer.duration;
+      sources.push(source);
+      source.onended = () => {
+        sources = sources.filter((item) => item !== source);
+      };
+    },
+    stop() {
+      for (const source of sources) source.stop();
+      sources = [];
+      endsAt = 0;
+    },
+    busy() {
+      return sources.length > 0;
+    },
+  };
+}
+
+// The microphone with echo cancellation requested. `onChunk(samples, rate)` gets each block of samples the browser
+// captures. A browser that refuses the request makes `start` reject with the browser's error.
+function talkMic(mediaDevices, audioContextFactory) {
+  let stream = null;
+  let context = null;
+  let processor = null;
+  return {
+    async start(onChunk) {
+      stream = await mediaDevices.getUserMedia({
+        audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+      });
+      context = audioContextFactory();
+      const source = context.createMediaStreamSource(stream);
+      const sampleRate = context.sampleRate;
+      processor = context.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = (event) => {
+        onChunk(new Float32Array(event.inputBuffer.getChannelData(0)), sampleRate);
+      };
+      source.connect(processor);
+      processor.connect(context.destination);
+    },
+    stop() {
+      if (processor) {
+        processor.onaudioprocess = null;
+        processor.disconnect();
+      }
+      if (stream) for (const track of stream.getTracks()) track.stop();
+      if (context) context.close();
+      processor = null;
+      stream = null;
+      context = null;
+    },
+  };
+}

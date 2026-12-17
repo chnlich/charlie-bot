@@ -1318,6 +1318,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "charliebot-talk-page"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "charliebot-compat",
+ "charliebot-services",
+ "http 1.5.0",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "charliebot-tasks"
 version = "0.1.0"
 dependencies = [
@@ -1510,6 +1522,7 @@ dependencies = [
  "minijinja",
  "nix",
  "percent-encoding",
+ "reqwest 0.13.5",
  "rubato",
  "serde",
  "serde_json",
@@ -1600,6 +1613,7 @@ dependencies = [
  "charliebot-session-api",
  "charliebot-slack-auto-reply",
  "charliebot-store",
+ "charliebot-talk-page",
  "charliebot-tasks",
  "charliebot-taste",
  "charliebot-terminal",

@@ -1,0 +1,59 @@
+//! The `voice.talk` block's schema: the fields the file writes and the check that makes them whole. It names no other
+//! voice module, so the voice config can hold the block without a module cycle.
+
+use charliebot_core::config::CREDENTIAL_KEY;
+use charliebot_core::text_repr;
+use serde::{Deserialize, Serialize};
+
+use crate::transcription_session::CredentialRef;
+
+/// The `voice.talk` block once it is whole.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct TalkSettings {
+  /// The live model each talk session runs on: the `voice.talk.model` key.
+  pub(crate) model: String,
+  /// The API base the sessions are created under, an `https://` URL: the `voice.talk.endpoint` key. The socket URL
+  /// is this base with `/interactions/live` after it.
+  pub(crate) endpoint: String,
+  /// The `section.field` credential that holds the key: the `voice.talk.credential` key.
+  pub(crate) credential: CredentialRef,
+}
+
+/// The block as the file writes it. [`TalkSettings::try_from`] checks it into [`TalkSettings`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTalkSettings {
+  /// The `voice.talk.model` key.
+  model: Option<String>,
+  /// The `voice.talk.endpoint` key.
+  endpoint: Option<String>,
+  /// The `voice.talk.credential` key.
+  credential: Option<String>,
+}
+
+impl TryFrom<RawTalkSettings> for TalkSettings {
+  type Error = String;
+
+  fn try_from(raw: RawTalkSettings) -> Result<Self, String> {
+    let model = required("model", raw.model)?;
+    let endpoint = required("endpoint", raw.endpoint)?;
+    if !endpoint.starts_with("https://") {
+      return Err(format!(
+        "voice.talk.endpoint must be an https:// URL, got {}",
+        text_repr::str_repr(&endpoint)
+      ));
+    }
+    let credential = required(CREDENTIAL_KEY, raw.credential)?;
+    let credential = CredentialRef::parse(&credential).ok_or_else(|| {
+      format!(
+        "voice.talk.credential must be section.field, got {}",
+        text_repr::str_repr(&credential)
+      )
+    })?;
+    Ok(Self { model, endpoint, credential })
+  }
+}
+
+fn required(field: &str, value: Option<String>) -> Result<String, String> {
+  value.ok_or_else(|| format!("voice.talk.{field} is not set in config.yaml"))
+}

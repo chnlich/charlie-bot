@@ -1,6 +1,7 @@
 //! The voice HTTP routes serve the upload `POST /api/voice/{session_id}` and the startup report
 //! `POST /api/voice/{session_id}/startup`. They also serve the recent recordings list
-//! `GET /api/voice/recordings` and the Recent recordings page `GET /voice-recordings`.
+//! `GET /api/voice/recordings` and the Recent recordings page `GET /voice-recordings`. `POST /api/voice/talk` opens
+//! the talk page's live session (talk/).
 //!
 //! The upload persists the recording before it selects an online backend. Selection failures answer 400, and
 //! transcription failures answer 500. Both leave the WAV on disk, and a transcription failure is recorded in the
@@ -36,6 +37,7 @@ use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 use crate::recording::{self, RecordingBackendFactory};
 use crate::recordings;
+use crate::talk;
 use crate::upload_limit;
 use crate::wav;
 
@@ -62,6 +64,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
       post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()),
     )
     .route("/api/voice/{session_id}/startup", post_only(post_voice_startup))
+    .route("/api/voice/talk", post_only(talk::create_session))
     .route("/api/voice/recordings", get_only(list_voice_recordings))
     .route(RECORDINGS_PAGE_PATH, get_only(recordings_page))
     .with_state(Arc::clone(features))

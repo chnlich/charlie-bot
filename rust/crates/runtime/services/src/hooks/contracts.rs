@@ -683,6 +683,9 @@ pub struct HomeCard {
   pub description: &'static str,
 }
 
+/// Whether a gated home card shows, read from the config: a card whose gate answers false is left off the home page.
+pub type HomeCardGate = fn(&CharlieBotConfig) -> bool;
+
 /// Where an instruction segment's text came from, as the runtime's prompt assembly records it (`PromptSource`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptSource {

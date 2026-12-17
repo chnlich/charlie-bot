@@ -82,6 +82,7 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "features.trace", charliebot_trace::register)?;
   package(hooks_ref, "features.usage", charliebot_usage_page::register)?;
   package(hooks_ref, "features.voice", charliebot_voice::register)?;
+  package(hooks_ref, "features.talk", charliebot_talk_page::register)?;
   package(hooks_ref, "features.web_search", charliebot_web_search::register)?;
   package(
     hooks_ref,

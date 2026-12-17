@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_core::text_repr;
 
-pub use crate::hooks::{HomeCard, TemplateGlobalFn};
+pub use crate::hooks::{HomeCard, HomeCardGate, TemplateGlobalFn};
 
 /// The places a page leaves for package parts (`page_render.PAGE_SLOTS`).
 pub const PAGE_SLOTS: &[&str] = &[

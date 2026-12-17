@@ -29,6 +29,7 @@ charliebot-memory.workspace = true
 charliebot-taste.workspace = true
 charliebot-services.workspace = true
 charliebot-session-api.workspace = true
+charliebot-talk-page.workspace = true
 charliebot-tasks.workspace = true
 charliebot-terminal.workspace = true
 charliebot-trace.workspace = true

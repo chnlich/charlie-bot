@@ -1,0 +1,338 @@
+// ---------------------------------------------------------------------------
+// The talk page in a headless Chrome, at phone size, against a running CharlieBot server on a synthetic home.
+// The page's own code runs; the voice endpoint, the live socket, the microphone and the sessions the page reads are
+// fakes injected before the page loads (fake-voice.js). The run takes each state the approved plan's screens show,
+// writes one screenshot per state, and asserts the sends and the reads the states imply.
+//
+// Usage: CHARLIEBOT_TEST_CHROME_BIN=<chrome> TALK_ACCESS_KEY=<the server home's access key> \
+//   node dev/talk-page/browser-check.mjs <server-base-url> <out-dir>
+// Exit 0 when every check passes. The results go to <out-dir>/results-<W>x<H>.json; the screenshots to <out-dir>, named
+// by state and size. size-shots.sh runs it at each of the landing rules' window sizes.
+// ---------------------------------------------------------------------------
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+
+const require = createRequire(import.meta.url);
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const {launchChrome, stopChrome} = require(path.join(repo, 'web/tests/lib/browser_driver.js'));
+const {Page} = await import(path.join(repo, 'dev/poor-network/chrome.mjs'));
+const FAKE = require('./fake-voice.js');
+
+const [base, outDir] = process.argv.slice(2);
+if (!base || !outDir) throw new Error('usage: browser-check.mjs <server-base-url> <out-dir>');
+const ACCESS_KEY = process.env.TALK_ACCESS_KEY;
+fs.mkdirSync(outDir, {recursive: true});
+
+// The size of this run. The landing rules' six window sizes (dev/window-sizes.json) each get one run through
+// size-shots.sh, which sets TALK_CHECK_SIZE and TALK_CHECK_TOUCH. Run alone, the check is at phone size, 411 by 830, touch.
+const [VIEW_W, VIEW_H] = (process.env.TALK_CHECK_SIZE || '411x830').split('x').map(Number);
+const VIEW = {width: VIEW_W, height: VIEW_H};
+const TOUCH = (process.env.TALK_CHECK_TOUCH ?? '1') === '1';
+const checks = [];
+const shots = [];
+const consoleErrors = [];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const OLD = '2026-12-16T08:00:00.000Z';
+
+function check(name, ok, detail = '') {
+  checks.push({name, ok: Boolean(ok), detail});
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
+}
+
+async function waitFor(page, expression, what, ms = 20000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (await page.evaluate(expression)) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(100);
+  }
+}
+
+async function shot(page, name) {
+  const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
+  const file = path.join(outDir, `${name}-${VIEW.width}x${VIEW.height}.png`);
+  fs.writeFileSync(file, Buffer.from(data, 'base64'));
+  shots.push(name);
+}
+
+async function click(page, selector) {
+  const at = await page.evaluate(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+  })()`);
+  await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: at.x, y: at.y, button: 'none', buttons: 0});
+  await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: at.x, y: at.y, button: 'left', buttons: 1, clickCount: 1});
+  await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: at.x, y: at.y, button: 'left', buttons: 0, clickCount: 1});
+}
+
+// The state line's key, as the page sets it on the screen.
+const stateKey = `document.getElementById('talk-state').dataset.key`;
+
+// The sessions the page reads: one chief and one session that gets a new reply after the page starts.
+function sessions() {
+  return [
+    {id: 'chief-1', name: 'Chief', unread: false,
+      messages: [{event_index: 1, role: 'user', content: 'Morning.', timestamp: OLD}]},
+    {id: 'bench-1', name: 'Benchmark', unread: false,
+      messages: [{event_index: 1, role: 'web_reply', content: 'Earlier run finished.', timestamp: OLD}]},
+  ];
+}
+
+const frame = (object) => JSON.stringify(object);
+const transcript = (id, source, text) => [
+  {event_type: 'output.transcript.start', transcript_id: id, source},
+  {event_type: 'output.transcript.delta', transcript_id: id, transcription_type: 'final', text},
+];
+// A short silent chunk of 24 kHz PCM16, long enough for the page to count the model as speaking.
+const SILENCE_CHUNK = Buffer.alloc(4800).toString('base64');
+// Audible model audio: silence is not speech, so a reply is read to its end only on audible output.
+const SPEECH_CHUNK = Buffer.from(Int16Array.from({length: 480}, (_, i) => (i % 2 ? 3000 : -3000)).buffer).toString('base64');
+
+async function openTalk(chrome, query, tokenFails) {
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const page = new Page(chrome.cdp, sessionId, targetId);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  // The server's login is its access key, sent as the login cookie. The key is read from the environment, not the code.
+  if (!ACCESS_KEY) throw new Error('TALK_ACCESS_KEY must hold the access key of the server home');
+  await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
+  await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
+  await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
+  // The seed is set before the page's scripts run, so the chief picker and the page's first poll see these sessions.
+  const seed = `if (location.href.startsWith('http')) {
+    window.__fake.sessions = ${JSON.stringify(sessions())}; window.__fake.tokenFails = ${tokenFails};
+  }`;
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE + seed});
+  await page.send('Page.navigate', {url: `${base}/talk${query}`});
+  await waitFor(page, `document.getElementById('talk-chief') && document.getElementById('talk-chief').options.length >= 3`,
+    'the chief picker to fill');
+  return page;
+}
+
+// The home page at this size: the talk card is there, and the page shows it.
+async function runHome(chrome) {
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const page = new Page(chrome.cdp, sessionId, targetId);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
+  await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
+  await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
+  await page.send('Page.navigate', {url: `${base}/home`});
+  await waitFor(page, `document.readyState === 'complete' && document.querySelectorAll('a[href^="/talk"]').length >= 1`,
+    'the home page with its talk card');
+  check('the home page shows the talk card, which opens the talk page', await page.evaluate(
+    `document.querySelector('a[href^="/talk"]').getAttribute('href').startsWith('/talk')`));
+  await page.evaluate(`document.querySelector('a[href^="/talk"]').scrollIntoView({block: 'center'}); true`);
+  await sleep(200);
+  await shot(page, 'home');
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
+async function runPageA(chrome) {
+  const page = await openTalk(chrome, '', 0);
+  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  await click(page, '#talk-parked');
+  await shot(page, 'start');
+  check('the start screen names the parked rule', await page.evaluate(
+    `document.getElementById('talk-parked-note').textContent.includes('parked')`));
+
+  await click(page, '#talk-toggle');
+  await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
+    'the live socket to send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state');
+  check('a press on the start button opens one live session with text and context only',
+    await page.evaluate(`JSON.stringify(Object.keys(window.__fake.lastTalkBody).sort()) === '["context","text"]' && window.__fake.tokens === 1`));
+  await shot(page, 'listening');
+
+  // The model says the user's words back and proposes them through its call.
+  const said = 'Re-run last night benchmark on another machine.';
+  const readback = `${said} Say yes to send it.`;
+  for (const f of [...transcript('u1', 'user', said), ...transcript('m1', 'model', readback)]) {
+    await page.evaluate(`window.__emit(${JSON.stringify(f)}); true`);
+  }
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.audio.append', data: SILENCE_CHUNK})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
+    arguments: {text: said}, call_id: 'c1'})}); true`);
+  await waitFor(page, `${stateKey} === 'waiting'`, 'the waiting state');
+  check('a said-back text waits for the yes: nothing reaches the chief yet',
+    await page.evaluate(`window.__fake.chat.length === 0`));
+  await shot(page, 'saying-back');
+
+  // The yes sends the text once, with the two sentences the page adds.
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u2', source: 'user'})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u2', transcription_type: 'final', text: 'Yes.'})}); true`);
+  await waitFor(page, `window.__fake.chat.length === 1`, 'the one chief message');
+  const body = await page.evaluate(`window.__fake.chat[0]`);
+  check('the yes sends one chief message holding the words and the voice sentence',
+    body.session === 'chief-1' && body.body.content.startsWith(said) && body.body.content.includes('This is a voice message.')
+      && body.body.input_mode === 'voice' && /^[0-9a-f]{16}$/.test(body.body.request_id), JSON.stringify(body.body.content));
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u3', source: 'user'})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u3', transcription_type: 'final', text: 'Yes.'})}); true`);
+  await sleep(300);
+  check('a second yes sends nothing more', await page.evaluate(`window.__fake.chat.length === 1`));
+
+  // A proposal with an approval word never reaches the chief, whatever the model proposes.
+  // The model says the proposal back first, as it does in a real turn, so the log shows the words that were refused.
+  const risky = 'Take off the plan now.';
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'm3', source: 'model'})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'm3', transcription_type: 'final', text: `${risky} Say yes to send it.`})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
+    arguments: {text: risky}, call_id: 'c2'})}); true`);
+  await waitFor(page, `${stateKey} === 'refused'`, 'the refused state');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u4', source: 'user'})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u4', transcription_type: 'final', text: 'Yes.'})}); true`);
+  await sleep(300);
+  check('an approval word is refused on the page and never reaches the chief',
+    await page.evaluate(`window.__fake.chat.length === 1`));
+
+  // A new reply from the benchmark session arrives while listening; the page reads it, then marks it read.
+  const socketsBefore = await page.evaluate(`window.__fake.sockets`);
+  await page.evaluate(`window.__fake.sessions[1].messages.push({event_index: 2, role: 'web_reply',
+    content: 'Benchmark finished. It took 38 minutes.', timestamp: new Date().toISOString()});
+    window.__fake.sessions[1].unread = true; true`);
+  // The reading opens a new socket; the check waits for that one, not for the listening connection's frames.
+  await waitFor(page, `window.__fake.sockets > ${socketsBefore} && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
+    'the reading connection to open and send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'reading'`, 'the reading state after its connection');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.audio.append', data: SPEECH_CHUNK})}); true`);
+  const reading = await page.evaluate(`window.__fake.lastTalkBody`);
+  check('a reply is read with its session name first, and the context holds the recent talk',
+    reading.text.startsWith('Benchmark: Benchmark finished') && reading.context.length > 0, reading.text.slice(0, 60));
+  check('the refusal notice is gone once the reply is read', await page.evaluate(
+    `document.getElementById('talk-notice').hidden === true`));
+  await waitFor(page, `window.__fake.reads.includes('bench-1')`, 'the reply to be marked read', 30000);
+  check('the session is marked read only after its reply was spoken', await page.evaluate(`window.__fake.reads.join() === 'bench-1'`));
+
+  await click(page, '#talk-toggle');
+  await waitFor(page, `${stateKey} === 'idle'`, 'the idle state after the end');
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
+// One session's read fails when the page starts: the notice names that session and the cause, and the page goes on
+// with the other sessions.
+async function runPageC(chrome) {
+  const page = await openTalk(chrome, '', 0);
+  await page.evaluate(`window.__fake.eventsFail = 'bench-1'; document.getElementById('talk-chief').value = 'chief-1'; true`);
+  await click(page, '#talk-toggle');
+  await waitFor(page, `document.getElementById('talk-notice').hidden === false`, 'the notice of the failed read', 30000);
+  check('a failed read names its session and its cause on the screen', await page.evaluate(
+    `document.getElementById('talk-notice').textContent.includes('Benchmark') && document.getElementById('talk-notice').textContent.includes('synthetic read failure')`));
+  await shot(page, 'read-failed');
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
+async function runPageB(chrome) {
+  const page = await openTalk(chrome, '', 1);
+  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  await click(page, '#talk-toggle');
+  await waitFor(page, `${stateKey} === 'offline'`, 'the offline state after a failed token');
+  check('a failed token shows a line on the screen with a retry', await page.evaluate(
+    `document.getElementById('talk-notice').hidden === false && document.getElementById('talk-retry').hidden === false`));
+  await shot(page, 'offline');
+  const socketsBefore = await page.evaluate(`window.__fake.sockets`);
+  await click(page, '#talk-retry');
+  await waitFor(page, `window.__fake.sockets > ${socketsBefore} && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
+    'the retried connection to send its connect frame', 30000);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state after the retry', 30000);
+  check('the retry opens the session again', await page.evaluate(`window.__fake.tokens === 2`));
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
+// A fresh page with one reply: the reading state is shown with nothing earlier in the log.
+async function runCleanReading(chrome) {
+  const page = await openTalk(chrome, '', 0);
+  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
+  if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
+  await click(page, '#talk-toggle');
+  await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
+    'the live socket to send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state');
+  const socketsBefore = await page.evaluate(`window.__fake.sockets`);
+  await page.evaluate(`window.__fake.sessions[1].messages.push({event_index: 2, role: 'web_reply',
+    content: 'Benchmark finished. It took 38 minutes.', timestamp: new Date().toISOString()});
+    window.__fake.sessions[1].unread = true; true`);
+  await waitFor(page, `window.__fake.sockets > ${socketsBefore} && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
+    'the reading connection to open and send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'reading'`, 'the reading state after its connection');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.audio.append', data: SPEECH_CHUNK})}); true`);
+  await sleep(300);
+  check('the clean reading shows the reading state with the reply in the log', await page.evaluate(
+    `${stateKey} === 'reading' && document.getElementById('talk-log').children.length === 1`));
+  await shot(page, 'reading');
+  await click(page, '#talk-toggle');
+  await waitFor(page, `${stateKey} === 'idle'`, 'the idle state after the end');
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
+// A fresh page where the model proposes a text with an approval word: the refused state, with nothing earlier in the log.
+async function runCleanRefused(chrome) {
+  const page = await openTalk(chrome, '', 0);
+  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
+  if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
+  await click(page, '#talk-toggle');
+  await waitFor(page, `window.__fake.socket !== null && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
+    'the live socket to send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state');
+  const risky = 'Take off the plan now.';
+  for (const f of transcript('m1', 'model', `${risky} Say yes to send it.`)) {
+    await page.evaluate(`window.__emit(${JSON.stringify(f)}); true`);
+  }
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
+    arguments: {text: risky}, call_id: 'c3'})}); true`);
+  await waitFor(page, `${stateKey} === 'refused'`, 'the refused state');
+  check('the clean refusal sends nothing to the chief', await page.evaluate(`window.__fake.chat.length === 0`));
+  await shot(page, 'refused');
+  await click(page, '#talk-toggle');
+  await waitFor(page, `${stateKey} === 'idle'`, 'the idle state after the end');
+  await page.send('Page.navigate', {url: 'about:blank'});
+}
+
+const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-page-check-'));
+let chrome = null;
+try {
+  chrome = await launchChrome(profileDir, `${VIEW.width},${VIEW.height}`);
+  const errorListener = (message) => {
+    if (message.method === 'Runtime.exceptionThrown') {
+      consoleErrors.push(`exception: ${message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text}`);
+    }
+    if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
+      consoleErrors.push(`console.error: ${message.params.args.map((a) => a.value ?? a.description).join(' ')}`);
+    }
+  };
+  chrome.cdp.onMessage(errorListener);
+  await runHome(chrome);
+  await runPageA(chrome);
+  await runPageB(chrome);
+  await runPageC(chrome);
+  await runCleanReading(chrome);
+  await runCleanRefused(chrome);
+} finally {
+  if (chrome) await stopChrome(chrome);
+  fs.rmSync(profileDir, {recursive: true, force: true});
+}
+// The failed token is injected on purpose, and the page logs it as an error; any other error fails the run.
+const SYNTHETIC = ['synthetic token failure', 'synthetic read failure'];
+const injected = consoleErrors.filter((line) => SYNTHETIC.some((text) => line.includes(text)));
+const unexpected = consoleErrors.filter((line) => !SYNTHETIC.some((text) => line.includes(text)));
+check('no uncaught exception or console error on the page, other than the injected token failure', unexpected.length === 0,
+  unexpected.join(' | '));
+fs.writeFileSync(path.join(outDir, `results-${VIEW.width}x${VIEW.height}.json`),
+  JSON.stringify({base, view: VIEW, touch: TOUCH, shots, checks, consoleErrors: unexpected,
+    injectedConsoleErrors: injected.length}, null, 2));
+const failed = checks.filter((c) => !c.ok);
+console.log(`${checks.length - failed.length} of ${checks.length} checks passed; screenshots: ${shots.join(', ')}`);
+process.exit(failed.length ? 1 : 0);

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Reads the parallel JUnit report and reruns each test above the parallel limit alone. If its first alone time is over
-// the alone limit, the check runs it alone twice more and judges by the shortest time. A missing JUnit row fails.
+// the alone limit, the check runs it alone twice more and judges by the shortest time. The check passes only on a
+// report that backs a verdict: a complete one with at least one testcase, and not written before the run it names.
+// A missing, empty, cut-off or stale report fails the check and names its path (see readTestcases).
 //
 //   dev/check-unit-test-time.mjs --runner rust|node --junit <path> [--parallel-limit <seconds>]
 //       [--alone-limit <seconds>] [--workspace-dir <dir>]
@@ -16,7 +18,7 @@
 // suspect's own file, with `--test-name-pattern` set to its name, escaped and anchored at both ends.
 // Lines go to stdout, and to $GITHUB_STEP_SUMMARY when the environment sets it.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -36,7 +38,7 @@ function main() {
   try {
     testcases = readTestcases(options.junit, options.runner);
   } catch (error) {
-    console.error(`check-unit-test-time: cannot read JUnit report ${options.junit}: ${error.message}`);
+    console.error(`check-unit-test-time: ${error.message}`);
     process.exit(2);
   }
   // A test that already failed in the parallel run is judged by the run itself, not by this check.
@@ -200,8 +202,20 @@ function formatTime(seconds) {
 
 // nextest puts the binary id in `classname`. Node 24's JUnit report has no suite elements: each testcase
 // carries the absolute path of its test file in `file`, and that path is the binary id.
+//
+// A report backs a verdict only when it is a complete <testsuites> document with at least one testcase, and when its
+// file was written at or after the run it names: nextest's testsuites `timestamp` is that run's start. Node's report
+// names no start, so its freshness is not judged. Every refusal throws with the report's path.
 function readTestcases(file, runner) {
-  const xml = readFileSync(file, 'utf8');
+  let xml;
+  try {
+    xml = readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new Error(`JUnit report ${file} cannot be read: ${error.code}`);
+  }
+  if (!/<testsuites[\s>][\s\S]*<\/testsuites\s*>\s*$/.test(xml)) {
+    throw new Error(`JUnit report ${file} is not a complete <testsuites> document`);
+  }
   const testcases = [];
   const re = /<testcase\b((?:"[^"]*"|'[^']*'|[^>])*)(\/>|>([\s\S]*?)<\/testcase\s*>)/g;
   let match;
@@ -220,6 +234,21 @@ function readTestcases(file, runner) {
       skipped: /<skipped[\s/>]/.test(body),
       failed: /<(?:failure|error)[\s>]/.test(body),
     });
+  }
+  if (testcases.length === 0) {
+    throw new Error(`JUnit report ${file} holds no testcase`);
+  }
+  // The first timestamp is the run's own: nextest writes it on the testsuites element, before every testcase's.
+  const started = /\btimestamp="([^"]+)"/.exec(xml);
+  if (started !== null) {
+    const startedMs = Date.parse(started[1]);
+    const writtenMs = statSync(file).mtimeMs;
+    if (!(writtenMs >= startedMs)) {
+      throw new Error(
+        `JUnit report ${file} is stale: written at ${new Date(writtenMs).toISOString()}, before the run it names ` +
+          `(${started[1]})`
+      );
+    }
   }
   return testcases;
 }
@@ -256,35 +285,35 @@ function isolateWithRust(suspects, options) {
   const filter = suspects
     .map((suspect) => `(test(=${filterLiteral(suspect.name)}) and binary_id(=${filterLiteral(suspect.binaryId)}))`)
     .join(' or ');
-  // cargo writes the report under its target directory. CARGO_TARGET_DIR moves that directory out of the workspace in
-  // an improve round, and a relative value is relative to the workspace, where the rerun runs.
-  const targetDir = path.resolve(options.workspaceDir, process.env.CARGO_TARGET_DIR || 'target');
-  const junit = path.join(targetDir, 'nextest/check/junit.xml');
+  // nextest 0.9.150 writes the report of profile `check` under the workspace's target/nextest/, even when
+  // CARGO_TARGET_DIR points elsewhere (checked on host3 with an absolute value). The build itself still honors
+  // CARGO_TARGET_DIR through the inherited environment.
+  const junit = path.resolve(options.workspaceDir, 'target/nextest/check/junit.xml');
   rmSync(junit, { force: true });
   const run = spawnSync(
     'cargo',
     ['nextest', 'run', '--locked', '--color', 'never', '--profile', 'check', '-E', filter],
     { cwd: options.workspaceDir, encoding: 'utf8', timeout: RERUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }
   );
-  const byId = new Map();
-  let error;
-  // A missing rerun report means nextest never wrote one (spawn failure or a filter that matched
-  // no target); every suspect then reports "matched nothing" and `error` surfaces the cause.
-  try {
-    if (existsSync(junit)) {
-      for (const testcase of readTestcases(junit, 'rust')) {
-        byId.set(`${testcase.binaryId} ${testcase.name}`, { time: testcase.time, failed: testcase.failed });
-      }
-    }
-  } catch (readError) {
-    error = `cannot read rerun JUnit report ${junit}: ${readError.message}`;
-  }
   if (run.error || run.signal) {
-    error = run.error ? run.error.message : `killed by ${run.signal}`;
-  } else if (error === undefined && run.status !== 0 && byId.size === 0) {
-    error = `cargo nextest run exited ${run.status}: ${(run.stderr ?? '').trim().split('\n').pop()}`;
+    return { byId: new Map(), error: run.error ? run.error.message : `killed by ${run.signal}` };
   }
-  return { byId, error };
+  if (!existsSync(junit)) {
+    const last = (run.stderr ?? '').trim().split('\n').pop();
+    return {
+      byId: new Map(),
+      error: `cargo nextest run exited ${run.status} and wrote no JUnit report at ${junit}: ${last}`,
+    };
+  }
+  try {
+    const byId = new Map();
+    for (const testcase of readTestcases(junit, 'rust')) {
+      byId.set(`${testcase.binaryId} ${testcase.name}`, { time: testcase.time, failed: testcase.failed });
+    }
+    return { byId, error: undefined };
+  } catch (readError) {
+    return { byId: new Map(), error: readError.message };
+  }
 }
 
 // A filterset `=` matcher escapes `\`, `,`, `)`, and the control characters.
@@ -317,14 +346,17 @@ function isolateWithNode(suspects, options) {
       }
       // A failing test exits nonzero and still writes its report, so only a missing report is an error here.
       if (!existsSync(junit)) {
-        return { byId, error: `node --test exited ${run.status} and wrote no report for ${suspect.name}` };
+        return {
+          byId,
+          error: `node --test exited ${run.status} and wrote no JUnit report at ${junit} for ${suspect.name}`,
+        };
       }
       for (const testcase of readTestcases(junit, 'node')) {
         byId.set(`${testcase.binaryId} ${testcase.name}`, { time: testcase.time, failed: testcase.failed });
       }
     }
   } catch (readError) {
-    return { byId, error: `cannot read rerun JUnit report: ${readError.message}` };
+    return { byId, error: readError.message };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

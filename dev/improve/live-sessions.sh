@@ -20,6 +20,7 @@
 # name escaped as `@tsv` writes it.
 #
 # This file defines functions for the scripts that source it, and runs nothing.
+source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
 
 # The server's answer when a continuation page's task tree changed after its first page. The server raises it in
 # rust/crates/runtime/session-api/src/tree.rs, and routes.rs answers it as HTTP 409 with `detail.message`
@@ -36,6 +37,7 @@ LIVE_SESSIONS_MAX_WALKS=5
 # walk order. Each call starts from the roots with empty state: the array, the queue of parents, the seen rows and the
 # cursor. It returns LIVE_SESSIONS_CONFLICT for the re-paginate answer, and 1 for any other failure after naming it.
 live_sessions_walk() {
+  if launch_parallel_on; then parallel_live_sessions_walk "$1"; return; fi
   local -n found=$1
   local parent cursor reply rows children id name
   local -a queue=("") args=()

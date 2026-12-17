@@ -16,6 +16,7 @@
 # lifecycle event is open.
 #
 # Sourced, the file defines the functions below and runs nothing.
+source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
 
 # Read the task store's newest lifecycle event: task_closed closes it, and task_reopened or clone_start opens it.
 # No lifecycle event means open, as in Store::task_state_fast. Only the lines that name one of those three events are
@@ -137,6 +138,7 @@ owner_lines() {
 # state from its event history. The records supply ownership only; their timestamps do not decide whether work is live.
 # A candidate with no tag, or with no tagged run that names it, has state no_task.
 read_worktree_task_states() {
+  if launch_parallel_on; then parallel_read_worktree_task_states "$@"; return; fi
   local session_home=$1
   shift
   local sessions candidate tag tagged_dirs run_dir record tagged_listing records owner_listing

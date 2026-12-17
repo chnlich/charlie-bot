@@ -29,7 +29,7 @@ BEFORE_MERGE=$(date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%SZ)
 # The gh stub answers the reads that inflight-files.sh makes: the open pull requests, the merged pull requests of one
 # head, and the files of a pull request. $GH_STATE names the case's state. The open pull requests are the case's
 # open.ndjson, and jq applies the --jq filter that the script passes, as gh does. A pull request's files are its
-# pr-files/<number>.txt. fail-open and fail-merged make those reads fail.
+# pr-files/<number>.txt. fail-open, fail-merged and fail-files make those reads fail.
 mkdir -p -- "$TMP_ROOT/bin"
 cat >"$TMP_ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -38,6 +38,10 @@ state=$GH_STATE
 printf '%s\n' "$*" >>"$state/calls.log"
 if [[ $1 == api ]]; then
   if [[ "$*" =~ /pulls/([0-9]+)/files ]]; then
+    if [[ -e $state/fail-files ]]; then
+      printf 'gh: simulated failure\n' >&2
+      exit 1
+    fi
     if [[ -e $state/pr-files/${BASH_REMATCH[1]}.txt ]]; then
       cat -- "$state/pr-files/${BASH_REMATCH[1]}.txt"
     fi
@@ -117,13 +121,14 @@ new_case() {
   CASE_GH=$CASE_DIR/gh
   seed=$CASE_DIR/seed
   origin=$CASE_DIR/origin.git
-  mkdir -p -- "$CASE_HOME/sessions" "$CASE_GH/merged" "$CASE_DIR/local-only" "$CASE_DIR/worktrees"
+  mkdir -p -- "$CASE_HOME/sessions" "$CASE_GH/merged" "$CASE_DIR/worktrees"
   : >"$CASE_GH/calls.log"
   git init -q --initial-branch=main "$seed"
   mkdir -p -- "$seed/dev/improve"
-  cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" "$seed/dev/improve/"
+  cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" \
+    "$KIT_DIR/launch-parallel.sh" "$seed/dev/improve/"
   commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/inflight-owners.sh \
-    dev/improve/github-repo.sh
+    dev/improve/github-repo.sh dev/improve/launch-parallel.sh
   git clone -q --bare "$seed" "$origin"
   git clone -q "$origin" "$CASE_REPO"
   git -C "$CASE_REPO" remote set-url origin "$GITHUB_URL"
@@ -178,15 +183,34 @@ session_with_run() {
   done
 }
 
-# run_list: run the case's copy of the script, leaving its stdout, stderr and exit status in RUN_OUT, RUN_ERR and
-# RUN_STATUS.
-run_list() {
+# run_list_with <switch value> <run name>: run the case's copy of the script with IMPROVE_LAUNCH_PARALLEL set to the
+# value. The run keeps its packs in a directory of its own and its stdout and stderr in files named by its name, and it
+# leaves its exit status in RUN_STATUS and its stdout and stderr in RUN_OUT and RUN_ERR.
+run_list_with() {
+  local local_only=$CASE_DIR/local-only.$2
+  mkdir -p -- "$local_only"
   RUN_STATUS=0
-  env PATH="$TMP_ROOT/bin:$PATH" GH_STATE="$CASE_GH" CHARLIEBOT_HOME="$CASE_HOME" \
-    INFLIGHT_LOCAL_ONLY_DIR="$CASE_DIR/local-only" \
-    "$CASE_REPO/dev/improve/inflight-files.sh" "improve/test/" >"$CASE_DIR/out" 2>"$CASE_DIR/err" || RUN_STATUS=$?
-  RUN_OUT=$(<"$CASE_DIR/out")
-  RUN_ERR=$(<"$CASE_DIR/err")
+  env IMPROVE_LAUNCH_PARALLEL="$1" PATH="$TMP_ROOT/bin:$PATH" GH_STATE="$CASE_GH" CHARLIEBOT_HOME="$CASE_HOME" \
+    INFLIGHT_LOCAL_ONLY_DIR="$local_only" \
+    "$CASE_REPO/dev/improve/inflight-files.sh" "improve/test/" >"$CASE_DIR/$2.out" 2>"$CASE_DIR/$2.err" || RUN_STATUS=$?
+  RUN_OUT=$(<"$CASE_DIR/$2.out")
+  RUN_ERR=$(<"$CASE_DIR/$2.err")
+}
+
+# run_list: run the case's copy of the script on the parallel path, then on the serial path (IMPROVE_LAUNCH_PARALLEL=0).
+# The two runs must agree on the exit status, the stdout and the stderr, byte for byte, so every case checks the parallel
+# path against the serial one. The fetch line's time is shed first, because each run fetches at its own second. The
+# checks read the result of the two, which is the same.
+run_list() {
+  local parallel_status
+  run_list_with 1 parallel
+  parallel_status=$RUN_STATUS
+  run_list_with 0 serial
+  [[ $RUN_STATUS == "$parallel_status" ]] || fail "the serial run exited $RUN_STATUS, the parallel run $parallel_status"
+  cmp -s -- "$CASE_DIR/parallel.out" "$CASE_DIR/serial.out" || fail "the serial run's stdout differs from the parallel run's"
+  cmp -s -- <(sed -E 's/^(origin\/main fetched) [^ ]+ /\1 <time> /' "$CASE_DIR/parallel.err") \
+    <(sed -E 's/^(origin\/main fetched) [^ ]+ /\1 <time> /' "$CASE_DIR/serial.err") \
+    || fail "the serial run's stderr differs from the parallel run's"
 }
 
 # run_list_standalone: run the case's copy of the script with INFLIGHT_LOCAL_ONLY_DIR unset and TMPDIR set to the case's
@@ -359,6 +383,25 @@ printf '%s\n' "$RUN_OUT" \
   || fail "the claim carries no local-only field and commit"
 [[ -z $LEFTOVER ]] || fail "the standalone run left $LEFTOVER in its temporary directory"
 
+# A local-only commit's pack stays in INFLIGHT_LOCAL_ONLY_DIR under the commit's name, with no temporary file beside it,
+# and the run writes no failure line to stderr.
+new_case local-only-pack-kept
+tagged_worktree 7e91b2c4 charliebot/task-kept
+write_files "$WT" kept/committed.txt
+commit_at "$WT" "$OLD_WORK" "kept: committed work" kept/committed.txt
+session_with_run task-kept 7e91b2c4 "$WT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+kept_tip=$(printf '%s\n' "$RUN_OUT" \
+  | awk -F'\t' '$1 == "kept/committed.txt" && $3 ~ /local-only$/ && NF == 4 { print $4 }')
+[[ $kept_tip =~ ^[0-9a-f]{40}$ ]] || fail "the claim carries no local-only commit"
+[[ -s $CASE_DIR/local-only.parallel/$kept_tip.pack ]] || fail "no pack of commit $kept_tip was kept"
+[[ -z $(ls -A -- "$CASE_DIR/local-only.parallel" | grep -v "^$kept_tip\.pack\$") ]] \
+  || fail "the pack directory holds more than the pack: $(ls -A -- "$CASE_DIR/local-only.parallel")"
+if grep -qE '^(mv|rm): |^cannot ' <<<"$RUN_ERR"; then
+  fail "the list wrote a failure to stderr: $RUN_ERR"
+fi
+
 # A draft last updated before the window claims no file, makes no files request, and its notice names it.
 new_case old-draft-skipped
 open_pr 5566 charliebot/task-old-draft true "$OLD_UPDATE"
@@ -426,6 +469,19 @@ run_list
 [[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after a gh failure"
 expect_notice "cannot read the open pull request condition"
 
+# A failed read of one open pull request's files is a failed parallel worker: the list stops with that pull request's
+# message and a non-zero status, and the other pull request's claim is not printed past the failure.
+new_case open-files-failure
+open_pr 41 charliebot/task-files-a false "$RECENT_WORK"
+open_pr 42 charliebot/task-files-b false "$RECENT_WORK"
+pr_files 41 files/a.txt
+pr_files 42 files/b.txt
+touch "$CASE_GH/fail-files"
+run_list
+[[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after a gh failure on the files of a pull request"
+expect_notice "cannot read the open pull request condition for PR 41"
+[[ $RUN_OUT != *files/b.txt* ]] || fail "the list printed a claim after the failed pull request: $RUN_OUT"
+
 # A task worktree's tag names its creating run, so the owner is the one run record that the tag names. Twenty thousand
 # foreign run records stay unread, one of them broken, and every candidate resolves from its tagged run: the list opens
 # exactly the five tagged run records and no other.
@@ -461,6 +517,7 @@ command -v strace >/dev/null || {
   exit 1
 }
 RUN_STATUS=0
+mkdir -p -- "$CASE_DIR/local-only"
 env PATH="$TMP_ROOT/bin:$PATH" GH_STATE="$CASE_GH" CHARLIEBOT_HOME="$CASE_HOME" \
   INFLIGHT_LOCAL_ONLY_DIR="$CASE_DIR/local-only" \
   strace -f -e trace=openat -o "$CASE_DIR/strace.log" "$CASE_REPO/dev/improve/inflight-files.sh" "improve/test/" \
@@ -522,5 +579,93 @@ printf '{"id": "6f708192-run"' >"$CASE_HOME/sessions/task-bad/data/runs/6f708192
 run_list
 [[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after an invalid run record"
 expect_notice "a run or task record is unreadable or invalid"
+
+# A tagged worktree on a sessions directory with no session is no refusal: its owner walk has no session to read, and
+# the worktree has no task, so its recent commit keeps its claim.
+new_case tagged-empty-sessions
+tagged_worktree 8f902c34 charliebot/task-empty
+write_files "$WT" empty/committed.txt
+commit_at "$WT" "$RECENT_WORK" "empty: committed work" empty/committed.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS on a sessions directory with no session"
+expect_claim empty/committed.txt charliebot/task-empty
+
+# The owner walk splits the session directories into parallel chunks. An open task whose run sits among twelve other
+# sessions keeps the claim of its old committed path, which no other rule keeps.
+new_case tagged-across-chunks
+tagged_worktree 9a013d45 charliebot/task-chunks
+write_files "$WT" chunks/committed.txt
+commit_at "$WT" "$OLD_WORK" "chunks: committed work" chunks/committed.txt
+for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  session_with_run "task-filler-$n" "0000000$n" "$CASE_DIR/worktrees/elsewhere-$n"
+done
+session_with_run task-chunks 9a013d45 "$WT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim chunks/committed.txt charliebot/task-chunks
+
+# The direct cases run the functions the script defines when it is sourced. print_claim prints one claim per path, and
+# parallel_print_claims prints the same claims for the same paths from one cat-file. Both forms keep the order of the
+# paths, flag the path that main lacks on its own line, and refuse an unreadable repository with the same message.
+direct_repo=$TMP_ROOT/direct
+git init -q --initial-branch=main "$direct_repo"
+write_files "$direct_repo" kept.txt other.txt
+commit_at "$direct_repo" "$OLD_WORK" "direct: seed" kept.txt other.txt
+# print_direct_claims <serial|parallel> <root>: print the claims of the paths kept, gone, other, gone, kept.
+print_direct_claims() {
+  bash -c '
+    set -euo pipefail
+    source "$1"
+    main_ref=main
+    if [[ $3 == serial ]]; then
+      for path in kept.txt gone.txt other.txt gone.txt kept.txt; do
+        print_claim "$2" "$path" charliebot/task-direct no
+      done
+    else
+      printf "%s\n" kept.txt gone.txt other.txt gone.txt kept.txt | parallel_print_claims "$2" charliebot/task-direct no
+    fi
+  ' _ "$KIT_DIR/inflight-files.sh" "$2" "$1"
+}
+serial_claims=$(print_direct_claims serial "$direct_repo") || fail "print_claim exited $?"
+parallel_claims=$(print_direct_claims parallel "$direct_repo") || fail "parallel_print_claims exited $?"
+[[ $serial_claims == "$parallel_claims" ]] || fail "the two forms print different claims: $parallel_claims"
+want=$(printf '%s\t%s\n' kept.txt charliebot/task-direct \
+  gone.txt "charliebot/task-direct	absent-on-origin-main" \
+  other.txt charliebot/task-direct \
+  gone.txt "charliebot/task-direct	absent-on-origin-main" \
+  kept.txt charliebot/task-direct)
+[[ $serial_claims == "$want" ]] || fail "print_claim lines are not the paths in order: $serial_claims"
+
+# An unreadable repository stops both forms with the same stderr: git's own message, then the refusal.
+bad_repo=$TMP_ROOT/no-such-repo
+serial_refusal=0
+serial_err=$(bash -c '
+  set -euo pipefail
+  source "$1"
+  main_ref=main
+  print_claim "$2" kept.txt charliebot/task-direct no
+' _ "$KIT_DIR/inflight-files.sh" "$bad_repo" 2>&1) || serial_refusal=$?
+parallel_refusal=0
+parallel_err=$(bash -c '
+  set -euo pipefail
+  source "$1"
+  main_ref=main
+  printf "%s\n" kept.txt | parallel_print_claims "$2" charliebot/task-direct no
+' _ "$KIT_DIR/inflight-files.sh" "$bad_repo" 2>&1) || parallel_refusal=$?
+(( serial_refusal != 0 && parallel_refusal != 0 )) || fail "a form read an unreadable repository"
+[[ $serial_err == "$parallel_err" ]] || fail "the refusals differ: $serial_err / $parallel_err"
+
+# worktree_process_state answers yes for a target that is the worktree or a path inside it, and no for a sibling whose
+# name only starts with the worktree's name. The readlink stand-in names two process directories.
+direct_state=$(bash -c '
+  set -euo pipefail
+  source "$1"
+  readlink() { printf "%s\n" /tmp/wt-a/x /tmp/wt-ab; }
+  worktree_process_state /tmp/wt-a
+  worktree_process_state /tmp/wt-ab
+  worktree_process_state /tmp/wt-abc
+  worktree_process_state /tmp/wt
+' _ "$KIT_DIR/inflight-files.sh") || fail "worktree_process_state exited $?"
+[[ $direct_state == $'yes\nyes\nno\nno' ]] || fail "worktree_process_state answers: $direct_state"
 
 printf 'inflight-files tests passed\n'

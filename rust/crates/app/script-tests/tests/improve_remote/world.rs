@@ -1004,6 +1004,7 @@ impl World {
       "round-cargo.sh",
       "inflight-files.sh",
       "inflight-owners.sh",
+      "launch-parallel.sh",
       "github-repo.sh",
       "clone-check.sh",
       "profile-home.sh",

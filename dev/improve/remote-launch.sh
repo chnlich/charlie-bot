@@ -670,6 +670,9 @@ cp -- "$member_kinds_file" "$payload/member_kinds.txt"
 # owner lookup beside it.
 cp -- "$SCRIPT_DIR/inflight-files.sh" "$payload/inflight-files.sh"
 cp -- "$SCRIPT_DIR/inflight-owners.sh" "$payload/inflight-owners.sh"
+# The in-flight rule and the owner lookup run their parallel path from this copy (launch-parallel.sh), which they source
+# beside themselves.
+cp -- "$SCRIPT_DIR/launch-parallel.sh" "$payload/launch-parallel.sh"
 # The runner sources the clone's sync and check from this copy.
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
 # The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.

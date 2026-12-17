@@ -1293,6 +1293,9 @@ source "$LAUNCH_DIR/clone-check.sh"
 [[ -r $LAUNCH_DIR/github-repo.sh ]] \
   || fail 1 "the repository module is missing: $LAUNCH_DIR/github-repo.sh"
 source "$LAUNCH_DIR/github-repo.sh"
+# The in-flight rule and the owner lookup source this module beside themselves, so a launch without it stops here.
+[[ -r $LAUNCH_DIR/launch-parallel.sh ]] \
+  || fail 1 "the launch's parallel-read module is missing: $LAUNCH_DIR/launch-parallel.sh"
 [[ -r $LAUNCH_DIR/profile-home.sh ]] \
   || fail 1 "the profile home check is missing: $LAUNCH_DIR/profile-home.sh"
 source "$LAUNCH_DIR/profile-home.sh"

@@ -146,26 +146,60 @@ echo "probe returned $?""#;
 }
 
 #[test]
-fn test_probe_bootstrap_read_sent_with_no_answer_keeps_its_verdict() {
-  // The bootstrap request is sent before the wait's end and gets no answer until the end passes. That is a request
-  // that got no answer, so its verdict stays "the bootstrap answered 000" and is not the wait's end.
+fn test_probe_bootstrap_read_sent_with_no_answer_names_the_wait_end() {
+  // The last pass reads the listing 11 ms before the wait's end, so the bootstrap
+  // read gets those 11 ms as its time limit: the case of the failed CI run. The
+  // stand-in answers after the end, so the read gets no answer, and the probe
+  // reports the wait's end.
+  let run = bootstrap_read_with_no_answer("running", 1_000_001);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("probe returned 1"), "{}", run.describe());
+  assert!(
+    stage_line(&run, r"probe: run did not end success within \d+s, with 1 assistant message\(s\)"),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("the bootstrap answered 000"), "{}", run.describe());
+}
+
+#[test]
+fn test_probe_bootstrap_read_after_a_success_with_no_answer_keeps_its_verdict() {
+  // A run that ended success reads its bootstrap until the success floor, past the
+  // wait's end. A read with no answer there is a bootstrap that did not answer, not
+  // the wait's end, so the probe keeps that verdict.
+  let run = bootstrap_read_with_no_answer("success", 5_989_001);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout.lines().last(), Some("probe returned 1"), "{}", run.describe());
+  assert!(run.stdout.contains("probe: the bootstrap answered 000"), "{}", run.describe());
+  assert!(!run.stdout.contains("did not end"), "{}", run.describe());
+}
+
+/// The probe's wait loop for a run in `state`, with the wait's end at 1000000 µs.
+/// The last pass reads the run's listing at 989000 µs, so its bootstrap read gets
+/// the 11 ms before the end, and that read is answered at `answer_at` µs.
+fn bootstrap_read_with_no_answer(state: &str, answer_at: u64) -> Run {
   let sandbox = Sandbox::new();
   let env = sandbox.env();
-  let snippet = r#"source "$1" rust "$2" &&
+  let snippet = format!(
+    r#"source "$1" rust "$2" &&
 CHECK_LABEL=probe && CHECK_SESSION=probe-session && CHECK_RUN=run-1 && CHECK_START=0 && CHECK_END=1000000 &&
-CHECK_STATE=running && CHECK_OUTPUTS=1 && now=999999 &&
-check_clock() { echo "$now"; } &&
-api() { case "$2" in */bootstrap*) now=1000001; API_STATUS=000 ;; esac; } &&
-check_read_outputs
-echo "read returned $?""#;
+CHECK_OUTPUTS=1 && now=989000 &&
+check_clock() {{ echo "$now"; }} &&
+api() {{
+  case "$2" in
+    */runs*) API_STATUS=200 ;;
+    */bootstrap*)
+      now={answer_at}; API_STATUS=000; API_CURL_EXIT=28; API_CURL_ERROR="Operation timed out" ;;
+    *) echo "unexpected request $2" ;;
+  esac
+}} &&
+newest_run_fields() {{ printf 'run-1\x1f{state}'; }} &&
+probe_wait_output
+echo "probe returned $?""#
+  );
   let mut command = harness::command("bash", &env);
-  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha());
-  let run = harness::run(&mut command);
-
-  assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(run.stdout.lines().last(), Some("read returned 1"), "{}", run.describe());
-  assert!(run.stdout.contains("probe: the bootstrap answered 000"), "{}", run.describe());
-  assert!(!run.stdout.contains("the wait ended, no request sent"), "{}", run.describe());
+  command.args(["-c", snippet.as_str(), "bash"]).arg(repo_switch()).arg(step_target_sha());
+  harness::run(&mut command)
 }
 
 #[test]
@@ -208,6 +242,16 @@ fn test_probe_fails_and_stops_the_run_when_no_output_comes_within_the_wait() {
   let (run, calls) =
     world.probe_turn(&[("run_state", json!("running")), ("output", json!("none"))]);
   assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stage_line(
+      &run,
+      &format!(
+        r"probe: run did not end success within {EXPIRING_WAIT_S}s, with 0 assistant message\(s\)"
+      )
+    ),
+    "{}",
+    run.describe()
+  );
   assert!(calls.contains(&PROBE_CANCEL.to_string()), "{calls:?}");
   assert_eq!(calls.last(), Some(&PROBE_ARCHIVE.to_string()), "{calls:?}");
   assert_stage_lines(&run);

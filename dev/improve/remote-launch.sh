@@ -51,8 +51,8 @@
 # Exit codes: the agent's exit code; 1 a local failure, such as a missing input file; 3 an ssh step to the improve host
 # failed: either the host asks for a login approval, or stderr quotes ssh's error, or the bound that ended the wait
 # when ssh printed nothing, or the reattach bound after a dropped connection; 4 the direction's clone is missing, is not
-# this protocol's clone, or holds uncommitted work
-# that blocks its checkout of origin/main; 5 the previous round of this direction still runs; 6 the round's direction
+# this protocol's clone, or its uncommitted work cannot be stashed before its checkout of origin/main; 5 the previous
+# round of this direction still runs; 6 the round's direction
 # cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr
 # names it; 8 the member's login has less access-token life than a round needs, and stderr names the login and its
 # minutes left; 9 the round's runner ended with no status after a dropped connection, and stderr names the launch id.

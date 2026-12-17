@@ -696,21 +696,16 @@ impl Store {
     self.run_record_reads.load(Ordering::Relaxed)
   }
 
-  /// Start holding the run listings that [`Store::hold_run_list`] reads, until the returned hold drops
-  /// ([`crate::held_run_lists`]).
-  pub fn hold_run_lists(&self) -> RunListHold<'_> {
-    self.held_run_lists.hold()
+  /// Hold every session's run listings until the returned hold drops: a session's first listing is kept, and its later
+  /// listings and run-record reads answer from it ([`crate::held_run_lists`]).
+  pub fn hold_all_run_lists(&self) -> RunListHold<'_> {
+    self.held_run_lists.hold_all()
   }
 
-  /// Read the session's run records from disk and hold the listing for the current hold. A run-record write that lands
-  /// during the read leaves the listing unheld.
-  pub fn hold_run_list(&self, session_id: &str) -> StoreResult<()> {
-    let generation = self.records_generation();
-    let records = Arc::new(self.list_run_records_sync(session_id)?);
-    if self.records_generation() == generation {
-      self.held_run_lists.keep(session_id, records);
-    }
-    Ok(())
+  /// Hold one session's run listings until the returned hold drops: its first listing is kept, and its later listings
+  /// and run-record reads answer from it ([`crate::held_run_lists`]).
+  pub fn hold_session_run_lists(&self, session_id: &str) -> RunListHold<'_> {
+    self.held_run_lists.hold_session(session_id)
   }
 
   /// Read all run records for one session in chronological `(started_at, id)` order.
@@ -718,6 +713,7 @@ impl Store {
     if let Some(held) = self.held_run_lists.list(session_id) {
       return Ok(held.as_ref().clone());
     }
+    let generation = self.session_records_generation(session_id);
     let root = self.runs_root(session_id);
     let mut records = Vec::new();
     for entry in read_directory(&root, true)? {
@@ -729,7 +725,9 @@ impl Store {
       }
     }
     records.sort_by_key(run_sort_key);
-    Ok(records)
+    let records = Arc::new(records);
+    self.held_run_lists.keep_if(session_id, &records, || self.session_records_generation(session_id) == generation);
+    Ok(Arc::unwrap_or_clone(records))
   }
 
   /// Read one node's run records while checking cancellation between directory entries and before sorting.
@@ -1380,7 +1378,6 @@ impl Store {
 
   fn write_run_record(&self, session_id: &str, run: &RunRecord) -> StoreResult<()> {
     require_session_match(session_id, run)?;
-    self.held_run_lists.evict(session_id);
     let path = self.run_metadata_path(session_id, &run.id);
     #[cfg(any(test, feature = "write-faults"))]
     self.fail_run_record_write(run, &path)?;
@@ -1389,7 +1386,7 @@ impl Store {
     let text = run_record_text(run);
     fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
     self.records_generation.fetch_add(1, Ordering::Relaxed);
-    self.session_records_gen.bump(session_id);
+    self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
     Ok(())
   }
 }
@@ -1546,8 +1543,8 @@ mod tests {
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, "synthetic", run("run-a"), None).await.unwrap();
 
-    let hold = store.hold_run_lists();
-    store.hold_run_list("synthetic").unwrap();
+    let hold = store.hold_session_run_lists("synthetic");
+    assert_eq!(ids(&store), ["run-a"], "the hold's first listing reads the disk and is kept");
     let reads = store.run_record_read_count();
     assert_eq!(ids(&store), ["run-a"]);
     assert_eq!(store.read_run_sync("synthetic", "run-a").unwrap().map(|run| run.id).as_deref(), Some("run-a"));
@@ -1557,7 +1554,6 @@ mod tests {
     assert_eq!(ids(&store), ["run-a", "run-b"], "a write drops the held listing");
     assert!(store.run_record_read_count() > reads);
 
-    store.hold_run_list("synthetic").unwrap();
     drop(hold);
     let reads = store.run_record_read_count();
     assert_eq!(ids(&store), ["run-a", "run-b"]);

@@ -682,6 +682,16 @@ fn environ_login(pid: u32) -> String {
     .unwrap_or_default()
 }
 
+/// Spawns `/bin/sleep 30` in its own process group with `CLAUDE_CONFIG_DIR` set to `login`, and returns once that login
+/// reads back from its environment. `spawn` returns before the kernel finishes the exec: until the new image's
+/// environment is laid out, `/proc/<pid>/environ` reads empty, so a pass that reads the login at once sees none.
+async fn spawn_login_sleep(login: &str) -> anyhow::Result<std::process::Child> {
+  let child = Command::new("/bin/sleep").arg("30").env("CLAUDE_CONFIG_DIR", login).process_group(0).spawn()?;
+  let pid = child.id();
+  settle_until(|| Ok(environ_login(pid) == login)).await?;
+  Ok(child)
+}
+
 impl BackendLifecycle for ReattachLifecycle {
   fn reattach_hold(&self, _cfg: &CharlieBotConfig, pid: u32, _run_id: &str, _keyed: bool) -> ReattachHold {
     REATTACH_LOGINS.lock().expect("reattach logins mutex is not poisoned").push(environ_login(pid));
@@ -756,11 +766,7 @@ async fn a_reattach_hold_follows_the_recorded_member_not_the_present_pick() -> a
   stack.register(pool_run).await?;
   stage_raw_result(&stack.store().run_dir(&worker.id, "run-mixed"), Duration::from_secs(1))?;
 
-  let mut live = Command::new("/bin/sleep")
-    .arg("30")
-    .env("CLAUDE_CONFIG_DIR", "/synthetic/recorded-login")
-    .process_group(0)
-    .spawn()?;
+  let mut live = spawn_login_sleep("/synthetic/recorded-login").await?;
   guard.track(live.id());
   let pid_start = identity::pin_process_identity(live.id()).pid_start.context("a stat line")?;
   stack.launch(&worker.id, "run-mixed", live.id(), &pid_start).await?;
@@ -790,12 +796,10 @@ async fn boot_reattach_holds_the_login_each_live_process_environ_names() -> anyh
   let keyed = stack.node("keyed", None, TaskProfile::Worker, Some(keyed_spec)).await?;
   let plain = stack.node("plain", None, TaskProfile::Worker, Some(script_run_spec())).await?;
 
-  let mut keyed_process =
-    Command::new("/bin/sleep").arg("30").env("CLAUDE_CONFIG_DIR", "/synthetic/keyed-login").process_group(0).spawn()?;
+  let mut keyed_process = spawn_login_sleep("/synthetic/keyed-login").await?;
   guard.track(keyed_process.id());
   let keyed_identity = identity::pin_process_identity(keyed_process.id());
-  let mut plain_process =
-    Command::new("/bin/sleep").arg("30").env("CLAUDE_CONFIG_DIR", "/synthetic/plain-login").process_group(0).spawn()?;
+  let mut plain_process = spawn_login_sleep("/synthetic/plain-login").await?;
   guard.track(plain_process.id());
   let plain_identity = identity::pin_process_identity(plain_process.id());
   stack.queue_run(&keyed.id, "run-keyed", RunKind::Work).await?;

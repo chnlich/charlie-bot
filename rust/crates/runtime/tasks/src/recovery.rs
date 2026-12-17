@@ -440,7 +440,7 @@ pub async fn reconcile_task_tree(
   // loads the log only where a step needs its chat content. A seal checks the log's identity, so a log that an earlier
   // pass appended to after its scan is read by its own pass; a run-record write drops its session's held listing. The
   // largest logs start first, so the phase ends close to its total work spread across the threads.
-  let _run_lists = features.store.hold_run_lists();
+  let _run_lists = features.store.hold_all_run_lists();
   let pass_nodes: Vec<(String, bool)> = candidates
     .iter()
     .zip(&no_nodes)
@@ -449,7 +449,7 @@ pub async fn reconcile_task_tree(
   let scan_features = Arc::clone(features);
   let (_, scans) = blocking_batch(pass_nodes, Some(log_bytes), &stop, move |(session_id, takes_pass)| {
     takes_pass.then(|| {
-      scan_features.store.hold_run_list(session_id)?;
+      scan_features.store.list_run_records_sync(session_id)?;
       scan_features.store.scan_live_facts(session_id)
     })
   })

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
@@ -16,6 +17,9 @@ use charliebot_store::run_records::{
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
+
+use crate::UsageLedger;
+use crate::calendar::Week;
 
 use super::attribution::{Attributor, call_id_of};
 use super::types::{ExtractedData, RunMeta, SessionMeta, UsageCall, Window, price_parts};
@@ -73,7 +77,7 @@ fn read_runs(
     let run_root = root.join(&session.id).join(DATA_DIR_NAME).join(RUNS_DIR_NAME);
     let entries = match fs::read_dir(&run_root) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => return Err(error).with_context(|| format!("listing {}", run_root.display())),
     };
     for entry in entries {
@@ -124,7 +128,7 @@ fn read_usage(
   sessions: &BTreeMap<String, SessionMeta>,
 ) -> anyhow::Result<Vec<UsageCall>> {
   let path = crate::default_ledger_path(home);
-  let ledger = crate::UsageLedger::open_read_only(&path)?;
+  let ledger = UsageLedger::open_read_only(&path)?;
   let conn = ledger.connection();
   let agg_ready = conn
     .query_row("SELECT value FROM ledger_meta WHERE key = 'agg_backfilled'", [], |row| {
@@ -134,8 +138,8 @@ fn read_usage(
   if agg_ready.as_deref() != Some("1") {
     bail!("usage ledger aggregates are not ready; capture usage before scanning");
   }
-  let first_utc_day = crate::calendar::Week::utc_day(window.lookback_start);
-  let last_utc_day = crate::calendar::Week::utc_day(window.end);
+  let first_utc_day = Week::utc_day(window.lookback_start);
+  let last_utc_day = Week::utc_day(window.end);
   let mut groups_statement = conn.prepare(
     "SELECT DISTINCT source, model, account, kind FROM usage_agg WHERE day >= ?1 AND day <= ?2 ORDER BY kind, source, model, account",
   )?;
@@ -237,7 +241,7 @@ fn read_usage(
 fn metadata_present(path: &Path) -> anyhow::Result<bool> {
   match fs::metadata(path) {
     Ok(_) => Ok(true),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
     Err(error) => Err(error).with_context(|| format!("stating {}", path.display())),
   }
 }

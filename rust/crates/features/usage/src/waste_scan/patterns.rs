@@ -4,7 +4,7 @@ use anyhow::Context;
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::run_kind::RunKind;
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::report::totals_json;
 use super::run_logs::{RunLogSummary, ToolClass, ToolResult, ToolUse};
@@ -370,11 +370,11 @@ pub(crate) fn analyze(
   let pattern_json = patterns
     .iter()
     .map(|(id, events)| (id.clone(), events.to_json(total_usd)))
-    .collect::<serde_json::Map<_, _>>();
+    .collect::<Map<_, _>>();
   let rate_json = rates
     .iter()
     .map(|(id, events)| (id.clone(), events.to_json(&window.dates)))
-    .collect::<serde_json::Map<_, _>>();
+    .collect::<Map<_, _>>();
   Ok(Analysis {
     totals,
     patterns: Value::Object(pattern_json),

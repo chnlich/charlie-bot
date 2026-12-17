@@ -9,6 +9,7 @@ use charliebot_core::event_types::{
   ASSISTANT, BACKEND_SWITCHED, COMPACT_BOUNDARY, CONTEXT_COMPACTED, PROMPT_CHANGED, QUOTA_FAILOVER,
   RESUME_CONTEXT_DROPPED, SYSTEM, TOOL_USE, USER, WEB_STATUS,
 };
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::memory_hooks::MemoryEntryView;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -57,7 +58,8 @@ impl Tree {
 
   fn catalog(&self, memory: &[MemoryEntryView]) -> Catalog {
     let workspace_dirs = [self.workspace.clone()];
-    let roots = Roots { workspace_dirs: &workspace_dirs, charlie_bot: &self.checkout, charliebot_home: &self.home };
+    let checkout = RepoRoot::new(Some(self.checkout.clone().into_os_string())).unwrap();
+    let roots = Roots { workspace_dirs: &workspace_dirs, charlie_bot: &checkout, charliebot_home: &self.home };
     catalog::scan(&roots, memory).unwrap()
   }
 }
@@ -174,7 +176,8 @@ fn a_document_of_at_most_160_bytes_is_a_redirect_stub_and_is_skipped() {
 fn a_missing_workspace_directory_fails_the_scan() {
   let tree = Tree::new();
   let missing = [tree.workspace.join("absent")];
-  let roots = Roots { workspace_dirs: &missing, charlie_bot: &tree.checkout, charliebot_home: &tree.home };
+  let checkout = RepoRoot::new(Some(tree.checkout.clone().into_os_string())).unwrap();
+  let roots = Roots { workspace_dirs: &missing, charlie_bot: &checkout, charliebot_home: &tree.home };
   assert!(catalog::scan(&roots, &[]).is_err());
 }
 
@@ -183,7 +186,8 @@ fn a_document_that_exists_but_cannot_be_read_fails_the_scan() {
   let tree = Tree::new();
   fs::create_dir_all(tree.workspace.join("broken-repo/CLAUDE.md")).unwrap();
   let workspace_dirs = [tree.workspace.clone()];
-  let roots = Roots { workspace_dirs: &workspace_dirs, charlie_bot: &tree.checkout, charliebot_home: &tree.home };
+  let checkout = RepoRoot::new(Some(tree.checkout.clone().into_os_string())).unwrap();
+  let roots = Roots { workspace_dirs: &workspace_dirs, charlie_bot: &checkout, charliebot_home: &tree.home };
   assert!(catalog::scan(&roots, &[]).is_err());
 }
 

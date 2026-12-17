@@ -9,6 +9,7 @@ use anyhow::anyhow;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
   TransportKind,
@@ -227,7 +228,7 @@ fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
   let host = CliHost {
     cfg: probe_cfg(ids),
     registry: Arc::clone(&registry),
-    repo_root: PathBuf::from("/synthetic/repo"),
+    repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
@@ -255,7 +256,7 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
   let host = CliHost {
     cfg: probe_cfg(["alpha", "beta"]),
     registry: Arc::clone(&registry),
-    repo_root: PathBuf::from("/synthetic/repo"),
+    repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
@@ -300,7 +301,7 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
   let host = CliHost {
     cfg,
     registry,
-    repo_root: PathBuf::from("/synthetic/repo"),
+    repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
@@ -378,7 +379,7 @@ fn hanging_host(home: &Path) -> CliHost {
   CliHost {
     cfg: probe_cfg(["hang-a", "hang-b"]),
     registry: Arc::clone(&registry),
-    repo_root: PathBuf::from("/synthetic/repo"),
+    repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
     base_env: charliebot_services::child_env::AgentBaseEnvironment {
       values: Env::from([("PATH".to_string(), "/bin:/usr/bin".to_string())]),
     },

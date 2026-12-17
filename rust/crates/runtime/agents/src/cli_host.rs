@@ -6,10 +6,10 @@
 //! when it needs one, so the verbs that never run a backend load no config.
 
 use std::cell::OnceCell;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::{RuntimeHooks, StartupStop};
 
 use crate::backend_pool::BackendPool;
@@ -19,8 +19,9 @@ use charliebot_services::child_env::AgentBaseEnvironment;
 pub struct CliHost {
   pub cfg: CharlieBotConfig,
   pub registry: Arc<RuntimeHooks>,
-  /// The `CHARLIEBOT_REPO_ROOT` checkout: the prompts under `prompts/` are read from it.
-  pub repo_root: PathBuf,
+  /// The `CHARLIEBOT_REPO_ROOT` checkout. Prompt documents and web files are read through `served_path`, so they come
+  /// from the running release when it holds them.
+  pub repo_root: RepoRoot,
   pub base_env: AgentBaseEnvironment,
   /// The rotation position and cooldowns every backend call of this process shares.
   pub pool: Arc<BackendPool>,

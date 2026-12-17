@@ -105,10 +105,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
 fn run(session: &str, slot: i64) -> Result<(), String> {
   let home = home::charliebot_home_dir().map_err(|error| error.to_string())?;
-  let repo = repo_root::RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV))
-    .map_err(|error| error.to_string())?
-    .path()
-    .to_path_buf();
+  let repo = repo_root::RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let session_dir = config::sessions_dir_in(&home).join(session);
   let events_path = layout::chat_events_path(&session_dir);
   let (skills, unresolved) = load_skill_texts(&events_path, &home, &repo)?;
@@ -571,7 +568,11 @@ fn timedelta_repr(total_seconds: i64, micros: u32) -> String {
 // The skill files and the part split
 // ---------------------------------------------------------------------------
 
-fn load_skill_texts(events_path: &Path, home: &Path, repo: &Path) -> Result<(Vec<SkillText>, Vec<String>), String> {
+fn load_skill_texts(
+  events_path: &Path,
+  home: &Path,
+  repo: &repo_root::RepoRoot,
+) -> Result<(Vec<SkillText>, Vec<String>), String> {
   let mut skills = Vec::new();
   let mut unresolved = Vec::new();
   for read in latest_skill_reads(events_path)? {
@@ -586,18 +587,18 @@ fn load_skill_texts(events_path: &Path, home: &Path, repo: &Path) -> Result<(Vec
 }
 
 /// The named path first, then the skill's current file in the profile home and the repository.
-fn resolved_skill_path(read: &SkillRead, home: &Path, repo: &Path) -> Option<PathBuf> {
+fn resolved_skill_path(read: &SkillRead, home: &Path, repo: &repo_root::RepoRoot) -> Option<PathBuf> {
   if let Some(named_path) = &read.named_path {
     let expanded = paths::expanduser(&expandvars(named_path));
     let mut named = PathBuf::from(expanded);
     if !named.is_absolute() {
-      named = read.command_cwd.clone().unwrap_or_else(|| repo.to_path_buf()).join(named);
+      named = read.command_cwd.clone().unwrap_or_else(|| repo.path().to_path_buf()).join(named);
     }
     if is_file(&named) {
       return Some(named);
     }
   }
-  for root in [home.join("skills"), repo.join("skills")] {
+  for root in [home.join("skills"), repo.served_root("skills").join("skills")] {
     let candidate = root.join(&read.name).join("SKILL.md");
     if is_file(&candidate) {
       return Some(candidate);
@@ -849,7 +850,9 @@ mod tests {
       ],
     );
 
-    let (skills, unresolved) = load_skill_texts(events_path, &home, &repo).unwrap();
+    let (skills, unresolved) =
+      load_skill_texts(events_path, &home, &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap())
+        .unwrap();
 
     assert!(unresolved.is_empty());
     let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
@@ -972,7 +975,9 @@ mod tests {
         ],
       );
 
-      let (skills, unresolved) = load_skill_texts(events_path, &home, &repo).unwrap();
+      let (skills, unresolved) =
+        load_skill_texts(events_path, &home, &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap())
+          .unwrap();
 
       assert!(skills.is_empty(), "{location}");
       assert!(unresolved.is_empty(), "{location}");
@@ -994,7 +999,9 @@ mod tests {
         &[tool_event("2026-01-01T00:00:00Z", "Read", json!({ "file_path": skill.display().to_string() }))],
       );
 
-      let (skills, unresolved) = load_skill_texts(events_path, &home, &repo).unwrap();
+      let (skills, unresolved) =
+        load_skill_texts(events_path, &home, &repo_root::RepoRoot::new(Some(repo.as_os_str().to_owned())).unwrap())
+          .unwrap();
 
       assert!(unresolved.is_empty());
       let read: Vec<(String, String)> = skills.iter().map(|skill| (skill.name.clone(), skill.text.clone())).collect();

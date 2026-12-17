@@ -3,7 +3,7 @@
 //! A draft is read with the reply questions that `DRAFT_QUESTION_NUMBERS` names. Their text stays in the reply section
 //! of `prompts/cold_read.md`, and this module selects those lines, so no question is written twice.
 
-use std::path::Path;
+use charliebot_core::RepoRoot;
 
 use crate::cold_read;
 use crate::cold_read_answer;
@@ -20,9 +20,10 @@ pub const DRAFT_UNREAD_PATH: &str = "/api/internal/web/draft/unread";
 
 /// The system prompt and questions of a draft's cold read, read fresh from `prompts/cold_read.md`: the reply system
 /// prompt, then the draft preamble and the reply questions that `DRAFT_QUESTION_NUMBERS` names, verbatim.
-pub fn draft_prompt_pair(repo: &Path) -> anyhow::Result<(String, String)> {
+pub fn draft_prompt_pair(repo: &RepoRoot) -> anyhow::Result<(String, String)> {
   let sections = spawner_prompt::load_marker_sections(
-    &repo.join("prompts").join(cold_read::PROMPT_FILENAME),
+    repo,
+    &format!("prompts/{}", cold_read::PROMPT_FILENAME),
     &[cold_read::REPLY_SYSTEM_SECTION, DRAFT_QUESTIONS_SECTION, cold_read::REPLY_QUESTIONS_SECTION],
     "cold-read",
   )?;
@@ -69,17 +70,20 @@ fn question_label(line: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use super::*;
 
-  fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root")
+  fn repo_root() -> RepoRoot {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
   }
 
   /// The draft's questions are the reply's questions two and six, line for line, and nothing else.
   #[test]
   fn the_draft_questions_are_the_reply_questions_two_and_six_verbatim() {
-    let (_, questions) = draft_prompt_pair(repo_root()).unwrap();
-    let (_, reply_questions) = cold_read::row(cold_read::REPLY).unwrap().prompt_pair(repo_root()).unwrap();
+    let (_, questions) = draft_prompt_pair(&repo_root()).unwrap();
+    let (_, reply_questions) = cold_read::row(cold_read::REPLY).unwrap().prompt_pair(&repo_root()).unwrap();
 
     let labelled: Vec<&str> = questions.lines().filter(|line| question_label(line).is_some()).collect();
     let reply_two_and_six: Vec<&str> = reply_questions

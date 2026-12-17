@@ -1,8 +1,9 @@
 //! The text a prompt task's fire gives its bound session: the task's prompt for `mode: master`, otherwise the task's
 //! name on the first line and the category template for the task's repo.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_tasks::prompts::prompt_doc_path;
 
 use crate::config::{ScheduledTaskConfig, TaskMode};
@@ -31,13 +32,14 @@ impl TemplateUnreadable {
   }
 }
 
-/// The trigger input text of a fire of `task`, read against `repo_root`. A template that cannot be read is an error.
-pub(crate) fn trigger_text(repo_root: &Path, task: &ScheduledTaskConfig) -> Result<String, TemplateUnreadable> {
+/// The trigger input text of a fire of `task`, read from the served tree of `repo_root`. A template that cannot be
+/// read is an error.
+pub(crate) fn trigger_text(repo_root: &RepoRoot, task: &ScheduledTaskConfig) -> Result<String, TemplateUnreadable> {
   if task.mode == Some(TaskMode::Master) {
     return Ok(task.prompt.clone().unwrap_or_default());
   }
   let template = if task.repo.is_some() { ROUND_TEMPLATE } else { REPO_LESS_TEMPLATE };
-  let path = repo_root.join(prompt_doc_path(template));
+  let path = repo_root.served_path(&prompt_doc_path(template));
   let body = std::fs::read_to_string(&path).map_err(|error| TemplateUnreadable { path, error })?;
   Ok(format!("task: {}\n{body}", task.name))
 }

@@ -18,6 +18,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::{event_types, paths, text_repr, timefmt};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
@@ -75,7 +76,7 @@ struct CheckInputs {
   pub home: PathBuf,
   pub cwd: PathBuf,
   pub session_env: Option<String>,
-  pub repo_root: PathBuf,
+  pub repo_root: RepoRoot,
 }
 
 /// One check's printed bytes and exit code.
@@ -326,7 +327,7 @@ fn delegate_manager_checks(
   if !open_forks.is_empty() || !settled_lines.is_empty() {
     let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
     let line = taste
-      .spawn_taste_check(&*host.registry, &inputs.repo_root, &inputs.home, session_id, artifact)
+      .spawn_taste_check(&*host.registry, inputs.repo_root.path(), &inputs.home, session_id, artifact)
       .map_err(|error| CliExit::error(format!("{error:#}")))?;
     started.push_str(&line);
   }
@@ -417,8 +418,9 @@ fn run_probe(
   trigger: &str,
   budget: &cold_read_reread::ReadBudget,
 ) -> Result<ProbeResult, CliExit> {
+  let checkout = host.repo_root.clone();
   let (system_prompt, questions) =
-    cold_read::load_texts(&host.repo_root).map_err(|error| CliExit::error(format!("{error:#}")))?;
+    cold_read::load_texts(&checkout).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let page_bytes = std::fs::read(artifact).map_err(|error| CliExit::error(error.to_string()))?;
   let page_sha256 = cold_read::page_sha256(&page_bytes);
   let page_text =
@@ -448,7 +450,7 @@ mod tests {
   use charliebot_tasks::cold_read_reread::READER_FAULT_TRIES;
 
   use super::*;
-  use crate::test_support::{StubTasteHooks, plan_page, repo_root};
+  use crate::test_support::{StubTasteHooks, plan_page, repo_checkout, repo_root};
   use charliebot_agents::backend_pool::BackendPool;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::child_env::AgentBaseEnvironment;
@@ -554,7 +556,7 @@ mod tests {
     CliHost {
       cfg,
       registry: Arc::clone(&registry),
-      repo_root: repo_root.to_path_buf(),
+      repo_root: RepoRoot::new(Some(repo_root.as_os_str().to_owned())).expect("the checkout is a valid repo root"),
       base_env: agent_base(home, repo_root),
       pool: Arc::new(BackendPool::new(
         Arc::clone(&registry),
@@ -589,7 +591,7 @@ mod tests {
       home: home.path().to_path_buf(),
       cwd: home.path().to_path_buf(),
       session_env: None,
-      repo_root: repo_root(),
+      repo_root: repo_checkout(),
     };
 
     let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
@@ -629,7 +631,7 @@ mod tests {
       home: home.path().to_path_buf(),
       cwd: home.path().to_path_buf(),
       session_env: None,
-      repo_root: repo_root(),
+      repo_root: repo_checkout(),
     };
 
     let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
@@ -668,7 +670,7 @@ mod tests {
       home: home.path().to_path_buf(),
       cwd: session.clone(),
       session_env: None,
-      repo_root: home.path().to_path_buf(),
+      repo_root: RepoRoot::new(Some(home.path().as_os_str().to_owned())).expect("the checkout is a valid repo root"),
     };
     assert_eq!(session_identity(&host.cfg, &inputs).as_deref(), Some("sess-2"));
     let outside = CheckInputs { cwd: home.path().to_path_buf(), ..inputs };
@@ -792,7 +794,7 @@ mod tests {
       home: home.to_path_buf(),
       cwd: home.to_path_buf(),
       session_env: Some("sess-w".to_owned()),
-      repo_root: repo_root(),
+      repo_root: repo_checkout(),
     };
     (args, artifact, host, inputs)
   }
@@ -850,7 +852,7 @@ mod tests {
       home: home.path().to_path_buf(),
       cwd: home.path().to_path_buf(),
       session_env: Some("sess-s".to_owned()),
-      repo_root: repo_root(),
+      repo_root: repo_checkout(),
     };
 
     let started = delegate_manager_checks(&host, &args, &page, "sess-s", &inputs).unwrap();

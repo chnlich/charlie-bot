@@ -360,6 +360,9 @@ impl TaskExecutionAdapter {
         Ok(())
       })
     }));
+    // Every prompt document of a worker launch is read before its process starts. Only a launch that gets this far
+    // drops the run's refusal count, so each refusal before the process counts toward the attempt bound.
+    self.clear_prompt_refusals(session_id, run_id);
     let process_result = match worker.run().await {
       Err(error) if error.downcast_ref::<StartRefusedByStop>().is_some() => return Err(error),
       result => result,

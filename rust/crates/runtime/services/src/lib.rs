@@ -37,7 +37,6 @@ mod render_binding;
 pub mod route_claims;
 pub mod runtime_services;
 pub mod sequence;
-pub mod served_tree;
 pub mod service_names;
 pub mod service_task;
 pub mod sidebar;

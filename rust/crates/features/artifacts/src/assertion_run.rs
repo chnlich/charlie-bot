@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Context as AnyhowContext;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::RuntimeHooks;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 
@@ -19,7 +20,7 @@ pub async fn run_assertions(
   genre: Genre,
   artifact: PathBuf,
   config: &CharlieBotConfig,
-  repo_root: PathBuf,
+  repo_root: RepoRoot,
   only: Option<Vec<String>>,
   registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
@@ -42,7 +43,7 @@ pub async fn run_assertions_with_chrome(
   genre: Genre,
   artifact: PathBuf,
   chrome_bin: String,
-  repo_root: PathBuf,
+  repo_root: RepoRoot,
   checks_config: UserTextChecksConfig,
   home: PathBuf,
   only: Option<Vec<String>>,
@@ -56,7 +57,7 @@ pub async fn run_assertions_with_chrome(
       &artifact,
       &chrome_bin,
       headless_render::server_renderer(),
-      &repo_root,
+      Some(&repo_root),
       &checks_config,
       &home,
       only,
@@ -90,7 +91,7 @@ mod tests {
       Genre::Plan,
       artifact,
       String::new(),
-      crate::test_support::repo_root(),
+      crate::test_support::repo_checkout(),
       UserTextChecksConfig::default(),
       home.path().to_path_buf(),
       Some(vec!["head-text".to_owned()]),

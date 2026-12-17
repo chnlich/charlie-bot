@@ -25,6 +25,7 @@ use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
+use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
 };
@@ -2160,6 +2161,146 @@ fn withheld_reason(stack: &Stack, session_id: &str) -> anyhow::Result<Option<Str
       .find(|event| event["type"] == event_types::RUN_LAUNCH_WITHHELD)
       .map(|event| event["reason"].as_str().unwrap_or_default().to_string()),
   )
+}
+
+/// The served checkout's `prompts` directory, replaced by a directory of links to each file of the repository's
+/// `prompts`, so a test can remove one document's link without touching the repository.
+fn served_prompts_dir(stack: &Stack) -> anyhow::Result<PathBuf> {
+  let served = stack.cfg.charliebot_home.join("checkout").join("prompts");
+  std::fs::remove_file(&served)?;
+  std::fs::create_dir(&served)?;
+  for entry in std::fs::read_dir(repo_checkout()?.join("prompts"))? {
+    let entry = entry?;
+    std::os::unix::fs::symlink(entry.path(), served.join(entry.file_name()))?;
+  }
+  Ok(served)
+}
+
+/// A work run whose launch snapshot cannot read `task_base.md` stays queued with no process, fact or report. Once the
+/// document reads again, the held-run pass starts it, and its input is written by that one launch.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unreadable_prompt_document_holds_a_work_run_until_it_reads_again() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("work done"), result_script("report consumed")]);
+  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let served = served_prompts_dir(&stack)?;
+  std::fs::remove_file(served.join("task_base.md"))?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+
+  assert_eq!(stack.adapter.prompt_launch_refusals(&worker.id, &run_id), 1, "the first launch was refused");
+  let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
+  assert!(run.pid.is_none(), "no process, stays queued");
+  assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact while held");
+  assert!(stack.child_reports(&manager.id)?.is_empty(), "no report while held");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0, "the worker never reached its backend");
+  let run_dir = stack.store().run_dir(&worker.id, &run_id);
+  assert!(!run_dir.join(LAUNCH_TEXT_FILENAME).exists(), "no input is written by a refused launch");
+
+  std::os::unix::fs::symlink(repo_checkout()?.join("prompts").join("task_base.md"), served.join("task_base.md"))?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the held run starts once");
+  assert!(run_dir.join(LAUNCH_TEXT_FILENAME).exists(), "the launch wrote its input");
+  settle_node(&stack, &manager.id).await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A work run whose `task_base.md` stays unreadable is launched until the attempt bound, then ends as blocked. Its
+/// parent gets the one report that names the document and the error, no process starts, and the run leaves the queue.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unreadable_prompt_document_ends_a_work_run_as_blocked_after_its_attempts() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let served = served_prompts_dir(&stack)?;
+  std::fs::remove_file(served.join("task_base.md"))?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+  assert_blocked_after_attempts(&stack, &scripts, &manager.id, &worker.id, &run_id, "prompts/task_base.md").await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A work run whose launch snapshot reads its rules but whose `session_info` section cannot render is refused at the
+/// worker's start, after the snapshot. Each such refusal counts toward the attempt bound, so the run ends as blocked
+/// like one whose snapshot is refused.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_work_run_whose_session_info_cannot_render_ends_as_blocked_after_its_attempts() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let served = served_prompts_dir(&stack)?;
+  // The served worker.md without its `session_info` marker: the snapshot reads other sections of it, so it passes.
+  let worker_md = std::fs::read_to_string(repo_checkout()?.join("prompts").join("worker.md"))?;
+  let marker = "<!-- section: session_info -->";
+  assert!(worker_md.contains(marker), "the repository's worker.md carries the session_info marker");
+  std::fs::remove_file(served.join("worker.md"))?;
+  std::fs::write(served.join("worker.md"), worker_md.replacen(marker, "", 1))?;
+  let run_id = hold_worker_run(&stack, &worker.id).await?;
+
+  assert_eq!(stack.adapter.prompt_launch_refusals(&worker.id, &run_id), 1, "the first launch was refused");
+  assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 0, "the worker never reached its backend");
+  assert_blocked_after_attempts(&stack, &scripts, &manager.id, &worker.id, &run_id, "prompts/worker.md").await?;
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// Each held-run pass launches the held run again, until the attempt bound. The launch that reaches the bound ends the
+/// run as blocked: its parent gets the one report, which names `document`, no process starts, and the run leaves the
+/// queue. The run must be held with one refusal already counted.
+async fn assert_blocked_after_attempts(
+  stack: &Stack,
+  scripts: &Scripts,
+  manager_id: &str,
+  worker_id: &str,
+  run_id: &str,
+  document: &str,
+) -> anyhow::Result<()> {
+  let key = (worker_id.to_string(), run_id.to_string());
+  // The attempt bound is 5 launches (`PROMPT_LAUNCH_ATTEMPTS`, private to the `execution` module). The first launch is
+  // `hold_worker_run`; each held-run pass makes one more. The refusal that reaches the bound ends the run and drops its
+  // count, so only the refusals below the bound are visible. Each refusal that holds the run again shows its count and
+  // the held set together.
+  for attempt in 2..=5 {
+    stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+    if attempt < 5 {
+      settle_until(|| {
+        Ok(
+          stack.adapter.held_runs().contains(&key)
+            && stack.adapter.prompt_launch_refusals(worker_id, run_id) == attempt,
+        )
+      })
+      .await?;
+    }
+  }
+  settle_until(|| Ok(!stack.child_reports(manager_id)?.is_empty())).await?;
+  let reports = stack.child_reports(manager_id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "blocked", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(summary.contains(document), "{reports:?}");
+  assert!(summary.contains("after 5 launch attempts"), "{reports:?}");
+  assert!(withheld_reason(stack, worker_id)?.is_some(), "the run's withheld fact landed");
+  assert_eq!(builds_of_run(stack, scripts, worker_id, run_id), 0, "no process started");
+
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  assert!(!stack.adapter.held_runs().contains(&key), "the blocked run left the queue");
+  assert_eq!(stack.adapter.prompt_launch_refusals(worker_id, run_id), 0, "its refusal count left with it");
+  Ok(())
 }
 
 /// A non-space failure in the end path lands the run at once and starts no retry. A success fact whose delivery hits
@@ -4910,15 +5051,17 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
 
   let run_dir = stack.store().run_dir(&child_id, &run_id);
   let snapshot: Value = serde_json::from_slice(&std::fs::read(run_dir.join(SNAPSHOT_FILENAME))?)?;
-  let (system_prompt, questions) = cold_read::load_texts(repo_checkout()?)?;
+  let checkout = RepoRoot::new(Some(repo_checkout()?.as_os_str().to_os_string()))?;
+  let (system_prompt, questions) = cold_read::load_texts(&checkout)?;
   let block_texts =
     snapshot["blocks"].as_array().into_iter().flatten().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>();
   assert_eq!(block_texts, [system_prompt.as_str()]);
   let launch_text = std::fs::read_to_string(run_dir.join(LAUNCH_TEXT_FILENAME))?;
   let page_text = std::fs::read_to_string(&page)?;
   // The stack's taste hooks judge no library id, so the page's SHORTHAND RULE block names none in its CHECKED line.
-  let rule = cold_read_shorthand::rule_block(repo_checkout()?, &std::collections::BTreeSet::new())?;
-  let vocabulary = reader_vocabulary::load(repo_checkout()?, None, &[])?.opening_block;
+  let checkout = RepoRoot::new(Some(repo_checkout()?.as_os_str().to_os_string()))?;
+  let rule = cold_read_shorthand::rule_block(&checkout, &std::collections::BTreeSet::new())?;
+  let vocabulary = reader_vocabulary::load(&checkout, None, &[])?.opening_block;
   assert_eq!(launch_text, cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, "where are we?").unwrap());
   // The completed read is recorded as one page read in the manager's session, with the codes its CODES line lists.
   let page_reads: Vec<Value> = stack

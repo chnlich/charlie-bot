@@ -72,7 +72,7 @@ mod tests {
       &page,
       "",
       &crate::headless_render::RendererSlot::new(),
-      Path::new(""),
+      None,
       &UserTextChecksConfig::default(),
       Path::new(""),
       Some(vec![TRACKING_ISSUE.to_owned()]),

@@ -1,24 +1,23 @@
-//! One section of a repo's markdown prompt or guide, read from the file that every reader shares. The checks that name a
-//! section read it here, so the heading rule lives in one place.
-
-use std::path::Path;
+//! One section of a repo's markdown prompt or guide, read from the served file that every reader shares. The checks
+//! that name a section read it here, so the heading rule lives in one place.
 
 use anyhow::{Context, bail};
+use charliebot_core::repo_root::RepoRoot;
 
-/// The master prompt under the repo root.
+/// The master prompt in the served tree of the repo.
 pub const MASTER_PROMPT: &str = "prompts/master.md";
 
 /// The section of the master prompt under `heading`; see `file_section`.
-pub fn master_section(repo: &Path, heading: &str) -> anyhow::Result<String> {
+pub fn master_section(repo: &RepoRoot, heading: &str) -> anyhow::Result<String> {
   file_section(repo, MASTER_PROMPT, heading)
 }
 
-/// The section of the file `relative` under the repo root that sits under `heading`, its heading line included, up to
-/// the next heading of the same or a higher level. A heading inside a fenced code block is not a heading. `heading` is
-/// the whole heading line, such as `## Action Boundaries`. A missing file, a missing heading, or one that appears twice,
-/// is an error.
-pub fn file_section(repo: &Path, relative: &str, heading: &str) -> anyhow::Result<String> {
-  let path = repo.join(relative);
+/// The section of the file `relative` in the served tree of the repo that sits under `heading`, its heading line
+/// included, up to the next heading of the same or a higher level. A heading inside a fenced code block is not a
+/// heading. `heading` is the whole heading line, such as `## Action Boundaries`. A missing file, a missing heading, or
+/// one that appears twice, is an error.
+pub fn file_section(repo: &RepoRoot, relative: &str, heading: &str) -> anyhow::Result<String> {
+  let path = repo.served_path(relative);
   let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
   section_of(&text, heading).with_context(|| format!("in {}", path.display()))
 }

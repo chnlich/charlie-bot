@@ -6,11 +6,13 @@
 //! embedded-text fallback.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
+use charliebot_core::RepoRoot;
 use charliebot_core::str_methods::universal_newlines;
 use charliebot_core::text_repr::str_repr;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -99,10 +101,51 @@ impl TextReadError {
 /// Reads a UTF-8 text file the way `Path.read_text(encoding="utf-8")` does: universal newlines turn `\r\n` and a lone
 /// `\r` into `\n`.
 pub fn read_text(path: &Path) -> Result<String, TextReadError> {
-  let bytes = fs::read(path).map_err(TextReadError::Io)?;
+  decode_text(fs::read(path).map_err(TextReadError::Io)?)
+}
+
+/// Reads a prompt document of the served tree: the file at `RepoRoot::served_path`, decoded as `read_text` decodes a
+/// file.
+pub fn read_prompt_text(repo: &RepoRoot, path: &str) -> Result<String, TextReadError> {
+  decode_text(fs::read(repo.served_path(path)).map_err(TextReadError::Io)?)
+}
+
+fn decode_text(bytes: Vec<u8>) -> Result<String, TextReadError> {
   let text = String::from_utf8(bytes).map_err(|error| TextReadError::Decode(error.utf8_error().to_string()))?;
   Ok(universal_newlines(&text))
 }
+
+/// A managed instruction source that is unavailable, malformed, or hash-invalid. The message names the source and the
+/// reason. It blocks the launch: the queued run and its inputs stay untouched. An unreadable prompt document (one that
+/// cannot be read or parsed) is the kind a work or review launch retries (`is_unreadable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPromptError {
+  message: String,
+  unreadable: bool,
+}
+
+impl TaskPromptError {
+  pub fn new(message: impl Into<String>) -> Self {
+    Self { message: message.into(), unreadable: false }
+  }
+
+  /// A prompt document that cannot be read or parsed.
+  pub fn unreadable(message: impl Into<String>) -> Self {
+    Self { message: message.into(), unreadable: true }
+  }
+
+  pub fn is_unreadable(&self) -> bool {
+    self.unreadable
+  }
+}
+
+impl Display for TaskPromptError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+    formatter.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for TaskPromptError {}
 
 /// The section that states the contract of a task whose record carries no type (`WORKFLOW_NO_REVIEWER_SECTION`).
 pub const WORKFLOW_NO_REVIEWER_SECTION: &str = "workflow_no_reviewer";
@@ -280,24 +323,34 @@ fn required_worker_sections() -> Vec<&'static str> {
 /// Splits a template into its marker sections and checks each `required` id is present
 /// (`load_marker_sections`). `extraction` names the commit the message blames for a stale checkout.
 pub fn load_marker_sections(
-  path: &Path,
+  repo: &RepoRoot,
+  path: &str,
   required: &[&str],
   extraction: &str,
 ) -> anyhow::Result<HashMap<String, String>> {
-  if !path.is_file() {
-    bail!(
-      "prompt template not found at {} — the repo checkout most likely predates the {extraction} extraction commit",
-      path.display()
-    );
-  }
-  let text = read_text(path).map_err(|error| anyhow!(error.error_text(path)))?;
+  let text = read_prompt_text(repo, path).map_err(|error| match &error {
+    TextReadError::Io(io_error) if io_error.kind() == io::ErrorKind::NotFound => {
+      let shown = repo.served_path(path);
+      let read_dir = shown.parent().expect("a served file lies in its top-level directory");
+      TaskPromptError::unreadable(format!(
+        "prompt template not found at {}: the directory it was read from, {}, most likely predates the {extraction} \
+         extraction commit",
+        shown.display(),
+        read_dir.display()
+      ))
+    }
+    _ => TaskPromptError::unreadable(format!("cannot read {path}: {}", error.error_text(Path::new(path)))),
+  })?;
   let sections = split_sections(&text);
   let missing: Vec<&str> = required.iter().copied().filter(|id| !sections.contains_key(*id)).collect();
   if !missing.is_empty() {
-    bail!(
-      "{} is missing required section(s): {} — the repo checkout most likely predates the {extraction} extraction commit",
-      path.display(),
-      missing.join(", ")
+    return Err(
+      TaskPromptError::unreadable(format!(
+        "{path} is missing required section(s): {} — the prompt document most likely predates the {extraction} \
+         extraction commit",
+        missing.join(", ")
+      ))
+      .into(),
     );
   }
   Ok(sections)
@@ -336,19 +389,33 @@ fn marker_id(line: &str) -> &str {
 
 /// The worker prompt's sections: `prompts/task_base.md` read first, then `prompts/worker.md`. A section id that both
 /// files define is a template error, never a silent override (`load_worker_prompt_sections`).
-pub fn load_worker_prompt_sections(repo: &Path) -> anyhow::Result<HashMap<String, String>> {
-  let worker = load_marker_sections(&repo.join(WORKER_PROMPT_PATH), &[], WORKER_PROMPT_EXTRACTION)?;
-  let base = load_marker_sections(&repo.join(TASK_BASE_PROMPT_PATH), &[], "task-base-prompt")?;
+pub fn load_worker_prompt_sections(repo: &RepoRoot) -> anyhow::Result<HashMap<String, String>> {
+  let worker = load_marker_sections(repo, WORKER_PROMPT_PATH, &[], WORKER_PROMPT_EXTRACTION)?;
+  let base = load_marker_sections(repo, TASK_BASE_PROMPT_PATH, &[], "task-base-prompt")?;
   let mut duplicate: Vec<&String> = base.keys().filter(|id| worker.contains_key(*id)).collect();
   if !duplicate.is_empty() {
     duplicate.sort();
     let names: Vec<&str> = duplicate.iter().map(|id| id.as_str()).collect();
-    bail!("{} and {} both define section(s): {}", TASK_BASE_PROMPT_PATH, WORKER_PROMPT_PATH, names.join(", "));
+    return Err(
+      TaskPromptError::unreadable(format!(
+        "{} and {} both define section(s): {}",
+        TASK_BASE_PROMPT_PATH,
+        WORKER_PROMPT_PATH,
+        names.join(", ")
+      ))
+      .into(),
+    );
   }
   let merged: HashMap<String, String> = base.into_iter().chain(worker).collect();
   let missing: Vec<&str> = required_worker_sections().into_iter().filter(|id| !merged.contains_key(*id)).collect();
   if !missing.is_empty() {
-    bail!("the worker prompt sections are missing required section(s): {}", missing.join(", "));
+    return Err(
+      TaskPromptError::unreadable(format!(
+        "the worker prompt sections are missing required section(s): {}",
+        missing.join(", ")
+      ))
+      .into(),
+    );
   }
   Ok(merged)
 }
@@ -359,8 +426,8 @@ pub fn substitute_tokens(template: &str, tokens: &Tokens) -> String {
 }
 
 /// The tokens of `verify.md`: the expected result trailer and the canonical plan template's path (`verify_contract_tokens`).
-pub fn verify_contract_tokens(repo: &Path) -> anyhow::Result<Tokens> {
-  let template = resolve_path(&repo.join(PLAN_TEMPLATE_PATH))?;
+pub fn verify_contract_tokens(repo: &RepoRoot) -> anyhow::Result<Tokens> {
+  let template = resolve_path(&repo.served_path(PLAN_TEMPLATE_PATH))?;
   Ok(vec![
     ("{{result_trailer_expected}}", verify_trailer::verify_result_trailer_expected()),
     ("{{canonical_template_path}}", template.display().to_string()),
@@ -403,6 +470,10 @@ pub fn worktree_binding_tokens(
 mod tests {
   use super::*;
 
+  fn checkout_at(path: &Path) -> RepoRoot {
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
+  }
+
   #[test]
   fn a_worker_prompt_without_the_origin_push_section_is_refused() {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
@@ -424,14 +495,16 @@ mod tests {
     }
     assert!(!kept.contains(&marker), "the fixture must drop the section");
     fs::write(repo.path().join(WORKER_PROMPT_PATH), kept).expect("worker prompt without the section");
-    let error = load_worker_prompt_sections(repo.path()).expect_err("a worker prompt lacking the section fails");
+    let error =
+      load_worker_prompt_sections(&checkout_at(repo.path())).expect_err("a worker prompt lacking the section fails");
     assert!(error.to_string().contains(WORKFLOW_ORIGIN_PUSH_SECTION), "{error}");
   }
 
   #[test]
   fn missing_worker_prompt_names_the_path_and_the_stale_checkout() {
     let repo = tempfile::tempdir().expect("temp repo");
-    let error = load_worker_prompt_sections(repo.path()).expect_err("a checkout without prompts/worker.md fails");
+    let error =
+      load_worker_prompt_sections(&checkout_at(repo.path())).expect_err("a checkout without prompts/worker.md fails");
     let message = error.to_string();
     assert!(message.contains("predates the worker-prompt extraction commit"), "{message}");
     assert!(message.contains(&repo.path().join("prompts/worker.md").display().to_string()), "{message}");
@@ -442,7 +515,8 @@ mod tests {
   fn missing_plan_template_resolves_to_its_absolute_path() {
     let repo = tempfile::tempdir().expect("temp repo");
     fs::create_dir(repo.path().join("prompts")).expect("prompts dir");
-    let tokens = verify_contract_tokens(repo.path()).expect("a missing template still has a resolved path");
+    let tokens =
+      verify_contract_tokens(&checkout_at(repo.path())).expect("a missing template still has a resolved path");
     let actual = tokens
       .iter()
       .find(|(name, _)| *name == "{{canonical_template_path}}")

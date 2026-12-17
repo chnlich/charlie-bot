@@ -50,6 +50,7 @@ pub mod reply_to;
 pub mod repo_root;
 pub mod run_kind;
 pub mod run_token;
+pub mod served_tree;
 pub mod session_memo;
 pub mod slot;
 pub mod ssh;

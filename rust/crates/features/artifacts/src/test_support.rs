@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::paths::PROBE_FILE_NAME;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::child_env::Env;
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
@@ -36,6 +37,11 @@ pub(crate) fn chrome_program(directory: &Path, steps: Value) -> PathBuf {
 /// The charlie-bot checkout, which holds the genre templates and the page packages, from the shell harness that owns
 /// the repository-root lookup.
 pub(crate) use charliebot_shell_harness::repo_root;
+
+/// The shipped checkout as the `RepoRoot` that the assertions and the CLI read their rule files from.
+pub(crate) fn repo_checkout() -> RepoRoot {
+  RepoRoot::new(Some(repo_root().into_os_string())).expect("the checkout is a valid repo root")
+}
 
 /// A plan page that passes every plan assertion except the ones its tests break. It has the genre template's style
 /// block verbatim, six numbered sections, a 4.1 Schema declaration with a dropped-features line, an added-state

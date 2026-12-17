@@ -21,7 +21,7 @@ use charliebot_services::StartupStop;
 /// registry, and the agent environment the server's own builders produce. An agent spawned from an operator shell
 /// resolves `gh` to the wrapper.
 pub fn compose() -> anyhow::Result<CliHost> {
-  let repo_root = RepoRoot::new(std::env::var_os(REPO_ROOT_ENV))?.path().to_path_buf();
+  let repo_root = RepoRoot::new(std::env::var_os(REPO_ROOT_ENV))?;
   let executable = std::env::current_exe()?;
   let server_bin_dir = executable
     .parent()
@@ -31,14 +31,14 @@ pub fn compose() -> anyhow::Result<CliHost> {
 
 /// Compose the host from explicit paths. The agent base environment comes from [`agent_environment`], the same
 /// builder the server uses, and the token command from the loaded config, the same source the server reads.
-fn compose_with(home: &Path, repo_root: &Path, server_bin_dir: &Path) -> anyhow::Result<CliHost> {
+fn compose_with(home: &Path, repo_root: &RepoRoot, server_bin_dir: &Path) -> anyhow::Result<CliHost> {
   let hooks = charliebot_wiring::hooks()?;
   let cfg = hooks.load_config(home)?;
   charliebot_core::instance_zone::install(&cfg.timezone);
   let mut base_env = agent_environment::agent_base_environment(
     server_bin_dir,
-    &gh_wrapper::dir_under(repo_root),
-    &ssh_guard::dir_under(repo_root),
+    &gh_wrapper::dir_under(repo_root.path()),
+    &ssh_guard::dir_under(repo_root.path()),
   )?;
   gh_wrapper::apply_token_command(&mut base_env.values, cfg.github.app_token_command.as_deref());
   // The pool is the one the server builds over the same hooks and reservation switch.
@@ -46,7 +46,7 @@ fn compose_with(home: &Path, repo_root: &Path, server_bin_dir: &Path) -> anyhow:
   Ok(CliHost {
     cfg,
     registry: hooks,
-    repo_root: repo_root.to_path_buf(),
+    repo_root: repo_root.clone(),
     base_env,
     pool,
     startup_stop: StartupStop::default(),
@@ -83,7 +83,8 @@ mod tests {
     fs::create_dir(&server_bin_dir).unwrap();
     write_executable(&server_bin_dir.join("charliebot"), "test fixture; this file is not run\n");
 
-    let host = compose_with(&home, &repo_root, &server_bin_dir).unwrap();
+    let host =
+      compose_with(&home, &RepoRoot::new(Some(repo_root.as_os_str().to_owned())).unwrap(), &server_bin_dir).unwrap();
 
     assert_eq!(host.base_env.values[gh_wrapper::WRAPPER_PATH_VAR], wrapper_dir.join("gh").display().to_string());
     let entries: Vec<PathBuf> = std::env::split_paths(&host.base_env.values["PATH"]).collect();

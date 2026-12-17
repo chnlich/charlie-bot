@@ -18,7 +18,7 @@ use charliebot_services::turn::{
   CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE, TurnContribution, TurnInput,
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
+use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::read_text;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ impl TurnContribution for WebReplyTurnContribution {
     if kind != RunKind::ManagerTurn.as_str() || !reply::is_manager_session(meta) {
       return Ok(Vec::new());
     }
-    let text = rules_text(&repo.path().join(PROMPTS_DIR_NAME).join(reply::RULES_FILE))?;
+    let text = rules_text(&repo.served_path(&prompt_doc_path(reply::RULES_FILE)))?;
     let source = PromptSource {
       scope: SCOPE_BASE.to_string(),
       source_ref: prompt_doc_path(reply::RULES_FILE),
@@ -206,6 +206,23 @@ mod tests {
         source_session_id: None,
       }]
     );
+  }
+
+  /// The rules of a manager turn come from the release directory, as the other rule files of the turn do, when the
+  /// checkout holds another text.
+  #[test]
+  fn a_web_manager_run_gets_the_rules_text_of_the_release_not_the_checkout() {
+    let (_checkout, repo) = checkout("the checkout text");
+    let release = tempfile::tempdir().unwrap();
+    fs::create_dir(release.path().join("prompts")).unwrap();
+    fs::write(release.path().join("prompts").join(reply::RULES_FILE), "the release text").unwrap();
+    let repo = repo.with_release_dir(release.path().to_path_buf());
+
+    let segments = WebReplyTurnContribution
+      .instruction_segments(&manager(json!({})), "manager_turn", &synthetic_config("/synthetic/home"), &repo)
+      .unwrap();
+
+    assert_eq!(segments[0].text, "the release text");
   }
 
   #[test]

@@ -144,7 +144,7 @@ pub use crate::thread_event::ThreadEventData;
 /// Read one prompts doc fresh from disk, with universal newlines and both-sided whitespace trimmed.
 /// A missing or unreadable doc fails with its name, its path and the likely cause.
 pub fn load_prompt_doc(repo: &RepoRoot, name: &str, likely_cause: &str) -> anyhow::Result<String> {
-  let path = repo.path().join(PROMPTS_DIR_NAME).join(name);
+  let path = repo.served_root(PROMPTS_DIR_NAME).join(PROMPTS_DIR_NAME).join(name);
   let text = read_text(&path)
     .map_err(|error| error.into_error(&path))
     .with_context(|| format!("{name} prompt not found at {} — {likely_cause}", path.display()))?;

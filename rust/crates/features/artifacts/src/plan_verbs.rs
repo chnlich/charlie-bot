@@ -262,7 +262,7 @@ async fn validate_new_version_file(
     artifact_check::Genre::Plan,
     artifact,
     &config,
-    repo_root.path().to_path_buf(),
+    repo_root.as_ref().clone(),
     only,
     &features.hooks,
   )

@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 
+use crate::served_tree;
+
 pub const REPO_ROOT_ENV: &str = "CHARLIEBOT_REPO_ROOT";
 
 /// The checkout's `configs/` directory: the starter `config.yaml` and `credentials.yaml` that home provisioning
@@ -18,13 +20,16 @@ pub const CONFIG_EXAMPLE_FILE_NAME: &str = "config.example.yaml";
 /// new profile home.
 pub const CREDENTIALS_EXAMPLE_FILE_NAME: &str = "credentials.example.yaml";
 
-/// The charlie-bot checkout whose page packages and `configs/` the server serves. Its `web/` tree is served only when
-/// the server does not run from a release directory that holds one (`charliebot_services::served_tree`).
+/// The charlie-bot checkout whose `configs/` the server serves, and whose `web/`, `prompts/` and `skills/` it reads
+/// unless the release directory of the running executable holds the top-level directory (`served_path`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RepoRoot(PathBuf);
+pub struct RepoRoot {
+  path: PathBuf,
+  release_dir: PathBuf,
+}
 
-/// A `REPO_ROOT_ENV` value that is missing, empty, or not Unicode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A `REPO_ROOT_ENV` value that is missing, empty, or not Unicode, or an executable whose path cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepoRootError {
   /// The environment variable is unset.
   Missing,
@@ -32,6 +37,8 @@ pub enum RepoRootError {
   Empty,
   /// The environment variable contains non-Unicode bytes.
   NonUnicode,
+  /// The running executable's path cannot be read, so its release directory is unknown.
+  Executable(String),
 }
 
 impl Display for RepoRootError {
@@ -42,6 +49,12 @@ impl Display for RepoRootError {
         "must not be empty; set it to the charlie-bot checkout the server serves"
       }
       RepoRootError::NonUnicode => "must be valid Unicode",
+      RepoRootError::Executable(error) => {
+        return write!(
+          f,
+          "cannot read the running executable's path, which names the release directory: {error}"
+        );
+      }
     };
     write!(f, "{REPO_ROOT_ENV} {detail}")
   }
@@ -50,19 +63,45 @@ impl Display for RepoRootError {
 impl std::error::Error for RepoRootError {}
 
 impl RepoRoot {
-  /// The checkout directory from the optional operating-system value of `REPO_ROOT_ENV`.
+  /// The checkout directory from the optional operating-system value of `REPO_ROOT_ENV`. The release directory is the
+  /// directory of the running executable: a release installs its tree there, and a development build finds none.
   pub fn new(value: Option<OsString>) -> Result<RepoRoot, RepoRootError> {
     let value = value.ok_or(RepoRootError::Missing)?;
     let value = value.into_string().map_err(|_| RepoRootError::NonUnicode)?;
     if value.is_empty() {
       return Err(RepoRootError::Empty);
     }
-    Ok(RepoRoot(PathBuf::from(value)))
+    let executable =
+      std::env::current_exe().map_err(|error| RepoRootError::Executable(error.to_string()))?;
+    let release_dir = executable.parent().ok_or_else(|| {
+      RepoRootError::Executable(format!("{} has no directory", executable.display()))
+    })?;
+    Ok(RepoRoot { path: PathBuf::from(value), release_dir: release_dir.to_path_buf() })
+  }
+
+  /// The checkout with `release_dir` as the directory of its release. A test names the release that a run reads.
+  pub fn with_release_dir(mut self, release_dir: PathBuf) -> RepoRoot {
+    self.release_dir = release_dir;
+    self
   }
 
   /// The validated checkout directory.
   pub fn path(&self) -> &Path {
-    &self.0
+    &self.path
+  }
+
+  /// The root that holds the top-level directory `top` (`web`, `prompts` or `skills`) as the server reads it: the
+  /// release directory when it holds `top`, and the checkout otherwise (`served_tree::served_root`). The directory
+  /// itself is `root.join(top)`.
+  pub fn served_root(&self, top: &str) -> PathBuf {
+    served_tree::served_root(&self.release_dir, &self.path, top)
+  }
+
+  /// The file of a repository path (such as `prompts/master.md`) in the served tree, under the root of its top-level
+  /// directory. The file is not read here: a caller reads it, and reports the error with its own context.
+  pub fn served_path(&self, repo_path: &str) -> PathBuf {
+    let top = repo_path.split_once('/').map_or(repo_path, |(top, _)| top);
+    self.served_root(top).join(repo_path)
   }
 }
 
@@ -78,6 +117,23 @@ mod tests {
       RepoRoot::new(Some(OsString::from("/synthetic/checkout"))).unwrap().path(),
       Path::new("/synthetic/checkout")
     );
+  }
+
+  #[test]
+  fn a_repository_path_resolves_under_the_root_of_its_top_level_directory() {
+    let release = tempfile::tempdir().unwrap();
+    std::fs::create_dir(release.path().join("prompts")).unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    let repo = RepoRoot::new(Some(checkout.path().as_os_str().to_owned()))
+      .unwrap()
+      .with_release_dir(release.path().to_path_buf());
+
+    assert_eq!(
+      repo.served_path("prompts/task_base.md"),
+      release.path().join("prompts/task_base.md")
+    );
+    assert_eq!(repo.served_path("web/index.html"), checkout.path().join("web/index.html"));
+    assert_eq!(repo.served_path("README.md"), checkout.path().join("README.md"));
   }
 
   #[cfg(unix)]

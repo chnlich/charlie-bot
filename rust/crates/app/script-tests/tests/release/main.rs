@@ -644,7 +644,18 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
     .map(|entry| entry.expect("a release entry").file_name().into_string().expect("a name"))
     .collect();
   names.sort();
-  assert_eq!(names, ["charliebot", "charliebot-server", "release.log", "sha256sums.txt", "web"]);
+  assert_eq!(
+    names,
+    [
+      "charliebot",
+      "charliebot-server",
+      "prompts",
+      "release.log",
+      "sha256sums.txt",
+      "skills",
+      "web"
+    ]
+  );
   let cli_mode =
     fs::metadata(release.join("charliebot")).expect("the installed CLI").permissions().mode()
       & 0o777;
@@ -660,6 +671,8 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
   assert!(checksums.contains("  charliebot-server\n"), "{checksums}");
   assert!(checksums.contains("  web/templates/index.html\n"), "{checksums}");
   assert!(checksums.contains("  web/static/app.js\n"), "{checksums}");
+  assert!(checksums.contains("  prompts/task_base.md\n"), "{checksums}");
+  assert!(checksums.contains("  skills/plan-approval/SKILL.md\n"), "{checksums}");
   let mut command = harness::command("sha256sum", &world.env);
   command.arg("-c").arg("sha256sums.txt").current_dir(&release);
   let check = harness::run(&mut command);

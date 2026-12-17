@@ -43,7 +43,7 @@ pub(crate) struct LaunchState {
   pub(super) tasks: HashMap<LaunchKey, JoinHandle<()>>,
   /// Set when the let-go step begins: a launch scheduled after it starts no task.
   pub(super) let_go: bool,
-  /// The queued runs the low-disk check held, each with whether a sequence awaits its settlement. The held-run pass
+  /// The queued runs that a launch held, each with whether a sequence awaits its settlement. The held-run pass
   /// revisits them; a restart empties the map, and the boot sweep holds again the runs that still wait.
   pub(super) held: HashMap<LaunchKey, bool>,
   /// The held runs whose dispatch the held pass left running after its bounded wait. Each keeps its disk reserve, and no
@@ -52,6 +52,9 @@ pub(crate) struct LaunchState {
   /// The held runs the held pass started, from the start until each one's process spawns or its launch ends without one.
   /// Each visit counts them as unseen starts, and each one's own admission is skipped, because the pass admitted it.
   pub(super) pass_starts: HashSet<LaunchKey>,
+  /// The launches that an unreadable prompt document refused, per run, counted in this process. A run that leaves the
+  /// queue drops its count, as `end_held` and a launch that reads its prompts do.
+  pub(super) prompt_refusals: HashMap<LaunchKey, u32>,
 }
 
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.

@@ -5,6 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use charliebot_core::RepoRoot;
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::sha256_hex;
@@ -106,7 +107,7 @@ pub fn build_segments(
   kind: &str,
   inputs: &RuleInputs<'_>,
 ) -> anyhow::Result<(Vec<RuleSegment>, Option<OverlayError>)> {
-  let repo = env.checkout.path();
+  let repo = env.checkout;
   let mut segments = if MANAGER_KINDS.contains(&kind) {
     manager_rule_segments(env, meta)?
   } else if WORKER_KINDS.contains(&kind) {
@@ -196,8 +197,22 @@ pub fn read_local_rule_body(
 /// Reads one managed source file. A missing or unreadable file is a named error that says why.
 fn read_source_file(path: &Path, what: &str) -> anyhow::Result<String> {
   spawner_prompt::read_text(path).map_err(|error| {
-    TaskPromptError::new(format!("{what} is unavailable: {} ({})", path.display(), error.error_text(path))).into()
+    TaskPromptError::unreadable(format!("{what} is unavailable: {} ({})", path.display(), error.error_text(path)))
+      .into()
   })
+}
+
+/// Reads one prompt document of the live release, named by its path under the checkout. A read or decode failure is an
+/// unreadable prompt document that names the file.
+fn read_prompt_source(repo: &RepoRoot, path: &str, what: &str) -> anyhow::Result<String> {
+  spawner_prompt::read_prompt_text(repo, path).map_err(|error| {
+    TaskPromptError::unreadable(format!("{what} is unavailable: {path} ({})", error.error_text(Path::new(path)))).into()
+  })
+}
+
+/// The path of a prompt document under the checkout's prompts directory.
+fn prompt_rel(filename: &str) -> String {
+  format!("{PROMPTS_DIR_NAME}/{filename}")
 }
 
 /// The host supplement's text with this task's id filled in, or `None` when the home has no supplement file.
@@ -213,12 +228,9 @@ fn host_supplement(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Resul
 }
 
 /// The joined marker sections of one template, in the order the ids list them.
-fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::Result<String> {
-  let sections = spawner_prompt::load_marker_sections(
-    &repo.join(PROMPTS_DIR_NAME).join(filename),
-    section_ids,
-    &format!("{filename}-sections"),
-  )?;
+fn sections_text(repo: &RepoRoot, filename: &str, section_ids: &[&str]) -> anyhow::Result<String> {
+  let sections =
+    spawner_prompt::load_marker_sections(repo, &prompt_rel(filename), section_ids, &format!("{filename}-sections"))?;
   Ok(section_ids.iter().map(|id| sections[*id].as_str()).collect::<Vec<&str>>().join("\n"))
 }
 
@@ -234,13 +246,12 @@ fn archive_rule_section(mode: ArchiveMode) -> &'static str {
 /// The manager contract at any depth: the shared base, the shared manager rules, `manager_workflows.md`, the manager
 /// template, and the host supplement.
 fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Result<Vec<RuleSegment>> {
-  let repo = env.checkout.path();
+  let repo = env.checkout;
   let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &MANAGER_BASE_SECTIONS)?;
-  let shared = read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MASTER_PROMPT_FILE), "shared manager rules")?
+  let shared = read_prompt_source(repo, &prompt_rel(MASTER_PROMPT_FILE), "shared manager rules")?
     .replace("{{session_id}}", &meta.id);
-  let workflows =
-    read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
-      .replace("{{session_id}}", &meta.id);
+  let workflows = read_prompt_source(repo, &prompt_rel(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
+    .replace("{{session_id}}", &meta.id);
   let archive =
     sections_text(repo, TASK_MANAGER_PROMPT_FILE, &[archive_rule_section(session_archive::mode_of(meta)?)])?;
   let contract = sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?
@@ -264,7 +275,7 @@ fn worker_kind_rule_segments(
   kind: &str,
   task: Option<&TaskSpec>,
 ) -> anyhow::Result<Vec<RuleSegment>> {
-  let repo = env.checkout.path();
+  let repo = env.checkout;
   let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &WORKER_BASE_SECTIONS)?;
   let mut segments = vec![segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)])];
   if kind == RunKind::Review.as_str() {
@@ -299,15 +310,15 @@ fn worker_kind_rule_segments(
 }
 
 /// The overlay's segment, or its read error. An undeclared overlay (`None`) contributes nothing and no error.
-fn overlay_rule_segments(repo: &Path, overlay: Option<&str>) -> (Vec<RuleSegment>, Option<OverlayError>) {
+fn overlay_rule_segments(repo: &RepoRoot, overlay: Option<&str>) -> (Vec<RuleSegment>, Option<OverlayError>) {
   let Some(name) = overlay else {
     return (Vec::new(), None);
   };
-  let path = repo.join(PROMPTS_DIR_NAME).join(MODEL_OVERLAYS_DIR_NAME).join(format!("{name}.md"));
+  let rel = prompt_rel(&format!("{MODEL_OVERLAYS_DIR_NAME}/{name}.md"));
   let source_ref = prompt_doc_path(&format!("{MODEL_OVERLAYS_DIR_NAME}/{name}.md"));
-  match spawner_prompt::read_text(&path) {
+  match spawner_prompt::read_prompt_text(repo, &rel) {
     Ok(text) => (vec![segment(text, vec![base_source(&source_ref)])], None),
-    Err(cause) => (Vec::new(), Some(OverlayError { path, cause })),
+    Err(cause) => (Vec::new(), Some(OverlayError { path: repo.served_path(&rel), cause })),
   }
 }
 

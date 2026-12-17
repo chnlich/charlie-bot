@@ -11,6 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use charliebot_agents::cli_host::CliHost;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::RuntimeHooks;
 use serde_json::Value;
 
@@ -27,9 +28,10 @@ const MASTER_PROMPT: &str = "prompts/master.md";
 const SECTION_HEADING: &str = "## Naming";
 const PARAGRAPH_START: &str = "A shorthand is a short name";
 
-/// The shorthand paragraph of the Naming section under `repo`: from its opening sentence to the blank line after it.
-pub fn shorthand_paragraph(repo: &Path) -> anyhow::Result<String> {
-  let path = repo.join(MASTER_PROMPT);
+/// The shorthand paragraph of the Naming section in the served master prompt of `repo`: from its opening sentence to
+/// the blank line after it.
+pub fn shorthand_paragraph(repo: &RepoRoot) -> anyhow::Result<String> {
+  let path = repo.served_path(MASTER_PROMPT);
   let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
   let Some(start) = text.find(SECTION_HEADING) else {
     bail!("{} has no `{SECTION_HEADING}` section", path.display());
@@ -47,7 +49,7 @@ pub fn shorthand_paragraph(repo: &Path) -> anyhow::Result<String> {
 
 /// The SHORTHAND RULE block for a probe input: its header, the shorthand paragraph, then the `CHECKED` line that names
 /// the library ids the code judged, or `none` when it judged none.
-pub fn rule_block(repo: &Path, checked: &BTreeSet<String>) -> anyhow::Result<String> {
+pub fn rule_block(repo: &RepoRoot, checked: &BTreeSet<String>) -> anyhow::Result<String> {
   let paragraph = shorthand_paragraph(repo)?;
   let checked =
     if checked.is_empty() { "none".to_string() } else { checked.iter().cloned().collect::<Vec<_>>().join(", ") };
@@ -167,7 +169,7 @@ pub fn item_rule(host: &CliHost, item: &Value) -> anyhow::Result<String> {
 }
 
 /// The SHORTHAND RULE block of a page: the `CHECKED` line names the library ids that the page's visible text cites.
-pub fn page_rule(registry: &RuntimeHooks, home: &Path, repo: &Path, page_text: &str) -> anyhow::Result<String> {
+pub fn page_rule(registry: &RuntimeHooks, home: &Path, repo: &RepoRoot, page_text: &str) -> anyhow::Result<String> {
   let visible = cold_read::visible_text(page_text)?;
   rule_block(repo, &checked_ids(registry, home, &[&visible])?)
 }
@@ -184,12 +186,16 @@ fn codes_value(line: &str) -> Option<String> {
 mod tests {
   use super::*;
 
-  fn repo_root() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+  fn repo_root_at(path: &Path) -> RepoRoot {
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
+  }
+
+  fn repo_root() -> RepoRoot {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR"))
       .ancestors()
       .nth(4)
-      .expect("the tasks crate sits four levels under the repo")
-      .to_path_buf()
+      .expect("the tasks crate sits four levels under the repo");
+    repo_root_at(shipped)
   }
 
   fn synthetic_repo(master: &str) -> tempfile::TempDir {
@@ -205,7 +211,7 @@ mod tests {
       "## Naming\nAn identifier stands beside a name.\n\nA shorthand is a short name.\n- one;\n- two.\nLast sentence.\n\n## Direct Work\nkept out\n",
     );
 
-    let paragraph = shorthand_paragraph(repo.path()).expect("the paragraph");
+    let paragraph = shorthand_paragraph(&repo_root_at(repo.path())).expect("the paragraph");
 
     assert_eq!(paragraph, "A shorthand is a short name.\n- one;\n- two.\nLast sentence.");
   }
@@ -219,7 +225,7 @@ mod tests {
   fn a_section_without_the_shorthand_paragraph_is_refused() {
     let repo = synthetic_repo("## Naming\nOnly identifiers here.\n\n## Direct Work\n");
 
-    assert!(shorthand_paragraph(repo.path()).is_err());
+    assert!(shorthand_paragraph(&repo_root_at(repo.path())).is_err());
   }
 
   #[test]
@@ -227,8 +233,8 @@ mod tests {
     let repo = synthetic_repo("## Naming\nA shorthand is a short name.\n\n## Direct Work\n");
     let checked: BTreeSet<String> = ["T978", "T1400"].iter().map(|id| id.to_string()).collect();
 
-    let block = rule_block(repo.path(), &checked).expect("the block");
-    let none = rule_block(repo.path(), &BTreeSet::new()).expect("the block");
+    let block = rule_block(&repo_root_at(repo.path()), &checked).expect("the block");
+    let none = rule_block(&repo_root_at(repo.path()), &BTreeSet::new()).expect("the block");
 
     assert_eq!(block, "SHORTHAND RULE\nA shorthand is a short name.\nCHECKED: T1400, T978");
     assert!(none.ends_with("\nCHECKED: none"));

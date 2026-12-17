@@ -274,6 +274,7 @@ mod tests {
   use std::sync::{Arc, Mutex};
 
   use charliebot_agents::backend_pool::BackendPool;
+  use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::child_env::AgentBaseEnvironment;
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
@@ -388,7 +389,7 @@ mod tests {
     CliHost {
       cfg,
       registry: Arc::clone(&registry),
-      repo_root: PathBuf::from("/synthetic/checkout"),
+      repo_root: RepoRoot::new(Some("/synthetic/checkout".into())).expect("the checkout is a valid repo root"),
       base_env: agent_base(home),
       pool: Arc::new(BackendPool::new(
         Arc::clone(&registry),

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME};
 use charliebot_services::memory_hooks::MemoryEntryView;
 use serde::Deserialize;
@@ -88,8 +89,9 @@ pub struct Catalog {
 pub struct Roots<'a> {
   /// The workspace directories; each holds repositories one level below it.
   pub workspace_dirs: &'a [PathBuf],
-  /// The charlie-bot checkout, whose `skills` directory holds global skills.
-  pub charlie_bot: &'a Path,
+  /// The charlie-bot checkout: its directory name names the self repository, and its served `skills` root holds global
+  /// skills.
+  pub charlie_bot: &'a RepoRoot,
   /// The profile home, whose `skills` directory holds the user's global skills.
   pub charliebot_home: &'a Path,
 }
@@ -125,13 +127,14 @@ pub fn scan(roots: &Roots<'_>, memory: &[MemoryEntryView]) -> anyhow::Result<Cat
       }
     }
   }
-  if let Some(name) = roots.charlie_bot.file_name().and_then(|name| name.to_str()) {
+  if let Some(name) = roots.charlie_bot.path().file_name().and_then(|name| name.to_str()) {
     catalog.repos.insert(name.to_string());
     catalog.self_repo = Some(name.to_string());
   }
 
   let mut global_skills = Vec::new();
-  for root in [roots.charlie_bot.join(SKILLS_DIR_NAME), roots.charliebot_home.join(SKILLS_DIR_NAME)] {
+  let charlie_bot_skills = roots.charlie_bot.served_root(SKILLS_DIR_NAME).join(SKILLS_DIR_NAME);
+  for root in [charlie_bot_skills, roots.charliebot_home.join(SKILLS_DIR_NAME)] {
     global_skills.extend(skill_dirs(&root)?);
   }
 

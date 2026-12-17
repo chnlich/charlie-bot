@@ -2,14 +2,16 @@
 
 use std::path::Path;
 
+use charliebot_core::RepoRoot;
 use charliebot_tasks::cold_read;
 
 #[test]
 fn the_ask_prompt_asks_each_question_once_in_the_order_the_status_set_prints_it() {
   let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let checkout = RepoRoot::new(Some(repo.into_os_string())).expect("repo root is valid");
   let (system, questions) = cold_read::row(cold_read::ASK)
     .expect("the ask row is registered")
-    .prompt_pair(&repo)
+    .prompt_pair(&checkout)
     .expect("the ask prompt loads");
   assert!(system.contains("Answer every question from the request"), "{system}");
   assert!(questions.contains("Answer nine questions"), "{questions}");

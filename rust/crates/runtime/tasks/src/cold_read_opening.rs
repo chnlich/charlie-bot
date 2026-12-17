@@ -222,10 +222,11 @@ pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
   let cold_read::VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
   let vocabulary =
     reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let checkout = host.repo_root.clone();
   let (propose_system, propose_questions) =
-    cold_read::load_prompt_pair(&host.repo_root, OPENING_PROPOSE_SYSTEM_SECTION, OPENING_PROPOSE_QUESTIONS_SECTION)?;
+    cold_read::load_prompt_pair(&checkout, OPENING_PROPOSE_SYSTEM_SECTION, OPENING_PROPOSE_QUESTIONS_SECTION)?;
   let (judge_system, judge_questions) =
-    cold_read::row(OPENING).expect("the opening row is registered").prompt_pair(&host.repo_root)?;
+    cold_read::row(OPENING).expect("the opening row is registered").prompt_pair(&checkout)?;
   let runtime = Builder::new_current_thread().enable_all().build()?;
   let mut calls = Vec::new();
 
@@ -418,6 +419,11 @@ pub fn report_lines(page_label: &str, reported: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use charliebot_core::repo_root::RepoRoot;
+
+  fn repo_root_at(path: &Path) -> RepoRoot {
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
+  }
 
   const PLAN_OPENING: &str =
     "现行长期变更单只覆盖 A–D；可成交评测需要同批快照，所以在 D 读回后增加 E，并请用户批准完整修订单。";
@@ -493,7 +499,7 @@ mod tests {
 
   /// The refusal lines that the code decides for `visible`, with the repo's real reader vocabulary and no judge call.
   fn code_refusal(visible: &str) -> Vec<String> {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let repo = repo_root_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
     let vocabulary = reader_vocabulary::load(&repo, None, &[]).unwrap();
     let selection = cold_read_opening_terms::select(visible, &[], &vocabulary, &[], &[], &[], &[]).unwrap();
     let verdict = OpeningVerdict {
@@ -554,7 +560,7 @@ mod tests {
     // `plan present` and `web status set` select with the same vocabulary, read from the Vocabulary section of the
     // repo's explaining.md and the configured `ui.user_name`. The concept listed there and the name pass; no proposal
     // is involved.
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let repo = repo_root_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
     let vocabulary = reader_vocabulary::load(&repo, Some("Morgan"), &[]).unwrap();
     let page = plan_page("CharlieBot 的 manager 与 Morgan 的 worker 在这份计划里推进。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
@@ -570,7 +576,7 @@ mod tests {
   fn a_host_known_term_is_no_candidate_and_the_same_phrase_is_one_when_the_list_is_unset() {
     // `ui.known_terms` joins the known terms, so the judge never sees a listed name. With the list unset, the same
     // phrases are candidates, and the judge decides them as before.
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let repo = repo_root_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
     let page = plan_page("Harbor review 的结果与 Mira Vale 的回复在这份计划里。");
     let visible = cold_read::visible_text(first_section(&page).unwrap()).unwrap();
     let listed = reader_vocabulary::load(&repo, None, &["Harbor review".into(), "Mira Vale".into()]).unwrap();

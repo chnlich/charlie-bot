@@ -21,14 +21,12 @@ mod run_context;
 mod snapshot;
 mod sources;
 
-use std::fmt::{self, Display, Formatter};
-
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::run_kind::RunKind;
 use charliebot_services::RuntimeHooks;
 
-pub use crate::spawner_prompt::reviewer_run_follows;
+pub use crate::spawner_prompt::{TaskPromptError, reviewer_run_follows};
 pub use charliebot_services::turn::{PromptSource, RuleSegment};
 pub use coherent::{
   CoherentSnapshot, assemble_coherent_snapshot, assemble_coherent_snapshot_for_launch, capture_prompt_chain,
@@ -107,27 +105,6 @@ pub const MAX_AGENT_MESSAGE_WEIGHTED_CHARS: usize = 4000;
 
 /// The host supplement under the home (`CharlieBotConfig.claude_md_file`).
 pub const HOST_SUPPLEMENT_FILENAME: &str = "MASTER_AGENT_PROMPT.md";
-
-/// A managed instruction source is unavailable, malformed, or hash-invalid. The message names the source and the
-/// reason. It blocks the launch: the queued run and its inputs stay untouched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskPromptError {
-  message: String,
-}
-
-impl TaskPromptError {
-  pub fn new(message: impl Into<String>) -> Self {
-    Self { message: message.into() }
-  }
-}
-
-impl Display for TaskPromptError {
-  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-    formatter.write_str(&self.message)
-  }
-}
-
-impl std::error::Error for TaskPromptError {}
 
 /// What one assembly reads: the config for the home, the registry contributions, and the validated checkout root.
 pub struct PromptEnv<'a> {

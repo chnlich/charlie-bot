@@ -6,10 +6,9 @@
 //! drop the known terms and the agent-work terms, and the parsed `CODES:` lists drop the known terms. The probes carry
 //! the known terms and the names; the reply probe carries the whole block.
 
-use std::path::Path;
-
 use anyhow::bail;
 use charliebot_core::config::UiConfig;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::FeatureContext;
 
 use crate::master_section::file_section;
@@ -46,7 +45,7 @@ struct Group {
 /// The reader vocabulary under `repo`, with the reader's name and the host's `known_terms` when they are set. The
 /// section must hold exactly two lists of nested names: the agent-work terms first, then the known terms. Each call reads
 /// the section afresh, and the host's names and terms come in from the caller's config as that config was loaded.
-pub fn load(repo: &Path, user_name: Option<&str>, known_terms: &[String]) -> anyhow::Result<ReaderVocabulary> {
+pub fn load(repo: &RepoRoot, user_name: Option<&str>, known_terms: &[String]) -> anyhow::Result<ReaderVocabulary> {
   let section = file_section(repo, VOCABULARY_FILE, VOCABULARY_HEADING)?;
   let groups = groups(&section);
   let [agent_work, known] = groups.as_slice() else {
@@ -80,12 +79,12 @@ pub fn load(repo: &Path, user_name: Option<&str>, known_terms: &[String]) -> any
 /// host known terms. The server's checks read the known terms through this function, so they match the CLI's list.
 pub fn known_terms_of_server(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
   let config = features.config.get()?;
-  Ok(load(features.services.repo_root.path(), config.ui.user_name.as_deref(), &config.ui.known_terms)?.known_terms)
+  Ok(load(&features.services.repo_root, config.ui.user_name.as_deref(), &config.ui.known_terms)?.known_terms)
 }
 
 /// The block that a probe asking whether a word is unexplained carries: the known concepts, the reader's name and the
 /// host's known terms, read fresh from the guide and from `ui`. The agent-work terms stay out, because code decides them.
-pub fn probe_block(repo: &Path, ui: &UiConfig) -> anyhow::Result<String> {
+pub fn probe_block(repo: &RepoRoot, ui: &UiConfig) -> anyhow::Result<String> {
   Ok(load(repo, ui.user_name.as_deref(), &ui.known_terms)?.opening_block)
 }
 
@@ -112,7 +111,14 @@ fn groups(section: &str) -> Vec<Group> {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use super::{BLOCK_HEADER, VOCABULARY_FILE, groups, load};
+  use charliebot_core::repo_root::RepoRoot;
+
+  fn repo_root_at(path: &Path) -> RepoRoot {
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
+  }
 
   const SECTION: &str = "## Vocabulary
 - Text for the user names each thing in the user's own words. Agent-work terms, with their established names:
@@ -137,7 +143,7 @@ mod tests {
   #[test]
   fn the_two_lists_split_into_agent_work_terms_and_known_terms_with_the_user_name() {
     let repo = repo_with(SECTION);
-    let vocabulary = load(repo.path(), Some(" Morgan "), &[]).expect("the vocabulary");
+    let vocabulary = load(&repo_root_at(repo.path()), Some(" Morgan "), &[]).expect("the vocabulary");
     assert_eq!(vocabulary.agent_work_terms, ["node", "父节点", "子节点", "line", "主线", "这条线"]);
     assert_eq!(vocabulary.known_terms, ["CharlieBot", "take off", "起飞", "agent", "Morgan"]);
     assert!(vocabulary.block.starts_with(BLOCK_HEADER), "{}", vocabulary.block);
@@ -152,7 +158,7 @@ mod tests {
   #[test]
   fn an_unset_name_reads_as_none_and_exempts_nothing() {
     let repo = repo_with(SECTION);
-    let vocabulary = load(repo.path(), None, &[]).expect("the vocabulary");
+    let vocabulary = load(&repo_root_at(repo.path()), None, &[]).expect("the vocabulary");
     assert_eq!(vocabulary.known_terms, ["CharlieBot", "take off", "起飞", "agent"]);
     assert!(vocabulary.block.ends_with("The reader's own name: none"), "{}", vocabulary.block);
   }
@@ -161,13 +167,13 @@ mod tests {
   fn host_known_terms_join_the_known_terms_and_both_blocks_and_an_unset_list_adds_no_line() {
     let repo = repo_with(SECTION);
     let terms = ["Harbor".to_string(), "Mira Vale".to_string()];
-    let vocabulary = load(repo.path(), Some("Morgan"), &terms).expect("the vocabulary");
+    let vocabulary = load(&repo_root_at(repo.path()), Some("Morgan"), &terms).expect("the vocabulary");
     assert_eq!(vocabulary.known_terms, ["CharlieBot", "take off", "起飞", "agent", "Morgan", "Harbor", "Mira Vale"]);
     assert!(vocabulary.block.ends_with("The reader's own name: Morgan\nThe host's known terms: Harbor, Mira Vale"));
     assert!(
       vocabulary.opening_block.ends_with("The reader's own name: Morgan\nThe host's known terms: Harbor, Mira Vale")
     );
-    let unset = load(repo.path(), Some("Morgan"), &[]).expect("the vocabulary");
+    let unset = load(&repo_root_at(repo.path()), Some("Morgan"), &[]).expect("the vocabulary");
     assert!(!unset.block.contains("host's known terms"), "{}", unset.block);
   }
 
@@ -175,7 +181,7 @@ mod tests {
   fn a_host_entry_that_equals_an_agent_work_term_stays_an_agent_work_term() {
     let repo = repo_with(SECTION);
     let terms = ["LINE".to_string(), "Harbor".to_string()];
-    let vocabulary = load(repo.path(), None, &terms).expect("the vocabulary");
+    let vocabulary = load(&repo_root_at(repo.path()), None, &terms).expect("the vocabulary");
     assert!(
       !vocabulary.known_terms.iter().any(|term| term.eq_ignore_ascii_case("line")),
       "{:?}",
@@ -189,18 +195,18 @@ mod tests {
   #[test]
   fn a_section_without_two_lists_of_names_is_an_error() {
     let one_list = "## Vocabulary\n- Their names include:\n  - node\n";
-    assert!(load(repo_with(one_list).path(), None, &[]).is_err());
+    assert!(load(&repo_root_at(repo_with(one_list).path()), None, &[]).is_err());
     assert_eq!(groups(SECTION).len(), 2);
   }
 
   #[test]
   fn a_guide_without_the_vocabulary_section_is_an_error() {
-    assert!(load(repo_with("## Why Before What\n- a reason\n").path(), None, &[]).is_err());
+    assert!(load(&repo_root_at(repo_with("## Why Before What\n- a reason\n").path()), None, &[]).is_err());
   }
 
   #[test]
   fn a_missing_guide_is_an_error() {
     let repo = tempfile::tempdir().expect("a temporary repo");
-    assert!(load(repo.path(), None, &[]).is_err());
+    assert!(load(&repo_root_at(repo.path()), None, &[]).is_err());
   }
 }

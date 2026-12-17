@@ -81,7 +81,8 @@ pub(crate) fn verdict(
 /// One probe read of the draft body, with the questions the draft reuses.
 fn read_draft(lazy_host: &LazyHost, body: &str) -> Result<DraftReading, CliExit> {
   let host = lazy_host.get().map_err(anyhow_exit)?;
-  let (system_prompt, questions) = cold_read_draft::draft_prompt_pair(&host.repo_root).map_err(anyhow_exit)?;
+  let checkout = host.repo_root.clone();
+  let (system_prompt, questions) = cold_read_draft::draft_prompt_pair(&checkout).map_err(anyhow_exit)?;
   let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
   let probe = read_probe(host, &probe_prompt, &system_prompt, cold_read_draft::draft_findings).map_err(anyhow_exit)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {

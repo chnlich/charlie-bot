@@ -344,7 +344,7 @@ mod tests {
     let home = Home::new();
     let config = home.features.config.get().expect("the config loads");
     let vocabulary = reader_vocabulary::load(
-      home.features.services.repo_root.path(),
+      &home.features.services.repo_root,
       config.ui.user_name.as_deref(),
       &config.ui.known_terms,
     )

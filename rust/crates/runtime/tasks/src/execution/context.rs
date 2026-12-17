@@ -244,13 +244,12 @@ impl TaskExecutionAdapter {
     let evidence_path = self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
     fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;
     let checkout = self.features.services.repo_root.clone();
-    let (_system_prompt, questions) = cold_read::load_texts(checkout.path())?;
+    let (_system_prompt, questions) = cold_read::load_texts(&checkout)?;
     let page_text =
       String::from_utf8(page_bytes).with_context(|| format!("decoding cold-read page {}", cold.page_path))?;
     let config = self.features.config.get()?;
-    let rule =
-      cold_read_shorthand::page_rule(&self.features.hooks, &config.charliebot_home, checkout.path(), &page_text)?;
-    let vocabulary = reader_vocabulary::probe_block(checkout.path(), &config.ui)?;
+    let rule = cold_read_shorthand::page_rule(&self.features.hooks, &config.charliebot_home, &checkout, &page_text)?;
+    let vocabulary = reader_vocabulary::probe_block(&checkout, &config.ui)?;
     cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, &cold.trigger)
   }
 

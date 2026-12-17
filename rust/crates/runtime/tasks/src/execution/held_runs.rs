@@ -1,6 +1,7 @@
-//! Runs held for disk headroom. A queued worker run that the low-disk check refuses stays in its queue with no stop
-//! request and no fact, so it shows as queued. The held-run pass starts the held runs in queue order while the headroom
-//! returns, and gives the parent one wait report for a run that has waited `REPORT_AFTER`.
+//! Runs held for disk headroom or for a readable prompt document. A queued worker run that the low-disk check or an
+//! unreadable prompt document refuses stays in its queue with no stop request and no fact, so it shows as queued. The
+//! held-run pass starts the held runs in queue order while the headroom returns, and gives the parent one wait report
+//! for a run that has waited `REPORT_AFTER`.
 //!
 //! A run that a sequence launches and awaits (an improve iteration, a cron step) keeps its launch entry while it is
 //! held, so its settlement waiter keeps waiting. The pass starts such a run again from its persisted launch text, when
@@ -65,8 +66,28 @@ pub(super) fn held_start_allowed(state: &LaunchState, key: &LaunchKey) -> bool {
 }
 
 impl TaskExecutionAdapter {
-  /// Keep a queued run that the low-disk check held, so the held-run pass revisits it. `awaited` says a sequence awaits
-  /// the run's settlement, so the run keeps its launch entry while it is held.
+  /// Hold a queued run that a launch refused for `reason`: the held-run pass revisits it, and the run shows no fact and
+  /// no stop request while it waits. The low-disk check and an unreadable prompt document both hold a run this way.
+  pub(super) async fn hold_queued_run(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    launch_prompt: Option<&str>,
+    reason: &str,
+  ) -> StoreResult<LaunchSettlement> {
+    let awaited = run.sequence_ref.is_some();
+    self.features.store.record_held_since(session_id, &run.id).await?;
+    // The held-run pass starts an awaited run again from the text its launch had. A launch without text, as a
+    // failover retry of a sequence run is, has none to keep, and starts without it.
+    if awaited && let Some(text) = launch_prompt {
+      self.persist_launch_text(session_id, &run.id, text)?;
+    }
+    self.note_held(session_id, &run.id, awaited);
+    Ok(LaunchSettlement { outcome: None, withheld: Some(format!("held: {reason}")) })
+  }
+
+  /// Keep a queued run that a launch held, so the held-run pass revisits it. `awaited` says a sequence awaits the
+  /// run's settlement, so the run keeps its launch entry while it is held.
   pub(super) fn note_held(&self, session_id: &str, run_id: &str, awaited: bool) {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
     self.launches.lock().expect("task execution launch state is not poisoned").held.insert(key, awaited);
@@ -368,6 +389,7 @@ impl TaskExecutionAdapter {
     let key: LaunchKey = (session_id.to_string(), run_id.to_string());
     let sender = {
       let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
+      state.prompt_refusals.remove(&key);
       let Some(awaited) = state.held.remove(&key) else { return Ok(()) };
       if !awaited || state.tasks.contains_key(&key) {
         return Ok(());

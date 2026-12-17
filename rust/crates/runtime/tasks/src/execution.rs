@@ -13,6 +13,7 @@ mod launch_types;
 mod manager_continuation;
 mod model;
 mod process_identity;
+mod prompt_retry;
 mod reopen;
 mod review_spawn;
 mod run_turns;

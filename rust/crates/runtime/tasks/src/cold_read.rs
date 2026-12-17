@@ -4,8 +4,7 @@
 //! and the cold-read child session both build from here, so the foreground output and the completion report carry the
 //! same lines.
 
-use std::path::Path;
-
+use charliebot_core::RepoRoot;
 use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
@@ -20,6 +19,12 @@ use crate::waiting_block;
 
 /// The cold-reader template under `prompts/`.
 pub const PROMPT_FILENAME: &str = "cold_read.md";
+
+/// The path of the cold-read prompt document under the checkout.
+fn prompt_path() -> String {
+  format!("prompts/{PROMPT_FILENAME}")
+}
+
 const SYSTEM_SECTION: &str = "system_prompt";
 const QUESTIONS_SECTION: &str = "questions";
 const ASK_SYSTEM_SECTION: &str = "ask_system_prompt";
@@ -157,7 +162,7 @@ pub fn row(name: &str) -> Option<&'static ColdReadRow> {
 
 impl ColdReadRow {
   /// The system prompt and questions of this row, read fresh from `prompts/cold_read.md`.
-  pub fn prompt_pair(&self, repo: &Path) -> anyhow::Result<(String, String)> {
+  pub fn prompt_pair(&self, repo: &RepoRoot) -> anyhow::Result<(String, String)> {
     load_prompt_pair(repo, self.system_section, self.questions_section)
   }
 }
@@ -187,15 +192,12 @@ pub fn page_sha256(page_bytes: &[u8]) -> String {
 /// The system prompt and questions named by one pair of sections, read fresh from `prompts/cold_read.md`. Trailing
 /// newlines stay out of both, so the probe input is byte-identical to the file's section text.
 pub fn load_prompt_pair(
-  repo: &Path,
+  repo: &RepoRoot,
   system_section: &str,
   questions_section: &str,
 ) -> anyhow::Result<(String, String)> {
-  let sections = spawner_prompt::load_marker_sections(
-    &repo.join("prompts").join(PROMPT_FILENAME),
-    &[system_section, questions_section],
-    "cold-read",
-  )?;
+  let sections =
+    spawner_prompt::load_marker_sections(repo, &prompt_path(), &[system_section, questions_section], "cold-read")?;
   Ok((
     sections[system_section].trim_end_matches('\n').to_string(),
     sections[questions_section].trim_end_matches('\n').to_string(),
@@ -203,7 +205,7 @@ pub fn load_prompt_pair(
 }
 
 /// The system prompt and questions for the artifact-page check, read fresh from `prompts/cold_read.md`.
-pub fn load_texts(repo: &Path) -> anyhow::Result<(String, String)> {
+pub fn load_texts(repo: &RepoRoot) -> anyhow::Result<(String, String)> {
   let row = row(PAGE).expect("the page row is registered");
   load_prompt_pair(repo, row.system_section, row.questions_section)
 }
@@ -462,9 +464,10 @@ pub fn reply_probe_questions(questions: &str, answer_question: &str, undo_questi
 }
 
 /// The answer question (11) and the undo question (12) of the web-reply prompt, read fresh from `prompts/cold_read.md`.
-pub fn load_reply_tail_questions(repo: &Path) -> anyhow::Result<(String, String)> {
+pub fn load_reply_tail_questions(repo: &RepoRoot) -> anyhow::Result<(String, String)> {
   let sections = spawner_prompt::load_marker_sections(
-    &repo.join("prompts").join(PROMPT_FILENAME),
+    repo,
+    &prompt_path(),
     &[REPLY_ANSWER_QUESTION_SECTION, REPLY_UNDO_QUESTION_SECTION],
     "cold-read",
   )?;
@@ -555,7 +558,13 @@ pub fn format_report(
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use super::*;
+
+  fn repo_root_at(path: &Path) -> RepoRoot {
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
+  }
 
   const FOLDED_PAGE: &str = r#"<html><body>
 <p>Visible opening.</p>
@@ -743,7 +752,7 @@ mod tests {
     .unwrap();
 
     assert_eq!(
-      load_prompt_pair(repo.path(), NOW_SYSTEM_SECTION, NOW_QUESTIONS_SECTION).unwrap(),
+      load_prompt_pair(&repo_root_at(repo.path()), NOW_SYSTEM_SECTION, NOW_QUESTIONS_SECTION).unwrap(),
       ("Now system".to_string(), "Now question".to_string())
     );
   }
@@ -792,7 +801,7 @@ mod tests {
 
     let mut used = std::collections::HashSet::new();
     for registered in &REGISTRY {
-      let (system, questions) = registered.prompt_pair(repo.path()).unwrap();
+      let (system, questions) = registered.prompt_pair(&repo_root_at(repo.path())).unwrap();
       assert_eq!(system, format!("{} system", registered.name));
       assert_eq!(questions, format!("{} questions", registered.name));
       assert!(used.insert(registered.system_section), "{} shares a section", registered.name);
@@ -803,9 +812,9 @@ mod tests {
   /// The parsed reply prompt numbers exactly `REPLY_QUESTION_COUNT` questions in order.
   #[test]
   fn the_reply_questions_number_exactly_the_reply_question_count() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
-    let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(repo).unwrap();
-    let (answer_question, undo_question) = load_reply_tail_questions(repo).unwrap();
+    let repo = repo_root_at(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root"));
+    let (_, questions) = row(REPLY).expect("the reply row is registered").prompt_pair(&repo).unwrap();
+    let (answer_question, undo_question) = load_reply_tail_questions(&repo).unwrap();
     let numbers = format!("{questions}\n{answer_question}\n{undo_question}")
       .lines()
       .filter_map(|line| line.strip_prefix('(')?.split_once(") ")?.0.parse::<usize>().ok())
@@ -817,7 +826,7 @@ mod tests {
   #[test]
   fn the_now_questions_number_exactly_the_now_question_count() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
-    let (_, questions) = row(NOW).expect("the Now row is registered").prompt_pair(repo).unwrap();
+    let (_, questions) = row(NOW).expect("the Now row is registered").prompt_pair(&repo_root_at(repo)).unwrap();
     for number in 1..=NOW_QUESTION_COUNT {
       assert!(questions.contains(&format!("({number})")), "the Now questions lack ({number})");
     }

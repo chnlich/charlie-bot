@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use world::{
   SESSION, World, fake_charliebot, fake_pane_server, install_release, pid_start, quote,
-  replace_charliebot, sha1_hex, stop, wait_until, write_behavior, write_web_file,
+  replace_charliebot, sha1_hex, stop, wait_until, write_behavior, write_release_file,
 };
 
 // ---- home helper: the config's port -------------------------------------------------------------------------------
@@ -448,6 +448,12 @@ fn test_preflight_refusal_exits_1_and_changes_nothing_checksum() {
 #[ignore = "integration"]
 fn test_preflight_refusal_exits_1_and_changes_nothing_web_file() {
   preflight_refusal_exits_1_and_changes_nothing("web-file");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_preflight_refusal_exits_1_and_changes_nothing_prompt_file() {
+  preflight_refusal_exits_1_and_changes_nothing("prompt-file");
 }
 
 #[test]
@@ -1661,10 +1667,16 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
       fs::write(&path, bytes).expect("tamper with the release binary");
     }
     "web-file" => {
-      // The release's web tree is listed in its checksums, so a web file changed after the install is refused too.
-      write_web_file(&release, "web/templates/index.html", "<html>index</html>\n");
+      // The release's served trees are listed in its checksums, so a web file changed after the install is refused too.
+      write_release_file(&release, "web/templates/index.html", "<html>index</html>\n");
       fs::write(release.join("web/templates/index.html"), "<html>tampered</html>\n")
         .expect("tamper with the release's web file");
+    }
+    "prompt-file" => {
+      // A prompt document is a served file too: a change after the install is refused like a web file's.
+      write_release_file(&release, "prompts/task_base.md", "<!-- section: shared_rules -->\n");
+      fs::write(release.join("prompts/task_base.md"), "<!-- section: tampered -->\n")
+        .expect("tamper with the release's prompt document");
     }
     "check-config" => write_behavior(&release, &[("check_config", json!("fail"))]),
     "opencode-run" | "antigravity-run" | "unknown-backend-run" | "missing-backend-run" => {
@@ -1730,7 +1742,7 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
   );
   assert_eq!(world.home_snapshot(), home_before, "{}", world.report(&run));
   world.assert_live_running();
-  if case == "web-file" {
+  if matches!(case, "web-file" | "prompt-file") {
     let output = format!("{}{}", run.stdout, run.stderr);
     assert!(output.contains("does not match its sha256sums.txt"), "{}", world.report(&run));
   }
@@ -2626,42 +2638,67 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   world.assert_untouched();
 }
 
-/// A release with a `web/` tree switches to an older release that holds none, and back. Each switch checks only its
-/// target's own checksums, so the older release's missing web tree is not a refusal.
-#[test]
-#[ignore = "integration"]
-fn test_switch_to_an_older_release_without_web_files_and_back_both_succeed() {
-  let world = World::new();
-  let pane = world.start_pane();
-  world.start_server(&pane);
-  let new_sha = world.new_sha.clone();
-  let old_sha = world.old_sha.clone();
-  write_web_file(
-    &world.releases.join(&new_sha),
-    "web/templates/index.html",
-    "<html>index</html>\n",
-  );
-  assert!(
-    !world.releases.join(&old_sha).join("web").exists(),
-    "the older release holds a web tree"
-  );
-
-  let forward = world.switch(&["rust", &new_sha]);
+/// Switches from `new_sha` to the older `old_sha` and back, and checks that each target serves. Each switch checks only
+/// its target's own checksums, so a release missing a served tree is not a refusal.
+fn assert_switch_to_older_release_and_back(world: &World, new_sha: &str, old_sha: &str) {
+  let forward = world.switch(&["rust", new_sha]);
   assert_eq!(forward.code, 0, "{}", world.report(&forward));
-  assert!(world.serves_release(&new_sha), "the new release does not serve");
+  assert!(world.serves_release(new_sha), "the new release does not serve");
 
-  let older = world.switch(&["rust", &old_sha]);
+  let older = world.switch(&["rust", old_sha]);
   assert_eq!(older.code, 0, "{}", world.report(&older));
   assert_eq!(
     fs::read_link(world.releases.join("current")).expect("current"),
-    PathBuf::from(&old_sha)
+    PathBuf::from(old_sha)
   );
   assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), old_sha);
-  assert!(world.serves_release(&old_sha), "the older release without web files does not serve");
+  assert!(world.serves_release(old_sha), "the older release does not serve");
 
-  let back = world.switch(&["rust", &new_sha]);
+  let back = world.switch(&["rust", new_sha]);
   assert_eq!(back.code, 0, "{}", world.report(&back));
-  assert!(world.serves_release(&new_sha), "the new release does not serve after the switch back");
+  assert!(world.serves_release(new_sha), "the new release does not serve after the switch back");
+}
+
+/// A release with its served trees (`web/`, `prompts/` and `skills/`) switches to an older release that holds none of
+/// them, and back.
+#[test]
+#[ignore = "integration"]
+fn test_switch_to_an_older_release_without_served_trees_and_back_both_succeed() {
+  let world = World::new();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let new_release = world.releases.join(&world.new_sha);
+  let old_release = world.releases.join(&world.old_sha);
+  write_release_file(&new_release, "web/templates/index.html", "<html>index</html>\n");
+  write_release_file(&new_release, "prompts/task_base.md", "<!-- section: shared_rules -->\n");
+  write_release_file(&new_release, "skills/plan-approval/SKILL.md", "plan approval\n");
+  for tree in ["web", "prompts", "skills"] {
+    assert!(!old_release.join(tree).exists(), "the older release holds {tree}");
+  }
+
+  assert_switch_to_older_release_and_back(&world, &world.new_sha, &world.old_sha);
+}
+
+/// A release that holds `web/` only, as an older release.sh installs it, switches to and back from a release with every
+/// served tree. The prompt documents and skill files of the web-only release are the checkout's, and the switch checks
+/// only the checksums that the release lists.
+#[test]
+#[ignore = "integration"]
+fn test_switch_to_a_release_with_only_web_files_and_back_both_succeed() {
+  let world = World::new();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let new_release = world.releases.join(&world.new_sha);
+  let old_release = world.releases.join(&world.old_sha);
+  write_release_file(&new_release, "web/templates/index.html", "<html>index</html>\n");
+  write_release_file(&new_release, "prompts/task_base.md", "<!-- section: shared_rules -->\n");
+  write_release_file(&new_release, "skills/plan-approval/SKILL.md", "plan approval\n");
+  write_release_file(&old_release, "web/templates/index.html", "<html>older index</html>\n");
+  for tree in ["prompts", "skills"] {
+    assert!(!old_release.join(tree).exists(), "the web-only release holds {tree}");
+  }
+
+  assert_switch_to_older_release_and_back(&world, &world.new_sha, &world.old_sha);
 }
 
 // ---- cron prompt gate: `switch-helper cron-prompts` ---------------------------------------

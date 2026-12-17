@@ -61,9 +61,8 @@ pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<String, CliExit>
     .map_err(|error| CliExit::error(error.to_string()))?;
   let vendor = home.join("vendor").join("katex").join("katex.min.js");
   let node = [OsString::from("node")];
-  let written =
-    wrap_fragment(args.genre, &fragment, &output, args.math_enabled(argv), &vendor, repo_root.path(), &node)
-      .map_err(CliExit::error)?;
+  let written = wrap_fragment(args.genre, &fragment, &output, args.math_enabled(argv), &vendor, &repo_root, &node)
+    .map_err(CliExit::error)?;
   Ok(format!("wrote {}\n", written.display()))
 }
 
@@ -73,16 +72,17 @@ fn wrap_fragment(
   output: &Path,
   math: bool,
   vendor: &Path,
-  repo_root: &Path,
+  repo_root: &RepoRoot,
   node_command: &[OsString],
 ) -> Result<PathBuf, String> {
   let template_rel = prompt_doc_path(crate::artifact_check::genre_template(genre));
-  let template_path = repo_root.join(&template_rel);
+  let template_path = repo_root.served_path(&template_rel);
   let template =
     std::fs::read_to_string(&template_path).map_err(|error| format!("could not read {template_rel}: {error}"))?;
   let fragment_bytes = std::fs::read(fragment).map_err(|error| error.to_string())?;
   let fragment_text = String::from_utf8(fragment_bytes).map_err(|error| format!("fragment is not UTF-8: {error}"))?;
-  let body = if math { prerender_math(fragment, vendor, repo_root, node_command)? } else { fragment_text };
+  let body =
+    if math { prerender_math(fragment, vendor, &repo_root.served_root("web"), node_command)? } else { fragment_text };
   let body = fork_ids::with_fork_ids(&body)?;
   let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
   let parent = output.parent().expect("an absolute output path has a parent");
@@ -157,7 +157,7 @@ mod tests {
   use std::os::unix::fs::PermissionsExt;
   use std::path::{Path, PathBuf};
 
-  use charliebot_shell_harness::repo_root;
+  use crate::test_support::{repo_checkout, repo_root};
 
   use super::*;
 
@@ -216,7 +216,7 @@ mod tests {
     };
     let fragment = fragment(home.path(), "<div class=\"wrap\"><main><p>body text</p></main></div>");
     let output = home.path().join("page.html");
-    wrap_fragment(Genre::Explain, &fragment, &output, true, &vendor(home.path()), &repo_root(), &node).unwrap();
+    wrap_fragment(Genre::Explain, &fragment, &output, true, &vendor(home.path()), &repo_checkout(), &node).unwrap();
     let page = fs::read_to_string(output).unwrap();
     assert!(page.starts_with("<!doctype html>"));
     assert!(page.contains("<title>CharlieBot Explain Template</title>"));
@@ -263,7 +263,7 @@ mod tests {
       &explain_output,
       explain.math_enabled(&[]),
       &vendor(home.path()),
-      &repo_root(),
+      &repo_checkout(),
       &node,
     )
     .unwrap();
@@ -276,7 +276,7 @@ mod tests {
       &sitrep_output,
       sitrep.math_enabled(&[]),
       &vendor(home.path()),
-      &repo_root(),
+      &repo_checkout(),
       &node,
     )
     .unwrap();
@@ -298,7 +298,7 @@ mod tests {
     let source = fragment(home.path(), damaged.as_bytes());
     let output = home.path().join("damaged_page.html");
     let error =
-      wrap_fragment(Genre::Explain, &source, &output, true, &vendor(home.path()), &repo_root(), &node).unwrap_err();
+      wrap_fragment(Genre::Explain, &source, &output, true, &vendor(home.path()), &repo_checkout(), &node).unwrap_err();
     assert!(error.contains("0x09 at offset"), "{error}");
     assert!(error.contains("0x0c at offset"), "{error}");
     assert!(error.contains("write aborted"), "{error}");
@@ -315,7 +315,7 @@ mod tests {
     let source = fragment(home.path(), "<p>x\ty</p>");
     let output = home.path().join("page.html");
     let error =
-      wrap_fragment(Genre::Explain, &source, &output, true, &vendor(home.path()), &repo_root(), &node).unwrap_err();
+      wrap_fragment(Genre::Explain, &source, &output, true, &vendor(home.path()), &repo_checkout(), &node).unwrap_err();
     let offset = error
       .split("0x09 at offset ")
       .nth(1)
@@ -339,7 +339,7 @@ mod tests {
        <p class=\"resolved\">Resolved: yes.</p></div>",
     );
     let output = home.path().join("page.html");
-    wrap_fragment(Genre::Plan, &source, &output, false, &vendor(home.path()), &repo_root(), &[]).unwrap();
+    wrap_fragment(Genre::Plan, &source, &output, false, &vendor(home.path()), &repo_checkout(), &[]).unwrap();
     let page = fs::read_to_string(output).unwrap();
     assert_eq!(page.matches("id=\"fork-").count(), 2);
     assert!(page.contains("<div class=\"fork\" id=\"fork-1\">"));

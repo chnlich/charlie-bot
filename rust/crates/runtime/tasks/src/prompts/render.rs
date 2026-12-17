@@ -15,7 +15,8 @@ use crate::spawner_prompt::{self, Tokens};
 /// The session-info line with the session's name filled in.
 pub fn render_session_info(checkout: &RepoRoot, session_name: &str) -> anyhow::Result<String> {
   let sections = spawner_prompt::load_marker_sections(
-    &checkout.path().join(spawner_prompt::WORKER_PROMPT_PATH),
+    checkout,
+    spawner_prompt::WORKER_PROMPT_PATH,
     &[spawner_prompt::SESSION_INFO_SECTION],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;
@@ -24,7 +25,7 @@ pub fn render_session_info(checkout: &RepoRoot, session_name: &str) -> anyhow::R
 
 /// The bindings intro line: a retry that continues the worktree says so (`binding_intro`).
 pub fn binding_intro(checkout: &RepoRoot, run: &RunRecord) -> anyhow::Result<String> {
-  let sections = spawner_prompt::load_worker_prompt_sections(checkout.path())?;
+  let sections = spawner_prompt::load_worker_prompt_sections(checkout)?;
   let key = if run.retry_of_run_id.is_some() && run.worktree_path.is_some() {
     spawner_prompt::INTRO_CONTINUATION_SECTION
   } else {
@@ -47,7 +48,8 @@ pub fn render_worktree_bindings(
   let section = spawner_prompt::workflow_prompt_sections(task_type)
     .ok_or_else(|| anyhow!("no workflow sections for task type {task_type:?}"))?[0];
   let sections = spawner_prompt::load_marker_sections(
-    &checkout.path().join(spawner_prompt::WORKER_PROMPT_PATH),
+    checkout,
+    spawner_prompt::WORKER_PROMPT_PATH,
     &[section],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;
@@ -59,7 +61,8 @@ pub fn render_worktree_bindings(
 /// The task section with the description filled in (`render_task_body`).
 pub fn render_task_body(checkout: &RepoRoot, description: &str) -> anyhow::Result<String> {
   let sections = spawner_prompt::load_marker_sections(
-    &checkout.path().join(spawner_prompt::WORKER_PROMPT_PATH),
+    checkout,
+    spawner_prompt::WORKER_PROMPT_PATH,
     &[spawner_prompt::TASK_SECTION],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;
@@ -70,7 +73,8 @@ pub fn render_task_body(checkout: &RepoRoot, description: &str) -> anyhow::Resul
 /// The worktree persistence section, as the template states it (`render_worktree_persistence`).
 pub fn render_worktree_persistence(checkout: &RepoRoot) -> anyhow::Result<String> {
   let sections = spawner_prompt::load_marker_sections(
-    &checkout.path().join(spawner_prompt::WORKER_PROMPT_PATH),
+    checkout,
+    spawner_prompt::WORKER_PROMPT_PATH,
     &[spawner_prompt::WORKTREE_PERSISTENCE_SECTION],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;

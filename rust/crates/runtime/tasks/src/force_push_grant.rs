@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
+use charliebot_core::RepoRoot;
 use charliebot_core::git::{REMOTE_NAME, ref_name_is_valid};
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
@@ -97,12 +98,13 @@ async fn remote_tip(repo: &Path, branch: &str) -> anyhow::Result<String> {
 
 /// The grant clause of the worker prompt for `task`, or `None` when the task holds no grant. The clause names the one
 /// force push the grant allows, so the prompt does not contradict the grant.
-pub fn prompt_clause(repo: &Path, task: Option<&TaskSpec>) -> anyhow::Result<Option<String>> {
+pub fn prompt_clause(repo: &RepoRoot, task: Option<&TaskSpec>) -> anyhow::Result<Option<String>> {
   let Some(branch) = task.and_then(|task| task.force_push_branch.as_deref()) else {
     return Ok(None);
   };
   let sections = spawner_prompt::load_marker_sections(
-    &repo.join(spawner_prompt::WORKER_PROMPT_PATH),
+    repo,
+    spawner_prompt::WORKER_PROMPT_PATH,
     &[FORCE_PUSH_GRANT_SECTION],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;

@@ -527,7 +527,7 @@ async fn implement_work_harness_keeps_the_reviewer_stop_line() {
   let leaf = harness.node("w-implement", Some(&tree.low), TaskProfile::Worker, Some(implement), "WI").await;
   let snapshot = harness.snapshot_for(&leaf.id, "work").await;
   let sections =
-    charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&harness.checkout).expect("worker sections");
+    charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&harness.repo_root).expect("worker sections");
   let implement_section = sections["workflow_implement"].trim();
   assert!(!implement_section.is_empty());
   let worker = worker_block(&snapshot);
@@ -554,8 +554,11 @@ fn repo_task(task_type: Option<TaskType>) -> TaskSpec {
 /// type-less implement that no reviewer follows.
 #[test]
 fn origin_push_rule_renders_once_in_every_pushing_work_contract() {
-  let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
-  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(checkout).expect("worker sections");
+  let checkout = RepoRoot::new(Some(
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").as_os_str().to_os_string(),
+  ))
+  .expect("repo root is valid");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&checkout).expect("worker sections");
   let rule = sections["workflow_origin_push"].trim();
   assert!(!rule.is_empty());
   let cases = [
@@ -607,27 +610,39 @@ fn rule_units(section: &str) -> Vec<String> {
   units.into_iter().map(|unit| unit.trim().to_string()).filter(|unit| !unit.is_empty()).collect()
 }
 
+/// The repository checkout that holds this test's prompt templates.
+fn repo_checkout() -> RepoRoot {
+  let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
+  RepoRoot::new(Some(checkout.into_os_string())).expect("repo root is valid")
+}
+
 /// The instructions a launch of `kind` assembles for `meta` from the checkout, with no host supplement and no store.
 fn assembled_instructions(meta: &SessionMetadata, kind: &str) -> String {
+  assembled_instructions_from(&repo_checkout(), meta, kind).expect("the prompt assembles")
+}
+
+/// The instructions a launch of `kind` assembles for `meta` from `checkout`, or the error that stops the launch.
+fn assembled_instructions_from(checkout: &RepoRoot, meta: &SessionMetadata, kind: &str) -> anyhow::Result<String> {
   let home = tempfile::tempdir().expect("temp home");
   let cfg = config(home.path());
   let mut registry = RuntimeHooks::new();
   charliebot_tasks::test_support::empty_memory::register(&mut registry).expect("the memory entries reader registers");
-  let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
-  let checkout = RepoRoot::new(Some(checkout.into_os_string())).expect("repo root is valid");
-  let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };
+  let env = PromptEnv { cfg: &cfg, registry: &registry, checkout };
   let goals = SessionGoals::default();
   let inputs = RuleInputs { overlay: None, chain: &[], node_ref: None, goals: &goals };
-  let (segments, _overlay_error) = build_segments(&env, meta, kind, &inputs).expect("the prompt assembles");
-  assemble_snapshot(&segments).instructions_text()
+  let (segments, _overlay_error) = build_segments(&env, meta, kind, &inputs)?;
+  Ok(assemble_snapshot(&segments).instructions_text())
 }
 
 /// Each shared rule of `prompts/task_base.md` renders once in the manager's prompt and once in the worker's, and each
 /// worker-only rule renders once, in the worker's prompt alone.
 #[test]
 fn shared_rules_render_once_per_role_and_worker_rules_only_in_the_worker() {
-  let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
-  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(checkout).expect("worker sections");
+  let checkout = RepoRoot::new(Some(
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").as_os_str().to_os_string(),
+  ))
+  .expect("repo root is valid");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&checkout).expect("worker sections");
   let shared = rule_units(&sections[SHARED_RULES_SECTION]);
   let worker_only = rule_units(&sections[WORKER_RUNTIME_GUARDS_SECTION]);
   assert!(!shared.is_empty() && !worker_only.is_empty());
@@ -645,6 +660,49 @@ fn shared_rules_render_once_per_role_and_worker_rules_only_in_the_worker() {
   for unit in &worker_only {
     assert_eq!(worker.matches(unit.as_str()).count(), 1, "worker: {unit}");
     assert_eq!(manager.matches(unit.as_str()).count(), 0, "manager: {unit}");
+  }
+}
+
+/// A launch reads the prompt documents of its running release. A checkout whose `prompts/task_base.md` lost a required
+/// section leaves the text the run starts with unchanged: the release directory supplies it.
+#[test]
+#[ignore = "integration"]
+fn a_run_starts_with_its_release_prompt_text_when_the_checkout_is_elsewhere() {
+  let source = repo_checkout();
+  let release = tempfile::tempdir().expect("temp release");
+  let checkout = tempfile::tempdir().expect("temp checkout");
+  for home in [release.path(), checkout.path()] {
+    let prompts = home.join("prompts");
+    fs::create_dir_all(&prompts).expect("prompts directory");
+    for entry in fs::read_dir(source.path().join("prompts")).expect("prompt templates read") {
+      let entry = entry.expect("prompt template entry");
+      if entry.file_type().expect("entry type").is_file() {
+        fs::copy(entry.path(), prompts.join(entry.file_name())).expect("prompt template copies");
+      }
+    }
+  }
+
+  // The checkout moves on: its task base loses the shared rules section.
+  let task_base = checkout.path().join("prompts").join("task_base.md");
+  let text = fs::read_to_string(&task_base).expect("task base reads");
+  let marker = format!("<!-- section: {SHARED_RULES_SECTION} -->");
+  assert!(text.contains(&marker), "the template carries the shared rules section");
+  fs::write(&task_base, text.replace(&marker, "<!-- section: moved -->")).expect("moved task base writes");
+
+  let checkout_root = || RepoRoot::new(Some(checkout.path().as_os_str().to_os_string())).expect("checkout is valid");
+  let mut worker_meta = SessionMetadata::new("worker-session", "Worker", TaskProfile::Worker);
+  worker_meta.task = Some(repo_task(Some(TaskType::Implement)));
+  assert!(
+    assembled_instructions_from(&checkout_root(), &worker_meta, "work").is_err(),
+    "the moved checkout alone fails the launch"
+  );
+
+  let released = checkout_root().with_release_dir(release.path().to_path_buf());
+  let instructions =
+    assembled_instructions_from(&released, &worker_meta, "work").expect("the release's prompt assembles");
+  let sections = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&source).expect("worker sections");
+  for unit in rule_units(&sections[SHARED_RULES_SECTION]) {
+    assert!(instructions.contains(unit.as_str()), "the run starts with the release's rule: {unit}");
   }
 }
 

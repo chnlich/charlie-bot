@@ -17,8 +17,8 @@
 //! start sum to its `server_ready` `ready_in_ms`.
 //!
 //! The repo root variable (`charliebot_core::repo_root::REPO_ROOT_ENV`) names the charlie-bot checkout whose page
-//! packages and `configs/` the server serves. Its `web/` tree is the one beside the server binary when that release
-//! directory holds one, and the checkout's otherwise (`charliebot_services::served_tree`).
+//! packages and `configs/` the server serves. Its `web/`, `prompts/` and `skills/` trees are the ones beside the server
+//! binary when that release directory holds each tree, and the checkout's otherwise (`RepoRoot::served_root`).
 
 mod allocator;
 mod app;
@@ -66,7 +66,6 @@ use charliebot_core::{config, event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::lifespan::{CloseTimings, Lifespan, STOP_BUDGET, StartupOutcome, StepTiming};
 use charliebot_services::pages::web_templates_directory;
-use charliebot_services::served_tree::served_root;
 use charliebot_services::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
 use charliebot_services::startup_timing::StartupClock;
 use charliebot_services::templating::Templating;
@@ -590,8 +589,7 @@ fn replace_environment() -> Result<(RepoRoot, PathBuf, AgentBaseEnvironment), St
   )
   .map_err(|error| format!("{error:#}"))?;
   agent_environment::add_repo_root(&mut agent_base, &repo_root);
-  let web_root =
-    served_root(repo_root.path()).map_err(|error| format!("cannot resolve the served web root: {error}"))?;
+  let web_root = repo_root.served_root("web");
   Ok((repo_root, web_root, agent_base))
 }
 

@@ -3,7 +3,7 @@
 
 use super::tests::test_host;
 use super::*;
-use crate::test_support::{plan_page, repo_root};
+use crate::test_support::{plan_page, repo_checkout, repo_root};
 
 #[test]
 #[ignore = "integration"]
@@ -36,7 +36,7 @@ fn an_id_in_a_link_target_or_a_closed_fold_passes_the_assertions_only_check() {
     home: home.path().to_path_buf(),
     cwd: home.path().to_path_buf(),
     session_env: None,
-    repo_root: repo_root(),
+    repo_root: repo_checkout(),
   };
 
   let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {

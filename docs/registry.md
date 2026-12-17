@@ -171,9 +171,9 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
 - Rust: `turn_contribution(name: &'static str, contribution: Arc<dyn TurnContribution>)`. The contribution may add
   instruction segments, a workflow-rules file, an input preamble, a status goal and its seed, event renderers,
   turn-end ownership, notice delivery, and a failed-turn action. Its other methods default to adding nothing.
-  `repo` is the checkout the server serves (`RepoRoot`); a contribution reads its prompt docs through it, and
-  `RuntimeHooks::instruction_segments` passes the same `repo` to each contribution in registration order. Two
-  contributions that render the same event type fail.
+  `repo` is the server's `RepoRoot`; a contribution reads its prompt docs through it (`served_path`: the running
+  release, else the checkout), and `RuntimeHooks::instruction_segments` passes the same `repo` to each contribution in
+  registration order. Two contributions that render the same event type fail.
 - Example: `registry.turn_contribution("memory", Arc::new(MemoryTurn))?;`
 - Turn-end ownership: `applies_to_turn(meta)` says whether the contribution's checks serve a session's turn. Each check
   runs on each applicable contribution that names it. `master_queue::process_item` runs the names in

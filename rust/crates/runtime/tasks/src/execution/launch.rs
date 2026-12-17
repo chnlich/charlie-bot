@@ -7,6 +7,7 @@ use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
 use super::model::*;
+use super::prompt_retry::is_unreadable_prompt_launch;
 use super::start_refusal::is_stop_return;
 use super::support::*;
 use crate::handoff::{self, HandoffNote};
@@ -129,15 +130,7 @@ impl TaskExecutionAdapter {
     let withheld = match decision {
       Ok(LaunchDecision::Settled(settlement)) => return Ok(settlement),
       Ok(LaunchDecision::Held { reason }) => {
-        self.features.store.record_held_since(session_id, run_id).await?;
-        let awaited = run.sequence_ref.is_some();
-        // The held-run pass starts an awaited run again from the text its launch had. A launch without text, as a
-        // failover retry of a sequence run is, has none to keep, and starts without it.
-        if awaited && let Some(text) = launch_prompt {
-          self.persist_launch_text(session_id, run_id, text)?;
-        }
-        self.note_held(session_id, run_id, awaited);
-        return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("held: {reason}")) });
+        return Ok(self.hold_queued_run(session_id, &run, launch_prompt, &reason).await?);
       }
       Ok(LaunchDecision::Withheld { reason, stop_request }) => Some((reason, stop_request)),
       Ok(LaunchDecision::Launch) => None,
@@ -165,6 +158,9 @@ impl TaskExecutionAdapter {
     };
     let snapshot = match self.prepare_launch_snapshot(Arc::clone(&cfg), &meta, &run, &option).await {
       Ok(snapshot) => snapshot,
+      Err(error) if is_unreadable_prompt_launch(&error, run.kind) => {
+        return Ok(self.refuse_prompt_launch(&meta, &run, launch_prompt, &error).await?);
+      }
       Err(error) if error.downcast_ref::<TaskPromptError>().is_some() => {
         tracing::error!(target: "charliebot_tasks", session_id, run_id, kind = run.kind.as_str(), error = %error, "task_prompt_preparation_failed");
         let reason = format!("prompt preparation failed: {error}");
@@ -190,6 +186,11 @@ impl TaskExecutionAdapter {
         self.clear_refused_start(session_id, run_id, &error).await?;
         if is_stop_return(&error) {
           return Err(error);
+        }
+        // The prompt documents of a worker run are read before its process starts, so the refusal never follows
+        // a launch.
+        if is_unreadable_prompt_launch(&error, run.kind) {
+          return Ok(self.refuse_prompt_launch(&meta, &run, launch_prompt, &error).await?);
         }
         self.land_launch_failure(&meta, &run, &error, launch_error_class(&error, "RuntimeError")).await;
         return Err(error);

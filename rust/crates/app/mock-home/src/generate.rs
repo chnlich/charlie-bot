@@ -433,6 +433,7 @@ mod tests {
   use charliebot_artifacts::artifact_check::{Genre, run_assertions_with_chrome};
   use charliebot_artifacts::cli::plan as plan_cli;
   use charliebot_artifacts::plans::{self, PLANS_FILE};
+  use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_user_text_checks::UserTextChecksConfig;
 
@@ -618,7 +619,8 @@ mod tests {
           Genre::Plan,
           newest.clone(),
           String::new(),
-          repo_root.clone(),
+          RepoRoot::new(Some(repo_root.clone().into_os_string()))
+            .expect("the checkout is a valid repo root"),
           UserTextChecksConfig::default(),
           dir.path().to_path_buf(),
           None,

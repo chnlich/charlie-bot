@@ -123,7 +123,7 @@ fn scan(features: &FeatureContext) -> anyhow::Result<Catalog> {
   let workspace_dirs: Vec<PathBuf> = cfg.paths.workspace_dirs.iter().map(PathBuf::from).collect();
   let roots = Roots {
     workspace_dirs: &workspace_dirs,
-    charlie_bot: features.services.repo_root.path(),
+    charlie_bot: &features.services.repo_root,
     charliebot_home: &cfg.charliebot_home,
   };
   catalog::scan(&roots, &memory)

@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
 use charliebot_core::regex_classes::compile_regex;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_html::dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
@@ -318,13 +319,14 @@ pub fn run_fork_assertions(page: &Path, home: &Path) -> anyhow::Result<Option<Ve
     return Ok(None);
   };
   let names = fork_assertions(genre);
-  // The fork assertions read neither the repository nor a Chrome binary, so both paths stay empty and nothing renders.
+  // The fork assertions read neither the repository nor a Chrome binary, so the repository is absent, the Chrome path
+  // stays empty and nothing renders.
   let outcomes = run_assertions_sync_with_user_text(
     genre,
     page,
     "",
     headless_render::server_renderer(),
-    Path::new(""),
+    None,
     &UserTextChecksConfig::default(),
     home,
     Some(names.iter().map(|name| (*name).to_owned()).collect()),
@@ -357,7 +359,7 @@ struct Context<'a> {
   artifact: &'a Path,
   chrome_bin: &'a str,
   renderer: &'a RendererSlot,
-  repo_root: &'a Path,
+  repo_root: Option<&'a RepoRoot>,
   home: &'a Path,
   nodes: Vec<Element>,
 }
@@ -378,7 +380,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
   artifact: &Path,
   chrome_bin: &str,
   renderer: &RendererSlot,
-  repo_root: &Path,
+  repo_root: Option<&RepoRoot>,
   checks_config: &UserTextChecksConfig,
   home: &Path,
   only: Option<Vec<String>>,
@@ -510,7 +512,8 @@ fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
     )]);
   }
   let template_rel = prompt_doc_path(genre_template(context.genre));
-  let template_path = context.repo_root.join(&template_rel);
+  let repo = context.repo_root.context("the style check reads the genre template, which needs the repository")?;
+  let template_path = repo.served_path(&template_rel);
   let template = fs::read_to_string(&template_path).with_context(|| format!("could not read {template_rel}"))?;
   let template_nodes = parse_dom(&template)?;
   let template_styles = find(&template_nodes, 0, "style", &[]);
@@ -1643,7 +1646,7 @@ mod tests {
   use super::*;
   use crate::headless_render;
   use crate::requester_opening::fixtures;
-  use crate::test_support::{chrome_program, plan_page, repo_root};
+  use crate::test_support::{chrome_program, plan_page, repo_checkout, repo_root};
 
   fn write_page(directory: &Path, name: &str, source: &str) -> PathBuf {
     let path = directory.join(name);
@@ -1655,7 +1658,7 @@ mod tests {
     genre: Genre,
     artifact: &Path,
     chrome_bin: &str,
-    repo_root: &Path,
+    repo_root: &RepoRoot,
   ) -> anyhow::Result<Vec<AssertionOutcome>> {
     let home = tempfile::tempdir()?;
     fs::create_dir(home.path().join("sessions"))?;
@@ -1664,7 +1667,7 @@ mod tests {
       artifact,
       chrome_bin,
       &RendererSlot::new(),
-      repo_root,
+      Some(repo_root),
       &UserTextChecksConfig::default(),
       home.path(),
       None,
@@ -1677,7 +1680,7 @@ mod tests {
       artifact: Path::new(""),
       chrome_bin: "",
       renderer: headless_render::server_renderer(),
-      repo_root: Path::new(""),
+      repo_root: None,
       home: Path::new(""),
       nodes,
     }
@@ -1685,7 +1688,16 @@ mod tests {
 
   fn run_assertions_in_home(genre: Genre, artifact: &Path, home: &Path) -> anyhow::Result<Vec<AssertionOutcome>> {
     let checks = UserTextChecksConfig::default();
-    run_assertions_sync_with_user_text(genre, artifact, "", &RendererSlot::new(), &repo_root(), &checks, home, None)
+    run_assertions_sync_with_user_text(
+      genre,
+      artifact,
+      "",
+      &RendererSlot::new(),
+      Some(&repo_checkout()),
+      &checks,
+      home,
+      None,
+    )
   }
 
   fn run_plan(path: &Path, chrome: &str) -> Vec<AssertionOutcome> {
@@ -1694,7 +1706,7 @@ mod tests {
 
   fn run_plan_with_height(path: &Path, chrome: &str, marker: &str) -> Vec<AssertionOutcome> {
     headless_render::set_test_height(Path::new(chrome), marker);
-    run_assertions_sync(Genre::Plan, path, chrome, &repo_root()).unwrap()
+    run_assertions_sync(Genre::Plan, path, chrome, &repo_checkout()).unwrap()
   }
 
   fn by_name<'a>(outcomes: &'a [AssertionOutcome], name: &str) -> Vec<&'a AssertionOutcome> {
@@ -2042,7 +2054,7 @@ mod tests {
         other => panic!("unknown recorded Chrome mode {other:?}"),
       };
       let chrome_text = chrome.to_string_lossy().into_owned();
-      let outcomes = run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_root()).unwrap();
+      let outcomes = run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_checkout()).unwrap();
       // The fixture predates the fork-counts, fork, schema-dropped, non-goals-line, added-state and head-text
       // assertions, so they have no recorded counterpart. Both sides skip style-verbatim: the fixture's style is old.
       let mut actual = outcomes
@@ -2218,7 +2230,7 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix."));
     let chrome = chrome_program(directory.path(), json!([{"stderr": "failure\n"}, {"exit": 1}]));
-    let outcomes = run_assertions_sync(Genre::Plan, &page, chrome.to_str().unwrap(), &repo_root()).unwrap();
+    let outcomes = run_assertions_sync(Genre::Plan, &page, chrome.to_str().unwrap(), &repo_checkout()).unwrap();
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].passed);
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].detail.starts_with("not measured:"));
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
@@ -2301,7 +2313,7 @@ mod tests {
       &page,
       "",
       &RendererSlot::new(),
-      &repo_root(),
+      Some(&repo_checkout()),
       &UserTextChecksConfig::default(),
       home.path(),
       Some(names.iter().map(|name| (*name).to_owned()).collect()),
@@ -2742,7 +2754,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_waiting_sample_passes_every_waiting_assertion_in_order() {
-    let outcomes = run_assertions_sync(Genre::Waiting, &waiting_sample(), "", &repo_root()).unwrap();
+    let outcomes = run_assertions_sync(Genre::Waiting, &waiting_sample(), "", &repo_checkout()).unwrap();
     let names = outcomes.iter().map(|outcome| outcome.name.as_str()).collect::<Vec<_>>();
     assert_eq!(
       names,
@@ -2788,7 +2800,7 @@ mod tests {
         &page,
         chrome.to_str().unwrap(),
         &RendererSlot::new(),
-        &repo_root(),
+        Some(&repo_checkout()),
         &UserTextChecksConfig::default(),
         directory.path(),
         Some(vec![PAGE_HEIGHT.to_owned()]),
@@ -2830,7 +2842,7 @@ mod tests {
         &page,
         chrome.to_str().unwrap(),
         &RendererSlot::new(),
-        &repo_root(),
+        Some(&repo_checkout()),
         config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
         home.path(),
         None,
@@ -2852,7 +2864,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     headless_render::set_test_height(&chrome, "800");
     let outcomes =
-      run_assertions_sync(Genre::Understanding, &waiting_sample(), chrome.to_str().unwrap(), &repo_root()).unwrap();
+      run_assertions_sync(Genre::Understanding, &waiting_sample(), chrome.to_str().unwrap(), &repo_checkout()).unwrap();
     let failures =
       outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.name.as_str()).collect::<HashSet<_>>();
     assert_eq!(failures, [REQUESTER_OPENING, SECTIONS_NUMBERED, FOOT_PRESENT, TRACKING_ISSUE].into_iter().collect());

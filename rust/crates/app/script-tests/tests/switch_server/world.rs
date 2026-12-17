@@ -2073,22 +2073,27 @@ pub fn replace_charliebot(release: &Path, body: &str) {
   write_checksums(release);
 }
 
-/// Writes `text` to `relative` in a release's `web/` tree and refreshes its checksums, as an install's web export does.
-pub fn write_web_file(release: &Path, relative: &str, text: &str) {
+/// Writes `text` to `relative` in a release and refreshes its checksums, as an install's export of a served tree does.
+pub fn write_release_file(release: &Path, relative: &str, text: &str) {
   let path = release.join(relative);
   fs::create_dir_all(path.parent().expect("a parent")).expect("the web directory");
   fs::write(&path, text).expect("the web file");
   write_checksums(release);
 }
 
-/// A release's `sha256sums.txt` over the files it holds: its binaries, its library and every file of its `web/` tree.
+/// The top-level trees that a release carries, as scripts/release.sh archives them.
+const SERVED_TREES: [&str; 3] = ["web", "prompts", "skills"];
+
+/// A release's `sha256sums.txt` over the files it holds: its binaries, its library and every file of its served trees.
 fn write_checksums(release: &Path) {
   let mut names: Vec<String> = ["charliebot", "charliebot-server", "libfake.so"]
     .iter()
     .filter(|name| release.join(name).is_file())
     .map(|name| name.to_string())
     .collect();
-  add_release_files(release, Path::new("web"), &mut names);
+  for tree in SERVED_TREES {
+    add_release_files(release, Path::new(tree), &mut names);
+  }
   names.sort();
   let sums: String =
     names.iter().map(|name| format!("{}  {name}\n", sha256_hex(&release.join(name)))).collect();

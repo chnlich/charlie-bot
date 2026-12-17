@@ -2,7 +2,7 @@
 //! which names the high-consequence steps that wait for the user's take off. The reader judges an item's kind against
 //! it, so the block is read from the same file that the sessions read, never copied into the prompt.
 
-use std::path::Path;
+use charliebot_core::repo_root::RepoRoot;
 
 use crate::master_section::master_section;
 
@@ -11,14 +11,20 @@ pub const BLOCK_HEADER: &str = "ACTION BOUNDARIES";
 /// The heading of the Action Boundaries section in the master prompt.
 const SECTION_HEADING: &str = "## Action Boundaries";
 
-/// The block for the probe input: the header, then the Action Boundaries section of the master prompt under `repo`.
-pub fn action_boundaries_block(repo: &Path) -> anyhow::Result<String> {
+/// The block for the probe input: the header, then the Action Boundaries section of the master prompt of `repo`.
+pub fn action_boundaries_block(repo: &RepoRoot) -> anyhow::Result<String> {
   Ok(format!("{BLOCK_HEADER}\n{}", master_section(repo, SECTION_HEADING)?))
 }
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use super::*;
+
+  fn repo_root_at(path: &Path) -> RepoRoot {
+    RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
+  }
 
   #[test]
   fn the_block_is_the_section_up_to_the_next_heading() {
@@ -30,7 +36,7 @@ mod tests {
     )
     .expect("the master prompt");
 
-    let block = action_boundaries_block(repo.path()).expect("the block");
+    let block = action_boundaries_block(&repo_root_at(repo.path())).expect("the block");
 
     assert_eq!(block, "ACTION BOUNDARIES\n## Action Boundaries\nWait for a take off.\n- deleting data.");
   }

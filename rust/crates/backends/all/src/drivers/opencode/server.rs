@@ -18,11 +18,10 @@ use charliebot_core::config::{BackendOption, sessions_dir_in};
 use charliebot_core::home;
 use charliebot_core::paths;
 use charliebot_core::proc_status;
-use charliebot_core::repo_root::REPO_ROOT_ENV;
+use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_core::run_token::{RUN_TOKEN_ENV, SESSION_ID_ENV};
 use charliebot_services::backend::Env;
 use charliebot_services::pages::package_directory;
-use charliebot_services::served_tree::served_root;
 use futures_util::StreamExt;
 use memchr::memchr;
 use nix::sys::signal::Signal;
@@ -86,11 +85,12 @@ impl OpenCodeHost {
     let root = PathBuf::from(home_dir);
     let binary = root.join(".opencode").join("bin").join("opencode");
     let profile_home = home::charliebot_home_dir().map_err(anyhow::Error::new)?;
-    let repo_root = std::env::var_os(REPO_ROOT_ENV)
-      .map(PathBuf::from)
-      .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
-    let web_root = served_root(&repo_root)
-      .context("the served web root must resolve for the opencode backend")?;
+    let repo_root = std::env::var_os(REPO_ROOT_ENV).unwrap_or_else(|| {
+      PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..").into_os_string()
+    });
+    let web_root = RepoRoot::new(Some(repo_root))
+      .context("the served web root must resolve for the opencode backend")?
+      .served_root("web");
     Ok(Self {
       program: OpenCodeProgram { program: binary.clone(), args: Vec::new(), display: binary },
       web_root,

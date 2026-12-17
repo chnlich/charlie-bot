@@ -640,7 +640,7 @@ impl CronScheduler {
     now: DateTime<Utc>,
   ) -> anyhow::Result<TaskRunResult> {
     let repo_root = Arc::clone(&self.features.services.repo_root);
-    match session_input::trigger_text(repo_root.path(), task) {
+    match session_input::trigger_text(&repo_root, task) {
       Ok(text) => {
         let dispatcher = &self.tasks.dispatch;
         dispatcher

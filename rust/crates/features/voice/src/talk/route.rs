@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::languages;
-use super::live;
+use super::live::{self, OpenedSession};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 
 #[derive(Deserialize)]
@@ -42,7 +42,7 @@ pub(crate) async fn create_session(
 async fn open(
   features: &FeatureContext,
   request: TalkRequest,
-) -> Result<live::OpenedSession, (StatusCode, String)> {
+) -> Result<OpenedSession, (StatusCode, String)> {
   let cfg = features
     .config
     .get()

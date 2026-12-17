@@ -1,17 +1,21 @@
 //! The resume guard: the ids the sessions still resume. A session's `cc_session_id` and each of its run records'
 //! `native_session_id` name a transcript that the session continues, so a transcript path that names one is kept. A
-//! record that cannot be read fails the whole run, so no transcript is selected from a partial list.
+//! record that cannot be read fails the whole run, so no transcript is selected from a partial list. A session or run
+//! directory that the load lists and then finds gone fails the run too: its records may have been read from a tree
+//! that was changing under the load.
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_store::layout;
-use charliebot_store::metadata::{CC_SESSION_ID_FIELD, MetadataReadError, read_metadata_object};
+use charliebot_store::metadata::{CC_SESSION_ID_FIELD, read_metadata_object};
 use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
 use serde_json::{Map, Value};
+
+use super::observed;
 
 /// The length of a UUID as its text form, the id a codex rollout file name ends in.
 const UUID_LEN: usize = 36;
@@ -21,7 +25,8 @@ const TRANSCRIPT_SUFFIXES: [&str; 3] = [".jsonl", ".json", ".d"];
 /// The ids the sessions under `sessions` resume, each with the record file that names it: a session's `cc_session_id`
 /// names its metadata file, and a run record's `native_session_id` names the run's record file. The first record that
 /// names an id is the one kept. A session or run without a record names nothing; a missing sessions directory, a record
-/// that is not a JSON object or a run record that does not decode is an error.
+/// that is not a JSON object or a run record that does not decode is an error, and so is a listed session or run
+/// directory that is gone when the load is done with it.
 pub(super) fn load(sessions: &Path) -> Result<HashMap<String, PathBuf>> {
   let mut ids = HashMap::new();
   for session in directories(sessions)
@@ -35,19 +40,14 @@ pub(super) fn load(sessions: &Path) -> Result<HashMap<String, PathBuf>> {
     }
     for run in run_directories(&layout::runs_dir(&session))? {
       let record_path = run.join(RUN_METADATA_NAME);
-      match read_run_record_file(&record_path) {
-        Ok(record) => {
-          if let Some(id) = record.native_session_id.filter(|id| !id.is_empty()) {
-            ids.entry(id).or_insert_with(|| record_path.clone());
-          }
-        }
-        Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-          return Err(error)
-            .with_context(|| format!("reading run record {}", record_path.display()));
-        }
+      if let Some(record) = observed::read_if_present(&record_path, read_run_record_file)?
+        && let Some(id) = record.native_session_id.filter(|id| !id.is_empty())
+      {
+        ids.entry(id).or_insert_with(|| record_path.clone());
       }
+      observed::require(&run)?;
     }
+    observed::require(&session)?;
   }
   Ok(ids)
 }
@@ -76,13 +76,10 @@ fn trailing_id(stem: &str) -> Option<&str> {
 
 /// The metadata object of the session at `path`, or `None` when the session has no metadata file.
 fn session_object(path: &Path) -> Result<Option<Map<String, Value>>> {
-  match read_metadata_object(path) {
-    Ok(Some(object)) => Ok(Some(object)),
-    Ok(None) => bail!("session metadata {} is not a JSON object", path.display()),
-    Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => {
-      Err(error).with_context(|| format!("reading session metadata {}", path.display()))
-    }
+  match observed::read_if_present(path, read_metadata_object)? {
+    None => Ok(None),
+    Some(None) => bail!("session metadata {} is not a JSON object", path.display()),
+    Some(Some(object)) => Ok(Some(object)),
   }
 }
 
@@ -110,9 +107,8 @@ fn directories(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// The run directories of a session. A session without any run has no runs directory.
 fn run_directories(runs: &Path) -> Result<Vec<PathBuf>> {
-  match directories(runs) {
-    Ok(found) => Ok(found),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-    Err(error) => Err(error).with_context(|| format!("reading runs directory {}", runs.display())),
+  if !observed::present(runs)? {
+    return Ok(Vec::new());
   }
+  directories(runs).with_context(|| format!("reading runs directory {}", runs.display()))
 }

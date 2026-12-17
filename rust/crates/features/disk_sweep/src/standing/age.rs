@@ -29,8 +29,10 @@ pub(crate) struct TreeScan {
 }
 
 impl TreeScan {
-  /// Walks the tree at `path`, or returns `None` when its root vanished before the walk reached it. An entry that
-  /// vanishes during the walk is gone and contributes nothing. Any other read failure is an error for the whole run.
+  /// Walks the tree at `path`, or returns `None` when the tree changed under the walk: its root vanished before
+  /// the walk reached it, or an entry vanished after the walk listed it. A tree whose entry vanishes has no settled
+  /// age, since the vanished entry may be the newest, so no caller may select it in that run. Any other read failure
+  /// is an error for the whole run.
   pub(crate) fn of(path: &Path) -> Result<Option<Self>> {
     let mut newest: Option<i128> = None;
     let mut has_socket = false;
@@ -39,14 +41,16 @@ impl TreeScan {
     for entry in WalkDir::new(path) {
       let entry = match entry {
         Ok(entry) => entry,
-        Err(error) if error.io_error().is_some_and(is_gone) => continue,
+        Err(error) if error.io_error().is_some_and(is_gone) => return Ok(None),
         Err(error) => {
           return Err(error).with_context(|| format!("walking {}", path.display()));
         }
       };
+      #[cfg(test)]
+      vanish_if_armed(entry.path());
       let metadata = match entry.metadata() {
         Ok(metadata) => metadata,
-        Err(error) if error.io_error().is_some_and(is_gone) => continue,
+        Err(error) if error.io_error().is_some_and(is_gone) => return Ok(None),
         Err(error) => {
           return Err(error).with_context(|| format!("inspecting {}", entry.path().display()));
         }
@@ -67,6 +71,31 @@ impl TreeScan {
   pub(crate) fn has_ipc_entry(&self) -> bool {
     self.has_socket || self.has_fifo
   }
+}
+
+#[cfg(test)]
+thread_local! {
+  /// The path a test armed to vanish: the listing or read that reaches it removes it before inspecting it, so the entry
+  /// vanishes after the look, as git maintenance can make it.
+  pub(crate) static VANISH_WHEN_LISTED: std::cell::RefCell<Option<std::path::PathBuf>> =
+    const { std::cell::RefCell::new(None) };
+}
+
+/// Removes the entry at `path` when a test armed it, a directory with its contents, and disarms it with the removal.
+#[cfg(test)]
+pub(super) fn vanish_if_armed(path: &Path) {
+  VANISH_WHEN_LISTED.with(|armed| {
+    let armed_here = armed.borrow().as_deref() == Some(path);
+    if armed_here {
+      armed.borrow_mut().take();
+      let is_dir = std::fs::symlink_metadata(path).expect("reading the armed entry").is_dir();
+      if is_dir {
+        std::fs::remove_dir_all(path).expect("removing the armed directory");
+      } else {
+        std::fs::remove_file(path).expect("removing the armed entry");
+      }
+    }
+  });
 }
 
 /// Whether a tree whose newest entry changed at `newest_nanos` has been unchanged for longer than `hours` at `now`.

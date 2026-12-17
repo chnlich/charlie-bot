@@ -209,10 +209,10 @@ fn unit_members(
 }
 
 /// The candidates of one unit, or `None` when the unit is kept: a member is a symbolic link or holds a socket or named
-/// pipe, a member names a resume id, a record names a member, or the unit changed within the age line. A unit that a
-/// resume id or a record names adds each member to `kept`, with the record that names it. Every member must resolve
-/// inside the root, or the run fails.
-fn admit(
+/// pipe, a member vanished or changed under its scan, a member names a resume id, a record names a member, or the unit
+/// changed within the age line. A unit that a resume id or a record names adds each member to `kept`, with the record
+/// that names it. Every member must resolve inside the root, or the run fails.
+pub(super) fn admit(
   real_root: &Path,
   members: &[PathBuf],
   protected: &[PathBuf],
@@ -234,15 +234,17 @@ fn admit(
   for own in owns {
     let metadata = match fs::symlink_metadata(&own) {
       Ok(metadata) => metadata,
-      Err(error) if age::is_gone(&error) => continue,
+      // A member that vanished after the listing has no settled age, so the unit stays.
+      Err(error) if age::is_gone(&error) => return Ok(None),
       Err(error) => return Err(error).with_context(|| format!("inspecting {}", own.display())),
     };
     // A symbolic link inside its root is not a tree the class owns, so the unit stays.
     if metadata.file_type().is_symlink() {
       return Ok(None);
     }
+    // A member that changed under its scan has no settled age, so the unit stays.
     let Some(scan) = TreeScan::of(&own)? else {
-      continue;
+      return Ok(None);
     };
     if scan.has_ipc_entry() {
       return Ok(None);

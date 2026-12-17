@@ -564,6 +564,14 @@ fn test_a_pkg_cache_unit_with_a_second_link_is_kept_and_environments_are_untouch
 }
 
 #[test]
+fn test_a_clone_whose_git_dir_is_gone_when_checked_is_kept() {
+  // Git is never run in a directory without its own `.git`: it would read an enclosing repository instead.
+  let (_base, root) = temp_root();
+  let repo = make_tree(&root.join("clone"));
+  assert!(!super::rebuildable::clean_clone(&repo).unwrap());
+}
+
+#[test]
 fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases() {
   let (base, logs) = temp_root();
   let releases = base.path().join("releases");
@@ -624,6 +632,58 @@ fn test_release_logs_fails_the_run_without_a_current_link_or_a_releases_root() {
   assert!(format!("{error:#}").contains("resolving"), "{error:#}");
   let error = select(&config(&base.path().join("absent")), fixed_inputs()).unwrap_err();
   assert!(format!("{error:#}").contains("resolving"), "{error:#}");
+}
+
+#[test]
+fn test_a_release_that_vanishes_after_the_listing_fails_the_run_and_moves_no_rollback() {
+  let (base, logs) = temp_root();
+  let releases = base.path().join("releases");
+  for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-oldest", 20)] {
+    let release = releases.join(name);
+    fs::create_dir_all(&release).unwrap();
+    set_mtime(&release, days_before_now(days));
+  }
+  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
+  set_tree_mtime(&make_tree(&logs.join("sha-rollback-stamp")), days_before_now(11));
+  let config = section(json!({"release_logs": {
+    "roots": [logs.to_str().unwrap()],
+    "unchanged_hours": 72,
+    "keep_newest": 0,
+    "releases_dir": releases.to_str().unwrap(),
+  }}));
+  // With the release listed, `sha-rollback` is the rollback and its log stays. Were the vanished release left out, the
+  // rollback would move to `sha-oldest` and `sha-rollback-stamp` would be selected.
+  super::age::VANISH_WHEN_LISTED
+    .with(|armed| *armed.borrow_mut() = Some(releases.join("sha-rollback")));
+  let error = select(&config, fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("vanished after the listing"), "{error:#}");
+  assert!(!releases.join("sha-rollback").exists(), "the listing did not reach the release");
+}
+
+#[test]
+fn test_a_current_release_that_vanishes_before_the_listing_fails_the_run_and_moves_no_rollback() {
+  let (base, logs) = temp_root();
+  let releases = base.path().join("releases");
+  for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-oldest", 20)] {
+    let release = releases.join(name);
+    fs::create_dir_all(&release).unwrap();
+    set_mtime(&release, days_before_now(days));
+  }
+  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
+  set_tree_mtime(&make_tree(&logs.join("sha-rollback-stamp")), days_before_now(11));
+  let config = section(json!({"release_logs": {
+    "roots": [logs.to_str().unwrap()],
+    "unchanged_hours": 72,
+    "keep_newest": 0,
+    "releases_dir": releases.to_str().unwrap(),
+  }}));
+  // The current release vanishes after `current` resolves to it and before the listing. The listing then has no
+  // current release, so the rollback would be none and `sha-rollback-stamp` would be selected. The run must fail.
+  let current = releases.join("sha-current").canonicalize().unwrap();
+  super::age::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(current));
+  let error = select(&config, fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("vanished while the sweep read"), "{error:#}");
+  assert!(!releases.join("sha-current").exists(), "the hook did not reach the current release");
 }
 
 #[test]
@@ -843,11 +903,13 @@ fn release_retention_keeps_home_protected_for_noncanonical_log_roots() {
   );
 }
 
-/// Runs git in `dir` under a fixed identity, and fails the test when git fails.
+/// Runs git in `dir` under a fixed identity, and fails the test when git fails. Auto maintenance and auto gc are off:
+/// git 2.47 and later detach `git maintenance run --auto` after a commit, and the detached process holds
+/// `objects/maintenance.lock` until it finishes, so a test that ages the clone can list the lock and then lose it.
 fn git(dir: &Path, arguments: &[&str]) {
   let status = Command::new("git")
     .args(["-c", "user.name=disk-sweep-test", "-c", "user.email=disk-sweep-test@example.invalid"])
-    .args(["-c", "commit.gpgSign=false"])
+    .args(["-c", "commit.gpgSign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"])
     .args(arguments)
     .current_dir(dir)
     .status()
@@ -1686,6 +1748,68 @@ fn test_an_unreadable_trigger_cron_file_or_host_config_fails_the_run() {
   }
 }
 
+/// The path a test arms to vanish, given the profile home.
+type Vanishing = fn(&Path) -> PathBuf;
+
+#[test]
+fn test_a_record_or_session_that_vanishes_after_the_load_looks_at_it_fails_the_run() {
+  let arms: [(&str, Vanishing); 3] = [
+    ("the session record", |home: &Path| home.join("sessions/sid/metadata.json")),
+    ("the run record", |home: &Path| home.join("sessions/sid/data/runs/run1/metadata.json")),
+    ("the run directory", |home: &Path| home.join("sessions/sid/data/runs/run1")),
+  ];
+  for (name, vanishing) in arms {
+    let (base, root) = temp_root();
+    let (rollout, config) = record_fixture(base.path(), &root);
+    let home = base.path().join("home");
+    let selections = select(&config, inputs_at(&home)).unwrap();
+    assert_eq!(
+      candidate_paths(&selections, ClassName::Transcripts),
+      vec![rollout],
+      "{name}: intact fixture"
+    );
+
+    super::age::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(vanishing(&home)));
+    assert!(select(&config, inputs_at(&home)).is_err(), "{name} fails the run");
+  }
+}
+
+#[test]
+fn test_a_host_config_that_vanishes_after_the_load_looks_at_it_fails_the_run() {
+  let (base, root) = temp_root();
+  let candidate = make_tree(&root.join("old"));
+  set_tree_mtime(&candidate, days_before_now(5));
+  let config = section_for("scripts_dirs", &[&root], 72);
+  let home = base.path().join("home");
+  fs::create_dir_all(home.join("sessions")).unwrap();
+  let host_config = home.join("config.yaml");
+  fs::write(&host_config, "key: value\n").unwrap();
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![candidate]);
+
+  super::age::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(host_config));
+  assert!(select(&config, inputs_at(&home)).is_err(), "a vanished host config fails the run");
+}
+
+#[test]
+fn test_a_unit_directory_that_vanishes_after_the_load_looks_at_it_fails_the_run() {
+  let (base, root) = temp_root();
+  let candidate = make_tree(&root.join("old"));
+  set_tree_mtime(&candidate, days_before_now(5));
+  let config = section_for("scripts_dirs", &[&root], 72);
+  let home = base.path().join("home");
+  let user = base.path().join("user");
+  let etc = base.path().join("etc");
+  let units = user.join(".config/systemd/user");
+  fs::create_dir_all(&units).unwrap();
+  fs::write(units.join("ok.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
+  select(&config, host_inputs(&home, &user, &etc, NO_CRONTAB.to_string())).unwrap();
+
+  super::age::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(units));
+  let inputs = host_inputs(&home, &user, &etc, NO_CRONTAB.to_string());
+  assert!(select(&config, inputs).is_err(), "a unit directory that vanishes fails the run");
+}
+
 #[test]
 fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_is_selected() {
   let (base, root) = temp_root();
@@ -1801,6 +1925,50 @@ fn test_a_directory_without_its_transcript_file_is_not_selected() {
   let config = transcripts_section(&[root.join(".claude*").join("projects"), charlie]);
   let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
   assert_eq!(candidate_paths(&selections, ClassName::Transcripts), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn test_a_transcript_unit_whose_recent_member_vanishes_mid_scan_is_kept_whole() {
+  let (base, root) = temp_root();
+  let cwd = root.join(".claude-work").join("projects").join("-work");
+  // The sidecar is old and the transcript is recent. The walk lists the transcript and then loses it, so the transcript
+  // has no settled age; the old sidecar alone would make the unit selectable.
+  let (transcript, _sidecar) = claude_transcript(&cwd, "session", 10);
+  set_mtime(&transcript, days_before_now(1));
+  super::age::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(transcript.clone()));
+
+  let config = transcripts_section(&[root.join(".claude*").join("projects")]);
+  let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
+  assert!(!transcript.exists(), "the scan did not list the transcript before it vanished");
+  assert_eq!(candidate_paths(&selections, ClassName::Transcripts), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn test_a_transcript_unit_whose_member_vanishes_after_listing_is_kept_whole() {
+  let (base, root) = temp_root();
+  let projects = root.join(".claude-work").join("projects");
+  let cwd = projects.join("-work");
+  let (transcript, sidecar) = claude_transcript(&cwd, "session", 10);
+  // The unit lists both members, then the transcript vanishes before the unit is admitted. The old sidecar alone is
+  // old enough to select, so the unit must stay whole.
+  fs::remove_file(&transcript).unwrap();
+  let inputs = inputs_at(&base.path().join("home"));
+  let records = super::guard_records::GuardRecords::load(&inputs).unwrap();
+  let mut kept = Vec::new();
+  let unit = super::transcripts::admit(
+    &charliebot_core::paths::realpath(&projects),
+    &[transcript, sidecar],
+    &[],
+    168,
+    &inputs,
+    &records,
+    &mut kept,
+  )
+  .unwrap();
+  assert!(
+    unit.is_none(),
+    "a unit whose member vanished is kept whole, not selected by its sidecar alone"
+  );
 }
 
 #[test]

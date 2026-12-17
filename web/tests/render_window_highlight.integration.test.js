@@ -203,8 +203,9 @@ test('a window closed before the library loads keeps its content when the librar
     await page.evaluate('closeTextModal()');
     const shown = await page.evaluate(WINDOW_CONTENT);
     fixture.release();
+    // The page's flush runs a frame after the library's load callback, and the window's late-load callback runs inside
+    // that load callback. So the page's highlight shows the window's callback has already run.
     const pageHighlighted = await holds(page, `${PAGE_KEYWORDS} > 0`);
-    await sleep(300);
     const reading = {
       case: 'window closed before the library loads',
       window_open: await page.evaluate(WINDOW_OPEN),

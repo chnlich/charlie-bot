@@ -1359,7 +1359,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         host_boot,
       );
       if alive() && silence_error.is_none() {
-        charliebot_agents::transport::kill::kill_group_escalating(pid, alive).await;
+        charliebot_agents::transport::kill::kill_owned_group_escalating(pid, &item.cfg.charliebot_home, alive).await;
       }
     }
     tracing::warn!(
@@ -1415,7 +1415,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         if !stopped_after_turn.load(Ordering::Acquire) {
           tracing::warn!(target: "charliebot_tasks", session = %metadata.id, pid, "master_cc_resumed_run_hung_after_result");
         }
-        charliebot_agents::transport::kill::kill_group_escalating(pid, alive).await;
+        charliebot_agents::transport::kill::kill_owned_group_escalating(pid, &item.cfg.charliebot_home, alive).await;
       }
     }
     // The survivor's exit is in hand, so the launch loop may relay it. The relay watch observes the events the follow

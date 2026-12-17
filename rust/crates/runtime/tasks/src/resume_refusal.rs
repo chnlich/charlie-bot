@@ -38,7 +38,8 @@ impl TaskExecutionAdapter {
       && is_alive()
     {
       let identity = ProcessIdentity { pid, pid_start: run.pid_start.clone() };
-      kill::kill_group_escalating_for_identity(&identity, || is_alive())
+      let home = self.features.config.get()?.charliebot_home.clone();
+      kill::kill_owned_group_escalating_for_identity(&identity, &home, || is_alive())
         .await
         .with_context(|| format!("ending the live process of refused run {} before it closes", run.id))?;
     }

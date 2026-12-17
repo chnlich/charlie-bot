@@ -1,6 +1,7 @@
 //! Shared names and cleanup for per-session process cgroups.
 
 use crate::logging::AGENTS_LOG_TARGET;
+use crate::process_home::{self, ExecWindow};
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs;
@@ -198,15 +199,29 @@ pub fn session_cgroup_path(base_dir: &Path, session_id: &str) -> PathBuf {
 /// End every browser process in the session's cgroups and return how many were SIGKILLed; other processes in the
 /// cgroup stay. The sweep waits at most [`SESSION_BROWSER_EXIT_WAIT`] for the killed pids to leave `cgroup.procs`,
 /// and logs `session_browsers_ended` with the count.
-pub fn end_session_browsers(base_dir: &Path, session_id: &str) -> usize {
-  end_session_browsers_with_wait(base_dir, session_id, SESSION_BROWSER_EXIT_WAIT)
+pub fn end_session_browsers(base_dir: &Path, session_id: &str, home: &Path) -> usize {
+  end_session_browsers_with_wait(base_dir, session_id, home, SESSION_BROWSER_EXIT_WAIT)
 }
 
-fn end_session_browsers_with_wait(base_dir: &Path, session_id: &str, wait: Duration) -> usize {
+fn end_session_browsers_with_wait(
+  base_dir: &Path,
+  session_id: &str,
+  home: &Path,
+  wait: Duration,
+) -> usize {
   let mut killed = Vec::new();
+  let window = ExecWindow::open();
   for pid in session_procs(base_dir, session_id) {
     if killed.contains(&pid) || !is_browser_process(pid) {
       continue;
+    }
+    match process_home::may_signal_within(pid, home, "end_session_browsers", &window) {
+      Ok(true) => {}
+      Ok(false) => continue,
+      Err(error) => {
+        tracing::warn!(target: AGENTS_LOG_TARGET, session_id, pid, error = %error, "session_browser_owner_unreadable");
+        continue;
+      }
     }
     match signal_process(pid, Signal::SIGKILL) {
       Ok(()) => killed.push(pid),
@@ -283,27 +298,54 @@ fn has_exited(pid: u32) -> bool {
 /// grace, then read the cgroups back. Returns how many processes the stop signalled, and logs
 /// `session_processes_ended` with that count. A cgroup that still lists a process is an error naming the cgroup and
 /// the pids left; it is logged as `session_processes_retained`.
-pub fn end_session_processes(base_dir: &Path, session_id: &str) -> io::Result<usize> {
+pub fn end_session_processes(base_dir: &Path, session_id: &str, home: &Path) -> io::Result<usize> {
   end_session_processes_with(
     base_dir,
     session_id,
     SESSION_PROCESS_TERM_GRACE,
     SESSION_PROCESS_KILL_WAIT,
     signal_process,
+    |pid, window| process_home::may_signal_within(pid, home, "end_session_processes", window),
   )
 }
 
+/// `owner` answers whether the server may signal a listed pid; a pid it refuses stays running and is left out of the
+/// read-back, so a process of another home does not fail the stop.
 fn end_session_processes_with(
   base_dir: &Path,
   session_id: &str,
   grace: Duration,
   kill_wait: Duration,
   send: impl Fn(u32, Signal) -> io::Result<()>,
+  owner: impl Fn(u32, &ExecWindow) -> io::Result<bool>,
 ) -> io::Result<usize> {
-  let mut ended = BTreeSet::new();
-  signal_listed_until_empty(base_dir, session_id, Signal::SIGTERM, grace, &send, &mut ended)?;
-  signal_listed_until_empty(base_dir, session_id, Signal::SIGKILL, kill_wait, &send, &mut ended)?;
-  let left = listed_session_procs(base_dir, session_id)?;
+  let mut sweep = SessionSweep::default();
+  signal_listed_until_empty(
+    base_dir,
+    session_id,
+    Signal::SIGTERM,
+    grace,
+    &send,
+    &owner,
+    &mut sweep,
+  )?;
+  signal_listed_until_empty(
+    base_dir,
+    session_id,
+    Signal::SIGKILL,
+    kill_wait,
+    &send,
+    &owner,
+    &mut sweep,
+  )?;
+  let ended = sweep.ended;
+  let left: Vec<(PathBuf, Vec<u32>)> = listed_session_procs(base_dir, session_id)?
+    .into_iter()
+    .map(|(dir, pids)| {
+      (dir, pids.into_iter().filter(|pid| !sweep.refused.contains(pid)).collect::<Vec<u32>>())
+    })
+    .filter(|(_, pids)| !pids.is_empty())
+    .collect();
   if !left.is_empty() {
     let listed: Vec<String> =
       left.iter().map(|(dir, pids)| format!("{} lists pids {pids:?}", dir.display())).collect();
@@ -318,22 +360,35 @@ fn end_session_processes_with(
   Ok(ended.len())
 }
 
+/// What one stop of a session's cgroups signalled, and what it left running because another home owns it.
+#[derive(Default)]
+struct SessionSweep {
+  ended: BTreeSet<u32>,
+  refused: BTreeSet<u32>,
+}
+
 /// Send `signal` once to each process the session's cgroups list, and poll until no cgroup lists one or `wait` has
-/// passed. A process that joins a cgroup during the wait is signalled too. A failed signal is logged; the process
-/// stays listed, so the read-back in [`end_session_processes_with`] reports it.
+/// passed. A process that joins a cgroup during the wait is signalled too. A process that `owner` refuses is recorded
+/// in `sweep.refused` and never signalled. A failed signal is logged; the process stays listed, so the read-back in
+/// [`end_session_processes_with`] reports it.
 fn signal_listed_until_empty(
   base_dir: &Path,
   session_id: &str,
   signal: Signal,
   wait: Duration,
   send: &impl Fn(u32, Signal) -> io::Result<()>,
-  ended: &mut BTreeSet<u32>,
+  owner: &impl Fn(u32, &ExecWindow) -> io::Result<bool>,
+  sweep: &mut SessionSweep,
 ) -> io::Result<()> {
   let deadline = Instant::now() + wait;
+  let window = ExecWindow::open();
   let mut sent = BTreeSet::new();
   loop {
-    let listed: Vec<u32> =
-      listed_session_procs(base_dir, session_id)?.into_iter().flat_map(|(_, pids)| pids).collect();
+    let listed: Vec<u32> = listed_session_procs(base_dir, session_id)?
+      .into_iter()
+      .flat_map(|(_, pids)| pids)
+      .filter(|pid| !sweep.refused.contains(pid))
+      .collect();
     if listed.is_empty() {
       return Ok(());
     }
@@ -341,9 +396,20 @@ fn signal_listed_until_empty(
       if !sent.insert(pid) {
         continue;
       }
+      match owner(pid, &window) {
+        Ok(true) => {}
+        Ok(false) => {
+          sweep.refused.insert(pid);
+          continue;
+        }
+        Err(error) => {
+          tracing::warn!(target: AGENTS_LOG_TARGET, session_id, pid, error = %error, "session_process_owner_unreadable");
+          continue;
+        }
+      }
       match send(pid, signal) {
         Ok(()) => {
-          ended.insert(pid);
+          sweep.ended.insert(pid);
         }
         Err(error) => {
           tracing::warn!(target: AGENTS_LOG_TARGET, session_id, pid, error = %error, "session_process_signal_failed")
@@ -412,7 +478,7 @@ mod tests {
 
   /// A running copy of the system sleep binary named `name`, whose `/proc/<pid>/exe` file name is `name`. The copy
   /// needs no real cgroup: the sweep reads the fake tree's `cgroup.procs` and the process's `exe` link.
-  fn sleep_stub(directory: &Path, name: &str) -> (Child, PathBuf) {
+  fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (Child, PathBuf) {
     let source = ["/bin/sleep", "/usr/bin/sleep"]
       .iter()
       .find(|path| Path::new(path).is_file())
@@ -420,7 +486,9 @@ mod tests {
       .to_owned();
     let binary = directory.join(name);
     charliebot_shell_harness::copy_file(Path::new(source), &binary);
-    let child = charliebot_shell_harness::spawn(Command::new(&binary).arg("300"));
+    let child = charliebot_shell_harness::spawn(
+      Command::new(&binary).arg("300").env(crate::home::CHARLIEBOT_HOME_ENV, home),
+    );
     (child, binary)
   }
 
@@ -432,12 +500,17 @@ mod tests {
     let slice = agents_slice_dir(&base);
     let cgroup = session_cgroup_path(&slice, "synthetic-session");
     fs::create_dir_all(&cgroup).unwrap();
-    let (mut browser, _) = sleep_stub(directory.path(), "chrome");
-    let (mut bystander, _) = sleep_stub(directory.path(), "sleeper");
+    let (mut browser, _) = sleep_stub(directory.path(), "chrome", directory.path());
+    let (mut bystander, _) = sleep_stub(directory.path(), "sleeper", directory.path());
     fs::write(cgroup.join("cgroup.procs"), format!("{}\n{}\n", browser.id(), bystander.id()))
       .unwrap();
 
-    let ended = end_session_browsers_with_wait(&base, "synthetic-session", Duration::from_secs(2));
+    let ended = end_session_browsers_with_wait(
+      &base,
+      "synthetic-session",
+      directory.path(),
+      Duration::from_secs(2),
+    );
 
     assert_eq!(ended, 1);
     assert!(browser.try_wait().unwrap().is_some(), "the chrome stub ended");
@@ -450,8 +523,8 @@ mod tests {
   #[test]
   fn the_sweep_recognizes_a_browser_whose_binary_the_kernel_marks_deleted() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut browser, binary) = sleep_stub(directory.path(), "chrome");
-    let (mut bystander, _) = sleep_stub(directory.path(), "sleeper");
+    let (mut browser, binary) = sleep_stub(directory.path(), "chrome", directory.path());
+    let (mut bystander, _) = sleep_stub(directory.path(), "sleeper", directory.path());
     fs::remove_file(&binary).expect("the running binary unlinks");
 
     assert!(is_browser_process(browser.id()), "the deleted binary's exe link still names chrome");
@@ -557,13 +630,44 @@ mod tests {
 
   #[ignore = "integration"]
   #[test]
+  fn the_stop_leaves_a_process_of_another_home_running() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().join("cgroup-base");
+    let target = fake_session_cgroup(&base, "synthetic-session");
+    let server_home = directory.path().join("server-home");
+    let foreign_home = directory.path().join("foreign-home");
+    let (mut own, _) = sleep_stub(directory.path(), "own", &server_home);
+    let (mut foreign, _) = sleep_stub(directory.path(), "foreign", &foreign_home);
+    let procs = target.join(PROCS_FILE_NAME);
+    fs::write(&procs, format!("{}\n{}\n", own.id(), foreign.id())).unwrap();
+
+    let ended = end_session_processes_with(
+      &base,
+      "synthetic-session",
+      Duration::from_secs(2),
+      Duration::from_secs(2),
+      kernel_like_send(procs.clone()),
+      |pid, window| process_home::may_signal_within(pid, &server_home, "test", window),
+    )
+    .unwrap();
+
+    assert_eq!(ended, 1, "only the server's own process is ended");
+    assert!(own.wait().unwrap().code().is_none(), "the own process was signalled");
+    assert!(foreign.try_wait().unwrap().is_none(), "the foreign process stays running");
+    assert_eq!(fs::read_to_string(&procs).unwrap().trim(), foreign.id().to_string());
+    foreign.kill().unwrap();
+    foreign.wait().unwrap();
+  }
+
+  #[ignore = "integration"]
+  #[test]
   fn the_stop_ends_the_session_processes_and_leaves_a_sibling_session() {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().join("cgroup-base");
     let target = fake_session_cgroup(&base, "synthetic-session");
     let sibling = fake_session_cgroup(&base, "sibling-session");
-    let (mut worker_process, _) = sleep_stub(directory.path(), "sleeper");
-    let (mut sibling_process, _) = sleep_stub(directory.path(), "sibling");
+    let (mut worker_process, _) = sleep_stub(directory.path(), "sleeper", directory.path());
+    let (mut sibling_process, _) = sleep_stub(directory.path(), "sibling", directory.path());
     fs::write(target.join(PROCS_FILE_NAME), format!("{}\n", worker_process.id())).unwrap();
     fs::write(sibling.join(PROCS_FILE_NAME), format!("{}\n", sibling_process.id())).unwrap();
 
@@ -573,6 +677,7 @@ mod tests {
       Duration::from_secs(2),
       Duration::from_secs(2),
       kernel_like_send(target.join(PROCS_FILE_NAME)),
+      |_, _| Ok(true),
     )
     .unwrap();
 
@@ -603,6 +708,7 @@ mod tests {
       grace,
       Duration::from_secs(2),
       kernel_like_send(cgroup.join(PROCS_FILE_NAME)),
+      |_, _| Ok(true),
     )
     .unwrap();
 
@@ -620,7 +726,7 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().join("cgroup-base");
     let cgroup = fake_session_cgroup(&base, "synthetic-session");
-    let (mut stuck, _) = sleep_stub(directory.path(), "sleeper");
+    let (mut stuck, _) = sleep_stub(directory.path(), "sleeper", directory.path());
     fs::write(cgroup.join(PROCS_FILE_NAME), format!("{}\n", stuck.id())).unwrap();
 
     let error = end_session_processes_with(
@@ -629,6 +735,7 @@ mod tests {
       Duration::from_millis(100),
       Duration::from_millis(100),
       |_: u32, _: Signal| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+      |_, _| Ok(true),
     )
     .unwrap_err();
 
@@ -663,6 +770,7 @@ mod tests {
       Duration::ZERO,
       Duration::ZERO,
       count_signals,
+      |_, _| Ok(true),
     );
     let absent = end_session_processes_with(
       base.path(),
@@ -670,6 +778,7 @@ mod tests {
       Duration::ZERO,
       Duration::ZERO,
       count_signals,
+      |_, _| Ok(true),
     );
 
     assert_eq!(empty.unwrap(), 0);

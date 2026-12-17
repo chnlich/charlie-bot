@@ -3,8 +3,10 @@
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::proc_identity;
 use charliebot_core::proc_identity::PidStatError;
+use charliebot_core::process_home;
 use std::future::Future;
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -48,6 +50,19 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
     }
     Err(error) => {
       tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, error = %error, "kill_pg_failed");
+      false
+    }
+  }
+}
+
+/// Signal a process group named by a record, when the process names the server's `home`; see
+/// [`process_home::may_signal`]. A process that another home owns is left running.
+pub fn kill_owned_process_group(pid: u32, home: &Path, sig: Signal) -> bool {
+  match process_home::may_signal(pid, home, "kill_owned_process_group") {
+    Ok(true) => kill_process_group(pid, sig),
+    Ok(false) => false,
+    Err(error) => {
+      tracing::error!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, error = %error, "kill_owner_unreadable");
       false
     }
   }
@@ -100,6 +115,25 @@ pub fn kill_process_group_for_identity(
   if !process_group_matches_identity(identity)? {
     return Ok(false);
   }
+  signal_identified_group(identity, sig)
+}
+
+/// Signal the pinned process group of a process record, when the process names the server's `home`. The identity is
+/// proved first, then the home; a process another home owns is left running.
+pub fn kill_owned_process_group_for_identity(
+  identity: &ProcessIdentity,
+  home: &Path,
+  sig: Signal,
+) -> anyhow::Result<bool> {
+  if !process_group_matches_identity(identity)?
+    || !process_home::may_signal(identity.pid, home, "kill_owned_process_group_for_identity")?
+  {
+    return Ok(false);
+  }
+  signal_identified_group(identity, sig)
+}
+
+fn signal_identified_group(identity: &ProcessIdentity, sig: Signal) -> anyhow::Result<bool> {
   let group = Pid::from_raw(i32::try_from(identity.pid).expect("process id fits pid_t"));
   match signal::killpg(group, sig) {
     Ok(()) => Ok(true),
@@ -114,12 +148,34 @@ pub fn kill_process_group_for_identity(
   }
 }
 
-/// Escalate TERM to KILL using the same pinned, private process group for both signals.
-pub async fn kill_group_escalating_for_identity(
+/// Whose process a pinned group signal may end: one the server spawned itself, or one a process record names.
+#[derive(Clone, Copy)]
+pub enum GroupOwner<'a> {
+  /// The server spawned the process in this call, so its home is not checked.
+  Spawned,
+  /// The process was named by a record, and it must name this home.
+  Record(&'a Path),
+}
+
+/// Signal the pinned process group of `identity`, checking the home first when `owner` is a record.
+pub fn kill_group_for_owner(
   identity: &ProcessIdentity,
+  owner: GroupOwner<'_>,
+  sig: Signal,
+) -> anyhow::Result<bool> {
+  match owner {
+    GroupOwner::Spawned => kill_process_group_for_identity(identity, sig),
+    GroupOwner::Record(home) => kill_owned_process_group_for_identity(identity, home, sig),
+  }
+}
+
+/// Escalate TERM to KILL on the pinned, private process group of a process record, when the process names `home`.
+pub async fn kill_owned_group_escalating_for_identity(
+  identity: &ProcessIdentity,
+  home: &Path,
   mut is_alive: impl FnMut() -> bool,
 ) -> anyhow::Result<bool> {
-  if !is_alive() || !kill_process_group_for_identity(identity, Signal::SIGTERM)? {
+  if !is_alive() || !kill_owned_process_group_for_identity(identity, home, Signal::SIGTERM)? {
     return Ok(false);
   }
   let deadline = Instant::now() + KILL_ESCALATION_GRACE;
@@ -127,23 +183,24 @@ pub async fn kill_group_escalating_for_identity(
     tokio::time::sleep(KILL_ESCALATION_POLL).await;
   }
   if is_alive() {
-    kill_process_group_for_identity(identity, Signal::SIGKILL)?;
+    kill_owned_process_group_for_identity(identity, home, Signal::SIGKILL)?;
   }
   Ok(true)
 }
 
-/// A SIGTERM followed by escalation only when the caller's liveness proof still holds after five seconds.
-pub async fn kill_group_escalating<F>(pid: u32, mut is_alive: F)
+/// A SIGTERM to a process record's group when it names `home`, followed by escalation only when the caller's liveness
+/// proof still holds after five seconds.
+pub async fn kill_owned_group_escalating<F>(pid: u32, home: &Path, mut is_alive: F)
 where
   F: FnMut() -> bool,
 {
-  kill_process_group(pid, Signal::SIGTERM);
+  kill_owned_process_group(pid, home, Signal::SIGTERM);
   let deadline = Instant::now() + KILL_ESCALATION_GRACE;
   while is_alive() && Instant::now() < deadline {
     tokio::time::sleep(KILL_ESCALATION_POLL).await;
   }
   if is_alive() {
-    kill_process_group(pid, Signal::SIGKILL);
+    kill_owned_process_group(pid, home, Signal::SIGKILL);
   }
 }
 

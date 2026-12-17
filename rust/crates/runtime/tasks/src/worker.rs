@@ -487,7 +487,7 @@ impl Worker {
         let pid = self.thread.lock().expect("thread metadata mutex is not poisoned").pid;
         let pid = pid.context("a failed resumed run has no recorded pid")?;
         if is_alive() {
-          kill::kill_group_escalating(pid, || is_alive()).await;
+          kill::kill_owned_group_escalating(pid, &self.cfg.charliebot_home, || is_alive()).await;
         }
         true
       }
@@ -517,11 +517,11 @@ impl Worker {
       let pid = self.thread.lock().expect("thread metadata mutex is not poisoned").pid;
       let pid = pid.context("a live resumed run has no recorded pid")?;
       if stopped_after_turn.load(Ordering::Acquire) {
-        kill::kill_group_escalating(pid, || is_alive()).await;
+        kill::kill_owned_group_escalating(pid, &self.cfg.charliebot_home, || is_alive()).await;
         None
       } else {
         let diagnostics = capture_process_diagnostics(pid).await;
-        kill::kill_group_escalating(pid, || is_alive()).await;
+        kill::kill_owned_group_escalating(pid, &self.cfg.charliebot_home, || is_alive()).await;
         Some(diagnostics)
       }
     } else {

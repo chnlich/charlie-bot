@@ -183,9 +183,14 @@ pub struct StatFields {
   pub state: char,
   /// Field 4: the parent pid.
   pub parent_pid: u32,
+  /// Field 9: whether the task carries the kernel's `PF_KTHREAD` flag. A kernel thread has no environment.
+  pub kernel_thread: bool,
   /// Field 22: the start tick, which tells a process from an earlier one that held the same pid.
   pub start_tick: u64,
 }
+
+/// The kernel's task flag for a kernel thread, `PF_KTHREAD` in `include/linux/sched.h`.
+const PF_KTHREAD: u64 = 0x0020_0000;
 
 /// Why a stat text does not give its [`StatFields`]. Each message completes a sentence that names the stat file.
 #[derive(Debug)]
@@ -194,6 +199,8 @@ pub enum StatFieldError {
   MissingState,
   MissingParentPid,
   InvalidParentPid(ParseIntError),
+  MissingFlags,
+  InvalidFlags(ParseIntError),
   MissingStartTick,
   InvalidStartTick(ParseIntError),
 }
@@ -207,6 +214,8 @@ impl Display for StatFieldError {
       StatFieldError::MissingState => write!(f, "has no process state"),
       StatFieldError::MissingParentPid => write!(f, "has no parent pid"),
       StatFieldError::InvalidParentPid(error) => write!(f, "has an invalid parent pid: {error}"),
+      StatFieldError::MissingFlags => write!(f, "has no process flags"),
+      StatFieldError::InvalidFlags(error) => write!(f, "has invalid process flags: {error}"),
       StatFieldError::MissingStartTick => write!(f, "has no process start time"),
       StatFieldError::InvalidStartTick(error) => {
         write!(f, "has an invalid process start time: {error}")
@@ -229,12 +238,17 @@ pub fn parse_stat_fields(stat: &str) -> Result<StatFields, StatFieldError> {
     .ok_or(StatFieldError::MissingParentPid)?
     .parse()
     .map_err(StatFieldError::InvalidParentPid)?;
+  let flags: u64 = fields
+    .get(6)
+    .ok_or(StatFieldError::MissingFlags)?
+    .parse()
+    .map_err(StatFieldError::InvalidFlags)?;
   let start_tick: u64 = fields
     .get(19)
     .ok_or(StatFieldError::MissingStartTick)?
     .parse()
     .map_err(StatFieldError::InvalidStartTick)?;
-  Ok(StatFields { state, parent_pid, start_tick })
+  Ok(StatFields { state, parent_pid, kernel_thread: flags & PF_KTHREAD != 0, start_tick })
 }
 
 /// Why [`try_read_pid_stat`] gives no [`ProcessStat`]. Each message names the stat file and the part that failed.
@@ -320,7 +334,22 @@ mod tests {
     let stat =
       "1234 (chrome (renderer) x) S 4321 1234 1234 0 -1 4194560 1 2 3 4 5 6 7 8 9 10 11 12 98765 0";
     let fields = parse_stat_fields(stat).unwrap();
-    assert_eq!(fields, StatFields { state: 'S', parent_pid: 4321, start_tick: 98765 });
+    assert_eq!(
+      fields,
+      StatFields { state: 'S', parent_pid: 4321, kernel_thread: false, start_tick: 98765 }
+    );
+  }
+
+  #[test]
+  fn reads_the_kernel_thread_flag_of_a_kernel_thread_line() {
+    // The line of kthreadd, pid 2, as the kernel writes it: field 9 holds flags 2129984, which include PF_KTHREAD.
+    let stat = "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 161 0 0 20 0 1 0 29 0 0 18446744073709551615 \
+                0 0 0 0 0 0 0 2147483647 0 0 0 0 0 3 0 0 0 0 0 0 0 0 0 0 0 0 0";
+    let fields = parse_stat_fields(stat).unwrap();
+    assert_eq!(
+      fields,
+      StatFields { state: 'S', parent_pid: 0, kernel_thread: true, start_tick: 29 }
+    );
   }
 
   #[test]

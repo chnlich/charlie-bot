@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use charliebot_agents::transport::identity::ProcessIdentity;
+use charliebot_agents::transport::kill::GroupOwner;
 use charliebot_agents::transport::silence::{self, SilenceWatch};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::RuntimeHooks;
@@ -117,7 +118,15 @@ where
   let pid = record.pid.context("a silent resumed manager run has no recorded pid")?;
   let identity = ProcessIdentity { pid, pid_start: record.pid_start.clone() };
   let serve = features.hooks.serve_transport(backend_type);
-  match silence::terminate_silent_turn(&identity, || is_alive() && !is_cancelled(), serve.as_deref()).await {
+  let home = features.config.get()?.charliebot_home.clone();
+  match silence::terminate_silent_turn(
+    &identity,
+    GroupOwner::Record(&home),
+    || is_alive() && !is_cancelled(),
+    serve.as_deref(),
+  )
+  .await
+  {
     Ok(true) => Ok(Some(message)),
     Ok(false) => Ok(None),
     Err(error) => {

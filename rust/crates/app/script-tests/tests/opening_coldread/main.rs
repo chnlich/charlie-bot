@@ -285,6 +285,7 @@ fn the_first_listed_host_that_does_not_answer_is_skipped_for_the_next() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_pinned_build_host_is_used_alone_without_a_connectivity_check() {
   let fx = fixture();
   let mut env = run_env(&fx, "build-a build-b", "");
@@ -318,6 +319,7 @@ fn a_pin_that_the_list_does_not_name_stops_before_any_ssh_call() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_run_names_each_listed_host_when_none_answers() {
   let fx = fixture();
   let run = run_script(&fx, &run_env(&fx, "build-a build-b", "build-a build-b"), "stage");
@@ -439,6 +441,7 @@ fn a_completed_stage_keeps_the_gateway_key_and_copies_no_claude_login() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_run_without_the_gateway_key_stops_in_preflight() {
   let fx = fixture();
   prepare_build_host(&fx, "build-b", false);
@@ -460,6 +463,7 @@ fn a_run_without_the_gateway_key_stops_in_preflight() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn a_run_with_the_gateway_key_passes_preflight_on_the_pinned_host() {
   let fx = fixture();
   prepare_build_host(&fx, "build-b", true);

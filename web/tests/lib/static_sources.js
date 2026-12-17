@@ -79,7 +79,8 @@ const FOR_YOU_RULE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'for_
 // suites that name the module by its old file name load every part in that order, as the single file did.
 const SPLIT_SCRIPTS = {
   'chat/turn-engine.js': ['chat/turn-engine.js', 'chat/turn-engine-window.js', 'chat/turn-engine-api.js'],
-  'markdown-renderer.js': ['markdown-renderer.js', 'markdown-render.js'],
+  // markdown-renderer.js calls cjkEmphasisToken at marked's emStrong, so the CJK emphasis rule runs ahead of it.
+  'markdown-renderer.js': ['cjk-emphasis.js', 'markdown-renderer.js', 'markdown-render.js'],
   'chat/rendering.js': ['chat/rendering.js', 'chat/rendering-messages.js'],
   'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/groups-render.js'],
   'sidebar/session-view.js': [

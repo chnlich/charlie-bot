@@ -26,6 +26,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/chat/turn-engine-api.js",
   "js/chat/turn-engine-window.js",
   "js/chat/worker-summary.js",
+  "js/cjk-emphasis.js",
   "js/config.js",
   "js/file-upload.js",
   "js/hero-value-fit.js",

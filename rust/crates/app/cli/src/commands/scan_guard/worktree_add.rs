@@ -11,6 +11,7 @@
 
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::slice::Iter;
 
 use charliebot_core::config::{ConfigSection, PathsConfig};
 use charliebot_core::config_section::load_section;
@@ -260,7 +261,7 @@ fn git_worktree_add(argv: &[String], dir: &str) -> Result<Option<Target>, String
 }
 
 /// Reads one `git worktree add` option word `arg`, and takes its value from `args` when the option has one.
-fn skip_add_option(arg: &str, args: &mut std::slice::Iter<'_, String>) -> Result<(), String> {
+fn skip_add_option(arg: &str, args: &mut Iter<'_, String>) -> Result<(), String> {
   if let Some(long) = arg.strip_prefix("--") {
     if long == "reason" {
       args.next();

@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use crate::config::{self, ClassName, DiskSweepConfig};
 use crate::freed::{Ledger, TreeInodes};
 use crate::git::WorktreeInspection;
-use crate::process::{Unreadable, UnreadableProcesses};
+use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
 use crate::standing::deadline::Deadline;
 use crate::standing::records::{self, PathOutcome, PathResult};
@@ -238,17 +238,7 @@ impl SweepReport {
   /// One `withheld` row per same-uid process the kernel's access check withheld: its pid, its command name and the errno
   /// of its first denial. Other users' processes are counted in the total line, not named.
   pub fn withheld_lines(&self) -> Vec<String> {
-    self
-      .unreadable
-      .iter()
-      .filter_map(|(pid, reason)| match reason {
-        Unreadable::Withheld { comm, errno } => {
-          let comm = comm.replace(['\t', '\r', '\n'], " ");
-          Some(format!("withheld\t{pid}\t{comm}\t{errno}"))
-        }
-        Unreadable::OtherUser => None,
-      })
-      .collect()
+    process::withheld_lines(&self.unreadable)
   }
 
   /// The paths whose delete failed, each as `path: reason`.

@@ -13,3 +13,4 @@ pub mod standing;
 pub mod sweep;
 
 pub use entry::register;
+pub use process::{UnreadableProcesses, withheld_lines};

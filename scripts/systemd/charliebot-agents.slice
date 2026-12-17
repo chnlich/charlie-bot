@@ -6,15 +6,20 @@ Description=CharlieBot agent processes
 # its largest process while the server, outside it, keeps answering. Swap stays off so a full share
 # never pushes the host into swap. A session's own 12 GiB cgroup stays inside this share.
 #
-# CPUWeight and IOWeight are the default values set on purpose: the explicit property is what makes
-# systemd turn the controller on down to this slice's subtree, where the server then writes each
-# session cgroup's cpu.weight (and, once io reaches the user manager, io.weight). Without the property
-# the controller stays out of the agents' cgroup.controllers and the sessions get no share — io stays
-# out even after setup-io-share.sh delegates io, because systemd enables a controller toward a slice
-# only for a unit property that needs it. The parent charliebot.slice needs no extra line: these
-# properties make systemd enable the controllers there.
+# CPUWeight and IOWeight are set explicitly. The explicit property is what makes systemd turn the
+# controller on down to this slice's subtree, where the server then writes each session cgroup's
+# cpu.weight (and, once io reaches the user manager, io.weight). Without the property the controller
+# stays out of the agents' cgroup.controllers and the sessions get no share — io stays out even after
+# setup-io-share.sh delegates io, because systemd enables a controller toward a slice only for a unit
+# property that needs it. The parent charliebot.slice needs no extra line: these properties make
+# systemd enable the controllers there.
+#
+# CPUWeight is 20, a fifth of the server's 100: the server's scope sits in charliebot.slice, outside
+# this slice, at the default weight. While the CPUs are contended, the server then gets five times
+# this slice's share, so a busy host serves requests before agent work. The weight acts only under
+# contention, so an idle host gives the agents the whole machine. IOWeight keeps the default 100.
 [Slice]
-CPUWeight=100
+CPUWeight=20
 IOWeight=100
 MemoryMax=80%
 MemorySwapMax=0

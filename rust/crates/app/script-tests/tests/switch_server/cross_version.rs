@@ -218,6 +218,12 @@ fn adopt_real_scripts(world: &mut World, rev: &str) -> String {
     &["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", rev],
   );
   let sha = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  // The installed agents slice is this revision's unit file, as a host running that release has it.
+  fs::copy(
+    world.clone.join("scripts/systemd/charliebot-agents.slice"),
+    world.user_units().join("charliebot-agents.slice"),
+  )
+  .unwrap();
   let release = world.releases.join(&sha);
   install_release(&world.releases, &sha);
   if rev == E2FE661EA {

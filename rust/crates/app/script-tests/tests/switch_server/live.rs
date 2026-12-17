@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use charliebot_shell_harness::{self as harness, Run, Sandbox};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 
 use crate::drain_line;
 use crate::world::{
@@ -599,7 +599,30 @@ fn run_live_shot_at(
   size: (u32, u32),
   out: &Path,
 ) -> Run {
+  live_shot_under(sandbox.env(), base, view, size, out)
+}
+
+/// One `live-shot.mjs` capture of `view` from `base` at the desktop window size.
+fn run_live_shot(sandbox: &Sandbox, base: &str, view: &str, out: &Path) -> Run {
+  run_live_shot_at(sandbox, base, view, desktop_size(), out)
+}
+
+/// One `live-shot.mjs` capture of `view` from `base` at the desktop window size, with the load-event limit set to
+/// `limit_ms` milliseconds.
+fn run_live_shot_with_load_limit(
+  sandbox: &Sandbox,
+  base: &str,
+  view: &str,
+  out: &Path,
+  limit_ms: u64,
+) -> Run {
   let mut env = sandbox.env();
+  env.insert("LIVE_SHOT_LOAD_TIMEOUT_MS".to_string(), limit_ms.to_string());
+  live_shot_under(env, base, view, desktop_size(), out)
+}
+
+/// One `live-shot.mjs` capture under `env`, with the stand-in's access key added to it.
+fn live_shot_under(mut env: Env, base: &str, view: &str, size: (u32, u32), out: &Path) -> Run {
   env.insert("CHARLIEBOT_ACCESS_KEY".to_string(), LIVE_KEY.to_string());
   let mut command = harness::command("node", &env);
   command
@@ -609,11 +632,6 @@ fn run_live_shot_at(
     .args([size.0.to_string(), size.1.to_string()])
     .arg(out);
   harness::run(&mut command)
-}
-
-/// One `live-shot.mjs` capture of `view` from `base` at the desktop window size.
-fn run_live_shot(sandbox: &Sandbox, base: &str, view: &str, out: &Path) -> Run {
-  run_live_shot_at(sandbox, base, view, desktop_size(), out)
 }
 
 /// A stand-in origin that answers every request with the login page, as the server does to a key it does not accept.
@@ -685,6 +703,21 @@ fn prompt_showing() -> Respond {
     }
     let page = APP_PAGE.replace("style=\"display:none\"", "style=\"display:flex\"");
     (200, "text/html", page)
+  })
+}
+
+/// The view's page loads `/slow.js` as a script, so its load event waits until that script answers. The script answers
+/// after `delay`, and the view answers only with the key, as the app does.
+fn load_waits_on_script(delay: Duration) -> Respond {
+  Arc::new(move |target, head| {
+    if target == "/slow.js" {
+      thread::sleep(delay);
+      return (200, "text/javascript", "window.stand_in_slow = true;".to_string());
+    }
+    if !carries_key(head) {
+      return (401, "text/html", LOGIN_PAGE.to_string());
+    }
+    (200, "text/html", format!("{APP_PAGE}<script src=\"/slow.js\"></script>"))
   })
 }
 
@@ -799,6 +832,71 @@ fn test_a_capture_loads_the_view_as_its_only_page_with_the_key() {
     "the view's page load went out without the key: {seen:?}"
   );
   assert_eq!(page_loads[0].status, 200, "{seen:?}");
+}
+
+/// A page whose load event comes 20 s after it starts is captured: the wait is longer than the limit the capture used
+/// before, so a capture that gave up at 15 s would fail here.
+#[test]
+#[ignore = "integration"]
+fn test_a_capture_waits_for_a_load_event_that_comes_after_20_seconds() {
+  let sandbox = Sandbox::new();
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+  let port = listener.local_addr().expect("the port").port();
+  let seen = stand_in_origin(listener, load_waits_on_script(Duration::from_secs(20)));
+  let out = sandbox.dir("shots").join("view.png");
+
+  let run = run_live_shot(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, &out);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(out.exists(), "the capture wrote no picture: {}", run.describe());
+  let seen = seen.lock().expect("the origin's log").clone();
+  assert!(
+    seen.iter().any(|request| request.target == "/slow.js" && request.status == 200),
+    "the load event did not wait on the script: {seen:?}"
+  );
+}
+
+/// A page whose load event never comes fails at the injected limit. The error names how long the capture waited and
+/// how many requests were still open; the stalled script is one of them.
+#[test]
+#[ignore = "integration"]
+fn test_a_page_that_never_loads_fails_at_the_load_limit_and_names_the_wait_and_the_open_requests() {
+  let sandbox = Sandbox::new();
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+  let port = listener.local_addr().expect("the port").port();
+  // The script's answer comes an hour later, so the page does not load within the test.
+  let _seen = stand_in_origin(listener, load_waits_on_script(Duration::from_secs(3600)));
+  let out = sandbox.dir("shots").join("view.png");
+
+  let run =
+    run_live_shot_with_load_limit(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, &out, 2000);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(!out.exists(), "a page that never loaded wrote a picture: {}", run.describe());
+  // The capture measures its wait from the navigation, so a busy runner can overrun the 2 s limit by a few seconds.
+  let waited = run
+    .stderr
+    .split("the page never finished loading: waited ")
+    .nth(1)
+    .and_then(|rest| rest.split(' ').next())
+    .and_then(|secs| secs.parse::<f64>().ok());
+  assert!(
+    waited.is_some_and(|secs| (2.0..=5.0).contains(&secs)),
+    "the error names no wait from 2 to 5 s: {}",
+    run.describe()
+  );
+  let open = run
+    .stderr
+    .split(", with ")
+    .nth(1)
+    .and_then(|rest| rest.split(' ').next())
+    .and_then(|count| count.parse::<u32>().ok());
+  assert!(
+    open.is_some_and(|open| open >= 1),
+    "the error names no open-request count: {}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("still open"), "{}", run.describe());
 }
 
 #[test]

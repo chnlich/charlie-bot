@@ -1756,11 +1756,11 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
       "the switch reloaded units: {}",
       world.report(&run)
     );
-    assert!(
-      !world.user_units().join("charliebot-agents.slice").exists(),
-      "the switch installed units: {}",
-      world.report(&run)
-    );
+    let installed = fs::read_to_string(world.user_units().join("charliebot-agents.slice"))
+      .expect("the seeded unit");
+    let old_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice"))
+      .expect("the old unit");
+    assert_eq!(installed, old_text, "the switch installed units: {}", world.report(&run));
   }
   if let Some(pid) = controller {
     let status = if case == "improve-loop-stopped" { "stopped" } else { "running" };

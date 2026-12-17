@@ -63,6 +63,7 @@ uuid.workspace = true
 wait-timeout.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 zstd.workspace = true
 charliebot-cli-common = { workspace = true, features = ["test-support"] }
 charliebot-shell-harness.workspace = true

@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use super::real_server;
 use super::stub::start_stub;
 use super::support::{Sandbox, run};
 
@@ -241,6 +242,197 @@ fn test_dialog_joins_pages_ascending() {
   assert_eq!(events, ["0", "1", "2", "3"], "{}", finished.stdout);
   assert_eq!(stub.routes(), ["GET /api/sessions/abc/bootstrap", "GET /api/sessions/abc/events"]);
   assert_eq!(stub.sent()[1].query, "before=2&limit=200");
+}
+
+/// The newest page the bootstrap holds, starting at ordinal 1005: an assistant reply the dialog skips, a platform
+/// summon and a user message it keeps.
+fn user_dialog_bootstrap() -> Value {
+  json!({"status": 200, "body": {
+    "session": {"id": "abc", "name": "abc", "archive_offset": 0},
+    "messages": [
+      {"role": "assistant", "content": "bootstrap reply", "timestamp": "2026-07-10T08:00:05Z", "event_index": 1005, "id": "legacy:1005"},
+      {"role": "agent_message", "content": "summon text", "timestamp": "2026-07-10T08:00:06Z", "event_index": 1006, "id": "legacy:1006", "slack": {"event_id": "Ev1"}},
+      {"role": "user", "content": "newest ask", "timestamp": "2026-07-10T08:00:09Z", "event_index": 1009, "id": "legacy:1009"}
+    ],
+    "pending_draft": null, "event_count": 1010, "oldest_message_ordinal": 1005, "has_more": true
+  }})
+}
+
+/// The dialog `user_dialog_bootstrap` and the two older pages print under `--from user`, oldest first.
+fn user_dialog_expected() -> String {
+  [
+    "## agent_message · 2026-07-10T08:00:01Z · event 800",
+    "earlier summon",
+    "",
+    "## user · 2026-07-10T08:00:03Z · event 1003",
+    "oldest ask",
+    "",
+    "## agent_message · 2026-07-10T08:00:06Z · event 1006",
+    "summon text",
+    "",
+    "## user · 2026-07-10T08:00:09Z · event 1009",
+    "newest ask",
+  ]
+  .join("\n")
+    + "\n"
+}
+
+/// A server that filters the events route answers each `from=user` page with its dialog messages only, and the CLI
+/// prints them with no further request per page: the bootstrap and one request per answer.
+#[test]
+#[ignore = "integration"]
+fn test_dialog_from_user_prints_the_answers_of_a_filtering_server() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    user_dialog_bootstrap(),
+    json!({"status": 200, "body": {
+      "messages": [
+        {"role": "user", "content": "oldest ask", "timestamp": "2026-07-10T08:00:03Z", "event_index": 1003, "id": "legacy:1003"}
+      ],
+      "has_more": true, "next_before": 805
+    }}),
+    json!({"status": 200, "body": {
+      "messages": [
+        {"role": "agent_message", "content": "earlier summon", "timestamp": "2026-07-10T08:00:01Z", "event_index": 800, "id": "legacy:800", "slack": {"event_id": "Ev0"}}
+      ],
+      "has_more": false, "next_before": 0
+    }}),
+  ]);
+  sandbox.configure(stub.port, "");
+  let session_dir = sandbox.directory("home/sessions/abc");
+
+  let finished = run(sandbox.charliebot(&["session", "dialog", "--from", "user"]).current_dir(&session_dir));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert_eq!(finished.stdout, user_dialog_expected());
+  assert_eq!(
+    stub.routes(),
+    ["GET /api/sessions/abc/bootstrap", "GET /api/sessions/abc/events", "GET /api/sessions/abc/events"]
+  );
+  let sent = stub.sent();
+  assert_eq!(sent[1].query, "before=1005&limit=200&from=user");
+  assert_eq!(sent[2].query, "before=805&limit=200&from=user");
+}
+
+/// A server without the `from` parameter answers every message of each page. The CLI filters each page itself and
+/// prints the same dialog.
+#[test]
+#[ignore = "integration"]
+fn test_dialog_from_user_prints_the_same_dialog_from_a_server_without_the_filter() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    user_dialog_bootstrap(),
+    json!({"status": 200, "body": {
+      "messages": [
+        {"role": "user", "content": "oldest ask", "timestamp": "2026-07-10T08:00:03Z", "event_index": 1003, "id": "legacy:1003"},
+        {"role": "assistant", "content": "oldest answer", "timestamp": "2026-07-10T08:00:04Z", "event_index": 1004, "id": "legacy:1004"}
+      ],
+      "has_more": true, "next_before": 805
+    }}),
+    json!({"status": 200, "body": {
+      "messages": [
+        {"role": "agent_message", "content": "earlier summon", "timestamp": "2026-07-10T08:00:01Z", "event_index": 800, "id": "legacy:800", "slack": {"event_id": "Ev0"}},
+        {"role": "assistant", "content": "earlier answer", "timestamp": "2026-07-10T08:00:02Z", "event_index": 801, "id": "legacy:801"}
+      ],
+      "has_more": false, "next_before": 0
+    }}),
+  ]);
+  sandbox.configure(stub.port, "");
+  let session_dir = sandbox.directory("home/sessions/abc");
+
+  let finished = run(sandbox.charliebot(&["session", "dialog", "--from", "user"]).current_dir(&session_dir));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert_eq!(finished.stdout, user_dialog_expected());
+  assert_eq!(stub.routes().len(), 3);
+}
+
+/// Events in the dialog log of the real-server test: 200,200 events, so the page walk of 200-event pages takes 1,001
+/// requests. Each thousandth event is a user message and each thousandth-plus-500 a platform summon; the rest are replies.
+const DIALOG_LOG_EVENTS: usize = 240_200;
+
+fn dialog_log_event(index: usize) -> Value {
+  let mut event = match index % 1000 {
+    999 => json!({"type": "user", "content": format!("ask {index}")}),
+    500 => {
+      json!({"type": "agent_message", "content": format!("summon {index}"), "slack": {"event_id": format!("Ev{index}")}})
+    }
+    _ => json!({"type": "assistant", "content": format!("reply {index}")}),
+  };
+  event["id"] = json!(format!("event-{index}"));
+  event["timestamp"] = json!("2026-07-10T08:00:00Z");
+  event
+}
+
+/// `session dialog --from user` against the routes of a real server: the filtering server answers the dialog in one
+/// events request, and the CLI prints the same text as the page walk of a server without the filter, which answers
+/// every page.
+#[ignore = "integration"]
+#[tokio::test]
+async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_five_requests() {
+  use std::sync::Arc;
+
+  use charliebot_agents::backend_pool::build_pool;
+  use charliebot_services::{RuntimeHooks, test_home};
+  use charliebot_session_api::build_handles;
+  use charliebot_store::metadata::TaskProfile;
+  use charliebot_store::{CreateTask, TaskCaller};
+
+  let sandbox = Sandbox::new();
+  sandbox.configure(0, "");
+  // The bootstrap reads the plan registry, so the test registers the reader production wiring registers.
+  let mut registry = RuntimeHooks::new();
+  registry
+    .plan_answer(charliebot_services::hooks::PlanAnswer {
+      read: charliebot_artifacts::plans::read_plan_answer,
+      files: &[charliebot_artifacts::plans::PLANS_FILE],
+    })
+    .expect("the plan answer registers");
+  let hooks = Arc::new(registry);
+  let features = test_home::features_over(&sandbox.home(), Arc::clone(&hooks));
+  let handles = build_handles(Arc::clone(&features), build_pool(&sandbox.home(), hooks, false));
+  let session = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "dialog-real-routes".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("dialog-real-routes".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      serde_json::Map::new(),
+    )
+    .await
+    .expect("the session is created");
+  let log = features.store.chat_events_path(&session.id);
+  let lines: String = (0..DIALOG_LOG_EVENTS).map(|index| format!("{}\n", dialog_log_event(index))).collect();
+  std::fs::write(&log, lines).expect("the dialog log is written");
+
+  let filtering = real_server::start(&handles, false);
+  let unfiltered = real_server::start(&handles, true);
+  let args = ["session", "dialog", "--session", session.id.as_str(), "--from", "user"];
+
+  sandbox.configure(filtering.port, "");
+  let answered = run(&mut sandbox.charliebot(&args));
+  let answer_requests = filtering.counts.requests.load(std::sync::atomic::Ordering::Relaxed);
+  let answer_events = filtering.counts.events.load(std::sync::atomic::Ordering::Relaxed);
+
+  sandbox.configure(unfiltered.port, "");
+  let walked = run(&mut sandbox.charliebot(&args));
+  let walk_events = unfiltered.counts.events.load(std::sync::atomic::Ordering::Relaxed);
+
+  assert_eq!(answered.code, 0, "{}", answered.stderr);
+  assert_eq!(walked.code, 0, "{}", walked.stderr);
+  assert!(walk_events > 1_000, "the page walk takes {walk_events} events requests");
+  assert_eq!(answered.stdout, walked.stdout, "the answer prints the page walk's dialog");
+  assert!(answered.stdout.contains("## user"), "the dialog holds user messages");
+  assert!(answer_requests <= 5, "the call took {answer_requests} requests");
+  assert_eq!(answer_events, 1, "one events request answers the dialog");
 }
 
 #[test]

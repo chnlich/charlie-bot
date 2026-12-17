@@ -46,6 +46,8 @@ use crate::{listing, worker_transcript};
 mod bootstrap_body_memo;
 mod bootstrap_payload;
 mod events_file;
+mod events_from_user;
+mod events_range;
 mod events_read;
 mod live_state;
 #[cfg(test)]
@@ -66,6 +68,7 @@ use bootstrap_payload::{
 use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
 };
+use events_range::events_range_messages;
 use events_read::store_error;
 pub use live_state::{LiveState, live_state};
 
@@ -383,6 +386,15 @@ async fn session_events(
     Err(response) => return *response,
   };
   let limit = raw_limit.clamp(1, 200) as usize;
+  let archive_offset = usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
+  let from_user = match events_from_user::requested(&query) {
+    Ok(from_user) => from_user,
+    Err(response) => return *response,
+  };
+  if from_user {
+    let worker = meta.profile == TaskProfile::Worker;
+    return events_from_user::answer(features, session_id, worker, archive_offset, before, limit).await;
+  }
 
   if meta.profile == TaskProfile::Worker {
     let transcript = match worker_transcript::load_worker_transcript(&features.store, &session_id) {
@@ -400,7 +412,6 @@ async fn session_events(
     );
   }
 
-  let archive_offset = usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
   // A session reads its page from the live log, whose identity names the lines behind the answer. A session whose log
   // is gone builds its page every time, because no identity would keep the memo honest.
   let events = match live_event_log_identity(&features.store, &session_id) {
@@ -448,10 +459,9 @@ fn events_range_page(
   limit: usize,
 ) -> StoreResult<Value> {
   let (_, live_events, _) = store.load_chat_events_tail(session_id, 0)?;
-  let end = usize::try_from(before.max(0)).unwrap_or(usize::MAX).min(archive_offset + live_events);
-  let start = end.saturating_sub(limit);
-  let (events, has_more) = store.load_chat_events_range(session_id, start, end)?;
-  let messages = store.events_to_messages_at(&events, start)?;
+  let before = usize::try_from(before.max(0)).unwrap_or(usize::MAX);
+  let (messages, start, has_more) =
+    events_range_messages(store, session_id, archive_offset, live_events, before, limit)?;
   Ok(json!({
     "messages": messages,
     (api::HAS_MORE_FIELD): has_more,

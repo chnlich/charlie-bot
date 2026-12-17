@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::commands::session_dialog;
 use crate::commands::session_pending_triggers::{self, PendingTriggersArgs};
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
 use crate::commands::session_requests::{
@@ -36,9 +37,9 @@ use charliebot_core::config;
 use charliebot_core::event_types;
 use charliebot_core::paging;
 use charliebot_core::run_token::SESSION_ID_ENV;
-use charliebot_core::text_repr::{self, JsonStyle};
+use charliebot_core::text_repr;
 use charliebot_session_api::api as session_routes;
-use charliebot_store::metadata::{ARCHIVE_OFFSET, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::{control_events, layout, run_records::RunRecord};
 use charliebot_tasks::completion::{FAILURES_FIELD, STOPPED_RUNS_FIELD};
 use charliebot_tasks::routes as task_routes;
@@ -50,16 +51,9 @@ use serde_json::{Map, Value, json};
 /// matching the session trigger's 422 mapping.
 const EXIT_SEND_REFUSED: i32 = 2;
 
-/// The events endpoint's clamp; the fewest requests a full dialog history admits.
-const DIALOG_PAGE_LIMIT: i64 = 200;
-
 /// The bounds the tree parser and the runs paging share.
 const SESSION_PAGE_LIMIT_DEFAULT: i64 = 100;
 const SESSION_PAGE_LIMIT_MAX: i64 = 500;
-
-/// The response body style: raw UTF-8, `, ` between items, `: ` after keys, no indent.
-const JSON_ENSURE_ASCII_FALSE: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ", ", key_separator: ": ", indent: None };
 
 #[derive(Parser)]
 #[command(name = "session", about = "CharlieBot session mutations")]
@@ -575,154 +569,7 @@ fn dialog(args: &DialogArgs) -> Result<(), CliExit> {
     return Err(CliExit::usage("--turns must be an integer of at least 1"));
   }
   let session_id = resolve::resolve_read_from_env(args.session.as_deref())?;
-  // The bootstrap payload is the newest page the chat UI opens with; its oldest_message_ordinal is
-  // the cursor backward paging starts from, in the events endpoint's own cursor space.
-  let boot = client::get(&route::fill(session_routes::SESSION_BOOTSTRAP_PATH, &[session_id.as_str()]), None)?;
-  let mut page_starts = vec![
-    field(&boot, session_routes::OLDEST_MESSAGE_ORDINAL_FIELD)?
-      .as_i64()
-      .ok_or_else(|| CliExit::error(format!("{} must be an integer", session_routes::OLDEST_MESSAGE_ORDINAL_FIELD)))?,
-  ];
-  let mut pages: Vec<Vec<Value>> = vec![field(&boot, "messages")?.as_array().cloned().unwrap_or_default()];
-  let mut cursor = page_starts[0];
-  let mut has_more = text_repr::is_truthy(field(&boot, session_routes::HAS_MORE_FIELD)?);
-  let mut separators = count_separators(&pages[0]);
-  // --turns stops once the fetched pages hold one separator more than the requested turn count —
-  // everything after the (N+1)-th last separator is then the last N complete turns plus the turn
-  // in progress.
-  let turn_budget = args.turns.map(|turns| turns + 1);
-  while has_more && turn_budget.is_none_or(|budget| (separators as i64) < budget) {
-    let page = client::get(
-      &route::fill(session_routes::SESSION_EVENTS_PATH, &[session_id.as_str()]),
-      Some(vec![("before".to_string(), cursor.to_string()), (LIMIT.to_string(), DIALOG_PAGE_LIMIT.to_string())]),
-    )?;
-    let messages = field(&page, "messages")?.as_array().cloned().unwrap_or_default();
-    separators += count_separators(&messages);
-    pages.push(messages);
-    let next_before = field(&page, session_routes::NEXT_BEFORE_FIELD)?
-      .as_i64()
-      .ok_or_else(|| CliExit::error(format!("{} must be an integer", session_routes::NEXT_BEFORE_FIELD)))?;
-    page_starts.push(next_before);
-    cursor = next_before;
-    has_more = text_repr::is_truthy(field(&page, session_routes::HAS_MORE_FIELD)?);
-  }
-
-  let mut cut = 0usize;
-  if let Some(turns) = args.turns {
-    let ascending: Vec<&Value> = pages.iter().rev().flatten().collect();
-    let separator_positions: Vec<usize> = ascending
-      .iter()
-      .enumerate()
-      .filter(|(_, message)| message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE))
-      .map(|(index, _)| index)
-      .collect();
-    // Fewer than N+1 separators means the whole fetched history is N turns or less: print all of
-    // it, cut 0 included.
-    if separator_positions.len() > turns as usize {
-      cut = separator_positions[separator_positions.len() - turns as usize - 1] + 1;
-    }
-  }
-
-  let mut printed = 0usize;
-  let mut blocks: Vec<String> = Vec::new();
-  let mut first: Option<(i64, usize, Value)> = None;
-  let newest_pages = page_starts.iter().rev().zip(pages.iter().rev());
-  for (page_start, page) in newest_pages {
-    let indexed_messages = page.iter().enumerate();
-    for (position, message) in indexed_messages {
-      if printed < cut {
-        printed += 1;
-        continue;
-      }
-      if args.from.as_deref() == Some("user") && !is_user_or_summon(message) {
-        continue;
-      }
-      let Some(block) = format_message_block(message) else { continue };
-      // The header's anchor is re-taken while the first block's event index is None.
-      if first.as_ref().is_none_or(|(_, _, event_index)| event_index.is_null()) {
-        first = Some((*page_start, position, message.get(event_types::EVENT_INDEX).cloned().unwrap_or(Value::Null)));
-      }
-      blocks.push(block);
-      printed += 1;
-    }
-  }
-  if blocks.is_empty() {
-    return Ok(());
-  }
-  if let Some(turns) = args.turns {
-    let unit = earlier_unit(&boot)?;
-    let (page_start, position, event_index) =
-      first.expect("the first printed message is recorded with the first block");
-    blocks.insert(
-      0,
-      format!(
-        "last {turns} turns · from event {} · {} earlier {unit}",
-        text_repr::value_str(&event_index),
-        page_start + position as i64
-      ),
-    );
-  }
-  println!("{}", blocks.join("\n\n"));
-  Ok(())
-}
-
-/// `_earlier_unit`: the bootstrap session's `archive_offset` says which cursor space the pages
-/// use; without it the unit is a guess, so the command stops instead of printing one.
-fn earlier_unit(boot: &Value) -> Result<&'static str, CliExit> {
-  let offset = boot.get("session").and_then(|session| session.get(ARCHIVE_OFFSET)).and_then(Value::as_i64);
-  match offset {
-    Some(offset) => Ok(if offset > 0 { "events" } else { "messages" }),
-    None => Err(CliExit::error(
-      "bootstrap payload lacks the session's archive_offset; refusing to guess whether --turns counts messages or events",
-    )),
-  }
-}
-
-fn count_separators(page: &[Value]) -> usize {
-  page.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE)).count()
-}
-
-/// One block per chat message with a body or at least one tool call; `None` when the message has
-/// neither (a turn divider prints nothing).
-fn format_message_block(message: &Value) -> Option<String> {
-  let body = match message.get("content") {
-    Some(Value::String(text)) => text.clone(),
-    Some(Value::Null) | None => String::new(),
-    Some(other) => text_repr::json_dumps(other, &JSON_ENSURE_ASCII_FALSE),
-  };
-  let tools = message.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
-  if body.is_empty() && tools.is_empty() {
-    return None;
-  }
-  let role = text_repr::value_str(message.get("role").unwrap_or(&Value::Null));
-  let timestamp = message
-    .get("timestamp")
-    .filter(|timestamp| text_repr::is_truthy(timestamp))
-    .map(text_repr::value_str)
-    .unwrap_or_default();
-  let event_index = text_repr::value_str(message.get(event_types::EVENT_INDEX).unwrap_or(&Value::Null));
-  let mut lines = vec![format!("## {role} · {timestamp} · event {event_index}")];
-  if !body.is_empty() {
-    lines.push(body);
-  }
-  lines.extend(tools.iter().map(|tool| {
-    let name = text_repr::value_str(tool.get("name").unwrap_or(&Value::Null));
-    format!("$ {name} {}", charliebot_tasks::tool_line::tool_input_first_line(tool))
-  }));
-  Some(lines.join("\n"))
-}
-
-fn is_user_or_summon(message: &Value) -> bool {
-  let mut event = message.clone();
-  if !event.is_object() {
-    return false;
-  }
-  if event.get("type").is_none()
-    && let Some(role) = event.get("role")
-  {
-    event["type"] = role.clone();
-  }
-  event_types::is_real_user_message(&event) || event_types::is_platform_summon(&event)
+  session_dialog::print(&session_id, args.turns, args.from.as_deref() == Some("user"))
 }
 
 fn conclusion(args: &ConclusionArgs) -> Result<(), CliExit> {
@@ -804,6 +651,7 @@ mod tests {
   use tempfile::TempDir;
 
   use super::*;
+  use crate::commands::session_dialog::format_message_block;
 
   const TASK_ID: &str = "4f1c2a0e-7b1d-5c3e-9a2f-1d2e3f4a5b6c";
   const REQUEST_ID: &str = "archive-request-1";
@@ -1141,46 +989,5 @@ mod tests {
 
     let res = conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None }).unwrap();
     assert_eq!(res, "Task completed successfully");
-  }
-
-  #[test]
-  fn is_user_or_summon_matches_real_user_and_platform_summons() {
-    // Real user messages
-    assert!(is_user_or_summon(&json!({"type": "user", "content": "hello"})));
-    assert!(is_user_or_summon(&json!({"role": "user", "content": "hello"})));
-
-    // Tool-result echoes in user role are NOT real user messages
-    assert!(!is_user_or_summon(&json!({
-      "type": "user",
-      "content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]
-    })));
-
-    // Assistant and tool messages are NOT user messages
-    assert!(!is_user_or_summon(&json!({"type": "assistant", "role": "assistant", "content": "I did it"})));
-    assert!(!is_user_or_summon(&json!({"type": "tool", "role": "tool", "content": "output"})));
-
-    // Platform summons
-    assert!(is_user_or_summon(&json!({
-      "type": "agent_message",
-      "content": "summon text",
-      "slack": {"event_id": "Ev123"}
-    })));
-    assert!(is_user_or_summon(&json!({
-      "type": "agent_message",
-      "content": "discord summon",
-      "discord": {"channel_id": "ch1"}
-    })));
-    assert!(is_user_or_summon(&json!({
-      "type": "agent_message",
-      "content": "feishu summon",
-      "feishu": {"message_id": "om_123"}
-    })));
-
-    // Platform nudge is NOT a summon
-    assert!(!is_user_or_summon(&json!({
-      "type": "agent_message",
-      "content": "nudge",
-      "slack": {"event_id": "Ev123", "nudge_of": "parent_msg"}
-    })));
   }
 }

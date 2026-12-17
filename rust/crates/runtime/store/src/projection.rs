@@ -179,7 +179,7 @@ pub fn events_to_view<T: AsRef<ChatEvent>>(
 /// The committed messages of a frame list. A `message` frame appends its message. A `message_update` frame
 /// replaces the message with the same id, where it stands. The aggregator emits no other frame type, so any other
 /// type is an error that names it.
-fn messages_of(deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
+pub(crate) fn messages_of(deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
   let mut messages: Vec<Value> = Vec::new();
   for delta in deltas {
     match delta.get("type").and_then(Value::as_str) {

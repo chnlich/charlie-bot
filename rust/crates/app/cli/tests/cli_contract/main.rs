@@ -19,6 +19,7 @@ mod improve;
 mod memory;
 mod plan;
 mod publish;
+mod real_server;
 mod session;
 mod slack;
 mod stub;

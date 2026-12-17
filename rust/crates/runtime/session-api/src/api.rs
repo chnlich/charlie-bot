@@ -11,6 +11,10 @@ pub use charliebot_cli_common::route::SESSION_PATH;
 pub const SESSION_BOOTSTRAP_PATH: &str = "/api/sessions/{session_id}/bootstrap";
 pub const SESSION_EVENTS_PATH: &str = "/api/sessions/{session_id}/events";
 pub const SESSION_EVENTS_JSONL_PATH: &str = "/api/sessions/{session_id}/events.jsonl";
+/// The events route's optional query parameter that narrows the answer to the messages the dialog shows. Its one value
+/// is `EVENTS_FROM_USER`; a request without the parameter gets the page of every message.
+pub const EVENTS_FROM_QUERY: &str = "from";
+pub const EVENTS_FROM_USER: &str = "user";
 pub const SESSION_GROUP_PATH: &str = "/api/sessions/{session_id}/group";
 pub const SESSION_RUNS_PATH: &str = "/api/sessions/{session_id}/runs";
 pub const SESSION_PENDING_TRIGGERS_PATH: &str = "/api/sessions/{session_id}/pending-triggers";

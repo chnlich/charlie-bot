@@ -93,7 +93,7 @@ pub(crate) fn write(dir: &Path, now: DateTime<Utc>, outcomes: &[PathOutcome]) ->
 }
 
 /// The bytes available to unprivileged writers on the file system that holds `path`.
-pub(crate) fn free_bytes(path: &Path) -> Result<u64> {
+pub fn free_bytes(path: &Path) -> Result<u64> {
   let name = CString::new(path.as_os_str().as_bytes())
     .with_context(|| format!("path {} holds a NUL byte", path.display()))?;
   // SAFETY: a zeroed `statvfs` is a valid out-parameter, and `name` is a NUL-terminated path that outlives the call.

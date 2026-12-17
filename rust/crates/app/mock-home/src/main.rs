@@ -27,7 +27,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-  /// Write a synthetic session home into OUTPUT, which must be absent or empty.
+  /// Write a synthetic session home into OUTPUT, which must be absent or empty. It refuses before writing when the disk
+  /// that holds OUTPUT lacks room for the home and a reserve beside it.
   Generate {
     output: PathBuf,
     /// The data version: the bytes the home holds, which its manifest names. `14` holds no voice recordings, `15` adds

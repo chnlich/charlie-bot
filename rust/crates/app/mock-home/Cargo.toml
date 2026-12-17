@@ -21,6 +21,7 @@ charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-cron.workspace = true
+charliebot-disk-sweep.workspace = true
 charliebot-html.workspace = true
 charliebot-host-auth.workspace = true
 charliebot-services.workspace = true

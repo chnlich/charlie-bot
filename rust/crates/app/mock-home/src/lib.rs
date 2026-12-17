@@ -29,6 +29,7 @@ mod claude_credential;
 mod constants;
 mod cron;
 mod declared_files;
+mod disk_space;
 mod event_bytes;
 pub mod generate;
 mod manifest;

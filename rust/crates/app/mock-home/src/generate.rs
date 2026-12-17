@@ -20,6 +20,7 @@ use crate::claude_credential;
 use crate::constants::UNHOSTED_HOME_ROOT;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::declared_files;
+use crate::disk_space;
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::plan_material::{PlanNode, PlanPass};
 use crate::replies;
@@ -35,7 +36,8 @@ use crate::{DataVersion, Language, Shape};
 
 /// Writes a home of `data_version`, `shape` with `sessions` sessions for `seed` into `output`, which must be absent or
 /// empty. Every seeded sentence, title and label reads in `language`. A task-tree shape refuses a count below its
-/// minimum before it writes anything (`task_tree::check_session_count`).
+/// minimum before it writes anything (`task_tree::check_session_count`). So does a run whose home and reserve do not
+/// fit on the disk that holds `output` (`disk_space::check`).
 ///
 /// The home is built in a staging directory beside `output` and renamed into place when it is complete, so no reader
 /// sees a partial home. Two builds of the same commit give identical trees, with no id replacement needed; the one that
@@ -52,6 +54,7 @@ pub fn generate(
 ) -> Result<()> {
   task_tree::check_session_count(shape, sessions)?;
   bubble_and_pending::check_home(data_version, shape)?;
+  disk_space::check(output, shape, sessions)?;
   if output.exists() && fs::read_dir(output)?.next().is_some() {
     bail!("output directory is not empty: {}", output.display());
   }

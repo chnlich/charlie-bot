@@ -31,16 +31,39 @@ function requestHighlight(onReady) {
     return;
   }
   highlightLoadWaiters = onReady ? [onReady] : [];
+  document.documentElement.classList.remove(CODE_FONT_CLASS);
   const script = document.createElement('script');
   script.src = HIGHLIGHT_LIBRARY_SRC;
   script.onload = () => {
     const waiters = highlightLoadWaiters;
     highlightLoadWaiters = null;
     for (const run of waiters) run();
+    markCodeFontReady();
   };
   script.onerror = () => {
     highlightLoadWaiters = null;
     throw new Error('the highlight library did not load: ' + HIGHLIGHT_LIBRARY_SRC);
   };
   document.head.appendChild(script);
+}
+
+// ---------------------------------------------------------------------------
+// The code font. styles.css draws code in Fira Code only under the class code-font-ready on the root element, so the
+// font file is requested when code first draws in it. A library load that starts removes the class, so a block that
+// waits for the library draws in the fallback. The class is set once the load's waiters have run, which schedules the
+// deferred highlight. A page that reaches page-current with no load pending has no code block that waits for the
+// library, so the class is set at once.
+// ---------------------------------------------------------------------------
+const CODE_FONT_CLASS = 'code-font-ready';
+
+function markCodeFontReady() {
+  document.documentElement.classList.add(CODE_FONT_CLASS);
+}
+
+// The vm harnesses that run this script without a page have no document to listen on, so they skip the listener, as
+// markdown-render.js skips its own page-current listener.
+if (typeof document === 'object' && typeof document.addEventListener === 'function') {
+  document.addEventListener('charliebot:page-current', () => {
+    if (highlightLoadWaiters === null) markCodeFontReady();
+  }, {once: true});
 }

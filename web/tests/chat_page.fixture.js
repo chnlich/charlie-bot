@@ -102,6 +102,8 @@ function chatPageHtml(store) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="/static/vendor/fira-code-v27.css" rel="stylesheet">
+<link rel="stylesheet" href="/static/vendor/highlight-github-dark-11.9.0.min.css">
 <style>${styles}</style>
 <link rel="stylesheet" href="/static/css/tailwind.css">
 </head>
@@ -157,7 +159,8 @@ function answerChatRequest(req, res, store) {
   }
   const file = staticFile(url.pathname);
   if (!file) return false;
-  const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
+  const type = file.endsWith('.css') ? 'text/css; charset=utf-8'
+    : file.endsWith('.woff2') ? 'font/woff2' : 'text/javascript; charset=utf-8';
   res.writeHead(200, {'Content-Type': type});
   res.end(fs.readFileSync(file));
   return true;

@@ -6,7 +6,11 @@
 /* An inline code span breaks at the hyphens and slashes its text allows, and inside a token only when the token is
    wider than the line. Each piece of a broken span keeps its own frame (clone): under the default slice, the piece
    that ends a line draws no right edge. */
-.prose-msg code { background: #0f172a; border: 1px solid #92400e; padding: 0.1rem 0.3rem; border-radius: 0.25rem; font-size: 0.8rem; font-family: 'Fira Code', ui-monospace, monospace; color: #fbbf24; overflow-wrap: break-word; word-break: normal; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.prose-msg code { background: #0f172a; border: 1px solid #92400e; padding: 0.1rem 0.3rem; border-radius: 0.25rem; font-size: 0.8rem; font-family: ui-monospace, monospace; color: #fbbf24; overflow-wrap: break-word; word-break: normal; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+/* Code draws in Fira Code only after highlight-lazy.js has set code-font-ready on the root element. Until then the
+   fallback above and the mono font of pre (tailwind.css) stand. The turn row's time label (.turn-row-meta, below)
+   is not gated here and draws in Fira Code at once. */
+.code-font-ready .prose-msg code, .code-font-ready .prose-msg pre { font-family: 'Fira Code', ui-monospace, monospace; }
 /* A fenced block paints its own frame and 12 px padding. Its code element keeps
    no frame of its own, so the block's frame is the only one and the code starts
    at the block's padding edge. */

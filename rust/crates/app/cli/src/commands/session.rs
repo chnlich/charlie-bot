@@ -66,7 +66,7 @@ struct SessionCli {
 enum SessionCommand {
   /// Create a session (metadata only, no first message)
   Create(CreateArgs),
-  /// Page the task tree
+  /// Page the task tree; a task with a held run carries `held_reason`: why that run waits, and the held runs ahead of it
   Tree(TreeArgs),
   /// Create the retry run of one recorded run
   Retry(RetryArgs),

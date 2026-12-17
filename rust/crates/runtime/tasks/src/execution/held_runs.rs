@@ -11,7 +11,8 @@
 
 use std::collections::HashSet;
 
-use super::disk::disk_headroom_withhold_reason;
+use super::disk::disk_headroom_shortfall;
+use super::held_reason::held_reason_text;
 use super::launch_types::LaunchSettlement;
 use super::model::{LaunchKey, LaunchState, TaskExecutionAdapter};
 use crate::prompts;
@@ -25,6 +26,13 @@ use tokio::sync::watch;
 
 /// How long a held run waits before its parent gets its one wait report.
 const REPORT_AFTER: Duration = Duration::minutes(30);
+
+/// The held runs that still wait, in queue order, and the tracked runs that no longer wait.
+#[derive(Default)]
+pub(super) struct HeldQueue {
+  pub(super) waiting: Vec<(UtcDateTime, String, RunRecord)>,
+  pub(super) gone: Vec<(String, String)>,
+}
 
 /// What one dispatch of a held run tells the pass.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,11 +158,12 @@ impl TaskExecutionAdapter {
     let mut blocked = false;
     for (index, (_, session_id, run)) in waiting.iter().enumerate() {
       let key: LaunchKey = (session_id.clone(), run.id.clone());
-      if let Some(reason) = disk_headroom_withhold_reason(cfg, unseen.len())? {
-        for (held_since, session_id, run) in &waiting[index..] {
+      if let Some(shortfall) = disk_headroom_shortfall(cfg, unseen.len())? {
+        for (ahead, (held_since, session_id, run)) in waiting.iter().enumerate().skip(index) {
+          let reason = held_reason_text(Some(&shortfall), ahead);
           self.report_long_wait(now, session_id, run, *held_since, &reason).await?;
         }
-        return Ok(joining.map(|_| reason));
+        return Ok(joining.map(|_| held_reason_text(Some(&shortfall), waiting.len())));
       }
       if self.launch_in_progress(session_id, &run.id) || self.dispatch_in_progress(session_id, &run.id) {
         unseen.insert(key);
@@ -185,12 +194,13 @@ impl TaskExecutionAdapter {
     if blocked {
       return Ok(Some("waiting for an older held run to start".to_string()));
     }
-    disk_headroom_withhold_reason(cfg, unseen.len())
+    Ok(disk_headroom_shortfall(cfg, unseen.len())?.map(|shortfall| held_reason_text(Some(&shortfall), waiting.len())))
   }
 
   /// The starts whose disk use may not show yet: the held runs the pass started until their process spawns, and the
-  /// dispatches the pass left running. Each start is counted once, however many sets name it.
-  fn in_flight_starts(&self) -> StoreResult<HashSet<LaunchKey>> {
+  /// dispatches the pass left running. Each start is counted once, however many sets name it. A held run's read takes
+  /// the same count for its disk verdict.
+  pub(super) fn in_flight_starts(&self) -> StoreResult<HashSet<LaunchKey>> {
     self.prune_pass_starts()?;
     let state = self.launches.lock().expect("task execution launch state is not poisoned");
     Ok(state.pass_starts.union(&state.dispatching).cloned().collect())
@@ -342,16 +352,26 @@ impl TaskExecutionAdapter {
   /// The held runs that still wait, each with its first hold time and session, in queue order. A tracked run that no
   /// longer waits leaves the held set: it started, ended, was stopped, or belongs to a closed task.
   fn waiting_runs(&self) -> StoreResult<Vec<(UtcDateTime, String, RunRecord)>> {
-    let mut waiting = Vec::new();
+    let queue = self.held_queue()?;
+    for (session_id, run_id) in &queue.gone {
+      self.end_held(session_id, run_id)?;
+    }
+    Ok(queue.waiting)
+  }
+
+  /// The queue the held runs form, read without changing the held set: the runs that still wait in queue order, and the
+  /// tracked runs that no longer wait. The pass and each held run's read both take their order from here.
+  pub(super) fn held_queue(&self) -> StoreResult<HeldQueue> {
+    let mut queue = HeldQueue::default();
     for (session_id, run_id) in self.held_runs() {
       match self.waiting_run(&session_id, &run_id)? {
-        Some((held_since, run)) => waiting.push((held_since, session_id, run)),
-        None => self.end_held(&session_id, &run_id)?,
+        Some((held_since, run)) => queue.waiting.push((held_since, session_id, run)),
+        None => queue.gone.push((session_id, run_id)),
       }
     }
     // Queue order is the first hold time, oldest first, so a run that waited longer starts before a newer one.
-    waiting.sort_by_key(|(held_since, session_id, run)| (*held_since, session_id.clone(), run.id.clone()));
-    Ok(waiting)
+    queue.waiting.sort_by_key(|(held_since, session_id, run)| (*held_since, session_id.clone(), run.id.clone()));
+    Ok(queue)
   }
 
   /// The first hold time and the run when the run still waits in the queue: it is held and not stopped.
@@ -435,7 +455,7 @@ impl TaskExecutionAdapter {
     let Some(parent) = meta.task_parent_id.as_deref() else {
       return Ok(());
     };
-    let summary = format!("run has waited {} minutes for disk headroom: {reason}", REPORT_AFTER.whole_minutes());
+    let summary = format!("run has waited {} minutes in the held queue: {reason}", REPORT_AFTER.whole_minutes());
     let parent_epoch = self.features.store.prime_aggregator(parent).await?;
     let (report, created) = {
       let guard = self.features.store.control_lock().await;

@@ -6,7 +6,7 @@
 //! work run that wrote the commit is refused. A blocked landing's recovery is a new implement
 //! delegation (skills/charliebot/SKILL.md, "Merge-back failover"). One JSON line goes to
 //! stdout with the record `landing.json` also holds, and each state carries its own exit code
-//! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0).
+//! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` exits 10).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,10 @@ use super::caller_run_token::caller_run_token;
 use super::land_ended_run::refuse_ended_run;
 
 const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
-     clean verdict; the work run that wrote the commit is refused. Where the CI gate applies (the default \
+     clean verdict; the work run that wrote the commit is refused. \
+     A review run lands the head its first review recorded, or a clean rebase of that change, which this call \
+     makes itself; any other moved head records review-needed (exit 10), and the server queues its new review \
+     of that head. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and queue the \
      write of the commit to the base. The queued command first waits, \
      with no queue entry or turn, for the pull_request checks of the \

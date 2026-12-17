@@ -4,7 +4,7 @@ CharlieBot is a highly autonomous agent team that runs on your own machine. You 
 
 ## How it works
 
-Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. Each worker runs in its own git worktree on its own branch. When a worker succeeds, an independent reviewer runs on the same task: it checks the diff, fixes what it finds, and runs `charliebot land`. That call rebases the branch onto the base branch, writes it there, and reads CI on the commit it wrote. A scheduled task can start the same kind of work without a message from you.
+Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. Each worker runs in its own git worktree on its own branch. When a worker succeeds, an independent reviewer runs on the same task: it checks the diff, may correct what it finds, and runs `charliebot land`. That call rebases the branch onto the base branch, writes it there, and reads CI on the commit it wrote. A head that holds a correction or a resolved conflict gets a new independent review first, so only a head with no unreviewed change lands. A scheduled task can start the same kind of work without a message from you.
 
 The team asks you to confirm its reading of a goal only when the work is large (about one worker-day) or its result reaches other people. A host rule that requires a tracking issue makes the team ask for that answer whatever the size. A goal you hand over in one message can also carry approval for its high-consequence steps, until it is delivered or you withdraw it. See [Where you step in](#where-you-step-in).
 
@@ -19,9 +19,9 @@ flowchart TB
     nested -- "delegates" --> w2["Worker in its own git worktree"]
     cron -- "starts work" --> lead2["Lead session"]
     lead2 -- "delegates" --> w3["Worker in its own git worktree"]
-    w1 -- "result" --> rev["Reviewer checks, fixes, lands"]
+    w1 -- "result" --> rev["Reviewer checks, lands; a fix gets a new review"]
     w2 -- "result" --> rev
-    w3 -- "result" --> rev2["Reviewer checks, fixes, lands"]
+    w3 -- "result" --> rev2["Reviewer checks, lands; a fix gets a new review"]
     rev -- "charliebot land" --> base[("Base branch")]
     rev2 -- "charliebot land" --> base
   end

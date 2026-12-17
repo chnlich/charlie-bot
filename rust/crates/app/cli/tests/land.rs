@@ -1349,12 +1349,29 @@ fn a_review_run_record_without_a_review_start_is_refused_before_any_push() {
   assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
 }
 
+/// The landing of a head that moved after its review started exits 10 and writes the `review-needed` record to stdout.
+/// The record names the moved head and the review start, and the server queues a new review of the moved head.
+fn assert_review_needed(output: &std::process::Output, start: &str, moved: &str) {
+  assert_eq!(
+    output.status.code(),
+    Some(10),
+    "the moved head is recorded for a new review: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let record: Value = serde_json::from_slice(&output.stdout).expect("the landing record is on stdout");
+  assert_eq!(record["state"], "review-needed", "{record}");
+  assert_eq!(record["sha"], moved, "the record names the moved head");
+  assert!(
+    record["error"].as_str().is_some_and(|text| text.contains(start)),
+    "the record names the review start: {record}"
+  );
+}
+
 /// A commit the task branch gained after the review run's first review started moves the head past the recorded
-/// start, so the landing is refused before anything is armed: the refusal names the start, the current head and the
-/// new independent review the head needs.
+/// start. The landing records the head for a new review and arms nothing.
 #[test]
 #[ignore = "integration"]
-fn a_review_run_refuses_a_commit_made_after_the_review_started() {
+fn a_review_run_records_a_commit_made_after_the_review_started_for_review() {
   let mut venue = Venue::new(false);
   venue.review_run(Some(1));
   let start = git(&venue.worktree, &["rev-parse", "HEAD"]);
@@ -1363,19 +1380,15 @@ fn a_review_run_refuses_a_commit_made_after_the_review_started() {
 
   let output = venue.land_output();
 
-  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains(&start), "the refusal names the review start: {stderr}");
-  assert!(stderr.contains(&moved), "the refusal names the current head: {stderr}");
-  assert!(stderr.contains("independent review"), "the refusal asks for a new review: {stderr}");
+  assert_review_needed(&output, &start, &moved);
   venue.assert_nothing_landed(&main_tip);
 }
 
-/// An amend after the review started rewrites the head while the commit count stays: the landing refuses it the
-/// same way, because the check compares the head sha, not the count.
+/// An amend after the review started rewrites the head while the commit count stays: the landing records it for a new
+/// review the same way, because the check compares the head sha, not the count.
 #[test]
 #[ignore = "integration"]
-fn a_review_run_refuses_a_head_amended_after_the_review_started() {
+fn a_review_run_records_a_head_amended_after_the_review_started_for_review() {
   let mut venue = Venue::new(false);
   venue.review_run(Some(1));
   let start = git(&venue.worktree, &["rev-parse", "HEAD"]);
@@ -1388,19 +1401,15 @@ fn a_review_run_refuses_a_head_amended_after_the_review_started() {
 
   let output = venue.land_output();
 
-  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains(&start), "the refusal names the review start: {stderr}");
-  assert!(stderr.contains(&moved), "the refusal names the current head: {stderr}");
-  assert!(stderr.contains("independent review"), "the refusal asks for a new review: {stderr}");
+  assert_review_needed(&output, &start, &moved);
   venue.assert_nothing_landed(&main_tip);
 }
 
-/// The branch delivery path holds the same check: a head that moved after the review started is refused before the
-/// task branch reaches origin.
+/// The branch delivery path holds the same check: a head that moved after the review started is recorded for review
+/// before the task branch reaches origin.
 #[test]
 #[ignore = "integration"]
-fn a_branch_delivery_refuses_a_head_that_moved_after_the_review_started() {
+fn a_branch_delivery_records_a_head_that_moved_after_the_review_started_before_the_push() {
   let mut venue = Venue::new(false);
   let path = venue.home.join("sessions").join(TASK_SESSION).join("metadata.json");
   let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
@@ -1414,15 +1423,11 @@ fn a_branch_delivery_refuses_a_head_that_moved_after_the_review_started() {
 
   let output = venue.land_output();
 
-  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains(&start), "the refusal names the review start: {stderr}");
-  assert!(stderr.contains(&moved), "the refusal names the current head: {stderr}");
-  assert!(stderr.contains("independent review"), "the refusal asks for a new review: {stderr}");
+  assert_review_needed(&output, &start, &moved);
   assert_eq!(venue.origin_tip("main"), main_tip, "the base branch does not move");
-  assert!(!venue.origin_has_task_branch(), "the refused delivery pushes no task branch");
-  assert!(venue.gh_calls().is_empty(), "the refused call makes no GitHub request: {}", venue.gh_calls());
-  assert!(!venue.trigger_log.exists(), "the refused call registers no trigger");
+  assert!(!venue.origin_has_task_branch(), "the recorded head pushes no task branch");
+  assert!(venue.gh_calls().is_empty(), "the recorded head makes no GitHub request: {}", venue.gh_calls());
+  assert!(!venue.trigger_log.exists(), "the recorded head registers no trigger");
 }
 
 /// `land queue run --sha` lands only the head the landing record names: a sha that names any other commit is

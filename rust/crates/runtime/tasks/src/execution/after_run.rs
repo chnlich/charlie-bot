@@ -8,13 +8,11 @@ use crate::completion::{CompletionEvidence, LandingEvidence};
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
 use crate::page_read;
-use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use crate::spawner_backends;
 use crate::spawner_prompt;
 use crate::work_landing::WorkLanding;
 use crate::worker_idle_compaction;
 use anyhow::{Context, anyhow};
-use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::slot_failure;
 use charliebot_core::config::CallClass;
 #[cfg(feature = "test-hooks")]
@@ -27,7 +25,6 @@ use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -445,61 +442,7 @@ impl TaskExecutionAdapter {
         return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
       }
     }
-    let first_review_id = crate::work_commits::first_review_run_id(session_id, &work_run.id);
-    let first_review = existing.iter().find(|review_run| review_run.id == first_review_id);
-    anyhow::ensure!(
-      existing.is_empty() || first_review.is_some(),
-      "review history for work run {} has no first attempt {}",
-      work_run.id,
-      first_review_id
-    );
-    let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
-    let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
-    let cfg = self.features.config.get()?;
-    let selector = self.pool.selector(&cfg);
-    let meta = store.load_meta(session_id).await?;
-    let route = meta
-      .as_ref()
-      .and_then(|meta| meta.extra("route"))
-      .filter(|value| !value.is_null())
-      .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
-      .transpose()?;
-    let (backend, model, _tried) = match review::select_reviewer_backend(
-      &cfg,
-      &selector,
-      ReviewScope {
-        route: route.as_ref(),
-        worker_backend: work_run.backend.as_deref().unwrap_or_default(),
-        worker_model: work_run.model.as_deref(),
-        tried_backends: &tried_backends,
-        used_backends: &used_backends,
-      },
-    )? {
-      ReviewerBackendDecision::Selected(selection) => selection,
-      ReviewerBackendDecision::Unavailable { reason } => {
-        tracing::warn!(target: "charliebot_tasks", session_id, work_run = %work_run.id, "reviewer_backends_exhausted");
-        return Ok(ReviewSpawnOutcome::NoReviewer(reason));
-      }
-    };
-    let attempt = existing.len() + 1;
-    let run_id = control_events::stable_run_id(session_id, &format!("review:{}:{attempt}", work_run.id));
-    let record = RunRecord {
-      kind: RunKind::Review,
-      review_of_run_id: Some(work_run.id.clone()),
-      backend: Some(backend),
-      model,
-      repo_path: work_run.repo_path.clone(),
-      base_branch: work_run.base_branch.clone(),
-      branch_name: work_run.branch_name.clone(),
-      worktree_path: work_run.worktree_path.clone(),
-      work_commits: crate::work_commits::work_commits_for_review(&work_run, first_review).await?,
-      review_start_sha: crate::work_commits::review_start_sha_for_review(&work_run, first_review).await?,
-      ..worker_run_record(session_id, &run_id, "", None)
-    };
-    store.register_run_locked(&guard, session_id, record, Some(&format!("review of work run {}", work_run.id))).await?;
-    drop(guard);
-    self.launch(session_id, &run_id)?;
-    Ok(ReviewSpawnOutcome::Pending(run_id))
+    self.spawn_review_attempt(session_id, guard, &work_run, &runs, &existing, None).await
   }
 
   /// Reports a review blocked to its parent: the head states the work's landing, and the body
@@ -601,6 +544,10 @@ impl TaskExecutionAdapter {
     }
     let completion = Arc::clone(&self.completion);
     if completion.pause_delivery(session_id, &run.id)?.is_some() {
+      return Ok(());
+    }
+    // A head that moved to a change this review did not read gets its own review before the work is delivered.
+    if self.spawn_moved_head_review(session_id, &work_run, run).await? {
       return Ok(());
     }
     let mut result_refs = vec![format!("run:{}", work_run.id)];

@@ -17,6 +17,9 @@ pub const STATE_WAITING: &str = "waiting";
 /// A rebase at landing conflicted, and the landing wrote nothing. `error` names the conflicting paths and the base
 /// commit; the task's review run resolves them as a fix round of the chain.
 pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
+/// The task branch's head has a change that the review run's first review did not read. Nothing is landed or delivered,
+/// and the server queues a new independent review of `sha`; `error` names that head and the reviewed one.
+pub const STATE_REVIEW_NEEDED: &str = "review-needed";
 pub const STATE_CI_FAILED: &str = "ci-failed";
 pub const STATE_CI_NOT_STARTED: &str = "ci-not-started";
 pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
@@ -167,4 +170,26 @@ pub(super) fn write_queued_record(session_dir: &Path, queued: &str, record: &Lan
   }
   write_landing_record(session_dir, record)?;
   Ok(true)
+}
+
+/// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the
+/// chain is one more fix round, whatever state that write ended in, and so is a landing that follows a conflict, which
+/// opened the round (`rebase_conflict`). A record carries its chain's count, so no state resets the cap. A record that
+/// never wrote carries the write it was carrying.
+pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, Option<String>)> {
+  let Some(record) = prev else {
+    return Ok((0, None));
+  };
+  let wrote = record.pushed_at.is_some();
+  let opened = wrote || record.state == STATE_REBASE_CONFLICT;
+  let rounds = record.fix_rounds + i64::from(opened);
+  if rounds > MAX_FIX_ROUNDS {
+    anyhow::bail!(
+      "the base branch holds {} after {} fix rounds; the next fix is refused and the task ends blocked",
+      record.sha,
+      record.fix_rounds
+    );
+  }
+  let prior_write = if wrote { Some(record.sha.clone()) } else { record.prior_write.clone() };
+  Ok((rounds, prior_write))
 }

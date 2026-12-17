@@ -110,6 +110,9 @@ mod reported_head;
 mod review_gate;
 #[cfg(test)]
 mod review_gate_tests;
+pub(crate) mod review_rebase;
+#[cfg(test)]
+mod review_rebase_tests;
 mod shared;
 mod squash;
 pub(crate) mod standing;
@@ -124,9 +127,10 @@ pub(crate) use record::write_landing_record;
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
-  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_WAITING, names_landed_commit, read_landing_record,
+  STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, STATE_WAITING, names_landed_commit,
+  read_landing_record,
 };
-use record::{MAX_FIX_ROUNDS, superseded, write_queued_record};
+use record::{chain_after, superseded, write_queued_record};
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{
@@ -151,6 +155,7 @@ pub enum LandState {
   ApprovedNotLanded,
   Waiting,
   RebaseConflict,
+  ReviewNeeded,
   CiFailed,
   CiNotStarted,
   CiTimeout,
@@ -166,6 +171,7 @@ impl LandState {
       Self::ApprovedNotLanded => STATE_APPROVED_NOT_LANDED,
       Self::Waiting => STATE_WAITING,
       Self::RebaseConflict => STATE_REBASE_CONFLICT,
+      Self::ReviewNeeded => STATE_REVIEW_NEEDED,
       Self::CiFailed => STATE_CI_FAILED,
       Self::CiNotStarted => STATE_CI_NOT_STARTED,
       Self::CiTimeout => STATE_CI_TIMEOUT,
@@ -182,6 +188,7 @@ impl LandState {
       Self::Landed | Self::LandedNoCi | Self::ApprovedNotLanded => 0,
       Self::Waiting => 8,
       Self::RebaseConflict => 3,
+      Self::ReviewNeeded => 10,
       Self::CiFailed => 4,
       Self::CiNotStarted => 5,
       Self::CiTimeout => 6,
@@ -201,6 +208,7 @@ impl TryFrom<&str> for LandState {
       STATE_APPROVED_NOT_LANDED => Ok(Self::ApprovedNotLanded),
       STATE_WAITING => Ok(Self::Waiting),
       STATE_REBASE_CONFLICT => Ok(Self::RebaseConflict),
+      STATE_REVIEW_NEEDED => Ok(Self::ReviewNeeded),
       STATE_CI_FAILED => Ok(Self::CiFailed),
       STATE_CI_NOT_STARTED => Ok(Self::CiNotStarted),
       STATE_CI_TIMEOUT => Ok(Self::CiTimeout),
@@ -759,9 +767,21 @@ async fn land_in<R: LandRemote>(
       return Ok(record.clone());
     }
   }
-  // A repo review run lands only the head its first review recorded: any commit, amend or rebase after the review
-  // started needs a new independent review, so the head is compared before anything below rewrites it.
-  crate::landing_caller::refuse_moved_review_head(options.review_start.as_ref(), &landed_head)?;
+  // A repo review run lands the head its first review recorded, or a head whose tree is the clean rebase of that change.
+  // Any other head is recorded as `review-needed` before anything below rewrites it.
+  if let Some(record) = review_rebase::check_review_head(
+    ctx,
+    published,
+    options.review_start.as_ref(),
+    &landed_head,
+    prev.as_ref(),
+    &base_ref,
+  )
+  .await?
+  {
+    write_landing_record(&ctx.session_dir, &record)?;
+    return Ok(record);
+  }
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
@@ -861,28 +881,6 @@ async fn land_in<R: LandRemote>(
 /// Whether a landing state means the head is on the base branch.
 pub(crate) fn is_landed(state: &str) -> bool {
   state == STATE_LANDED || state == STATE_LANDED_NO_CI
-}
-
-/// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the
-/// chain is one more fix round, whatever state that write ended in, and so is a landing that follows a conflict, which
-/// opened the round (`rebase_conflict`). A record carries its chain's count, so no state resets the cap. A record that
-/// never wrote carries the write it was carrying.
-pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, Option<String>)> {
-  let Some(record) = prev else {
-    return Ok((0, None));
-  };
-  let wrote = record.pushed_at.is_some();
-  let opened = wrote || record.state == STATE_REBASE_CONFLICT;
-  let rounds = record.fix_rounds + i64::from(opened);
-  if rounds > MAX_FIX_ROUNDS {
-    anyhow::bail!(
-      "the base branch holds {} after {} fix rounds; the next fix is refused and the task ends blocked",
-      record.sha,
-      record.fix_rounds
-    );
-  }
-  let prior_write = if wrote { Some(record.sha.clone()) } else { record.prior_write.clone() };
-  Ok((rounds, prior_write))
 }
 
 /// Whether `base_ref` holds the change of the head that `record` wrote. Either the head has no commit whose patch the

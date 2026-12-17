@@ -35,7 +35,9 @@ fn close_leaves_a_process_that_no_longer_names_the_profile_alone() {
   set_test_after_scan(&profile_path, move || {
     stdin.write_all(b"\n").expect("the shell reads its line");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while read_record(pid).is_some_and(|process| process_uses_renderer_profile(&process, &shell_profile)) {
+    while read_record(pid)
+      .is_some_and(|process| process_uses_renderer_profile(&process, &shell_profile))
+    {
       assert!(Instant::now() < deadline, "the shell did not exec");
       thread::sleep(Duration::from_millis(10));
     }
@@ -74,5 +76,9 @@ fn close_still_kills_a_process_that_names_the_profile() {
 
   renderer.close().expect("the close ends the renderer process");
   let status = child.wait().expect("the killed process is reaped");
-  assert_eq!(status.signal(), Some(libc::SIGKILL), "the close kills the process that names the profile");
+  assert_eq!(
+    status.signal(),
+    Some(libc::SIGKILL),
+    "the close kills the process that names the profile"
+  );
 }

@@ -28,7 +28,9 @@ use crate::renderer_owner::{self, RENDERER_TEMP_PREFIX};
 
 mod process_scan;
 
-use process_scan::{ProcessRead, ProcessRecord, ProcessScan, exe_name_needed, read_process_record, read_process_scan};
+use process_scan::{
+  ProcessRead, ProcessRecord, ProcessScan, exe_name_needed, read_process_record, read_process_scan,
+};
 
 const HEADLESS_RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 /// The launch window for a headless Chrome: its DevTools port file and its first commands. On the CI runner the port
@@ -74,7 +76,10 @@ impl RendererSlot {
 
   /// Closes the slot's warm renderer, if it has one.
   pub(crate) fn close(&self) -> anyhow::Result<()> {
-    let mut guard = self.renderer.lock().map_err(|error| anyhow!("headless renderer lock was poisoned: {error}"))?;
+    let mut guard = self
+      .renderer
+      .lock()
+      .map_err(|error| anyhow!("headless renderer lock was poisoned: {error}"))?;
     if let Some(mut current) = guard.take() {
       current.close()?;
     }
@@ -143,8 +148,9 @@ impl WarmRenderer {
   }
 
   fn render_marker(&mut self, probe_uri: &str) -> Result<String, String> {
-    let needs_launch =
-      self.process.is_none() || self.process_exited().map_err(|error| error.to_string())? || self.socket.is_none();
+    let needs_launch = self.process.is_none()
+      || self.process_exited().map_err(|error| error.to_string())?
+      || self.socket.is_none();
     if needs_launch {
       self.close().map_err(|error| format!("{error:#}"))?;
       if let Err(failure) = self.launch() {
@@ -161,7 +167,9 @@ impl WarmRenderer {
           RenderFailure::Value(message) => message,
           RenderFailure::Timeout => format!("{}{tail}", self.timeout_message()),
           RenderFailure::Other(message) => {
-            format!("headless renderer failed while measuring the plan page height: {message}{tail}")
+            format!(
+              "headless renderer failed while measuring the plan page height: {message}{tail}"
+            )
           }
           RenderFailure::Launch(message) => message,
         };
@@ -175,11 +183,16 @@ impl WarmRenderer {
     self.command("Page.enable", Map::new())?;
     let navigated = self.command(
       "Page.navigate",
-      json!({"url": probe_uri}).as_object().cloned().expect("Page.navigate params use an object literal"),
+      json!({"url": probe_uri})
+        .as_object()
+        .cloned()
+        .expect("Page.navigate params use an object literal"),
     )?;
     // A refused navigation sends no load event, so waiting for one would only end at the deadline.
     if let Some(error_text) = navigated["result"]["errorText"].as_str() {
-      return Err(RenderFailure::Value(format!("headless renderer could not load the probe page: {error_text}")));
+      return Err(RenderFailure::Value(format!(
+        "headless renderer could not load the probe page: {error_text}"
+      )));
     }
     self.wait_load()?;
     let params = json!({
@@ -191,18 +204,22 @@ impl WarmRenderer {
     .expect("Runtime.evaluate params use an object literal");
     loop {
       let reply = self.command("Runtime.evaluate", params.clone())?;
-      let value = reply.get("result").and_then(|result| result.get("result")).and_then(|result| result.get("value"));
+      let value = reply
+        .get("result")
+        .and_then(|result| result.get("result"))
+        .and_then(|result| result.get("value"));
       if let Some(value) = value.filter(|value| !value.is_null()) {
         return match value.as_str() {
           Some(marker) => Ok(marker.to_owned()),
-          None => {
-            Err(RenderFailure::Value(format!("headless renderer returned a non-text page-height marker: {value}")))
-          }
+          None => Err(RenderFailure::Value(format!(
+            "headless renderer returned a non-text page-height marker: {value}"
+          ))),
         };
       }
       if self.deadline.is_some_and(|deadline| Instant::now() > deadline) {
         return Err(RenderFailure::Value(
-          "headless renderer output carried no page-height marker; cannot measure the plan page".to_owned(),
+          "headless renderer output carried no page-height marker; cannot measure the plan page"
+            .to_owned(),
         ));
       }
       thread::sleep(Duration::from_millis(5));
@@ -210,13 +227,17 @@ impl WarmRenderer {
   }
 
   fn launch(&mut self) -> Result<(), RenderFailure> {
-    let owner = renderer_owner::current_process().map_err(|error| RenderFailure::Other(format!("{error:#}")))?;
+    let owner = renderer_owner::current_process()
+      .map_err(|error| RenderFailure::Other(format!("{error:#}")))?;
     let prefix = renderer_owner::profile_prefix(&owner);
-    let user_data_dir =
-      Builder::new().prefix(&prefix).tempdir().map_err(|error| RenderFailure::Other(error.to_string()))?;
+    let user_data_dir = Builder::new()
+      .prefix(&prefix)
+      .tempdir()
+      .map_err(|error| RenderFailure::Other(error.to_string()))?;
     let stderr_path = user_data_dir.path().join("stderr.log");
     self.deadline = Some(Instant::now() + HEADLESS_LAUNCH_TIMEOUT);
-    let stderr = match OpenOptions::new().write(true).create(true).truncate(true).open(&stderr_path) {
+    let stderr = match OpenOptions::new().write(true).create(true).truncate(true).open(&stderr_path)
+    {
       Ok(stderr) => stderr,
       Err(error) => {
         self.user_data_dir = Some(user_data_dir);
@@ -227,7 +248,8 @@ impl WarmRenderer {
     };
     self.user_data_dir = Some(user_data_dir);
     self.stderr_path = Some(stderr_path.clone());
-    let user_data_path = self.user_data_dir.as_ref().expect("the renderer profile was stored").path().to_path_buf();
+    let user_data_path =
+      self.user_data_dir.as_ref().expect("the renderer profile was stored").path().to_path_buf();
     let child = Command::new(&self.chrome_bin)
       .args([
         "--headless",
@@ -249,7 +271,8 @@ impl WarmRenderer {
     let port_path = user_data_path.join("DevToolsActivePort");
     let (port, path) = loop {
       if port_path.is_file() {
-        let contents = fs::read_to_string(&port_path).map_err(|error| RenderFailure::Other(error.to_string()))?;
+        let contents = fs::read_to_string(&port_path)
+          .map_err(|error| RenderFailure::Other(error.to_string()))?;
         // The browser creates the file before it writes the port and path, so a read can find the file still empty.
         if let Some(endpoint) = devtools_endpoint(&contents) {
           break endpoint;
@@ -268,17 +291,27 @@ impl WarmRenderer {
       Ok(stream) => stream,
       Err(error) => return Err(self.launch_failure(error.to_string())?),
     };
-    stream.set_read_timeout(Some(HEADLESS_LAUNCH_TIMEOUT)).map_err(|error| RenderFailure::Other(error.to_string()))?;
-    stream.set_write_timeout(Some(HEADLESS_LAUNCH_TIMEOUT)).map_err(|error| RenderFailure::Other(error.to_string()))?;
+    stream
+      .set_read_timeout(Some(HEADLESS_LAUNCH_TIMEOUT))
+      .map_err(|error| RenderFailure::Other(error.to_string()))?;
+    stream
+      .set_write_timeout(Some(HEADLESS_LAUNCH_TIMEOUT))
+      .map_err(|error| RenderFailure::Other(error.to_string()))?;
     let url = format!("ws://{address}{path}");
-    let request = url.as_str().into_client_request().map_err(|error| RenderFailure::Other(error.to_string()))?;
+    let request = url
+      .as_str()
+      .into_client_request()
+      .map_err(|error| RenderFailure::Other(error.to_string()))?;
     self.socket = match client(request, stream) {
       Ok((socket, _response)) => Some(socket),
       Err(error) => return Err(self.launch_failure(error.to_string())?),
     };
     let target = self.command(
       "Target.createTarget",
-      json!({"url": "about:blank"}).as_object().cloned().expect("Target.createTarget params use an object literal"),
+      json!({"url": "about:blank"})
+        .as_object()
+        .cloned()
+        .expect("Target.createTarget params use an object literal"),
     )?;
     let target_id = target
       .get("result")
@@ -297,7 +330,9 @@ impl WarmRenderer {
         .get("result")
         .and_then(|result| result.get("sessionId"))
         .and_then(Value::as_str)
-        .ok_or_else(|| RenderFailure::Other("Target.attachToTarget returned no sessionId".to_owned()))?
+        .ok_or_else(|| {
+          RenderFailure::Other("Target.attachToTarget returned no sessionId".to_owned())
+        })?
         .to_owned(),
     );
     Ok(())
@@ -314,17 +349,20 @@ impl WarmRenderer {
     if let Some(session) = &self.session {
       message.insert("sessionId".to_owned(), json!(session));
     }
-    let encoded =
-      serde_json::to_string(&Value::Object(message)).map_err(|error| RenderFailure::Other(error.to_string()))?;
-    let socket =
-      self.socket.as_mut().ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
+    let encoded = serde_json::to_string(&Value::Object(message))
+      .map_err(|error| RenderFailure::Other(error.to_string()))?;
+    let socket = self
+      .socket
+      .as_mut()
+      .ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
     match socket.write(Message::Text(encoded.into())) {
       // `write` formats the frame into the socket's out buffer before it writes to the stream, so the flush below
       // sends the frame; writing it again would send it twice.
       Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {}
       result => result.map_err(|error| RenderFailure::Other(error.to_string()))?,
     }
-    retry_interrupted(|| socket.flush()).map_err(|error| RenderFailure::Other(error.to_string()))?;
+    retry_interrupted(|| socket.flush())
+      .map_err(|error| RenderFailure::Other(error.to_string()))?;
     loop {
       let reply = self.next_message()?;
       if reply.get("id").and_then(Value::as_u64) == Some(id) {
@@ -359,25 +397,36 @@ impl WarmRenderer {
         .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
         .filter(|duration| !duration.is_zero())
         .ok_or(RenderFailure::Timeout)?;
-      let socket =
-        self.socket.as_mut().ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
-      socket.get_mut().set_read_timeout(Some(remaining)).map_err(|error| RenderFailure::Other(error.to_string()))?;
+      let socket = self
+        .socket
+        .as_mut()
+        .ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
+      socket
+        .get_mut()
+        .set_read_timeout(Some(remaining))
+        .map_err(|error| RenderFailure::Other(error.to_string()))?;
       let message = match socket.read() {
         Ok(message) => message,
         // A signal that a handler took ends a timed read with EINTR, and the read did not fail: it runs again with the
         // time that is left.
-        Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => continue,
+        Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {
+          continue;
+        }
         Err(error) => return Err(read_failure(error)),
       };
       match message {
         Message::Text(text) => {
-          return serde_json::from_str(&text).map_err(|error| RenderFailure::Other(error.to_string()));
+          return serde_json::from_str(&text)
+            .map_err(|error| RenderFailure::Other(error.to_string()));
         }
         Message::Binary(bytes) => {
-          return serde_json::from_slice(&bytes).map_err(|error| RenderFailure::Other(error.to_string()));
+          return serde_json::from_slice(&bytes)
+            .map_err(|error| RenderFailure::Other(error.to_string()));
         }
         Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
-        Message::Close(_) => return Err(RenderFailure::Other("websocket connection closed".to_owned())),
+        Message::Close(_) => {
+          return Err(RenderFailure::Other("websocket connection closed".to_owned()));
+        }
       }
     }
   }
@@ -414,7 +463,9 @@ impl WarmRenderer {
       RenderFailure::Other(message) => {
         let tail = self.stderr_tail().map_err(|error| error.to_string())?;
         self.close().map_err(|error| format!("{error:#}"))?;
-        Ok(format!("headless renderer failed while measuring the plan page height: {message}{tail}"))
+        Ok(format!(
+          "headless renderer failed while measuring the plan page height: {message}{tail}"
+        ))
       }
     }
   }
@@ -444,9 +495,9 @@ impl WarmRenderer {
     if let Some(user_data_dir) = self.user_data_dir.take() {
       let path = user_data_dir.path().to_path_buf();
       end_renderer_processes(&path)?;
-      user_data_dir
-        .close()
-        .with_context(|| format!("could not remove headless renderer profile {}", path.display()))?;
+      user_data_dir.close().with_context(|| {
+        format!("could not remove headless renderer profile {}", path.display())
+      })?;
     }
     self.stderr_path = None;
     self.session = None;
@@ -522,8 +573,11 @@ fn devtools_endpoint(contents: &str) -> Option<(String, String)> {
 /// The renderer profile of a renderer browser: a Chrome process that is not a child role and whose argv names a renderer
 /// profile. `None` for every other process.
 fn renderer_browser_profile(process: &ProcessRecord) -> Option<&str> {
-  let argv0_name =
-    process.argv.first().and_then(|argument| Path::new(argument).file_name()).and_then(|name| name.to_str());
+  let argv0_name = process
+    .argv
+    .first()
+    .and_then(|argument| Path::new(argument).file_name())
+    .and_then(|name| name.to_str());
   let is_chrome = process.exe_name.as_deref() == Some(CHROME_EXE) || argv0_name == Some(CHROME_EXE);
   let is_child_role = process.argv.iter().any(|argument| argument.starts_with("--type="));
   if is_chrome && process.state != 'Z' && process.state != 'X' && !is_child_role {
@@ -599,7 +653,11 @@ fn end_orphaned_renderers_from(scan: &ProcessScan) -> anyhow::Result<usize> {
   if failures.is_empty() {
     Ok(ended)
   } else {
-    Err(anyhow!("could not end {} headless renderer orphan(s): {}", failures.len(), failures.join("; ")))
+    Err(anyhow!(
+      "could not end {} headless renderer orphan(s): {}",
+      failures.len(),
+      failures.join("; ")
+    ))
   }
 }
 
@@ -612,7 +670,8 @@ fn end_orphaned_renderer(profile: &Path) -> anyhow::Result<()> {
       tracing::debug!(path = %profile.display(), "headless_renderer_profile_already_removed");
     }
     Err(error) => {
-      return Err(error).with_context(|| format!("could not remove renderer profile {}", profile.display()));
+      return Err(error)
+        .with_context(|| format!("could not remove renderer profile {}", profile.display()));
     }
   }
   Ok(())
@@ -635,9 +694,13 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
   let mut crashpad_pids: HashMap<u32, u64> = HashMap::new();
   loop {
     let scan = read_process_scan()?;
-    let by_pid: HashMap<u32, &ProcessRecord> = scan.records.iter().map(|process| (process.pid, process)).collect();
-    let matching: Vec<&ProcessRecord> =
-      scan.records.iter().filter(|process| process_uses_renderer_profile(process, profile)).collect();
+    let by_pid: HashMap<u32, &ProcessRecord> =
+      scan.records.iter().map(|process| (process.pid, process)).collect();
+    let matching: Vec<&ProcessRecord> = scan
+      .records
+      .iter()
+      .filter(|process| process_uses_renderer_profile(process, profile))
+      .collect();
     #[cfg(test)]
     run_test_after_scan(profile);
     for process in &matching {
@@ -653,10 +716,9 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
     let crashpad_targets: Vec<&ProcessRecord> = crashpad_pids
       .iter()
       .filter_map(|(&pid, &start_time)| {
-        by_pid
-          .get(&pid)
-          .copied()
-          .filter(|process| process.start_time == start_time && process.state != 'Z' && process.state != 'X')
+        by_pid.get(&pid).copied().filter(|process| {
+          process.start_time == start_time && process.state != 'Z' && process.state != 'X'
+        })
       })
       .collect();
     if matching.is_empty() && crashpad_targets.is_empty() {
@@ -681,7 +743,10 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
 
 /// Reads a process again before its kill. A process whose fields refuse permission now cannot be verified, so it is
 /// left alone and named.
-fn reread_before_kill(process: &ProcessRecord, profile: &Path) -> anyhow::Result<Option<ProcessRecord>> {
+fn reread_before_kill(
+  process: &ProcessRecord,
+  profile: &Path,
+) -> anyhow::Result<Option<ProcessRecord>> {
   match read_process_record(process.pid)? {
     ProcessRead::Record(current) => Ok(Some(current)),
     ProcessRead::Gone => Ok(None),
@@ -698,7 +763,11 @@ fn reread_before_kill(process: &ProcessRecord, profile: &Path) -> anyhow::Result
 fn kill_renderer_process(process: &ProcessRecord, profile: &Path) -> anyhow::Result<()> {
   let Some(current) = reread_before_kill(process, profile)? else { return Ok(()) };
   if current.start_time != process.start_time {
-    return Err(anyhow!("process {} changed while ending renderer profile {}", process.pid, profile.display()));
+    return Err(anyhow!(
+      "process {} changed while ending renderer profile {}",
+      process.pid,
+      profile.display()
+    ));
   }
   if !process_uses_renderer_profile(&current, profile) {
     tracing::info!(pid = process.pid, path = %profile.display(), "headless_renderer_kill_skipped_profile_unnamed");
@@ -727,7 +796,8 @@ fn kill_crashpad_process(process: &ProcessRecord, profile: &Path) -> anyhow::Res
 }
 
 fn send_sigkill(raw_pid: u32) -> anyhow::Result<()> {
-  let pid = Pid::from_raw(i32::try_from(raw_pid).context("renderer pid does not fit a signal pid")?);
+  let pid =
+    Pid::from_raw(i32::try_from(raw_pid).context("renderer pid does not fit a signal pid")?);
   match signal::kill(pid, Signal::SIGKILL) {
     Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(error).with_context(|| format!("could not kill renderer process {raw_pid}")),
@@ -743,15 +813,22 @@ fn crashpad_handler_pids(argv: &[String]) -> Vec<u32> {
 }
 
 fn is_crashpad_handler(process: &ProcessRecord) -> bool {
-  let argv0_name =
-    process.argv.first().and_then(|argument| Path::new(argument).file_name()).and_then(|name| name.to_str());
-  process.exe_name.as_deref() == Some(CRASHPAD_HANDLER_EXE) || argv0_name == Some(CRASHPAD_HANDLER_EXE)
+  let argv0_name = process
+    .argv
+    .first()
+    .and_then(|argument| Path::new(argument).file_name())
+    .and_then(|name| name.to_str());
+  process.exe_name.as_deref() == Some(CRASHPAD_HANDLER_EXE)
+    || argv0_name == Some(CRASHPAD_HANDLER_EXE)
 }
 
 fn process_uses_renderer_profile(process: &ProcessRecord, profile: &Path) -> bool {
   process.argv.iter().any(|argument| {
-    let value = argument.strip_prefix("--user-data-dir=").or_else(|| argument.split_once('=').map(|(_, value)| value));
-    value.is_some_and(|value| Path::new(value).starts_with(profile)) || Path::new(argument).starts_with(profile)
+    let value = argument
+      .strip_prefix("--user-data-dir=")
+      .or_else(|| argument.split_once('=').map(|(_, value)| value));
+    value.is_some_and(|value| Path::new(value).starts_with(profile))
+      || Path::new(argument).starts_with(profile)
   })
 }
 
@@ -774,7 +851,9 @@ fn is_load_event(value: &Value) -> bool {
 /// The render failure of a socket read that returned no message: a timed-out read is a timeout.
 fn read_failure(error: tungstenite::Error) -> RenderFailure {
   match &error {
-    tungstenite::Error::Io(io_error) if matches!(io_error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+    tungstenite::Error::Io(io_error)
+      if matches!(io_error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+    {
       RenderFailure::Timeout
     }
     tungstenite::Error::ConnectionClosed
@@ -794,7 +873,9 @@ fn read_failure(error: tungstenite::Error) -> RenderFailure {
 
 /// Runs a socket step again while a signal interrupts it. A timed socket call fails with EINTR when a signal that a
 /// handler took arrives, even under SA_RESTART, so the interrupted step did not fail.
-fn retry_interrupted<T>(mut step: impl FnMut() -> tungstenite::Result<T>) -> tungstenite::Result<T> {
+fn retry_interrupted<T>(
+  mut step: impl FnMut() -> tungstenite::Result<T>,
+) -> tungstenite::Result<T> {
   loop {
     match step() {
       Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {}
@@ -805,7 +886,10 @@ fn retry_interrupted<T>(mut step: impl FnMut() -> tungstenite::Result<T>) -> tun
 
 fn os_error(error: &std::io::Error, path: &Path) -> String {
   match error.kind() {
-    ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::AlreadyExists | ErrorKind::InvalidInput => {
+    ErrorKind::NotFound
+    | ErrorKind::PermissionDenied
+    | ErrorKind::AlreadyExists
+    | ErrorKind::InvalidInput => {
       charliebot_core::os_error::text(error, &text_repr::str_repr(&path.to_string_lossy()))
     }
     _ => error.to_string(),
@@ -859,7 +943,8 @@ mod tests {
       .expect("the fake links to the helper");
     fs::write(
       stub.join(charliebot_core::paths::PROBE_FILE_NAME),
-      json!({"chrome_crashpad_handler": ["non_dumpable", {"sleep_ms": 60000}, {"exit": 0}]}).to_string(),
+      json!({"chrome_crashpad_handler": ["non_dumpable", {"sleep_ms": 60000}, {"exit": 0}]})
+        .to_string(),
     )
     .expect("the crashpad steps are written");
     program
@@ -890,7 +975,9 @@ mod tests {
           socket.send(Message::Text(reply.to_string().into())).expect("the DevTools reply writes");
           if method == "Page.navigate" {
             socket
-              .send(Message::Text(json!({"method": "Page.loadEventFired", "sessionId": "session"}).to_string().into()))
+              .send(Message::Text(
+                json!({"method": "Page.loadEventFired", "sessionId": "session"}).to_string().into(),
+              ))
               .expect("the page load event writes");
           }
         }
@@ -946,7 +1033,10 @@ mod tests {
   #[ignore = "integration"]
   fn chrome_launch_failure_reports_the_message_and_stderr_tail() {
     let directory = tempfile::tempdir().expect("a temporary directory exists");
-    let chrome = chrome_program(directory.path(), json!([{"stderr": "synthetic renderer failure\n"}, {"exit": 1}]));
+    let chrome = chrome_program(
+      directory.path(),
+      json!([{"stderr": "synthetic renderer failure\n"}, {"exit": 1}]),
+    );
     let mut renderer = WarmRenderer::new(chrome.clone());
     let error = renderer.render_marker("file:///synthetic/page.html").unwrap_err();
     assert_eq!(
@@ -960,7 +1050,9 @@ mod tests {
 
   /// Whether `pid` still runs. A zombie has exited, and a missing `/proc` entry has been reaped.
   fn process_alive(pid: i32) -> bool {
-    let Some(stat) = u32::try_from(pid).ok().and_then(|pid| read_stat_text(pid).ok()) else { return false };
+    let Some(stat) = u32::try_from(pid).ok().and_then(|pid| read_stat_text(pid).ok()) else {
+      return false;
+    };
     let state = parse_stat_fields(&stat).map(|fields| fields.state).ok();
     !matches!(state, Some('Z' | 'X'))
   }
@@ -976,13 +1068,15 @@ mod tests {
 
   /// The owner that names a process by its pid and start tick, read while the process runs.
   fn owner_of(pid: u32) -> renderer_owner::RendererOwner {
-    let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat")).expect("the owner stat parses");
+    let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat"))
+      .expect("the owner stat parses");
     renderer_owner::RendererOwner { pid, pid_start: fields.start_tick.to_string() }
   }
 
   /// Whether `/proc/<pid>/exe` refuses this reader, as it does for a non-dumpable process.
   fn exe_read_refused(pid: u32) -> bool {
-    fs::read_link(format!("/proc/{pid}/exe")).is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
+    fs::read_link(format!("/proc/{pid}/exe"))
+      .is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
   }
 
   /// A process record for a sweep classification test.
@@ -1001,28 +1095,52 @@ mod tests {
     let orphan = process_record(
       100,
       "chrome",
-      &["/opt/google/chrome/chrome", "--headless", "--user-data-dir=/tmp/headless-render-42-99-abc", "about:blank"],
+      &[
+        "/opt/google/chrome/chrome",
+        "--headless",
+        "--user-data-dir=/tmp/headless-render-42-99-abc",
+        "about:blank",
+      ],
     );
-    let other_profile = process_record(102, "chrome", &["/opt/google/chrome/chrome", "--user-data-dir=/tmp/panel-abc"]);
-    let renderer_child =
-      process_record(103, "chrome", &["--type=renderer", "--user-data-dir=/tmp/headless-render-42-99-ghi"]);
-    let not_chrome = process_record(104, "sleep", &["--user-data-dir=/tmp/headless-render-42-99-jkl"]);
+    let other_profile = process_record(
+      102,
+      "chrome",
+      &["/opt/google/chrome/chrome", "--user-data-dir=/tmp/panel-abc"],
+    );
+    let renderer_child = process_record(
+      103,
+      "chrome",
+      &["--type=renderer", "--user-data-dir=/tmp/headless-render-42-99-ghi"],
+    );
+    let not_chrome =
+      process_record(104, "sleep", &["--user-data-dir=/tmp/headless-render-42-99-jkl"]);
 
     assert_eq!(renderer_browser_profile(&orphan), Some("/tmp/headless-render-42-99-abc"));
     assert_eq!(renderer_browser_profile(&other_profile), None, "other Chrome profiles stay");
-    assert_eq!(renderer_browser_profile(&renderer_child), None, "Chrome renderer children are not roots");
+    assert_eq!(
+      renderer_browser_profile(&renderer_child),
+      None,
+      "Chrome renderer children are not roots"
+    );
     assert_eq!(renderer_browser_profile(&not_chrome), None, "non-Chrome processes are not roots");
 
     let child_with_crashpad = process_record(
       105,
       "chrome",
-      &["--type=gpu-process", "--crashpad-handler-pid=200", "--user-data-dir=/tmp/headless-render-42-99-abc"],
+      &[
+        "--type=gpu-process",
+        "--crashpad-handler-pid=200",
+        "--user-data-dir=/tmp/headless-render-42-99-abc",
+      ],
     );
     assert_eq!(crashpad_handler_pids(&child_with_crashpad.argv), vec![200]);
     let crashpad = process_record(
       200,
       CRASHPAD_HANDLER_EXE,
-      &["/opt/google/chrome/chrome_crashpad_handler", "--database=/home/user/.config/google-chrome/Crash Reports"],
+      &[
+        "/opt/google/chrome/chrome_crashpad_handler",
+        "--database=/home/user/.config/google-chrome/Crash Reports",
+      ],
     );
     assert!(is_crashpad_handler(&crashpad));
     assert!(!is_crashpad_handler(&not_chrome));
@@ -1037,18 +1155,34 @@ mod tests {
   fn a_refused_exe_leaves_the_role_to_argv() {
     let orphan = refused_exe_record(
       100,
-      &["/opt/google/chrome/chrome", "--headless", "--user-data-dir=/tmp/headless-render-42-99-abc"],
+      &[
+        "/opt/google/chrome/chrome",
+        "--headless",
+        "--user-data-dir=/tmp/headless-render-42-99-abc",
+      ],
     );
-    let renamed = refused_exe_record(106, &["/opt/other/launcher", "--user-data-dir=/tmp/headless-render-42-99-x"]);
+    let renamed = refused_exe_record(
+      106,
+      &["/opt/other/launcher", "--user-data-dir=/tmp/headless-render-42-99-x"],
+    );
     let crashpad = refused_exe_record(
       200,
-      &["/opt/google/chrome/chrome_crashpad_handler", "--database=/home/user/.config/google-chrome/Crash Reports"],
+      &[
+        "/opt/google/chrome/chrome_crashpad_handler",
+        "--database=/home/user/.config/google-chrome/Crash Reports",
+      ],
     );
     let unnamed_crashpad = refused_exe_record(201, &["/opt/other/handler", "--database=/tmp/db"]);
 
     assert!(renderer_browser_profile(&orphan).is_some(), "argv0 chrome proves a renderer browser");
-    assert!(renderer_browser_profile(&renamed).is_none(), "an argv0 that is not chrome proves nothing");
-    assert!(is_crashpad_handler(&crashpad), "argv0 chrome_crashpad_handler proves a crashpad handler");
+    assert!(
+      renderer_browser_profile(&renamed).is_none(),
+      "an argv0 that is not chrome proves nothing"
+    );
+    assert!(
+      is_crashpad_handler(&crashpad),
+      "argv0 chrome_crashpad_handler proves a crashpad handler"
+    );
     assert!(!is_crashpad_handler(&unnamed_crashpad), "an unproven crashpad handler is not ours");
   }
 
@@ -1056,23 +1190,33 @@ mod tests {
   #[ignore = "integration"]
   fn startup_sweep_ends_a_gone_owners_renderer_and_keeps_a_live_owners() {
     // SAFETY: geteuid has no preconditions.
-    assert_ne!(unsafe { libc::geteuid() }, 0, "non-dumpable process checks require a non-root test user");
+    assert_ne!(
+      unsafe { libc::geteuid() },
+      0,
+      "non-dumpable process checks require a non-root test user"
+    );
     let directory = tempfile::tempdir().expect("the test directory exists");
-    let mut gone_owner = Command::new("sleep").arg("60").spawn().expect("the owner that ends starts");
+    let mut gone_owner =
+      Command::new("sleep").arg("60").spawn().expect("the owner that ends starts");
     let gone_owner_record = owner_of(gone_owner.id());
-    let live_owner = renderer_owner::current_process().expect("the test process is a renderer owner");
+    let live_owner =
+      renderer_owner::current_process().expect("the test process is a renderer owner");
     let orphan_profile = Builder::new()
       .prefix(&renderer_owner::profile_prefix(&gone_owner_record))
       .tempdir()
       .expect("the orphan profile exists");
-    let live_profile =
-      Builder::new().prefix(&renderer_owner::profile_prefix(&live_owner)).tempdir().expect("the live profile exists");
+    let live_profile = Builder::new()
+      .prefix(&renderer_owner::profile_prefix(&live_owner))
+      .tempdir()
+      .expect("the live profile exists");
     let orphan_directory = directory.path().join("orphan");
     let live_directory = directory.path().join("live");
     fs::create_dir(&orphan_directory).unwrap();
     fs::create_dir(&live_directory).unwrap();
-    let orphan_browser_bin = chrome_program(&orphan_directory, json!([{"sleep_ms": 60000}, {"exit": 0}]));
-    let live_browser_bin = chrome_program(&live_directory, json!([{"sleep_ms": 60000}, {"exit": 0}]));
+    let orphan_browser_bin =
+      chrome_program(&orphan_directory, json!([{"sleep_ms": 60000}, {"exit": 0}]));
+    let live_browser_bin =
+      chrome_program(&live_directory, json!([{"sleep_ms": 60000}, {"exit": 0}]));
     let orphan_crashpad_bin = crashpad_stub(directory.path(), "orphan_crashpad");
     let live_crashpad_bin = crashpad_stub(directory.path(), "live_crashpad");
     let unowned_crashpad_bin = crashpad_stub(directory.path(), "unowned_crashpad");
@@ -1127,26 +1271,49 @@ mod tests {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut scan = loop {
       let scan = read_process_scan().expect("the process table is readable");
-      let ready = [orphan_browser_pid, orphan_crashpad_pid, live_browser_pid, live_crashpad_pid, unowned_crashpad_pid]
-        .iter()
-        .all(|pid| scan.records.iter().any(|process| process.pid == *pid));
+      let ready = [
+        orphan_browser_pid,
+        orphan_crashpad_pid,
+        live_browser_pid,
+        live_crashpad_pid,
+        unowned_crashpad_pid,
+      ]
+      .iter()
+      .all(|pid| scan.records.iter().any(|process| process.pid == *pid));
       if ready
-        && [orphan_crashpad_pid, live_crashpad_pid, unowned_crashpad_pid].iter().all(|pid| exe_read_refused(*pid))
+        && [orphan_crashpad_pid, live_crashpad_pid, unowned_crashpad_pid]
+          .iter()
+          .all(|pid| exe_read_refused(*pid))
       {
         break scan;
       }
-      assert!(Instant::now() < deadline, "the crashpad handlers' exe reads were not refused (the test needs non-root)");
+      assert!(
+        Instant::now() < deadline,
+        "the crashpad handlers' exe reads were not refused (the test needs non-root)"
+      );
       thread::sleep(Duration::from_millis(10));
     };
     scan.records.retain(|process| {
-      [orphan_browser_pid, orphan_crashpad_pid, live_browser_pid, live_crashpad_pid, unowned_crashpad_pid, test_pid]
-        .contains(&process.pid)
+      [
+        orphan_browser_pid,
+        orphan_crashpad_pid,
+        live_browser_pid,
+        live_crashpad_pid,
+        unowned_crashpad_pid,
+        test_pid,
+      ]
+      .contains(&process.pid)
     });
-    let orphan_browser_record = scan.records.iter().find(|process| process.pid == orphan_browser_pid).unwrap();
-    let live_browser_record = scan.records.iter().find(|process| process.pid == live_browser_pid).unwrap();
+    let orphan_browser_record =
+      scan.records.iter().find(|process| process.pid == orphan_browser_pid).unwrap();
+    let live_browser_record =
+      scan.records.iter().find(|process| process.pid == live_browser_pid).unwrap();
     assert!(renderer_browser_profile(orphan_browser_record).is_some());
     assert!(renderer_browser_profile(live_browser_record).is_some());
-    assert!(!profile_owner_is_gone(live_profile.path()).unwrap(), "the live profile's owner is the test process");
+    assert!(
+      !profile_owner_is_gone(live_profile.path()).unwrap(),
+      "the live profile's owner is the test process"
+    );
     assert_ne!(
       nix::unistd::getpgid(Some(Pid::from_raw(orphan_browser_pid as i32))).unwrap(),
       nix::unistd::getpgid(Some(Pid::from_raw(orphan_crashpad_pid as i32))).unwrap(),
@@ -1159,7 +1326,11 @@ mod tests {
     gone_owner.wait().expect("the owner that ends is reaped");
     assert!(profile_owner_is_gone(orphan_profile.path()).unwrap(), "the orphan's owner has ended");
 
-    assert_eq!(end_orphaned_renderers_from(&scan).unwrap(), 1, "the sweep proceeds past the refused exe read");
+    assert_eq!(
+      end_orphaned_renderers_from(&scan).unwrap(),
+      1,
+      "the sweep proceeds past the refused exe read"
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while (process_alive(orphan_browser_pid as i32) || process_alive(orphan_crashpad_pid as i32))
       && Instant::now() < deadline
@@ -1171,8 +1342,14 @@ mod tests {
     assert!(!orphan_profile.path().exists());
     assert!(live_profile.path().exists());
     assert!(live_browser.try_wait().unwrap().is_none(), "the live owner's browser was ended");
-    assert!(live_crashpad.try_wait().unwrap().is_none(), "the live owner's crashpad handler was ended");
-    assert!(unowned_crashpad.try_wait().unwrap().is_none(), "an unowned crashpad handler was ended");
+    assert!(
+      live_crashpad.try_wait().unwrap().is_none(),
+      "the live owner's crashpad handler was ended"
+    );
+    assert!(
+      unowned_crashpad.try_wait().unwrap().is_none(),
+      "an unowned crashpad handler was ended"
+    );
 
     orphan_browser.wait().unwrap();
     orphan_crashpad.wait().unwrap();
@@ -1199,7 +1376,10 @@ mod tests {
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let chrome = chrome_stub(directory.path(), port, &directory.path().join("launches.txt"));
     let server = cdp_server(listener, 1, "800");
-    assert_eq!(server_renderer().render_marker(&chrome, "file:///synthetic/page.html").unwrap(), "800");
+    assert_eq!(
+      server_renderer().render_marker(&chrome, "file:///synthetic/page.html").unwrap(),
+      "800"
+    );
     let profile = server_renderer()
       .renderer
       .lock()
@@ -1221,13 +1401,15 @@ mod tests {
       .expect("the crashpad handler starts");
     let crashpad_pid = crashpad.id();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while read_record(crashpad_pid).is_none_or(|process| !process_uses_renderer_profile(&process, &profile))
+    while read_record(crashpad_pid)
+      .is_none_or(|process| !process_uses_renderer_profile(&process, &profile))
       && Instant::now() < deadline
     {
       thread::sleep(Duration::from_millis(10));
     }
     assert!(
-      read_record(crashpad_pid).is_some_and(|process| process_uses_renderer_profile(&process, &profile)),
+      read_record(crashpad_pid)
+        .is_some_and(|process| process_uses_renderer_profile(&process, &profile)),
       "the crashpad handler command line names the renderer profile"
     );
 
@@ -1235,10 +1417,17 @@ mod tests {
     assert!(shutdown.error.is_none(), "renderer lifecycle stop failed: {:?}", shutdown.error);
     server.join().unwrap();
     assert!(!profile.exists(), "the renderer profile remains after lifecycle shutdown");
-    assert!(!process_alive(crashpad_pid as i32), "the renderer crashpad handler remains after shutdown");
+    assert!(
+      !process_alive(crashpad_pid as i32),
+      "the renderer crashpad handler remains after shutdown"
+    );
     crashpad.wait().unwrap();
     assert!(
-      read_process_scan().unwrap().records.iter().all(|process| !process_uses_renderer_profile(process, &profile)),
+      read_process_scan()
+        .unwrap()
+        .records
+        .iter()
+        .all(|process| !process_uses_renderer_profile(process, &profile)),
       "a process with the renderer profile in argv remains after shutdown"
     );
   }

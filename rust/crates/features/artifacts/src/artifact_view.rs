@@ -38,21 +38,28 @@ impl FileView for ArtifactView {
   }
 }
 
-async fn serve(features: &FeatureContext, request: &Parts, path: &str) -> ViewResult<Option<Response>> {
+async fn serve(
+  features: &FeatureContext,
+  request: &Parts,
+  path: &str,
+) -> ViewResult<Option<Response>> {
   let diff_param = request.uri.query().and_then(|query| query_value(query, "diff"));
   if diff_param.is_none() && !path.to_lowercase().ends_with(".html") {
     return Ok(None);
   }
 
-  let config =
-    features.config.get().map_err(|error| internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()))?;
+  let config = features
+    .config
+    .get()
+    .map_err(|error| internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()))?;
   let sessions_dir = config.sessions_dir();
   let target_path = path.to_owned();
   let target_diff = diff_param.clone();
-  let resolved =
-    tokio::task::spawn_blocking(move || resolve_target(&sessions_dir, &target_path, target_diff.as_deref()))
-      .await
-      .map_err(|error| internal_error("RuntimeError", error.to_string()))??;
+  let resolved = tokio::task::spawn_blocking(move || {
+    resolve_target(&sessions_dir, &target_path, target_diff.as_deref())
+  })
+  .await
+  .map_err(|error| internal_error("RuntimeError", error.to_string()))??;
   let Some((target_path, session_id)) = resolved else {
     return Ok(None);
   };
@@ -61,21 +68,28 @@ async fn serve(features: &FeatureContext, request: &Parts, path: &str) -> ViewRe
     let base_sessions_dir = config.sessions_dir();
     let base_session = session_id.clone();
     let base_param = diff_param.clone();
-    let base_text = tokio::task::spawn_blocking(move || read_diff_base(&base_sessions_dir, &base_session, &base_param))
-      .await
-      .map_err(|error| internal_error("RuntimeError", error.to_string()))??;
+    let base_text = tokio::task::spawn_blocking(move || {
+      read_diff_base(&base_sessions_dir, &base_session, &base_param)
+    })
+    .await
+    .map_err(|error| internal_error("RuntimeError", error.to_string()))??;
 
     let page_text = read_target_text(target_path.clone()).await?;
-    plan_diff::annotate(&base_text, &page_text).map_err(|error| internal_error("ValueError", error))?
+    plan_diff::annotate(&base_text, &page_text)
+      .map_err(|error| internal_error("ValueError", error))?
   } else {
     read_target_text(target_path).await?
   };
   let (comment_version, artifact_version) = asset_versions(features)?;
   let icon_script = artifact_icon_script(features)?;
-  let metadata =
-    features.store.get_session(&session_id).await.map_err(|error| internal_error("RuntimeError", error.to_string()))?;
+  let metadata = features
+    .store
+    .get_session(&session_id)
+    .await
+    .map_err(|error| internal_error("RuntimeError", error.to_string()))?;
   // A page can outlive its session metadata. The comment endpoint reports the missing session on send.
-  let comment_session_id = metadata.as_ref().map_or(session_id.as_str(), |meta| comment_target(&session_id, meta));
+  let comment_session_id =
+    metadata.as_ref().map_or(session_id.as_str(), |meta| comment_target(&session_id, meta));
   Ok(Some(html_response(inject_artifact_ui(
     &html,
     comment_session_id,
@@ -92,13 +106,23 @@ fn comment_target<'a>(session_id: &'a str, metadata: &'a SessionMetadata) -> &'a
   }
 }
 
-fn resolve_target(sessions_dir: &Path, path: &str, diff_param: Option<&str>) -> ViewResult<Option<(PathBuf, String)>> {
+fn resolve_target(
+  sessions_dir: &Path,
+  path: &str,
+  diff_param: Option<&str>,
+) -> ViewResult<Option<(PathBuf, String)>> {
   let fs_path = paths::realpath(&Path::new("/").join(path));
-  let session_id = if is_html_path(&fs_path) { artifact_session_id(sessions_dir, &fs_path) } else { None };
+  let session_id =
+    if is_html_path(&fs_path) { artifact_session_id(sessions_dir, &fs_path) } else { None };
 
   let Some(_diff_param) = diff_param else {
     let Some(session_id) = session_id else { return Ok(None) };
-    return Ok(fs::metadata(&fs_path).ok().filter(|metadata| metadata.is_file()).map(|_| (fs_path, session_id)));
+    return Ok(
+      fs::metadata(&fs_path)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .map(|_| (fs_path, session_id)),
+    );
   };
 
   let metadata = match fs::metadata(&fs_path) {
@@ -111,8 +135,13 @@ fn resolve_target(sessions_dir: &Path, path: &str, diff_param: Option<&str>) -> 
       return Err(internal_error("OSError", format!("{}: {error}", fs_path.display())));
     }
   };
-  let Some(session_id) = session_id.filter(|_| metadata.as_ref().is_some_and(|value| !value.is_dir())) else {
-    return Err(http_error(StatusCode::BAD_REQUEST, format!("{DIFF_TARGET_DETAIL}{}", fs_path.display())));
+  let Some(session_id) =
+    session_id.filter(|_| metadata.as_ref().is_some_and(|value| !value.is_dir()))
+  else {
+    return Err(http_error(
+      StatusCode::BAD_REQUEST,
+      format!("{DIFF_TARGET_DETAIL}{}", fs_path.display()),
+    ));
   };
   Ok(Some((fs_path, session_id)))
 }
@@ -138,10 +167,17 @@ fn is_html_path(path: &Path) -> bool {
     .is_some_and(|extension| extension.eq_ignore_ascii_case("html"))
 }
 
-fn resolve_diff_base(sessions_dir: &Path, session_id: &str, diff_param: &str) -> ViewResult<PathBuf> {
+fn resolve_diff_base(
+  sessions_dir: &Path,
+  session_id: &str,
+  diff_param: &str,
+) -> ViewResult<PathBuf> {
   let candidate = paths::realpath(&sessions_dir.join(session_id).join(diff_param));
   if !is_html_path(&candidate) || artifact_session_id(sessions_dir, &candidate).is_none() {
-    return Err(http_error(StatusCode::BAD_REQUEST, format!("{DIFF_BASE_INVALID_DETAIL}{diff_param}")));
+    return Err(http_error(
+      StatusCode::BAD_REQUEST,
+      format!("{DIFF_BASE_INVALID_DETAIL}{diff_param}"),
+    ));
   }
   Ok(candidate)
 }
@@ -153,7 +189,10 @@ fn read_diff_base(sessions_dir: &Path, session_id: &str, diff_param: &str) -> Vi
     Err(error) if error.kind() == ErrorKind::InvalidData => {
       Err(internal_error("UnicodeDecodeError", error.to_string()))
     }
-    Err(_) => Err(http_error(StatusCode::NOT_FOUND, format!("{DIFF_BASE_NOT_FOUND_DETAIL}{}", candidate.display()))),
+    Err(_) => Err(http_error(
+      StatusCode::NOT_FOUND,
+      format!("{DIFF_BASE_NOT_FOUND_DETAIL}{}", candidate.display()),
+    )),
   }
 }
 
@@ -171,10 +210,12 @@ async fn read_target_text(path: PathBuf) -> ViewResult<String> {
 
 fn asset_versions(features: &FeatureContext) -> ViewResult<(String, String)> {
   let templating = &features.services.templating;
-  let comment_version =
-    templating.static_asset_version().map_err(|error| internal_error("OSError", error.to_string()))?;
-  let artifact_version =
-    templating.static_asset_version().map_err(|error| internal_error("OSError", error.to_string()))?;
+  let comment_version = templating
+    .static_asset_version()
+    .map_err(|error| internal_error("OSError", error.to_string()))?;
+  let artifact_version = templating
+    .static_asset_version()
+    .map_err(|error| internal_error("OSError", error.to_string()))?;
   Ok((comment_version, artifact_version))
 }
 
@@ -183,7 +224,8 @@ fn asset_versions(features: &FeatureContext) -> ViewResult<(String, String)> {
 /// `expand-up`.
 fn artifact_icon_script(features: &FeatureContext) -> ViewResult<String> {
   let templating = &features.services.templating;
-  let icons = templating.icons().map_err(|error| internal_error("ValueError", error.to_string()))?;
+  let icons =
+    templating.icons().map_err(|error| internal_error("ValueError", error.to_string()))?;
   icons
     .script(Some(&["comment", "close", "done", "send", "expand-down", "expand-up"]))
     .map_err(|error| internal_error("ValueError", error.to_string()))
@@ -242,7 +284,8 @@ mod tests {
   }
 
   fn write_page(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().expect("a page has a parent")).expect("the page directory is created");
+    fs::create_dir_all(path.parent().expect("a page has a parent"))
+      .expect("the page directory is created");
     fs::write(path, text).expect("the page writes");
   }
 
@@ -251,7 +294,11 @@ mod tests {
     String::from_utf8(bytes.to_vec()).expect("the response body is UTF-8")
   }
 
-  async fn invoke(features: &FeatureContext, path: &str, uri: &str) -> Result<Option<Response>, Box<Response>> {
+  async fn invoke(
+    features: &FeatureContext,
+    path: &str,
+    uri: &str,
+  ) -> Result<Option<Response>, Box<Response>> {
     ArtifactView.view(features, &request(uri), path).await.map_err(Box::new)
   }
 
@@ -277,12 +324,16 @@ mod tests {
       inject_artifact_ui("<body>one</body>tail</body>", "S", "v1", "v2", icon_script),
       format!("<body>one</body>tail{tags}\n</body>")
     );
-    assert_eq!(inject_artifact_ui("<p>page</p>", "S", "v1", "v2", icon_script), format!("<p>page</p>\n{tags}\n"));
+    assert_eq!(
+      inject_artifact_ui("<p>page</p>", "S", "v1", "v2", icon_script),
+      format!("<p>page</p>\n{tags}\n")
+    );
   }
 
   #[test]
   fn injected_script_keeps_json_ascii_escapes_for_unicode_session_ids() {
-    let html = inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");
+    let html =
+      inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");
 
     assert!(html.contains(r#"window.__cbcServerSessionId="\u8ba1\u5212\ud83d\ude00";"#));
   }
@@ -307,7 +358,8 @@ mod tests {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert!(!response.headers().contains_key(header::LAST_MODIFIED));
-    let (comment_version, artifact_version) = asset_versions(&features).expect("asset versions are available");
+    let (comment_version, artifact_version) =
+      asset_versions(&features).expect("asset versions are available");
     let icon_script = artifact_icon_script(&features).expect("the artifact icons are available");
     assert_eq!(
       response_body(response).await,
@@ -321,7 +373,8 @@ mod tests {
     let (home, features) = features();
     let page = home.path().join("sessions/S/threads/T/sub/artifacts/plan.html");
     write_page(&page, "<body>Plan</body>");
-    let response = invoke(&features, &route_path(&page), "/").await.expect("the view answers").unwrap();
+    let response =
+      invoke(&features, &route_path(&page), "/").await.expect("the view answers").unwrap();
     assert!(response_body(response).await.contains("window.__cbcServerSessionId=\"S\";"));
   }
 
@@ -333,8 +386,18 @@ mod tests {
     write_page(&outside, "<body>Outside</body>");
     let plain = home.path().join("sessions/S/artifacts/notes.txt");
     write_page(&plain, "plain text");
-    assert!(invoke(&features, &route_path(&outside), "/").await.expect("the view checks the path").is_none());
-    assert!(invoke(&features, &route_path(&plain), "/").await.expect("the view checks the path").is_none());
+    assert!(
+      invoke(&features, &route_path(&outside), "/")
+        .await
+        .expect("the view checks the path")
+        .is_none()
+    );
+    assert!(
+      invoke(&features, &route_path(&plain), "/")
+        .await
+        .expect("the view checks the path")
+        .is_none()
+    );
     assert!(invoke(&features, "", "/").await.expect("the view checks the path").is_none());
   }
 
@@ -362,7 +425,8 @@ mod tests {
   async fn missing_diff_target_passes_to_the_file_server_before_diff_validation() {
     let (home, features) = features();
     let missing = home.path().join("sessions/S/artifacts/missing.html");
-    let result = invoke(&features, &route_path(&missing), "/?diff=notes.txt").await.expect("the view passes");
+    let result =
+      invoke(&features, &route_path(&missing), "/?diff=notes.txt").await.expect("the view passes");
     assert!(result.is_none());
   }
 
@@ -395,7 +459,11 @@ mod tests {
       .await
       .expect_err("a non-artifact base is rejected");
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-    assert!(response_body(*invalid).await.contains("diff base is not a session artifact page: notes/base.html"));
+    assert!(
+      response_body(*invalid)
+        .await
+        .contains("diff base is not a session artifact page: notes/base.html")
+    );
 
     let missing = invoke(&features, &route_path(&target), "/?diff=artifacts%2Fmissing.html")
       .await

@@ -39,7 +39,8 @@ fn an_id_in_a_link_target_or_a_closed_fold_passes_the_assertions_only_check() {
     repo_root: repo_root(),
   };
 
-  let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+  let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap()
+  else {
     panic!("the assertions finish without a cold read");
   };
 

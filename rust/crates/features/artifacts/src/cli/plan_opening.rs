@@ -15,13 +15,15 @@ use crate::plan_paths;
 pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), CliExit> {
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let session_dir = host.cfg.sessions_dir().join(session_id);
-  let (candidate, relative) = plan_paths::resolve_plan_file(&session_dir, &posix_path::normpath(file));
+  let (candidate, relative) =
+    plan_paths::resolve_plan_file(&session_dir, &posix_path::normpath(file));
   if relative.is_none() {
     return Err(CliExit::error(format!("file {file} resolves outside the session directory")));
   }
   let page = files::read_text_mode(&candidate)?;
   let section = cold_read_opening::first_section(&page).map_err(anyhow_exit)?;
-  let verdict = cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
+  let verdict =
+    cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
   for line in cold_read_opening::report_lines(file, &verdict.reported) {
     eprintln!("{line}");
   }

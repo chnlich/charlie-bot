@@ -27,14 +27,16 @@ const MISSING: &str = "main has no blockquote.asked: open main with the requeste
 const FOLDED: &str = "the requester's words (blockquote.asked) sit inside a details fold: move the blockquote out of \
   every details, to the first block of main";
 const FIRST_FIX: &str = "move blockquote.asked to the first block of main, before any other block";
-const KIND_FIX: &str = "set data-kind to the kind of event that holds the words: user, agent, scheduled or thread";
+const KIND_FIX: &str =
+  "set data-kind to the kind of event that holds the words: user, agent, scheduled or thread";
 const NO_LINK: &str = "blockquote.asked has no source link to its session: link the session that holds the words \
   with a ?session=<full session id> query";
 const LINK_FIX: &str = "use the full session id in the source link's ?session= query";
 const EMPTY: &str = "blockquote.asked holds no words outside its source link: put the requester's verbatim words in \
   the blockquote";
 const NO_LOG_FIX: &str = "quote a message of the session that the source link names";
-const NOT_FOUND_FIX: &str = "copy the message text exactly, or name the session whose message holds it";
+const NOT_FOUND_FIX: &str =
+  "copy the message text exactly, or name the session whose message holds it";
 
 /// The opening contract's outcomes: one failing outcome per problem, or one passing outcome when the page meets the
 /// contract.
@@ -136,14 +138,20 @@ fn requester_words(nodes: &[Element], quote: usize) -> Result<RequesterWords, St
 fn source_session(nodes: &[Element], quote: usize) -> Result<String, String> {
   let session = find(nodes, quote, "a", &[]).into_iter().find_map(|link| {
     let href = nodes[link].attrs.get("href").and_then(Option::as_deref)?;
-    Url::parse(href).ok()?.query_pairs().find(|(key, _)| key == "session").map(|(_, value)| value.into_owned())
+    Url::parse(href)
+      .ok()?
+      .query_pairs()
+      .find(|(key, _)| key == "session")
+      .map(|(_, value)| value.into_owned())
   });
   let Some(session) = session else {
     return Err(NO_LINK.to_owned());
   };
   match Uuid::try_parse(&session) {
     Ok(_) => Ok(session),
-    Err(_) => Err(format!("the source link names {session}, which is not a full session id: {LINK_FIX}")),
+    Err(_) => {
+      Err(format!("the source link names {session}, which is not a full session id: {LINK_FIX}"))
+    }
   }
 }
 
@@ -159,7 +167,11 @@ fn quoted_text(nodes: &[Element], quote: usize) -> String {
     }
   }
   let collapsed = str_methods::collapse_whitespace(&text);
-  collapsed.strip_prefix('「').and_then(|rest| rest.strip_suffix('」')).unwrap_or(collapsed.as_str()).to_owned()
+  collapsed
+    .strip_prefix('「')
+    .and_then(|rest| rest.strip_suffix('」'))
+    .unwrap_or(collapsed.as_str())
+    .to_owned()
 }
 
 /// The problem with `words` against the chat log of their session, or `None` when a message of their kind holds them.
@@ -204,7 +216,8 @@ pub(crate) mod fixtures {
     let session_dir = config::sessions_dir_in(home.path()).join(session);
     fs::create_dir_all(layout::data_dir(&session_dir)).expect("the data directory is created");
     let event = json!({"type": kind, "content": content});
-    fs::write(layout::chat_events_path(&session_dir), format!("{event}\n")).expect("the chat log is written");
+    fs::write(layout::chat_events_path(&session_dir), format!("{event}\n"))
+      .expect("the chat log is written");
     home
   }
 
@@ -228,7 +241,10 @@ pub(crate) mod fixtures {
   pub(crate) fn home_with_opening_words(source: &str) -> TempDir {
     let nodes = parse_dom(source).expect("the page parses");
     let main = find(&nodes, 0, "main", &[]).first().copied().expect("the page has a main");
-    let quote = find(&nodes, main, "blockquote", &["asked"]).first().copied().expect("main opens with a blockquote");
+    let quote = find(&nodes, main, "blockquote", &["asked"])
+      .first()
+      .copied()
+      .expect("main opens with a blockquote");
     let words = requester_words(&nodes, quote).expect("the opening's words parse");
     assert_eq!(words.kind, RequesterKind::User, "the fixture writes user messages");
     home_with_event(&words.session, "user", &words.text)
@@ -242,7 +258,9 @@ mod tests {
   use charliebot_html::dom::parse_dom;
 
   fn page(main: &str) -> String {
-    format!("<!doctype html><html><head><style></style></head><body><main>{main}</main></body></html>")
+    format!(
+      "<!doctype html><html><head><style></style></head><body><main>{main}</main></body></html>"
+    )
   }
 
   fn run(source: &str, home: &Path) -> Vec<AssertionOutcome> {
@@ -251,7 +269,11 @@ mod tests {
 
   /// The detail of each failing outcome.
   fn failures(outcomes: &[AssertionOutcome]) -> Vec<String> {
-    outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.detail.clone()).collect()
+    outcomes
+      .iter()
+      .filter(|outcome| !outcome.passed)
+      .map(|outcome| outcome.detail.clone())
+      .collect()
   }
 
   #[test]
@@ -282,7 +304,10 @@ mod tests {
     let home = tempfile::tempdir().expect("a temp home");
     let failed = failures(&run(&page("<p>The conclusion comes first.</p>"), home.path()));
     assert!(failed.iter().any(|detail| detail == MISSING), "{failed:#?}");
-    assert!(failed.iter().any(|detail| detail.contains("the first content of main is p,")), "{failed:#?}");
+    assert!(
+      failed.iter().any(|detail| detail.contains("the first content of main is p,")),
+      "{failed:#?}"
+    );
   }
 
   #[test]
@@ -320,7 +345,10 @@ mod tests {
     let home = home_with_event(SESSION, "user", WORDS);
     let failed = failures(&run(&page(&opening_block(SESSION, "chat", WORDS)), home.path()));
     assert_eq!(failed.len(), 1, "{failed:#?}");
-    assert!(failed[0].contains("no valid data-kind") && failed[0].contains("user, agent, scheduled or thread"));
+    assert!(
+      failed[0].contains("no valid data-kind")
+        && failed[0].contains("user, agent, scheduled or thread")
+    );
   }
 
   #[test]

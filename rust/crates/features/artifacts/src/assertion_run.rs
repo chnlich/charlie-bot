@@ -49,7 +49,8 @@ pub async fn run_assertions_with_chrome(
   registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
   let taste = taste_gate::wanted_hooks(registry)?;
-  let wants_shape = only.as_ref().is_none_or(|only| only.iter().any(|name| name == FORK_RESOLVED_SHAPE));
+  let wants_shape =
+    only.as_ref().is_none_or(|only| only.iter().any(|name| name == FORK_RESOLVED_SHAPE));
   tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<AssertionOutcome>> {
     let mut outcomes = artifact_check::run_assertions_sync_with_user_text(
       genre,
@@ -80,7 +81,8 @@ mod tests {
   async fn taste_cited_runs_when_the_selected_assertions_omit_it() {
     let home = tempfile::tempdir().unwrap();
     let artifact = home.path().join("plan_test.html");
-    std::fs::write(&artifact, "<html><head><title>Plan</title></head><body></body></html>").unwrap();
+    std::fs::write(&artifact, "<html><head><title>Plan</title></head><body></body></html>")
+      .unwrap();
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("tests.taste", crate::test_support::register_taste_stub)

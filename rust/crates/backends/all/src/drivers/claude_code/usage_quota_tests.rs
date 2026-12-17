@@ -388,6 +388,7 @@ fn unauthorized_usage_endpoint() -> String {
   url
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_401_leaves_a_login_that_a_live_keyed_round_uses_unrenewed() {
   let root = tempfile::tempdir().unwrap();

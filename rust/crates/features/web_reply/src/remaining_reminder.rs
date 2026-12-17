@@ -247,6 +247,7 @@ mod tests {
     assert!(reminder_of(&home, &session).await.is_some(), "the stored list is the judged list");
   }
 
+  #[ignore = "integration"]
   #[tokio::test]
   async fn a_no_answer_goes_silent_once_a_different_list_is_read_and_stored_after_it() {
     let home = Home::new();

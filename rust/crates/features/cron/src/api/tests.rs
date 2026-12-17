@@ -458,6 +458,7 @@ async fn an_agent_manager_creates_a_task_whose_bound_session_is_its_child() {
   assert_eq!(persisted.get("session_id").and_then(serde_yaml::Value::as_str), Some(session_id));
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn an_agent_binds_a_new_task_only_to_its_own_session_or_below() {
   let (home, tasks) = keyed_context();

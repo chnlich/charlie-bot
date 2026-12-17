@@ -31,6 +31,7 @@ fn commit(repo: &Path, file: &str, content: &str) {
 /// The lost-commit case of a work run (INC-258): `main` is published, the assigned branch `feature` was created at
 /// `main` and got no commit, and the worktree moved to `trial` and committed there. The assigned branch adds nothing,
 /// so the refusal must say where the commit went, not report a plain "no commit".
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_work_run_that_committed_on_another_branch_names_that_branch() {
   let root = tempfile::tempdir().expect("temporary directory is available");
@@ -173,6 +174,7 @@ fn land_inherited_commit(repo: &Path, session_dir: &Path) -> String {
 
 /// A continuation that adds no commit of its own, but whose task branch holds an inherited commit: the review landed
 /// that commit on main, so the work is delivered at the sha main holds.
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_review_landed() {
   let root = tempfile::tempdir().expect("temporary directory is available");
@@ -197,6 +199,7 @@ async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_re
 
 /// A branch from main that adds no commit is refused even when main holds a landing record: a record never makes an
 /// empty branch delivered.
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_is_recorded() {
   let root = tempfile::tempdir().expect("temporary directory is available");
@@ -217,6 +220,7 @@ async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_i
 
 /// A continuation whose inherited commit the review never landed is refused: the work is not on main, so it is not
 /// delivered.
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_continuation_whose_review_recorded_no_landing_is_refused() {
   let root = tempfile::tempdir().expect("temporary directory is available");

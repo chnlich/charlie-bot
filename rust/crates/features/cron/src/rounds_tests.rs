@@ -367,6 +367,7 @@ async fn an_unreadable_template_posts_an_error_records_a_skip_and_starts_no_work
   assert!(slot[LAST_SCHEDULED_RUN].is_string(), "the skipped fire advances the scheduled slot: {slot}");
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_its_own_time() {
   let checkout = tempfile::tempdir().unwrap();

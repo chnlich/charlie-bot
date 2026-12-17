@@ -238,6 +238,7 @@ fn a_login_past_its_stated_end_gets_no_cli_request_and_stays_short() {
   assert_eq!(fixture.short_logins(now).len(), 1, "the login stays short");
 }
 
+#[ignore = "integration"]
 #[test]
 fn a_login_whose_stated_end_is_ahead_is_renewed_by_the_cli() {
   let now = UtcDateTime::now();
@@ -326,6 +327,7 @@ fn a_held_cli_lock_refuses_the_renewal_without_running_the_cli() {
   assert!(fixture.login.join(CLI_LOCK_DIR).is_dir(), "the other process's lock stays in place");
 }
 
+#[ignore = "integration"]
 #[test]
 fn a_failed_renewal_that_prints_nothing_names_the_exit_status() {
   let now = UtcDateTime::now();

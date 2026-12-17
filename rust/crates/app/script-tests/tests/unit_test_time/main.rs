@@ -4,7 +4,8 @@
 //! alone time. A shortest alone time above 0.15 s fails the gate. One above 0.1 s and at most
 //! 0.15 s is listed by name and time and leaves the gate green. A report that cannot back a
 //! verdict (missing, cut off, without a testcase, or written before the run it names) fails the
-//! gate and names its path.
+//! gate and names its path. A rust rerun of many suspects runs them in chunks, one nextest run per
+//! chunk with its own report; the cases of that are at the end of the file.
 //!
 //! The gate runs under the host's node, found on the PATH the test process started with. The
 //! sandbox's PATH puts the stubs first, and the node stub must replace only the gate's own rerun.
@@ -288,4 +289,134 @@ fn a_rust_rerun_reads_its_report_in_the_workspace_when_cargo_target_dir_is_set()
   let run = run_gate_on(&sandbox, "rust", &rerun_stub("rust", "0.120"), &parallel, Some(&target));
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(lists_test_at(&run, "0.120"), "the gate does not list the test: {}", run.describe());
+}
+
+/// Suspects in a many-suspect run. Their filter, as the gate builds it, is over 128 KiB, the most
+/// one argument may hold on Linux, so a single nextest run cannot take all of them.
+const MANY_SUSPECTS: usize = 1000;
+const MANY_PREFIX: &str = "many_case";
+
+/// The names of a many-suspect run, in report order. The last one ends in `_slow` when `slow_last`.
+fn many_names(slow_last: bool) -> Vec<String> {
+  let padding = "p".repeat(120);
+  (0..MANY_SUSPECTS)
+    .map(|index| {
+      let suffix = if slow_last && index + 1 == MANY_SUSPECTS { "_slow" } else { "" };
+      format!("{MANY_PREFIX}_{index:04}_{padding}{suffix}")
+    })
+    .collect()
+}
+
+/// A rust parallel report with one testcase for each of `names`, each at PARALLEL_TIME, in order.
+fn rust_parallel_report(names: &[String]) -> String {
+  let rows: String = names
+    .iter()
+    .map(|name| {
+      format!(
+        "    <testcase name=\"{name}\" classname=\"{RUST_BINARY}\" time=\"{PARALLEL_TIME}\"/>\n"
+      )
+    })
+    .collect();
+  format!(
+    "<testsuites timestamp=\"{RUN_STARTED}\">\n  <testsuite name=\"{RUST_BINARY}\">\n{rows}  \
+     </testsuite>\n</testsuites>\n"
+  )
+}
+
+/// The rust rerun of one chunk. The chunk's filter is the last argument, and the report holds one
+/// testcase for each `test(=name)` term of it: 0.160 s for a name ending in `_slow`, else 0.120 s.
+const RUST_CHUNK_STUB: &str = r##"filter="${@: -1}"
+names=$(printf '%s\n' "$filter" | grep -o 'test(=[^)]*)' | sed -e 's/^test(=//' -e 's/)$//')
+mkdir -p target/nextest/check
+{
+  printf '<testsuites timestamp="RUN_STARTED">\n  <testsuite name="RUST_BINARY">\n'
+  printf '%s\n' "$names" | while IFS= read -r name; do
+    case "$name" in
+      *_slow) time=0.160 ;;
+      *) time=0.120 ;;
+    esac
+    printf '    <testcase name="%s" classname="RUST_BINARY" time="%s"/>\n' "$name" "$time"
+  done
+  printf '  </testsuite>\n</testsuites>\n'
+} > target/nextest/check/junit.xml
+"##;
+
+fn rust_chunk_stub() -> String {
+  RUST_CHUNK_STUB.replace("RUN_STARTED", RUN_STARTED).replace("RUST_BINARY", RUST_BINARY)
+}
+
+/// Runs the gate on a parallel report of `names`, with `rerun` as the rust rerun.
+fn run_many_gate(sandbox: &Sandbox, names: &[String], rerun: &str) -> Run {
+  let parallel = write_parallel(sandbox, &rust_parallel_report(names));
+  run_gate_on(sandbox, "rust", rerun, &parallel, None)
+}
+
+/// The number of lines of `run`'s output that name a test with `prefix`: one for each judged
+/// suspect.
+fn judged_count(run: &Run, prefix: &str) -> usize {
+  run.stdout.lines().filter(|line| line.contains(prefix)).count()
+}
+
+fn assert_filter_over_argument_limit(names: &[String]) {
+  let filter: Vec<String> =
+    names.iter().map(|name| format!("(test(={name}) and binary_id(={RUST_BINARY}))")).collect();
+  let bytes = filter.join(" or ").len();
+  assert!(bytes > 128 * 1024, "the fixture's filter is {bytes} bytes, under one argument's limit");
+}
+
+/// A filter over 128 KiB runs in chunks, and every suspect of every chunk is judged: each one is
+/// listed and the gate passes.
+#[test]
+#[ignore = "integration"]
+fn many_suspects_whose_filter_exceeds_128_kib_pass_the_gate_in_chunks_when_all_are_fast() {
+  let sandbox = Sandbox::new();
+  let names = many_names(false);
+  assert_filter_over_argument_limit(&names);
+  let run = run_many_gate(&sandbox, &names, &rust_chunk_stub());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(judged_count(&run, MANY_PREFIX), MANY_SUSPECTS, "{}", run.describe());
+}
+
+/// The slow suspect is the last of the report, so the last chunk holds it. It fails the gate, and
+/// the other suspects are still judged.
+#[test]
+#[ignore = "integration"]
+fn a_slow_suspect_in_the_last_chunk_fails_the_gate_among_many_suspects() {
+  let sandbox = Sandbox::new();
+  let names = many_names(true);
+  assert_filter_over_argument_limit(&names);
+  let slow = names.last().expect("the report has a last suspect");
+  let run = run_many_gate(&sandbox, &names, &rust_chunk_stub());
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.lines().any(|line| line.contains(slow.as_str()) && line.contains("0.160 s")),
+    "the gate does not name the slow suspect at 0.160 s: {}",
+    run.describe()
+  );
+  assert_eq!(judged_count(&run, MANY_PREFIX), MANY_SUSPECTS, "{}", run.describe());
+}
+
+/// The first chunk writes its report, and the second chunk's run writes none. The report of the
+/// first chunk is removed before the second chunk runs, so the gate does not read it again: the
+/// second chunk fails the gate and the gate names the report path.
+#[test]
+#[ignore = "integration"]
+fn a_later_chunk_without_a_junit_report_fails_the_gate_and_names_its_path() {
+  let sandbox = Sandbox::new();
+  let names = many_names(false);
+  assert_filter_over_argument_limit(&names);
+  let first_chunk_ran = sandbox.root().join("first-chunk-ran");
+  let stub = format!(
+    "if [ -e '{marker}' ]; then exit 0; fi\ntouch '{marker}'\n{chunk}",
+    marker = first_chunk_ran.display(),
+    chunk = rust_chunk_stub(),
+  );
+  let run = run_many_gate(&sandbox, &names, &stub);
+  let expected = sandbox.dir("workspace").join("target/nextest/check/junit.xml");
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(&expected.display().to_string()),
+    "the gate does not name the chunk's report: {}",
+    run.describe()
+  );
 }

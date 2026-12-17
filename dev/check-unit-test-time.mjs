@@ -14,8 +14,9 @@
 //                       alone run is above the parallel limit and at most this time is listed as a reminder
 //   --workspace-dir     the directory the reruns run in (default: rust for rust, web for node)
 //
-// A rust rerun is one nextest run, one test thread. A node rerun is one `node --test` per suspect, on the
-// suspect's own file, with `--test-name-pattern` set to its name, escaped and anchored at both ends.
+// A rust rerun is one nextest run per chunk of suspects, one test thread each, and the chunks of a rerun share one
+// time cap. A node rerun is one `node --test` per suspect, on the suspect's own file, with `--test-name-pattern` set to
+// its name, escaped and anchored at both ends.
 // Lines go to stdout, and to $GITHUB_STEP_SUMMARY when the environment sets it.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -25,22 +26,40 @@ import process from 'node:process';
 
 const DEFAULT_PARALLEL_LIMIT_S = 0.1;
 const DEFAULT_ALONE_LIMIT_S = 0.15;
+// The cap on the chunks of one rust rerun together, and on each node suspect's run.
 const RERUN_TIMEOUT_MS = 55 * 60_000;
 const RUST_FILTER_CHUNK_BYTES = 64 * 1024;
 const RUNNER_DIRECTORY = { rust: 'rust', node: 'web' };
+
+// A bad command line throws a UsageError. main prints the usage and sets the exit code, so every exit here goes
+// through process.exitCode: a process that exits while its stdout is still queued on a pipe loses the end of it.
+class UsageError extends Error {}
 
 main();
 
 // ---------- judging, runner-agnostic ----------
 
 function main() {
-  const options = parseArgs(process.argv.slice(2));
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(
+      'usage: check-unit-test-time.mjs --runner rust|node --junit <path> ' +
+        '[--parallel-limit <seconds>] [--alone-limit <seconds>] [--workspace-dir <dir>]'
+    );
+    console.error(`check-unit-test-time: ${error.message}`);
+    process.exitCode = 2;
+    return;
+  }
   let testcases;
   try {
     testcases = readTestcases(options.junit, options.runner);
   } catch (error) {
     console.error(`check-unit-test-time: ${error.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   // A test that already failed in the parallel run is judged by the run itself, not by this check.
   const suspects = testcases.filter((test) => !test.skipped && !test.failed && test.time > options.parallelLimit);
@@ -106,7 +125,7 @@ function main() {
   }
   report(lines);
   if (checkFailed || stillOverAlone > 0 || failedAlone > 0) {
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -167,7 +186,6 @@ function parseArgs(argv) {
       options.workspaceDir = take(i);
     } else {
       usage(`unknown argument ${arg}`);
-      continue;
     }
     i += 1;
   }
@@ -179,12 +197,7 @@ function parseArgs(argv) {
 }
 
 function usage(message) {
-  console.error(
-    'usage: check-unit-test-time.mjs --runner rust|node --junit <path> ' +
-      '[--parallel-limit <seconds>] [--alone-limit <seconds>] [--workspace-dir <dir>]'
-  );
-  console.error(`check-unit-test-time: ${message}`);
-  process.exit(2);
+  throw new UsageError(message);
 }
 
 function report(lines) {
@@ -282,11 +295,17 @@ function unescapeXml(text) {
 
 // One `cargo nextest run` under profile check runs the selected tests one at a time in separate processes. The
 // selection goes in one argument, and Linux refuses an argument of 128 KiB or more (E2BIG), so the suspects run in
-// chunks whose filters stay under RUST_FILTER_CHUNK_BYTES.
+// chunks whose filters stay under RUST_FILTER_CHUNK_BYTES. The deadline is set before the first chunk, and each chunk
+// runs with the time the earlier chunks left: a chunk that starts after the deadline fails the rerun.
 function isolateWithRust(suspects, options) {
   const byId = new Map();
+  const deadline = Date.now() + RERUN_TIMEOUT_MS;
   for (const chunk of chunkByFilterBytes(suspects, RUST_FILTER_CHUNK_BYTES)) {
-    const run = runNextestChunk(chunk, options);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return { byId, error: `the rerun passed its ${RERUN_TIMEOUT_MS / 60_000} minute limit` };
+    }
+    const run = runNextestChunk(chunk, options, remainingMs);
     if (run.error !== undefined) {
       return { byId, error: run.error };
     }
@@ -324,8 +343,8 @@ function chunkByFilterBytes(suspects, limit) {
 }
 
 // Runs one chunk of suspects under nextest and reads its report. Remove the previous report so a failed run cannot be
-// mistaken for a fresh result.
-function runNextestChunk(suspects, options) {
+// mistaken for a fresh result. The run is stopped after timeoutMs.
+function runNextestChunk(suspects, options, timeoutMs) {
   const filter = suspects.map(rustFilterFragment).join(' or ');
   // nextest 0.9.150 writes the report of profile `check` under the workspace's target/nextest/, even when
   // CARGO_TARGET_DIR points elsewhere (checked on host3 with an absolute value). The build itself still honors
@@ -335,7 +354,7 @@ function runNextestChunk(suspects, options) {
   const run = spawnSync(
     'cargo',
     ['nextest', 'run', '--locked', '--color', 'never', '--profile', 'check', '-E', filter],
-    { cwd: options.workspaceDir, encoding: 'utf8', timeout: RERUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }
+    { cwd: options.workspaceDir, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }
   );
   if (run.error || run.signal) {
     return { byId: new Map(), error: run.error ? run.error.message : `killed by ${run.signal}` };

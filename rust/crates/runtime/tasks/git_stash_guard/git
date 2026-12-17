@@ -20,17 +20,6 @@
 
 set -u
 
-NOTICE=$(cat <<'EOF'
-CharlieBot worker runs refuse git stash writes: every worktree of this
-repository shares one stash stack, so a pop can take another task's entry.
-Set changes aside by committing them on the task branch.
-Compare against a clean tree in a separate snapshot under paths.worktree_dir
-from $CHARLIEBOT_HOME/config.yaml, shown below as <worktree_dir>:
-  git worktree add --detach "<worktree_dir>/<name>" HEAD
-  (remove it afterwards with: git worktree remove "<worktree_dir>/<name>")
-EOF
-)
-
 # cd must not reroute or print: the self_dir lookup below needs plain chdir
 # semantics.
 unset CDPATH
@@ -39,7 +28,20 @@ unset CDPATH
 # emulating execvp's confstr fallback.
 PATH=${PATH:-}
 
-self_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+# The directory of $0 as dirname names it: a bare name has no slash and names
+# the current directory, and a name directly under / names /. pwd -P then
+# gives the physical path that the PATH filter compares.
+script_dir=$0
+case $script_dir in
+  */*)
+    script_dir=${script_dir%/*}
+    script_dir=${script_dir:-/}
+    ;;
+  *)
+    script_dir=.
+    ;;
+esac
+self_dir=$(cd -- "$script_dir" && pwd -P)
 
 # Drop this directory from PATH everywhere it appears, preserving the entry
 # structure otherwise: empty entries name the current directory and stay
@@ -192,7 +194,16 @@ if [ "$subcmd" = 'stash' ]; then
       exec "$real_git" "$@"
       ;;
     *)
-      printf '%s\n' "$NOTICE" >&2
+      # Written here, on the refusal path only, with built-ins: a pass-through
+      # call starts no program but real git.
+      printf '%s\n' \
+        'CharlieBot worker runs refuse git stash writes: every worktree of this' \
+        "repository shares one stash stack, so a pop can take another task's entry." \
+        'Set changes aside by committing them on the task branch.' \
+        'Compare against a clean tree in a separate snapshot under paths.worktree_dir' \
+        'from $CHARLIEBOT_HOME/config.yaml, shown below as <worktree_dir>:' \
+        '  git worktree add --detach "<worktree_dir>/<name>" HEAD' \
+        '  (remove it afterwards with: git worktree remove "<worktree_dir>/<name>")' >&2
       exit 2
       ;;
   esac

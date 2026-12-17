@@ -149,8 +149,13 @@ impl TaskExecutionAdapter {
         HeldDispatch::Started | HeldDispatch::Pending => {
           unseen.insert(key);
         }
-        HeldDispatch::Declined if !session_busy => blocked = true,
-        HeldDispatch::Declined => {}
+        HeldDispatch::Declined => {
+          // A process of the session may start or end during the dispatch, so the session is read before and after it.
+          // Only a session with no process at either read holds back a launch of another session.
+          if !session_busy && !self.session_busy(session_id)? {
+            blocked = true;
+          }
+        }
       }
     }
     if joining.is_none() {

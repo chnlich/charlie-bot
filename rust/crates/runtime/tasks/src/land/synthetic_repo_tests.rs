@@ -1177,6 +1177,7 @@ fn venue(worktree: &Path, branch: &str, session_id: &str) -> TaskLanding {
 /// check with no inputs, which the queued push judges as a change that alters no page.
 fn queue_record(pr: u64, sha: &str) -> LandingRecord {
   LandingRecord {
+    approved_sha: None,
     state: STATE_WAITING.to_string(),
     repo: "synthetic/synthetic".to_string(),
     base: "main".to_string(),
@@ -2504,6 +2505,157 @@ async fn a_review_landing_records_a_conflict_resolution_for_review() {
   assert_eq!(record.sha, resolved, "the record names the resolved head");
   let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
+}
+
+const SESSION_REPLAY_CHAIN: &str = "00000000-0000-4000-8000-000000000070";
+const SESSION_UNREAD_LINE: &str = "00000000-0000-4000-8000-000000000071";
+const SESSION_UNREAD_LINE_FEWER: &str = "00000000-0000-4000-8000-000000000072";
+const SESSION_UNAPPROVED_MOVE: &str = "00000000-0000-4000-8000-000000000073";
+
+/// A task whose one commit changes `task.txt`, with the head that its first review started at, `first`.
+struct ReviewTask {
+  home: PathBuf,
+  work: PathBuf,
+  outside: PathBuf,
+  ctx: TaskLanding,
+  remote: QueueRemote,
+  first: String,
+}
+
+/// Sets up a `ReviewTask` on a synthetic queue repo. Main moves through the `outside` clone.
+async fn review_task(root: &Path, session_id: &str) -> ReviewTask {
+  let repo = synthetic_queue_repo(root, "main");
+  let origin_url = format!("file://{}", root.join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root, "task");
+  let home = root.join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, session_id, &repo, &work, "task");
+  let mut ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let (owner, _) = stub_owner(&home, &work, session_id);
+  ctx.queue_program = owner.program.clone();
+  let first = head(&work);
+  let outside = task_clone(root, "outside");
+  let remote = QueueRemote::new(&outside);
+  ReviewTask { home, work, outside, ctx, remote, first }
+}
+
+/// Rewrites the task's one commit to hold `content` in `task.txt`, the way a session amends its head.
+fn amend_task(work: &Path, content: &str) {
+  fs::write(work.join("task.txt"), content).expect("the file is written");
+  git_ok(work, &["add", "task.txt"]);
+  git_ok(work, &["commit", "-q", "--amend", "--no-edit"]);
+}
+
+/// A task whose first review started at `first` and found the head moved, and whose second review approved the moved
+/// head `approved` and armed its landing. The queue then rebased `approved` onto a main that moved, to `rebased`, and
+/// recorded that head as `ci-failed` with `fix_rounds` rounds, keeping `approved` as the approved change.
+struct RebasedApproval {
+  task: ReviewTask,
+  approved: String,
+  rebased: String,
+}
+
+async fn approved_then_rebased_by_queue(root: &Path, session_id: &str, fix_rounds: i64) -> RebasedApproval {
+  let task = review_task(root, session_id).await;
+  amend_task(&task.work, "amended\n");
+  let moved = head(&task.work);
+  assert_ne!(moved, task.first, "the head moved after the first review started");
+  let first_options = LandOptions { review: review_guard(&task.first), ..LandOptions::default() };
+  let moved_record = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &first_options, &task.remote)
+    .await
+    .expect("a head with a new change is recorded for a new review");
+  assert_eq!(moved_record.state, STATE_REVIEW_NEEDED, "{moved_record:?}");
+  assert_eq!(moved_record.approved_sha, None, "a review that moved the head approves nothing: {moved_record:?}");
+
+  let approving = LandOptions { review: review_guard(&moved), ..LandOptions::default() };
+  let waiting = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &approving, &task.remote)
+    .await
+    .expect("the second review approves the moved head and arms its landing");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_eq!(waiting.approved_sha.as_deref(), Some(moved.as_str()), "{waiting:?}");
+
+  push_main_writing(&task.outside, "main.txt", "main\n").await;
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  git_ok(&task.work, &["rebase", "-q", "origin/main"]);
+  let rebased = head(&task.work);
+  assert_ne!(rebased, moved, "the queue's rebase moved the approved head");
+  let failed = LandingRecord { state: STATE_CI_FAILED.to_string(), sha: rebased.clone(), fix_rounds, ..waiting };
+  write_landing_record(&task.ctx.session_dir, &failed).expect("the failed check is recorded");
+  RebasedApproval { task, approved: moved, rebased }
+}
+
+/// The failed check of an approved change's clean rebase passes again: a later review of the chain copies the first
+/// review's start, which the rebased head no longer holds, and its landing still goes on with no fix round and no new
+/// review, because the head is the clean rebase of the change that the second review approved.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_of_an_approved_changes_clean_rebase_goes_on_after_its_failed_check_passes_again() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let chain = approved_then_rebased_by_queue(root.path(), SESSION_REPLAY_CHAIN, 2).await;
+  let task = &chain.task;
+  let options = LandOptions { review: review_guard(&task.first), ..LandOptions::default() };
+
+  let waiting = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &options, &task.remote)
+    .await
+    .expect("the clean rebase of the approved change passes the review-start check");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_eq!(waiting.sha, chain.rebased, "the landing arms the rebased head: {waiting:?}");
+  assert_eq!(waiting.fix_rounds, 2, "the landing opens no fix round: {waiting:?}");
+  assert_eq!(waiting.approved_sha.as_deref(), Some(chain.approved.as_str()), "{waiting:?}");
+}
+
+/// A head with one line that no review read is a new change: the chain refuses it at its second fix round, and at
+/// fewer rounds it is recorded for a new review that keeps the approved change.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_with_one_unread_line_is_refused_at_two_fix_rounds_and_reviewed_at_fewer() {
+  let spent_root = tempfile::tempdir().expect("temporary directory is available");
+  let spent = approved_then_rebased_by_queue(spent_root.path(), SESSION_UNREAD_LINE, 2).await;
+  amend_task(&spent.task.work, "amended\nunread\n");
+  let options = LandOptions { review: review_guard(&spent.task.first), ..LandOptions::default() };
+  let refused = land_in(&spent.task.ctx, &RuntimeHooks::new(), &spent.task.home, &options, &spent.task.remote).await;
+  let message = format!("{:#}", refused.expect_err("a change past the last fix round is refused"));
+  assert!(message.contains("fix rounds are used up"), "{message}");
+
+  let fewer_root = tempfile::tempdir().expect("temporary directory is available");
+  let fewer = approved_then_rebased_by_queue(fewer_root.path(), SESSION_UNREAD_LINE_FEWER, 1).await;
+  amend_task(&fewer.task.work, "amended\nunread\n");
+  let options = LandOptions { review: review_guard(&fewer.task.first), ..LandOptions::default() };
+  let record = land_in(&fewer.task.ctx, &RuntimeHooks::new(), &fewer.task.home, &options, &fewer.task.remote)
+    .await
+    .expect("a head with one unread line gets a review while a round is left");
+  assert_eq!(record.state, STATE_REVIEW_NEEDED, "{record:?}");
+  assert_eq!(record.fix_rounds, 2, "the unread line opens the last round: {record:?}");
+  assert_eq!(record.approved_sha.as_deref(), Some(fewer.approved.as_str()), "{record:?}");
+}
+
+/// A review that moved its head and did not approve it leaves no approval: the clean rebase of that head is not
+/// approved either, so it is a moved head of the chain, and it gets a review and a round.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_moved_head_no_review_approved_is_not_approved_by_its_clean_rebase() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_UNAPPROVED_MOVE).await;
+  amend_task(&task.work, "amended\n");
+  let options = LandOptions { review: review_guard(&task.first), ..LandOptions::default() };
+  let moved = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &options, &task.remote)
+    .await
+    .expect("the moved head is recorded for a review");
+  assert_eq!(moved.state, STATE_REVIEW_NEEDED, "{moved:?}");
+  assert_eq!(moved.approved_sha, None, "{moved:?}");
+
+  push_main_writing(&task.outside, "main.txt", "main\n").await;
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  git_ok(&task.work, &["rebase", "-q", "origin/main"]);
+  let rebased = head(&task.work);
+  let record = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &options, &task.remote)
+    .await
+    .expect("the clean rebase of an unapproved head is recorded for a review");
+  assert_eq!(record.state, STATE_REVIEW_NEEDED, "{record:?}");
+  assert_eq!(record.sha, rebased, "{record:?}");
+  assert_eq!(record.fix_rounds, 2, "the rebase is the chain's second round: {record:?}");
+  assert_eq!(record.approved_sha, None, "{record:?}");
 }
 
 /// A `land queue run` lands only the head the session's landing record names: a `--sha` that names any other commit,

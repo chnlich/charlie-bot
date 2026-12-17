@@ -142,6 +142,7 @@ fn work_run_on(repo: &Path, branch: &str) -> RunRecord {
 
 fn landed_record(sha: &str) -> LandingRecord {
   LandingRecord {
+    approved_sha: None,
     state: STATE_LANDED.to_string(),
     repo: "synthetic/synthetic".to_string(),
     base: "main".to_string(),

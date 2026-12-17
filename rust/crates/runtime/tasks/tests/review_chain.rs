@@ -2104,6 +2104,7 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
   let commit = git(&repo.repo, &["rev-parse", branch])?;
   // The write reached main, and the observation of its CI ended at the timeout without a verdict.
   let record = LandingRecord {
+    approved_sha: None,
     state: STATE_CI_TIMEOUT.to_string(),
     repo: repo.repo.to_string_lossy().into_owned(),
     base: "main".to_string(),
@@ -2161,6 +2162,7 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
   let commit = git(&repo.repo, &["rev-parse", branch])?;
   // The landing record of a commit that reached main through the gate.
   let record = LandingRecord {
+    approved_sha: None,
     state: STATE_LANDED.to_string(),
     repo: repo.repo.to_string_lossy().into_owned(),
     base: "main".to_string(),
@@ -2210,6 +2212,7 @@ fn name_origin_as_url(repo: &SyntheticRepo) -> anyhow::Result<()> {
 /// Writes the task's landing record in state `review-needed` on head `sha`: the record of a review whose head moved.
 fn write_review_needed_record(stack: &Stack, session_id: &str, sha: &str) -> anyhow::Result<()> {
   let record = LandingRecord {
+    approved_sha: None,
     state: STATE_REVIEW_NEEDED.to_string(),
     repo: "synthetic/synthetic".to_string(),
     base: "main".to_string(),
@@ -2236,6 +2239,7 @@ fn write_review_needed_record(stack: &Stack, session_id: &str, sha: &str) -> any
 fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sha: &str) -> anyhow::Result<()> {
   repo.name_origin_as_github()?;
   let record = LandingRecord {
+    approved_sha: None,
     state: STATE_LANDED.to_string(),
     repo: repo.repo.to_string_lossy().into_owned(),
     base: "main".to_string(),

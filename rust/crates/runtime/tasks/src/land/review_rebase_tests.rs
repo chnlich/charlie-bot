@@ -1,12 +1,15 @@
 //! The fix-round count of a moved head (`review_rebase::move_rounds`). The count caps the reviews of a chain, so a head
 //! that keeps moving ends blocked instead of queuing reviews without end.
 
-use super::record::{LandingRecord, MAX_FIX_ROUNDS, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, fix_rounds_left};
+use super::record::{
+  LandingRecord, MAX_FIX_ROUNDS, STATE_CI_FAILED, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, fix_rounds_left,
+};
 use super::review_rebase::move_rounds;
 
 /// A record in `state` that carries `fix_rounds`, and that wrote main when `wrote` is set.
 fn record(state: &str, fix_rounds: i64, wrote: bool) -> LandingRecord {
   LandingRecord {
+    approved_sha: None,
     state: state.to_string(),
     repo: "repo".to_string(),
     base: "origin".to_string(),
@@ -51,6 +54,13 @@ fn a_repeat_call_on_the_same_moved_head_keeps_the_round_it_opened() {
   let recorded = recorded_moved_head(MOVED);
   assert_eq!(move_rounds(Some(&recorded), MOVED, REVIEWED).expect("the repeat call opens no round"), (1, None));
   assert_eq!(move_rounds(Some(&recorded), NEWER, REVIEWED).expect("a new head opens a round"), (2, None));
+}
+
+#[test]
+fn a_repeat_call_on_the_head_of_a_failed_check_keeps_the_round_it_opened() {
+  let prev = LandingRecord { sha: MOVED.to_string(), ..record(STATE_CI_FAILED, 1, false) };
+  assert_eq!(move_rounds(Some(&prev), MOVED, REVIEWED).expect("the repeat call opens no round"), (1, None));
+  assert_eq!(move_rounds(Some(&prev), NEWER, REVIEWED).expect("a new head opens a round"), (2, None));
 }
 
 #[test]

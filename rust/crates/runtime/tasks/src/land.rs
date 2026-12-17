@@ -781,7 +781,7 @@ async fn land_in<R: LandRemote>(
   // unchanged. Then the run lands the head its first review recorded, or a head whose tree is the clean rebase of that
   // change: any other head is recorded as `review-needed` before anything below rewrites it.
   options.review.refuse_landing(&ctx.session_dir)?;
-  if let Some(record) = review_rebase::check_review_head(
+  let approval = match review_rebase::check_review_head(
     ctx,
     published,
     options.review.start.as_ref(),
@@ -791,9 +791,14 @@ async fn land_in<R: LandRemote>(
   )
   .await?
   {
-    write_landing_record(&ctx.session_dir, &record)?;
-    return Ok(record);
-  }
+    review_rebase::ReviewCheck::Moved(record) => {
+      write_landing_record(&ctx.session_dir, &record)?;
+      return Ok(*record);
+    }
+    review_rebase::ReviewCheck::Lands { approval } => approval,
+  };
+  // The change a review approved stays the chain's approved change until a later review approves another one.
+  let approved_sha = approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
@@ -836,6 +841,7 @@ async fn land_in<R: LandRemote>(
         base_before: None,
         fix_rounds,
         prior_write,
+        approved_sha,
         new_failures: None,
         screenshot_check: Some(screenshot_check.clone()),
         error: Some(cause),
@@ -888,6 +894,7 @@ async fn land_in<R: LandRemote>(
     base_before: None,
     fix_rounds,
     prior_write,
+    approved_sha,
     new_failures: None,
     screenshot_check: Some(screenshot_check),
     error: None,

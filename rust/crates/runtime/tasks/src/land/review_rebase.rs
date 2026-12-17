@@ -1,11 +1,16 @@
 //! The review-start check of a repo review run's landing, and of its branch delivery.
 //!
-//! A repo review run lands the head its first review recorded. A head that moved after that review lands too when its
-//! tree is the clean rebase of the reviewed change: `git merge-tree` merges the reviewed change onto the head's base, and
-//! the head's tree must equal that merge. The check holds whichever run rebased or amended the head. A resolved conflict,
-//! a moved line or a whitespace change makes the trees differ, so each of them needs a new review. Any other moved head is
-//! not landed or delivered: the check returns a `review-needed` record that names the head, and the caller writes it. The
-//! server then queues a new independent review of that head (`execution::review_spawn`).
+//! A repo review run lands the head its review recorded as its start. A head that moved after that review lands too
+//! when its tree is the clean rebase of the reviewed change: `git merge-tree` merges the reviewed change onto the
+//! head's base, and the head's tree must equal that merge. The check holds whichever run rebased or amended the head.
+//! A resolved conflict, a moved line or a whitespace change makes the trees differ, so each needs a new review.
+//!
+//! The change that the chain's latest approving landing approved (`LandingRecord::approved_sha`) is a second reference:
+//! the head lands when it is that change or its clean rebase, whichever review started it. A later review of a chain
+//! starts at the first attempt's sha, so the approved change is the only reference that still names the change a fix
+//! round's head holds after the queue rewrote it. Any other moved head is not landed or delivered: the check returns a
+//! `review-needed` record that names the head, and the caller writes it. The server then queues a new independent
+//! review of that head (`execution::review_spawn`).
 
 use std::path::Path;
 
@@ -15,9 +20,19 @@ use super::shared::{GIT_READ_TIMEOUT, TaskLanding};
 use crate::git;
 use crate::landing_caller::ReviewStart;
 
-/// The review-start check for `head`. `None` lets the caller go on: the head is the reviewed one, or its tree is the
-/// clean rebase of the reviewed change. `Some` is the `review-needed` record of a head with a new change. The caller
-/// writes it and returns it, and nothing reaches the base or the task branch's origin.
+/// What the review-start check decides for a landing head.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReviewCheck {
+  /// The head lands. `approval` is the review start that the head matched when it is the caller's own start: the
+  /// landing records it as the chain's approved change. `None` keeps the approved change the chain already holds, and
+  /// also covers a call that no review makes.
+  Lands { approval: Option<String> },
+  /// The head holds a change that no review of the chain read. The caller writes this `review-needed` record and
+  /// returns it, and nothing reaches the base or the task branch's origin.
+  Moved(Box<LandingRecord>),
+}
+
+/// The review-start check for `head`, against the caller's review start and the chain's approved change in `prev`.
 pub(crate) async fn check_review_head(
   ctx: &TaskLanding,
   published: &str,
@@ -25,15 +40,20 @@ pub(crate) async fn check_review_head(
   head: &str,
   prev: Option<&LandingRecord>,
   base_ref: &str,
-) -> anyhow::Result<Option<LandingRecord>> {
+) -> anyhow::Result<ReviewCheck> {
   let Some(review) = review else {
-    return Ok(None);
+    return Ok(ReviewCheck::Lands { approval: None });
   };
   if review.sha == head || rebase_keeps_changes(&ctx.worktree, &review.sha, head, base_ref).await? {
-    return Ok(None);
+    return Ok(ReviewCheck::Lands { approval: Some(review.sha.clone()) });
+  }
+  if let Some(approved) = prev.and_then(|record| record.approved_sha.as_deref())
+    && (approved == head || rebase_keeps_changes(&ctx.worktree, approved, head, base_ref).await?)
+  {
+    return Ok(ReviewCheck::Lands { approval: None });
   }
   let (fix_rounds, prior_write) = move_rounds(prev, head, &review.sha)?;
-  Ok(Some(LandingRecord {
+  Ok(ReviewCheck::Moved(Box::new(LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
     repo: ctx.repo.clone(),
     base: published.to_string(),
@@ -48,6 +68,7 @@ pub(crate) async fn check_review_head(
     base_before: None,
     fix_rounds,
     prior_write,
+    approved_sha: prev.and_then(|record| record.approved_sha.clone()),
     new_failures: None,
     screenshot_check: None,
     error: Some(format!(
@@ -55,14 +76,14 @@ pub(crate) async fn check_review_head(
        was landed. The server queues a new independent review of this head: leave the branch where it is and end the run.",
       review.sha
     )),
-  }))
+  })))
 }
 
 /// The fix rounds of a `review-needed` record for `head`, and the chain's prior write. A moved head that answers a
 /// conflict or a write of the chain adds no round, since that round is already open. A repeat call on the head that the
-/// record already holds adds none either: the round that record opened is still the one counted. Any other moved head
-/// opens one. Past `MAX_FIX_ROUNDS` the review is refused, and the task ends blocked. `reviewed` is the last reviewed
-/// head, which the refusal names.
+/// record already holds adds none either, whatever state holds the head: the round that record opened is still the one
+/// counted. Any other moved head opens one. Past `MAX_FIX_ROUNDS` the review is refused, and the task ends blocked.
+/// `reviewed` is the last reviewed head, which the refusal names.
 pub(super) fn move_rounds(
   prev: Option<&LandingRecord>,
   head: &str,
@@ -70,7 +91,7 @@ pub(super) fn move_rounds(
 ) -> anyhow::Result<(i64, Option<String>)> {
   let (rounds, prior_write) = chain_after(prev)?;
   let opened = prev.is_some_and(|record| record.pushed_at.is_some() || record.state == STATE_REBASE_CONFLICT);
-  let repeated = prev.is_some_and(|record| record.state == STATE_REVIEW_NEEDED && record.sha == head);
+  let repeated = prev.is_some_and(|record| record.sha == head);
   let rounds = rounds + i64::from(!(opened || repeated));
   anyhow::ensure!(
     rounds <= MAX_FIX_ROUNDS,

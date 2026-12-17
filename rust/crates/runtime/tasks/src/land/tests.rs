@@ -769,6 +769,7 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
 
 fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> LandingRecord {
   LandingRecord {
+    approved_sha: None,
     state: state.to_string(),
     repo: "owner/repo".to_string(),
     base: "main".to_string(),
@@ -919,6 +920,7 @@ fn landing_states_carry_distinct_exit_codes_with_the_landings_at_zero() {
 fn the_landing_record_round_trips_through_landing_json() {
   let session = tempfile::tempdir().expect("temporary directory is available");
   let record = LandingRecord {
+    approved_sha: None,
     state: STATE_LANDED.to_string(),
     repo: "owner/repo".to_string(),
     base: "main".to_string(),

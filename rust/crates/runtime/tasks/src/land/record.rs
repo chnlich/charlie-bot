@@ -89,6 +89,11 @@ pub struct LandingRecord {
   /// that commit judges its failures as new: the commit it answers failed them, so none is inherited.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub prior_write: Option<String>,
+  /// The change that the chain's latest approving landing approved: the review start of the landing whose review-start
+  /// check passed. A head that equals it, or its clean rebase, lands without a fix round, whichever review started it.
+  /// Every record that the chain writes after that landing carries it.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub approved_sha: Option<String>,
   /// The new failures of a `ci-failed` record, or the failures a `landed` record's newest main repaired. A landed write's
   /// failures are read back from GitHub and not stored. A head that the gate refused before its write keeps them in its
   /// record, since no later read judges it.

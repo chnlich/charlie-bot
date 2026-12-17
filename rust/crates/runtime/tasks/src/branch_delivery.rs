@@ -88,13 +88,22 @@ pub(crate) async fn publish(
   // recorded as `review-needed` here, right before the push, and the server queues a new review of it.
   let head = land::head_sha(&ctx.worktree).await?;
   let prev = land::read_landing_record(&ctx.session_dir)?;
-  if let Some(record) =
-    land::review_rebase::check_review_head(ctx, published, review_start, &head, prev.as_ref(), &remote_ref(published))
-      .await?
+  let approval = match land::review_rebase::check_review_head(
+    ctx,
+    published,
+    review_start,
+    &head,
+    prev.as_ref(),
+    &remote_ref(published),
+  )
+  .await?
   {
-    land::write_landing_record(&ctx.session_dir, &record)?;
-    return Ok(record);
-  }
+    land::review_rebase::ReviewCheck::Moved(record) => {
+      land::write_landing_record(&ctx.session_dir, &record)?;
+      return Ok(*record);
+    }
+    land::review_rebase::ReviewCheck::Lands { approval } => approval,
+  };
   land::push_task_branch(ctx, &ctx.branch_name).await?;
   let record = LandingRecord {
     state: land::STATE_APPROVED_NOT_LANDED.to_string(),
@@ -111,6 +120,7 @@ pub(crate) async fn publish(
     base_before: None,
     fix_rounds: 0,
     prior_write: None,
+    approved_sha: approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone())),
     new_failures: None,
     screenshot_check: None,
     error: None,

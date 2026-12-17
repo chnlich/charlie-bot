@@ -79,6 +79,18 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
 /// The index of question (2), which lists the words the reader does not know; its findings carry the plain-words advice.
 const WORDS_INDEX: usize = 1;
 
+/// The advice that a finding of a question carries after it: question (2) names the plain words to use, and question (12)
+/// names the choice to state with no undo. Other questions print their findings as they are.
+fn advice_of(index: usize, undo_index: Option<usize>) -> Option<&'static str> {
+  if index == WORDS_INDEX {
+    Some(cold_read_advice::PLAIN_WORDS_ADVICE)
+  } else if Some(index) == undo_index {
+    Some(cold_read_advice::UNDO_ADVICE)
+  } else {
+    None
+  }
+}
+
 /// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists,
 /// other than the reader's known terms, the findings of its other questions, then each decision sentence that is judged
 /// `other` or whose link is not a decision page. Each read holds the reply on any of them, and the read records them.
@@ -96,10 +108,12 @@ pub(crate) fn read_findings(
   // The decision question is judged by its links, so it is cleared here rather than read as a finding of its own.
   let mut other_questions = readings.clone();
   other_questions[reply_decisions::DECISION_INDEX].clear();
+  let undo_index = numbers.iter().position(|&number| number == cold_read::REPLY_UNDO_QUESTION_NUMBER);
   for (index, question) in cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1) {
-    let words = index == WORDS_INDEX;
-    findings.extend(question.iter().map(|finding| {
-      if words { cold_read_advice::with_advice(finding, cold_read_advice::PLAIN_WORDS_ADVICE) } else { finding.clone() }
+    let advice = advice_of(index, undo_index);
+    findings.extend(question.iter().map(|finding| match advice {
+      Some(advice) => cold_read_advice::with_advice(finding, advice),
+      None => finding.clone(),
     }));
   }
   findings.extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
@@ -646,20 +660,30 @@ mod tests {
   }
 
   #[test]
-  fn a_reply_that_reports_an_agent_chosen_step_without_its_undo_is_a_finding() {
-    let answer = decision_answer("none")
-      .replace("(12) none", "(12) The agent named the field `retry_budget`; the reply gives no way to rename it.");
-
-    assert_eq!(
-      read(&answer).expect("the answer parses"),
-      ["The agent named the field retry_budget; the reply gives no way to rename it"]
+  fn an_undo_offer_on_a_step_the_user_directed_is_a_finding_with_the_stop_advice() {
+    let answer = decision_answer("none").replace(
+      "(12) none",
+      "(12) 「如果不对，告诉我改回去」 invites an objection to the field rename the user directed.",
     );
+
+    let findings = read(&answer).expect("the answer parses");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].ends_with(&format!("; {}", cold_read_advice::UNDO_ADVICE)), "{findings:?}");
   }
 
   #[test]
-  fn a_reply_that_states_the_undo_of_its_reversible_step_holds_nothing() {
-    let answer = decision_answer("none");
+  fn an_undo_offer_is_held_by_its_first_read() {
+    let answer = decision_answer("none").replace("(12) none", "(12) 想撤销就回复“撤销”，我会还原该选择.");
+    let findings = read(&answer).expect("the answer parses");
 
-    assert!(read(&answer).expect("the answer parses").is_empty());
+    assert_eq!(round_of(&[model(&findings.iter().map(String::as_str).collect::<Vec<_>>())]), Round::Read { round: 2 });
+  }
+
+  #[test]
+  fn a_reply_with_no_undo_sentence_posts_at_once() {
+    let findings = read(&decision_answer("none")).expect("the answer parses");
+
+    assert!(findings.is_empty());
+    assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
   }
 }

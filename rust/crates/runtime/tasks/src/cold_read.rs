@@ -51,7 +51,8 @@ pub const NOW_QUESTION_COUNT: usize = 4;
 pub const REPLY_QUESTION_COUNT: usize = 12;
 /// The number of the web-reply question that asks whether the reply answers the user message or the Goal.
 pub const REPLY_ANSWER_QUESTION_NUMBER: usize = 11;
-/// The number of the web-reply question that asks for the undo of a reversible step; every reply is asked it.
+/// The number of the web-reply question that asks whether the reply offers an undo or invites an objection; every
+/// reply is asked it.
 pub const REPLY_UNDO_QUESTION_NUMBER: usize = 12;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.

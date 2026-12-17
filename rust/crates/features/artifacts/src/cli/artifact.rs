@@ -835,7 +835,7 @@ mod tests {
     fs::write(
       &page,
       "<!DOCTYPE html><html><body><details id=\"settled\"><ul><li>Which store? 「A」, T1（1-1：test）, \
-       「undo」</li></ul></details></body></html>",
+       「B」</li></ul></details></body></html>",
     )
     .unwrap();
     let host = test_host(home.path(), &repo_root());

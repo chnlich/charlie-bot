@@ -160,7 +160,7 @@ fn judge(
         page,
         &format!(
           "uncovered decision is still open: \"{question}\"; settle it on its recommendation and record it as an \
-           Other Details entry with how the user undoes it"
+           Other Details entry with its reason"
         ),
       ));
     }
@@ -410,7 +410,7 @@ mod tests {
     assert!(
       reason.contains(
         "uncovered decision is still open: \"Which store?\"; settle it on its recommendation and record it as an \
-         Other Details entry with how the user undoes it"
+         Other Details entry with its reason"
       ),
       "{reason}"
     );

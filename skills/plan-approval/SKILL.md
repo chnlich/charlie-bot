@@ -24,9 +24,8 @@ user-invocable: false
 Action Boundaries in `prompts/master.md` and the host's resident memory entries in `$CHARLIEBOT_HOME/memory` set the
 approval boundary of each step.
 The user takes off each high-consequence step before it runs.
-The agent tree carries out each reversible step and design choice that it settles for the user directly, and states
-what changed and how to undo it in the session reply or report. A decision the user made, and a step the agent took on
-the user's explicit instruction, get no undo statement.
+The agent tree carries out each reversible step and design choice that it settles for the user directly, and names
+what changed in the session reply or report, with no undo and no invitation to object.
 The line's approver answers the reading on each understanding page that waits (Understanding section)
 before work builds on it. Each line approves its own plan after verify.
 The approver is the user, or the parent node for a child whose reading the user has reviewed or that an e2e handover
@@ -67,7 +66,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   when it does and the entry does not name that step, keep the question in Waiting on you and ask for
   the take off of that step.
 - When that recommendation keeps the user in the loop, choose the reversible option you judge right that does
-  not wait for the user, and name the choice and how the user undoes it, in the reader's everyday words; when the right
+  not wait for the user, and name the choice, in the reader's everyday words; when the right
   action takes a high-consequence step, keep the question in Waiting on you and ask for the take off that names that step.
 - When a reply that is not a pick says that a question should not be asked, settle only the Waiting on
   you item or page question that the reply quotes or names, or the sole open item, on that question's
@@ -87,7 +86,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   This applies to root lines and child lines alike.
   A page whose approver is the user waits only while no e2e handover covers its reading (`prompts/master.md`).
 - Below the reading threshold, the line proceeds on the recommended reading (the tracking-issue answer excepted), and
-  its delivery lists each divergence with the reply that selects the other reading.
+  its delivery lists each divergence and the other reading it did not take.
 - For a departure from the user's stated method, follow the Design section of `prompts/manager_workflows.md`.
 - Before drafting, read the current system behind each option and acceptance criterion: the code and config it touches,
   and the earlier user decisions of the line. Check the proposal premises in `skills/file-server/source_check_spec.md`
@@ -116,8 +115,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 - Research the codebase first; present the plan as a decision surface following the template block kit, with numbered
   Trade-offs for the questions that Action Boundaries in `prompts/master.md` keep with the user. Settle each other
-  reversible design choice on its recommendation, and write it as an Other Details entry with its reason and how the user
-  undoes it.
+  reversible design choice on its recommendation, and write it as an Other Details entry with its reason.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task
   specs) is drafted to the standing-reality form before `charliebot plan present`, and each
   block passes the three prompt-admission checks in `skills/writing-style/genres/model-text.md`.
@@ -169,8 +167,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - Each line approves its own plan after verify.
 - The line's approval covers the plan terms other than decisions that only the user makes.
 - A plan revision or fix round that changes a look is approved by the parent with a new demo, judged against the demo on
-  the understanding page and the user's words that the change answers; the user's notice shows both demos, states how to
-  undo the change, and waits for nothing. A fix round that answers a complaint about a look quotes the user's words.
+  the understanding page and the user's words that the change answers; the user's notice shows both demos, and waits for nothing. A fix round that answers a complaint about a look quotes the user's words.
 - Each other decision that only the user makes waits for the user's answer in the child's session.
 - Before each high-consequence step, ask the user for a take off that names the step. On a page, the text of each option
   whose delivery includes such a step names that step.
@@ -223,8 +220,7 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   (`prompts/manager_workflows.md`, Design section) and against Action Boundaries in `prompts/master.md`, and checks each
   rule change against the three prompt-admission checks in `skills/writing-style/genres/model-text.md`. A step that names
   no requirement, a wait or user question on a step that Action Boundaries let proceed directly, or a rule change that
-  fails a check, is a finding. The line answers a finding on such a wait or question by settling the choice and stating
-  its undo.
+  fails a check, is a finding. The line answers a finding on such a wait or question by settling the choice and naming it.
 - The initial plan is revision one; versions between triggers share a revision. User feedback or a design change outside
   a findings fold starts a new revision; keep verify and cold-read folds in the current revision.
 - Run verify round 1 on each revision, as full for a lineage's first revision. For a later revision declare delta or
@@ -260,7 +256,7 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
   session reply or report.
 - When another node's message asks you to put a choice to the user, check the choice against established practice first.
   When the practice answers the choice, reply to that node with the practice.
-  When the choice is not a user-only item, settle it by your goal and reply to that node with the choice and its undo.
+  When the choice is not a user-only item, settle it by your goal and reply to that node with the choice.
 - When a high-consequence step waits for a take off, list it as one Waiting on you item, and continue independent
   work in the same turn.
 - List each action that only the user can perform (a browser login, an approval in another system, or information
@@ -273,9 +269,7 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
 ## Report
 
 - At completion or at a blocking failure, account for every approval-object term as delivered or deviated.
-  Write each deviation as a retroactive Trade-off (approved term, what landed, and one-line reason), accepted by
-  default or reverted on a new delegation when requested.
+  Write each deviation as a retroactive Trade-off (approved term, what landed, and one-line reason), accepted by default.
 - For each reading below the reading threshold and each design choice that the agent made for the user on its
-  recommendation, name the alternative and the reply that switches to it. A choice the user picked gets none.
-- State how to undo each delivered change that the agent chose itself. A change the user approved or instructed gets no
-  undo statement.
+  recommendation, name the choice and the alternative it did not take, and stop there. A choice the user picked gets none.
+- Name each delivered change that the agent chose itself, and stop there: no undo.

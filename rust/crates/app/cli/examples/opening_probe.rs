@@ -252,7 +252,10 @@ fn reply(text_file: &str, turn_file: &str, message_file: &str, goal_file: &str) 
   };
   let prompt = cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions);
   row_probe(&host, cold_read::REPLY, &prompt, &system, |answer| {
-    parse_verdict(cold_read_answer::parse_numbered_readings(answer, &numbers))
+    parse_verdict(
+      cold_read_answer::parse_numbered_readings(answer, &numbers)
+        .and_then(|readings| cold_read_answer::findings_of(&readings, answer)),
+    )
   })
 }
 

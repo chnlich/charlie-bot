@@ -26,9 +26,9 @@ The chosen project starts in its own child session under this task, in the same 
 
 The kickoff gives the value or look today, the target, the way to reach it, the evidence, and how the result is judged: the same production measurement before and after where a number exists, or a screenshot of the page before and after, which the user judges. Before the project changes something another session owns, it agrees the scope with that session.
 
-A user interface change lands only after its review. The user then gets the old and new look side by side and the way to undo it.
+A user interface change lands only after its review. The user then gets the old and new look side by side.
 
-When a project ends, the user gets its result before and after, whether it reached its target, and the way to undo it.
+When a project ends, the user gets its result before and after and whether it reached its target.
 
 ### Boundaries
 

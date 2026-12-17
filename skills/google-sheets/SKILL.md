@@ -9,7 +9,7 @@ version: 1.1.0
 Read, create, and edit Google Sheets through the Sheets API v4, with a selected Google account.
 
 **Report each write.** Create, update, append to, and batch-update sheets directly, and state in the session reply or
-report what each write changed and how to undo it. A write in the user's name that reaches other people follows External
+report what each write changed. A write in the user's name that reaches other people follows External
 System Writes in `prompts/master.md`.
 
 ## Configuration and Accounts

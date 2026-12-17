@@ -509,6 +509,16 @@ mod tests {
   }
 
   #[test]
+  fn findings_parser_reads_the_undo_question_as_the_twelfth_reading() {
+    let eleven_none =
+      "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
+    let flagged = format!("{eleven_none}\n(12) To undo it, delete the rejected line.");
+    assert_eq!(findings(&flagged, REPLY_QUESTION_COUNT).unwrap(), vec!["To undo it, delete the rejected line"]);
+    let clean = format!("{eleven_none}\n(12) none");
+    assert!(findings(&clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
+  }
+
+  #[test]
   fn findings_parser_refuses_an_unnumbered_answer_to_a_multi_question_read() {
     assert!(findings("None.", NOW_QUESTION_COUNT).is_err());
     assert!(findings("None.\n(2) none.", NOW_QUESTION_COUNT).is_err());

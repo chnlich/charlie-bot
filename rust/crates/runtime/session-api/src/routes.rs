@@ -14,8 +14,8 @@ use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_compat::compression::{
-  HandlerNegotiated, ResponseEncoding, coded_entity_tag, coded_response, entity_tag, gzip_memoized_body,
-  json_bytes_response,
+  HandlerNegotiated, ResponseEncoding, coded_entity_tag, coded_response, entity_tag,
+  gzip_memoized_body, json_bytes_response,
 };
 use charliebot_compat::kept_form;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
@@ -26,8 +26,8 @@ use charliebot_services::FeatureContext;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::ArchiveCursor;
 use charliebot_store::metadata::{
-  HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, RUN_BACKEND,
-  SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
+  HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT,
+  RUN_BACKEND, SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
 };
 use charliebot_store::sidebar_state;
 use serde_json::{Map, Value, json};
@@ -44,7 +44,8 @@ mod compressed;
 use compressed::{search_response, tree_response};
 
 static ACTIVE_MEMOS: LazyLock<SessionsListMemos> = LazyLock::new(SessionsListMemos::default);
-static COMPACT_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
+static COMPACT_LISTING_MEMO: LazyLock<CompactListingMemo> =
+  LazyLock::new(CompactListingMemo::default);
 static MOVE_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
 const STATUS_BODY_MEMO_LIMIT: usize = 4;
 
@@ -243,7 +244,9 @@ impl StatusBody {
 
 fn status_memo() -> &'static StatusBodyCache {
   STATUS_BODY_MEMO.get_or_init(|| {
-    Mutex::new(LruCache::new(NonZeroUsize::new(STATUS_BODY_MEMO_LIMIT).expect("the status memo limit is nonzero")))
+    Mutex::new(LruCache::new(
+      NonZeroUsize::new(STATUS_BODY_MEMO_LIMIT).expect("the status memo limit is nonzero"),
+    ))
   })
 }
 
@@ -316,7 +319,10 @@ pub(crate) const ROUTE_PATTERNS: &[&str] = &[
 /// Every supported listing route below `/api/sessions`.
 pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
   Router::new()
-    .route(api::SESSIONS_PATH, refuse_other_methods(get(list_active).post(write_routes::create_session), "GET"))
+    .route(
+      api::SESSIONS_PATH,
+      refuse_other_methods(get(list_active).post(write_routes::create_session), "GET"),
+    )
     .route(api::SESSION_BACKEND_PATH, post_only(write_routes::switch_backend))
     .route(api::SESSIONS_ARCHIVED_PATH, get_only(list_archived))
     .route(api::SESSIONS_STARRED_PATH, get_only(list_starred))
@@ -329,12 +335,18 @@ pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
     .merge(crate::detail::routes())
     .route(
       api::SESSION_PATH,
-      refuse_other_methods(get(crate::detail::session_detail).patch(write_routes::patch_session), "GET"),
+      refuse_other_methods(
+        get(crate::detail::session_detail).patch(write_routes::patch_session),
+        "GET",
+      ),
     )
     .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
-async fn list_active(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn list_active(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   // `ids` asks for a row refresh: the named rows that the Workspace lists, and the ids it no longer lists.
   let query = Query::new(&request);
   if let Some(raw_ids) = query.get("ids") {
@@ -390,9 +402,14 @@ async fn list_active(State(features): State<Arc<FeatureContext>>, request: Reque
     // subtree roots or the overlays move.
     let page = listing::active_page_rows(&features.store, &features.hooks)?;
     Ok(match compact {
-      Some(ListingForm::Sidebar) => {
-        COMPACT_LISTING_MEMO.response(&request, &features.store, &page, ListingForm::Sidebar, screen, active.as_deref())
-      }
+      Some(ListingForm::Sidebar) => COMPACT_LISTING_MEMO.response(
+        &request,
+        &features.store,
+        &page,
+        ListingForm::Sidebar,
+        screen,
+        active.as_deref(),
+      ),
       Some(ListingForm::Move) => {
         MOVE_LISTING_MEMO.response(&request, &features.store, &page, ListingForm::Move, false, None)
       }
@@ -403,7 +420,10 @@ async fn list_active(State(features): State<Arc<FeatureContext>>, request: Reque
   response.unwrap_or_else(store_error)
 }
 
-pub(crate) async fn list_archived(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub(crate) async fn list_archived(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let query = Query::new(&request);
   let group = query.get("group").map(str::to_string);
   let limit = match query.parse_int(LIMIT, Some(100), None, None) {
@@ -428,7 +448,9 @@ async fn archived_page(
   cursor: Option<ArchiveCursor>,
 ) -> Result<Response, charliebot_store::StoreError> {
   let store = Arc::clone(&features.store);
-  let page = blocking_store(move || store.list_archived_page(group.as_deref(), limit, cursor.as_ref())).await?;
+  let page =
+    blocking_store(move || store.list_archived_page(group.as_deref(), limit, cursor.as_ref()))
+      .await?;
   let rows = page.sessions;
   let context = features.store.archived_context_rows(&rows).await?;
   let tail = ArchivedPageTail {
@@ -455,19 +477,28 @@ fn archived_page_body(
   tail: ArchivedPageTail,
 ) -> Result<Response, charliebot_store::StoreError> {
   let page_ids: std::collections::HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();
-  let mut merged: Vec<(bool, SessionMetadata)> =
-    rows.drain(..).map(|row| (false, row)).chain(context.into_iter().map(|row| (true, row))).collect();
-  merged.sort_by(|left, right| right.1.updated_at.cmp(&left.1.updated_at).then_with(|| right.1.id.cmp(&left.1.id)));
+  let mut merged: Vec<(bool, SessionMetadata)> = rows
+    .drain(..)
+    .map(|row| (false, row))
+    .chain(context.into_iter().map(|row| (true, row)))
+    .collect();
+  merged.sort_by(|left, right| {
+    right.1.updated_at.cmp(&left.1.updated_at).then_with(|| right.1.id.cmp(&left.1.id))
+  });
   let ids: Vec<String> = merged.iter().map(|(_, row)| row.id.clone()).collect();
-  let ids = charliebot_services::sequence::listing_session_ids(features.hooks.sequence_controllers(), &ids);
+  let ids =
+    charliebot_services::sequence::listing_session_ids(features.hooks.sequence_controllers(), &ids);
   let listing_fields = features.hooks.sequence_listing_fields(&ids, UtcDateTime::now());
   let page_rows: Vec<Arc<SessionMetadata>> = merged
     .iter()
     .filter(|(context_only, row)| !context_only && page_ids.contains(&row.id))
     .map(|(_, row)| Arc::new(row.clone()))
     .collect();
-  let context_rows: Vec<Arc<SessionMetadata>> =
-    merged.iter().filter(|(context_only, _)| *context_only).map(|(_, row)| Arc::new(row.clone())).collect();
+  let context_rows: Vec<Arc<SessionMetadata>> = merged
+    .iter()
+    .filter(|(context_only, _)| *context_only)
+    .map(|(_, row)| Arc::new(row.clone()))
+    .collect();
   let status = sidebar::resolve_sidebar_state(
     &features.store,
     &features.hooks,
@@ -491,15 +522,29 @@ fn archived_page_body(
       THINKING_SINCE.to_string(),
       features.store.busy_since(&row.id).map_or(Value::Null, |value| json!(value.to_str())),
     );
-    object
-      .insert(RUN_BACKEND.to_string(), listing::run_backend(&features.store, &row)?.map_or(Value::Null, Value::String));
+    object.insert(
+      RUN_BACKEND.to_string(),
+      listing::run_backend(&features.store, &row)?.map_or(Value::Null, Value::String),
+    );
     let (derived, fields) = if context_only {
-      (&context_status, SidebarFields { running: false, trigger: false, plan: false, waiting: true })
+      (
+        &context_status,
+        SidebarFields { running: false, trigger: false, plan: false, waiting: true },
+      )
     } else {
       (&status, SidebarFields { running: true, trigger: true, plan: false, waiting: true })
     };
-    apply_derived_fields(&mut value, &row, derived.get(&row.id).map(Arc::as_ref), &features.store, fields);
-    listing::apply_listing_fields(&mut value, listing_fields.get(&row.id).cloned().unwrap_or_default());
+    apply_derived_fields(
+      &mut value,
+      &row,
+      derived.get(&row.id).map(Arc::as_ref),
+      &features.store,
+      fields,
+    );
+    listing::apply_listing_fields(
+      &mut value,
+      listing_fields.get(&row.id).cloned().unwrap_or_default(),
+    );
     if context_only {
       value
         .as_object_mut()
@@ -508,8 +553,11 @@ fn archived_page_body(
     }
     session_values.push(value);
   }
-  let groups =
-    tail.groups.into_iter().map(|(group, total)| json!({"group": group, "total": total})).collect::<Vec<Value>>();
+  let groups = tail
+    .groups
+    .into_iter()
+    .map(|(group, total)| json!({"group": group, "total": total}))
+    .collect::<Vec<Value>>();
   let body = json!({
     "sessions": session_values,
     (api::HAS_MORE_FIELD): tail.has_more,
@@ -520,8 +568,13 @@ fn archived_page_body(
   Ok(responses::fast_json(StatusCode::OK, &body))
 }
 
-async fn list_starred(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
-  blocking_store(move || Ok(starred_response(&features, &request))).await.unwrap_or_else(store_error)
+async fn list_starred(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
+  blocking_store(move || Ok(starred_response(&features, &request)))
+    .await
+    .unwrap_or_else(store_error)
 }
 
 /// The starred view: every starred session, or with `ids`, only the named rows among them, as a row refresh.
@@ -529,7 +582,10 @@ fn starred_response(features: &FeatureContext, request: &Request<Body>) -> Respo
   let query = Query::new(request);
   let refresh = query.get("ids").map(parse_session_ids);
   if refresh.as_ref().is_some_and(Vec::is_empty) {
-    return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({"detail": "ids must name at least one session"}));
+    return responses::json(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      &json!({"detail": "ids must name at least one session"}),
+    );
   }
   let listed = match features.store.list_sessions(None, Some(true), None) {
     Ok(listed) => listed,
@@ -606,8 +662,10 @@ fn list_group_names(features: &FeatureContext) -> charliebot_store::StoreResult<
   {
     return Ok(Arc::clone(&cached.names));
   }
-  let mut groups: Vec<String> =
-    rows.iter().filter_map(|meta| meta.group.as_ref().filter(|group| !group.is_empty()).cloned()).collect();
+  let mut groups: Vec<String> = rows
+    .iter()
+    .filter_map(|meta| meta.group.as_ref().filter(|group| !group.is_empty()).cloned())
+    .collect();
   groups.sort();
   groups.dedup();
   let names = Arc::new(groups);
@@ -616,8 +674,13 @@ fn list_group_names(features: &FeatureContext) -> charliebot_store::StoreResult<
   Ok(names)
 }
 
-async fn session_status(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
-  blocking_store(move || Ok(session_status_response(&features, &request))).await.unwrap_or_else(store_error)
+async fn session_status(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
+  blocking_store(move || Ok(session_status_response(&features, &request)))
+    .await
+    .unwrap_or_else(store_error)
 }
 
 /// Drops the count reservation of a poll that returned before a register answered it.
@@ -663,7 +726,10 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
     None => StatusAnswer::Set,
     Some("ids") => StatusAnswer::Named,
     Some(other) => {
-      return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({"detail": format!("unknown answer: {other}")}));
+      return responses::json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &json!({"detail": format!("unknown answer: {other}")}),
+      );
     }
   };
   let since = query.get("since").map(str::to_string);
@@ -676,7 +742,13 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
       Ok(corpus) => {
         let overlay = ListingOverlay(corpus.derived);
         page = Some((corpus.rows, overlay.clone()));
-        StatusKey::Listing { derived: overlay, extra: extra.clone(), generation, since: since.clone(), answer }
+        StatusKey::Listing {
+          derived: overlay,
+          extra: extra.clone(),
+          generation,
+          since: since.clone(),
+          answer,
+        }
       }
       Err(error) => return store_error(error),
     },
@@ -699,7 +771,9 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
       let ids = if members.is_empty() {
         StatusIds::Named(extra.clone())
       } else {
-        StatusIds::Union(sorted_unique(members.iter().cloned().chain(extra.iter().cloned()).collect()))
+        StatusIds::Union(sorted_unique(
+          members.iter().cloned().chain(extra.iter().cloned()).collect(),
+        ))
       };
       if name.is_none() && ids.is_empty() {
         return responses::json(
@@ -737,7 +811,9 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
         } else {
           match &key {
             StatusKey::Ids { ids, .. } => ids.as_slice(),
-            StatusKey::Listing { .. } => unreachable!("a listing poll answers a named or a set answer"),
+            StatusKey::Listing { .. } => {
+              unreachable!("a listing poll answers a named or a set answer")
+            }
           }
         };
         match fresh_sessions(features, source) {
@@ -806,13 +882,15 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
     Ok(derived) => derived,
     Err(error) => return store_error(error),
   };
-  let payloads = sessions.iter().map(|meta| status_row_payload(features, meta, derived.get(&meta.id))).collect();
+  let payloads =
+    sessions.iter().map(|meta| status_row_payload(features, meta, derived.get(&meta.id))).collect();
   let delta = status_delta::record(filter, &members, &ids, payloads, since.as_deref());
-  let body = Arc::new(StatusBody::new(Bytes::from(charliebot_compat::json::fast_json_bytes(&json!({
-    "token": delta.token,
-    "rows": Value::Object(delta.rows),
-    "gone": delta.gone,
-  })))));
+  let body =
+    Arc::new(StatusBody::new(Bytes::from(charliebot_compat::json::fast_json_bytes(&json!({
+      "token": delta.token,
+      "rows": Value::Object(delta.rows),
+      "gone": delta.gone,
+    })))));
   if !force {
     store_status_body(key, Arc::clone(&body));
   }
@@ -840,7 +918,10 @@ fn status_row_payload(
   );
   payload.insert(
     THINKING_SINCE.to_string(),
-    features.store.busy_since(&meta.id).map_or(Value::Null, |value| json!(value.to_isoformat_text())),
+    features
+      .store
+      .busy_since(&meta.id)
+      .map_or(Value::Null, |value| json!(value.to_isoformat_text())),
   );
   payload.insert(
     HAS_PENDING_TRIGGER.to_string(),
@@ -853,17 +934,23 @@ fn status_row_payload(
   let next = entry.and_then(|row| row.get(NEXT_TRIGGER_AT)).cloned().unwrap_or(Value::Null);
   payload.insert(
     NEXT_TRIGGER_AT.to_string(),
-    next
-      .as_str()
-      .map_or(next.clone(), |value| UtcDateTime::parse(value).map_or(next.clone(), |at| json!(at.to_isoformat_text()))),
+    next.as_str().map_or(next.clone(), |value| {
+      UtcDateTime::parse(value).map_or(next.clone(), |at| json!(at.to_isoformat_text()))
+    }),
   );
   payload.insert(
     sidebar_state::HAS_PENDING_PLAN_APPROVAL.to_string(),
-    entry.and_then(|row| row.get(sidebar_state::HAS_PENDING_PLAN_APPROVAL)).cloned().unwrap_or(Value::Bool(false)),
+    entry
+      .and_then(|row| row.get(sidebar_state::HAS_PENDING_PLAN_APPROVAL))
+      .cloned()
+      .unwrap_or(Value::Bool(false)),
   );
   payload.insert(
     sidebar_state::HAS_WAITING_ITEMS.to_string(),
-    entry.and_then(|row| row.get(sidebar_state::HAS_WAITING_ITEMS)).cloned().unwrap_or(Value::Bool(false)),
+    entry
+      .and_then(|row| row.get(sidebar_state::HAS_WAITING_ITEMS))
+      .cloned()
+      .unwrap_or(Value::Bool(false)),
   );
   if let Some(work_state) = entry.and_then(|row| row.get(WORK_STATE)) {
     payload.insert(WORK_STATE.to_string(), work_state.clone());
@@ -871,7 +958,10 @@ fn status_row_payload(
   Value::Object(payload)
 }
 
-async fn session_tree(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn session_tree(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let query = Query::new(&request);
   let parent_id = query.get(api::SESSION_TREE_PARENT_ID_QUERY).filter(|value| !value.is_empty());
   let include_archived = match query.parse_bool(api::SESSION_TREE_INCLUDE_ARCHIVED_QUERY, false) {
@@ -885,7 +975,13 @@ async fn session_tree(State(features): State<Arc<FeatureContext>>, request: Requ
   let parent_id = parent_id.map(str::to_string);
   let cursor = query.get(api::SESSION_TREE_CURSOR_QUERY).map(str::to_string);
   let page = blocking_store(move || {
-    tree::tree_page(&features.store, parent_id.as_deref(), include_archived, limit, cursor.as_deref())
+    tree::tree_page(
+      &features.store,
+      parent_id.as_deref(),
+      include_archived,
+      limit,
+      cursor.as_deref(),
+    )
   })
   .await;
   match page {
@@ -909,7 +1005,10 @@ fn tree_page_response(request: &Request<Body>, body: Vec<u8>) -> Response {
   tree_response(request, body)
 }
 
-async fn session_search(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+async fn session_search(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let query = Query::new(&request);
   let q = query.get("q").unwrap_or_default().trim().to_string();
   let store = Arc::clone(&features.store);
@@ -954,10 +1053,11 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   {
     return search_response(&request, (*body).clone());
   }
-  let body = match listing::search_columns_text(&features.store, &answer.rows, &derived, &sequence_fields) {
-    Ok(text) => text.into_bytes(),
-    Err(error) => return store_error(error),
-  };
+  let body =
+    match listing::search_columns_text(&features.store, &answer.rows, &derived, &sequence_fields) {
+      Ok(text) => text.into_bytes(),
+      Err(error) => return store_error(error),
+    };
   if let Some(source) = &answer.source {
     source.remember_body(generation, Arc::new(body.clone()));
   }
@@ -1004,13 +1104,19 @@ fn apply_derived_fields(
   if include_plan {
     object.insert(
       sidebar_state::HAS_PENDING_PLAN_APPROVAL.to_string(),
-      derived.and_then(|row| row.get(sidebar_state::HAS_PENDING_PLAN_APPROVAL)).cloned().unwrap_or(Value::Bool(false)),
+      derived
+        .and_then(|row| row.get(sidebar_state::HAS_PENDING_PLAN_APPROVAL))
+        .cloned()
+        .unwrap_or(Value::Bool(false)),
     );
   }
   if include_waiting {
     object.insert(
       sidebar_state::HAS_WAITING_ITEMS.to_string(),
-      derived.and_then(|row| row.get(sidebar_state::HAS_WAITING_ITEMS)).cloned().unwrap_or(Value::Bool(false)),
+      derived
+        .and_then(|row| row.get(sidebar_state::HAS_WAITING_ITEMS))
+        .cloned()
+        .unwrap_or(Value::Bool(false)),
     );
   }
   // The listener overlay rides every listing this function serves (the archived and starred views), the way the page
@@ -1018,8 +1124,10 @@ fn apply_derived_fields(
   if let Some(listener) = derived.and_then(|row| row.get(sidebar_state::LISTENER_FIELD)) {
     object.insert(sidebar_state::LISTENER_FIELD.to_string(), listener.clone());
   }
-  object
-    .insert(THINKING_SINCE.to_string(), store.busy_since(&meta.id).map_or(Value::Null, |value| json!(value.to_str())));
+  object.insert(
+    THINKING_SINCE.to_string(),
+    store.busy_since(&meta.id).map_or(Value::Null, |value| json!(value.to_str())),
+  );
 }
 
 fn fresh_sessions(

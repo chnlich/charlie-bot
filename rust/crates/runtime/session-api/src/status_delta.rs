@@ -48,8 +48,16 @@ pub struct Snapshot {
 
 impl Snapshot {
   fn new() -> Snapshot {
-    let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |elapsed| elapsed.as_nanos() as u64);
-    Snapshot { epoch, sequence: 0, horizon: 0, rows: HashMap::new(), filters: HashMap::new(), departed: HashMap::new() }
+    let epoch =
+      SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |elapsed| elapsed.as_nanos() as u64);
+    Snapshot {
+      epoch,
+      sequence: 0,
+      horizon: 0,
+      rows: HashMap::new(),
+      filters: HashMap::new(),
+      departed: HashMap::new(),
+    }
   }
 
   /// Publish this request's row payloads, record the filter's set, and answer the rows that moved after `since`.
@@ -167,43 +175,74 @@ mod tests {
   #[test]
   fn a_first_poll_answers_every_row_and_a_repeat_answers_none() {
     let mut state = snapshot();
-    let full =
-      state.answer(Some("all"), &ids(&["a", "b"]), &ids(&["a", "b"]), vec![json!({"n": 1}), json!({"n": 2})], None);
+    let full = state.answer(
+      Some("all"),
+      &ids(&["a", "b"]),
+      &ids(&["a", "b"]),
+      vec![json!({"n": 1}), json!({"n": 2})],
+      None,
+    );
     assert_eq!(full.rows.len(), 2);
     assert!(full.gone.is_empty());
 
     let since = parse_token(&full.token, state.epoch);
-    let repeat =
-      state.answer(Some("all"), &ids(&["a", "b"]), &ids(&["a", "b"]), vec![json!({"n": 1}), json!({"n": 2})], since);
+    let repeat = state.answer(
+      Some("all"),
+      &ids(&["a", "b"]),
+      &ids(&["a", "b"]),
+      vec![json!({"n": 1}), json!({"n": 2})],
+      since,
+    );
     assert!(repeat.rows.is_empty(), "no row moved, so the delta carries none");
   }
 
   #[test]
   fn a_delta_answers_only_the_row_whose_payload_moved() {
     let mut state = snapshot();
-    let full =
-      state.answer(Some("all"), &ids(&["a", "b"]), &ids(&["a", "b"]), vec![json!({"n": 1}), json!({"n": 2})], None);
+    let full = state.answer(
+      Some("all"),
+      &ids(&["a", "b"]),
+      &ids(&["a", "b"]),
+      vec![json!({"n": 1}), json!({"n": 2})],
+      None,
+    );
     let since = parse_token(&full.token, state.epoch);
 
-    let delta =
-      state.answer(Some("all"), &ids(&["a", "b"]), &ids(&["a", "b"]), vec![json!({"n": 9}), json!({"n": 2})], since);
+    let delta = state.answer(
+      Some("all"),
+      &ids(&["a", "b"]),
+      &ids(&["a", "b"]),
+      vec![json!({"n": 9}), json!({"n": 2})],
+      since,
+    );
     assert_eq!(delta.rows.keys().collect::<Vec<_>>(), vec!["a"]);
   }
 
   #[test]
   fn a_row_that_leaves_the_filter_is_named_and_a_row_that_enters_is_published() {
     let mut state = snapshot();
-    let full =
-      state.answer(Some("all"), &ids(&["a", "b"]), &ids(&["a", "b"]), vec![json!({"n": 1}), json!({"n": 2})], None);
+    let full = state.answer(
+      Some("all"),
+      &ids(&["a", "b"]),
+      &ids(&["a", "b"]),
+      vec![json!({"n": 1}), json!({"n": 2})],
+      None,
+    );
     let since = parse_token(&full.token, state.epoch);
 
-    let leaving = state.answer(Some("all"), &ids(&["a"]), &ids(&["a"]), vec![json!({"n": 1})], since);
+    let leaving =
+      state.answer(Some("all"), &ids(&["a"]), &ids(&["a"]), vec![json!({"n": 1})], since);
     assert_eq!(leaving.gone, vec!["b".to_string()]);
 
     let since = parse_token(&leaving.token, state.epoch);
     // `b` re-enters with the payload it held before, so its version would not move: the entry publishes it again.
-    let entering =
-      state.answer(Some("all"), &ids(&["a", "b"]), &ids(&["a", "b"]), vec![json!({"n": 1}), json!({"n": 2})], since);
+    let entering = state.answer(
+      Some("all"),
+      &ids(&["a", "b"]),
+      &ids(&["a", "b"]),
+      vec![json!({"n": 1}), json!({"n": 2})],
+      since,
+    );
     assert!(entering.rows.contains_key("b"), "an entering row answers its page again");
     assert!(!entering.rows.contains_key("a"), "an unchanged row that stayed in the set does not");
   }
@@ -213,8 +252,13 @@ mod tests {
     let mut state = snapshot();
     let other = format!("{}-1", state.epoch.wrapping_add(1));
     assert_eq!(parse_token(&other, state.epoch), None);
-    let answer =
-      state.answer(Some("all"), &ids(&["a"]), &ids(&["a"]), vec![json!({"n": 1})], parse_token(&other, state.epoch));
+    let answer = state.answer(
+      Some("all"),
+      &ids(&["a"]),
+      &ids(&["a"]),
+      vec![json!({"n": 1})],
+      parse_token(&other, state.epoch),
+    );
     assert_eq!(answer.rows.len(), 1);
   }
 
@@ -258,6 +302,9 @@ mod tests {
       vec![json!({"n": 1}), json!({"n": 2}), json!({"n": 3})],
       since,
     );
-    assert!(again.rows.is_empty(), "the first page's open chat did not change, so it is not answered again");
+    assert!(
+      again.rows.is_empty(),
+      "the first page's open chat did not change, so it is not answered again"
+    );
   }
 }

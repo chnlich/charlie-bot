@@ -16,22 +16,37 @@ use crate::routes::list_archived;
 async fn an_archived_cursor_the_listing_cannot_read_answers_400_and_a_readable_one_the_page() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let archived = crate::test_support::create_node(&features.store, "cursor-archived", None, TaskProfile::Manager).await;
+  let archived = crate::test_support::create_node(
+    &features.store,
+    "cursor-archived",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   features.store.archive_session(&archived.id).await.unwrap();
   let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
   let state = || State(Arc::clone(&features));
 
-  let refused =
-    list_archived(state(), get("/api/sessions/archived?before=2026-11-18T08:46:01.420000%2B8:00&before_id=x")).await;
+  let refused = list_archived(
+    state(),
+    get("/api/sessions/archived?before=2026-11-18T08:46:01.420000%2B8:00&before_id=x"),
+  )
+  .await;
   assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
   assert!(refused.extensions().get::<charliebot_compat::responses::Failure>().is_none());
-  let body: Value = serde_json::from_slice(&to_bytes(refused.into_body(), usize::MAX).await.unwrap()).unwrap();
+  let body: Value =
+    serde_json::from_slice(&to_bytes(refused.into_body(), usize::MAX).await.unwrap()).unwrap();
   assert!(
-    body["detail"].as_str().is_some_and(|detail| detail.starts_with("before is not a valid ISO timestamp")),
+    body["detail"]
+      .as_str()
+      .is_some_and(|detail| detail.starts_with("before is not a valid ISO timestamp")),
     "{body}"
   );
 
-  let page =
-    list_archived(state(), get("/api/sessions/archived?before=2026-11-18T08:46:01.420000%2B00:00&before_id=x")).await;
+  let page = list_archived(
+    state(),
+    get("/api/sessions/archived?before=2026-11-18T08:46:01.420000%2B00:00&before_id=x"),
+  )
+  .await;
   assert_eq!(page.status(), StatusCode::OK);
 }

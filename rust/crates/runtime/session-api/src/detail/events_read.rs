@@ -46,8 +46,9 @@ pub(super) fn read_fstat(
 ) -> StoreResult<(Bytes, String)> {
   let size = metadata.size();
   ensure_handle_holds(path, file, size)?;
-  let capacity = usize::try_from(size)
-    .map_err(|_| StoreError::new(format!("the events file of {size} bytes is too large to read")))?;
+  let capacity = usize::try_from(size).map_err(|_| {
+    StoreError::new(format!("the events file of {size} bytes is too large to read"))
+  })?;
   let mut bytes = Vec::with_capacity(capacity);
   // The handle's position is shared by every read through it, so each read starts at the file's first byte.
   let mut reader = file;
@@ -56,7 +57,9 @@ pub(super) fn read_fstat(
   #[cfg(test)]
   BYTES_READ.with(|count| count.set(count.get() + read));
   if read as u64 != size {
-    return Err(StoreError::new(format!("the events file is shorter than its stat: read {read} of {size} bytes")));
+    return Err(StoreError::new(format!(
+      "the events file is shorter than its stat: read {read} of {size} bytes"
+    )));
   }
   Ok((Bytes::from(bytes), file_identity_etag(metadata, precompressed)))
 }
@@ -64,7 +67,13 @@ pub(super) fn read_fstat(
 /// The bytes `[start, end)` of `file`, read from the handle at offset `start`. The handle must hold `size`, the length
 /// of its fstat, and the caller keeps the range within `size`. A read that comes up short fails with its cause, and the
 /// error names `path`.
-pub(super) fn read_range(path: &Path, file: &File, size: u64, start: u64, end: u64) -> StoreResult<Bytes> {
+pub(super) fn read_range(
+  path: &Path,
+  file: &File,
+  size: u64,
+  start: u64,
+  end: u64,
+) -> StoreResult<Bytes> {
   ensure_handle_holds(path, file, size)?;
   let len = usize::try_from(end - start).map_err(|error| path_error(path, error))?;
   let mut bytes = vec![0u8; len];

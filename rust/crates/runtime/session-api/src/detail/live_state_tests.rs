@@ -7,7 +7,8 @@ use charliebot_store::trigger_files::TriggerStatus;
 use serde_json::{Value, json};
 
 use super::tests::{
-  TRIGGER_SESSION_ID, add_trigger_session, bootstrap_body, pending_triggers_response, trigger_record, write_trigger,
+  TRIGGER_SESSION_ID, add_trigger_session, bootstrap_body, pending_triggers_response,
+  trigger_record, write_trigger,
 };
 use super::*;
 use crate::test_support::{create_node, feature_context};
@@ -19,7 +20,11 @@ async fn a_page_bootstrap_carries_the_live_state_and_rebuilds_when_it_changes() 
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let meta = create_node(&features.store, "page-bootstrap-live", None, TaskProfile::Manager).await;
-  features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a question"})).await.unwrap();
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": "a question"}))
+    .await
+    .unwrap();
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");
   let live = LiveState::new(json!({"context_tokens": 10}), json!([]));
@@ -55,16 +60,29 @@ async fn the_bootstrap_body_carries_the_pending_triggers_the_tray_lists() {
     write_trigger(&features, &trigger);
   }
   let (_status, listed) = pending_triggers_response(&handles, TRIGGER_SESSION_ID).await;
-  let carried: Value = serde_json::from_slice(&bootstrap_body(&handles, TRIGGER_SESSION_ID, false).await).unwrap();
+  let carried: Value =
+    serde_json::from_slice(&bootstrap_body(&handles, TRIGGER_SESSION_ID, false).await).unwrap();
   assert_eq!(carried["pending_triggers"], listed);
   assert_eq!(carried["pending_triggers"].as_array().map(Vec::len), Some(2));
-  assert!(carried["usage"].is_object(), "the bootstrap body carries the session usage the header row paints");
+  assert!(
+    carried["usage"].is_object(),
+    "the bootstrap body carries the session usage the header row paints"
+  );
 
   write_trigger(
     &features,
     &trigger_record("next", TriggerStatus::Pending, "2026-10-18T10:45:00Z", "2026-10-18T09:50:00Z"),
   );
-  let later: Value = serde_json::from_slice(&bootstrap_body(&handles, TRIGGER_SESSION_ID, false).await).unwrap();
-  assert_eq!(later["pending_triggers"].as_array().map(Vec::len), Some(3), "a new trigger reaches the next body");
-  assert_eq!(later["pending_triggers"][1]["id"], json!("next"), "the carried list keeps fire order");
+  let later: Value =
+    serde_json::from_slice(&bootstrap_body(&handles, TRIGGER_SESSION_ID, false).await).unwrap();
+  assert_eq!(
+    later["pending_triggers"].as_array().map(Vec::len),
+    Some(3),
+    "a new trigger reaches the next body"
+  );
+  assert_eq!(
+    later["pending_triggers"][1]["id"],
+    json!("next"),
+    "the carried list keeps fire order"
+  );
 }

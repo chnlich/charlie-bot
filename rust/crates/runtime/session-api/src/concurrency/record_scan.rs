@@ -18,7 +18,10 @@ pub(super) const USE_PARALLEL_RECORD_SCAN: bool = true;
 
 /// Every session's run records, each paired with its session id, as [`Store::list_all_run_records_sync`] lists them.
 /// The sessions are read in parallel when `parallel` holds.
-pub(super) fn list_all_run_records(store: &Store, parallel: bool) -> StoreResult<Vec<(String, RunRecord)>> {
+pub(super) fn list_all_run_records(
+  store: &Store,
+  parallel: bool,
+) -> StoreResult<Vec<(String, RunRecord)>> {
   if !parallel {
     return store.list_all_run_records_sync();
   }
@@ -73,7 +76,8 @@ mod tests {
       let session = format!("scan-session-{index:03}");
       for (run, start) in [("first", "2026-10-30T23:00:00Z"), ("second", "2026-10-30T23:10:00Z")] {
         let path = store.run_metadata_path(&session, run);
-        fs::create_dir_all(path.parent().expect("a run record has a directory")).expect("a run directory");
+        fs::create_dir_all(path.parent().expect("a run record has a directory"))
+          .expect("a run directory");
         let record = json!({
           "id": run,
           "session_id": session,
@@ -86,7 +90,10 @@ mod tests {
     }
     let sequential = store.list_all_run_records_sync().expect("the sequential listing");
     let parallel = list_all_run_records(store, true).expect("the parallel listing");
-    assert!(parallel.len() >= 2 * parallel_walk::MIN_ITEMS, "the parallel path reads every session");
+    assert!(
+      parallel.len() >= 2 * parallel_walk::MIN_ITEMS,
+      "the parallel path reads every session"
+    );
     assert_eq!(parallel, sequential);
   }
 }

@@ -20,7 +20,8 @@ async fn whole_listing_answer(
     request = request.header(axum::http::header::ACCEPT_ENCODING, accept);
   }
   let request = request.body(Body::empty()).unwrap();
-  let response = sessions_list_response(&request, &features.store, rows, None, derived, sequence_fields, memos);
+  let response =
+    sessions_list_response(&request, &features.store, rows, None, derived, sequence_fields, memos);
   let headers = response.headers().clone();
   (headers, axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap())
 }
@@ -43,24 +44,29 @@ async fn the_whole_listing_answers_each_coding_with_its_kept_form() {
   let sequence_fields = HashMap::new();
   let memos = SessionsListMemos::default();
 
-  let (headers, plain) = whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, None).await;
+  let (headers, plain) =
+    whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, None).await;
   assert!(headers.get(header::CONTENT_ENCODING).is_none(), "the identity answer names no coding");
   assert_eq!(String::from_utf8_lossy(&plain), PLAIN, "the identity text");
 
-  let (headers, gzip) = whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("gzip")).await;
+  let (headers, gzip) =
+    whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("gzip")).await;
   assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
   assert_eq!(headers[header::VARY], "Accept-Encoding");
   assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), &gzip.len().to_string());
   assert_eq!(base64::engine::general_purpose::STANDARD.encode(&gzip), GZIP, "the gzip form");
 
-  let (_, repeat) = whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("gzip")).await;
+  let (_, repeat) =
+    whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("gzip")).await;
   assert_eq!(repeat, gzip, "a repeat gzip request reads the kept form");
 
   let (headers, zstd) =
-    whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("zstd, gzip")).await;
+    whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("zstd, gzip"))
+      .await;
   assert_eq!(headers[header::CONTENT_ENCODING], "zstd");
   assert_eq!(base64::engine::general_purpose::STANDARD.encode(&zstd), ZSTD, "the zstd form");
 
-  let (_, switched) = whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("gzip")).await;
+  let (_, switched) =
+    whole_listing_answer(&features, &rows, &derived, &sequence_fields, &memos, Some("gzip")).await;
   assert_eq!(switched, gzip, "a switch back to gzip serves the same form");
 }

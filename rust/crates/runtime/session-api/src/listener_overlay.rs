@@ -11,12 +11,20 @@ use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Map, Value, json};
 
 /// The overlay object of one listener file on the platform `name`. The platform's key reader names the scope.
-fn overlay_of(name: &str, platform: &dyn ListenerPlatform, key: &str, file: &ListenerFile) -> Value {
+fn overlay_of(
+  name: &str,
+  platform: &dyn ListenerPlatform,
+  key: &str,
+  file: &ListenerFile,
+) -> Value {
   json!(file.overlay(name, scope_of_key(platform, key)))
 }
 
 /// The overlay of every session that listens to a place, by session id. Each platform's listener files are read once.
-pub(crate) fn listeners_by_session(hooks: &RuntimeHooks, home: &Path) -> StoreResult<HashMap<String, Value>> {
+pub(crate) fn listeners_by_session(
+  hooks: &RuntimeHooks,
+  home: &Path,
+) -> StoreResult<HashMap<String, Value>> {
   let mut listeners = HashMap::new();
   for (name, platform) in hooks.listener_platforms() {
     for (key, file) in listener_files::list_listeners(home, name)? {
@@ -27,7 +35,11 @@ pub(crate) fn listeners_by_session(hooks: &RuntimeHooks, home: &Path) -> StoreRe
 }
 
 /// The overlay of the place one session listens to, or None when it listens to none.
-pub(crate) fn session_listener(hooks: &RuntimeHooks, home: &Path, session_id: &str) -> StoreResult<Option<Value>> {
+pub(crate) fn session_listener(
+  hooks: &RuntimeHooks,
+  home: &Path,
+  session_id: &str,
+) -> StoreResult<Option<Value>> {
   for (name, platform) in hooks.listener_platforms() {
     if let Some((key, file)) = listener_files::listener_of_session(home, name, session_id)? {
       return Ok(Some(overlay_of(name, platform.as_ref(), &key, &file)));

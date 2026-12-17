@@ -84,10 +84,15 @@ mod tests {
 
   #[test]
   fn query_pairs_decode_plus_and_percent_escapes_and_keep_blanks_in_order() {
-    let request =
-      Request::builder().uri("/api/sessions/?a=Atlas+%C3%A9&flag=&a=second&plain").body(Body::empty()).unwrap();
+    let request = Request::builder()
+      .uri("/api/sessions/?a=Atlas+%C3%A9&flag=&a=second&plain")
+      .body(Body::empty())
+      .unwrap();
     let query = Query::new(&request);
-    assert_eq!(decoded(&query), vec![("a", "Atlas é"), ("flag", ""), ("a", "second"), ("plain", "")]);
+    assert_eq!(
+      decoded(&query),
+      vec![("a", "Atlas é"), ("flag", ""), ("a", "second"), ("plain", "")]
+    );
     assert_eq!(query.get("a"), Some("Atlas é"), "the first occurrence answers");
     assert_eq!(query.get("plain"), Some(""), "a part without `=` keeps its blank value");
   }
@@ -99,12 +104,18 @@ mod tests {
       .body(Body::empty())
       .unwrap();
     let query = Query::new(&request);
-    assert!(matches!(query.values[0].1, Cow::Borrowed("a,b,c")), "a value with no escape borrows the request");
+    assert!(
+      matches!(query.values[0].1, Cow::Borrowed("a,b,c")),
+      "a value with no escape borrows the request"
+    );
     assert_eq!(query.get("ids"), Some("a,b,c"));
     assert_eq!(query.get("q"), Some("x=y"), "an escaped `=` decodes inside the value");
     assert_eq!(query.get("plain"), Some("a=b"), "the value keeps its later `=`");
     assert_eq!(query.get("plus"), Some("1+2"), "an escaped `+` stays a plus");
-    assert_eq!(decoded(&query), vec![("ids", "a,b,c"), ("q", "x=y"), ("plain", "a=b"), ("plus", "1+2")]);
+    assert_eq!(
+      decoded(&query),
+      vec![("ids", "a,b,c"), ("q", "x=y"), ("plain", "a=b"), ("plus", "1+2")]
+    );
   }
 
   #[test]

@@ -14,8 +14,8 @@ use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
-  CompressedEncoding, HandlerNegotiated, coded_entity_tag, coded_response, gzip_level_four, gzip_level_one,
-  zstd_fast_body,
+  CompressedEncoding, HandlerNegotiated, coded_entity_tag, coded_response, gzip_level_four,
+  gzip_level_one, zstd_fast_body,
 };
 use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_core::headers::ACCEPT_ENCODING;
@@ -102,7 +102,9 @@ struct WindowKey {
 type WindowMemo = Mutex<LruCache<WindowKey, CachedEncoding>>;
 
 static EVENTS_WINDOW_MEMO: LazyLock<WindowMemo> = LazyLock::new(|| {
-  Mutex::new(LruCache::new(NonZeroUsize::new(WINDOW_MEMO_ENTRIES).expect("the window memo limit is nonzero")))
+  Mutex::new(LruCache::new(
+    NonZeroUsize::new(WINDOW_MEMO_ENTRIES).expect("the window memo limit is nonzero"),
+  ))
 });
 
 /// The `coding` form of one events window: the form the memo keeps for its request and file identity, or the form of
@@ -145,7 +147,11 @@ fn compress_window(body: &[u8], coding: CompressedEncoding) -> Vec<u8> {
 ///
 /// The window negotiates its own coding, so it carries [`HandlerNegotiated`] and the transport passes it through: a
 /// client that takes only zstd gets the identity window the parent served.
-pub(super) fn events_window_response(body: Bytes, compressed: Option<CachedEncoding>, start: u64) -> Response {
+pub(super) fn events_window_response(
+  body: Bytes,
+  compressed: Option<CachedEncoding>,
+  start: u64,
+) -> Response {
   let (served, encoding) = match compressed {
     Some(compressed) => (compressed.bytes, Some(compressed.encoding.content_encoding())),
     None => (body, None),
@@ -165,7 +171,11 @@ pub(super) fn events_window_response(body: Bytes, compressed: Option<CachedEncod
 
 /// The whole events file's coded form. Its identity answer carries the file's identity ETag, so this form names that
 /// tag with the coding's name.
-pub(super) fn events_compressed_response(body: Bytes, coding: CompressedEncoding, identity_tag: &str) -> Response {
+pub(super) fn events_compressed_response(
+  body: Bytes,
+  coding: CompressedEncoding,
+  identity_tag: &str,
+) -> Response {
   coded_response("application/x-ndjson", body, coding, &coded_entity_tag(identity_tag, coding))
 }
 
@@ -185,7 +195,8 @@ mod tests {
   fn a_brotli_window_form_decodes_to_its_window_and_repeats_from_the_memo() {
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     let path = dir.path().join("events.jsonl");
-    let text: Vec<u8> = (0..40).flat_map(|index| format!("{{\"n\":{index}}}\n").into_bytes()).collect();
+    let text: Vec<u8> =
+      (0..40).flat_map(|index| format!("{{\"n\":{index}}}\n").into_bytes()).collect();
     fs::write(&path, &text).expect("the events file is written");
     let metadata = fs::metadata(&path).expect("the events file has a stat");
     let first = window_form(&path, &metadata, 5, None, CompressedEncoding::Brotli, &text);
@@ -193,7 +204,10 @@ mod tests {
     brotli::BrotliDecompress(&mut first.as_ref(), &mut decoded).expect("the window form decodes");
     assert_eq!(decoded, text);
     let repeat = window_form(&path, &metadata, 5, None, CompressedEncoding::Brotli, &text);
-    assert!(is_same_body(&first, &repeat), "a repeat request for the same file version reads the kept form");
+    assert!(
+      is_same_body(&first, &repeat),
+      "a repeat request for the same file version reads the kept form"
+    );
   }
 
   #[test]
@@ -202,8 +216,9 @@ mod tests {
     let path = dir.path().join("events.jsonl");
     let text = b"{\"type\":\"user\"}\n";
     fs::write(&path, text).expect("the events file is written");
-    let memo: FileCompressedMemo =
-      Mutex::new(LruCache::new(NonZeroUsize::new(FILE_COMPRESSED_MEMO_LIMIT).expect("the memo limit is nonzero")));
+    let memo: FileCompressedMemo = Mutex::new(LruCache::new(
+      NonZeroUsize::new(FILE_COMPRESSED_MEMO_LIMIT).expect("the memo limit is nonzero"),
+    ));
     let file = fs::File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let form = kept_file_form(&memo, &path, &file, &metadata, CompressedEncoding::Gzip, |bytes| {

@@ -20,9 +20,10 @@ use charliebot_store::metadata::{TASK_STATE, UtcDateTime};
 use charliebot_store::projection::MessageProjection;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, HostBoot, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF,
-  OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF, RUN_EVENTS_NAME, RUN_METADATA_NAME,
-  RunDisplayState, RunKind, RunOutcomeKind, RunRecord, STARTED_AT_FIELD,
+  ENDED_AT_FIELD, HostBoot, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME,
+  OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
+  RUN_EVENTS_NAME, RUN_METADATA_NAME, RunDisplayState, RunKind, RunOutcomeKind, RunRecord,
+  STARTED_AT_FIELD,
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult, path_error};
 use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
@@ -38,7 +39,10 @@ const WORKER_PROJECTION_MEMO_LIMIT: usize = 32;
 
 /// The display states whose run carries a failure cause worth showing.
 fn failed_state(state: RunDisplayState) -> bool {
-  matches!(state, RunDisplayState::Failed | RunDisplayState::Interrupted | RunDisplayState::Attention)
+  matches!(
+    state,
+    RunDisplayState::Failed | RunDisplayState::Interrupted | RunDisplayState::Attention
+  )
 }
 
 type Signature = Vec<Value>;
@@ -46,7 +50,8 @@ type TranscriptMemo = Mutex<LruCache<String, (Signature, Arc<TranscriptEntry>)>>
 
 static WORKER_MEMO: LazyLock<TranscriptMemo> = LazyLock::new(|| {
   Mutex::new(LruCache::new(
-    NonZeroUsize::new(WORKER_PROJECTION_MEMO_LIMIT).expect("the worker transcript memo limit is nonzero"),
+    NonZeroUsize::new(WORKER_PROJECTION_MEMO_LIMIT)
+      .expect("the worker transcript memo limit is nonzero"),
   ))
 });
 
@@ -62,7 +67,10 @@ pub struct TranscriptEntry {
 }
 
 /// The memoized worker transcript, rebuilt after a run-file signature or task-state change.
-pub fn load_worker_transcript(store: &Store, session_id: &str) -> StoreResult<Arc<TranscriptEntry>> {
+pub fn load_worker_transcript(
+  store: &Store,
+  session_id: &str,
+) -> StoreResult<Arc<TranscriptEntry>> {
   let signature = worker_signature(store, session_id)?;
   let task_state = store.task_state(session_id)?;
   {
@@ -81,7 +89,11 @@ pub fn load_worker_transcript(store: &Store, session_id: &str) -> StoreResult<Ar
   Ok(entry)
 }
 
-fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature) -> StoreResult<TranscriptEntry> {
+fn build_worker_transcript(
+  store: &Store,
+  session_id: &str,
+  signature: Signature,
+) -> StoreResult<TranscriptEntry> {
   let run_records = store.list_run_records_sync(session_id)?;
   let facts_events = store.load_all_facts_shared_sync(session_id)?;
   let mut sent_by_user = UserMessages::from_facts(facts_events.as_slice())?;
@@ -94,7 +106,8 @@ fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature
 
   let cfg = store.config();
   // The pool a run belongs to is the session's own backend; the run names the member it launched on.
-  let session_backend = store.read_metadata_fresh(session_id)?.map_or_else(String::new, |meta| meta.backend);
+  let session_backend =
+    store.read_metadata_fresh(session_id)?.map_or_else(String::new, |meta| meta.backend);
   // The transcript events stay in the compact form from parse to projection fold. The builder shares its parsed
   // objects between the summary, the map, and the projection input. The compact form is the one tree that the fold
   // and the summary read in place.
@@ -115,14 +128,18 @@ fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature
       run_causes.insert(run.id.clone(), (first_line, timestamp));
       run_events.remove(index);
     }
-    let tool_calls = aggregator::run_tool_call_count(&run_events.iter().collect::<Vec<&ChatEvent>>());
+    let tool_calls =
+      aggregator::run_tool_call_count(&run_events.iter().collect::<Vec<&ChatEvent>>());
     run_tools.insert(run.id.clone(), tool_calls);
     // One shared tree per event: the map, the summary, and the transcript read the same parse.
     let shared: Vec<SharedChatEvent> = run_events.into_iter().map(Arc::new).collect();
     run_events_map.insert(run.id.clone(), shared.clone());
     let launch_prompt_path = run_dir.join(LAUNCH_TEXT_FILENAME);
-    let launch_prompt_ref =
-      if launch_prompt_path.is_file() { launch_prompt_path.to_string_lossy().into_owned() } else { String::new() };
+    let launch_prompt_ref = if launch_prompt_path.is_file() {
+      launch_prompt_path.to_string_lossy().into_owned()
+    } else {
+      String::new()
+    };
     let backend = run.backend.as_deref().unwrap_or("");
     let backend_label = run_backend_label(&cfg.backends, &session_backend, backend);
     transcript.extend(sent_by_user.take_before(run.started_at.or(run.ended_at)));
@@ -132,7 +149,11 @@ fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature
       &error,
       &backend_label,
       &launch_prompt_ref,
-      if *state == RunDisplayState::Withheld { withheld_reason(facts_events.as_slice(), &run.id) } else { None },
+      if *state == RunDisplayState::Withheld {
+        withheld_reason(facts_events.as_slice(), &run.id)
+      } else {
+        None
+      },
       (!state.is_live()).then_some(tool_calls),
     ))));
     for event in shared {
@@ -188,7 +209,10 @@ fn build_worker_transcript(store: &Store, session_id: &str, signature: Signature
 }
 
 /// One run's shared events borrowed as the fold input the aggregator helpers read.
-fn run_event_refs<'a>(run_events: &'a HashMap<String, Vec<SharedChatEvent>>, run_id: &str) -> Vec<&'a ChatEvent> {
+fn run_event_refs<'a>(
+  run_events: &'a HashMap<String, Vec<SharedChatEvent>>,
+  run_id: &str,
+) -> Vec<&'a ChatEvent> {
   run_events.get(run_id).map(|events| events.iter().map(Arc::as_ref).collect()).unwrap_or_default()
 }
 
@@ -255,14 +279,20 @@ fn read_run_events(store: &Store, path: &Path) -> Vec<ChatEvent> {
 
 fn store_read(store: &Store, path: &Path) -> StoreResult<Vec<ChatEvent>> {
   let mut events = store.read_ndjson_compact(path)?;
-  events.retain(|event| event.get("type").and_then(CompactValue::as_str) != Some(event_types::SESSION_ATTACHED));
+  events.retain(|event| {
+    event.get("type").and_then(CompactValue::as_str) != Some(event_types::SESSION_ATTACHED)
+  });
   Ok(events)
 }
 
 /// The label a run's backend reads with. A run that launched on a member of the session's pool reads `Pool → Member`;
 /// any other run reads its own backend's label, so a run from before the session switched backend still names the
 /// backend it ran on.
-fn run_backend_label(backends: &BackendsConfig, session_backend: &str, run_backend: &str) -> String {
+fn run_backend_label(
+  backends: &BackendsConfig,
+  session_backend: &str,
+  run_backend: &str,
+) -> String {
   if backends.display_pool_member(session_backend, run_backend).is_some() {
     backends.session_model_label(session_backend, run_backend, LabelStyle::Full)
   } else {
@@ -303,7 +333,9 @@ fn run_header_event(
 
 fn run_end_event(run: &RunRecord) -> Value {
   let duration_seconds = match (run.started_at, run.ended_at) {
-    (Some(started), Some(ended)) => Some((ended.into_inner() - started.into_inner()).whole_seconds()),
+    (Some(started), Some(ended)) => {
+      Some((ended.into_inner() - started.into_inner()).whole_seconds())
+    }
     (None, _) | (_, None) => None,
   };
   json!({
@@ -323,7 +355,11 @@ fn withheld_reason(events: &[SharedChatEvent], run_id: &str) -> Option<String> {
     {
       continue;
     }
-    reason = event.get("reason").and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+    reason = event
+      .get("reason")
+      .and_then(Value::as_str)
+      .filter(|value| !value.is_empty())
+      .map(str::to_string);
   }
   reason
 }
@@ -365,7 +401,9 @@ fn delivery_event(
         if let Some(run_id) = event.get(event_types::RUN_ID) {
           outcomes.insert(
             text_repr::field_text(Some(run_id)),
-            event.get("outcome").map_or_else(String::new, |value| text_repr::field_text(Some(value))),
+            event
+              .get("outcome")
+              .map_or_else(String::new, |value| text_repr::field_text(Some(value))),
           );
         }
       }
@@ -376,7 +414,9 @@ fn delivery_event(
   let delivered = run_records
     .iter()
     .rev()
-    .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == RunOutcomeKind::Success.as_str()))
+    .find(|run| {
+      outcomes.get(&run.id).is_some_and(|outcome| outcome == RunOutcomeKind::Success.as_str())
+    })
     .unwrap_or_else(|| run_records.last().expect("run records are non-empty"));
   Ok(Some(json!({
     "type": event_types::RUN_DELIVERY,
@@ -405,9 +445,18 @@ struct SummaryInputs<'a> {
 }
 
 fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> StoreResult<Value> {
-  let SummaryInputs { task_state, facts_events, run_records, states, run_events, run_tools, run_causes } = inputs;
+  let SummaryInputs {
+    task_state,
+    facts_events,
+    run_records,
+    states,
+    run_events,
+    run_tools,
+    run_causes,
+  } = inputs;
   // The pool a run belongs to is the session's own backend; the run names the member it launched on.
-  let session_backend = store.read_metadata_fresh(session_id)?.map_or_else(String::new, |meta| meta.backend);
+  let session_backend =
+    store.read_metadata_fresh(session_id)?.map_or_else(String::new, |meta| meta.backend);
   let mut closed_at = String::new();
   let mut landed = String::new();
   let mut outcomes = BTreeMap::new();
@@ -452,7 +501,9 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     .collect::<Vec<_>>();
 
   let newest = run_records.last();
-  let active = match newest.filter(|run| states.get(&run.id).is_some_and(|state| *state == RunDisplayState::Running)) {
+  let active = match newest
+    .filter(|run| states.get(&run.id).is_some_and(|state| *state == RunDisplayState::Running))
+  {
     Some(run) => {
       let events = run_event_refs(run_events, &run.id);
       json!({
@@ -467,7 +518,9 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
   };
 
   let closing_for = |kind: RunKind| -> StoreResult<Value> {
-    let Some(run) = run_records.iter().rev().find(|run| run.kind == kind) else { return Ok(Value::Null) };
+    let Some(run) = run_records.iter().rev().find(|run| run.kind == kind) else {
+      return Ok(Value::Null);
+    };
     let text = aggregator::run_last_text(&run_event_refs(run_events, &run.id))?
       .and_then(|value| value.get("text").cloned())
       .unwrap_or(Value::Null);
@@ -515,7 +568,9 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
       let delivered = run_records
         .iter()
         .rev()
-        .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == RunOutcomeKind::Success.as_str()))
+        .find(|run| {
+          outcomes.get(&run.id).is_some_and(|outcome| outcome == RunOutcomeKind::Success.as_str())
+        })
         .unwrap_or(last);
       json!({
         (event_types::RUN_ID): delivered.id,
@@ -558,8 +613,13 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
   }))
 }
 
-fn revision(signature: &[Value], states: &BTreeMap<String, RunDisplayState>, task_state: &str) -> StoreResult<String> {
-  let state_pairs: Vec<Value> = states.iter().map(|(run_id, state)| json!([run_id, state.as_str()])).collect();
+fn revision(
+  signature: &[Value],
+  states: &BTreeMap<String, RunDisplayState>,
+  task_state: &str,
+) -> StoreResult<String> {
+  let state_pairs: Vec<Value> =
+    states.iter().map(|(run_id, state)| json!([run_id, state.as_str()])).collect();
   let mut payload = signature.to_vec();
   payload.push(Value::Array(state_pairs));
   payload.push(Value::String(task_state.to_string()));
@@ -596,7 +656,8 @@ fn client_revision(
     .iter()
     .enumerate()
     .filter(|(index, run)| {
-      *index != newest_index || !states.get(&run.id).is_some_and(|state| *state == RunDisplayState::Running)
+      *index != newest_index
+        || !states.get(&run.id).is_some_and(|state| *state == RunDisplayState::Running)
     })
     .map(|(_, run)| stats.get(&run.id).map(|(_, events)| events.clone()).unwrap_or(Value::Null))
     .collect::<Vec<_>>();
@@ -662,13 +723,25 @@ mod tests {
   ) -> (crate::test_support::GatedHome, Arc<charliebot_services::FeatureContext>, String) {
     let (home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
-    let root = create_node(features.store.as_ref(), &format!("{label}-manager"), None, TaskProfile::Manager).await;
-    let worker =
-      create_node(features.store.as_ref(), &format!("{label}-worker"), Some(&root.id), TaskProfile::Worker).await;
+    let root =
+      create_node(features.store.as_ref(), &format!("{label}-manager"), None, TaskProfile::Manager)
+        .await;
+    let worker = create_node(
+      features.store.as_ref(),
+      &format!("{label}-worker"),
+      Some(&root.id),
+      TaskProfile::Worker,
+    )
+    .await;
     (home, features, worker.id)
   }
 
-  pub(super) fn run_record(id: &str, session_id: &str, kind: RunKind, started_at: Option<UtcDateTime>) -> RunRecord {
+  pub(super) fn run_record(
+    id: &str,
+    session_id: &str,
+    kind: RunKind,
+    started_at: Option<UtcDateTime>,
+  ) -> RunRecord {
     RunRecord {
       id: id.to_string(),
       session_id: session_id.to_string(),
@@ -737,7 +810,11 @@ mod tests {
 
   fn write_run_events(store: &Store, session_id: &str, run_id: &str, events: &[Value]) {
     let path = store.run_dir(session_id, run_id).join("events.jsonl");
-    let lines = events.iter().map(|event| serde_json::to_string(event).unwrap()).collect::<Vec<_>>().join("\n");
+    let lines = events
+      .iter()
+      .map(|event| serde_json::to_string(event).unwrap())
+      .collect::<Vec<_>>()
+      .join("\n");
     fs::write(path, format!("{lines}\n")).unwrap();
   }
 
@@ -745,7 +822,8 @@ mod tests {
   /// those logs compressed. The reader resolves the plain or the `.zst` file and yields the same content.
   #[tokio::test]
   async fn a_compressed_run_log_projects_the_same_transcript() {
-    let (_home, features, session_id) = worker_context(&format!("compressed-{}", uuid::Uuid::new_v4())).await;
+    let (_home, features, session_id) =
+      worker_context(&format!("compressed-{}", uuid::Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
     let ended = UtcDateTime::parse("2026-10-17T09:10:00Z").unwrap();
@@ -762,22 +840,36 @@ mod tests {
     finish_run(store, &session_id, "run-work", RunOutcomeKind::Success, ended).await;
 
     let events_of = |store: &Store| -> Vec<Value> {
-      load_worker_transcript(store, &session_id).unwrap().events.iter().map(|event| event.to_value()).collect()
+      load_worker_transcript(store, &session_id)
+        .unwrap()
+        .events
+        .iter()
+        .map(|event| event.to_value())
+        .collect()
     };
     let before = events_of(store);
 
     let plain = store.run_dir(&session_id, "run-work").join(RUN_EVENTS_NAME);
     let compressed = run_logs::compressed_path(&plain);
-    fs::write(&compressed, zstd::stream::encode_all(fs::read(&plain).unwrap().as_slice(), 3).unwrap()).unwrap();
+    fs::write(
+      &compressed,
+      zstd::stream::encode_all(fs::read(&plain).unwrap().as_slice(), 3).unwrap(),
+    )
+    .unwrap();
     fs::remove_file(&plain).unwrap();
     assert!(!plain.exists() && compressed.is_file(), "the log is stored compressed");
 
-    assert_eq!(events_of(store), before, "the transcript reads the same events from the compressed log");
+    assert_eq!(
+      events_of(store),
+      before,
+      "the transcript reads the same events from the compressed log"
+    );
   }
 
   #[tokio::test]
   async fn delivered_summary_has_run_rows_closing_text_and_bootstrap_links() {
-    let (_home, features, session_id) = worker_context(&format!("delivered-{}", uuid::Uuid::new_v4())).await;
+    let (_home, features, session_id) =
+      worker_context(&format!("delivered-{}", uuid::Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let work_started = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
     let work_ended = UtcDateTime::parse("2026-10-17T09:00:10.900Z").unwrap();
@@ -835,8 +927,14 @@ mod tests {
     assert_eq!(summary["runs"][0]["state"], "success");
     assert_eq!(summary["runs"][0]["tool_calls"], 1);
     assert_eq!(summary["runs"][1]["tool_calls"], 1);
-    assert_eq!(summary["closing"]["work"], json!({"run_id": "run-work", "text": "All checks pass."}));
-    assert_eq!(summary["closing"]["review"], json!({"run_id": "run-review", "text": "Review approved."}));
+    assert_eq!(
+      summary["closing"]["work"],
+      json!({"run_id": "run-work", "text": "All checks pass."})
+    );
+    assert_eq!(
+      summary["closing"]["review"],
+      json!({"run_id": "run-review", "text": "Review approved."})
+    );
     assert_eq!(summary["links"]["task_spec_ref"], "");
     assert_eq!(summary["links"][event_types::LAUNCH_PROMPT_REF], "");
     assert_eq!(summary["delivery"]["raw_log_ref"], "");
@@ -844,14 +942,22 @@ mod tests {
     assert!(summary["links"].get("events_ref").is_some());
 
     let messages = entry.projection.committed();
-    let headers = messages.iter().filter(|message| message["kind"] == event_types::RUN_HEADER).collect::<Vec<_>>();
-    let ends = messages.iter().filter(|message| message["kind"] == event_types::RUN_END).collect::<Vec<_>>();
-    let deliveries = messages.iter().filter(|message| message["role"] == event_types::RUN_DELIVERY).collect::<Vec<_>>();
+    let headers = messages
+      .iter()
+      .filter(|message| message["kind"] == event_types::RUN_HEADER)
+      .collect::<Vec<_>>();
+    let ends =
+      messages.iter().filter(|message| message["kind"] == event_types::RUN_END).collect::<Vec<_>>();
+    let deliveries = messages
+      .iter()
+      .filter(|message| message["role"] == event_types::RUN_DELIVERY)
+      .collect::<Vec<_>>();
     assert_eq!([headers.len(), ends.len(), deliveries.len()], [2, 2, 1]);
     assert!(headers[0]["content"].as_str().unwrap().ends_with("1 tool call"));
     assert_eq!(ends[0]["thinking_seconds"], 10);
     assert_eq!(ends[1]["thinking_seconds"], 2);
-    let run_end_events = entry.events.iter().filter(|event| event["type"] == event_types::RUN_END).collect::<Vec<_>>();
+    let run_end_events =
+      entry.events.iter().filter(|event| event["type"] == event_types::RUN_END).collect::<Vec<_>>();
     assert_eq!(run_end_events[0]["timestamp"].to_value(), summary["runs"][0]["ended_at"]);
     assert_eq!(run_end_events[0]["duration_seconds"].to_value(), 10);
 
@@ -870,24 +976,45 @@ mod tests {
   /// an append changes that log's signature.
   #[tokio::test]
   async fn a_transcript_rebuild_parses_each_run_log_once_for_its_bytes() {
-    let (_home, features, session_id) = worker_context(&format!("run-bytes-{}", uuid::Uuid::new_v4())).await;
+    let (_home, features, session_id) =
+      worker_context(&format!("run-bytes-{}", uuid::Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started_at = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
-    register_run(store, run_record("run-bytes-a", &session_id, RunKind::Work, Some(started_at))).await;
-    register_run(store, run_record("run-bytes-b", &session_id, RunKind::Work, Some(started_at))).await;
-    write_run_events(store, &session_id, "run-bytes-a", &[json!({"type": "result", "result": "first"})]);
-    write_run_events(store, &session_id, "run-bytes-b", &[json!({"type": "result", "result": "second"})]);
+    register_run(store, run_record("run-bytes-a", &session_id, RunKind::Work, Some(started_at)))
+      .await;
+    register_run(store, run_record("run-bytes-b", &session_id, RunKind::Work, Some(started_at)))
+      .await;
+    write_run_events(
+      store,
+      &session_id,
+      "run-bytes-a",
+      &[json!({"type": "result", "result": "first"})],
+    );
+    write_run_events(
+      store,
+      &session_id,
+      "run-bytes-b",
+      &[json!({"type": "result", "result": "second"})],
+    );
     let log_a = store.run_dir(&session_id, "run-bytes-a").join("events.jsonl");
     let log_b = store.run_dir(&session_id, "run-bytes-b").join("events.jsonl");
     let both = fs::metadata(&log_a).unwrap().len() + fs::metadata(&log_b).unwrap().len();
 
     let before = store.history_work().run_event_bytes_read;
     load_worker_transcript(store, &session_id).unwrap();
-    assert_eq!(store.history_work().run_event_bytes_read - before, both, "the first build parses both logs");
+    assert_eq!(
+      store.history_work().run_event_bytes_read - before,
+      both,
+      "the first build parses both logs"
+    );
 
     let before = store.history_work().run_event_bytes_read;
     load_worker_transcript(store, &session_id).unwrap();
-    assert_eq!(store.history_work().run_event_bytes_read - before, 0, "an unchanged memo hit parses nothing");
+    assert_eq!(
+      store.history_work().run_event_bytes_read - before,
+      0,
+      "an unchanged memo hit parses nothing"
+    );
 
     use std::io::Write as _;
     let mut log = fs::OpenOptions::new().append(true).open(&log_b).unwrap();
@@ -907,10 +1034,12 @@ mod tests {
 
   #[tokio::test]
   async fn worker_transcript_cache_hit_uses_the_sealed_state_without_reading_history() {
-    let (_home, features, session_id) = worker_context(&format!("cache-hit-{}", uuid::Uuid::new_v4())).await;
+    let (_home, features, session_id) =
+      worker_context(&format!("cache-hit-{}", uuid::Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started_at = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
-    register_run(store, run_record("run-cache", &session_id, RunKind::Work, Some(started_at))).await;
+    register_run(store, run_record("run-cache", &session_id, RunKind::Work, Some(started_at)))
+      .await;
     write_run_events(
       store,
       &session_id,
@@ -925,21 +1054,32 @@ mod tests {
     let cached = load_worker_transcript(store, &session_id).unwrap();
 
     assert!(Arc::ptr_eq(&first, &cached), "unchanged run files keep the transcript memo entry");
-    assert_eq!(store.history_work().file_reads, file_reads, "a cache hit reads no chat history file");
+    assert_eq!(
+      store.history_work().file_reads,
+      file_reads,
+      "a cache hit reads no chat history file"
+    );
   }
 
   #[tokio::test]
   async fn running_summary_tracks_appends_without_moving_the_client_revision() {
     let (_home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
-    let worker =
-      create_node(features.store.as_ref(), &format!("running-{}", uuid::Uuid::new_v4()), None, TaskProfile::Worker)
-        .await;
+    let worker = create_node(
+      features.store.as_ref(),
+      &format!("running-{}", uuid::Uuid::new_v4()),
+      None,
+      TaskProfile::Worker,
+    )
+    .await;
     let session_id = worker.id;
     let store = features.store.as_ref();
     register_run(store, run_record("run-live", &session_id, RunKind::Work, None)).await;
     let process = charliebot_core::proc_identity::read_pid_stat(std::process::id()).unwrap();
-    store.record_launch(&session_id, "run-live", std::process::id(), &process.pid_start).await.unwrap();
+    store
+      .record_launch(&session_id, "run-live", std::process::id(), &process.pid_start)
+      .await
+      .unwrap();
 
     let entry = load_worker_transcript(store, &session_id).unwrap();
     let summary = &entry.summary;
@@ -950,7 +1090,9 @@ mod tests {
     assert_eq!(summary["active"]["last_tool"], Value::Null);
     assert_eq!(summary["closing"]["work"], json!({"run_id": "run-live", "text": null}));
     assert_eq!(summary["runs"][0]["tool_calls"], 0);
-    assert!(!entry.projection.committed().iter().any(|message| message["kind"] == event_types::RUN_END));
+    assert!(
+      !entry.projection.committed().iter().any(|message| message["kind"] == event_types::RUN_END)
+    );
     let revision = entry.revision.clone();
 
     write_run_events(
@@ -982,7 +1124,8 @@ mod tests {
 
   #[tokio::test]
   async fn failed_summary_selects_the_run_cause_and_latest_stop_request() {
-    let (_home, features, session_id) = worker_context(&format!("failed-{}", uuid::Uuid::new_v4())).await;
+    let (_home, features, session_id) =
+      worker_context(&format!("failed-{}", uuid::Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started = UtcDateTime::now();
     register_run(store, run_record("run-dead", &session_id, RunKind::Work, Some(started))).await;
@@ -1018,9 +1161,16 @@ mod tests {
     assert_eq!(summary["stop"]["request_id"], "chat-cancel:synthetic-session");
     assert!(!summary["stop"]["timestamp"].as_str().unwrap().is_empty());
     let messages = entry.projection.committed();
-    let headers = messages.iter().filter(|message| message["kind"] == event_types::RUN_HEADER).collect::<Vec<_>>();
-    let ends = messages.iter().filter(|message| message["kind"] == event_types::RUN_END).collect::<Vec<_>>();
-    let run_errors = messages.iter().filter(|message| message["kind"] == event_types::RUN_ERROR).collect::<Vec<_>>();
+    let headers = messages
+      .iter()
+      .filter(|message| message["kind"] == event_types::RUN_HEADER)
+      .collect::<Vec<_>>();
+    let ends =
+      messages.iter().filter(|message| message["kind"] == event_types::RUN_END).collect::<Vec<_>>();
+    let run_errors = messages
+      .iter()
+      .filter(|message| message["kind"] == event_types::RUN_ERROR)
+      .collect::<Vec<_>>();
     assert_eq!([headers.len(), ends.len(), run_errors.len()], [1, 1, 1]);
     assert_eq!(headers[0]["error"], "peer closed connection\nwhile streaming");
     assert_eq!(run_errors[0]["content"], "Error: newer stderr noise");
@@ -1046,13 +1196,17 @@ mod tests {
 
   fn delivery_timestamp(entry: &TranscriptEntry) -> String {
     let messages = entry.projection.committed();
-    let deliveries = messages.iter().filter(|message| message["role"] == event_types::RUN_DELIVERY).collect::<Vec<_>>();
+    let deliveries = messages
+      .iter()
+      .filter(|message| message["role"] == event_types::RUN_DELIVERY)
+      .collect::<Vec<_>>();
     assert_eq!(deliveries.len(), 1);
     deliveries[0]["timestamp"].as_str().unwrap().to_string()
   }
 
   async fn closed_delivery_context() -> (GatedHome, Arc<FeatureContext>, String) {
-    let (home, features, session_id) = worker_context(&format!("close-time-{}", uuid::Uuid::new_v4())).await;
+    let (home, features, session_id) =
+      worker_context(&format!("close-time-{}", uuid::Uuid::new_v4())).await;
     let store = features.store.as_ref();
     register_run(store, run_record("run-work", &session_id, RunKind::Work, None)).await;
     let work_ended = UtcDateTime::parse("2026-10-17T09:00:10Z").unwrap();

@@ -29,7 +29,8 @@ async fn create_validates_the_session_archive_slot_as_one_group() {
 
   let (_home, handles) = feature_context_with_tasks(SESSION_API_TEST_CONFIG);
   let features = Arc::clone(&handles.features);
-  let (headers, body) = json_request(json!({"archive_mode": "ttl", "archive_inbound_at": "2026-01-01T00:00:00Z"}));
+  let (headers, body) =
+    json_request(json!({"archive_mode": "ttl", "archive_inbound_at": "2026-01-01T00:00:00Z"}));
   let (status, created) = answer(create_session(State(features), headers, body).await).await;
   assert_eq!(status, StatusCode::OK, "{created}");
   assert_eq!(created["archive_mode"], "ttl");

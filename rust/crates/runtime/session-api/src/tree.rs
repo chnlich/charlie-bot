@@ -73,7 +73,9 @@ pub fn tree_page(
     Some(cursor) => {
       let (cursor_revision, cursor_time, cursor_id) = decode_cursor(cursor)?;
       if cursor_revision != revision {
-        return Err(StoreError::conflict(vec!["task tree changed during pagination; refresh and re-paginate".into()]));
+        return Err(StoreError::conflict(vec![
+          "task tree changed during pagination; refresh and re-paginate".into(),
+        ]));
       }
       Some((cursor_time, cursor_id))
     }
@@ -86,7 +88,8 @@ pub fn tree_page(
     after.as_ref().map(|(time, id)| (*time, id.as_str())),
     limit,
   )?;
-  if let Some(cached) = TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned").as_ref()
+  if let Some(cached) =
+    TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned").as_ref()
     && Arc::ptr_eq(&cached.rows, &page.rows)
     && cached.revision == revision
   {
@@ -99,9 +102,13 @@ pub fn tree_page(
     last = Some((meta.created_at, meta.id.clone()));
     items.push(session_row(meta, row));
   }
-  let next_cursor =
-    if page.has_more { last.map(|(created_at, id)| encode_cursor(&revision, created_at, &id)) } else { None };
-  let body = serde_json::to_vec(&TreePage { items, next_cursor }).expect("a task-tree page serializes into a buffer");
+  let next_cursor = if page.has_more {
+    last.map(|(created_at, id)| encode_cursor(&revision, created_at, &id))
+  } else {
+    None
+  };
+  let body = serde_json::to_vec(&TreePage { items, next_cursor })
+    .expect("a task-tree page serializes into a buffer");
   *TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned") =
     Some(TreePageBody { rows: Arc::clone(&page.rows), revision, body: body.clone() });
   Ok(body)
@@ -130,7 +137,8 @@ fn encode_cursor(revision: &str, created_at: UtcDateTime, session_id: &str) -> S
 
 fn decode_cursor(cursor: &str) -> StoreResult<(String, UtcDateTime, String)> {
   let decoded = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| malformed_cursor(cursor))?;
-  let payload: TreeCursor = serde_json::from_slice(&decoded).map_err(|_| malformed_cursor(cursor))?;
+  let payload: TreeCursor =
+    serde_json::from_slice(&decoded).map_err(|_| malformed_cursor(cursor))?;
   let created_at = UtcDateTime::parse(&payload.a).map_err(|_| malformed_cursor(cursor))?;
   Ok((payload.r, created_at, payload.i))
 }
@@ -151,14 +159,19 @@ mod tests {
     let (_home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-body-root", None, TaskProfile::Manager).await;
-    let child = create_node(&features.store, "tree-body-child", Some(&root.id), TaskProfile::Manager).await;
+    let child =
+      create_node(&features.store, "tree-body-child", Some(&root.id), TaskProfile::Manager).await;
     let body = || tree_page(&features.store, Some(&root.id), true, 100, None).unwrap();
 
     let first = body();
     assert_eq!(rendered_page(&first)["items"][0]["task_state"], "open");
     assert_eq!(body(), first, "a repeat page answers with the body the memo holds");
 
-    features.store.append_chat_event(&child.id, json!({"type": "task_closed", "outcome": "completed"})).await.unwrap();
+    features
+      .store
+      .append_chat_event(&child.id, json!({"type": "task_closed", "outcome": "completed"}))
+      .await
+      .unwrap();
     let moved = rendered_page(&body());
     assert_eq!(moved["items"][0]["task_state"], "completed", "a moved row renders a new body");
   }
@@ -168,7 +181,8 @@ mod tests {
     let (_home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-root", None, TaskProfile::Manager).await;
-    let first = create_node(&features.store, "tree-first", Some(&root.id), TaskProfile::Manager).await;
+    let first =
+      create_node(&features.store, "tree-first", Some(&root.id), TaskProfile::Manager).await;
     create_node(&features.store, "tree-second", Some(&root.id), TaskProfile::Manager).await;
     create_node(&features.store, "tree-grandchild", Some(&first.id), TaskProfile::Manager).await;
     features.store.invalidate_tree_index();
@@ -194,7 +208,13 @@ mod tests {
     let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-root", None, TaskProfile::Manager).await;
     for index in 0..5 {
-      create_node(&features.store, &format!("tree-child-{index}"), Some(&root.id), TaskProfile::Manager).await;
+      create_node(
+        &features.store,
+        &format!("tree-child-{index}"),
+        Some(&root.id),
+        TaskProfile::Manager,
+      )
+      .await;
     }
     features.store.invalidate_tree_index();
 
@@ -211,7 +231,8 @@ mod tests {
     assert_eq!(page_ids(&first), expected[..2]);
     let cursor = first["next_cursor"].as_str().expect("a further row follows the page").to_string();
 
-    let second = rendered_page(&tree_page(&features.store, Some(&root.id), true, 100, Some(&cursor)).unwrap());
+    let second =
+      rendered_page(&tree_page(&features.store, Some(&root.id), true, 100, Some(&cursor)).unwrap());
     assert_eq!(page_ids(&second), expected[2..]);
     assert!(second["next_cursor"].is_null());
   }
@@ -234,11 +255,18 @@ mod tests {
     let (_home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
     let root = create_node(&features.store, "tree-root", None, TaskProfile::Manager).await;
-    let first = create_node(&features.store, "tree-first", Some(&root.id), TaskProfile::Manager).await;
-    let second = create_node(&features.store, "tree-second", Some(&root.id), TaskProfile::Manager).await;
-    let grandchild = create_node(&features.store, "tree-grandchild", Some(&first.id), TaskProfile::Manager).await;
+    let first =
+      create_node(&features.store, "tree-first", Some(&root.id), TaskProfile::Manager).await;
+    let second =
+      create_node(&features.store, "tree-second", Some(&root.id), TaskProfile::Manager).await;
+    let grandchild =
+      create_node(&features.store, "tree-grandchild", Some(&first.id), TaskProfile::Manager).await;
     for session_id in [&root.id, &first.id, &second.id, &grandchild.id] {
-      features.store.append_chat_event(session_id, json!({"type": "user", "content": "hello"})).await.unwrap();
+      features
+        .store
+        .append_chat_event(session_id, json!({"type": "user", "content": "hello"}))
+        .await
+        .unwrap();
       features.store.clear_chat_events_cache(session_id);
     }
     let cached_before = features.store.events_cache_totals();
@@ -246,7 +274,11 @@ mod tests {
     tree_page(&features.store, Some(&root.id), true, 20, None).unwrap();
     tree_page(&features.store, None, true, 20, None).unwrap();
 
-    assert_eq!(features.store.events_cache_totals(), cached_before, "a tree page reads no history into the cache");
+    assert_eq!(
+      features.store.events_cache_totals(),
+      cached_before,
+      "a tree page reads no history into the cache"
+    );
   }
 
   #[test]

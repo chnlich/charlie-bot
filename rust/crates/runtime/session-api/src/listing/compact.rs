@@ -7,14 +7,16 @@ use axum::http::Request;
 use axum::response::Response;
 use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
-  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, entity_tag, gzip_memoized_body,
-  json_bytes_response, zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, entity_tag,
+  gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
 };
 use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_store::Store;
 
-use crate::listing::page_rows::{LISTING_PROJECTION, PageRows, PageRowsMemo, PageRowsScope, RowSchema, page_json_text};
+use crate::listing::page_rows::{
+  LISTING_PROJECTION, PageRows, PageRowsMemo, PageRowsScope, RowSchema, page_json_text,
+};
 
 /// A sidebar listing's column text and its kept compressed form.
 ///
@@ -81,9 +83,19 @@ impl CompactListingMemo {
     } else {
       (PageRowsScope::EveryRow, &self.rows, &self.body)
     };
-    let text = match page_json_text(store, page, None, scope, rows_memo, LISTING_PROJECTION, form.schema()) {
+    let text = match page_json_text(
+      store,
+      page,
+      None,
+      scope,
+      rows_memo,
+      LISTING_PROJECTION,
+      form.schema(),
+    ) {
       Ok(text) => text,
-      Err(error) => return charliebot_compat::responses::internal_error("RuntimeError", error.to_string()),
+      Err(error) => {
+        return charliebot_compat::responses::internal_error("RuntimeError", error.to_string());
+      }
     };
     let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
       return json_bytes_response(Bytes::copy_from_slice(text.as_bytes()));
@@ -112,7 +124,11 @@ fn kept_listing_form(
     Arc::clone(text),
     |body, text| {
       if !body.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.text, text)) {
-        *body = Some(CompactListingBody { text: Arc::clone(text), tag: entity_tag(text.as_bytes()), compressed: None });
+        *body = Some(CompactListingBody {
+          text: Arc::clone(text),
+          tag: entity_tag(text.as_bytes()),
+          compressed: None,
+        });
       }
       let cached = body.as_ref().expect("compact listing body was just populated");
       tag = coded_entity_tag(&cached.tag, coding);
@@ -131,7 +147,9 @@ fn kept_listing_form(
 mod tests {
   use std::sync::{Arc, Mutex};
 
-  use charliebot_compat::compression::{CompressedEncoding, coded_entity_tag, entity_tag, gzip_memoized_body};
+  use charliebot_compat::compression::{
+    CompressedEncoding, coded_entity_tag, entity_tag, gzip_memoized_body,
+  };
 
   use super::{CompactListingBody, kept_listing_form};
 
@@ -145,9 +163,10 @@ mod tests {
     });
     assert_eq!(form.as_ref(), gzip_memoized_body(text.as_bytes()).as_slice());
     assert_eq!(tag, coded_entity_tag(&entity_tag(text.as_bytes()), CompressedEncoding::Gzip));
-    let (repeat, repeat_tag) = kept_listing_form(&body_memo, &text, CompressedEncoding::Gzip, |_| {
-      panic!("the kept form answers the repeat without compressing")
-    });
+    let (repeat, repeat_tag) =
+      kept_listing_form(&body_memo, &text, CompressedEncoding::Gzip, |_| {
+        panic!("the kept form answers the repeat without compressing")
+      });
     assert_eq!(repeat, form);
     assert_eq!(repeat_tag, tag);
   }

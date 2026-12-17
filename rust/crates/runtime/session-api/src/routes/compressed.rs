@@ -12,8 +12,8 @@ use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
-  CompressedEncoding, ResponseEncoding, coded_body_tag, coded_response, gzip_memoized_body, json_bytes_response,
-  zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, coded_body_tag, coded_response, gzip_memoized_body,
+  json_bytes_response, zstd_dynamic_body,
 };
 use charliebot_compat::kept_form;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
@@ -32,8 +32,10 @@ fn compressed_body_memo(limit: usize) -> CompressedBodyCache {
   Mutex::new(LruCache::new(NonZeroUsize::new(limit).expect("the compressed memo limit is nonzero")))
 }
 
-static SEARCH_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(2));
-static TREE_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(4));
+static SEARCH_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> =
+  LazyLock::new(|| compressed_body_memo(2));
+static TREE_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> =
+  LazyLock::new(|| compressed_body_memo(4));
 
 /// The search answer's compressed response, from the search body memo.
 pub(super) fn search_response(request: &Request<Body>, body: Vec<u8>) -> Response {
@@ -47,11 +49,16 @@ pub(super) fn tree_response(request: &Request<Body>, body: Vec<u8>) -> Response 
 
 /// One compressed response from a per-route body memo, keeping the latest coding requested per body version. The form's
 /// tag is the identity body's tag with the coding's name.
-fn compressed_response(request: &Request<Body>, body: Vec<u8>, memo: &CompressedBodyCache) -> Response {
+fn compressed_response(
+  request: &Request<Body>,
+  body: Vec<u8>,
+  memo: &CompressedBodyCache,
+) -> Response {
   let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
     return json_bytes_response(Bytes::from(body));
   };
-  let (compressed, tag) = kept_compressed_body(memo, body, coding, |plain| compress_dynamic(plain, coding));
+  let (compressed, tag) =
+    kept_compressed_body(memo, body, coding, |plain| compress_dynamic(plain, coding));
   coded_response(APPLICATION_JSON, compressed, coding, &tag)
 }
 
@@ -84,7 +91,10 @@ fn kept_compressed_body(
         return kept.bytes.clone();
       }
       let coded_tag = tag.take();
-      cache.put(body, KeptCompressedBody { encoding: coding, bytes: bytes.clone(), tag: coded_tag.clone() });
+      cache.put(
+        body,
+        KeptCompressedBody { encoding: coding, bytes: bytes.clone(), tag: coded_tag.clone() },
+      );
       tag.set(coded_tag);
       bytes
     },
@@ -110,10 +120,11 @@ mod tests {
   fn the_search_form_compresses_with_the_memo_unlocked_and_keeps_it() {
     let memo = compressed_body_memo(2);
     let body = b"[{\"id\":1}]".to_vec();
-    let (form, tag) = kept_compressed_body(&memo, body.clone(), CompressedEncoding::Gzip, |plain| {
-      assert!(memo.try_lock().is_ok(), "the memo lock is free while the form compresses");
-      gzip_memoized_body(plain)
-    });
+    let (form, tag) =
+      kept_compressed_body(&memo, body.clone(), CompressedEncoding::Gzip, |plain| {
+        assert!(memo.try_lock().is_ok(), "the memo lock is free while the form compresses");
+        gzip_memoized_body(plain)
+      });
     assert_eq!(form.as_ref(), gzip_memoized_body(&body).as_slice());
     assert_eq!(tag, coded_body_tag(&body, CompressedEncoding::Gzip));
     let (repeat, repeat_tag) = kept_compressed_body(&memo, body, CompressedEncoding::Gzip, |_| {

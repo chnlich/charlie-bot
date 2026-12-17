@@ -16,8 +16,8 @@ use charliebot_core::timefmt;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::{
-  HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata, SessionStatus,
-  WORK_STATE,
+  HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata,
+  SessionStatus, WORK_STATE,
 };
 use charliebot_store::run_records::RUN_METADATA_NAME;
 use charliebot_store::sidebar_state::DerivedMapKey;
@@ -27,7 +27,8 @@ use serde_json::{Map, Value, json};
 use crate::listener_overlay;
 
 pub use charliebot_store::sidebar_state::{
-  DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD, TASK_TREE_ACTIVITY,
+  DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
+  TASK_TREE_ACTIVITY,
 };
 
 static SIDEBAR_SWEEP_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -114,7 +115,8 @@ pub(crate) fn resolve_sidebar_state(
   if sessions.is_empty() {
     return Ok(Arc::new(HashMap::new()));
   }
-  let listeners = listener_overlay::listeners_by_session(registry, &store.config().charliebot_home)?;
+  let listeners =
+    listener_overlay::listeners_by_session(registry, &store.config().charliebot_home)?;
   let flags = vec![include_running, include_trigger, include_plan, include_waiting];
   let generation = charliebot_store::sidebar_state::derived_generation();
   let key = DerivedMapKey { rows: sessions.to_vec(), flags, generation };
@@ -136,10 +138,14 @@ pub(crate) fn resolve_sidebar_state(
       }
       if include_trigger {
         let triggers_dir = layout::triggers_dir(&store.session_dir(&meta.id));
-        let (pending_count, next_trigger) = charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
+        let (pending_count, next_trigger) =
+          charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
         entry.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(pending_count > 0));
         entry.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(pending_count));
-        entry.insert(NEXT_TRIGGER_AT.to_string(), next_trigger.map_or(Value::Null, |value| json!(value.to_str())));
+        entry.insert(
+          NEXT_TRIGGER_AT.to_string(),
+          next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
+        );
       }
       if include_plan {
         entry.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(false));
@@ -175,7 +181,8 @@ pub(crate) fn resolve_sidebar_state(
   let checked: Vec<Option<(String, Vec<Value>)>> = spread_across_threads(&candidates, |meta| {
     let session_id = &meta.id;
     let signature = probe_signature(store, registry, session_id);
-    let unchanged = charliebot_store::sidebar_state::probe_signature(session_id).as_ref() == Some(&signature);
+    let unchanged =
+      charliebot_store::sidebar_state::probe_signature(session_id).as_ref() == Some(&signature);
     if force || !unchanged || charliebot_store::sidebar_state::is_dirty(session_id) {
       Some((session_id.clone(), signature))
     } else {
@@ -190,7 +197,8 @@ pub(crate) fn resolve_sidebar_state(
     selected.push(session_id);
   }
   charliebot_store::sidebar_state::discard_dirty(&selected);
-  let probed = spread_across_threads(&selected, |session_id| probe_session(store, registry, session_id));
+  let probed =
+    spread_across_threads(&selected, |session_id| probe_session(store, registry, session_id));
   let indexed_probes = probed.into_iter().enumerate();
   for (index, result) in indexed_probes {
     let session_id = &selected[index];
@@ -223,9 +231,15 @@ pub(crate) fn resolve_sidebar_state(
     }
     if include_trigger {
       let count = snapshot.get(PENDING_TRIGGER_COUNT).cloned().unwrap_or(Value::from(0));
-      entry.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(count.as_i64().unwrap_or_default() > 0));
+      entry.insert(
+        HAS_PENDING_TRIGGER.to_string(),
+        Value::Bool(count.as_i64().unwrap_or_default() > 0),
+      );
       entry.insert(PENDING_TRIGGER_COUNT.to_string(), count);
-      entry.insert(NEXT_TRIGGER_AT.to_string(), snapshot.get(NEXT_TRIGGER_AT).cloned().unwrap_or(Value::Null));
+      entry.insert(
+        NEXT_TRIGGER_AT.to_string(),
+        snapshot.get(NEXT_TRIGGER_AT).cloned().unwrap_or(Value::Null),
+      );
     }
     if include_plan {
       entry.insert(
@@ -234,8 +248,10 @@ pub(crate) fn resolve_sidebar_state(
       );
     }
     if include_waiting {
-      entry
-        .insert(HAS_WAITING_ITEMS.to_string(), snapshot.get(HAS_WAITING_ITEMS).cloned().unwrap_or(Value::Bool(false)));
+      entry.insert(
+        HAS_WAITING_ITEMS.to_string(),
+        snapshot.get(HAS_WAITING_ITEMS).cloned().unwrap_or(Value::Bool(false)),
+      );
     }
     if let Some(work_state) = activity.and_then(|value| value.get(1)) {
       entry.insert(WORK_STATE.to_string(), work_state.clone());
@@ -248,13 +264,22 @@ pub(crate) fn resolve_sidebar_state(
   Ok(derived)
 }
 
-fn insert_listener(entry: &mut Map<String, Value>, listeners: &HashMap<String, Value>, session_id: &str) {
+fn insert_listener(
+  entry: &mut Map<String, Value>,
+  listeners: &HashMap<String, Value>,
+  session_id: &str,
+) {
   if let Some(listener) = listeners.get(session_id) {
     entry.insert(LISTENER_FIELD.to_string(), listener.clone());
   }
 }
 
-fn should_probe_synchronously(force_full: bool, force: bool, dirty: bool, has_snapshot: bool) -> bool {
+fn should_probe_synchronously(
+  force_full: bool,
+  force: bool,
+  dirty: bool,
+  has_snapshot: bool,
+) -> bool {
   if force_full && !force { dirty || !has_snapshot } else { force || dirty || !has_snapshot }
 }
 
@@ -276,7 +301,12 @@ pub(crate) fn count_memoized_read(
 }
 
 /// Whether one poll may start a self-heal sweep now: none runs, and the last one started at least `interval` ago.
-fn should_start_sweep(running: bool, last_started: Option<Instant>, now: Instant, interval: Duration) -> bool {
+fn should_start_sweep(
+  running: bool,
+  last_started: Option<Instant>,
+  now: Instant,
+  interval: Duration,
+) -> bool {
   if running {
     return false;
   }
@@ -298,14 +328,22 @@ fn schedule_sidebar_sweep(
   }
   let now = Instant::now();
   {
-    let mut last_start = SIDEBAR_SWEEP_LAST_START.lock().expect("the sweep start time mutex is not poisoned");
-    if !should_start_sweep(SIDEBAR_SWEEP_RUNNING.load(Ordering::Acquire), *last_start, now, SIDEBAR_SWEEP_MIN_INTERVAL)
-    {
+    let mut last_start =
+      SIDEBAR_SWEEP_LAST_START.lock().expect("the sweep start time mutex is not poisoned");
+    if !should_start_sweep(
+      SIDEBAR_SWEEP_RUNNING.load(Ordering::Acquire),
+      *last_start,
+      now,
+      SIDEBAR_SWEEP_MIN_INTERVAL,
+    ) {
       return Ok(());
     }
     *last_start = Some(now);
   }
-  if SIDEBAR_SWEEP_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+  if SIDEBAR_SWEEP_RUNNING
+    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+    .is_err()
+  {
     return Ok(());
   }
   // The pass owns its slice of the rows: a poll that schedules no sweep, which is most of them, hands the corpus back
@@ -319,14 +357,16 @@ fn schedule_sidebar_sweep(
         continue;
       }
       let signature = probe_signature(&store, &registry, &meta.id);
-      let changed = charliebot_store::sidebar_state::probe_signature(&meta.id).as_ref() != Some(&signature);
-      let recheck_liveness =
-        charliebot_store::sidebar_state::snapshot_task_activity(&meta.id).is_some_and(|(_, work)| work == "running");
+      let changed =
+        charliebot_store::sidebar_state::probe_signature(&meta.id).as_ref() != Some(&signature);
+      let recheck_liveness = charliebot_store::sidebar_state::snapshot_task_activity(&meta.id)
+        .is_some_and(|(_, work)| work == "running");
       if changed || recheck_liveness {
         selected.push((meta.id.clone(), signature));
       }
     }
-    let selected_ids: Vec<String> = selected.iter().map(|(session_id, _)| session_id.clone()).collect();
+    let selected_ids: Vec<String> =
+      selected.iter().map(|(session_id, _)| session_id.clone()).collect();
     for (session_id, signature) in selected {
       match probe_session(&store, &registry, &session_id) {
         Ok(snapshot) => {
@@ -405,16 +445,26 @@ where
   }
   let chunk = items.len().div_ceil(threads);
   std::thread::scope(|scope| {
-    let handles: Vec<_> =
-      items.chunks(chunk).map(|part| scope.spawn(|| part.iter().map(&work).collect::<Vec<R>>())).collect();
-    handles.into_iter().flat_map(|handle| handle.join().expect("a sidebar probe worker does not panic")).collect()
+    let handles: Vec<_> = items
+      .chunks(chunk)
+      .map(|part| scope.spawn(|| part.iter().map(&work).collect::<Vec<R>>()))
+      .collect();
+    handles
+      .into_iter()
+      .flat_map(|handle| handle.join().expect("a sidebar probe worker does not panic"))
+      .collect()
   })
 }
 
-fn probe_session(store: &Store, registry: &RuntimeHooks, session_id: &str) -> StoreResult<Map<String, Value>> {
+fn probe_session(
+  store: &Store,
+  registry: &RuntimeHooks,
+  session_id: &str,
+) -> StoreResult<Map<String, Value>> {
   let session_dir = store.session_dir(session_id);
   let triggers_dir = layout::triggers_dir(&session_dir);
-  let (pending_count, next_trigger) = charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
+  let (pending_count, next_trigger) =
+    charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
   let mut pending_plan_approval = false;
   let mut waiting_items = false;
   for contribution in registry.sidebar_contributions() {
@@ -430,17 +480,24 @@ fn probe_session(store: &Store, registry: &RuntimeHooks, session_id: &str) -> St
   let activity = store.task_tree_activity(session_id)?;
   let mut snapshot = Map::new();
   snapshot.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(pending_count));
-  snapshot.insert(NEXT_TRIGGER_AT.to_string(), next_trigger.map_or(Value::Null, |value| json!(value.to_str())));
+  snapshot.insert(
+    NEXT_TRIGGER_AT.to_string(),
+    next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
+  );
   snapshot.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(pending_plan_approval));
   snapshot.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting_items));
-  snapshot.insert(TASK_TREE_ACTIVITY.to_string(), json!([activity.has_running_tasks, activity.work_state]));
+  snapshot.insert(
+    TASK_TREE_ACTIVITY.to_string(),
+    json!([activity.has_running_tasks, activity.work_state]),
+  );
   Ok(snapshot)
 }
 
 fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> Vec<Value> {
   let session_dir = store.session_dir(session_id);
   let trigger_files =
-    charliebot_store::trigger_files::iter_trigger_file_stats(layout::triggers_dir(&session_dir)).unwrap_or_default();
+    charliebot_store::trigger_files::iter_trigger_file_stats(layout::triggers_dir(&session_dir))
+      .unwrap_or_default();
   let mut trigger_signature: Vec<Value> = trigger_files
     .iter()
     .map(|(path, metadata)| {
@@ -489,9 +546,10 @@ fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> 
 
 fn stat_signature(path: &Path) -> Option<Value> {
   match fs::metadata(path) {
-    Ok(metadata) => {
-      Some(json!([timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64, metadata.size()]))
-    }
+    Ok(metadata) => Some(json!([
+      timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64,
+      metadata.size()
+    ])),
     Err(_) => None,
   }
 }
@@ -504,9 +562,17 @@ mod tests {
   fn a_split_sidebar_walk_keeps_the_order_of_its_input() {
     let large: Vec<usize> = (0..SIDEBAR_PROBE_SPLIT_MIN * 3).collect();
     let split = spread_across_threads(&large, |value| value * 2);
-    assert_eq!(split, large.iter().map(|value| value * 2).collect::<Vec<usize>>(), "a split keeps every item's place");
+    assert_eq!(
+      split,
+      large.iter().map(|value| value * 2).collect::<Vec<usize>>(),
+      "a split keeps every item's place"
+    );
     let small = [3_usize, 1, 2];
-    assert_eq!(spread_across_threads(&small, |value| value + 1), vec![4, 2, 3], "a small set runs in place");
+    assert_eq!(
+      spread_across_threads(&small, |value| value + 1),
+      vec![4, 2, 3],
+      "a small set runs in place"
+    );
   }
 
   #[test]
@@ -519,22 +585,43 @@ mod tests {
       "a poll right after a sweep's start waits"
     );
     assert!(
-      !should_start_sweep(false, Some(started), started + interval - Duration::from_millis(1), interval),
+      !should_start_sweep(
+        false,
+        Some(started),
+        started + interval - Duration::from_millis(1),
+        interval
+      ),
       "a poll just before the interval waits"
     );
-    assert!(should_start_sweep(false, Some(started), started + interval, interval), "the interval's end starts one");
-    assert!(!should_start_sweep(true, None, started, interval), "a running sweep takes the poll's trigger");
+    assert!(
+      should_start_sweep(false, Some(started), started + interval, interval),
+      "the interval's end starts one"
+    );
+    assert!(
+      !should_start_sweep(true, None, started, interval),
+      "a running sweep takes the poll's trigger"
+    );
   }
 
   #[test]
   fn periodic_self_heal_leaves_clean_probes_off_the_request_path() {
     let clean_active_sessions = 4317;
-    let synchronous_probes =
-      (0..clean_active_sessions).filter(|_| should_probe_synchronously(true, false, false, true)).count();
+    let synchronous_probes = (0..clean_active_sessions)
+      .filter(|_| should_probe_synchronously(true, false, false, true))
+      .count();
     assert_eq!(synchronous_probes, 0);
-    assert!(should_probe_synchronously(true, true, false, true), "an explicit force still probes synchronously");
-    assert!(should_probe_synchronously(false, false, true, true), "a dirty row is consumed synchronously");
-    assert!(should_probe_synchronously(false, false, false, false), "a missing snapshot is built synchronously");
+    assert!(
+      should_probe_synchronously(true, true, false, true),
+      "an explicit force still probes synchronously"
+    );
+    assert!(
+      should_probe_synchronously(false, false, true, true),
+      "a dirty row is consumed synchronously"
+    );
+    assert!(
+      should_probe_synchronously(false, false, false, false),
+      "a missing snapshot is built synchronously"
+    );
   }
 
   /// A sweep corpus of `len` rows whose ids carry `prefix`, so two corpora of one length name different cursors.
@@ -558,12 +645,19 @@ mod tests {
     assert_eq!(first.len(), SIDEBAR_SWEEP_SLICE);
     assert!(Arc::ptr_eq(&first[0], &rows[0]), "the first sweep starts at the corpus start");
     assert_eq!(second.len(), SIDEBAR_SWEEP_SLICE);
-    assert!(Arc::ptr_eq(&second[0], &rows[SIDEBAR_SWEEP_SLICE]), "the next sweep continues after the first");
+    assert!(
+      Arc::ptr_eq(&second[0], &rows[SIDEBAR_SWEEP_SLICE]),
+      "the next sweep continues after the first"
+    );
     assert!(
       Arc::ptr_eq(&second[rows.len() - SIDEBAR_SWEEP_SLICE], &rows[0]),
       "a slice past the corpus end wraps to its start"
     );
-    assert_eq!(sweep_slice(&rows[..10]).len(), 10, "a corpus no larger than one slice is rechecked whole");
+    assert_eq!(
+      sweep_slice(&rows[..10]).len(),
+      10,
+      "a corpus no larger than one slice is rechecked whole"
+    );
   }
 
   #[test]
@@ -577,7 +671,10 @@ mod tests {
     let left_second = sweep_slice(&left);
     let right_second = sweep_slice(&right);
     assert!(Arc::ptr_eq(&left_first[0], &left[0]));
-    assert!(Arc::ptr_eq(&left_second[0], &left[SIDEBAR_SWEEP_SLICE]), "a corpus continues its own rotation");
+    assert!(
+      Arc::ptr_eq(&left_second[0], &left[SIDEBAR_SWEEP_SLICE]),
+      "a corpus continues its own rotation"
+    );
     assert!(Arc::ptr_eq(&right_first[0], &right[0]), "another corpus keeps its own cursor");
     assert!(Arc::ptr_eq(&right_second[0], &right[SIDEBAR_SWEEP_SLICE]));
   }

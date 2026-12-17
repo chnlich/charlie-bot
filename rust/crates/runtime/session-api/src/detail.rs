@@ -59,12 +59,13 @@ pub use bootstrap_payload::{
 };
 #[cfg(test)]
 use bootstrap_payload::{
-  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD, PLAN_REGISTRY_FIELD,
-  PLAN_REGISTRY_WIRE_CAP_BYTES, displayed_backend_id, fit_first_screen_payload, next_bootstrap_read,
-  worker_turn_start_after,
+  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD,
+  PLAN_REGISTRY_FIELD, PLAN_REGISTRY_WIRE_CAP_BYTES, displayed_backend_id,
+  fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
 };
 use bootstrap_payload::{
-  EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
+  EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity,
+  page_bootstrap_inputs,
 };
 use events_read::store_error;
 pub use live_state::{LiveState, live_state};
@@ -177,10 +178,19 @@ pub(crate) async fn session_detail(
 }
 
 /// The session detail that the detail route answers with, carrying the `listener` overlay of the place it listens to.
-fn session_detail_with_listener(store: &Store, hooks: &RuntimeHooks, session_id: &str) -> StoreResult<Value> {
+fn session_detail_with_listener(
+  store: &Store,
+  hooks: &RuntimeHooks,
+  session_id: &str,
+) -> StoreResult<Value> {
   let mut detail = session_detail_shown(store, session_id)?;
   let object = detail.as_object_mut().expect("a session detail is an object");
-  listener_overlay::insert_session_listener(object, hooks, &store.config().charliebot_home, session_id)?;
+  listener_overlay::insert_session_listener(
+    object,
+    hooks,
+    &store.config().charliebot_home,
+    session_id,
+  )?;
   Ok(detail)
 }
 
@@ -250,7 +260,8 @@ async fn session_usage(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let usage_owner = Arc::clone(&handles.0.usage);
-  let (usage, active_run_id) = match live_state::session_usage(&usage_owner, &features.store, &meta) {
+  let (usage, active_run_id) = match live_state::session_usage(&usage_owner, &features.store, &meta)
+  {
     Ok(pair) => pair,
     Err(error) => return store_error(error),
   };
@@ -389,7 +400,8 @@ async fn session_events(
       Ok(transcript) => transcript,
       Err(error) => return store_error(error),
     };
-    let (messages, next_before, has_more) = transcript.projection.slice_before(to_index(before), limit);
+    let (messages, next_before, has_more) =
+      transcript.projection.slice_before(to_index(before), limit);
     return responses::fast_json(
       StatusCode::OK,
       &json!({
@@ -400,12 +412,15 @@ async fn session_events(
     );
   }
 
-  let archive_offset = usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
+  let archive_offset =
+    usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
   // A session reads its page from the live log, whose identity names the lines behind the answer. A session whose log
   // is gone builds its page every time, because no identity would keep the memo honest.
   let events = match live_event_log_identity(&features.store, &session_id) {
     Ok(Some(events)) => events,
-    Ok(None) => return events_page_response(&features, &session_id, archive_offset, before, limit, None),
+    Ok(None) => {
+      return events_page_response(&features, &session_id, archive_offset, before, limit, None);
+    }
     Err(error) => return store_error(error),
   };
   let inputs = EventsPageInputs { session_id: &session_id, before, limit, archive_offset, events };
@@ -424,7 +439,8 @@ fn events_page_response(
   limit: usize,
   inputs: Option<EventsPageInputs<'_>>,
 ) -> Response {
-  let payload = match events_range_page(&features.store, session_id, archive_offset, before, limit) {
+  let payload = match events_range_page(&features.store, session_id, archive_offset, before, limit)
+  {
     Ok(payload) => payload,
     Err(error) => return store_error(error),
   };
@@ -487,7 +503,8 @@ async fn session_transcript(
   let reset = revision.is_empty() || revision != transcript.revision;
   let committed = transcript.projection.committed();
   let messages = if reset { committed } else { committed.get(to_index(after)..).unwrap_or(&[]) };
-  let thinking_since = features.store.busy_since(&session_id).map_or(Value::Null, |at| json!(at.to_isoformat_text()));
+  let thinking_since =
+    features.store.busy_since(&session_id).map_or(Value::Null, |at| json!(at.to_isoformat_text()));
   let body = transcript_json_body(TranscriptJson {
     messages,
     total: committed.len(),
@@ -569,7 +586,9 @@ async fn events_jsonl(
     Ok((file, metadata)) if metadata.is_file() => (file, metadata),
     Ok(_) => return events_file_not_found(),
     Err(error) if error.kind() == ErrorKind::NotFound => return events_file_not_found(),
-    Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
+    Err(error) => {
+      return responses::internal_error("OSError", format!("{}: {error}", path.display()));
+    }
   };
   let query = Query::new(&request);
   let tail = match query.get("tail") {
@@ -581,7 +600,10 @@ async fn events_jsonl(
   };
   let before = match query.get("before") {
     Some(_) if tail.is_none() => {
-      return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({"detail": "before requires tail"}));
+      return responses::json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &json!({"detail": "before requires tail"}),
+      );
     }
     Some(_) => match query.parse_int("before", None, Some(0), None) {
       Ok(before) => Some(before as u64),
@@ -606,7 +628,9 @@ async fn events_jsonl(
     })
     .await;
     return match result {
-      Ok(Ok((body, compressed, start))) => negotiation::events_window_response(body, compressed, start),
+      Ok(Ok((body, compressed, start))) => {
+        negotiation::events_window_response(body, compressed, start)
+      }
       Ok(Err(error)) => store_error(error),
       Err(error) => store_error(StoreError::new(error.to_string())),
     };
@@ -638,14 +662,20 @@ async fn events_jsonl(
 /// A `before` that lands inside a line snaps down to the previous line boundary, so every returned byte belongs to
 /// whole lines. The scan reads backwards from the end of the window and stops once `tail` line breaks lie behind it.
 /// A window of a few hundred lines therefore costs a few reads instead of a read of the whole file.
-fn events_window(path: &Path, size: u64, tail: usize, before: Option<u64>) -> StoreResult<(Bytes, u64)> {
+fn events_window(
+  path: &Path,
+  size: u64,
+  tail: usize,
+  before: Option<u64>,
+) -> StoreResult<(Bytes, u64)> {
   let mut file = File::open(path).map_err(|error| path_error(path, error))?;
   let mut end = before.map_or(size, |offset| offset.min(size));
   if end > 0 && end < size && read_at(&mut file, end - 1, 1)?[0] != b'\n' {
     end = line_boundary(&mut file, end)?;
   }
   // The file's final line counts as a line even when it carries no terminator.
-  let mut lines = usize::from(end == size && end > 0 && read_at(&mut file, end - 1, 1)?[0] != b'\n');
+  let mut lines =
+    usize::from(end == size && end > 0 && read_at(&mut file, end - 1, 1)?[0] != b'\n');
   let mut cursor = end;
   loop {
     let from = cursor.saturating_sub(EVENTS_WINDOW_CHUNK);
@@ -683,8 +713,8 @@ fn line_boundary(file: &mut File, offset: u64) -> StoreResult<u64> {
 
 /// `length` bytes of the file from `start`.
 fn read_at(file: &mut File, start: u64, length: u64) -> StoreResult<Vec<u8>> {
-  let length =
-    usize::try_from(length).map_err(|_| StoreError::new(format!("events window of {length} bytes is too large")))?;
+  let length = usize::try_from(length)
+    .map_err(|_| StoreError::new(format!("events window of {length} bytes is too large")))?;
   let mut buffer = vec![0u8; length];
   file.seek(SeekFrom::Start(start)).map_err(|error| StoreError::new(error.to_string()))?;
   file.read_exact(&mut buffer).map_err(|error| StoreError::new(error.to_string()))?;
@@ -741,10 +771,16 @@ async fn session_runs(
     };
     let object = row.as_object_mut().expect("run record serializes to an object");
     object.insert("state".to_string(), Value::String(state.to_string()));
-    object.insert(event_types::STOP_REQUESTED.to_string(), Value::Bool(node.runs.stop_requested(&run.id, None)));
+    object.insert(
+      event_types::STOP_REQUESTED.to_string(),
+      Value::Bool(node.runs.stop_requested(&run.id, None)),
+    );
     items.push(row);
   }
-  responses::fast_json(StatusCode::OK, &json!({"items": items, (paging::NEXT_CURSOR): page.next_cursor}))
+  responses::fast_json(
+    StatusCode::OK,
+    &json!({"items": items, (paging::NEXT_CURSOR): page.next_cursor}),
+  )
 }
 
 async fn pending_task_inputs(
@@ -807,7 +843,9 @@ fn pending_input_events(
       .map(|event| event.to_value())
       .filter(|event| {
         let input_id = text_repr::field_text(event.get("id"));
-        !facts.confirmed_input_ids.contains(&input_id) && !claimed.contains(&input_id) && seen.insert(input_id)
+        !facts.confirmed_input_ids.contains(&input_id)
+          && !claimed.contains(&input_id)
+          && seen.insert(input_id)
       })
       .collect(),
   )
@@ -821,7 +859,9 @@ fn pending_input_value(event: &Value) -> StoreResult<Value> {
         .map_err(|error| StoreError::new(format!("invalid pending input timestamp: {error}")))?;
       Value::String(timestamp.to_str())
     }
-    Some(value) => return Err(StoreError::new(format!("invalid pending input timestamp: {value}"))),
+    Some(value) => {
+      return Err(StoreError::new(format!("invalid pending input timestamp: {value}")));
+    }
   };
   let text = event
     .get("content")
@@ -846,7 +886,8 @@ fn listed_session_metadata(store: &Store, meta: &SessionMetadata) -> StoreResult
 
 fn is_bad_run_cursor(error: &StoreError) -> bool {
   let detail = error.to_string();
-  detail.starts_with("malformed run page cursor") || detail.starts_with("run page cursor was minted")
+  detail.starts_with("malformed run page cursor")
+    || detail.starts_with("run page cursor was minted")
 }
 
 fn events_file_not_found() -> Response {
@@ -863,12 +904,15 @@ fn bootstrap_response(
   untrimmed_wire_bytes: usize,
 ) -> Response {
   let mut response = match coding {
-    Some(coding) => coded_response(APPLICATION_JSON, body, coding, &coded_entity_tag(identity_tag, coding)),
+    Some(coding) => {
+      coded_response(APPLICATION_JSON, body, coding, &coded_entity_tag(identity_tag, coding))
+    }
     None => json_bytes_response(body),
   };
   response.headers_mut().insert(
     BOOTSTRAP_UNTRIMMED_BYTES_HEADER,
-    HeaderValue::from_str(&untrimmed_wire_bytes.to_string()).expect("a byte count is a valid header value"),
+    HeaderValue::from_str(&untrimmed_wire_bytes.to_string())
+      .expect("a byte count is a valid header value"),
   );
   response
 }

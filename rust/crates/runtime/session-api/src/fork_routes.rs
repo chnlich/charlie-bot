@@ -86,16 +86,18 @@ async fn fork_session(
     Ok(backend) => backend,
     Err(error) => return task_http_error(error),
   };
-  let meta = match features.store.fork_session(&session_id, fields.event_index, Some(&backend)).await {
-    Ok(meta) => meta,
-    Err(error) => return task_http_error(error),
-  };
+  let meta =
+    match features.store.fork_session(&session_id, fields.event_index, Some(&backend)).await {
+      Ok(meta) => meta,
+      Err(error) => return task_http_error(error),
+    };
   let directive = format!(
     "Get oriented from that log, summarize where things stand, and wait for the user's next instruction. {}",
     successor_tree_note(&meta.id)
   );
   if let Err(error) =
-    start_successor_run(&dispatch, &caller, &meta, &format!("{FORK_BOOTSTRAP_OPENER} "), &directive).await
+    start_successor_run(&dispatch, &caller, &meta, &format!("{FORK_BOOTSTRAP_OPENER} "), &directive)
+      .await
   {
     return task_http_error(error);
   }
@@ -141,12 +143,14 @@ async fn elone_session(
     Ok(backend) => backend,
     Err(error) => return task_http_error(error),
   };
-  let meta =
-    match features.store.elone_session(&session_id, fields.event_index, Some(&backend), &*dispatch, &*completion).await
-    {
-      Ok(meta) => meta,
-      Err(error) => return task_http_error(error),
-    };
+  let meta = match features
+    .store
+    .elone_session(&session_id, fields.event_index, Some(&backend), &*dispatch, &*completion)
+    .await
+  {
+    Ok(meta) => meta,
+    Err(error) => return task_http_error(error),
+  };
   let prompt_head = format!(
     "{ELONE_BOOTSTRAP_OPENER} The dissatisfaction is usually with the most recent exchange before the takeover point. "
   );
@@ -155,7 +159,8 @@ async fn elone_session(
      Confirm with the user before acting. {}",
     successor_tree_note(&meta.id)
   );
-  if let Err(error) = start_successor_run(&dispatch, &caller, &meta, &prompt_head, &directive).await {
+  if let Err(error) = start_successor_run(&dispatch, &caller, &meta, &prompt_head, &directive).await
+  {
     return task_http_error(error);
   }
   spawn_response(&features, &meta)
@@ -181,7 +186,11 @@ fn elone_fields(json: Option<Value>) -> Result<EloneFields, Box<Response>> {
 
 /// The backend a successor inherits when the request names none: the parent's, or the default when it has none.
 fn parent_backend_or_default(parent: &SessionMetadata, cfg: &CharlieBotConfig) -> Option<String> {
-  if parent.backend.is_empty() { cfg.backends.new_session_backend() } else { Some(parent.backend.clone()) }
+  if parent.backend.is_empty() {
+    cfg.backends.new_session_backend()
+  } else {
+    Some(parent.backend.clone())
+  }
 }
 
 /// `_successor_tree_note`: the two tree sentences that every fork and elone bootstrap appends.
@@ -250,7 +259,9 @@ mod tests {
     ) -> BoxFuture<'a, StoreResult<Option<String>>> {
       let contents = pending_inputs
         .iter()
-        .map(|input| input["content"].as_str().expect("a pending input carries its content").to_string())
+        .map(|input| {
+          input["content"].as_str().expect("a pending input carries its content").to_string()
+        })
         .collect();
       self.launches.lock().expect("launch log").push((session_id.to_string(), contents));
       Box::pin(async { Ok(Some("run-1".to_string())) })
@@ -258,7 +269,8 @@ mod tests {
   }
 
   /// A feature context whose dispatcher launches through a recording executor.
-  fn recording_features() -> (crate::test_support::GatedHome, Arc<Handles>, Arc<RecordingExecutor>) {
+  fn recording_features() -> (crate::test_support::GatedHome, Arc<Handles>, Arc<RecordingExecutor>)
+  {
     let (home, handles) = feature_context();
     let executor = Arc::new(RecordingExecutor::default());
     handles.tasks.dispatch.set_executor(Some(executor.clone()));
@@ -277,14 +289,19 @@ mod tests {
       group: None,
       session_id: None,
     };
-    let parent = store.create_task(request, TaskCaller::System, Map::new()).await.expect("parent session");
-    let message =
-      json!({"type": event_types::USER, "actor": "user", "source_session_id": parent.id, "content": "hello"});
+    let parent =
+      store.create_task(request, TaskCaller::System, Map::new()).await.expect("parent session");
+    let message = json!({"type": event_types::USER, "actor": "user", "source_session_id": parent.id, "content": "hello"});
     store.append_chat_event(&parent.id, message).await.expect("parent message");
     parent
   }
 
-  async fn post_route(route: &str, handles: &Arc<Handles>, session_id: &str, body: Value) -> Response {
+  async fn post_route(
+    route: &str,
+    handles: &Arc<Handles>,
+    session_id: &str,
+    body: Value,
+  ) -> Response {
     let (headers, body) = json_request(body);
     let session_id = session_id.to_string();
     match route {
@@ -316,7 +333,9 @@ mod tests {
   fn session_dir_names(features: &FeatureContext) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(features.store.config().sessions_dir())
       .expect("sessions directory")
-      .map(|entry| entry.expect("session directory entry").file_name().to_string_lossy().into_owned())
+      .map(|entry| {
+        entry.expect("session directory entry").file_name().to_string_lossy().into_owned()
+      })
       .collect();
     names.sort();
     names
@@ -335,7 +354,11 @@ mod tests {
 
   /// Backend validation precedes every side effect: the route answers 400, creates no session directory,
   /// launches nothing, and leaves the parent's status unchanged.
-  async fn assert_unresolvable_backend_persists_nothing(route: &str, parent_backend: &str, body: Value) {
+  async fn assert_unresolvable_backend_persists_nothing(
+    route: &str,
+    parent_backend: &str,
+    body: Value,
+  ) {
     let (_home, handles, executor) = recording_features();
     let features = Arc::clone(&handles.features);
     let parent = seed_parent(&features.store, parent_backend).await;
@@ -360,7 +383,11 @@ mod tests {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(meta["backend"], "synthetic-b");
-    assert_bootstrap_launch(&executor, meta["id"].as_str().expect("child id"), FORK_BOOTSTRAP_OPENER);
+    assert_bootstrap_launch(
+      &executor,
+      meta["id"].as_str().expect("child id"),
+      FORK_BOOTSTRAP_OPENER,
+    );
   }
 
   #[tokio::test]
@@ -369,11 +396,16 @@ mod tests {
     let features = Arc::clone(&handles.features);
     let parent = seed_parent(&features.store, "synthetic-b").await;
 
-    let (status, meta) = answer(post_route("elone", &handles, &parent.id, json!({"event_index": 1})).await).await;
+    let (status, meta) =
+      answer(post_route("elone", &handles, &parent.id, json!({"event_index": 1})).await).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(meta["backend"], "synthetic-b");
-    assert_bootstrap_launch(&executor, meta["id"].as_str().expect("child id"), ELONE_BOOTSTRAP_OPENER);
+    assert_bootstrap_launch(
+      &executor,
+      meta["id"].as_str().expect("child id"),
+      ELONE_BOOTSTRAP_OPENER,
+    );
   }
 
   #[tokio::test]
@@ -384,7 +416,12 @@ mod tests {
 
   #[tokio::test]
   async fn fork_refuses_an_inherited_unresolvable_backend_and_persists_nothing() {
-    assert_unresolvable_backend_persists_nothing("fork", "missing-backend", json!({"event_index": 1})).await;
+    assert_unresolvable_backend_persists_nothing(
+      "fork",
+      "missing-backend",
+      json!({"event_index": 1}),
+    )
+    .await;
   }
 
   #[tokio::test]
@@ -395,7 +432,12 @@ mod tests {
 
   #[tokio::test]
   async fn elone_refuses_an_inherited_unresolvable_backend_and_persists_nothing() {
-    assert_unresolvable_backend_persists_nothing("elone", "missing-backend", json!({"event_index": 1})).await;
+    assert_unresolvable_backend_persists_nothing(
+      "elone",
+      "missing-backend",
+      json!({"event_index": 1}),
+    )
+    .await;
   }
 
   /// Acceptance ①: `fork` with a pool id keeps the pool id on the successor and launches its bootstrap run on the
@@ -403,7 +445,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn fork_naming_a_pool_keeps_the_pool_and_launches_on_its_member() -> anyhow::Result<()> {
-    use charliebot_tasks::test_support::recovery_support::{BACKEND_TYPE, Scripts, Stack, result_script};
+    use charliebot_tasks::test_support::recovery_support::{
+      BACKEND_TYPE, Scripts, Stack, result_script,
+    };
 
     let scripts = Scripts::new(vec![result_script("oriented")]);
     let options = ["fake", "fake2"].map(|id| scripts.option(id, BACKEND_TYPE)).to_vec();
@@ -429,7 +473,10 @@ mod tests {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let run = loop {
       if let Some(run) = stack.run_records(&child_id)?.first() {
-        let launch = stack.store().run_dir(&child_id, &run.id).join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME);
+        let launch = stack
+          .store()
+          .run_dir(&child_id, &run.id)
+          .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME);
         if launch.is_file() {
           break run.clone();
         }
@@ -437,10 +484,17 @@ mod tests {
       anyhow::ensure!(std::time::Instant::now() < deadline, "the bootstrap run launches");
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     };
-    assert_eq!(run.backend.as_deref(), Some("fake"), "the run records the member the pool selected");
+    assert_eq!(
+      run.backend.as_deref(),
+      Some("fake"),
+      "the run records the member the pool selected"
+    );
     let successor = stack.store().require_session(&child_id).await?;
     assert_eq!(successor.backend, "pool", "the successor session keeps the pool id");
-    assert_eq!(successor.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")));
+    assert_eq!(
+      successor.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+      Some(&json!("fake"))
+    );
     Ok(())
   }
 }

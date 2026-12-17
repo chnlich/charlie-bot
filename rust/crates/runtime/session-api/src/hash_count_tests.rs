@@ -29,11 +29,15 @@ fn router(handles: &Arc<Handles>) -> Router {
 
 /// One answer through `app`, with the request naming gzip.
 async fn answer(app: &Router, path: &str) -> (StatusCode, Vec<u8>) {
-  let request =
-    Request::builder().uri(path).header(header::ACCEPT_ENCODING, GZIP).body(Body::empty()).expect("the request builds");
+  let request = Request::builder()
+    .uri(path)
+    .header(header::ACCEPT_ENCODING, GZIP)
+    .body(Body::empty())
+    .expect("the request builds");
   let response = app.clone().oneshot(request).await.expect("the route answers");
   let status = response.status();
-  let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads").to_vec();
+  let body =
+    axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads").to_vec();
   (status, body)
 }
 
@@ -57,7 +61,11 @@ async fn repeat_hash_calls(app: &Router, path: &str) -> u64 {
       fewest = fewest.min(calls);
     }
   }
-  assert_ne!(fewest, u64::MAX, "{path} answered two different bodies in every one of {PAIRS} request pairs");
+  assert_ne!(
+    fewest,
+    u64::MAX,
+    "{path} answered two different bodies in every one of {PAIRS} request pairs"
+  );
   fewest
 }
 
@@ -66,7 +74,8 @@ async fn repeat_hash_calls(app: &Router, path: &str) -> u64 {
 async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_memo() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let session = create_node(&features.store, "hash-count-session", None, TaskProfile::Manager).await;
+  let session =
+    create_node(&features.store, "hash-count-session", None, TaskProfile::Manager).await;
   // Each row costs a metadata write with its syncs, so the rows are few and long-named: eight rows of 90-character
   // names keep every row answer past the transport's minimum size, so each one is coded and its repeat is the memo path.
   for index in 0..8 {
@@ -74,9 +83,12 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
     create_node(&features.store, &name, None, TaskProfile::Manager).await;
   }
   let events = features.store.chat_events_path(&session.id);
-  std::fs::create_dir_all(events.parent().expect("the session directory")).expect("the session directory");
+  std::fs::create_dir_all(events.parent().expect("the session directory"))
+    .expect("the session directory");
   let lines: String = (0..40)
-    .map(|index| format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60)))
+    .map(|index| {
+      format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60))
+    })
     .collect();
   std::fs::write(&events, lines).expect("the events file");
   let app = router(&handles);
@@ -126,7 +138,11 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
   assert_eq!(tag(&second), tag(&first), "a repeat page answer names the same tag");
   assert_ne!(tag(&changed), tag(&first), "a changed page body takes a new tag");
 
-  assert!(over.is_empty(), "a repeat request hashed where the base served from its memo:\n{}", over.join("\n"));
+  assert!(
+    over.is_empty(),
+    "a repeat request hashed where the base served from its memo:\n{}",
+    over.join("\n")
+  );
 }
 
 /// The `ETag` header of `response`.

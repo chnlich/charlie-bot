@@ -14,8 +14,11 @@ use charliebot_triggers::triggers::TriggerManager;
 /// The handles over `features` with `pool` as the backend pool, built in the order the server builds them: the task
 /// objects, then the trigger manager over their dispatcher, then the trigger owner that cancels through the manager.
 pub fn build_handles(features: Arc<FeatureContext>, pool: Arc<BackendPool>) -> Arc<Handles> {
-  let usage =
-    Arc::new(SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.hooks)));
+  let usage = Arc::new(SessionUsage::new(
+    Arc::clone(&features.config),
+    Arc::clone(&features.store),
+    Arc::clone(&features.hooks),
+  ));
   let tasks = Arc::new(TaskRuntime::build(Arc::clone(&features), pool, Arc::clone(&usage)));
   let triggers = Arc::new(TriggerManager::new(Arc::clone(&features), Arc::clone(&tasks.dispatch)));
   tasks.completion.set_trigger_owner(Arc::clone(&triggers) as Arc<dyn PendingTriggerCancel>);

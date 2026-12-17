@@ -1,13 +1,15 @@
 use super::*;
 use crate::listing::page_rows::{
-  COLUMN_ENCODING_KEY, DELTA_ENCODING, FIRST_SCREEN_KEY, MOVE_FIELDS, PageFirstScreen, UNREAD_PAGE_FIELDS,
-  UUID_ENCODING, display_backend, drop_falsy_fields, page_client_value,
+  COLUMN_ENCODING_KEY, DELTA_ENCODING, FIRST_SCREEN_KEY, MOVE_FIELDS, PageFirstScreen,
+  UNREAD_PAGE_FIELDS, UUID_ENCODING, display_backend, drop_falsy_fields, page_client_value,
 };
 use axum::http::{StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_store::metadata::{ROUND_RATINGS, UtcDateTime};
-use charliebot_store::metadata::{RoundRating, RoundRatings, SessionMetadata, TaskProfile, TaskSpec};
+use charliebot_store::metadata::{
+  RoundRating, RoundRatings, SessionMetadata, TaskProfile, TaskSpec,
+};
 use serde_json::json;
 
 async fn list_body(
@@ -18,8 +20,10 @@ async fn list_body(
   memos: &SessionsListMemos,
 ) -> Value {
   let request = Request::builder().uri("/api/sessions/").body(Body::empty()).unwrap();
-  let response = sessions_list_response(&request, &features.store, rows, None, derived, sequence_fields, memos);
-  serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+  let response =
+    sessions_list_response(&request, &features.store, rows, None, derived, sequence_fields, memos);
+  serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap())
+    .unwrap()
 }
 
 /// A listed row leaves out the fields it holds at null and keeps every field with a value, a false flag included.
@@ -69,11 +73,14 @@ async fn a_thread_bound_row_carries_its_platform_in_the_page_form_and_the_listin
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
   let mut thread = SessionMetadata::new("platform-thread", "Slack thread", TaskProfile::Manager);
-  thread.extra.insert("slack_origin".to_string(), json!({"channel_id": "C0SYNTHETIC", "thread_ts": "1.5"}));
+  thread
+    .extra
+    .insert("slack_origin".to_string(), json!({"channel_id": "C0SYNTHETIC", "thread_ts": "1.5"}));
   let plain = SessionMetadata::new("platform-plain", "Plain", TaskProfile::Manager);
   for meta in [&thread, &plain] {
     let path = features.store.metadata_path(&meta.id);
-    std::fs::create_dir_all(path.parent().expect("a metadata file has a directory")).expect("a session directory");
+    std::fs::create_dir_all(path.parent().expect("a metadata file has a directory"))
+      .expect("a session directory");
     std::fs::write(&path, meta.to_json_string(&[], true)).expect("a metadata file");
   }
   let thread_row = Arc::new(features.store.get_session(&thread.id).await.unwrap().unwrap());
@@ -88,7 +95,11 @@ async fn a_thread_bound_row_carries_its_platform_in_the_page_form_and_the_listin
 async fn a_worker_row_names_its_pool_and_shows_a_recorded_member_only_inside_it() {
   let (_home, handles) = crate::test_support::feature_context_with_auto(POOL_ROW_CONFIG);
   let features = Arc::clone(&handles.features);
-  let cases = [("pooled", "auto", Some("synthetic-a")), ("outside", "auto", Some("solo")), ("single", "solo", None)];
+  let cases = [
+    ("pooled", "auto", Some("synthetic-a")),
+    ("outside", "auto", Some("solo")),
+    ("single", "solo", None),
+  ];
   let mut rows = Vec::new();
   for (name, backend, member) in cases {
     let meta = features
@@ -120,8 +131,14 @@ async fn a_worker_row_names_its_pool_and_shows_a_recorded_member_only_inside_it(
     rows.push(Arc::new(features.store.get_session(&meta.id).await.unwrap().unwrap()));
   }
 
-  let values =
-    listed_values(&features.store, &rows, &DerivedSidebarMap::new(), &HashMap::new(), LISTING_PROJECTION).unwrap();
+  let values = listed_values(
+    &features.store,
+    &rows,
+    &DerivedSidebarMap::new(),
+    &HashMap::new(),
+    LISTING_PROJECTION,
+  )
+  .unwrap();
   assert_eq!(values[0]["pool"], "auto");
   assert_eq!(values[0][POOL_MEMBER_FIELD], "synthetic-a");
   // The recorded member outside the pool shows no member; the pool name alone stays.
@@ -140,7 +157,8 @@ async fn a_worker_row_names_its_pool_and_shows_a_recorded_member_only_inside_it(
 async fn the_list_body_renders_again_when_a_row_input_moves() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let node = crate::test_support::create_node(&features.store, "memo-row", None, TaskProfile::Manager).await;
+  let node =
+    crate::test_support::create_node(&features.store, "memo-row", None, TaskProfile::Manager).await;
   let mut rows = vec![Arc::new(features.store.get_session(&node.id).await.unwrap().unwrap())];
   let memos = SessionsListMemos::default();
   let mut derived = Arc::new(DerivedSidebarMap::new());
@@ -169,12 +187,18 @@ async fn the_list_body_renders_again_when_a_row_input_moves() {
     ])),
   );
   derived = Arc::new(moved);
-  assert_eq!(list_body(&features, &rows, &derived, &sequence_fields, &memos).await[0]["work_state"], "waiting");
+  assert_eq!(
+    list_body(&features, &rows, &derived, &sequence_fields, &memos).await[0]["work_state"],
+    "waiting"
+  );
   assert_eq!(memos.state.lock().unwrap().render_calls, 2);
 
   let renamed = (*rows[0]).clone();
   rows[0] = Arc::new(SessionMetadata { name: "renamed".to_string(), ..renamed });
-  assert_eq!(list_body(&features, &rows, &derived, &sequence_fields, &memos).await[0]["name"], "renamed");
+  assert_eq!(
+    list_body(&features, &rows, &derived, &sequence_fields, &memos).await[0]["name"],
+    "renamed"
+  );
   assert_eq!(memos.state.lock().unwrap().render_calls, 3);
 }
 
@@ -183,8 +207,11 @@ async fn the_list_body_renders_again_when_a_row_input_moves() {
 async fn page_text_expands_to_the_row_values_and_reuses_unchanged_rows() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let first = crate::test_support::create_node(&features.store, "page-text-a", None, TaskProfile::Manager).await;
-  crate::test_support::create_node(&features.store, "page-text-b", None, TaskProfile::Manager).await;
+  let first =
+    crate::test_support::create_node(&features.store, "page-text-a", None, TaskProfile::Manager)
+      .await;
+  crate::test_support::create_node(&features.store, "page-text-b", None, TaskProfile::Manager)
+    .await;
   let memo = PageRowsMemo::default();
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
@@ -194,12 +221,19 @@ async fn page_text_expands_to_the_row_values_and_reuses_unchanged_rows() {
   assert_eq!(rendered, page.rows.len());
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  assert_eq!(active_page_json_text(&features.store, &page, None, None, &memo).unwrap().as_str(), text.as_str());
+  assert_eq!(
+    active_page_json_text(&features.store, &page, None, None, &memo).unwrap().as_str(),
+    text.as_str()
+  );
   assert_eq!(memo.render_calls(), rendered);
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  let active = active_page_json_text(&features.store, &page, Some(&first.id), Some(&first.id), &memo).unwrap();
-  assert_eq!(page_rows_of(active.as_str()), page_row_values(&features.store, &page, Some(&first.id)));
+  let active =
+    active_page_json_text(&features.store, &page, Some(&first.id), Some(&first.id), &memo).unwrap();
+  assert_eq!(
+    page_rows_of(active.as_str()),
+    page_row_values(&features.store, &page, Some(&first.id))
+  );
   assert_eq!(memo.render_calls(), rendered + 1);
 }
 
@@ -214,7 +248,8 @@ async fn a_row_refresh_answers_the_named_rows_in_listing_order() {
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
   let listed: Vec<String> = page.rows().iter().map(|row| row.id.clone()).collect();
   // The ids arrive in the order the sidebar queued them, which need not be the page's order.
-  let named = vec![listed[2].clone(), listed[0].clone(), listed[2].clone(), "no-such-session".to_string()];
+  let named =
+    vec![listed[2].clone(), listed[0].clone(), listed[2].clone(), "no-such-session".to_string()];
 
   let text = row_refresh_text(&features.store, &page, &named).unwrap();
   let body: Value = serde_json::from_str(&text).expect("the refresh body is JSON");
@@ -232,9 +267,17 @@ async fn a_row_refresh_answers_the_named_rows_in_listing_order() {
 }
 
 /// One synthetic page: the rows in listing order, with the controller row fields the selection reads.
-fn synthetic_page(rows: Vec<SessionMetadata>, sequence_fields: HashMap<String, Map<String, Value>>) -> PageRows {
+fn synthetic_page(
+  rows: Vec<SessionMetadata>,
+  sequence_fields: HashMap<String, Map<String, Value>>,
+) -> PageRows {
   let rows: Arc<Vec<Arc<SessionMetadata>>> = Arc::new(rows.into_iter().map(Arc::new).collect());
-  PageRows { index: page_row_index(&rows), rows, derived: Arc::new(DerivedSidebarMap::new()), sequence_fields }
+  PageRows {
+    index: page_row_index(&rows),
+    rows,
+    derived: Arc::new(DerivedSidebarMap::new()),
+    sequence_fields,
+  }
 }
 
 /// One session's metadata, carrying the fields the page's tree and group selection read.
@@ -278,7 +321,8 @@ fn the_page_carries_the_roots_each_group_paints_and_each_groups_count() {
 /// A root with a bound schedule task always shows, and so do the open session's root and subtree.
 #[test]
 fn a_scheduled_root_and_the_open_sessions_tree_stay_past_the_preview() {
-  let mut rows: Vec<SessionMetadata> = (1..=25).map(|n| synthetic_session(&format!("plain-{n}"), None, None)).collect();
+  let mut rows: Vec<SessionMetadata> =
+    (1..=25).map(|n| synthetic_session(&format!("plain-{n}"), None, None)).collect();
   rows.push(synthetic_session("plain-24-child", None, Some("plain-24")));
   let mut scheduled = Map::new();
   scheduled.insert(SCHEDULE_TASK.to_string(), json!("nightly"));
@@ -307,7 +351,8 @@ fn a_scheduled_root_and_the_open_sessions_tree_stay_past_the_preview() {
 /// A sidebar with nothing hidden carries every row, and its text says the listing is complete.
 #[test]
 fn a_sidebar_with_nothing_hidden_carries_every_row_and_says_so() {
-  let rows: Vec<SessionMetadata> = (1..=3).map(|n| synthetic_session(&format!("small-{n}"), None, None)).collect();
+  let rows: Vec<SessionMetadata> =
+    (1..=3).map(|n| synthetic_session(&format!("small-{n}"), None, None)).collect();
   let page = synthetic_page(rows, HashMap::new());
 
   let screen = PageFirstScreen::of(&page, None, &Mutex::new(None));
@@ -334,7 +379,8 @@ async fn the_compact_listing_carries_the_listing_columns_and_reuses_its_gzip_bod
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
 
   let identity = Request::builder().uri("/api/sessions/?compact=1").body(Body::empty()).unwrap();
-  let response = memo.response(&identity, &features.store, &page, ListingForm::Sidebar, false, None);
+  let response =
+    memo.response(&identity, &features.store, &page, ListingForm::Sidebar, false, None);
   assert_eq!(response.status(), StatusCode::OK);
   let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
   let text = std::str::from_utf8(&body).expect("the identity body is UTF-8");
@@ -349,26 +395,34 @@ async fn the_compact_listing_carries_the_listing_columns_and_reuses_its_gzip_bod
     .body(Body::empty())
     .unwrap();
   let first = axum::body::to_bytes(
-    memo.response(&gzip_request, &features.store, &page, ListingForm::Sidebar, false, None).into_body(),
+    memo
+      .response(&gzip_request, &features.store, &page, ListingForm::Sidebar, false, None)
+      .into_body(),
     usize::MAX,
   )
   .await
   .unwrap();
   let second = axum::body::to_bytes(
-    memo.response(&gzip_request, &features.store, &page, ListingForm::Sidebar, false, None).into_body(),
+    memo
+      .response(&gzip_request, &features.store, &page, ListingForm::Sidebar, false, None)
+      .into_body(),
     usize::MAX,
   )
   .await
   .unwrap();
   assert_eq!(first, second, "a repeat request serves the compressed body the memo holds");
-  assert_eq!(memo.body.lock().unwrap().as_ref().unwrap().compressed.as_ref().map(|c| &c.bytes), Some(&first));
+  assert_eq!(
+    memo.body.lock().unwrap().as_ref().unwrap().compressed.as_ref().map(|c| &c.bytes),
+    Some(&first)
+  );
 
   let zstd_request = Request::builder()
     .uri("/api/sessions/?compact=1")
     .header(header::ACCEPT_ENCODING, "gzip, zstd")
     .body(Body::empty())
     .unwrap();
-  let zstd_response = memo.response(&zstd_request, &features.store, &page, ListingForm::Sidebar, false, None);
+  let zstd_response =
+    memo.response(&zstd_request, &features.store, &page, ListingForm::Sidebar, false, None);
   assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
   let zstd_body = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.unwrap();
   let kept = memo.body.lock().unwrap();
@@ -382,9 +436,16 @@ async fn the_compact_listing_carries_the_listing_columns_and_reuses_its_gzip_bod
 async fn the_move_listing_carries_the_fields_the_picker_reads() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let parent = crate::test_support::create_node(&features.store, "move-parent", None, TaskProfile::Manager).await;
-  let child =
-    crate::test_support::create_node(&features.store, "move-child", Some(&parent.id), TaskProfile::Manager).await;
+  let parent =
+    crate::test_support::create_node(&features.store, "move-parent", None, TaskProfile::Manager)
+      .await;
+  let child = crate::test_support::create_node(
+    &features.store,
+    "move-child",
+    Some(&parent.id),
+    TaskProfile::Manager,
+  )
+  .await;
   let memo = CompactListingMemo::default();
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
 
@@ -395,17 +456,25 @@ async fn the_move_listing_carries_the_fields_the_picker_reads() {
   let text = std::str::from_utf8(&body).expect("the move body is UTF-8");
   let rows = page_rows_of(text);
   let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
-  assert!(names.contains(&"move-parent") && names.contains(&"move-child"), "both rows travel: {names:?}");
+  assert!(
+    names.contains(&"move-parent") && names.contains(&"move-child"),
+    "both rows travel: {names:?}"
+  );
   for row in &rows {
-    let fields: Vec<&str> = row.as_object().expect("a row is an object").keys().map(String::as_str).collect();
+    let fields: Vec<&str> =
+      row.as_object().expect("a row is an object").keys().map(String::as_str).collect();
     assert!(
       fields.iter().all(|field| MOVE_FIELDS.contains(field)),
       "the picker reads its own fields and the waiting flag alone: {fields:?}"
     );
     assert!(fields.contains(&"id") && fields.contains(&"name") && fields.contains(&"profile"));
-    assert!(row["has_waiting_items"].is_boolean(), "every listing shape carries a boolean waiting flag");
+    assert!(
+      row["has_waiting_items"].is_boolean(),
+      "every listing shape carries a boolean waiting flag"
+    );
   }
-  let parent_row = rows.iter().find(|row| row["name"] == "move-parent").expect("the parent travels");
+  let parent_row =
+    rows.iter().find(|row| row["name"] == "move-parent").expect("the parent travels");
   assert!(parent_row.get("task_parent_id").is_none(), "a root row leaves its absent parent out");
   let child_row = rows.iter().find(|row| row["name"] == "move-child").expect("the child travels");
   assert_eq!(child_row["id"], child.id);
@@ -419,7 +488,8 @@ async fn the_move_listing_carries_the_fields_the_picker_reads() {
 async fn a_repeat_page_read_serves_the_corpus_it_built_and_a_new_session_joins_it() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  crate::test_support::create_node(&features.store, "corpus-first", None, TaskProfile::Manager).await;
+  crate::test_support::create_node(&features.store, "corpus-first", None, TaskProfile::Manager)
+    .await;
   // The first read probes the new session and moves the sidebar generation, so it stores nothing. The read after it
   // resolves the overlays with every probe settled.
   let _ = active_page_rows(&features.store, &features.hooks).unwrap();
@@ -427,8 +497,14 @@ async fn a_repeat_page_read_serves_the_corpus_it_built_and_a_new_session_joins_i
   assert_eq!(page.rows.len(), 1);
 
   let again = active_page_rows(&features.store, &features.hooks).unwrap();
-  assert!(Arc::ptr_eq(&page.rows, &again.rows), "a repeat read serves the row vector it already built");
-  assert!(Arc::ptr_eq(&page.derived, &again.derived), "a repeat read serves the overlays it already resolved");
+  assert!(
+    Arc::ptr_eq(&page.rows, &again.rows),
+    "a repeat read serves the row vector it already built"
+  );
+  assert!(
+    Arc::ptr_eq(&page.derived, &again.derived),
+    "a repeat read serves the overlays it already resolved"
+  );
 
   // A rebuilt index holds an equal archive list in a new allocation. The page still serves the corpus it built.
   features.store.invalidate_tree_index();
@@ -438,10 +514,15 @@ async fn a_repeat_page_read_serves_the_corpus_it_built_and_a_new_session_joins_i
     "a rebuilt index with the same archive ids serves the corpus the previous read built"
   );
 
-  let late = crate::test_support::create_node(&features.store, "corpus-late", None, TaskProfile::Manager).await;
+  let late =
+    crate::test_support::create_node(&features.store, "corpus-late", None, TaskProfile::Manager)
+      .await;
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  assert!(page.rows.iter().any(|row| row.id == late.id), "the page corpus lists the session created after it was read");
+  assert!(
+    page.rows.iter().any(|row| row.id == late.id),
+    "the page corpus lists the session created after it was read"
+  );
 }
 
 /// A repeat listing read serves the corpus the previous one built, and a session created after it joins the next
@@ -451,7 +532,8 @@ async fn a_repeat_page_read_serves_the_corpus_it_built_and_a_new_session_joins_i
 async fn a_repeat_listing_read_serves_the_corpus_it_built_and_a_new_session_joins_it() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  crate::test_support::create_node(&features.store, "active-first", None, TaskProfile::Manager).await;
+  crate::test_support::create_node(&features.store, "active-first", None, TaskProfile::Manager)
+    .await;
   // The first read probes the new session and moves the sidebar generation, so it stores nothing. The read after it
   // resolves the overlays with every probe settled.
   let _ = active_listing_corpus(&features.store, &features.hooks).unwrap();
@@ -459,10 +541,18 @@ async fn a_repeat_listing_read_serves_the_corpus_it_built_and_a_new_session_join
   assert_eq!(corpus.rows.len(), 1);
 
   let again = active_listing_corpus(&features.store, &features.hooks).unwrap();
-  assert!(Arc::ptr_eq(&corpus.derived, &again.derived), "a repeat read serves the overlays it already resolved");
-  assert!(Arc::ptr_eq(&corpus.rows[0], &again.rows[0]), "a repeat read serves the rows it already built");
+  assert!(
+    Arc::ptr_eq(&corpus.derived, &again.derived),
+    "a repeat read serves the overlays it already resolved"
+  );
+  assert!(
+    Arc::ptr_eq(&corpus.rows[0], &again.rows[0]),
+    "a repeat read serves the rows it already built"
+  );
 
-  let late = crate::test_support::create_node(&features.store, "active-late", None, TaskProfile::Manager).await;
+  let late =
+    crate::test_support::create_node(&features.store, "active-late", None, TaskProfile::Manager)
+      .await;
 
   let corpus = active_listing_corpus(&features.store, &features.hooks).unwrap();
   assert!(
@@ -475,7 +565,12 @@ async fn a_repeat_listing_read_serves_the_corpus_it_built_and_a_new_session_join
 fn page_rows_over(rows: Vec<Arc<SessionMetadata>>) -> PageRows {
   let sequence_fields = rows.iter().map(|row| (row.id.clone(), Map::new())).collect();
   let rows: Arc<Vec<Arc<SessionMetadata>>> = Arc::new(rows);
-  PageRows { index: page_row_index(&rows), rows, derived: Arc::new(DerivedSidebarMap::new()), sequence_fields }
+  PageRows {
+    index: page_row_index(&rows),
+    rows,
+    derived: Arc::new(DerivedSidebarMap::new()),
+    sequence_fields,
+  }
 }
 
 /// A page row keeps its values and leaves out every field the client reads as falsy.
@@ -483,7 +578,9 @@ fn page_rows_over(rows: Vec<Arc<SessionMetadata>>) -> PageRows {
 async fn a_page_row_omits_the_falsy_fields_and_keeps_the_rest() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "falsy-row", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "falsy-row", None, TaskProfile::Manager)
+      .await;
   let memo = PageRowsMemo::default();
   let rows: Arc<Vec<Arc<SessionMetadata>>> = Arc::new(vec![Arc::new(meta.clone())]);
   let page = PageRows {
@@ -511,7 +608,11 @@ async fn a_page_row_omits_the_falsy_fields_and_keeps_the_rest() {
   assert_eq!(row["profile"], json!("manager"));
   // The waiting flag is a boolean on every page row, and the client reads it for the waiting marker, so a false
   // flag stays in the row.
-  assert_eq!(row[HAS_WAITING_ITEMS], json!(false), "the page row carries the waiting flag as a boolean");
+  assert_eq!(
+    row[HAS_WAITING_ITEMS],
+    json!(false),
+    "the page row carries the waiting flag as a boolean"
+  );
   // The page lists active sessions only, and the client reads an absent status as active.
   assert!(!row.contains_key("status"), "the page's rows carry the status its listing fixes");
   assert_eq!(
@@ -533,7 +634,11 @@ fn a_page_row_time_is_epoch_minutes_and_an_idle_work_state_stays_out() {
 
   let mut moving = json!({"id": "synthetic", "status": "active", "work_state": "waiting"});
   compact_page_fields(&mut moving, updated_at);
-  assert_eq!(moving["work_state"], json!("waiting"), "a moving row keeps the state its indicator paints");
+  assert_eq!(
+    moving["work_state"],
+    json!("waiting"),
+    "a moving row keeps the state its indicator paints"
+  );
 }
 
 /// A session the user rated keeps its ratings: only an empty map is left out of the page row.
@@ -541,7 +646,9 @@ fn a_page_row_time_is_epoch_minutes_and_an_idle_work_state_stays_out() {
 async fn a_page_row_keeps_the_round_ratings_it_holds() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "rated-row", None, TaskProfile::Manager).await;
+  let meta =
+    crate::test_support::create_node(&features.store, "rated-row", None, TaskProfile::Manager)
+      .await;
   let mut round_ratings = RoundRatings::default();
   round_ratings.set("round-a".to_string(), Some(RoundRating::ThumbsUp));
   let page = page_rows_over(vec![Arc::new(SessionMetadata { round_ratings, ..meta })]);
@@ -574,15 +681,24 @@ fn the_page_keeps_a_falsy_name_and_a_disabled_schedule() {
 async fn a_moved_active_row_does_not_serve_its_older_text() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "moved-active-row", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "moved-active-row",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let memo = PageRowsMemo::default();
 
   let page = page_rows_over(vec![Arc::new(meta.clone())]);
   active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
 
-  let renamed = SessionMetadata { name: "renamed while active".to_string(), has_unread: true, ..meta.clone() };
+  let renamed =
+    SessionMetadata { name: "renamed while active".to_string(), has_unread: true, ..meta.clone() };
   let changed = page_rows_over(vec![Arc::new(renamed)]);
-  let active_text = active_page_json_text(&features.store, &changed, Some(&meta.id), Some(&meta.id), &memo).unwrap();
+  let active_text =
+    active_page_json_text(&features.store, &changed, Some(&meta.id), Some(&meta.id), &memo)
+      .unwrap();
   let active = page_rows_of(active_text.as_str());
   assert_eq!(active[0]["name"], "renamed while active");
   assert!(active[0].get("has_unread").is_none(), "the active row renders without its unread mark");
@@ -599,13 +715,22 @@ async fn a_moved_active_row_does_not_serve_its_older_text() {
 async fn a_changed_run_backend_renders_into_the_page_text() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "run-backend-row", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "run-backend-row",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let memo = PageRowsMemo::default();
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
   let text = active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
   let row_of = |text: &str| -> Value {
-    page_rows_of(text).into_iter().find(|row| row["id"] == json!(meta.id)).expect("the created row is in the page")
+    page_rows_of(text)
+      .into_iter()
+      .find(|row| row["id"] == json!(meta.id))
+      .expect("the created row is in the page")
   };
   assert_eq!(row_of(text.as_str())["run_backend"], Value::Null);
 
@@ -621,8 +746,10 @@ async fn a_changed_run_backend_renders_into_the_page_text() {
 async fn the_no_session_row_is_the_rendered_page_first_row() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  crate::test_support::create_node(&features.store, "redirect-first", None, TaskProfile::Manager).await;
-  crate::test_support::create_node(&features.store, "redirect-second", None, TaskProfile::Manager).await;
+  crate::test_support::create_node(&features.store, "redirect-first", None, TaskProfile::Manager)
+    .await;
+  crate::test_support::create_node(&features.store, "redirect-second", None, TaskProfile::Manager)
+    .await;
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
   let first_row = page.rows.first().map(|row| row.id.as_str());
@@ -642,24 +769,33 @@ fn projection_row_values(
   projection: SidebarProjection,
   schema: RowSchema,
 ) -> Vec<Value> {
-  let inputs = row_inputs(store, page.rows.as_slice(), &page.derived, &page.sequence_fields, projection).unwrap();
+  let inputs =
+    row_inputs(store, page.rows.as_slice(), &page.derived, &page.sequence_fields, projection)
+      .unwrap();
   inputs
     .iter()
-    .map(|row| page_client_value(store, row, clear_unread == Some(row.meta.id.as_str()), projection, schema).unwrap())
+    .map(|row| {
+      page_client_value(store, row, clear_unread == Some(row.meta.id.as_str()), projection, schema)
+        .unwrap()
+    })
     .collect()
 }
 
 /// The row values the page's column text carries, with each declared encoding expanded.
 fn page_rows_of(text: &str) -> Vec<Value> {
-  let columns: Map<String, Value> = serde_json::from_str(text).expect("the page text is a column object");
-  let encodings = columns.get(COLUMN_ENCODING_KEY).and_then(Value::as_object).cloned().unwrap_or_default();
+  let columns: Map<String, Value> =
+    serde_json::from_str(text).expect("the page text is a column object");
+  let encodings =
+    columns.get(COLUMN_ENCODING_KEY).and_then(Value::as_object).cloned().unwrap_or_default();
   let count = columns
     .iter()
     .filter(|(field, _)| !field.starts_with('$'))
     .map(|(_, cells)| match cells {
       Value::Array(cells) => cells.len(),
       // The `id` column's string form carries one 16-byte id per row.
-      Value::String(blob) => URL_SAFE_NO_PAD.decode(blob).expect("the id blob is base64url").len() / 16,
+      Value::String(blob) => {
+        URL_SAFE_NO_PAD.decode(blob).expect("the id blob is base64url").len() / 16
+      }
       Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => 0,
     })
     .max()
@@ -675,8 +811,8 @@ fn page_rows_of(text: &str) -> Vec<Value> {
     {
       let bytes = URL_SAFE_NO_PAD.decode(blob).expect("the id blob is base64url");
       for index in 0..count {
-        let id =
-          uuid::Uuid::from_slice(&bytes[index * 16..(index + 1) * 16]).expect("the id blob holds 16 bytes per row");
+        let id = uuid::Uuid::from_slice(&bytes[index * 16..(index + 1) * 16])
+          .expect("the id blob holds 16 bytes per row");
         rows[index].insert(field.clone(), Value::String(id.to_string()));
       }
       continue;
@@ -688,7 +824,9 @@ fn page_rows_of(text: &str) -> Vec<Value> {
         continue;
       }
       let value = match encoding {
-        Some(UUID_ENCODING) => Value::String(expand_session_id(cell.as_str().expect("an id cell is a string"))),
+        Some(UUID_ENCODING) => {
+          Value::String(expand_session_id(cell.as_str().expect("an id cell is a string")))
+        }
         Some(DELTA_ENCODING) => {
           running += cell.as_i64().expect("a delta cell is an integer");
           Value::from(running)
@@ -719,11 +857,14 @@ fn canonical_uuid_ids_travel_as_one_base64url_string() {
   let rows: Vec<Arc<PageRowText>> = ids
     .into_iter()
     .enumerate()
-    .map(|(index, id)| Arc::new(PageRowText::of(json!({"id": id, "updated_at": 29_566_074 + index as i64}))))
+    .map(|(index, id)| {
+      Arc::new(PageRowText::of(json!({"id": id, "updated_at": 29_566_074 + index as i64})))
+    })
     .collect();
 
   let text = page_columns_text(&rows, None, None);
-  let bytes: Vec<u8> = ids.iter().flat_map(|id| *uuid::Uuid::parse_str(id).unwrap().as_bytes()).collect();
+  let bytes: Vec<u8> =
+    ids.iter().flat_map(|id| *uuid::Uuid::parse_str(id).unwrap().as_bytes()).collect();
   assert_eq!(
     text,
     format!(
@@ -733,7 +874,10 @@ fn canonical_uuid_ids_travel_as_one_base64url_string() {
   );
   assert_eq!(
     page_rows_of(&text),
-    vec![json!({"id": ids[0], "updated_at": 29_566_074}), json!({"id": ids[1], "updated_at": 29_566_075})]
+    vec![
+      json!({"id": ids[0], "updated_at": 29_566_074}),
+      json!({"id": ids[1], "updated_at": 29_566_075})
+    ]
   );
 }
 
@@ -745,7 +889,9 @@ fn a_canonical_uuid_id_travels_as_its_bytes_and_any_other_id_as_text() {
   let rows: Vec<Arc<PageRowText>> = [uuid, "imported-chat", "E870F19C-96C6-40E7-8DA7-71F02B2622E3"]
     .into_iter()
     .enumerate()
-    .map(|(index, id)| Arc::new(PageRowText::of(json!({"id": id, "updated_at": 29_566_074 + index as i64}))))
+    .map(|(index, id)| {
+      Arc::new(PageRowText::of(json!({"id": id, "updated_at": 29_566_074 + index as i64})))
+    })
     .collect();
 
   let text = page_columns_text(&rows, None, None);
@@ -770,7 +916,13 @@ fn a_canonical_uuid_id_travels_as_its_bytes_and_any_other_id_as_text() {
 async fn backend_display_falls_back_to_metadata_without_reading_run_records() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(&features.store, "backend-read-count", None, TaskProfile::Manager).await;
+  let meta = crate::test_support::create_node(
+    &features.store,
+    "backend-read-count",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
   let record = features.store.run_metadata_path(&meta.id, "synthetic-run");
   std::fs::create_dir_all(record.parent().unwrap()).unwrap();
   std::fs::write(&record, b"this metadata must not be read").unwrap();

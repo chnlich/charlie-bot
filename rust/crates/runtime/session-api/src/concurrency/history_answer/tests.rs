@@ -15,7 +15,10 @@ fn the_history_form_compresses_with_the_memo_unlocked_and_keeps_it() {
   let features = Arc::clone(&handles.features);
   let now = UtcDateTime::now();
   let first = history_answer_with(&features.store, "7d", now, ResponseEncoding::Gzip, |_, body| {
-    assert!(HISTORY_MEMO.try_lock().is_ok(), "the history memo lock is free while the form compresses");
+    assert!(
+      HISTORY_MEMO.try_lock().is_ok(),
+      "the history memo lock is free while the form compresses"
+    );
     gzip_level_four(body)
   })
   .expect("the history answer builds");

@@ -29,7 +29,8 @@ pub(super) struct HistoryAnswer {
 /// A body too small to compress stays plain, as the transport's own rule has it. The compressed form is another
 /// representation of the body, so it takes the body's tag with its coding's name (RFC 9110 section 8.8.3).
 pub(super) fn history_response(answer: HistoryAnswer) -> Response {
-  let builder = Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE, APPLICATION_JSON);
+  let builder =
+    Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE, APPLICATION_JSON);
   let (builder, served) = match answer.compressed {
     Some(compressed) => {
       let builder = builder
@@ -40,7 +41,8 @@ pub(super) fn history_response(answer: HistoryAnswer) -> Response {
       (builder, compressed.bytes)
     }
     None => {
-      let builder = builder.header(header::ETAG, answer.tag).header(header::CONTENT_LENGTH, answer.body.len());
+      let builder =
+        builder.header(header::ETAG, answer.tag).header(header::CONTENT_LENGTH, answer.body.len());
       (builder, answer.body)
     }
   };

@@ -14,7 +14,9 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
 
-use crate::detail::bootstrap_payload::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
+use crate::detail::bootstrap_payload::{
+  PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs,
+};
 use crate::detail::live_state::LiveState;
 
 /// One body-memo entry: the payload key, the JSON body and its entity tag, its kept compressed form when built, and the

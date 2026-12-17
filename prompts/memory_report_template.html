@@ -2,12 +2,12 @@
 USAGE: The daily reviewer renders the memory PR page from this skeleton. Keep one header form, the landed-day
 form or the refusal-day form, and delete the other form's markup. One <section> per PR commit lists the commit subject
 (`git log <base>..<head>`) with the three proof lines from its commit body, each headed by the
-question it answers as the llm-context-guideline skill words it. Filled prose is Chinese; the
-skeleton's static text stays as written; code, paths, and commands stay English. Each proof
-line is one sentence; verification runs before rendering and leaves no receipt on the page.
+question it answers as the llm-context-guideline skill words it. Filled prose is in the report language that the
+instance's own rules name; the skeleton's static text stays as written; code, paths, and commands stay English. Each
+proof line is one sentence; verification runs before rendering and leaves no receipt on the page.
 -->
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="{{language-tag}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

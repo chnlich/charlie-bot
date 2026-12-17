@@ -35,14 +35,14 @@ A candidate becomes a row when the user:
 - approves a recommendation, under the approval rule below;
 - rejects a working result and states a preference.
 
-An approval is a short user message, such as 同意, 可以, LGTM or 按推荐来, that accepts what the agent
-proposed. A take-off and a go-ahead are approvals of a step. Each of the three yields one `choice` row
+An approval is a short user message, such as 同意, 可以, LGTM or go with the recommendation, that accepts what the
+agent proposed. A take-off and a go-ahead are approvals of a step. Each of the three yields one `choice` row
 for each fork that the reply, or the page the reply links, laid out when all of these hold:
 - the fork names two or more options;
 - the reply or the page recommends one of them;
 - the user's words answer that fork, in one of these forms:
   - they name the fork, by its number or by its content;
-  - they cover the forks together ("都没问题", "按推荐来", "其余都ok");
+  - they cover the forks together ("都没问题", "go with the recommendation", "其余都ok");
   - they approve a reply whose question to the user was that fork.
 
 The row's `options` are the fork's named options, and `recommended` and `chosen` are the recommendation.

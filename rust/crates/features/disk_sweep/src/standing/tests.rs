@@ -690,7 +690,7 @@ fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_roll
   };
 
   assert_eq!(RELEASE_LOG_KEEP_NEWEST, 5);
-  let selections = select_for_release(&request).unwrap();
+  let selections = select_for_release(&request).unwrap().classes;
   assert_eq!(
     candidate_paths(&selections, ClassName::ReleaseLogs),
     vec![logs.join("sha-old-stamp")]
@@ -763,7 +763,7 @@ fn release_retention_allows_protected_home_for_canonical_logs_in_select_and_appl
   let fixture = release_retention_fixture();
   let request = fixture.request(fixture.logs.clone(), vec![fixture.home.clone()]);
 
-  let selections = select_for_release(&request).unwrap();
+  let selections = select_for_release(&request).unwrap().classes;
   let mut candidates = candidate_paths(&selections, ClassName::ReleaseLogs);
   candidates.sort();
   assert_eq!(candidates, vec![fixture.logs.join("expired-1"), fixture.logs.join("expired-2")]);
@@ -788,7 +788,7 @@ fn release_retention_allows_protected_home_for_canonical_logs_in_select_and_appl
 fn release_retention_keeps_explicit_log_paths_protected_in_select_and_apply() {
   let fixture = release_retention_fixture();
   let unprotected = fixture.request(fixture.logs.clone(), Vec::new());
-  let selections = select_for_release(&unprotected).unwrap();
+  let selections = select_for_release(&unprotected).unwrap().classes;
   let protected_paths =
     [fixture.home.join("logs"), fixture.logs.clone(), fixture.logs.join("expired-1")];
 
@@ -825,7 +825,7 @@ fn release_retention_keeps_home_protected_for_noncanonical_log_roots() {
   }
 
   let unprotected = fixture.request(log_root.clone(), Vec::new());
-  let selections = select_for_release(&unprotected).unwrap();
+  let selections = select_for_release(&unprotected).unwrap().classes;
   assert_eq!(
     candidate_paths(&selections, ClassName::ReleaseLogs),
     vec![log_root.join("expired-1")]
@@ -841,6 +841,92 @@ fn release_retention_keeps_home_protected_for_noncanonical_log_roots() {
     "{:?}",
     outcome.stopped
   );
+}
+
+#[test]
+fn release_retention_removes_expired_logs_past_the_real_process_table() {
+  let fixture = release_retention_fixture();
+  // This process holds one expired log open, so the real process table names it as in use.
+  let held_log = fixture.logs.join("expired-1");
+  let _open = fs::File::open(held_log.join("inner").join("file")).unwrap();
+  let request = RetentionRequest {
+    proc_root: Path::new("/proc"),
+    ..fixture.request(fixture.logs.clone(), Vec::new())
+  };
+
+  let selection = select_for_release(&request).unwrap();
+  assert_eq!(
+    candidate_paths(&selection.classes, ClassName::ReleaseLogs),
+    vec![fixture.logs.join("expired-2")]
+  );
+  let in_use: Vec<PathBuf> = selection
+    .classes
+    .iter()
+    .flat_map(|class| class.in_use.iter().map(|candidate| candidate.path.clone()))
+    .collect();
+  assert_eq!(in_use, vec![held_log.clone()]);
+
+  let outcome = apply_for_release(&selection.classes, &request).unwrap();
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(fixture.logs.join("expired-2"), PathResult::Deleted)]
+  );
+  assert!(!fixture.logs.join("expired-2").exists(), "the unheld expired log is removed");
+  assert!(held_log.is_dir(), "the expired log a live process holds stays");
+  for kept in
+    ["new-1", "new-2", "new-3", "new-4", "new-5", "sha-current-stamp", "sha-rollback-stamp"]
+  {
+    assert!(fixture.logs.join(kept).is_dir(), "{kept} stays");
+  }
+}
+
+#[test]
+fn release_retention_allows_a_withheld_process_and_removes_the_unheld_expired_logs() {
+  assert_ne!(current_uid(), 0, "a denied fd table needs a non-root test user");
+  let fixture = release_retention_fixture();
+  let held_log = fixture.logs.join("expired-1");
+  let _restore = withheld_process(&fixture.proc_root, "4242", &held_log);
+  let request = fixture.request(fixture.logs.clone(), Vec::new());
+
+  let selection = select_for_release(&request).unwrap();
+  let withheld = Unreadable::Withheld { comm: "sleep".to_string(), errno: "EACCES" };
+  assert_eq!(selection.unreadable, UnreadableProcesses::from([(4242, withheld)]));
+  assert_eq!(
+    candidate_paths(&selection.classes, ClassName::ReleaseLogs),
+    vec![fixture.logs.join("expired-2")]
+  );
+
+  let outcome = apply_for_release(&selection.classes, &request).unwrap();
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(outcome.unreadable, selection.unreadable);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(fixture.logs.join("expired-2"), PathResult::Deleted)]
+  );
+  assert!(!fixture.logs.join("expired-2").exists(), "the unheld expired log is removed");
+  assert!(held_log.is_dir(), "the log the withheld process names stays");
+}
+
+#[test]
+fn release_retention_stops_on_a_process_table_read_error_and_removes_nothing() {
+  let fixture = release_retention_fixture();
+  let selection = select_for_release(&fixture.request(fixture.logs.clone(), Vec::new())).unwrap();
+  let missing_proc = fixture._base.path().join("no-such-proc");
+  let request = RetentionRequest {
+    proc_root: &missing_proc,
+    ..fixture.request(fixture.logs.clone(), Vec::new())
+  };
+
+  let error = select_for_release(&request).unwrap_err();
+  assert!(format!("{error:#}").contains("reading process root"), "{error:#}");
+
+  let outcome = apply_for_release(&selection.classes, &request).unwrap();
+  assert!(outcome.stopped.is_some(), "a process table that cannot be read stops the run");
+  assert!(outcome.outcomes.iter().all(|result| result.result == PathResult::NotRun));
+  for expired in ["expired-1", "expired-2"] {
+    assert!(fixture.logs.join(expired).is_dir(), "{expired} stays");
+  }
 }
 
 /// Runs git in `dir` under a fixed identity, and fails the test when git fails.

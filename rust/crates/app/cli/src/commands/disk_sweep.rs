@@ -17,6 +17,7 @@ use charliebot_disk_sweep::release_retention::{RetentionRequest, apply_for_relea
 use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
 use charliebot_disk_sweep::standing::{host_services, list_lines};
 use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
+use charliebot_disk_sweep::{UnreadableProcesses, withheld_lines};
 use chrono::Utc;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use tokio::runtime::Builder;
@@ -38,7 +39,8 @@ enum DiskSweepVerb {
   /// then one `withheld` row per same-uid process the kernel withholds, with its pid, command name and errno.
   List,
   /// Select release log candidates through the standing `release_logs` class. With `--apply`, write the candidate
-  /// rows before removing them, then print each removal result.
+  /// rows before removing them, then print each removal result. On stderr: the ids of the processes the guard cannot
+  /// read, then one `withheld` row per same-uid process the kernel withholds; these do not fail the run.
   ReleaseLogs {
     #[arg(long)]
     apply: bool,
@@ -76,14 +78,20 @@ fn list(lazy_host: &LazyHost) -> Result<(), CliExit> {
     return Err(CliExit::error(format!("disk-sweep list stopped: {reason}")));
   }
   print!("{}", report.list_lines());
-  if !report.unreadable.is_empty() {
-    let ids: Vec<String> = report.unreadable.keys().map(u32::to_string).collect();
-    eprintln!("disk-sweep list: unreadable process ids: {}", ids.join(", "));
-  }
-  for line in report.withheld_lines() {
-    eprintln!("disk-sweep list: {line}");
-  }
+  report_unreadable("list", &report.unreadable);
   Ok(())
+}
+
+/// Writes the processes a run could not read to stderr: their ids, then one `withheld` row per same-uid process the
+/// kernel withheld. Stdout keeps only the verb's rows.
+fn report_unreadable(verb: &str, unreadable: &UnreadableProcesses) {
+  if !unreadable.is_empty() {
+    let ids: Vec<String> = unreadable.keys().map(u32::to_string).collect();
+    eprintln!("disk-sweep {verb}: unreadable process ids: {}", ids.join(", "));
+  }
+  for line in withheld_lines(unreadable) {
+    eprintln!("disk-sweep {verb}: {line}");
+  }
 }
 
 fn release_logs(lazy_host: &LazyHost, should_apply: bool) -> Result<(), CliExit> {
@@ -105,24 +113,29 @@ fn release_logs(lazy_host: &LazyHost, should_apply: bool) -> Result<(), CliExit>
     now: Utc::now(),
     proc_root: &proc_root,
   };
-  let selections =
+  let selection =
     select_for_release(&request).map_err(|error| CliExit::error(format!("disk-sweep release-logs: {error:#}")))?;
   let mut stdout = io::stdout().lock();
-  for line in list_lines(&selections) {
+  for line in list_lines(&selection.classes) {
     writeln!(stdout, "{line}").map_err(|error| CliExit::error(format!("writing release log candidates: {error}")))?;
   }
   stdout.flush().map_err(|error| CliExit::error(format!("flushing release log candidates: {error}")))?;
   if !should_apply {
+    report_unreadable("release-logs", &selection.unreadable);
     return Ok(());
   }
-  let outcome = apply_for_release(&selections, &request)
-    .map_err(|error| CliExit::error(format!("disk-sweep release-logs: {error:#}")))?;
+  let outcome = match apply_for_release(&selection.classes, &request) {
+    Ok(outcome) => outcome,
+    Err(error) => {
+      report_unreadable("release-logs", &selection.unreadable);
+      return Err(CliExit::error(format!("disk-sweep release-logs: {error:#}")));
+    }
+  };
+  let mut unreadable = selection.unreadable;
+  unreadable.extend(outcome.unreadable);
+  report_unreadable("release-logs", &unreadable);
   if let Some(reason) = outcome.stopped {
     return Err(CliExit::error(format!("disk-sweep release-logs stopped: {reason}")));
-  }
-  if !outcome.unreadable.is_empty() {
-    let ids: Vec<String> = outcome.unreadable.keys().map(u32::to_string).collect();
-    return Err(CliExit::error(format!("disk-sweep release-logs could not read process ids: {}", ids.join(", "))));
   }
   let mut failed = Vec::new();
   for item in outcome.outcomes {

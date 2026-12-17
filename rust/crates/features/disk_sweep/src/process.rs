@@ -24,6 +24,21 @@ pub enum Unreadable {
 /// The processes the guard cannot inspect, by pid.
 pub type UnreadableProcesses = BTreeMap<u32, Unreadable>;
 
+/// One `withheld` row per same-uid process the kernel's access check withheld: its pid, its command name and the errno
+/// of its first denial. Other users' processes are not named.
+pub fn withheld_lines(unreadable: &UnreadableProcesses) -> Vec<String> {
+  unreadable
+    .iter()
+    .filter_map(|(pid, reason)| match reason {
+      Unreadable::Withheld { comm, errno } => {
+        let comm = comm.replace(['\t', '\r', '\n'], " ");
+        Some(format!("withheld\t{pid}\t{comm}\t{errno}"))
+      }
+      Unreadable::OtherUser => None,
+    })
+    .collect()
+}
+
 /// Paths held by processes the guard can read, plus the processes it cannot inspect: other users' processes and
 /// same-uid processes whose links the kernel withholds. Any other read failure is fatal. Each process's reads run on
 /// the available cores, and every path is judged against the processes of this one read, so a candidate is in use

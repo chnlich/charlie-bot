@@ -87,7 +87,7 @@ pub(crate) async fn publish(
   // The branch goes to origin only at the head the review recorded: a commit, amend or rebase after the review
   // started needs a new independent review, so the head is compared here, right before the push.
   let head = land::head_sha(&ctx.worktree).await?;
-  crate::landing_caller::refuse_moved_review_head(review_start, &head)?;
+  crate::landing_caller::refuse_moved_review_head(review_start, &head, &ctx.session_dir)?;
   land::push_task_branch(ctx, &ctx.branch_name).await?;
   let record = LandingRecord {
     state: land::STATE_APPROVED_NOT_LANDED.to_string(),

@@ -593,7 +593,8 @@ async fn a_stale_tree_index_whose_inputs_hold_keeps_its_build() {
   let stale = store.tree_index().unwrap();
   assert!(Arc::ptr_eq(&first, &stale), "a read past the TTL serves the snapshot instead of walking the home");
 
-  // The home holds every input the build read, so the refresh renews the index's age and walks nothing.
+  // The home holds every input the build read. So the refresh compares its slice of inputs, finds none moved, and
+  // renews the index's age without a directory walk.
   for _ in 0..200 {
     if !store.tree_index_flight.in_flight() {
       break;
@@ -630,8 +631,8 @@ async fn a_sweep_compares_every_session_within_its_slice_count() {
   meta["name"] = Value::String("renamed by another process".to_string());
   fs::write(&path, serde_json::to_string(&meta).unwrap()).unwrap();
 
-  // Each of the sweep's renewals compares one slice and marks what moved. The last renewal marks the edit, and the
-  // read after it merges the mark.
+  // Each of the sweep's renewals compares one slice and merges the sessions that moved into the index it publishes.
+  // The last renewal merges the edit, and the read after it serves that index.
   for _ in 0..TREE_INDEX_SWEEP_SLICES {
     store.expire_tree_index_for_test();
     store.tree_index().unwrap();
@@ -663,8 +664,8 @@ async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
   assert_eq!(store.task_tree_index_build_count(), 1);
 
   store.enable_tree_index_background_refresh();
-  // Another process appended to the live log: the history identity the build read has moved, so the renewal marks the
-  // session for the next read to merge.
+  // Another process appended to the live log: the history identity the build read has moved, so the renewal merges the
+  // session into the index it publishes.
   let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&root.id)).unwrap();
   log.write_all(b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n").unwrap();
   drop(log);
@@ -698,7 +699,7 @@ async fn a_session_added_behind_the_build_merges_into_the_stale_index() {
   let builds = store.task_tree_index_build_count();
 
   // Another process creates a session directory the build never read. Its arrival moves the sessions directory's
-  // identity, so the renewal walks the names, finds the one the build lacks and marks it for the next read to merge.
+  // identity, so the renewal walks the names and merges the one the build lacks into the index it publishes.
   let other = make_store(home.path());
   let added = create_node(&other, "added-behind-the-build", None, TaskProfile::Manager).await;
   store.enable_tree_index_background_refresh();
@@ -731,7 +732,7 @@ async fn a_session_removed_behind_the_build_merges_out_of_the_stale_index() {
   let builds = store.task_tree_index_build_count();
 
   // Another process removes the child's session directory. Its departure moves the sessions directory's identity,
-  // so the renewal walks the names and marks the child the build still lists for the next read to merge.
+  // so the renewal walks the names and drops the child the build still lists from the index it publishes.
   fs::remove_dir_all(store.config().sessions_dir().join(&child.id)).unwrap();
   store.enable_tree_index_background_refresh();
   store.expire_tree_index_for_test();

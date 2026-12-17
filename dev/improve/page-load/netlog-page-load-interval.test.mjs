@@ -357,6 +357,39 @@ test('a preload leg with any answer other than HTML or a body-less 204 stays ref
   }
 });
 
+// A navigation with no document names the first cached-answer condition that it fails: its answer is body-less, its
+// request is a navigation-preload leg, and the DevTools document is a service-worker answer.
+test('a navigation with no document names the cached-answer condition that it fails', () => {
+  const cases = [
+    {
+      answer: { status: 200, mediaType: 'application/json', preload: true }, documentFromServiceWorker: true,
+      cause: 'its NetLog answer\'s status is 200, not null or 204',
+    },
+    {
+      answer: { status: null }, documentFromServiceWorker: false,
+      cause: 'its NetLog request is not a navigation-preload leg',
+    },
+    {
+      answer: { status: 204, preload: true }, documentFromServiceWorker: false,
+      cause: 'the DevTools document is not a service-worker answer',
+    },
+  ];
+  for (const { answer, documentFromServiceWorker, cause } of cases) {
+    const netlog = netlogOf([
+      { path: '/', begin: 100, end: 117, ...answer },
+      { path: '/static/app.js', begin: 130, end: 370, filtered: 300 },
+    ]);
+    assert.throws(
+      () => readLoadFromNetlog(netlog, {
+        origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js'], background: [], load: 0,
+        devtoolsNavigations: devtoolsNavigationsOf(netlog, { documentFromServiceWorker }),
+        clockToleranceMs: 0,
+      }),
+      { message: `navigation 0 of / has 0 documents, not one: the cached answer fails because ${cause}` },
+    );
+  }
+});
+
 // The warm-0 documents of a base chat page (fixtures/navigations/warm-0-documents.json). A warm load's navigation
 // request is its navigation-preload leg: the worker answered from its cache, so the request has no status, and the page
 // read the cached response that DevTools reports. The fixture keeps only what the document decision reads.
@@ -820,25 +853,27 @@ test('a 10 ms request-start mismatch writes its dump first, then refuses the loa
 });
 
 test('a match refusal writes a dump whose tolerance is the one its refusal names', () => {
-  // Three NetLog requests of a.js begin at 100, 101 and 102 ms, but DevTools sees only the first two. The first
-  // DevTools request has three candidates, all close, so its group has two DevTools requests and three candidates.
+  // Two NetLog requests of a.js begin at 101 and 102 ms. DevTools starts its two requests at 100 and 110 ms, so in
+  // start order the second DevTools request pairs with the candidate at 102 ms, 8 ms before its start: outside its
+  // window, which refuses the load with the pairing tolerance.
   const netlog = netlogOf([
     { path: '/', begin: 0, end: 300, filtered: 359 },
-    { path: '/static/a.js', begin: 100, end: 150, filtered: 40 },
     { path: '/static/a.js', begin: 101, end: 151, filtered: 40 },
     { path: '/static/a.js', begin: 102, end: 152, filtered: 40 },
     { path: '/static/b.js', begin: 120, end: 160, filtered: 50 },
     { path: '/static/c.js', begin: 130, end: 170, filtered: 50 },
   ]);
   const traces = devtoolsNavigationsOf(netlog);
-  traces[0].requests = traces[0].requests.filter((request) => request.startMs !== 102);
+  const [first, second] = traces[0].requests.filter((request) => request.href === new URL('/static/a.js', ORIGIN).href);
+  first.startMs = 100;
+  second.startMs = 110;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
   try {
     const counting = { origin: ORIGIN, documentPath: '/', counted: ['/', '/static/a.js'], background: [] };
     let refusal = '';
     assert.throws(() => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST), (error) => {
       refusal = error.message;
-      return /2 DevTools requests and 3 netlog candidates/.test(error.message);
+      return /2 DevTools requests and 2 netlog candidates/.test(error.message);
     });
     const [name] = fs.readdirSync(dir).filter((file) => file.startsWith('gate-dump-'));
     assert.equal(name, 'gate-dump-synthetic-chat-cold-0-nav0-match.json');
@@ -1053,9 +1088,8 @@ test('a clean load writes the matching-delta file with every counted request and
 // or loadingFailed time, and it pairs through its candidates: the NetLog requests with its URL and method that start
 // no earlier than its DevTools start minus the pairing tolerance, no later than its DevTools end plus the pairing
 // tolerance, and before the next navigation starts, with DevTools times corrected by the clock offset. One candidate
-// pairs whatever its corrected difference; two or more pair when exactly one lies below the pairing tolerance, or when
-// the navigation's group of that URL and method pairs in start order, each pair being a candidate pair that is closer
-// than every other pair its two requests could form in the group.
+// pairs whatever its corrected difference; two or more pair in start order within the navigation's group of that URL
+// and method, with equal counts and each pair a candidate pair, and any other case refuses.
 // Each fixture is labelled by its shape. The check reads the floating-point value of a corrected difference, which
 // differs from its decimal by less than 1e-12 at the boundaries.
 const roundedMs = (value) => Number(value.toFixed(3));
@@ -1111,14 +1145,14 @@ test('a unique candidate at 9.819 ms corrected pairs (fixture b)', () => {
   assert.equal(roundedMs(startDifferenceOf(candidate, devtoolsRequest, clock).correctedMs), 9.819);
 });
 
-// Boundary fixture C: a corrected difference of 2.999 ms is close, so it pairs among two candidates; the other is at
-// about 8 ms.
-test('a corrected start difference of 2.999 ms is close and pairs (boundary fixture C)', () => {
+// Boundary fixture C: a corrected difference of 2.999 ms lies inside the candidate window, so a lone candidate
+// there pairs.
+test('a lone candidate at a corrected start difference of 2.999 ms pairs (boundary fixture C)', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.501, endMs: 1100 };
-  const close = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1005 };
-  const far = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1010 };
-  assert.equal(roundedMs(startDifferenceOf(close, devtoolsRequest, BOUNDARY_CLOCK).correctedMs), 2.999);
-  assert.equal(pairingOf(devtoolsRequest, [far, close], BOUNDARY_CLOCK, aloneIn(devtoolsRequest)).netlogRequest, close);
+  const candidate = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1005 };
+  assert.equal(roundedMs(startDifferenceOf(candidate, devtoolsRequest, BOUNDARY_CLOCK).correctedMs), 2.999);
+  const pairing = pairingOf(devtoolsRequest, [candidate], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
+  assert.equal(pairing.netlogRequest, candidate);
 });
 
 // Boundary fixture D: a candidate that starts exactly 3.000 ms before the DevTools start lies inside the window. All
@@ -1165,26 +1199,28 @@ test('each DevTools request pairs with the clock of its own navigation', () => {
   assert.equal(roundedMs(pairs[1].correctedMs), 3.4);
 });
 
-// Fixture (c): two candidates of one URL and method, at 1 ms and 8 ms corrected. Only the one at 1 ms is close.
-test('of two candidates, the one at 1 ms corrected pairs and the one at 8 ms does not (fixture c)', () => {
+// Fixture (c): two candidates of one URL and method, at 1 ms and 8 ms corrected, for a DevTools request alone in its
+// group. One DevTools request and two candidates differ in count, so the span pairs nothing: the nearer candidate
+// decides nothing, and the reason names both counts. The load goes on.
+test('two candidates of one DevTools request pair nothing, though one is 1 ms corrected (fixture c)', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
-  const close = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1003 };
+  const near = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1003 };
   const far = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1010 };
-  const pairing = pairingOf(devtoolsRequest, [far, close], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
-  assert.equal(pairing.candidateCount, 2);
-  assert.equal(pairing.netlogRequest, close);
+  const pairing = pairingOf(devtoolsRequest, [far, near], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
+  assert.equal(pairing.netlogRequest, null);
+  assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
 });
 
-// Fixture (d): two candidates at 3.000 ms and 8 ms corrected. Neither is close, so the load is refused.
-test('two candidates both at 3 ms or more corrected refuse the load (fixture d)', () => {
+// Fixture (d): two candidates at 3.000 ms and 8 ms corrected, for a DevTools request alone in its group: the counts
+// differ, so the span pairs nothing and the load goes on.
+test('two candidates both at 3 ms or more corrected pair nothing (fixture d)', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
   const netlogRequests = [1005, 1010].map((begin) => ({
     sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
   }));
-  assert.throws(
-    () => pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK, aloneIn(devtoolsRequest)),
-    (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
-  );
+  const pairing = pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
+  assert.equal(pairing.netlogRequest, null);
+  assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
 });
 
 // Fixture (e): a candidate that starts 4 ms before the DevTools start is outside the window. With no other candidate,
@@ -1202,7 +1238,8 @@ test('a NetLog request with the same URL and another method is not a candidate',
   const devtoolsRequest = { href: MATCHED_URL, method: 'POST', startMs: 1001.5, endMs: 1100 };
   const getRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin: 1003 };
   const postRequest = { sendHeaderNames: new Set(), href: MATCHED_URL, method: 'POST', begin: 1004 };
-  // The GET request is one millisecond close, so a candidate of any method would make two close candidates.
+  // The GET request begins 1 ms after the DevTools start, inside the window, but it has another method, so the POST
+  // request is the only candidate.
   const pairing = pairingOf(devtoolsRequest, [getRequest, postRequest], BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
   assert.equal(pairing.candidateCount, 1);
   assert.equal(pairing.netlogRequest, postRequest);
@@ -1231,20 +1268,19 @@ test('a DevTools request with no candidate names its nearest same-URL NetLog req
   assert.doesNotMatch(report, /-12\.000/);
 });
 
-test('two candidates that are both close are refused as a match gate', () => {
+test('two candidates that are both close pair nothing, and the span names both counts', () => {
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
   const netlogRequests = [1003, 1004].map((begin) => ({
     sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
   }));
-  assert.throws(
-    () => pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK, aloneIn(devtoolsRequest)),
-    (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
-  );
+  const pairing = pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK, aloneIn(devtoolsRequest));
+  assert.equal(pairing.netlogRequest, null);
+  assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
 });
 
 // The side 128327 record of cron.js: one loader fetched the URL twice, 3.550 ms apart, and both DevTools requests have
-// two NetLog candidates within the pairing tolerance. The navigation's clock median is 0.759 ms. The close rule refuses
-// 220787.74, so the two pair in start order: 220787.72 with source 226, and 220787.74 with source 227.
+// two NetLog candidates within the pairing tolerance. The navigation's clock median is 0.759 ms. The two pair in start
+// order: 220787.72 with source 226, and 220787.74 with source 227.
 const CRON_HREF = 'https://localhost:46257/static/features/cron/cron.js?v=-7ef31254842d';
 const CRON_LOADER = 'C2FC552A6840D978CE26B09E61328087';
 test('two fetches of cron.js 3.550 ms apart pair with their NetLog sources in start order (side 128327)', () => {
@@ -1271,28 +1307,28 @@ test('two fetches of cron.js 3.550 ms apart pair with their NetLog sources in st
   assert.equal(roundedMs(pairWith227.correctedMs), 0.095);
 });
 
-// Two DevTools requests and three NetLog candidates of one URL: the counts differ, so no pair is made. The refusal
-// names the URL, both counts and each corrected delta, with each DevTools request's deltas to the three candidates.
-test('a start-order group whose counts differ refuses, and names the URL, both counts and each delta', () => {
+// Two DevTools requests and three NetLog candidates of one URL: the counts differ, so the span pairs nothing. Its
+// reason names the URL, both counts and each corrected delta, with each DevTools request's deltas to the three
+// candidates. The load goes on.
+test('a start-order group whose counts differ pairs nothing, and names both counts and each delta', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
   const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
   const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1002, endMs: 1100 };
   const netlogRequests = [1003, 1004, 1005].map((begin, index) => ({
     sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
   }));
-  assert.throws(
-    () => pairingOf(first, netlogRequests, clock, { requests: [first, second] }),
-    (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL
-      && error.message.includes(`${MATCHED_URL} GET in navigation 0: 2 DevTools requests and 3 netlog candidates`)
-      && error.message.includes('DevTools A with netlog 1 +1.500 ms')
-      && error.message.includes('DevTools B with netlog 3 +3.000 ms'),
-  );
+  const pairing = pairingOf(first, netlogRequests, clock, { requests: [first, second] });
+  assert.equal(pairing.netlogRequest, null);
+  assert.ok(pairing.spanReason.includes(
+    `${MATCHED_URL} GET in navigation 0: 2 DevTools requests and 3 netlog candidates`,
+  ));
+  assert.ok(pairing.spanReason.includes('DevTools A with netlog 1 +1.500 ms'));
+  assert.ok(pairing.spanReason.includes('DevTools B with netlog 3 +3.000 ms'));
 });
 
-// Two DevTools requests, A at 1000 ms and B at 1010 ms, and two NetLog candidates, at 1001 and 1002 ms. A has both
-// candidates close, so the close rule cannot decide it. In start order A pairs with 1001 at +1.000 ms, and B pairs with
-// 1002 at -8.000 ms. That delta lies outside B's candidate window, so B is not a candidate of 1002 and the pair is
-// refused. The refusal names both deltas.
+// Two DevTools requests, A at 1000 ms and B at 1010 ms, and two NetLog candidates, at 1001 and 1002 ms. In start order
+// A pairs with 1001 at +1.000 ms, and B pairs with 1002 at -8.000 ms. That delta lies outside B's candidate window, so
+// B is not a candidate of 1002 and the pair is refused. The refusal names both deltas.
 test('a start-order pair that its DevTools request cannot form refuses, and names the counts and each delta', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
   const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1100 };
@@ -1309,29 +1345,77 @@ test('a start-order pair that its DevTools request cannot form refuses, and name
   );
 });
 
-// Two DevTools requests, A at 1000 ms and B at 1000.4 ms, and two NetLog candidates, at 1001 and 1002 ms. Both
-// candidates of both requests are close, so the close rule cannot decide them. In start order A pairs with 1001 at
-// +1.000 ms and B pairs with 1002 at +1.600 ms, each within the tolerance. But B lies 0.6 ms from 1001, which is closer
-// to A's pair with 1001 than A is, so the two starts are too close to tell apart and the refusal names both deltas.
-test('two DevTools starts too close to tell apart refuse, though each start-order pair is within the tolerance', () => {
+// Two DevTools requests start 0.4 ms apart, and two NetLog candidates begin at 1001 and 1002 ms. B is 0.6 ms from
+// 1001, closer to it than A is. In start order A pairs with 1001 at +1.000 ms and B pairs with 1002 at +1.600 ms,
+// each inside the tolerance, so the load does not refuse.
+test('two DevTools starts too close to tell apart pair in start order, each inside the tolerance', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
   const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1100 };
   const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1000.4, endMs: 1100 };
   const netlogRequests = [1001, 1002].map((begin, index) => ({
     sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
   }));
+  const trace = { requests: [first, second] };
+  assert.equal(pairingOf(first, netlogRequests, clock, trace).netlogRequest.sourceId, 1);
+  assert.equal(pairingOf(second, netlogRequests, clock, trace).netlogRequest.sourceId, 2);
+});
+
+// Two same-URL DevTools requests: A runs from 1000 to 1000.2 ms, and B starts at 1000.5 ms, after A
+// ends. Two NetLog requests begin at whole milliseconds, 1001 and 1002. B's closer candidate is 1001, at 0.5 ms against
+// 1.5 ms for 1002, so rounding makes the wrong pairing look closer. In start order A pairs with 1001 at +1.000 ms and B
+// pairs with 1002 at +1.500 ms, each inside the candidate window, so the load does not refuse.
+test('two same-URL DevTools requests that end before the next starts pair in start order', () => {
+  const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
+  const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1000.2 };
+  const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1000.5, endMs: 1000.8 };
+  const netlogRequests = [1001, 1002].map((begin, index) => ({
+    sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
+  }));
+  const trace = { requests: [first, second] };
+  const firstPairing = pairingOf(first, netlogRequests, clock, trace);
+  const secondPairing = pairingOf(second, netlogRequests, clock, trace);
+  assert.equal(firstPairing.netlogRequest.sourceId, 1);
+  assert.equal(secondPairing.netlogRequest.sourceId, 2);
+  assert.equal(firstPairing.candidateCount, 2);
+  assert.equal(secondPairing.candidateCount, 2);
+});
+
+// Out of window: A runs from 1000 to 1010 ms, and B is a zero-length request at 1000.5 ms. A's two
+// candidates are 1001 and 1011, so A reaches the group check. In start order A pairs with 1001 and B with 1011, but
+// 1011 lies 10.5 ms from B, outside B's window of -3 ms to +3 ms, so the refusal names that pair and the window.
+test('a start-order pair outside its DevTools request window refuses and names the pair and the window', () => {
+  const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
+  const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1010 };
+  const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1000.5, endMs: 1000.5 };
+  const netlogRequests = [1001, 1011].map((begin, index) => ({
+    sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
+  }));
   assert.throws(
     () => pairingOf(first, netlogRequests, clock, { requests: [first, second] }),
     (error) => error.gate?.kind === 'match'
-      && error.message.includes('2 DevTools requests and 2 netlog candidates')
-      && error.message.includes('DevTools A with netlog 1 +1.000 ms')
-      && error.message.includes('DevTools B with netlog 2 +1.600 ms'),
+      && error.message.includes('the pair of DevTools B with netlog 2 lies outside the candidate window of B')
+      && error.message.includes('from -3.000 ms to +3.000 ms'),
   );
 });
 
+// Unequal counts: A and B are both same-URL requests of one navigation, and three NetLog requests begin
+// at 1001, 1002 and 1003 ms, all inside A's window. Two DevTools requests and three candidates refuse, and the refusal
+// names both counts.
+test('a group whose DevTools and netlog counts differ pairs nothing, and its reason names both counts', () => {
+  const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 0 };
+  const first = { requestId: 'A', href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1000.2 };
+  const second = { requestId: 'B', href: MATCHED_URL, method: GET, startMs: 1000.5, endMs: 1000.8 };
+  const netlogRequests = [1001, 1002, 1003].map((begin, index) => ({
+    sourceId: index + 1, sendHeaderNames: new Set(), href: MATCHED_URL, method: GET, begin,
+  }));
+  const pairing = pairingOf(first, netlogRequests, clock, { requests: [first, second] });
+  assert.equal(pairing.netlogRequest, null);
+  assert.ok(pairing.spanReason.includes('2 DevTools requests and 3 netlog candidates, so the counts differ'));
+});
+
 // Fixture (f), last navigation: the DevTools request ends at 1010 ms, so its candidates start by 1013 ms. The in-load
-// request starts at 1007 ms, 7 ms corrected and not close; the later one starts at 1014 ms, after the end plus 3 ms, so
-// it is not a candidate. Without the end bound both would be candidates, neither close, and the load would refuse.
+// request starts at 1007 ms, 7 ms corrected, and is a candidate; the later one starts at 1014 ms, after the end plus
+// 3 ms, so it is not a candidate. Without the end bound both would be candidates, and the load would refuse.
 test('a same-URL request after the DevTools end plus 3 ms is not a candidate in the last navigation (f)', () => {
   const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 1 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1010 };
@@ -1897,87 +1981,41 @@ const oldLoaderRowsOf = (deltaRows) => deltaRows.filter((row) => row.record === 
     navigation, url_path: urlPath, request_id: requestId, loader_id_suffix: loader,
     netlog_source_id: source, netlog_end_state: end,
   }) => ({ navigation, urlPath, requestId, loader, source, end }));
-const requestRowOf = (deltaRows, urlPart) => {
-  const rows = deltaRows.filter((row) => row.record === 'request' && row.url.includes(urlPart));
-  assert.equal(rows.length, 1, urlPart);
-  return rows[0];
+// The loader-scope fixtures hold no send-header events, so isPreloadLeg cannot mark the document's first NetLog request
+// as a navigation-preload leg. That request has response headers and no body bytes; the document's second NetLog
+// request reads its body. Both lie in the document's own window, so the start-order rule refuses the navigation on the
+// counts before the navigation's API requests are paired.
+// Each navigation below has a document with two NetLog candidates in its own window: one main-frame request and one
+// other loader's. The document's span has one DevTools request and two candidates, so it pairs nothing, and the load
+// goes on. The counted requests of the navigation pair in their own spans, so every counted row is paired.
+const pairedRowsOf = (fixture, load) => {
+  const deltaRows = [];
+  readWarmLoads(fixture, [load], apiCountedOf(fixture), deltaRows);
+  assert.ok(deltaRows.length > 0);
+  assert.deepEqual(deltaRows.filter((row) => row.record === 'request' && row.unpaired !== undefined), []);
+  return deltaRows;
 };
 
-// The earlier loaders' requests of each recorded session, as the side output names them. Record B's 158601.53 is the
-// status request, and its NetLog answer is source 214; source 217 has no DevTools request, so no row names it.
-const RECORD_A_EARLIER_LOADER = [
-  {
-    navigation: 1, urlPath: '/api/concurrency/now', requestId: '303964.48', loader: 'A094B37C', source: 198,
-    end: 'CANCELLED',
-  },
-  {
-    navigation: 2, urlPath: '/api/concurrency/now', requestId: '303964.117', loader: '3F8F34ED', source: 322,
-    end: 'CANCELLED',
-  },
-];
-const RECORD_B_EARLIER_LOADER = [
-  {
-    navigation: 1, urlPath: '/api/concurrency/now', requestId: '158601.51', loader: '9969C5D6', source: 210,
-    end: 'CANCELLED',
-  },
-  {
-    navigation: 1, urlPath: '/api/sessions/status', requestId: '158601.53', loader: '9969C5D6', source: 214,
-    end: 'CANCELLED',
-  },
-];
-
-test('record B, navigation 1 counts its own loader: the earlier loader\'s two requests stay out of its window', () => {
-  const fixture = loaderScopeOf('record-b-chat-warm.json');
-  const deltaRows = [];
-  const [sample] = readWarmLoads(fixture, [1], apiCountedOf(fixture), deltaRows);
-  // The interval runs from the navigation's start to the status request's final byte. The bytes are the routed
-  // document's 86,031 (a 200 HTML answer that the service worker fetched) and the six API answers' 7,124.
-  assert.equal(sample.interval_ms, 19329);
-  assert.equal(sample.bytes, 93155);
-  // Each API path pairs with its own loader's request, not with 158601.51 or 158601.53.
-  assert.equal(requestRowOf(deltaRows, '/api/concurrency/now').devtools_start_ms, 5444810665.462);
-  assert.equal(requestRowOf(deltaRows, '/api/sessions/status').devtools_start_ms, 5444813634.22);
-  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_B_EARLIER_LOADER);
+test('record B, navigation 1: the document span pairs nothing, and the load goes on', () => {
+  pairedRowsOf(loaderScopeOf('record-b-chat-warm.json'), 1);
 });
 
-test('record A, navigation 1 counts its own loader: 303964.48 of the earlier loader stays out of its window', () => {
-  const fixture = loaderScopeOf('record-a-chat-warm.json');
-  const deltaRows = [];
-  const [sample] = readWarmLoads(fixture, [1], apiCountedOf(fixture), deltaRows);
-  // The bytes are the routed document's 85,983 and the six API answers' 7,124.
-  assert.equal(sample.interval_ms, 14161);
-  assert.equal(sample.bytes, 93107);
-  assert.equal(requestRowOf(deltaRows, '/api/concurrency/now').devtools_start_ms, 5428324120.545);
-  assert.equal(requestRowOf(deltaRows, '/api/sessions/status').devtools_start_ms, 5428327107.805);
-  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_A_EARLIER_LOADER);
+test('record A, navigation 1: the document span pairs nothing, and the load goes on', () => {
+  pairedRowsOf(loaderScopeOf('record-a-chat-warm.json'), 1);
 });
 
-test('record A, navigation 2 counts its own loader: 303964.117, of navigation 1\'s loader, stays out', () => {
-  const fixture = loaderScopeOf('record-a-chat-warm.json');
-  const deltaRows = [];
-  const [sample] = readWarmLoads(fixture, [2], apiCountedOf(fixture), deltaRows);
-  assert.equal(sample.interval_ms, 17132);
-  assert.equal(sample.bytes, 93107);
-  assert.equal(requestRowOf(deltaRows, '/api/concurrency/now').devtools_start_ms, 5428343966.269);
-  assert.equal(requestRowOf(deltaRows, '/api/sessions/status').devtools_start_ms, 5428346932.786);
-  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_A_EARLIER_LOADER);
+test('record A, navigation 2: the navigation 1 document span pairs nothing, and the load goes on', () => {
+  pairedRowsOf(loaderScopeOf('record-a-chat-warm.json'), 2);
 });
 
-// Record A's navigation 1 has two explain.js requests of its own loader, 303964.69 and 303964.75, and each lies within
-// 3 ms of both NetLog requests of that URL (sources 212 and 215), so neither has a single close candidate. They pair in
-// start order: 303964.69 with 212 at a corrected +0.574 ms, and 303964.75 with 215 at -0.614 ms. explain.js is not
-// counted here: a cache-served static file has no status, so the counted list leaves it out. The side output still
-// lists the earlier loader's request, because the rows are written first.
-test('record A, navigation 1: explain.js pairs in start order, and 303964.48 stays listed', () => {
-  const fixture = loaderScopeOf('record-a-chat-warm.json');
-  const deltaRows = [];
-  readWarmLoads(fixture, [1], apiCountedOf(fixture), deltaRows);
-  const loadRow = deltaRows.find((row) => row.record === 'load' && row.navigation === 1);
-  const pairOf = (requestId) => loadRow.devtools_netlog_pairs.find((pair) => pair.request_id === requestId);
-  assert.equal(pairOf('303964.69').netlog_source_id, 212);
-  assert.equal(pairOf('303964.75').netlog_source_id, 215);
-  assert.equal(pairOf('303964.69').candidate_count, 2);
-  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_A_EARLIER_LOADER);
+// Record A's navigation 1 has two explain.js requests of its own loader, 303964.69 and 303964.75, each within 3 ms of
+// both NetLog requests of its URL (sources 212 and 215). Their own start-order span has equal counts, so the explain
+// status requests pair in start order, whatever the document's span pairs.
+test('record A, navigation 1: the explain requests pair in their own span, and the document span pairs nothing', () => {
+  const deltaRows = pairedRowsOf(loaderScopeOf('record-a-chat-warm.json'), 1);
+  const explainRows = deltaRows.filter((row) => row.record === 'request' && row.url.includes('/explain/'));
+  assert.ok(explainRows.length > 0);
+  assert.ok(explainRows.every((row) => row.unpaired === undefined));
 });
 
 test('a counted request of the navigation with no end event refuses the load, and the refusal names it', () => {

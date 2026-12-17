@@ -5,12 +5,12 @@
 //   F1: the recorded font case pairs with the attempt that carries the body; its abandoned attempt counts as one pair,
 //       and its bytes are wire bytes of the load. The base refuses this load with the cached-answer refusal.
 //   R1: no later attempt: the pairing keeps the abandoned attempt, and the load refuses.
-//   R2: two later attempts in the DevTools span: the pairing keeps the abandoned attempt, and the load refuses.
+//   R2: two later attempts in the DevTools span: the pairing keeps the abandoned attempt, and the load goes on.
 //   R3: a later attempt with another status: the pairing keeps the abandoned attempt, and the load refuses.
 //   C1: two DevTools fetches of one URL share one abandoned attempt and one later attempt: neither pairs with the
 //       later attempt, so the rule cannot pair two fetches of one URL with one attempt.
 //   C2: a fetch of the same URL from another loader whose span holds the later attempt blocks the pair, finished or
-//       not, so the rule cannot pair a fetch with an attempt that another loader's fetch may own.
+//       not, so the rule cannot pair a fetch with an attempt that another loader's fetch may own; the span goes on.
 //   C3: another loader's fetch of the same URL that ends before the later attempt does not block the pair.
 //
 // The recorded entries 175 and 176 of run f8-H-cold-0138 (fixtures/abandoned-attempt/font-case-unsent-error.json) carry
@@ -123,7 +123,7 @@ const readOf = (netlogRequests, devtoolsNavigations) => readLoadFromNetlog(netlo
 // The NetLog font requests of the fixture: the abandoned attempt A and the attempt B that carries the 200.
 const [ABANDONED, CARRIES_BODY] = fixture.netlogRequests.slice(1);
 
-test('F1: the recorded font case pairs with the attempt that carries the body, and counts the abandoned one', () => {
+test('F1: the font case pairs with the attempt that carries the body, and the abandoned one leaves the count', () => {
   const trace = traceOf();
   const { requests, clocks } = correlationOf(netlogRequestsOf(), [trace]);
   const font = trace.requests[1];
@@ -131,7 +131,7 @@ test('F1: the recorded font case pairs with the attempt that carries the body, a
   assert.equal(pairing.netlogRequest.begin, CARRIES_BODY.begin);
   assert.equal(pairing.netlogRequest.status, 200);
   assert.equal(pairing.abandonedAttempt.begin, ABANDONED.begin);
-  assert.equal(pairing.candidateCount, 2);
+  assert.equal(pairing.candidateCount, 1);
 
   const { sample, matches } = readOf(netlogRequestsOf(), [trace]);
   assert.equal(sample.abandoned_attempt_pairs, 1);
@@ -151,15 +151,26 @@ test('R1: with no later attempt the pairing keeps the abandoned attempt, and the
   assert.throws(() => readOf(netlogRequests, [trace]), (error) => error.gate?.kind === 'match');
 });
 
-test('R2: with two later attempts in the DevTools span, the abandoned attempt stays and the load refuses', () => {
+test('R2: with two later attempts in the DevTools span, the abandoned attempt stays and the load goes on', () => {
   const second = { ...CARRIES_BODY, begin: 1145, end: 1150.9 };
   const netlogRequests = netlogRequestsOf([ABANDONED, CARRIES_BODY, second]);
   const trace = traceOf();
   const { requests, clocks } = correlationOf(netlogRequests, [trace]);
+  // The abandoned attempt keeps the count, so one DevTools request faces three candidates and its span pairs nothing.
   const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
-  assert.equal(pairing.netlogRequest.begin, ABANDONED.begin);
-  assert.equal(pairing.abandonedAttempt, null);
-  assert.throws(() => readOf(netlogRequests, [trace]), (error) => error.gate?.kind === 'match');
+  assert.equal(pairing.netlogRequest, null);
+  assert.match(pairing.spanReason, /1 DevTools requests and 3 netlog candidates, so the counts differ/);
+
+  // The span's group keeps its bytes and times, and the span pairs no abandoned attempt, so the load does not refuse.
+  let read;
+  assert.doesNotThrow(() => {
+    read = readOf(netlogRequests, [trace]);
+  }, 'R2: the count-mismatch span does not refuse the load');
+  assert.equal(read.sample.abandoned_attempt_pairs, 0);
+  assert.equal(read.matches[1].match, 'netlog-only');
+  assert.equal(read.sample.bytes, fixture.netlogRequests[0].filtered + ABANDONED.filtered + CARRIES_BODY.filtered
+    + second.filtered);
+  assert.equal(read.sample.interval_ms, fixture.netlogRequests[0].end - fixture.netlogRequests[0].begin);
 });
 
 test('R3: a later attempt with another status keeps the abandoned attempt, and the load refuses', () => {
@@ -167,37 +178,52 @@ test('R3: a later attempt with another status keeps the abandoned attempt, and t
   const netlogRequests = netlogRequestsOf([ABANDONED, notFound]);
   const trace = traceOf();
   const { requests, clocks } = correlationOf(netlogRequests, [trace]);
+  // The later attempt does not carry the status, so the abandoned attempt keeps the count and its span pairs nothing.
   const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
-  assert.equal(pairing.netlogRequest.begin, ABANDONED.begin);
-  assert.equal(pairing.abandonedAttempt, null);
+  assert.equal(pairing.netlogRequest, null);
+  assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
   assert.throws(() => readOf(netlogRequests, [trace]), (error) => error.gate?.kind === 'match');
 });
 
-test('C1: two fetches of one URL that share one abandoned attempt never pair with it', () => {
+test('C1: two fetches of one URL that share one abandoned attempt pair in start order, and the load refuses', () => {
   const netlogRequests = netlogRequestsOf();
   const first = fontDevtoolsRequest('F1');
   const second = fontDevtoolsRequest('F2');
   const trace = traceOf([first, second]);
   const { requests, clocks } = correlationOf(netlogRequests, [trace]);
-  for (const devtoolsRequest of [first, second]) {
-    const pairing = pairingOf(devtoolsRequest, requests, clocks[0], trace);
-    assert.equal(pairing.netlogRequest.begin, ABANDONED.begin, `${devtoolsRequest.requestId} pairs with its attempt`);
-    assert.equal(pairing.abandonedAttempt, null);
-  }
+  // Each fetch reaches the abandoned attempt, so neither replaces it: the two candidates of each pair in start order.
+  const firstPairing = pairingOf(first, requests, clocks[0], trace);
+  assert.equal(firstPairing.netlogRequest.begin, ABANDONED.begin, 'F1 pairs with the first attempt in start order');
+  assert.equal(firstPairing.abandonedAttempt, null);
+  const secondPairing = pairingOf(second, requests, clocks[0], trace);
+  assert.equal(secondPairing.netlogRequest.begin, CARRIES_BODY.begin, 'F2 pairs with the second attempt');
+  assert.equal(secondPairing.abandonedAttempt, null);
   assert.throws(() => readOf(netlogRequests, [trace]), (error) => error.gate?.kind === 'match');
 });
 
-test('C2: another loader\'s fetch of the same URL whose span holds the later attempt blocks the pair', () => {
+test('C2: another loader\'s fetch of the same URL blocks the pair, and the span goes on without refusal', () => {
   // The other loader's fetch ends at 1160, or never ends; either way it can own the attempt that begins at 1140.31.
   for (const endMs of [1160, null]) {
     const netlogRequests = netlogRequestsOf();
     const other = fontDevtoolsRequest('O1', { loaderId: 'L0', startMs: 1130, endMs });
     const trace = traceOf([fontDevtoolsRequest(fixture.font.requestId), other]);
     const { requests, clocks } = correlationOf(netlogRequests, [trace]);
+    // The other loader's fetch blocks the replacement, so the abandoned attempt keeps the count and the span pairs
+    // nothing, and its reason names both counts.
     const pairing = pairingOf(trace.requests[1], requests, clocks[0], trace);
-    assert.equal(pairing.netlogRequest.begin, ABANDONED.begin, `end ${endMs}: pairs with the abandoned attempt`);
-    assert.equal(pairing.abandonedAttempt, null, `end ${endMs}: the later attempt is not paired`);
-    assert.throws(() => readOf(netlogRequests, [trace]), (error) => error.gate?.kind === 'match');
+    assert.equal(pairing.netlogRequest, null, `end ${endMs}: the other loader's fetch blocks the pair`);
+    assert.match(pairing.spanReason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
+    // The group total counts both candidates of the span: the attempt that the other loader's fetch may own, and the
+    // later attempt. That attempt carries no bytes, so the candidates themselves show that it is counted. The span
+    // pairs nothing, so the load does not refuse.
+    assert.deepEqual(candidatesOf(trace.requests[1], requests, clocks[0], trace).map((request) => request.begin),
+      [ABANDONED.begin, CARRIES_BODY.begin]);
+    let read;
+    assert.doesNotThrow(() => {
+      read = readOf(netlogRequests, [trace]);
+    }, `end ${endMs}: the count-mismatch span does not refuse the load`);
+    assert.equal(read.sample.abandoned_attempt_pairs, 0);
+    assert.equal(read.sample.bytes, fixture.netlogRequests[0].filtered + ABANDONED.filtered + CARRIES_BODY.filtered);
   }
 });
 
@@ -332,7 +358,7 @@ test('X1: entry 175 failed with net error -400 and never sent, so it is no candi
   const failed = requests.find((request) => request.sourceId === ENTRY_175.source_id);
   assert.equal(failed.netError, -400);
   assert.equal(failed.sent, false);
-  const candidates = candidatesOf(trace.requests[1], requests, clocks[0]);
+  const candidates = candidatesOf(trace.requests[1], requests, clocks[0], trace);
   assert.deepEqual(candidates.map((request) => request.sourceId), [ENTRY_176.source_id]);
 
   const read = unsentReadOf(netlog, trace);
@@ -361,7 +387,7 @@ test('X2: entry 176 was sent and answered, so it stays a candidate and pairs wit
   assert.equal(read.matches[1].candidate_count, 1);
 });
 
-test('X3: a request that sends and then fails stays a candidate', () => {
+test('X3: a request that sends and then fails leaves the count when entry 176 replaces it, and stays otherwise', () => {
   // Entry 175 with its request sent: the two send events come before its end, which keeps net error -400.
   const sentThenFailed = {
     ...ENTRY_175,
@@ -379,13 +405,18 @@ test('X3: a request that sends and then fails stays a candidate', () => {
   const failed = requests.find((request) => request.sourceId === 3);
   assert.equal(failed.netError, -400);
   assert.equal(failed.sent, true);
-  const candidates = candidatesOf(trace.requests[1], requests, clocks[0]);
-  assert.ok(candidates.some((request) => request.sourceId === 3));
+  const candidates = candidatesOf(trace.requests[1], requests, clocks[0], trace);
+  assert.deepEqual(candidates.map((request) => request.sourceId), [ENTRY_176.source_id]);
 
   const read = unsentReadOf(netlog, trace);
   assert.deepEqual(read.excluded, []);
-  // The sent request is the close candidate and an abandoned attempt, so the pairing moves on to the later attempt.
+  // The sent request is an abandoned attempt that entry 176 replaces, so the pairing takes entry 176.
   assert.equal(read.sample.abandoned_attempt_pairs, 1);
+
+  // With no later attempt, the sent request stays a candidate.
+  const alone = unsentCorrelationOf(recordedNetlogOf([DOCUMENT, fontRequest(sentThenFailed)]), trace);
+  const kept = candidatesOf(trace.requests[1], alone.requests, alone.clocks[0], trace);
+  assert.deepEqual(kept.map((request) => request.sourceId), [3]);
 });
 
 test('X4: a DevTools request with no candidate left refuses the load with the match gate', () => {
@@ -400,7 +431,7 @@ test('X4: a DevTools request with no candidate left refuses the load with the ma
 });
 
 // An attempt of the font's URL that ended with no status and no body, as the abandoned attempt of font-case.json did.
-// It begins 0.31 ms after the font's DevTools start, so it is the close candidate that the later attempt replaces.
+// It begins 0.31 ms after the font's DevTools start, so it is the candidate that the later attempt replaces.
 const ABANDONED_ENTRY = {
   source_id: 4, method: 'GET', url_path: unsent.fontPath, begin_ms: 1000.31, end_ms: 1000.9,
   events: [

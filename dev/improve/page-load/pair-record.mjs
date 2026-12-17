@@ -68,8 +68,9 @@ function devtoolsRequestOf(request, event) {
 }
 
 // The matching's answer for one DevTools request: its pair, or its unpaired reason. The matching raises a gate refusal
-// for a request it cannot pair (no end event, or candidates that no start-order pairing settles). The record keeps that
-// refusal's message as the reason and raises nothing, so it lists every request the matching saw.
+// for a request it cannot pair (no end event, or a start-order pair outside its window). The record keeps that
+// refusal's message as the reason and raises nothing, so it lists every request the matching saw. A start-order span
+// whose counts differ pairs nothing, and its reason names both counts.
 function matchOf(request, event, requests, clock, trace) {
   let match;
   try {
@@ -85,7 +86,7 @@ function matchOf(request, event, requests, clock, trace) {
       unpaired: {
         request_id: request.requestId,
         url: event === null ? null : event.url,
-        reason: missReportOf(request, requests, clock),
+        reason: match.spanReason ?? missReportOf(request, requests, clock),
       },
     };
   }

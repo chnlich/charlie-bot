@@ -12,7 +12,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, excludedRequestsOf } from './devtools-netlog-correlation.mjs';
+import {
+  candidatesOf, clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, excludedRequestsOf,
+} from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { verifyClockOffsets } from './pageloads.mjs';
 import { navigationRecordOf } from './pair-record.mjs';
@@ -21,6 +23,15 @@ import { median } from './statistics.mjs';
 const FIXTURES = fileURLToPath(new URL('./fixtures/pair-record/', import.meta.url));
 const CLOCK_FIXTURES = fileURLToPath(new URL('./fixtures/clock/', import.meta.url));
 const NAMES = ['0605Z-warm-0-nav1', '0605Z-repeat-9-nav1', '0317Z-repeat-3-nav1', '0317Z-repeat-6-nav1'];
+// Each navigation's document has one main-frame NetLog request and one other-loader request inside the same window
+// (NetLog names no loader). The two candidates against one DevTools request make the span's counts differ, so the span
+// pairs nothing; the group total counts both candidates, and the other-loader request is what moves it.
+const HELD_SPANS = {
+  '0605Z-warm-0-nav1': { oldPair: 193, otherLoader: 204 },
+  '0605Z-repeat-9-nav1': { oldPair: 195, otherLoader: 206 },
+  '0317Z-repeat-3-nav1': { oldPair: 193, otherLoader: 204 },
+  '0317Z-repeat-6-nav1': { oldPair: 193, otherLoader: 204 },
+};
 const WILL_BE_SENT = 'Network.requestWillBeSent';
 const LOADING_FINISHED = 'Network.loadingFinished';
 const TOLERANCE = 0.001;
@@ -123,7 +134,11 @@ for (const name of NAMES) {
   test(`${name}: the record holds the request list, the pairs and the gate values of its dump`, () => {
     const fixture = fixtureOf(name);
     const dump = fixture.gate_dump;
-    const { clock, record } = recordOf(fixture);
+    let built;
+    assert.doesNotThrow(() => {
+      built = recordOf(fixture);
+    }, `${name}: the navigation's record is built without a refusal`);
+    const { clock, record } = built;
 
     // The gate values: the clock median, its pair count and the document's pair, as the dump records them.
     assert.ok(Math.abs(clock.offsetMs - fixture.expected.median_offset_ms) <= TOLERANCE, `${name}: median`);
@@ -160,12 +175,20 @@ for (const name of NAMES) {
         `${name}: ${unpaired.request_id} has a reason`);
     }
 
-    // The document's pair agrees with the dump's document pair (the dump's request_pairs at the same NetLog source).
+    // The document's span has one DevTools request and two NetLog candidates, so it pairs nothing and its reason names
+    // both counts. The load goes on, and the span's candidates are the old pair and the other-loader request.
     const document = record.devtools_requests.find((request) => request.loader_id === request.request_id);
-    const documentPair = record.devtools_netlog_pairs.find((pair) => pair.request_id === document.request_id);
-    const dumpPair = dump.request_pairs.find((pair) => pair.netlog_source_id === documentPair.netlog_source_id);
-    assert.ok(dumpPair !== undefined, `${name}: the dump names the document's pair source`);
-    assert.ok(Math.abs(documentPair.raw_delta_ms - dumpPair.delta_ms) <= 1e-6, `${name}: document pair delta`);
+    assert.equal(record.devtools_netlog_pairs.find((pair) => pair.request_id === document.request_id), undefined,
+      `${name}: the document's span pairs nothing`);
+    const unpaired = record.unpaired_devtools_requests.find((request) => request.request_id === document.request_id);
+    assert.ok(unpaired !== undefined, `${name}: the document is listed as unpaired`);
+    assert.match(unpaired.reason, /1 DevTools requests and 2 netlog candidates, so the counts differ/);
+    const documentTrace = tracesOf(fixture)[fixture.navigation].requests
+      .find((request) => request.requestId === document.request_id);
+    const trace = tracesOf(fixture)[fixture.navigation];
+    const spanSources = candidatesOf(documentTrace, fixture.netlog.requests, clock, trace)
+      .map((request) => request.sourceId).sort((a, b) => a - b);
+    assert.deepEqual(spanSources, [HELD_SPANS[name].oldPair, HELD_SPANS[name].otherLoader], `${name}: the group total`);
 
     // The median pairs are the clock's inputs: their median is the clock's median, and the dump's pairs beyond 3 ms are
     // among them with the same raw deltas.

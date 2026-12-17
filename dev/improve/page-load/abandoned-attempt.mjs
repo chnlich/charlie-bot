@@ -38,7 +38,8 @@ export function isUnsentFailure(netlogRequest) {
 
 // The later attempt that a DevTools request pairs with in place of its abandoned attempt, or null when the rule
 // does not apply. `candidates` are the DevTools request's candidates under the candidate rule, which include the
-// abandoned attempt. `candidatesOf(devtoolsRequest, netlogRequests, clock)` is that rule, used for the claim check.
+// abandoned attempt. `windowCandidatesOf(devtoolsRequest, netlogRequests, clock)` (devtools-netlog-correlation.mjs)
+// is that rule, used for the claim check.
 // `toleranceMs` is the pairing tolerance of the correlation that calls this rule.
 export function laterAttemptOf({
   devtoolsRequest, abandoned, candidates, netlogRequests, clock, trace, candidatesOf, toleranceMs,

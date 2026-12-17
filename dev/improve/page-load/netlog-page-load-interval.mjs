@@ -11,11 +11,13 @@
 // shares the time they both cover, so concurrent requests never add up.
 
 import {
-  beginsBeforeNextNavigation, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref,
-  matchGateError, missReportOf, observedBy, pairingOf,
+  beginsBeforeNextNavigation, candidatesOf, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError,
+  isOwnLoader, isStatusHref, matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 import { isPreloadLeg, isServiceWorkerDocumentAnswer, USE_PRELOAD_LEG_EXCLUSION } from './pairing-rule.mjs';
-import { bodyBytesOf as bytesOf, isFailedRequest, isUnsentFailure } from './abandoned-attempt.mjs';
+import {
+  bodyBytesOf as bytesOf, isAbandonedAttempt, isFailedRequest, isUnsentFailure,
+} from './abandoned-attempt.mjs';
 import { headerNameOf, sendHeaderTypesOf } from './send-request-headers.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -118,6 +120,13 @@ const isHtmlAnswer = (request) => request.status === 200 && request.mediaType ==
 // The body-less answers: no response headers, or the 204 that the product gives a navigation preload.
 const PRELOAD_NO_CONTENT = 204;
 const isBodylessAnswer = (request) => request.status === null || request.status === PRELOAD_NO_CONTENT;
+// The first of the cached answer's three conditions that a navigation with no document fails, in navigationsOf's
+// order. When the first two hold, the cached answer fails on the third.
+function failedCachedConditionOf(navigation) {
+  if (!isBodylessAnswer(navigation)) return `its NetLog answer's status is ${navigation.status}, not null or 204`;
+  if (!isPreloadLeg(navigation)) return 'its NetLog request is not a navigation-preload leg';
+  return 'the DevTools document is not a service-worker answer';
+}
 
 function requestBelongsToNavigation(request, navigation, correlation) {
   const devtoolsRequests = devtoolsRequestsFor(request, correlation);
@@ -181,7 +190,9 @@ function navigationsOf(routed, documentPath, documentHref, correlation, clockTol
       }] : [];
     const found = [...documents, ...cachedDocuments];
     if (found.length !== 1) {
-      throw new Error(`navigation ${index} of ${documentPath} has ${found.length} documents, not one`);
+      const cause = found.length === 0
+        ? `: the cached answer fails because ${failedCachedConditionOf(navigation)}` : '';
+      throw new Error(`navigation ${index} of ${documentPath} has ${found.length} documents, not one${cause}`);
     }
     return { begin: navigation.begin, document: found[0], trace, loaderId: trace.loaderId, clock };
   });
@@ -223,8 +234,9 @@ function servedWithoutRequestDocumentOf(devtoolsDocument, offsetMs) {
 // name. A status request must pair with a NetLog request under the candidate rule (devtools-netlog-correlation.mjs).
 // A captured path absent from NetLog is accepted only when DevTools reports a finished Service Worker or Cache Storage
 // response, or a finished memory-cache hit (cachedRequestOf). Its network bytes are zero, and its begin and end are
-// DevTools' times under the navigation's clock offset. Other missing paths, unfinished requests, and answers other
-// than 200 or 304 are refused.
+// DevTools' times under the navigation's clock offset. A path whose DevTools span and NetLog candidates differ in
+// number is read as its span's group (countMismatchRequestOf), and the load goes on. Other missing paths, unfinished
+// requests, and answers other than 200 or 304 are refused.
 export function pageLoadFromNetlog(netlog, options) {
   return readLoadFromNetlog(netlog, options).sample;
 }
@@ -269,10 +281,11 @@ export function readLoadFromNetlog(netlog, {
     if (firstStatus === undefined) {
       throw new Error(`navigation ${load} of ${documentPath} has no status request from its main-frame loader`);
     }
-    const { netlogRequest: request } = pairingOf(firstStatus, requests, clock, trace);
+    const { netlogRequest: request, spanReason } = pairingOf(firstStatus, requests, clock, trace);
     if (request === null) {
       throw matchGateError(`navigation ${load} of ${documentPath} has no NetLog match for its first status request `
-        + `by URL, method and start time: ${missReportOf(firstStatus, requests, clock)}`, firstStatus.href);
+        + `by URL, method and start time: ${spanReason ?? missReportOf(firstStatus, requests, clock)}`,
+        firstStatus.href);
     }
     if (!inLoad(request) || !requestBelongsToNavigation(request, navigations[load], correlation)) {
       throw matchGateError(`navigation ${load} of ${documentPath} has a status request outside its navigation`,
@@ -303,9 +316,13 @@ export function readLoadFromNetlog(netlog, {
       return completedNetlogRequest(found, path, load, documentPath);
     }
     if (traceRequest !== undefined) {
-      const cached = cachedRequestOf(traceRequest, path, load, documentPath, clock.offsetMs);
-      cacheOnly.set(href, cached);
-      return cached;
+      // A span has NetLog candidates in the load, so a path with none keeps its cached-answer reading.
+      const spanReason = candidates.length === 0 ? null : pairingOf(traceRequest, requests, clock, trace).spanReason;
+      const read = spanReason === null
+        ? cachedRequestOf(traceRequest, path, load, documentPath, clock.offsetMs)
+        : countMismatchRequestOf(traceRequest, path, load, documentPath, { netlogRequests: requests, clock, trace });
+      cacheOnly.set(href, read);
+      return read;
     }
     const unobserved = candidates.find((request) => !observedBy(request, correlation));
     if (unobserved !== undefined) {
@@ -426,6 +443,34 @@ function completedNetlogRequest(request, path, load, documentPath) {
       + `${request.status ?? 'no status'}, not 200 or 304`);
   }
   return request;
+}
+
+// The group of a count-mismatch span, read as one request. The span's DevTools requests and NetLog candidates differ in
+// number, so the span pairs nothing (devtools-netlog-correlation.mjs), and the load goes on. The group is the
+// navigation's own-loader DevTools requests with the path's URL and method, with their NetLog candidates. The group's
+// bytes and its begin and end count. A candidate that never ends refuses the load as a broken log, and so does an
+// answer other than 200 or 304 from a candidate that is not an abandoned attempt (abandoned-attempt.mjs).
+function countMismatchRequestOf(devtoolsRequest, path, load, documentPath, { netlogRequests, clock, trace }) {
+  const group = trace.requests.filter((request) => isOwnLoader(request, trace)
+    && request.href === devtoolsRequest.href && request.method === devtoolsRequest.method);
+  const candidates = [...new Set(group.flatMap((request) => candidatesOf(request, netlogRequests, clock, trace)))];
+  for (const candidate of candidates) {
+    if (candidate.end === null) {
+      throw new Error(`navigation ${load} of ${documentPath}: the request for ${path} never ends in the netlog`);
+    }
+    if (!isAbandonedAttempt(candidate) && !OK_STATUSES.has(candidate.status)) {
+      throw matchGateError(`navigation ${load} of ${documentPath}: the count-mismatched request for ${path} has a `
+        + `candidate that answers ${candidate.status ?? 'no status'}, not 200 or 304`, devtoolsRequest.href);
+    }
+  }
+  return {
+    href: devtoolsRequest.href,
+    begin: Math.min(...candidates.map((request) => request.begin)),
+    end: Math.max(...candidates.map((request) => request.end)),
+    hasCoded: false,
+    codedBytes: 0,
+    filteredBytes: sumOf(candidates.map(bytesOf)),
+  };
 }
 
 // A request with no NetLog answer counts as cached when DevTools reports a finished Service Worker or Cache Storage

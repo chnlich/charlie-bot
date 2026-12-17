@@ -12,13 +12,13 @@
 // document that the service worker answered is accepted as a cached answer (pairing-rule.mjs). A DevTools request of
 // its navigation's own loader with no end event refuses the load; a request of another loader is excluded and never
 // pairs (isOwnLoader). One candidate pairs whatever its corrected difference.
-// Two or more candidates pair when exactly one of them has a corrected difference below the pairing tolerance. When
-// none or several are below it, the navigation's DevTools requests with the same URL and method pair with their NetLog
-// candidates in start order, if the counts are equal and each ordered pair is one of its DevTools request's candidates
-// and is closer than every other candidate pair that either of its two requests could form in the group; any other case
-// refuses the load. When the pairing's NetLog request is an abandoned attempt (no status, no body), the request
-// pairs with the one later attempt that carries its status instead (abandoned-attempt.mjs). A DevTools navigation with
-// no NetLog navigation is counted only when the caller sets
+// An abandoned attempt (no status, no body) leaves the candidates when one later attempt of its URL replaces it, so the
+// later attempt is the request's one candidate (abandoned-attempt.mjs). Two or more candidates pair in start order: the
+// navigation's DevTools requests with the same URL and method pair with their NetLog candidates in start order, if the
+// counts are equal and each ordered pair is one of its DevTools request's candidates. When the counts differ, that
+// span's requests get no pair and their reason names both counts; the load goes on. A pair outside its candidate
+// window refuses the load.
+// A DevTools navigation with no NetLog navigation is counted only when the caller sets
 // countServiceWorkerNavigations and the navigation is one the service worker served without a request
 // (served-without-request.mjs); any other count difference refuses the load.
 
@@ -40,7 +40,7 @@ export const CLOCK_PAIR_REPORT_MS = 3;
 // time by up to 1 ms.
 export const NETLOG_RESOLUTION_MS = 1;
 // The pairing tolerance: the clock tolerance plus the NetLog resolution. It sets how far a candidate may start before
-// the DevTools start and after the DevTools end, and the close candidate that pairs among several candidates.
+// the DevTools start and after the DevTools end.
 export const PAIRING_TOLERANCE_MS = DEVTOOLS_CLOCK_TOLERANCE_MS + NETLOG_RESOLUTION_MS;
 // Reports print each difference with this many decimal places: DevTools timestamps carry microseconds, so three places
 // show every digit a report can rely on.
@@ -231,13 +231,15 @@ export function beginsBeforeNextNavigation(netlogRequest, clock) {
 
 // The start difference of one NetLog request and one DevTools request of the same navigation, in ms. `clock` is that
 // navigation's clock, whose offset is the median of its raw deltas. The raw difference keeps the offset. The corrected
-// difference subtracts it, and the candidate window and the close candidate both use the corrected difference.
+// difference subtracts it, and the candidate window uses the corrected difference.
 export function startDifferenceOf(netlogRequest, devtoolsRequest, clock) {
   const rawMs = netlogRequest.begin - devtoolsRequest.startMs;
   return { rawMs, offsetMs: clock.offsetMs, correctedMs: rawMs - clock.offsetMs };
 }
 
-const isClose = (difference) => Math.abs(difference.correctedMs) < PAIRING_TOLERANCE_MS;
+// Whether a start difference lies within the pairing tolerance. Only the excluded-request rule
+// (nearestNetlogRequestOf) reads it: a pairing takes its candidates whatever their corrected difference.
+const isWithinTolerance = (difference) => Math.abs(difference.correctedMs) < PAIRING_TOLERANCE_MS;
 
 // The end of a DevTools request on the NetLog clock: its loadingFinished or loadingFailed time, corrected by its
 // navigation's clock offset. A request with no end event refuses the load, and the refusal names the request.
@@ -249,12 +251,12 @@ function netlogEndOf(devtoolsRequest, clock) {
   return devtoolsRequest.endMs + clock.offsetMs;
 }
 
-// The candidates of a DevTools request: the NetLog requests with its URL and its method whose first event starts no
-// earlier than its DevTools start minus the pairing tolerance, starts before the next navigation starts, and starts no
-// later than its DevTools end plus the pairing tolerance. A navigation-preload leg is never a candidate
+// The window candidates of a DevTools request: the NetLog requests with its URL and its method whose first event starts
+// no earlier than its DevTools start minus the pairing tolerance, starts before the next navigation starts, and starts
+// no later than its DevTools end plus the pairing tolerance. A navigation-preload leg is never a candidate
 // (pairing-rule.mjs), and neither is a failed request that never sent its request (isUnsentFailure). `clock` is the
 // DevTools request's navigation clock.
-export function candidatesOf(devtoolsRequest, netlogRequests, clock) {
+function windowCandidatesOf(devtoolsRequest, netlogRequests, clock) {
   const latestBegin = netlogEndOf(devtoolsRequest, clock) + PAIRING_TOLERANCE_MS;
   return netlogRequests.filter((request) => request.href === devtoolsRequest.href
     && request.method === devtoolsRequest.method
@@ -265,25 +267,49 @@ export function candidatesOf(devtoolsRequest, netlogRequests, clock) {
     && startDifferenceOf(request, devtoolsRequest, clock).correctedMs >= -PAIRING_TOLERANCE_MS);
 }
 
-// The pairing of a DevTools request: the NetLog request it pairs with, or null when it has no candidate, and the number
-// of its candidates. A zero-candidate request that the service worker answered is accepted as a cached answer: it has
-// `cachedAnswer: true` and no NetLog request (pairing-rule.mjs). `trace` is the DevTools trace of the request's
-// navigation, which gives the start-order pairing its group when the close rule cannot decide the request.
-// When the chosen request is an abandoned attempt, the pairing takes the later attempt that laterAttemptOf finds, and
-// `abandonedAttempt` names the attempt it replaces; otherwise `abandonedAttempt` is null.
-export function pairingOf(devtoolsRequest, netlogRequests, clock, trace) {
-  const candidates = candidatesOf(devtoolsRequest, netlogRequests, clock);
-  const pairing = candidatePairingOf(devtoolsRequest, netlogRequests, candidates, clock, trace);
-  const chosen = pairing.netlogRequest;
-  const later = chosen !== null && isAbandonedAttempt(chosen) ? laterAttemptOf({
-    devtoolsRequest, abandoned: chosen, candidates, netlogRequests, clock, trace, candidatesOf,
-    toleranceMs: PAIRING_TOLERANCE_MS,
-  }) : null;
-  if (later === null) return { ...pairing, abandonedAttempt: null };
-  return { ...pairing, netlogRequest: later, abandonedAttempt: chosen };
+// The abandoned attempts among the window candidates that a later attempt replaces, as `{ abandoned, later }` pairs.
+// laterAttemptOf takes the window candidates as its candidates and the window candidates as its claim check, so the
+// claim check never applies the replacement itself.
+function replacementsOf(devtoolsRequest, netlogRequests, clock, trace) {
+  const windowed = windowCandidatesOf(devtoolsRequest, netlogRequests, clock);
+  return windowed.filter(isAbandonedAttempt).flatMap((abandoned) => {
+    const later = laterAttemptOf({
+      devtoolsRequest, abandoned, candidates: windowed, netlogRequests, clock, trace,
+      candidatesOf: windowCandidatesOf, toleranceMs: PAIRING_TOLERANCE_MS,
+    });
+    return later === null ? [] : [{ abandoned, later }];
+  });
 }
 
-// The pairing of a DevTools request by the candidate rule alone, over its candidates.
+// The candidates of a DevTools request: its window candidates, without an abandoned attempt that a later attempt
+// replaces, so the replacing attempt is the one candidate of that fetch. `trace` is the DevTools trace of the request's
+// navigation.
+export function candidatesOf(devtoolsRequest, netlogRequests, clock, trace) {
+  const replaced = replacementsOf(devtoolsRequest, netlogRequests, clock, trace).map(({ abandoned }) => abandoned);
+  return windowCandidatesOf(devtoolsRequest, netlogRequests, clock)
+    .filter((request) => !replaced.includes(request));
+}
+
+// The pairing of a DevTools request: the NetLog request it pairs with, or null when it has no candidate, and the number
+// of its candidates. `spanReason` is the reason its start-order span pairs nothing, when the span's counts differ, and
+// null otherwise. A zero-candidate request that the service worker answered is accepted as a cached answer: it has
+// `cachedAnswer: true` and no NetLog request (pairing-rule.mjs). `trace` is the DevTools trace of the request's
+// navigation, which gives the start-order pairing its group when the request has two or more candidates.
+// When the chosen NetLog request replaces an abandoned attempt, `abandonedAttempt` names that attempt; otherwise it is
+// null.
+export function pairingOf(devtoolsRequest, netlogRequests, clock, trace) {
+  const candidates = candidatesOf(devtoolsRequest, netlogRequests, clock, trace);
+  const pairing = candidatePairingOf(devtoolsRequest, netlogRequests, candidates, clock, trace);
+  const replacement = replacementsOf(devtoolsRequest, netlogRequests, clock, trace)
+    .find(({ later }) => later === pairing.netlogRequest);
+  return {
+    spanReason: null,
+    ...pairing,
+    abandonedAttempt: replacement === undefined ? null : replacement.abandoned,
+  };
+}
+
+// The pairing of a DevTools request by its candidates: none, one, or two or more, which pair in start order.
 function candidatePairingOf(devtoolsRequest, netlogRequests, candidates, clock, trace) {
   if (candidates.length === 0) {
     if (isServiceWorkerDocumentAnswer(devtoolsRequest, trace)) {
@@ -294,30 +320,28 @@ function candidatePairingOf(devtoolsRequest, netlogRequests, candidates, clock, 
   if (candidates.length === 1) {
     return { netlogRequest: candidates[0], candidateCount: 1 };
   }
-  const close = candidates.filter((request) => isClose(startDifferenceOf(request, devtoolsRequest, clock)));
-  if (close.length === 1) {
-    return { netlogRequest: close[0], candidateCount: candidates.length };
-  }
-  return {
-    netlogRequest: orderedPairOf(devtoolsRequest, netlogRequests, clock, trace),
-    candidateCount: candidates.length,
-  };
+  const span = orderedPairOf(devtoolsRequest, netlogRequests, clock, trace);
+  return { netlogRequest: span.netlogRequest, candidateCount: candidates.length, spanReason: span.spanReason };
 }
 
 const signedMs = (value) => `${value >= 0 ? '+' : ''}${value.toFixed(REPORT_DECIMALS)} ms`;
 
-// The NetLog request that a DevTools request pairs with in start order, for a request whose candidates the close rule
-// cannot decide. The group is the navigation's own-loader DevTools requests with the request's URL and method, and the
-// NetLog candidates of that group. With equal counts, the k-th DevTools request in start order pairs with the k-th
-// candidate in start order, and each such pair must be closer than every other pair that its two requests could form
-// in the group (isClosestPairOf). Any other case refuses the load, and the refusal names the URL, both counts and each
-// corrected delta.
+// The NetLog request that a DevTools request pairs with in start order, for a request with two or more candidates.
+// The group is the navigation's own-loader DevTools requests with the request's URL and method, and the NetLog
+// candidates of that group. The group's DevTools requests sort by start (equal starts keep the trace's event order),
+// and its candidates sort by begin (equal begins by source id). With equal counts, the k-th DevTools request pairs
+// with the k-th candidate, and each such pair must be a candidate pair of its DevTools request, so the candidate
+// window bounds it. The candidates of the group include a NetLog request of another loader that lies in the window,
+// because NetLog names no loader. When the counts differ, the span pairs nothing: the result's `spanReason` names the
+// URL, both counts and each corrected delta, and the result's `netlogRequest` is null. A pair outside its window
+// refuses the load; the refusal names the URL and the counts, each corrected delta, and the window of the pair.
+// Returns { netlogRequest, spanReason }.
 function orderedPairOf(devtoolsRequest, netlogRequests, clock, trace) {
   const group = trace.requests.filter((request) => isOwnLoader(request, trace)
     && request.href === devtoolsRequest.href && request.method === devtoolsRequest.method);
   const sent = [...group].sort((a, b) => a.startMs - b.startMs);
-  const netlog = [...new Set(group.flatMap((request) => candidatesOf(request, netlogRequests, clock)))]
-    .sort((a, b) => a.begin - b.begin);
+  const netlog = [...new Set(group.flatMap((request) => candidatesOf(request, netlogRequests, clock, trace)))]
+    .sort((a, b) => a.begin - b.begin || a.sourceId - b.sourceId);
   const where = `${devtoolsRequest.href} ${devtoolsRequest.method} in navigation ${clock.navigation}: `
     + `${sent.length} DevTools requests and ${netlog.length} netlog candidates`;
   const tolerance = `The pairing tolerance is ${PAIRING_TOLERANCE_MS} ms.`;
@@ -325,37 +349,26 @@ function orderedPairOf(devtoolsRequest, netlogRequests, clock, trace) {
     + signedMs(startDifferenceOf(netlogRequest, request, clock).correctedMs);
   if (sent.length !== netlog.length) {
     const deltas = sent.flatMap((request) => netlog.map((netlogRequest) => deltaOf(request, netlogRequest)));
-    throw matchGateError(`${where}, so the counts differ and no pair is made. Corrected deltas: ${deltas.join('; ')}. `
-      + tolerance, devtoolsRequest.href);
+    return {
+      netlogRequest: null,
+      spanReason: `${where}, so the counts differ and the span pairs nothing. Corrected deltas: ${deltas.join('; ')}. `
+        + tolerance,
+    };
   }
   const pairs = sent.map((request, index) => ({ request, netlogRequest: netlog[index] }));
-  const isClosest = ({ request, netlogRequest }) =>
-    isClosestPairOf(request, netlogRequest, group, netlogRequests, clock);
-  if (!pairs.every(isClosest)) {
+  const outside = pairs.filter(({ request, netlogRequest }) => (
+    !candidatesOf(request, netlogRequests, clock, trace).includes(netlogRequest)
+  ));
+  if (outside.length > 0) {
+    const named = outside.map(({ request, netlogRequest }) => `the pair of DevTools ${request.requestId} with netlog `
+      + `${netlogRequest.sourceId} lies outside the candidate window of ${request.requestId}, which runs from `
+      + `${signedMs(-PAIRING_TOLERANCE_MS)} to ${signedMs(request.endMs - request.startMs + PAIRING_TOLERANCE_MS)} `
+      + 'of corrected start difference');
     const deltas = pairs.map(({ request, netlogRequest }) => deltaOf(request, netlogRequest));
-    throw matchGateError(`${where}, and in start order a pair is not closer than every other pair its two requests `
-      + `could form. Corrected deltas in start order: ${deltas.join('; ')}.`, devtoolsRequest.href);
+    throw matchGateError(`${where}, and in start order ${named.join('; ')}. `
+      + `Corrected deltas in start order: ${deltas.join('; ')}. ${tolerance}`, devtoolsRequest.href);
   }
-  return pairs.find(({ request }) => request === devtoolsRequest).netlogRequest;
-}
-
-// Whether an ordered pair is closer than every other pair that either of its two requests could form in the group. The
-// pair must itself be a candidate pair, so the candidate window still bounds it. The rivals are the other candidates of
-// the DevTools request and the other group requests that have the NetLog request as a candidate. Ties are not closer,
-// so they refuse.
-function isClosestPairOf(request, netlogRequest, group, netlogRequests, clock) {
-  const candidates = candidatesOf(request, netlogRequests, clock);
-  if (!candidates.includes(netlogRequest)) return false;
-  const sizeOf = (devtoolsRequest, candidate) =>
-    Math.abs(startDifferenceOf(candidate, devtoolsRequest, clock).correctedMs);
-  const own = sizeOf(request, netlogRequest);
-  const sharers = group.filter((other) => other !== request
-    && candidatesOf(other, netlogRequests, clock).includes(netlogRequest));
-  const rivals = [
-    ...candidates.filter((candidate) => candidate !== netlogRequest).map((candidate) => [request, candidate]),
-    ...sharers.map((other) => [other, netlogRequest]),
-  ];
-  return rivals.every(([devtoolsRequest, candidate]) => sizeOf(devtoolsRequest, candidate) > own);
+  return { netlogRequest: pairs.find(({ request }) => request === devtoolsRequest).netlogRequest, spanReason: null };
 }
 
 // The report for a DevTools request with no candidate: "absent" when no NetLog request has its URL and method;
@@ -419,7 +432,7 @@ export function nearestNetlogRequestOf(devtoolsRequest, netlogRequests, clock) {
     if (request.href !== devtoolsRequest.href || request.method !== devtoolsRequest.method) continue;
     if (!beginsBeforeNextNavigation(request, clock)) continue;
     const difference = startDifferenceOf(request, devtoolsRequest, clock);
-    if (!isClose(difference)) continue;
+    if (!isWithinTolerance(difference)) continue;
     if (nearest === null || Math.abs(difference.correctedMs) < Math.abs(nearest.difference.correctedMs)) {
       nearest = { request, difference };
     }

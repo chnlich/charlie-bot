@@ -231,7 +231,8 @@ function readTestcases(file, runner) {
     throw new Error(`JUnit report ${file} is not a complete <testsuites> document`);
   }
   const testcases = [];
-  const re = /<testcase\b((?:"[^"]*"|'[^']*'|[^>])*)(\/>|>([\s\S]*?)<\/testcase\s*>)/g;
+  // Attributes stop before the `/` of a self-closing `/>`, so that testcase is not joined to the next one.
+  const re = /<testcase\b((?:"[^"]*"|'[^']*'|[^>"'/]|\/(?!>))*)(\/>|>([\s\S]*?)<\/testcase\s*>)/g;
   let match;
   while ((match = re.exec(xml)) !== null) {
     const attrs = attributes(match[1]);

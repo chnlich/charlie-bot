@@ -235,23 +235,53 @@ condition refuses the navigation's repetition, with the numbers that failed. The
 measures it again within the bounds in the Measures section; a refusal past those bounds stops the side by name.
 
 A candidate's corrected difference is its NetLog begin minus its DevTools start, minus the navigation's clock offset, in
-ms. A candidate is close when the absolute value of its corrected difference is below the pairing tolerance. A DevTools
-request pairs by its number of candidates:
+ms. A DevTools request pairs by its number of candidates:
 
 - no candidate: it has no pair;
 - one candidate: it pairs with that candidate, whatever its corrected difference;
-- two or more candidates, and exactly one of them is close: it pairs with the close candidate (the close rule);
-- two or more candidates, and none or several of them are close: the start-order rule decides its pair.
+- two or more candidates: the start-order rule decides its pair.
 
 The start-order rule uses the group: the navigation's main-frame loader requests with the same URL and method as the
-DevTools request, including that request. The group's DevTools requests are in start order (by DevTools start), and the
-group's candidates are the union of each member's candidates, in start order (by NetLog begin). When the DevTools count
-and the candidate count are equal, the k-th DevTools request pairs with the k-th candidate, and each such pair must be
-closer than every other pair that either of its two requests could form in the group: the pair is one of its DevTools
-request's candidates, and its absolute corrected difference is smaller than the absolute corrected difference of every
-other candidate pair that either request could form (a tie refuses). Unequal counts, or a pair that is not the closest
-of its requests' pairs, refuse the load at the match gate; the refusal names the URL, both counts and each corrected
-difference.
+DevTools request, including that request. The group's DevTools requests are in start order (by DevTools start; equal
+starts keep the trace's event order), and the group's candidates are the union of each member's candidates, in start
+order (by NetLog begin; equal begins by source id). When the DevTools count and the candidate count are equal, the k-th
+DevTools request pairs with the k-th candidate, and each such pair must be one of its DevTools request's candidates, so
+the candidate window bounds it. Unequal counts make the span pair nothing: none of its DevTools requests gets a pair,
+the span's reason names the URL, both counts and each corrected difference, and the load goes on. The span's byte total
+and interval times still count. A pair that is not a candidate pair refuses the load at the match gate; the refusal
+names the URL and both counts with each corrected difference, and a pair outside the candidate window is named with
+that window.
+
+The candidates of the group include a NetLog request of another loader that lies in the window, because NetLog names no
+loader. Such a request is part of the group total, so it moves the total when it lies in a span. Rows measured under the
+close rule had a different group total: do not compare them with this definition.
+
+The held cases of the pair-record fixtures (captures 20261205T0317Z and 20261205T0605Z) have these group totals. The old
+total is the origin/main candidate group (`candidatesOf` with the window rule); the new total is the branch group
+(`candidatesOf` with the abandoned-attempt rule). Both are taken on the same NetLog requests and DevTools trace, by a
+read-only unit-level node replay on host3 with no window, bench lock, server or browser. The fixtures keep no byte
+field, so no byte total is computed. The signed move is the new total minus the old total: it is exactly 0 when both
+groups have the same members, whatever their bytes. In all four cases the members are the same, so each move is 0.
+
+| Case | Old group | New group | Old total | New total | Move (bytes) | Explaining request |
+|---|---|---|---|---|---|---|
+| 0605Z-warm-0-nav1 | 193, 204 | 193, 204 | not computed | not computed | 0 | none |
+| 0605Z-repeat-9-nav1 | 195, 206 | 195, 206 | not computed | not computed | 0 | none |
+| 0317Z-repeat-3-nav1 | 193, 204 | 193, 204 | not computed | not computed | 0 | none |
+| 0317Z-repeat-6-nav1 | 193, 204 | 193, 204 | not computed | not computed | 0 | none |
+
+Group cells list NetLog source ids. The other-loader requests lie in each span (NetLog requestType `other`, GET `/`):
+204 in three cases and 206 in 0605Z-repeat-9-nav1. Both groups include them, so they count in both totals and explain
+no move. The document's pair does change in all four cases: under the old rule it is the group's first request (193 or
+195); under the new rule the span pairs nothing, with the reason `1 DevTools requests and 2 netlog candidates, so the
+counts differ`. That change removes the document's pair without changing the group. The bytes that the pair carried are
+not computed.
+
+A navigation whose document has one DevTools request of its URL but two NetLog candidates pairs nothing, and its
+unpaired reason reads `<document URL> GET in navigation 1: 1 DevTools requests and 2 netlog candidates, so the counts
+differ`. The second candidate is another loader's request in the document's window. The loader-scope tests in
+`netlog-page-load-interval.test.mjs` place a second NetLog request of the document's URL in the document's own window,
+and they assert that span reason; the load goes on.
 
 An abandoned attempt is a NetLog request that ended with no status and no body bytes. When the pairing above picks one
 for a DevTools request, the DevTools request pairs with a later NetLog request instead, if all of these hold:
@@ -270,8 +300,9 @@ match gate: no later attempt, two or more later attempts, a different status, or
 tolerances do not change. The rule is `dev/improve/page-load/abandoned-attempt.mjs`.
 
 Why one URL has two NetLog attempts, in the recorded font case (aa-B1 cold load 0, a Fira Code woff2): both attempts
-are candidates, because both begin before the DevTools end, but only the first is within the 3 ms tolerance, so the
-close rule picks it. The first begins 0.31 ms after the DevTools start. Its events are the request's begin, a
+are candidates, because both begin before the DevTools end. The first is an abandoned attempt, and the second, which has
+a status, replaces it: the first leaves the count, so the second is the only candidate and pairs with the DevTools
+request. The first begins 0.31 ms after the DevTools start. Its events are the request's begin, a
 URL_REQUEST_START_JOB begin, an HTTP_CACHE_OPEN_OR_CREATE_ENTRY that ends with net error -2, and URL_REQUEST_START_JOB
 and REQUEST_ALIVE that end with net error -400. It has no HTTP transaction, no response headers and no body. The second
 begins 140.31 ms after the DevTools start, outside the tolerance. Its events are a cache entry created,

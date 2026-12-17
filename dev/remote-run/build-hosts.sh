@@ -172,7 +172,8 @@ remote_run_room_mode() {
 remote_run_room_step() {
   local host=$1 floor=$2 mode status=0
   mode=$(remote_run_room_mode "$host")
-  remote_run_make_room "$host" "$mode" "$floor" "$REMOTE_RUN_TREE_NAME" || status=$?
+  remote_run_make_room "$host" "$mode" "$floor" "$REMOTE_RUN_TREE_NAME" "$REMOTE_RUN_COMMAND_ROOM_BUDGET_SECS" \
+    || status=$?
   if (( status == 0 )); then
     return 0
   fi
@@ -334,11 +335,12 @@ remote_run_pick_host() {
   exit "$REMOTE_RUN_SKIP_STATUS"
 }
 
-# Ends a sweep run: exits 0 when every listed host was swept, and otherwise prints the skipped hosts and exits with
-# their status, so a host that did not answer leaves the run failed and named.
+# Ends a sweep run with the sweep's status when every listed host was swept. Otherwise it prints the skipped hosts and
+# exits with their status, so a host that did not answer leaves the run failed and named.
 remote_run_exit_after_sweep() {
+  local sweep_status=$1
   if (( ${#REMOTE_RUN_SKIPPED[@]} == 0 )); then
-    exit 0
+    exit "$sweep_status"
   fi
   remote_run_report_skipped 'the sweep skipped build hosts'
   exit "$REMOTE_RUN_SKIP_STATUS"

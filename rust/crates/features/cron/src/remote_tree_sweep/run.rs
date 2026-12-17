@@ -18,19 +18,28 @@ use tokio::process::Command;
 const RUNNER: &str = "dev/remote-run/run.sh";
 /// How many of the last stderr lines a failed sweep reports.
 const STDERR_TAIL_LINES: usize = 5;
+/// The environment variable that gives run.sh the sweep's time budget, in whole seconds, counted from the start of its
+/// tree part.
+const SWEEP_BUDGET_ENV: &str = "REMOTE_RUN_SWEEP_BUDGET_SECS";
+/// The part of the cap that the budget leaves out: the checks before the budget starts, and the last removal, which may
+/// run past the budget.
+const BUDGET_MARGIN: Duration = Duration::from_secs(30);
 
 /// Runs `run.sh --sweep` in `repo_root` with `CHARLIEBOT_HOME` set to `charliebot_home`, and returns its stdout summary
-/// with the time it took. A non-zero exit is an error with the exit status and the last stderr lines. A run still going
-/// at `cap` is killed with its whole process group, and that is an error too.
+/// with the time it took. The sweep gets the cap less `BUDGET_MARGIN` as its budget, so it stops its own work in time.
+/// A non-zero exit is an error with the exit status and the last stderr lines. A run still going at `cap` is killed
+/// with its whole process group, and that is an error too.
 ///
 /// The group matters because run.sh starts ssh processes of its own: killing only run.sh would leave them connected.
 /// The connectivity check runs under `timeout`, which puts it in a group of its own, so that check ends at its own limit.
 pub(crate) async fn run_sweep(repo_root: &Path, charliebot_home: &Path, cap: Duration) -> anyhow::Result<String> {
   let started = Instant::now();
+  let budget = cap.checked_sub(BUDGET_MARGIN).context("the sweep cap is shorter than its budget margin")?;
   let mut child = Command::new(repo_root.join(RUNNER))
     .arg("--sweep")
     .current_dir(repo_root)
     .env(CHARLIEBOT_HOME_ENV, charliebot_home)
+    .env(SWEEP_BUDGET_ENV, budget.as_secs().to_string())
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -134,15 +143,32 @@ mod tests {
   #[tokio::test]
   async fn a_clean_sweep_returns_its_summary_and_runs_with_the_server_home() {
     let root = checkout_with_runner(
-      "#!/usr/bin/env bash\nprintf '%s' \"$CHARLIEBOT_HOME\" > home.txt\necho 'sweep: removed 1 trees, kept 2 trees'\n",
+      "#!/usr/bin/env bash\nprintf '%s' \"$CHARLIEBOT_HOME\" > home.txt\necho 'sweep: removed 1 trees, kept 2 trees, \
+       not reached 0 trees, room: none, cut short: no'\n",
     );
     let home = root.path().join("profile-home");
 
     let summary = run_sweep(root.path(), &home, Duration::from_secs(60)).await.expect("the sweep succeeds");
 
-    assert!(summary.starts_with("sweep: removed 1 trees, kept 2 trees in "), "{summary}");
+    assert!(
+      summary.starts_with("sweep: removed 1 trees, kept 2 trees, not reached 0 trees, room: none, cut short: no in "),
+      "{summary}"
+    );
     let recorded = fs::read_to_string(root.path().join("home.txt")).expect("the stub recorded its home");
     assert_eq!(recorded, home.display().to_string());
+  }
+
+  #[tokio::test]
+  async fn the_sweep_gets_the_cap_less_the_margin_as_its_budget() {
+    let root = checkout_with_runner(
+      "#!/usr/bin/env bash\nprintf '%s' \"$REMOTE_RUN_SWEEP_BUDGET_SECS\" > budget.txt\necho 'sweep: removed 0 trees, \
+       kept 0 trees, not reached 0 trees, room: none, cut short: no'\n",
+    );
+
+    run_sweep(root.path(), root.path(), Duration::from_secs(600)).await.expect("the sweep succeeds");
+
+    let recorded = fs::read_to_string(root.path().join("budget.txt")).expect("the stub recorded its budget");
+    assert_eq!(recorded, "570");
   }
 
   #[tokio::test]

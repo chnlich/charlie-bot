@@ -169,6 +169,9 @@ pub(crate) struct FakeState {
   origin: Mutex<Option<String>>,
   files_issued: AtomicUsize,
   files_refused: AtomicBool,
+  share_refused: AtomicBool,
+  delete_refused: AtomicBool,
+  rejected_post_keys: Mutex<HashSet<String>>,
   uploads: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
@@ -200,6 +203,7 @@ impl FakeApi {
       .route("/api/apps.connections.open", post(open_connection))
       .route("/api/auth.test", post(auth_test))
       .route("/api/chat.postMessage", post(post_message))
+      .route("/api/chat.delete", post(delete_message))
       .route("/api/reactions.add", post(reaction))
       .route("/api/reactions.remove", post(reaction))
       .route("/api/conversations.replies", get(thread_replies))
@@ -289,6 +293,13 @@ impl FakeApi {
     self.state.replies_error_on_call.store(0, Ordering::SeqCst);
   }
 
+  /// Makes the `call`th `conversations.replies` request of the fake's life answer `error`; the others read the thread.
+  pub(crate) fn set_replies_error_on_call(&self, call: usize, error: Value) {
+    *self.state.replies_error.lock().expect("the replies error slot is never poisoned") =
+      Some(error);
+    self.state.replies_error_on_call.store(call, Ordering::SeqCst);
+  }
+
   pub(crate) fn calls(&self) -> Vec<(String, String, Value)> {
     self.state.calls.lock().expect("the fake call log is never poisoned").clone()
   }
@@ -296,6 +307,31 @@ impl FakeApi {
   /// Makes every file call answer `missing_scope`, as a bot token without `files:write` does.
   pub(crate) fn set_files_missing_scope(&self) {
     self.state.files_refused.store(true, Ordering::SeqCst);
+  }
+
+  /// Makes `files.completeUploadExternal` answer `not_in_channel`, so the pictures are not shared into the thread.
+  pub(crate) fn set_share_refused(&self, refused: bool) {
+    self.state.share_refused.store(refused, Ordering::SeqCst);
+  }
+
+  /// Makes `chat.delete` answer `cant_delete_message`, so a posted text stays in the thread.
+  pub(crate) fn set_delete_refused(&self) {
+    self.state.delete_refused.store(true, Ordering::SeqCst);
+  }
+
+  /// Makes `chat.postMessage` refuse the post with this key: the refused post reaches the thread in no form.
+  pub(crate) fn reject_post_key(&self, post_key: &str) {
+    self
+      .state
+      .rejected_post_keys
+      .lock()
+      .expect("the rejected post keys are never poisoned")
+      .insert(post_key.to_string());
+  }
+
+  /// The messages the fake thread holds, in the order Slack lists them.
+  pub(crate) fn thread(&self) -> Vec<Value> {
+    self.state.thread_messages.lock().expect("the fake thread is never poisoned").clone()
   }
 
   /// The bytes each upload POST carried, by file id, in upload order.
@@ -404,6 +440,9 @@ async fn complete_upload(
   if let Some(refusal) = state.files_refusal(&headers) {
     return refusal;
   }
+  if state.share_refused.load(Ordering::SeqCst) {
+    return Json(json!({"ok": false, "error": "not_in_channel"})).into_response();
+  }
   let files: Vec<Value> = serde_json::from_str::<Vec<Value>>(&form["files"])
     .expect("the files field is a JSON array")
     .iter()
@@ -412,7 +451,35 @@ async fn complete_upload(
       json!({"id": id, "permalink": format!("https://files.example.test/{id}")})
     })
     .collect();
+  // A shared file is a file message the bot posts in the thread. It carries no metadata, so no post key marks it.
+  let mut thread = state.thread_messages.lock().expect("the fake thread is never poisoned");
+  let ts = format!("1700000001.{:06}", thread.len() + 1);
+  thread.push(json!({
+    "ts": ts,
+    "user": "U_BOT",
+    "bot_id": "B_BOT",
+    "subtype": "file_share",
+    "text": "",
+    "files": files,
+  }));
+  drop(thread);
   Json(json!({"ok": true, "files": files})).into_response()
+}
+
+/// `chat.delete` removes the message at `ts` from the fake thread. It answers `message_not_found` for a ts the thread
+/// does not hold.
+async fn delete_message(State(state): State<Arc<FakeState>>, Json(body): Json<Value>) -> Response {
+  state.record("POST", "/api/chat.delete", body.clone());
+  if state.delete_refused.load(Ordering::SeqCst) {
+    return Json(json!({"ok": false, "error": "cant_delete_message"})).into_response();
+  }
+  let mut thread = state.thread_messages.lock().expect("the fake thread is never poisoned");
+  let before = thread.len();
+  thread.retain(|message| message["ts"] != body["ts"]);
+  if thread.len() == before {
+    return Json(json!({"ok": false, "error": "message_not_found"})).into_response();
+  }
+  Json(json!({"ok": true, "channel": body["channel"], "ts": body["ts"]})).into_response()
 }
 
 async fn open_connection(State(state): State<Arc<FakeState>>) -> Response {
@@ -445,6 +512,18 @@ async fn post_message(State(state): State<Arc<FakeState>>, Json(body): Json<Valu
   state.record("POST", "/api/chat.postMessage", body.clone());
   state.posts.lock().expect("the fake post log is never poisoned").push(body.clone());
   let key = body.pointer("/metadata/event_payload/key").and_then(Value::as_str).unwrap_or_default();
+  if state
+    .rejected_post_keys
+    .lock()
+    .expect("the rejected post keys are never poisoned")
+    .contains(key)
+  {
+    return (
+      StatusCode::INTERNAL_SERVER_ERROR,
+      Json(json!({"ok": false, "error": "synthetic refusal"})),
+    )
+      .into_response();
+  }
   let ts = format!(
     "1700000000.{:06}",
     state.posts.lock().expect("the fake post log is never poisoned").len()

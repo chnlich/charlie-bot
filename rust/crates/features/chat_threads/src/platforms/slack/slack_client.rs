@@ -30,6 +30,7 @@ const OCTET_STREAM: &str = "application/octet-stream";
 // method reaches the call, the call's error text and the allow-list together.
 pub(crate) const AUTH_TEST: &str = "auth.test";
 pub(crate) const APPS_CONNECTIONS_OPEN: &str = "apps.connections.open";
+pub(crate) const CHAT_DELETE: &str = "chat.delete";
 pub(crate) const CHAT_POST_MESSAGE: &str = "chat.postMessage";
 pub(crate) const CONVERSATIONS_HISTORY: &str = "conversations.history";
 pub(crate) const CONVERSATIONS_INFO: &str = "conversations.info";
@@ -139,6 +140,14 @@ impl SlackClient {
     });
     let response = self.json_request(CHAT_POST_MESSAGE, &self.bot_token, body)?.send().await?;
     checked_payload(response, CHAT_POST_MESSAGE).await
+  }
+
+  /// Deletes one of the bot's own messages in `channel`, by its timestamp. Slack refuses a delete of another author's
+  /// message.
+  pub(crate) async fn delete_message(&self, channel: &str, ts: &str) -> Result<Value> {
+    let body = json!({(CHANNEL): channel, "ts": ts});
+    let response = self.json_request(CHAT_DELETE, &self.bot_token, body)?.send().await?;
+    checked_payload(response, CHAT_DELETE).await
   }
 
   /// The message timestamp, from a POST of one bot DM.

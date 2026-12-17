@@ -125,39 +125,39 @@ impl ThreadAdapter for SlackThreadAdapter {
       let identity = client.bot_identity().await?;
       let thread = match messages {
         Some(messages) => messages.to_vec(),
-        None => client
-          .get_thread_replies(
-            object_text(address, "channel_id"),
-            object_text(address, STORED_THREAD_TS),
-          )
-          .await?
-          .into_iter()
-          .map(|message| -> Result<ThreadMessage> {
-            Ok(ThreadMessage {
-              id: message
-                .get("ts")
-                .and_then(Value::as_str)
-                .context("Slack thread message has no ts")?
-                .to_string(),
-              user: message.get(USER).and_then(Value::as_str).map(str::to_string),
-              text: message.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
-              created_at: None,
-              metadata: message.get("metadata").cloned(),
-              bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
-            })
-          })
-          .collect::<Result<Vec<_>>>()?,
+        None => thread_messages_of(
+          client
+            .get_thread_replies(
+              object_text(address, "channel_id"),
+              object_text(address, STORED_THREAD_TS),
+            )
+            .await?,
+        )?,
       };
-      Ok(thread.iter().any(|message| {
-        let is_own = is_bot_message(identity, message);
-        let metadata = message.metadata.as_ref();
-        let payload = metadata.and_then(|metadata| metadata.get("event_payload"));
-        is_own
-          && metadata.and_then(|metadata| metadata.get("event_type")).and_then(Value::as_str)
-            == Some("charliebot_post")
-          && payload.and_then(|payload| payload.get("key")).and_then(Value::as_str)
-            == Some(post_key)
-      }))
+      Ok(thread.iter().any(|message| is_own_keyed_post(identity, message, post_key)))
+    })
+  }
+
+  fn retract_post<'a>(
+    &'a self,
+    address: &'a Value,
+    post_key: &'a str,
+  ) -> BoxFuture<'a, Result<()>> {
+    Box::pin(async move {
+      let client = self.client()?;
+      let identity = client.bot_identity().await?;
+      let channel = object_text(address, "channel_id");
+      let thread = thread_messages_of(
+        client.get_thread_replies(channel, object_text(address, STORED_THREAD_TS)).await?,
+      )?;
+      for message in thread.iter().filter(|message| is_own_keyed_post(identity, message, post_key))
+      {
+        client
+          .delete_message(channel, &message.id)
+          .await
+          .with_context(|| format!("message {} could not be deleted", message.id))?;
+      }
+      Ok(())
     })
   }
 
@@ -334,7 +334,7 @@ impl ThreadAdapter for SlackThreadAdapter {
         .map_err(|error| {
           ThreadReplyError::refused(
             StatusCode::BAD_GATEWAY,
-            format!("the reply text was posted, but its pictures were not shared into the thread: {error:#}"),
+            format!("its pictures did not share into the thread: {error:#}"),
           )
         })
     })
@@ -364,6 +364,38 @@ fn object_text<'a>(object: &'a Value, field: &str) -> &'a str {
     .get(field)
     .and_then(Value::as_str)
     .unwrap_or_else(|| panic!("Slack thread data has no string {field}"))
+}
+
+/// The thread messages of a `conversations.replies` listing, in the order Slack returns them.
+fn thread_messages_of(messages: Vec<Value>) -> Result<Vec<ThreadMessage>> {
+  messages
+    .into_iter()
+    .map(|message| -> Result<ThreadMessage> {
+      Ok(ThreadMessage {
+        id: message
+          .get("ts")
+          .and_then(Value::as_str)
+          .context("Slack thread message has no ts")?
+          .to_string(),
+        user: message.get(USER).and_then(Value::as_str).map(str::to_string),
+        text: message.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
+        created_at: None,
+        metadata: message.get("metadata").cloned(),
+        bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
+      })
+    })
+    .collect()
+}
+
+/// Whether `message` is this bot's post under `post_key`: a message of the bot's identity that carries the session's
+/// post mark with that key.
+fn is_own_keyed_post(identity: &Value, message: &ThreadMessage, post_key: &str) -> bool {
+  let metadata = message.metadata.as_ref();
+  let payload = metadata.and_then(|metadata| metadata.get("event_payload"));
+  is_bot_message(identity, message)
+    && metadata.and_then(|metadata| metadata.get("event_type")).and_then(Value::as_str)
+      == Some("charliebot_post")
+    && payload.and_then(|payload| payload.get("key")).and_then(Value::as_str) == Some(post_key)
 }
 
 /// Whether `message` is the bot's own, by the bot's user id or bot id in `identity` (the `auth.test` answer).

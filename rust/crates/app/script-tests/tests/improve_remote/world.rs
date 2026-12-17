@@ -1003,6 +1003,7 @@ impl World {
       "side-env.sh",
       "round-cargo.sh",
       "inflight-files.sh",
+      "inflight-owners.sh",
       "github-repo.sh",
       "clone-check.sh",
       "profile-home.sh",
@@ -1880,10 +1881,22 @@ impl World {
 
   /// A git command in `cwd` with the fixture identity, for building remote clones.
   pub fn git(&self, cwd: &Path, args: &[&str]) -> String {
-    let extra: Env =
-      IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
+    git(&self.sandbox, &identity(), cwd, args)
+  }
+
+  /// A git command in `cwd` with the fixture identity and both commit dates set to `when`, a git date such as
+  /// `@1700000000 +0000`.
+  pub fn git_dated(&self, cwd: &Path, args: &[&str], when: &str) -> String {
+    let mut extra = identity();
+    extra.insert("GIT_AUTHOR_DATE".to_string(), when.to_string());
+    extra.insert("GIT_COMMITTER_DATE".to_string(), when.to_string());
     git(&self.sandbox, &extra, cwd, args)
   }
+}
+
+/// The fixture identity as the environment of a git command.
+fn identity() -> Env {
+  IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect()
 }
 
 impl Default for World {

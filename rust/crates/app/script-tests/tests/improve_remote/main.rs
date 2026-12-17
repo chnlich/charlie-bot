@@ -5605,6 +5605,10 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
       &harness::repo_root().join("dev/improve/inflight-files.sh"),
       &launch.join("inflight-files.sh"),
     );
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/inflight-owners.sh"),
+      &launch.join("inflight-owners.sh"),
+    );
     fs::write(launch.join("args"), "").expect("the launch arguments");
     write_member_credential(&launch, &[("ANTHROPIC_AUTH_TOKEN", GATEWAY_TOKEN)]);
     fs::write(launch.join("env"), "").expect("the launch environment");
@@ -6091,7 +6095,7 @@ fn a_stale_worktree_branch_is_not_local_only_when_origin_contains_its_commit() {
 
 /// One landed branch with dirty, staged and untracked paths, as a task worktree can hold after its commits land.
 fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
-  let checkout = world.sandbox.root().join(name);
+  let checkout = fixture_checkout(world, name);
   world.git(
     &world.repo,
     &[
@@ -6118,9 +6122,19 @@ fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> std::pat
   checkout
 }
 
-/// One unlanded branch with both a committed path and a dirty path.
-fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
-  let checkout = world.sandbox.root().join(name);
+/// The checkout of a fixture branch named `name`. The prefix makes the directory name the server gives a task's
+/// worktree, so a `task-<seconds>-<tag>` name is a worktree that a run record with a `<tag>` run id can name.
+fn fixture_checkout(world: &World, name: &str) -> std::path::PathBuf {
+  world.sandbox.root().join(format!("charliebot-{name}"))
+}
+
+/// One unlanded branch with one committed path, committed at `when`, and nothing uncommitted.
+fn committed_worktree_at(
+  world: &World,
+  name: &str,
+  when: std::time::SystemTime,
+) -> std::path::PathBuf {
+  let checkout = fixture_checkout(world, name);
   world.git(
     &world.repo,
     &[
@@ -6134,9 +6148,26 @@ fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> std::p
   );
   fs::write(checkout.join("topic.md"), "topic\n").expect("the topic's file");
   world.git(&checkout, &["add", "-A"]);
-  world.git(&checkout, &["commit", "-q", "-m", &format!("synthetic {name} topic")]);
+  world.git_dated(
+    &checkout,
+    &["commit", "-q", "-m", &format!("synthetic {name} topic")],
+    &git_date(when),
+  );
+  checkout
+}
+
+/// One unlanded branch with both a committed path and a dirty path.
+fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
+  let checkout = committed_worktree_at(world, name, days_ago(0));
   fs::write(checkout.join("dirty.md"), "uncommitted\n").expect("the uncommitted change");
   checkout
+}
+
+/// A git date for `when`, in the form `GIT_AUTHOR_DATE` takes.
+fn git_date(when: std::time::SystemTime) -> String {
+  let seconds =
+    when.duration_since(std::time::UNIX_EPOCH).expect("a time after the epoch").as_secs();
+  format!("@{seconds} +0000")
 }
 
 /// The in-flight list's run out of its checkout, as the launcher does.
@@ -6156,17 +6187,19 @@ fn run_inflight_list(world: &World) -> harness::Run {
 #[ignore = "integration"]
 fn an_open_task_keeps_an_unlanded_worktrees_paths_claimed_after_its_run_ends() {
   let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "open-task");
+  let name = "task-1796000100-3a5f7e01";
+  let branch = format!("charliebot/{name}");
+  let checkout = unlanded_worktree_with_uncommitted_state(&world, name);
   write_task_state(&world, "task-open", true);
-  write_run_record(&world, "task-open", "run-open-ended", &checkout);
+  write_run_record(&world, "task-open", "3a5f7e01-open-ended", &checkout);
 
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let tip = branch_tip(&world, &world.repo, "charliebot/open-task");
+  let tip = branch_tip(&world, &world.repo, &branch);
   for listed in [
-    absent_local_only_line("topic.md", "charliebot/open-task", &tip),
-    "dirty.md\tcharliebot/open-task\tabsent-on-origin-main,local-only".to_string(),
+    absent_local_only_line("topic.md", &branch, &tip),
+    format!("dirty.md\t{branch}\tabsent-on-origin-main,local-only"),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -6178,11 +6211,32 @@ fn an_open_task_keeps_an_unlanded_worktrees_paths_claimed_after_its_run_ends() {
 
 #[test]
 #[ignore = "integration"]
+fn an_open_task_with_an_old_commit_keeps_its_committed_path_claimed() {
+  let world = World::new();
+  let name = "task-1796000100-a4c5e578";
+  let branch = format!("charliebot/{name}");
+  let checkout = committed_worktree_at(&world, name, days_ago(30));
+  write_task_state(&world, "task-open-old", true);
+  write_run_record(&world, "task-open-old", "a4c5e578-old-commit", &checkout);
+
+  let run = run_inflight_list(&world);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let tip = branch_tip(&world, &world.repo, &branch);
+  assert!(
+    run.stdout.lines().any(|line| line == absent_local_only_line("topic.md", &branch, &tip)),
+    "the in-flight list drops the open task's committed path although its commit is 30 days old:\n{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_closed_task_without_other_claimants_drops_an_unlanded_worktrees_paths() {
   let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "closed-task");
+  let checkout = unlanded_worktree_with_uncommitted_state(&world, "task-1796000100-5c7f9023");
   write_task_state(&world, "task-closed", false);
-  write_run_record(&world, "task-closed", "run-closed", &checkout);
+  write_run_record(&world, "task-closed", "5c7f9023-closed", &checkout);
 
   let run = run_inflight_list(&world);
 
@@ -6200,9 +6254,9 @@ fn a_closed_task_without_other_claimants_drops_an_unlanded_worktrees_paths() {
 #[ignore = "integration"]
 fn a_closed_task_drops_a_landed_worktrees_paths() {
   let world = World::new();
-  let checkout = landed_worktree_with_uncommitted_state(&world, "closed-landed-task");
+  let checkout = landed_worktree_with_uncommitted_state(&world, "task-1796000100-6d80a134");
   write_task_state(&world, "task-closed-landed", false);
-  write_run_record(&world, "task-closed-landed", "run-closed-landed", &checkout);
+  write_run_record(&world, "task-closed-landed", "6d80a134-closed-landed", &checkout);
 
   let run = run_inflight_list(&world);
 
@@ -6220,23 +6274,24 @@ fn a_closed_task_drops_a_landed_worktrees_paths() {
 #[ignore = "integration"]
 fn an_open_pull_request_keeps_a_closed_tasks_worktree_paths_claimed() {
   let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "closed-pr");
+  let name = "task-1796000100-7e91b245";
+  let branch = format!("charliebot/{name}");
+  let checkout = unlanded_worktree_with_uncommitted_state(&world, name);
   write_task_state(&world, "task-closed-pr", false);
-  write_run_record(&world, "task-closed-pr", "run-closed-pr", &checkout);
+  write_run_record(&world, "task-closed-pr", "7e91b245-closed-pr", &checkout);
   let pull_requests = world.sandbox.root().join("open-pull-requests.tsv");
-  fs::write(&pull_requests, "17\tcharliebot/closed-pr\tpr-only.md\n")
-    .expect("the open pull request");
+  fs::write(&pull_requests, format!("17\t{branch}\tpr-only.md\n")).expect("the open pull request");
   let mut env = world.env();
   env.insert("FAKE_GH_PRS".to_string(), pull_requests.display().to_string());
 
   let run = run_inflight_list_with_env(&world, &env);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  let tip = branch_tip(&world, &world.repo, "charliebot/closed-pr");
+  let tip = branch_tip(&world, &world.repo, &branch);
   for listed in [
-    absent_local_only_line("topic.md", "charliebot/closed-pr", &tip),
-    "dirty.md\tcharliebot/closed-pr\tabsent-on-origin-main,local-only".to_string(),
-    "pr-only.md\tcharliebot/closed-pr\tabsent-on-origin-main".to_string(),
+    absent_local_only_line("topic.md", &branch, &tip),
+    format!("dirty.md\t{branch}\tabsent-on-origin-main,local-only"),
+    format!("pr-only.md\t{branch}\tabsent-on-origin-main"),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -6281,9 +6336,11 @@ fn a_worktree_without_a_task_name_keeps_its_uncommitted_paths_and_drops_its_land
 #[ignore = "integration"]
 fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
   let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "with-process");
+  let name = "task-1796000100-8fa2c356";
+  let branch = format!("charliebot/{name}");
+  let checkout = unlanded_worktree_with_uncommitted_state(&world, name);
   write_task_state(&world, "task-with-process", false);
-  write_run_record(&world, "task-with-process", "run-with-process", &checkout);
+  write_run_record(&world, "task-with-process", "8fa2c356-with-process", &checkout);
   let mut process = std::process::Command::new("bash")
     .arg("-c")
     .arg("exec sleep 30")
@@ -6303,10 +6360,10 @@ fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
   process.kill().expect("stop the worktree process");
   process.wait().expect("reap the worktree process");
   assert_eq!(run.code, 0, "{}", run.describe());
-  let tip = branch_tip(&world, &world.repo, "charliebot/with-process");
+  let tip = branch_tip(&world, &world.repo, &branch);
   for listed in [
-    absent_local_only_line("topic.md", "charliebot/with-process", &tip),
-    "dirty.md\tcharliebot/with-process\tabsent-on-origin-main,local-only".to_string(),
+    absent_local_only_line("topic.md", &branch, &tip),
+    format!("dirty.md\t{branch}\tabsent-on-origin-main,local-only"),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -6321,9 +6378,9 @@ fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
 fn an_unreadable_task_state_stops_the_list_with_an_error() {
   use std::os::unix::fs::PermissionsExt;
   let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "unreadable-task");
+  let checkout = unlanded_worktree_with_uncommitted_state(&world, "task-1796000100-9ab3d467");
   let events = write_task_state(&world, "task-unreadable", false);
-  write_run_record(&world, "task-unreadable", "run-unreadable", &checkout);
+  write_run_record(&world, "task-unreadable", "9ab3d467-unreadable", &checkout);
   fs::set_permissions(&events, fs::Permissions::from_mode(0o000))
     .expect("the unreadable task state");
   assert!(fs::File::open(&events).is_err(), "the test needs task state this user cannot read");
@@ -6341,43 +6398,24 @@ fn an_unreadable_task_state_stops_the_list_with_an_error() {
 
 #[test]
 #[ignore = "integration"]
-fn a_closed_owning_sessions_task_record_drops_an_unlanded_worktrees_paths() {
+fn a_thread_record_does_not_resolve_its_worktree() {
   let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "closed-record");
+  let checkout = unlanded_worktree_with_uncommitted_state(&world, "thread-record");
   write_task_state(&world, "record-owner", false);
   write_task_record(&world, "record-owner", "thread-closed", &checkout);
 
   let run = run_inflight_list(&world);
 
+  // The thread records are not read. The closed record names no owner, so the worktree claims by its window.
   assert_eq!(run.code, 0, "{}", run.describe());
-  for listed in ["topic.md", "dirty.md"] {
-    assert!(
-      !lists_path(&run.stdout, listed),
-      "the in-flight list keeps the closed task record's path {listed}:\n{}",
-      run.describe()
-    );
-  }
-}
-
-#[test]
-#[ignore = "integration"]
-fn an_open_owning_sessions_task_record_keeps_the_worktree_paths_claimed() {
-  let world = World::new();
-  let checkout = unlanded_worktree_with_uncommitted_state(&world, "open-record");
-  write_task_state(&world, "record-owner-open", true);
-  write_task_record(&world, "record-owner-open", "thread-open", &checkout);
-
-  let run = run_inflight_list(&world);
-
-  assert_eq!(run.code, 0, "{}", run.describe());
-  let tip = branch_tip(&world, &world.repo, "charliebot/open-record");
+  let tip = branch_tip(&world, &world.repo, "charliebot/thread-record");
   for listed in [
-    absent_local_only_line("topic.md", "charliebot/open-record", &tip),
-    "dirty.md\tcharliebot/open-record\tabsent-on-origin-main,local-only".to_string(),
+    absent_local_only_line("topic.md", "charliebot/thread-record", &tip),
+    "dirty.md\tcharliebot/thread-record\tabsent-on-origin-main,local-only".to_string(),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
-      "the in-flight list drops the open task record's path {listed}:\n{}",
+      "the in-flight list drops the path {listed} of a worktree that a thread record names:\n{}",
       run.describe()
     );
   }
@@ -6424,7 +6462,7 @@ fn worktree_at_main_with_uncommitted_edits(world: &World, name: &str) -> std::pa
   world.git(&world.repo, &["add", "-A"]);
   world.git(&world.repo, &["commit", "-q", "-m", "add the tracked fixture file"]);
   world.git(&world.repo, &["push", "-q", "origin", "main"]);
-  let checkout = world.sandbox.root().join(name);
+  let checkout = fixture_checkout(world, name);
   world.git(
     &world.repo,
     &[
@@ -6675,6 +6713,30 @@ fn a_no_record_worktree_with_a_commit_ahead_claims_its_paths_whatever_their_age(
       run.describe()
     );
   }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unresolved_worktree_with_an_old_commit_ahead_claims_nothing() {
+  let world = World::new();
+  let when = days_ago(30);
+  let checkout = committed_worktree_at(&world, "old-commit", when);
+
+  let run = run_inflight_list(&world);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    !lists_path(&run.stdout, "topic.md"),
+    "the in-flight list claims the committed path of a worktree whose commit is 30 days old:\n{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(&checkout.display().to_string())
+      && run.stderr.contains("charliebot/old-commit")
+      && run.stderr.contains(&utc_timestamp(when)),
+    "the in-flight list does not name the dropped worktree with its newest time:\n{}",
+    run.describe()
+  );
 }
 
 /// The path that a fake member CLI records when the round or a probe runs the member's copy of `kind` at `version`.

@@ -3,73 +3,72 @@
 #
 #   dev/improve/inflight-files.sh <own branch prefix>
 #
-# Print one `path<TAB>branch` line per claimed path: open pull request files, and the
-# committed and uncommitted paths of each worktree branch with a live claimant. The third field names the claim's state
-# as a comma-separated list of tokens: `absent-on-origin-main` when origin/main has no object at the path, and
-# `local-only` when origin does not carry the claimant's work. Uncommitted work is local-only and has no commit to send,
-# so its claim keeps the third field and the claim check refuses it. A committed path of a branch whose origin copy does
-# not contain the commit this checkout holds is local-only and carries a fourth field, that commit's id; the objects
-# that origin lacks of the commit are written to INFLIGHT_LOCAL_ONLY_DIR as <commit>.pack, so the claim check can
-# merge-test the commit on the improve host (dev/improve/claim-check.sh). Both tokens stay on a claim of an absent
-# path, so the claim check judges that claim like any other once origin/main has the path.
-# The branch is the one that carries the path: uncommitted work prints with the branch of
-# its dirty worktree, a path that an unmerged commit changes prints with that commit's
-# branch, and an open pull request's files print with its head branch. A path whose
-# only branch commits are patch-equivalent on main prints nothing, so a squash-landed
-# path, or a rebased one whose patch main carries, is not listed as live work. An open pull request
-# for the branch, a process in its worktree, or an open owning task keeps those
-# paths claimed. A worktree no task names claims its paths only while its branch
-# has a commit ahead of origin/main, or one of its changed, uncommitted or
-# untracked paths changed within NO_RECORD_CLAIM_DAYS. Otherwise it claims no
-# path, and stderr names it with its newest change time. A task owns the worktree
-# when a record of the task store names that path, a run record under
-# `data/runs/` or a task record under `threads/`; the task store's event history,
-# not a run's end, decides whether that task is open. With a closed task, no
-# process, and no open pull request, the worktree claims no path, whether or not
-# its branch landed. A condition that cannot be read stops the script with an
-# error naming the condition.
+# Print one `path<TAB>branch` line per claimed path: open pull request files, and the committed and uncommitted paths
+# of each worktree branch with a live claimant. The third field names the claim's state as a comma-separated list of
+# tokens: `absent-on-origin-main` when origin/main has no object at the path, and `local-only` when origin does not
+# carry the claimant's work. Uncommitted work is local-only and has no commit to send, so its claim keeps the third
+# field and the claim check refuses it. A committed path of a branch whose origin copy does not contain the commit this
+# checkout holds is local-only and carries a fourth field, that commit's id; the objects that origin lacks of the commit
+# are written to INFLIGHT_LOCAL_ONLY_DIR as <commit>.pack, so the claim check can merge-test the commit on the improve
+# host (dev/improve/claim-check.sh). Both tokens stay on a claim of an absent path, so the claim check judges that claim
+# like any other once origin/main has the path.
 #
-# A local branch whose head has a merged pull request claims no committed path,
-# unless a commit of the branch is later than that merge (the earliest merge,
-# when the head has several). Squash-landed work never becomes an ancestor of
-# origin/main, so the ancestor count alone would keep such a branch claimed
-# forever. The dropped branch prints one stderr notice that names the branch,
-# the pull request and the merge time. An open pull request on the head keeps
-# the branch claimed through its files, and the worktree's uncommitted paths
-# keep the worktree's own rule. A gh failure stops the script.
+# The branch is the one that carries the path: uncommitted work prints with the branch of its dirty worktree, a path
+# that an unmerged commit changes prints with that commit's branch, and an open pull request's files print with its
+# head branch. A path whose only branch commits are patch-equivalent on main prints nothing, so a squash-landed path,
+# or a rebased one whose patch main carries, is not listed as live work.
+#
+# A worktree keeps its committed and uncommitted paths claimed by the first of these rules that holds:
+#   - an open pull request for its branch;
+#   - an open owning task. The owner is the task whose run record names the worktree. The worktree's directory name
+#     ends with the tag of the run that created it (`charliebot-task-<number>-<8 hex>`), so only the run records under
+#     `data/runs/` whose directory names start with that tag are read (dev/improve/inflight-owners.sh). The task
+#     store's event history, not a run's end, decides whether the task is open;
+#   - no task names the worktree (it has no tag, or no tagged run names it), and the newest of its commits ahead of
+#     origin/main and of its changed, uncommitted or untracked paths is within NO_RECORD_CLAIM_DAYS. No process check
+#     applies to such a worktree. Stderr names each worktree that claims nothing by this rule, with its newest time;
+#   - a closed owning task: the worktree claims while a process runs in it. No process means no claim, whether or
+#     not its branch landed.
+# A worktree that no rule above keeps claims no path. A condition that cannot be read stops the script with an error
+# naming the condition.
+#
+# A local branch whose head has a merged pull request claims no committed path, unless a commit of the branch is later
+# than that merge (the earliest merge, when the head has several). Squash-landed work never becomes an ancestor of
+# origin/main, so the ancestor count alone would keep such a branch claimed forever. The dropped branch prints one
+# stderr notice that names the branch, the pull request and the merge time. An open pull request on the head keeps the
+# branch claimed through its files, and the worktree's uncommitted paths keep the worktree's own rule. A gh failure
+# stops the script.
 #
 # A ready pull request claims its files at any age. A draft claims its files while its last update is within
 # NO_RECORD_CLAIM_DAYS. An older draft is skipped: it claims no file, it is not an open pull request for the rules
-# above, and its files cost no request. Stderr names it with its number, branch and last update. A worktree of an
-# open task keeps its committed paths even when its head has such a skipped draft.
+# above, and its files cost no request. Stderr names it with its number, branch and last update. A worktree of an open
+# task keeps its committed paths even when its head has such a skipped draft.
 #
-# A branch whose name starts with the own prefix is skipped, because its work
-# belongs to the caller.
+# A branch whose name starts with the own prefix is skipped, because its work belongs to the caller.
 #
-# Sourced, the file defines the same claimant and path functions the improve
-# runner uses for its clone scan. The runner reads origin once with
-# read_round_origin and sets USE_ROUND_ORIGIN_SNAPSHOT=1, so each branch is
-# compared with that snapshot and the scan makes no network call per clone.
-# Executed, it prints the list and asks origin for each branch. A sourced caller
-# must set INFLIGHT_LOCAL_ONLY_DIR before a local-only commit is read. An executed
-# run with it unset keeps its packs in a temporary directory that it removes at
-# exit, because a standalone run prints the list and nothing reads the packs.
+# Sourced, the file defines the same claimant and path functions the improve runner uses for its clone scan. The runner
+# reads origin once with read_round_origin and sets USE_ROUND_ORIGIN_SNAPSHOT=1, so each branch is compared with that
+# snapshot and the scan makes no network call per clone. Executed, it prints the list and asks origin for each branch.
+# A sourced caller must set INFLIGHT_LOCAL_ONLY_DIR before a local-only commit is read. An executed run with it unset
+# keeps its packs in a temporary directory that it removes at exit, because a standalone run prints the list and
+# nothing reads the packs.
 #
-# The branch state is read only after origin/main is fetched, because a stale
-# origin/main would make merge bases stale. The launches that read this list
-# start in a burst beside the other launches, whose runners and workers fetch
-# this checkout's refs/remotes/origin/main too: fetching into that shared ref,
-# or into FETCH_HEAD, races their ref locks. This script therefore fetches into
-# the ref its own prefix owns and compares every branch against that ref, and
-# the clones' refs/remotes/origin/main stay with their owners. Otherwise the
-# script only reads: it writes no branch, worktree or pull request.
+# The branch state is read only after origin/main is fetched, because a stale origin/main would make merge bases stale.
+# The launches that read this list start in a burst beside the other launches, whose runners and workers fetch this
+# checkout's refs/remotes/origin/main too: fetching into that shared ref, or into FETCH_HEAD, races their ref locks.
+# This script therefore fetches into the ref its own prefix owns and compares every branch against that ref, and the
+# clones' refs/remotes/origin/main stay with their owners. Otherwise the script only reads: it writes no branch,
+# worktree or pull request.
 set -euo pipefail
 # The GitHub origin parser, shared with the round's posting script (github-repo.sh beside this file in the kit and in
 # the launch payload).
 source "$(dirname "${BASH_SOURCE[0]}")/github-repo.sh"
+# The task owners of each worktree: the lookup that resolves a candidate worktree to its owning task, and the runner's
+# clone scan calls it through this file.
+source "$(dirname "${BASH_SOURCE[0]}")/inflight-owners.sh"
 
-# The window, in days, of two rules: a worktree that no task record names keeps its claim through a changed path within
-# it, and a draft pull request whose last update is older than it claims no file.
+# The window, in days, of two rules: a worktree that no task names keeps its claim through a commit ahead of
+# origin/main or a changed path within it, and a draft pull request whose last update is older than it claims no file.
 readonly NO_RECORD_CLAIM_DAYS=7
 
 # The patch ids of main's commits, shared by every branch this run classifies. Reading them once
@@ -429,34 +428,42 @@ newest_change_time() {
   printf '%s\n' "$newest"
 }
 
-# Return success when a worktree that no task record names keeps its claim: its branch has a commit ahead of
-# origin/main, or one of its changed, uncommitted or untracked paths changed within NO_RECORD_CLAIM_DAYS. Otherwise
-# return failure and name the worktree on stderr with its newest change time. The notice changes no exit status.
+# Return success when a worktree that no task record names keeps its claim: the newest of its commits ahead of
+# origin/main or its newest changed, uncommitted or untracked path is within NO_RECORD_CLAIM_DAYS. Otherwise return
+# failure and name the worktree on stderr with the newer of those two times, or `none` when it has neither. The
+# notice changes no exit status.
 no_record_worktree_is_live() {
   local worktree=$1
   local branch=$2
-  local ahead newest=none now when=none
+  local commit_epoch changed_epoch=none newest when=none now cutoff
 
-  if ! ahead=$(git -C "$main_root" rev-list --count "$main_ref..$branch"); then
-    printf 'cannot count the commits of %s ahead of origin/main in %s\n' "$branch" "$main_root" >&2
+  if ! commit_epoch=$(git -C "$main_root" log --format=%ct "$main_ref..$branch" | sort -n | tail -n 1); then
+    printf 'cannot read the commits of %s ahead of origin/main in %s\n' "$branch" "$main_root" >&2
     exit 1
   fi
-  if (( ahead > 0 )); then
+  now=$(date +%s)
+  cutoff=$((now - NO_RECORD_CLAIM_DAYS * 86400))
+  if [[ -n $commit_epoch ]] && (( commit_epoch >= cutoff )); then
     return 0
   fi
 
   if [[ -d $worktree ]]; then
-    newest=$(newest_change_time "$worktree") || exit 1
+    changed_epoch=$(newest_change_time "$worktree") || exit 1
   fi
-  if [[ $newest != none ]]; then
-    now=$(date +%s)
-    if (( newest >= now - NO_RECORD_CLAIM_DAYS * 86400 )); then
-      return 0
-    fi
+  if [[ $changed_epoch != none ]] && (( changed_epoch >= cutoff )); then
+    return 0
+  fi
+
+  newest=$commit_epoch
+  if [[ $changed_epoch != none ]] && { [[ -z $newest ]] || (( changed_epoch > newest )); }; then
+    newest=$changed_epoch
+  fi
+  if [[ -n $newest ]]; then
     when=$(date -u -d "@$newest" +%Y-%m-%dT%H:%M:%SZ)
   fi
-  printf 'inflight-files: dropped the claim of worktree %s (branch %s; the worktree stays on disk): no task record names it, no commit is ahead of origin/main, newest change: %s\n' \
-    "$worktree" "$branch" "$when" >&2
+  printf 'inflight-files: dropped the claim of worktree %s (branch %s; the worktree stays on disk): '\
+'no task record names it, and its newest commit ahead of origin/main and newest changed path are older '\
+'than the window; newest time: %s\n' "$worktree" "$branch" "$when" >&2
   return 1
 }
 
@@ -479,177 +486,11 @@ worktree_process_state() {
   printf 'no\n'
 }
 
-# Read the task store's newest lifecycle event: task_closed closes it, and task_reopened or clone_start opens it.
-# No lifecycle event means open, as in Store::task_state_fast.
-task_store_state() {
-  local session_home=$1
-  local task_id=$2
-  local session_dir="$session_home/sessions/$task_id"
-  local state
-
-  if ! state=$(perl -MJSON::PP -e '
-    my ($session_dir, $task_id) = @ARGV;
-    my $metadata_path = "$session_dir/metadata.json";
-    open my $metadata_file, "<", $metadata_path or die "$metadata_path: $!\n";
-    my $metadata_text = do { local $/; <$metadata_file> };
-    my $metadata = eval { decode_json($metadata_text) };
-    die "$metadata_path is invalid JSON: $@" if $@;
-    die "$metadata_path is not a JSON object\n" unless ref($metadata) eq "HASH";
-    die "$metadata_path names a different task\n" unless ($metadata->{id} // "") eq $task_id;
-
-    my @logs;
-    my $archive_dir = "$session_dir/data/archives";
-    if (-e $archive_dir || -l $archive_dir) {
-      opendir my $archives, $archive_dir or die "$archive_dir: $!\n";
-      my @names = sort grep { /\Achat_events\..*\.jsonl\z/ } readdir $archives;
-      closedir $archives or die "$archive_dir: $!\n";
-      push @logs, map { "$archive_dir/$_" } @names;
-    }
-    my $live_log = "$session_dir/data/chat_events.jsonl";
-    if (-e $live_log || -l $live_log) {
-      die "$live_log is not a file\n" unless -f $live_log;
-      push @logs, $live_log;
-    }
-
-    my $state = "open";
-    for my $path (@logs) {
-      open my $log, "<", $path or die "$path: $!\n";
-      while (my $line = <$log>) {
-        my $event = eval { decode_json($line) };
-        die "$path has invalid event JSON: $@" if $@;
-        die "$path has an event that is not a JSON object\n" unless ref($event) eq "HASH";
-        my $type = $event->{type} // "";
-        if ($type eq "task_closed") {
-          $state = "closed";
-        } elsif ($type eq "task_reopened" || $type eq "clone_start") {
-          $state = "open";
-        }
-      }
-      close $log or die "$path: $!\n";
-    }
-    print "$state\n";
-  ' -- "$session_dir" "$task_id" 2>&1); then
-    printf 'cannot read the task-state condition for task %s: %s\n' "$task_id" "$state" >&2
-    exit 1
-  fi
-  printf '%s' "$state"
-}
-
-declare -A task_state_by_worktree=()
 declare -A open_pr_branches=()
 declare -A skipped_draft_branches=()
 
-# Register a checkout whose owner the task store cannot name, together with the state its claims follow in the
-# store's two states. The improve runner's clone scan resolves the state outside the store, from the scanned
-# direction's own round: open while that round runs, closed when it does not, and the claimant rule's process
-# check then decides.
-mark_worktree_state() {
-  task_state_by_worktree["$1"]=$2
-}
-
-# Resolve each candidate worktree to the task sessions whose records name it, then read each task's current state
-# from its event history. The records supply ownership only; their timestamps do not decide whether work is live.
-read_worktree_task_states() {
-  local session_home=$1
-  shift
-  local sessions candidate record_list record_listing unreadable owner_listing worktree task_id task_state
-  local -A candidate_paths=()
-  local -A owner_seen=()
-  local -A task_ids_by_worktree=()
-  local -a candidates=()
-
-  if (( $# == 0 )); then
-    return 0
-  fi
-  if [[ -z $session_home ]]; then
-    printf 'cannot read the task-owner condition: CHARLIEBOT_HOME is unset\n' >&2
-    exit 1
-  fi
-  sessions="$session_home/sessions"
-  if [[ ! -d $sessions ]]; then
-    printf 'cannot read the task-owner condition: %s is missing\n' "$sessions" >&2
-    exit 1
-  fi
-  for candidate in "$@"; do
-    candidates+=("$candidate")
-    candidate_paths["$candidate"]=1
-  done
-
-  # The store writes the two records that own a worktree under `data/runs/` and `threads/`; both carry the path as
-  # worktree_path. Other session files name no worktree and stay outside the read, so a file beside the records
-  # that cannot be read does not stop the list.
-  local record_paths=('*/data/runs/*/metadata.json' '*/threads/*/metadata.json')
-  unreadable=$(find "$sessions" -mindepth 4 -maxdepth 5 -type f \
-    \( -path "${record_paths[0]}" -o -path "${record_paths[1]}" \) ! -readable -print -quit) || {
-    printf 'cannot read the task-owner condition: cannot list %s\n' "$sessions" >&2
-    exit 1
-  }
-  if [[ -n $unreadable ]]; then
-    printf 'cannot read the task-owner condition: %s is unreadable\n' "$unreadable" >&2
-    exit 1
-  fi
-  record_list=$(find "$sessions" -mindepth 4 -maxdepth 5 -type f \
-    \( -path "${record_paths[0]}" -o -path "${record_paths[1]}" \) -print) || {
-    printf 'cannot read the task-owner condition: cannot list %s\n' "$sessions" >&2
-    exit 1
-  }
-  if [[ -n $record_list ]]; then
-    if ! owner_listing=$(printf '%s\n' "$record_list" | perl -MJSON::PP -e '
-      my ($sessions, @candidates) = @ARGV;
-      my %wanted = map { $_ => 1 } @candidates;
-      while (<STDIN>) {
-        chomp;
-        my $path = $_;
-        open my $file, "<", $path or die "$path: $!";
-        local $/;
-        my $record = decode_json(<$file>);
-        die "$path is not a JSON object\n" unless ref($record) eq "HASH";
-        my $worktree = $record->{worktree_path};
-        next unless defined $worktree;
-        die "$path field worktree_path is not a string\n" if ref($worktree);
-        next unless $wanted{$worktree};
-        my $relative = substr($path, length($sessions) + 1);
-        my ($task_id) = split m{/}, $relative;
-        die "$path is outside $sessions\n" unless defined $task_id && length $task_id;
-        print "$worktree\t$task_id\n";
-      }
-    ' -- "$sessions" "${candidates[@]}"); then
-      printf 'cannot read the task-owner condition: a run or task record is unreadable or invalid\n' >&2
-      exit 1
-    fi
-    while IFS=$'\t' read -r worktree task_id; do
-      [[ -n $worktree && -n $task_id ]] || continue
-      [[ -n "${candidate_paths[$worktree]:-}" ]] || continue
-      local owner_key="$worktree"$'\t'"$task_id"
-      [[ -z "${owner_seen["$owner_key"]:-}" ]] || continue
-      owner_seen["$owner_key"]=1
-      task_ids_by_worktree["$worktree"]="${task_ids_by_worktree["$worktree"]:-}$task_id"$'\n'
-    done <<<"$owner_listing"
-  fi
-
-  for candidate in "${candidates[@]}"; do
-    if [[ -z "${task_ids_by_worktree["$candidate"]:-}" ]]; then
-      task_state_by_worktree["$candidate"]=no_task
-      continue
-    fi
-    task_state=closed
-    while IFS= read -r task_id; do
-      [[ -n $task_id ]] || continue
-      local owner_state
-      owner_state=$(task_store_state "$session_home" "$task_id") || exit 1
-      if [[ $owner_state == open ]]; then
-        task_state=open
-      elif [[ $owner_state != closed ]]; then
-        printf 'cannot read the task-state condition for task %s: unknown state %s\n' "$task_id" "$owner_state" >&2
-        exit 1
-      fi
-    done <<<"${task_ids_by_worktree["$candidate"]}"
-    task_state_by_worktree["$candidate"]=$task_state
-  done
-}
-
-# Return success when an open pull request, an open task, a process, or recent work in a worktree that no task names
-# keeps this worktree live.
+# Return success when an open pull request keeps the branch live, or an open owning task or recent work in a worktree
+# that no task names keeps the worktree live. A closed owning task keeps it live only while a process runs in it.
 worktree_has_live_claimant() {
   local worktree=$1
   local branch=$2

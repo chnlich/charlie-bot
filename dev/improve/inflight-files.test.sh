@@ -16,10 +16,15 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 : >"$GIT_CONFIG_GLOBAL"
 GITHUB_URL=https://github.com/chnlich/charlie-bot.git
-MERGED_AT=2026-12-10T10:57:35Z
+# The fixtures' times are relative to the run, so the window of NO_RECORD_CLAIM_DAYS (7) keeps the same cases in or out.
+MERGED_AT=$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)
 # The last update of a draft that the window skips, and of one that it keeps.
 OLD_UPDATE=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)
 RECENT_UPDATE=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+# A commit before the window, one inside it, and one inside it that predates MERGED_AT.
+OLD_WORK=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)
+RECENT_WORK=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+BEFORE_MERGE=$(date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%SZ)
 
 # The gh stub answers the reads that inflight-files.sh makes: the open pull requests, the merged pull requests of one
 # head, and the files of a pull request. $GH_STATE names the case's state. The open pull requests are the case's
@@ -116,8 +121,9 @@ new_case() {
   : >"$CASE_GH/calls.log"
   git init -q --initial-branch=main "$seed"
   mkdir -p -- "$seed/dev/improve"
-  cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/github-repo.sh" "$seed/dev/improve/"
-  commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/github-repo.sh
+  cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" "$seed/dev/improve/"
+  commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/inflight-owners.sh \
+    dev/improve/github-repo.sh
   git clone -q --bare "$seed" "$origin"
   git clone -q "$origin" "$CASE_REPO"
   git -C "$CASE_REPO" remote set-url origin "$GITHUB_URL"
@@ -129,6 +135,12 @@ new_case() {
 add_worktree() {
   WT=$CASE_DIR/worktrees/$1
   git -C "$CASE_REPO" worktree add -q -b "$2" "$WT" main
+}
+
+# tagged_worktree <tag> <branch>: add a worktree named the way the server names one, whose tag is the first 8 characters
+# of the id of the run that created it. The session's run must carry that tag (session_with_run).
+tagged_worktree() {
+  add_worktree "charliebot-task-1796000100-$1" "$2"
 }
 
 # merged_pr <branch> <number> <UTC merge time>: the gh stub answers the branch's merged pull request.
@@ -151,15 +163,15 @@ pr_files() {
   printf '%s\n' "$@" >"$CASE_GH/pr-files/$number.txt"
 }
 
-# task_record <session id> <worktree> <event type>...: a session whose run names the worktree, with the task's lifecycle
-# events after its creation.
-task_record() {
-  local sid=$1 worktree=$2 dir type
-  shift 2
+# session_with_run <session id> <run id> <worktree> <event type>...: a session whose run, with the id <run id>-run, names
+# the worktree, with the task's lifecycle events after its creation.
+session_with_run() {
+  local sid=$1 run=$2 worktree=$3 dir type
+  shift 3
   dir=$CASE_HOME/sessions/$sid
-  mkdir -p -- "$dir/data/runs/$sid-run"
+  mkdir -p -- "$dir/data/runs/$run-run"
   printf '{"id": "%s"}\n' "$sid" >"$dir/metadata.json"
-  printf '{"id": "%s-run", "worktree_path": "%s"}\n' "$sid" "$worktree" >"$dir/data/runs/$sid-run/metadata.json"
+  printf '{"id": "%s-run", "worktree_path": "%s"}\n' "$run" "$worktree" >"$dir/data/runs/$run-run/metadata.json"
   printf '{"id": "1", "type": "task_created"}\n' >"$dir/data/chat_events.jsonl"
   for type in "$@"; do
     printf '{"id": "2", "type": "%s"}\n' "$type" >>"$dir/data/chat_events.jsonl"
@@ -247,7 +259,7 @@ expect_no_notice() {
 new_case merged-before-merge
 add_worktree merged charliebot/task-merged
 write_files "$WT" merged/old.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "merged: old work" merged/old.txt
+commit_at "$WT" "$BEFORE_MERGE" "merged: old work" merged/old.txt
 merged_pr charliebot/task-merged 6498 "$MERGED_AT"
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
@@ -258,9 +270,9 @@ expect_notice "inflight-files: dropped the claim of branch charliebot/task-merge
 new_case merged-later-commit
 add_worktree merged charliebot/task-merged
 write_files "$WT" merged/old.txt merged/new.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "merged: old work" merged/old.txt
+commit_at "$WT" "$OLD_WORK" "merged: old work" merged/old.txt
 merged_pr charliebot/task-merged 6498 "$MERGED_AT"
-commit_at "$WT" 2026-12-10T11:30:00Z "merged: work after the merge" merged/new.txt
+commit_at "$WT" "$RECENT_WORK" "merged: work after the merge" merged/new.txt
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_claim merged/old.txt charliebot/task-merged
@@ -271,7 +283,7 @@ expect_no_notice "dropped the claim of branch"
 new_case merged-gh-failure
 add_worktree merged charliebot/task-merged
 write_files "$WT" merged/old.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "merged: old work" merged/old.txt
+commit_at "$WT" "$BEFORE_MERGE" "merged: old work" merged/old.txt
 merged_pr charliebot/task-merged 6498 "$MERGED_AT"
 touch "$CASE_GH/fail-merged"
 run_list
@@ -281,12 +293,12 @@ expect_notice "cannot read the merged pull request condition for branch charlieb
 # The k57 case as found: a worktree with uncommitted changes, whose task is open and whose run names it, keeps its
 # claim on the committed and the uncommitted paths. Its branch is ahead of main and has no pull request.
 new_case k57-open-task
-add_worktree a56 charliebot/task-k57
+tagged_worktree 3a5f7e01 charliebot/task-k57
 write_files "$WT" k57/committed.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "k57: committed work" k57/committed.txt
+commit_at "$WT" "$OLD_WORK" "k57: committed work" k57/committed.txt
 printf 'edited\n' >"$WT/k57/committed.txt"
 write_files "$WT" k57/untracked.txt
-task_record task-k57 "$WT"
+session_with_run task-k57 3a5f7e01 "$WT"
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_claim k57/committed.txt charliebot/task-k57
@@ -294,12 +306,12 @@ expect_claim k57/untracked.txt charliebot/task-k57
 
 # An open task keeps the uncommitted paths of a worktree whose branch merged: the merge drops only the committed paths.
 new_case merged-open-task
-add_worktree merged charliebot/task-merged
+tagged_worktree 4b6e8f12 charliebot/task-merged
 write_files "$WT" merged/old.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "merged: old work" merged/old.txt
+commit_at "$WT" "$OLD_WORK" "merged: old work" merged/old.txt
 merged_pr charliebot/task-merged 6498 "$MERGED_AT"
 write_files "$WT" merged/dirty.txt
-task_record task-merged "$WT"
+session_with_run task-merged 4b6e8f12 "$WT"
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_claim merged/dirty.txt charliebot/task-merged
@@ -310,11 +322,11 @@ expect_notice "inflight-files: dropped the claim of branch charliebot/task-merge
 
 # A closed task with no process and no open pull request claims no path, committed or uncommitted.
 new_case closed-task
-add_worktree closed charliebot/task-closed
+tagged_worktree 5c7f9023 charliebot/task-closed
 write_files "$WT" closed/committed.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "closed: committed work" closed/committed.txt
+commit_at "$WT" "$OLD_WORK" "closed: committed work" closed/committed.txt
 write_files "$WT" closed/untracked.txt
-task_record task-closed "$WT" task_closed
+session_with_run task-closed 5c7f9023 "$WT" task_closed
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_no_claim charliebot/task-closed
@@ -323,7 +335,7 @@ expect_no_claim charliebot/task-closed
 new_case merged-open-pr
 add_worktree merged charliebot/task-merged
 write_files "$WT" merged/old.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "merged: old work" merged/old.txt
+commit_at "$WT" "$OLD_WORK" "merged: old work" merged/old.txt
 merged_pr charliebot/task-merged 6498 "$MERGED_AT"
 open_pr 6501 charliebot/task-merged false "$RECENT_UPDATE"
 run_list
@@ -334,10 +346,10 @@ expect_no_notice "dropped the claim of branch"
 # The executed form with no INFLIGHT_LOCAL_ONLY_DIR exits 0 and prints a local-only claim with its commit. The run keeps
 # the commit's pack in a directory of its own, which is removed when the run exits.
 new_case standalone-local-only
-add_worktree standalone charliebot/task-standalone
+tagged_worktree 6d80a134 charliebot/task-standalone
 write_files "$WT" standalone/committed.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "standalone: committed work" standalone/committed.txt
-task_record task-standalone "$WT"
+commit_at "$WT" "$OLD_WORK" "standalone: committed work" standalone/committed.txt
+session_with_run task-standalone 6d80a134 "$WT"
 run_list_standalone
 [[ $RUN_STATUS == 0 ]] || fail "the standalone list exited $RUN_STATUS"
 expect_claim standalone/committed.txt charliebot/task-standalone
@@ -381,10 +393,10 @@ expect_no_notice "skipped draft"
 # An old draft whose branch an open task's worktree holds: the worktree's committed path is claimed, and the draft's
 # file is not.
 new_case old-draft-open-task
-add_worktree open charliebot/task-open-draft
+tagged_worktree 7e91b245 charliebot/task-open-draft
 write_files "$WT" open/committed.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "open: committed work" open/committed.txt
-task_record task-open-draft "$WT"
+commit_at "$WT" "$OLD_WORK" "open: committed work" open/committed.txt
+session_with_run task-open-draft 7e91b245 "$WT"
 open_pr 6441 charliebot/task-open-draft true "$OLD_UPDATE"
 pr_files 6441 open/draft.txt
 run_list
@@ -396,11 +408,11 @@ expect_no_files_request 6441
 # The same open task, whose head also has a merged pull request after its commit: the skipped draft does not let that
 # merge drop the committed path that the open task keeps.
 new_case old-draft-open-task-merged-head
-add_worktree open charliebot/task-open-draft
+tagged_worktree 7e91b245 charliebot/task-open-draft
 write_files "$WT" open/committed.txt
-commit_at "$WT" 2026-12-10T10:00:00Z "open: committed work" open/committed.txt
+commit_at "$WT" "$OLD_WORK" "open: committed work" open/committed.txt
 merged_pr charliebot/task-open-draft 6400 "$MERGED_AT"
-task_record task-open-draft "$WT"
+session_with_run task-open-draft 7e91b245 "$WT"
 open_pr 6441 charliebot/task-open-draft true "$OLD_UPDATE"
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
@@ -413,5 +425,102 @@ touch "$CASE_GH/fail-open"
 run_list
 [[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after a gh failure"
 expect_notice "cannot read the open pull request condition"
+
+# A task worktree's tag names its creating run, so the owner is the one run record that the tag names. Twenty thousand
+# foreign run records stay unread, one of them broken, and every candidate resolves from its tagged run: the list opens
+# exactly the five tagged run records and no other.
+new_case tagged-owners-short-path
+foreign=$CASE_HOME/sessions/foreign/data/runs
+dirs=()
+for ((i = 0; i < 20000; i++)); do
+  printf -v name '9%07d' "$i"
+  dirs+=("$foreign/$name")
+done
+for ((i = 0; i < 20000; i += 2000)); do
+  mkdir -p -- "${dirs[@]:i:2000}"
+done
+for ((i = 0; i < 20000; i++)); do
+  printf '{"id": "9%07d", "worktree_path": "/elsewhere/%d"}\n' "$i" "$i" >"${dirs[i]}/metadata.json"
+done
+printf '{"id": "broken"' >"${dirs[0]}/metadata.json"
+tags=(1a2b3c4d 2b3c4d5e 3c4d5e6f 4d5e6f70 5e6f7081)
+for n in 0 1 2 3 4; do
+  tag=${tags[n]}
+  branch=charliebot/task-$((1796000001 + n))-$tag
+  add_worktree "${branch//\//-}" "$branch"
+  write_files "$WT" "t$n/committed.txt"
+  commit_at "$WT" "$OLD_WORK" "t$n: committed work" "t$n/committed.txt"
+  if (( n % 2 )); then
+    session_with_run "task-$n" "$tag" "$WT" task_closed
+  else
+    session_with_run "task-$n" "$tag" "$WT"
+  fi
+done
+command -v strace >/dev/null || {
+  printf 'inflight-files test %s: strace is required to count the run records read\n' "$CASE_NAME" >&2
+  exit 1
+}
+RUN_STATUS=0
+env PATH="$TMP_ROOT/bin:$PATH" GH_STATE="$CASE_GH" CHARLIEBOT_HOME="$CASE_HOME" \
+  INFLIGHT_LOCAL_ONLY_DIR="$CASE_DIR/local-only" \
+  strace -f -e trace=openat -o "$CASE_DIR/strace.log" "$CASE_REPO/dev/improve/inflight-files.sh" "improve/test/" \
+  >"$CASE_DIR/out" 2>"$CASE_DIR/err" || RUN_STATUS=$?
+RUN_OUT=$(<"$CASE_DIR/out")
+RUN_ERR=$(<"$CASE_DIR/err")
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+reads=$(grep -cE 'openat\(.*/data/runs/[^/"]+/metadata\.json"' "$CASE_DIR/strace.log" || true)
+(( reads == 5 )) || fail "the list read $reads run records, not the five that the tags name"
+expect_claim t0/committed.txt charliebot/task-1796000001-1a2b3c4d
+expect_claim t2/committed.txt charliebot/task-1796000003-3c4d5e6f
+expect_claim t4/committed.txt charliebot/task-1796000005-5e6f7081
+expect_no_claim charliebot/task-1796000002-2b3c4d5e
+expect_no_claim charliebot/task-1796000004-4d5e6f70
+expect_no_notice "dropped the claim of worktree"
+
+# A worktree whose name carries no tag is named by no task, even when an open task's run record names it: the list opens
+# no run record for it. Its old commit ahead of origin/main claims nothing, and stderr names it with its newest time.
+new_case unresolved-old-commit
+add_worktree plainwt charliebot/task-plain
+write_files "$WT" plain/committed.txt
+commit_at "$WT" "$OLD_WORK" "plain: committed work" plain/committed.txt
+session_with_run task-plain 0d1e2f3a "$WT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_no_claim charliebot/task-plain
+expect_notice "inflight-files: dropped the claim of worktree $WT (branch charliebot/task-plain;"
+expect_notice "newest time: $OLD_WORK"
+
+# The same unresolved worktree with a commit inside the window claims its committed path.
+new_case unresolved-new-commit
+add_worktree plainwt charliebot/task-plain
+write_files "$WT" plain/committed.txt
+commit_at "$WT" "$RECENT_WORK" "plain: committed work" plain/committed.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim plain/committed.txt charliebot/task-plain
+expect_no_notice "dropped the claim of worktree"
+
+# The unresolved worktree with an old commit claims both its committed path and a new untracked path.
+new_case unresolved-new-untracked
+add_worktree plainwt charliebot/task-plain
+write_files "$WT" plain/committed.txt
+commit_at "$WT" "$OLD_WORK" "plain: committed work" plain/committed.txt
+write_files "$WT" plain/untracked.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim plain/committed.txt charliebot/task-plain
+expect_claim plain/untracked.txt charliebot/task-plain
+expect_no_notice "dropped the claim of worktree"
+
+# A tagged run record that is invalid stops the list with its message.
+new_case tagged-invalid-record
+add_worktree charliebot-task-1796000009-6f708192 charliebot/task-1796000009-6f708192
+write_files "$WT" bad/committed.txt
+commit_at "$WT" "$OLD_WORK" "bad: committed work" bad/committed.txt
+session_with_run task-bad 6f708192 "$WT"
+printf '{"id": "6f708192-run"' >"$CASE_HOME/sessions/task-bad/data/runs/6f708192-run/metadata.json"
+run_list
+[[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after an invalid run record"
+expect_notice "a run or task record is unreadable or invalid"
 
 printf 'inflight-files tests passed\n'

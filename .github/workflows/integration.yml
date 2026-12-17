@@ -230,6 +230,15 @@ jobs:
             dev/improve/page-load/cache-listing.test.mjs dev/improve/page-load/preload-pair.test.mjs \
             dev/improve/page-load/setup-check.test.mjs
 
+      # The in-flight list suite runs strace to count the run records it opens. The Microsoft apt source is removed
+      # first, as in the Rust job, so the update does not contact packages.microsoft.com.
+      - name: Install strace for the in-flight list suite
+        if: steps.selection.outputs.node_files != ''
+        run: |
+          dev/remove-microsoft-apt-source.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+
       # The kit's bash suites of the merge-safety checks. The replay reads the commits of PR 6129 and PR 6147, which the
       # fetch depth of 0 above provides.
       - name: Run dev/improve merge-safety suites

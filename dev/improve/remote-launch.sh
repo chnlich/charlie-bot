@@ -666,8 +666,10 @@ mkdir -- "$payload/probe"
 printf '%s\n' "$probe_answer" >"$payload/probe/option.json"
 cp -- "$member_kinds_file" "$payload/member_kinds.txt"
 # The runner sources the in-flight rule from this copy, so its clone scan uses
-# the same claimant and path functions as the list above.
+# the same claimant and path functions as the list above. The rule sources the
+# owner lookup beside it.
 cp -- "$SCRIPT_DIR/inflight-files.sh" "$payload/inflight-files.sh"
+cp -- "$SCRIPT_DIR/inflight-owners.sh" "$payload/inflight-owners.sh"
 # The runner sources the clone's sync and check from this copy.
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
 # The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.

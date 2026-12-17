@@ -23,6 +23,9 @@ MERGE_OUTSIDE=$SCRIPT_DIR/merge-outside-round.sh
 TMP_ROOT=$(mktemp -d)
 trap 'rm -rf -- "$TMP_ROOT"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# A CharlieBot run injects its push-guard hook path as GIT_CONFIG_COUNT entries. The fixture pushes below go to
+# temporary origins and this profile holds no credentials, so the injected hook must not run for them.
+unset GIT_CONFIG_COUNT
 export HOME=$TMP_ROOT/home
 export CHARLIEBOT_HOME=$TMP_ROOT/profile
 export GH_LOG=$TMP_ROOT/gh.log
@@ -400,7 +403,8 @@ fresh_world() {
   mkdir -p -- "$host/skills"
   printf 'skill\n' >"$host/skills/readme.md"
   cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/create-outside-round-fresh.sh" \
-    "$SCRIPT_DIR/fresh-claims.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/github-repo.sh" "$host/dev/improve/"
+    "$SCRIPT_DIR/fresh-claims.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/inflight-owners.sh" \
+    "$SCRIPT_DIR/github-repo.sh" "$host/dev/improve/"
   test_commit "$host" base
   git -C "$host" remote add origin https://github.com/chnlich/charlie-bot
   git -C "$host" push -q "$root/origin.git" main
@@ -570,13 +574,14 @@ stale_link() {
 case_name='a claim of a merged branch that the launch list still names does not refuse the fresh merge'
 fresh_world reproduce
 ev=$world/home/improve/perf/evidence/R1
-claimant "$world" charliebot/task-1796867065-f5c6cc16 claim 2026-12-09T12:00:00Z
+claimant "$world" charliebot/task-1796867065-f5c6cc16 claim "$(date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%SZ)"
 launch_list "$world"
 grep -qF $'\tcharliebot/task-1796867065-f5c6cc16\tlocal-only\t' "$ev/inflight-files.txt" \
   || fail_case "the launch list does not hold the local-only claim"
 launch_sha=$(sha256sum -- "$ev/inflight-files.txt" | cut -d' ' -f1)
-# PR 6498 of that branch merged at 10:00Z, after its commit of 09 December: the fresh list drops the claim.
-printf 'charliebot/task-1796867065-f5c6cc16\t6498\t2026-12-10T10:00:00Z\n' >"$world/merged-branches"
+# PR 6498 of that branch merged three days ago, after its commit of four days ago: the fresh list drops the claim.
+printf 'charliebot/task-1796867065-f5c6cc16\t6498\t%s\n' "$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  >"$world/merged-branches"
 
 # The launch list, as the claim directory, refuses the merge with exit 2: it still names the merged branch's claim.
 stale=$world/stale-claims
@@ -613,7 +618,7 @@ fresh_world late
 ev=$world/home/improve/perf/evidence/R1
 launch_list "$world"
 [[ ! -s $ev/inflight-files.txt ]] || fail_case "the launch list names a claim before the claim was made"
-claimant "$world" charliebot/task-late late 2026-12-10T09:00:00Z
+claimant "$world" charliebot/task-late late "$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)"
 fresh_call "$world" --evidence-dir "$ev" 5
 (( got == 2 )) || fail_case "exit $got, want 2"
 grep -qF 'claimed path f.txt, claimed by charliebot/task-late' "$TMP_ROOT/stderr" \
@@ -809,7 +814,7 @@ snapshot_sha=$(sha256sum -- "$world/snapshot-claims/inflight-files.txt" | cut -d
 case_name='a pr-create outside a round refuses a live claim that the fresh list builds'
 fresh_world create-live
 ev=$world/home/improve/perf/evidence/R1
-claimant "$world" charliebot/task-late late 2026-12-10T09:00:00Z
+claimant "$world" charliebot/task-late late "$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)"
 topic_branch "$world"
 fresh_create "$world" --evidence-dir "$ev" pr-create --title "clean topic" --body-file "$world/body" --base main \
   --head improve/perf/topic

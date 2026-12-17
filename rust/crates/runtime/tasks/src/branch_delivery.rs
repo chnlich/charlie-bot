@@ -57,7 +57,7 @@ pub async fn deliver(
   }
   options.validate()?;
   let review_start =
-    crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+    crate::landing_caller::refuse_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   publish(&ctx, home, review_start.as_ref()).await
 }

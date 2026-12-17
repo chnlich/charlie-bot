@@ -1,16 +1,19 @@
 //! Who may land a task: the caller check that every landing and merge verb runs before it acts.
 //!
 //! The caller is the run that the token in `CHARLIEBOT_RUN_TOKEN` names. The token is verified with the operator access
-//! key. A call that carries no token is not an agent run and passes. Two rules refuse a verified caller:
+//! key. A call that carries no token is not an agent run and passes. Two verbs gate a verified caller, and they differ
+//! in which runs they admit:
 //!
-//! - a review run whose work run delivered no commit only verifies its report (`landing_refusal`);
-//! - the work run of an implement task never lands its own change: the review run lands an implement task after its
-//!   clean verdict (`implement_work_refusal`).
+//! - `charliebot land` (and its branch delivery, and `charliebot land queue run --sha`) admits only a review run. A
+//!   work run of any task type, a manager turn, an iteration and a scheduled step are refused (`land_kind_refusal`).
+//!   The gate is `verify_land_caller`, and `refuse_land_caller` for the calls that also refuse a review run whose record
+//!   refuses it.
+//! - `charliebot land queue pr-merge` and `run --pr-merge` merge an existing pull request. They admit every run except
+//!   the work run of an implement task, which never lands its own change (`implement_work_refusal`), and a review run
+//!   whose work run delivered no commit (`landing_refusal`). The gate is `verify_caller` and `refuse_caller`.
 //!
-//! `charliebot land queue run` and `charliebot land queue pr-merge` (and `run --pr-merge`) each call `refuse_caller`
-//! before they touch the landing queue, a PR or a trigger. A branch delivery calls `refuse_caller` in `deliver`.
-//! `charliebot land` calls `verify_caller`, and its record refusal (`ReviewGuard::refuse_landing`) runs in `land_in`
-//! after the landed and waiting returns of a repeat call.
+//! The review record refusal (`ReviewGuard::refuse_landing`) runs in `land_in` after the landed and waiting returns of a
+//! repeat `charliebot land` call, so that call returns its record instead of a refusal.
 
 use std::path::{Path, PathBuf};
 
@@ -34,10 +37,10 @@ pub struct ReviewStart {
   pub sha: String,
 }
 
-/// Verify the caller of a landing or merge call. A call that names its session (`call_session`) needs a token that
-/// binds that session; a call that names none acts on the token's own session. A call without a token is not an agent
-/// run and returns `None`. The work run of an implement task is refused here.
-pub fn verify_caller(
+/// Verify the token of a landing or merge call and the session it binds. A call that names its session
+/// (`call_session`) needs a token that binds that session; a call that names none acts on the token's own session. A
+/// call without a token is not an agent run and returns `None`.
+fn verify_token(
   home: &Path,
   caller_run_token: Option<&str>,
   call_session: Option<&str>,
@@ -53,16 +56,43 @@ pub fn verify_caller(
       caller.claims.session_id
     );
   }
+  Ok(Some(caller))
+}
+
+/// Verify the caller of a `charliebot land queue pr-merge` or `run --pr-merge` call. The work run of an implement task
+/// is refused here; every other run passes.
+pub fn verify_caller(
+  home: &Path,
+  caller_run_token: Option<&str>,
+  call_session: Option<&str>,
+) -> anyhow::Result<Option<caller_identity::CallerIdentity>> {
+  let Some(caller) = verify_token(home, caller_run_token, call_session)? else {
+    return Ok(None);
+  };
   if let Some(refusal) = implement_work_refusal(&caller.run, caller.task.as_ref()) {
     anyhow::bail!("{refusal}");
   }
   Ok(Some(caller))
 }
 
-/// Refuse a landing or merge call from a run whose review record refuses it, and return the review start a repo
-/// review run recorded. `land` runs the record refusal too, in `land_in`, after the landed and waiting returns of a
-/// repeat call, so a repeat call of a head that already landed or waits returns that record
-/// (`ReviewGuard::refuse_landing`).
+/// Verify the caller of a `charliebot land` call, which admits only a review run. `land` calls it before it reads the
+/// session's landing record or the venue, so a refused caller touches no git, queue or PR state.
+pub fn verify_land_caller(
+  home: &Path,
+  caller_run_token: Option<&str>,
+  call_session: Option<&str>,
+) -> anyhow::Result<Option<caller_identity::CallerIdentity>> {
+  let Some(caller) = verify_token(home, caller_run_token, call_session)? else {
+    return Ok(None);
+  };
+  if let Some(refusal) = land_kind_refusal(&caller.run) {
+    anyhow::bail!("{refusal}");
+  }
+  Ok(Some(caller))
+}
+
+/// Refuse a `charliebot land queue pr-merge` or `run --pr-merge` call from a run whose review record refuses it, and
+/// return the review start a repo review run recorded.
 pub fn refuse_caller(
   home: &Path,
   caller_run_token: Option<&str>,
@@ -71,6 +101,25 @@ pub fn refuse_caller(
   let Some(caller) = verify_caller(home, caller_run_token, call_session)? else {
     return Ok(None);
   };
+  refuse_on_record(home, &caller)
+}
+
+/// Refuse a `charliebot land` call (a branch delivery, `land queue run --sha`) that is not from a review run, or that a
+/// review run whose record refuses it makes, and return the review start a repo review run recorded. A repeat call of a
+/// head that already landed or waits returns its record: `land` runs the record refusal in `land_in` for that case.
+pub fn refuse_land_caller(
+  home: &Path,
+  caller_run_token: Option<&str>,
+  call_session: Option<&str>,
+) -> anyhow::Result<Option<ReviewStart>> {
+  let Some(caller) = verify_land_caller(home, caller_run_token, call_session)? else {
+    return Ok(None);
+  };
+  refuse_on_record(home, &caller)
+}
+
+/// Raise the refusal of the caller's review record, and return the review start it holds.
+fn refuse_on_record(home: &Path, caller: &caller_identity::CallerIdentity) -> anyhow::Result<Option<ReviewStart>> {
   let guard = ReviewGuard::of_run(Some(&caller.run));
   guard.refuse_landing(&sessions_dir_in(home).join(&caller.claims.session_id))?;
   Ok(guard.start)
@@ -176,8 +225,22 @@ pub(crate) fn landing_refusal(caller: &RunRecord) -> Option<String> {
   }
 }
 
-/// The refusal for the work run of an implement task that calls a landing or merge verb. Every other run passes: the
-/// work run of a quick-edit or script-run task, and of a task whose record names no type, lands as it always has.
+/// The refusal for a `charliebot land` call from a run that is not a review run: a work run of any task type, a manager
+/// turn, an iteration and a scheduled step. `None` lets the call through, and only a review run passes.
+pub(crate) fn land_kind_refusal(caller: &RunRecord) -> Option<String> {
+  (caller.kind != RunKind::Review).then(|| {
+    format!(
+      "run {} refuses to land: its kind is {}, and `charliebot land` only allows review runs (work runs of any task \
+       type and manager turns may not run `charliebot land`). The task's review run lands the work after its clean \
+       verdict.",
+      caller.id,
+      caller.kind.as_str()
+    )
+  })
+}
+
+/// The refusal for the work run of an implement task that calls a `charliebot land queue pr-merge` verb. Every other run
+/// passes: the work run of a quick-edit or script-run task, and of a task whose record names no type, merges as it did.
 pub(crate) fn implement_work_refusal(caller: &RunRecord, task: Option<&TaskSpec>) -> Option<String> {
   let implement = task.and_then(|task| task.task_type) == Some(TaskType::Implement);
   (caller.kind == RunKind::Work && implement).then(|| {
@@ -191,6 +254,8 @@ pub(crate) fn implement_work_refusal(caller: &RunRecord, task: Option<&TaskSpec>
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::run_token::{self, RunTokenClaims};
+  use charliebot_store::run_records;
   use serde_json::json;
 
   use super::*;
@@ -218,6 +283,106 @@ mod tests {
       assert_eq!(implement_work_refusal(&run("work"), Some(&task(quick))), None);
     }
     assert_eq!(implement_work_refusal(&run("work"), None), None);
+  }
+
+  /// A profile home whose session `synthetic-session` holds a task of `task_type` (a wire name, or none) and a run of
+  /// `kind` with a repository, one commit and a review start. Returns the home and the token that names the run.
+  fn signed_caller(kind: &str, task_type: Option<&str>) -> (tempfile::TempDir, String) {
+    let home = tempfile::tempdir().expect("temporary directory is available");
+    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n")
+      .expect("the credentials file is written");
+    let session_dir = sessions_dir_in(home.path()).join("synthetic-session");
+    let run_dir = layout::runs_dir(&session_dir).join("synthetic-run");
+    std::fs::create_dir_all(&run_dir).expect("the run directory is created");
+    std::fs::write(
+      layout::metadata_path(&session_dir),
+      json!({
+        "id": "synthetic-session",
+        "name": "synthetic",
+        "profile": "worker",
+        "schema_version": 2,
+        "task": {"goal": "a synthetic goal", "task_type": task_type},
+      })
+      .to_string(),
+    )
+    .expect("the session metadata is written");
+    std::fs::write(
+      run_dir.join(run_records::RUN_METADATA_NAME),
+      json!({
+        "id": "synthetic-run",
+        "session_id": "synthetic-session",
+        "kind": kind,
+        "review_of_run_id": "work-run",
+        "repo_path": "/repo",
+        "work_commits": 2,
+        "review_start_sha": "a".repeat(40),
+      })
+      .to_string(),
+    )
+    .expect("the run record is written");
+    let claims = RunTokenClaims {
+      session_id: "synthetic-session".to_string(),
+      run_id: "synthetic-run".to_string(),
+      agent: "worker".to_string(),
+    };
+    let token = run_token::sign_run_token(&claims, "synthetic-key").expect("the token signs");
+    (home, token)
+  }
+
+  #[test]
+  fn charliebot_land_admits_only_a_review_caller_of_any_task_type() {
+    for task_type in [Some("implement"), Some("quick-edit"), Some("script-run"), None] {
+      for kind in RunKind::ALL {
+        let (home, token) = signed_caller(kind.as_str(), task_type);
+        let verified = verify_land_caller(home.path(), Some(&token), Some("synthetic-session"));
+        let refused = refuse_land_caller(home.path(), Some(&token), Some("synthetic-session"));
+        if kind == RunKind::Review {
+          assert!(verified.expect("a review run verifies").is_some(), "{task_type:?}");
+          let start = refused.expect("a review run with its start passes").expect("the start is named");
+          assert_eq!(start.sha, "a".repeat(40));
+        } else {
+          let Err(error) = verified else {
+            panic!("a {kind:?} run is refused, but it verified");
+          };
+          let error = format!("{error:#}");
+          let expected = format!("run synthetic-run refuses to land: its kind is {}", kind.as_str());
+          assert!(error.contains(&expected), "{task_type:?}: {error}");
+          assert!(refused.is_err(), "{task_type:?}: the refusal reaches the branch delivery and queue runs too");
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn a_call_without_a_token_passes_every_gate() {
+    let home = tempfile::tempdir().expect("temporary directory is available");
+    assert!(verify_land_caller(home.path(), None, None).expect("no token passes").is_none());
+    assert!(refuse_land_caller(home.path(), None, None).expect("no token passes").is_none());
+    assert!(refuse_caller(home.path(), None, None).expect("no token passes").is_none());
+  }
+
+  #[test]
+  fn pr_merge_refuses_only_an_implement_work_run_and_admits_the_other_callers() {
+    let cases = [
+      ("work", Some("implement"), false),
+      ("work", Some("quick-edit"), true),
+      ("work", Some("script-run"), true),
+      ("work", None, true),
+      ("manager_turn", Some("implement"), true),
+      ("review", Some("implement"), true),
+    ];
+    for (kind, task_type, admitted) in cases {
+      let (home, token) = signed_caller(kind, task_type);
+      let result = refuse_caller(home.path(), Some(&token), Some("synthetic-session"));
+      assert_eq!(result.is_ok(), admitted, "{kind} of {task_type:?}: {:?}", result.err().map(|e| format!("{e:#}")));
+    }
+  }
+
+  #[test]
+  fn a_token_for_another_session_is_refused_by_both_gates() {
+    let (home, token) = signed_caller("review", Some("implement"));
+    assert!(verify_land_caller(home.path(), Some(&token), Some("other-session")).is_err());
+    assert!(refuse_caller(home.path(), Some(&token), Some("other-session")).is_err());
   }
 
   #[test]

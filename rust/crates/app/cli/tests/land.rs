@@ -1640,13 +1640,22 @@ fn the_queued_landing_of_an_implement_review_run_lands_through_its_wake() {
 
 #[test]
 #[ignore = "integration"]
-fn the_work_run_of_a_quick_edit_task_lands_as_before() {
+fn the_work_run_of_a_quick_edit_task_is_refused_before_any_push() {
   let mut venue = Venue::new(false);
   venue.set_task_type(TaskType::QuickEdit);
   venue.work_run();
+  let main_tip = venue.origin_tip("main");
 
-  let (code, record) = venue.land();
+  let output = venue.land_output();
 
-  assert_eq!(code, 0, "record: {record}");
-  assert_eq!(record["state"], "landed-no-ci");
+  assert_ne!(
+    output.status.code(),
+    Some(0),
+    "the work run's land call is refused: {}",
+    String::from_utf8_lossy(&output.stdout)
+  );
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(TASK_RUN), "the refusal names the work run: {stderr}");
+  assert!(stderr.contains("only allows review runs"), "the refusal names the rule: {stderr}");
+  venue.assert_nothing_landed(&main_tip);
 }

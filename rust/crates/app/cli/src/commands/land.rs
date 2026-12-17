@@ -2,8 +2,9 @@
 //!
 //! `charliebot land` serves the task of the current run: the server writes `CHARLIEBOT_SESSION_ID`
 //! into every run's environment, and the session resolution refuses an explicit `--task` naming a
-//! different session. Only the task's review run lands an implement task, after its clean verdict; the
-//! work run that wrote the commit is refused. A blocked landing's recovery is a new implement
+//! different session. Only a review run may land: a work run of any task type, a manager turn, an
+//! iteration and a scheduled step are refused (`landing_caller::verify_land_caller`). The task's review
+//! run lands an implement task after its clean verdict. A blocked landing's recovery is a new implement
 //! delegation (skills/charliebot/SKILL.md, "Merge-back failover"). One JSON line goes to
 //! stdout with the record `landing.json` also holds, and each state carries its own exit code
 //! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` exits 10).

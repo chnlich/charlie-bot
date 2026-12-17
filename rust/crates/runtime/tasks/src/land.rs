@@ -733,7 +733,8 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
-  let caller = crate::landing_caller::verify_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
+  let caller =
+    crate::landing_caller::verify_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   let mut options = options.clone();
   options.review = crate::landing_caller::ReviewGuard::of_run(caller.as_ref().map(|caller| &caller.run));
@@ -972,7 +973,7 @@ pub async fn run_queued(
   caller_run_token: Option<&str>,
   cadence: Cadence,
 ) -> anyhow::Result<QueueEnd> {
-  crate::landing_caller::refuse_caller(home, caller_run_token, Some(task_session_id))?;
+  crate::landing_caller::refuse_land_caller(home, caller_run_token, Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   queued_landing(&ctx, registry, home, sha, &GitHub::default(), cadence).await
 }

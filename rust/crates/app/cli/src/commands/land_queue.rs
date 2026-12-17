@@ -10,8 +10,12 @@
 //! run must have passed, and a head that GitHub reports no check for is refused. `acquire` and
 //! `release` are the server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn
 //! with a heartbeat and a bound, and `release` removes the turn and the entry after the merge. `run`, `run --pr-merge`
-//! and `pr-merge` refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`),
 //! and `pr-merge` refuses a draft PR before it queues or merges.
+//!
+//! The two gates differ. `run --sha` takes the review-only gate of `charliebot land` (`landing_caller::refuse_land_caller`,
+//! run inside `land::run_queued`): only a review run may land. `run --pr-merge` and `pr-merge` take the merge gate
+//! (`landing_caller::refuse_caller`): they refuse an implement task's work run and admit every other run, so a
+//! quick-edit task's run or a manager turn merges an already-existing PR through `pr-merge`.
 
 mod head_gate;
 
@@ -90,8 +94,10 @@ fn env_session() -> Option<String> {
   std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty())
 }
 
-/// Refuse a merge call that the calling run may not make, before the call reads or writes the queue or a PR. The caller
-/// is the run that `CHARLIEBOT_RUN_TOKEN` names; `session` is the session the call acts on, when it names one.
+/// Refuse a `pr-merge` or `run --pr-merge` call that the calling run may not make (the existing-PR merge gate), before the
+/// call reads or writes the queue or a PR. The caller is the run that `CHARLIEBOT_RUN_TOKEN` names; `session` is the
+/// session the call acts on, when it names one. `run --sha` takes the review-only gate of `charliebot land` instead,
+/// inside `land::run_queued`.
 fn refuse_caller(session: Option<&str>) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let token = caller_run_token()?;

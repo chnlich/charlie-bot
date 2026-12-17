@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_core::event_types;
+use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_store::control_events;
 use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
@@ -339,5 +340,39 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
     "a failed landing step ends the run blocked without the command: {prompt}"
   );
   assert!(!prompt.contains("`landed` and `landed-no-ci` complete"), "no base landing is offered: {prompt}");
+  Ok(())
+}
+
+/// A work run's `charliebot land` call of a branch delivery is refused before the delivery pushes anything: origin keeps
+/// no task branch, and the base stays where it was. Only the task's review run may approve a branch.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_work_run_token_refuses_a_branch_delivery_before_it_publishes() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  git(&repo.repo, &["remote", "set-url", "origin", &format!("file://{}", repo.origin.display())])?;
+  let stack = Stack::start("exit 0").await?;
+  fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let branch = "task/branch-delivery-refused";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
+  let main_tip = git(&repo.origin, &["rev-parse", "refs/heads/main"])?;
+  register_ended_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  let claims =
+    RunTokenClaims { session_id: worker.id.clone(), run_id: "run-work".to_string(), agent: "worker".to_string() };
+  let token = run_token::sign_run_token(&claims, ACCESS_KEY)?;
+  let options = LandOptions { caller_run_token: Some(token), ..LandOptions::default() };
+
+  let Err(error) = branch_delivery::deliver(&stack.features.hooks, stack.home.path(), &worker.id, &options).await
+  else {
+    anyhow::bail!("a work run's delivery was not refused");
+  };
+
+  assert!(format!("{error:#}").contains("run-work refuses to land: its kind is work"), "{error:#}");
+  assert_eq!(git(&repo.origin, &["for-each-ref", "--format=%(refname)", "refs/heads/task/"])?, "");
+  assert_eq!(git(&repo.origin, &["rev-parse", "refs/heads/main"])?, main_tip);
   Ok(())
 }

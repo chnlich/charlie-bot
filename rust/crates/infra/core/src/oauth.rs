@@ -19,5 +19,3 @@ pub const ACCESS_TOKEN_FIELD: &str = "access_token";
 pub const CLIENT_ID_FIELD: &str = "client_id";
 /// The authorization request's field naming where the provider returns the code, repeated on the code exchange.
 pub const REDIRECT_URI_FIELD: &str = "redirect_uri";
-/// The response field holding the access token's lifetime in seconds.
-pub const EXPIRES_IN_FIELD: &str = "expires_in";

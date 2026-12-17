@@ -33,13 +33,18 @@
 //! failure records `ci-failed` with `new_failures` and the head does not enter the queue; a check that does not start
 //! or end within its bound records `ci-not-started` or `ci-timeout` and names the check. The newest run of a check
 //! that is cancelled or skipped, with no newer run of that check, holds no verdict and records `ci-timeout` the same
-//! way. A head that passes a check that the newest concluded main commit fails goes to the front of the queue.
+//! way, except a push run that GitHub replaced before it started (`replaced`): that check takes the verdict of the first
+//! later main commit whose run of it concluded. A head that passes a check that the newest concluded main commit fails
+//! goes to the front of the queue.
 //! The entry then takes the turn, rebases
 //! onto the base, pushes the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and
 //! the entry. The rebase does not wait for the head's checks again. The command then observes the required checks of
 //! the written commit (`post_merge`) and records `landed` when no failure counts against the commit, `ci-failed` with
-//! failures that count (`main_verdict`: new against the parent and still red on the newest main), `ci-not-started` or
-//! `ci-timeout` when checks do not settle, or `landing-error` when the observation fails. The writing task reads those
+//! failures that count (`main_verdict`: new against the last concluded main commit before the write and still red on the
+//! newest main), `ci-not-started` or `ci-timeout` when checks do not settle, or `landing-error` when the observation
+//! fails. A replaced check's verdict is the run of a later main commit (`replaced`, `post_merge`): a failure of that run
+//! counts against the commit that ran it, which its own landing judges, and the replaced commit records `landed` with a
+//! note that names the run. The writing task reads those
 //! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
 //! names only the failures that main repaired, and opens no round. A rebase that conflicts records
 //! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them
@@ -106,6 +111,7 @@ mod queue_round;
 mod rate_reread;
 mod rebase_conflict;
 mod record;
+mod replaced;
 mod reported_head;
 mod review_gate;
 #[cfg(test)]

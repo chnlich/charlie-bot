@@ -1,7 +1,8 @@
 //! The concurrency groups and job conditions of the workflows that run on pull requests, evaluated as GitHub evaluates
 //! their expressions. The runs of one pull request share a group, so a newer head cancels the runs of the older head,
-//! and the closed event of the pull request cancels the runs of its head. A push, a manual run and a scheduled run each
-//! get a group of their own and are never cancelled, and the closed event starts no job.
+//! and the closed event of the pull request cancels the runs of its head. The pushes to main of one workflow share its
+//! group and are never cancelled, so a newer push replaces a pending run instead of cancelling a running one. A manual
+//! run and a scheduled run each get a group of their own and are never cancelled, and the closed event starts no job.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -288,10 +289,11 @@ fn name_of(path: &str, doc: &Value) -> String {
   doc["name"].as_str().unwrap_or_else(|| panic!("{path} has no workflow name")).to_string()
 }
 
-/// The runs of one pull request share a group, and the closed event joins it. A push, a manual run, a scheduled run and
-/// an `edited` run each get a group of their own, and only the pull request's own events cancel.
+/// The runs of one pull request share a group, and the closed event joins it. The pushes to main share one group per
+/// workflow, named `<workflow>-main`, and no push cancels. A manual run, a scheduled run and an `edited` run each get a
+/// group of their own, and only the pull request's own events cancel.
 #[test]
-fn the_runs_of_a_pull_request_share_a_group_and_every_other_run_stands_alone() {
+fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_to_main_share_one_per_workflow() {
   for (path, doc) in pull_request_workflows() {
     let workflow = name_of(&path, &doc);
     let group = doc["concurrency"]["group"]
@@ -324,7 +326,16 @@ fn the_runs_of_a_pull_request_share_a_group_and_every_other_run_stands_alone() {
       "{path}: an edit of the body joins no head's group"
     );
     assert_ne!(group_of(head), group_of(push), "{path}: a push never joins a pull request's group");
-    assert_ne!(group_of(push), group_of(next_push), "{path}: each push run has its own group");
+    assert_eq!(
+      group_of(push),
+      format!("{workflow}-main"),
+      "{path}: the pushes to main share the workflow's group"
+    );
+    assert_eq!(
+      group_of(next_push),
+      group_of(push),
+      "{path}: a later push joins the group of an earlier one"
+    );
     assert_ne!(group_of(manual), group_of(push), "{path}: a manual run has its own group");
     assert_ne!(group_of(scheduled), group_of(push), "{path}: a scheduled run has its own group");
 

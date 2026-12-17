@@ -4,17 +4,23 @@
 //! observation waits until each required check has a push run on the commit and every run still going has concluded.
 //! After a merge no pull request run can still arrive, so the watch does not wait for one; a check that runs only on
 //! pull requests and has no live run is recorded as `not-run` (`Expectation::with_not_run`). It judges the red runs
-//! with `main_verdict`: a failure counts against the commit only when the parent
-//! commit (the main tip the write replaced, `base_before`) does not fail the same test with the same detail, and the
-//! newest main commit still does (`main_verdict::newest_main`). The first main commit after the head whose runs have
-//! concluded settles the verdict when it clears the failures; otherwise the tip of main is pinned and waited for within
-//! the land watch time limit. A
-//! rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
+//! with `main_verdict`: a failure counts against the commit only when its reference commit (`replaced::reference`, the
+//! newest commit before the landing's group whose checks settled and that no check replaced) does not fail the same
+//! test with the same detail, and the newest main commit still does (`main_verdict::newest_main`). The first main
+//! commit after the head whose runs have concluded settles the verdict when it clears the failures; otherwise the tip of
+//! main is pinned and waited for within the land watch time limit.
+//!
+//! A check that GitHub replaced before it started has no verdict on its commit. The record waits for the run of the
+//! first later commit of main that ran the check (`replaced::settle`), names that run in `error`, and does not count a
+//! failure of that run against the replaced commit: the later commit's own landing judges it.
+//!
+//! A rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
 //! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.
 //! The time that a required check waits for a runner is not counted either, and it has its own bound: past
 //! `ci_gate::QUEUE_WAIT`, while a check still waits, the watch ends as `ci-timeout`, with the checks named that never
 //! got a runner.
-//! A parent that is the chain's previous write inherits nothing (`inherits_parent`). The landing is `ci-failed` when a
+//!
+//! A reference that is the chain's previous write inherits nothing (`inherits_from`). The landing is `ci-failed` when a
 //! failure counts and `landed` otherwise. A `landed` record lists in `new_failures` the failures that its newest main
 //! commit repaired, and names that commit in `error` (`main_verdict::with_verdict`). `new_failures` and the delivery
 //! read the same judgment back from GitHub (`record_verdict`), so a landing record never stores a second copy of it.
@@ -35,6 +41,7 @@ use super::record::{
   LandingRecord, QueueEnd, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING,
   read_landing_record, write_queued_record,
 };
+use super::replaced::{self, Reference, Settle};
 use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
@@ -79,9 +86,10 @@ pub(crate) async fn observe<R: LandRemote>(
   }
 }
 
-/// One pass of the observation, read from its start: the head's checks until they settle, then the parent's, then the
-/// verdict. Each read of a pass is pure, so a pass that a rate limit refuses is made again. `last` keeps the head's
-/// check rows as the latest pass read them. `pinned` is the main tip that the watch waits for, once it has read one.
+/// One pass of the observation, read from its start: the head's checks until they settle, then the verdict runs of its
+/// replaced checks, then the reference commit's runs, then the verdict. Each read of a pass is pure, so a pass that a
+/// rate limit refuses is made again. `last` keeps the head's check rows as the latest pass read them. `pinned` is the
+/// main tip that the watch waits for, once it has read one.
 async fn observe_pass<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -94,7 +102,6 @@ async fn observe_pass<R: LandRemote>(
   let sha = written.sha.clone();
   let base = written.base_before.clone().context("a record written to main names no base before the write")?;
   let expectation = expectation_at(ctx, &sha).await?;
-  let inherits = inherits_parent(&written);
   let head = loop {
     let round = tokio::time::Instant::now();
     let observed = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
@@ -113,24 +120,43 @@ async fn observe_pass<R: LandRemote>(
     }
     watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   };
-  let parent = loop {
+  let testers = loop {
     let round = tokio::time::Instant::now();
-    let runs = watch_clock::runs_of(remote.observed_runs(ctx, &base).await?, &base)?;
-    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &base, &runs).await?;
-    if !expectation.running(&runs) {
-      break runs;
+    match replaced::settle(remote, ctx, &sha, &expectation, &head).await? {
+      Settle::Settled(testers) => break testers,
+      Settle::Waiting { pending, waiting_on } => {
+        if let Some((commit, runs)) = waiting_on {
+          clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &commit, &runs).await?;
+        }
+        if clock.ci_elapsed() > TIMEOUT_SECS {
+          let reason = format!("the verdict of its replaced checks is not settled: {}", pending.join(", "));
+          return Ok(ci_timeout_end(written, &sha, &reason, &head));
+        }
+        watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
+      }
     }
-    if clock.ci_elapsed() > TIMEOUT_SECS {
-      return Ok(with_checks(written, STATE_CI_TIMEOUT, &head));
-    }
-    watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   };
+  let rows = replaced::with_testers_runs(&head, &testers);
+  let (reference, reference_runs) = loop {
+    let round = tokio::time::Instant::now();
+    match replaced::reference(remote, ctx, &base, &expectation).await? {
+      Reference::Settled { commit, runs } => break (commit, runs),
+      Reference::Running { commit, runs } => {
+        clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &commit, &runs).await?;
+        if clock.ci_elapsed() > TIMEOUT_SECS {
+          return Ok(with_checks(written, STATE_CI_TIMEOUT, &head));
+        }
+        watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
+      }
+    }
+  };
+  let inherits = inherits_from(&written, reference.as_deref());
   let findings = main_verdict::findings(remote, ctx, &expectation, &head).await?;
-  let parent_reds = inherited_reds(remote, ctx, &expectation, &parent, inherits).await?;
+  let parent_reds = inherited_reds(remote, ctx, &expectation, &reference_runs, inherits).await?;
   let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
   if against_parent.new.is_empty() {
     log_ignored(&sha, &against_parent);
-    return Ok(with_checks(written, STATE_LANDED, &head));
+    return Ok(replaced::with_notes(with_checks(written, STATE_LANDED, &rows), &testers));
   }
   let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
   let verdict =
@@ -144,7 +170,7 @@ async fn observe_pass<R: LandRemote>(
       }
     };
   log_ignored(&sha, &verdict);
-  Ok(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &head), &verdict))
+  Ok(replaced::with_notes(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &rows), &verdict), &testers))
 }
 
 /// The `ci-timeout` record of a watch that ended on its bound: the commit `sha` is merged to main, and `reason` names the
@@ -168,25 +194,26 @@ pub(crate) fn log_ignored(sha: &str, verdict: &Verdict) {
   }
 }
 
-/// The red checks of the parent, when the head inherits its failures; none otherwise.
+/// The red checks of the reference commit's runs, when the head inherits its failures; none otherwise.
 async fn inherited_reds<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   expectation: &Expectation,
-  parent: &[ObservedRun],
+  reference: &[ObservedRun],
   inherits: bool,
 ) -> anyhow::Result<Reds> {
   if !inherits {
     return Ok(Reds::default());
   }
-  main_verdict::reds(remote, ctx, expectation, parent).await
+  main_verdict::reds(remote, ctx, expectation, reference).await
 }
 
-/// Whether the head inherits the failures of its parent. A parent that is the chain's previous write does not: that
-/// write is the red commit this landing's head answers, so a failure the head still has under the same test is new.
-/// Any other parent, and a chain with no previous write, leaves the inheritance to the test names.
-fn inherits_parent(record: &LandingRecord) -> bool {
-  record.prior_write.is_none() || record.prior_write != record.base_before
+/// Whether the head inherits the failures of its reference commit, the newest settled commit before its group. A
+/// reference that is the chain's previous write does not: that write is the red commit this landing's head answers, so
+/// a failure the head still has under the same test is new. Any other reference, and a chain with no previous write,
+/// leaves the inheritance to the test names.
+fn inherits_from(record: &LandingRecord, reference: Option<&str>) -> bool {
+  record.prior_write.is_none() || record.prior_write.as_deref() != reference
 }
 
 /// Checks, before a commit is written to main, that its required checks can be read at the commit: the required list
@@ -274,16 +301,22 @@ pub(crate) async fn read_verdict<R: LandRemote>(
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
   let head = expectation.with_not_run(&runs_once(remote, ctx, &record.sha).await?);
-  let parent = runs_once(remote, ctx, base).await?;
   if !expectation.missing(&head).is_empty() || expectation.running(&head) {
     return Ok(Read::Pending { detail: format!("the CI of {} is not complete", record.sha), head });
   }
-  if expectation.running(&parent) {
-    return Ok(Read::Pending { detail: format!("the CI of {base} is still running"), head });
+  if let Settle::Waiting { pending, .. } = replaced::settle(remote, ctx, &record.sha, &expectation, &head).await? {
+    let detail = format!("the verdict of the replaced checks of {} is not settled: {}", record.sha, pending.join(", "));
+    return Ok(Read::Pending { detail, head });
   }
-  let inherits = inherits_parent(record);
+  let (reference, reference_runs) = match replaced::reference(remote, ctx, base, &expectation).await? {
+    Reference::Settled { commit, runs } => (commit, runs),
+    Reference::Running { commit, .. } => {
+      return Ok(Read::Pending { detail: format!("the CI of {commit} is still running"), head });
+    }
+  };
+  let inherits = inherits_from(record, reference.as_deref());
   let findings = main_verdict::findings(remote, ctx, &expectation, &head).await?;
-  let parent_reds = inherited_reds(remote, ctx, &expectation, &parent, inherits).await?;
+  let parent_reds = inherited_reds(remote, ctx, &expectation, &reference_runs, inherits).await?;
   let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
   if against_parent.new.is_empty() {
     return Ok(Read::Judged { verdict: against_parent, head });
@@ -320,11 +353,16 @@ pub(crate) async fn record_verdict<R: LandRemote>(
 }
 
 /// The landing record `template` becomes once `runs` settled: the state, the check rows, the last completed time and
-/// no queue entry, since the entry is released by the write. A superseded run keeps no row: it holds no verdict, so
-/// the record would otherwise read a cancelled check as a failure.
+/// no queue entry, since the entry is released by the write. A superseded or replaced run keeps no row: it holds no
+/// verdict, so the record would otherwise read a cancelled check as a failure. A replaced check's row is its verdict
+/// run, which the caller adds to `runs`.
 pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
-  let held: Vec<&ObservedRun> =
-    runs.iter().filter(|run| !ci_gate::superseded(run) && run.run_conclusion.as_deref() != Some("skipped")).collect();
+  let held: Vec<&ObservedRun> = runs
+    .iter()
+    .filter(|run| {
+      !ci_gate::superseded(run) && !ci_gate::replaced(run) && run.run_conclusion.as_deref() != Some("skipped")
+    })
+    .collect();
   LandingRecord {
     state: state.to_string(),
     checks: held.iter().map(|run| run.row()).collect(),

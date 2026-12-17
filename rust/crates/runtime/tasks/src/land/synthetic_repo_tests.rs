@@ -15,6 +15,7 @@ use super::watch_clock::RateLimited;
 use super::*;
 
 mod newest_main;
+mod replaced_runs;
 mod unlisted_head;
 
 /// One synthetic repository with a bare `origin.git` beside it, on branch *branch*.

@@ -77,10 +77,21 @@ pub(super) async fn merge_base(worktree: &Path, left: &str, right: &str) -> anyh
 /// `base..tip` for the commits that `tip` holds past `base`.
 pub(super) async fn first_parent_commits(worktree: &Path, range: &str, count: usize) -> anyhow::Result<Vec<String>> {
   let max = format!("--max-count={count}");
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["rev-list", "--first-parent", &max, range], GIT_READ_TIMEOUT, "git rev-list").await;
+  rev_list(worktree, &["--first-parent", &max, range]).await
+}
+
+/// The commits of `range`'s first-parent history, oldest first and without a cap. A capped walk keeps the newest
+/// commits, so the oldest commit after a base would be lost.
+pub(super) async fn first_parent_commits_oldest(worktree: &Path, range: &str) -> anyhow::Result<Vec<String>> {
+  rev_list(worktree, &["--first-parent", "--reverse", range]).await
+}
+
+async fn rev_list(worktree: &Path, args: &[&str]) -> anyhow::Result<Vec<String>> {
+  let mut argv = vec!["rev-list"];
+  argv.extend_from_slice(args);
+  let (ok, out, err) = git::git_stdout(worktree, &argv, GIT_READ_TIMEOUT, "git rev-list").await;
   if !ok {
-    anyhow::bail!("git rev-list {range} failed in {}: {err}", worktree.display());
+    anyhow::bail!("git rev-list {} failed in {}: {err}", args.join(" "), worktree.display());
   }
   Ok(out.lines().map(str::to_string).collect())
 }

@@ -5,28 +5,38 @@ use super::*;
 
 /// The time limit the watch has left in these tests, in seconds: a pinned tip that settles within it is read, and a
 /// tip that does not ends the watch as `ci-timeout` after that long, so a failing test ends in about this time.
-const WATCH_LEFT_SECS: i64 = 30;
+pub(super) const WATCH_LEFT_SECS: i64 = 30;
 
 /// A remote whose origin's main gets a commit after each read of a check run, as a busy main does, except a read of a
 /// `quiet` sha: the head and its parent are read before the watch first reads main's tip, and main is still then. The
 /// reads are `inner`'s. `limit_second_read_of` names the sha whose second read the primary rate limit refuses, once.
+/// `read_starts` keeps the sha and the start instant of each read, in order.
 struct BusyMain<'a> {
   inner: &'a QueueRemote,
   outside: &'a Path,
   quiet: Vec<String>,
   reads: Mutex<HashMap<String, usize>>,
+  read_starts: Mutex<Vec<(String, std::time::Instant)>>,
   limit_second_read_of: Option<String>,
 }
 
 impl<'a> BusyMain<'a> {
   fn new(inner: &'a QueueRemote, outside: &'a Path, quiet: &[&str]) -> Self {
     let quiet = quiet.iter().map(|sha| sha.to_string()).collect();
-    BusyMain { inner, outside, quiet, reads: Mutex::new(HashMap::new()), limit_second_read_of: None }
+    BusyMain {
+      inner,
+      outside,
+      quiet,
+      reads: Mutex::new(HashMap::new()),
+      read_starts: Mutex::new(Vec::new()),
+      limit_second_read_of: None,
+    }
   }
 }
 
 impl LandRemote for BusyMain<'_> {
   async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
+    self.read_starts.lock().expect("the read starts lock").push((sha.to_string(), std::time::Instant::now()));
     let read = {
       let mut reads = self.reads.lock().expect("the reads lock");
       let count = reads.entry(sha.to_string()).or_insert(0);
@@ -255,4 +265,68 @@ async fn a_pinned_tip_survives_a_rate_limited_read_and_the_restarted_pass() {
   let written = written_head(&sha, &base, seconds_ago(TIMEOUT_SECS - WATCH_LEFT_SECS));
   let record = post_merge::observe(&busy, &ctx, written, CADENCE).await.expect("the head observes");
   assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+}
+
+/// The pinned tip's push check is replaced by a later push before it starts, so the tip holds no verdict. The watch moves
+/// to the commit that replaced it, which origin's busy main makes, and settles on that commit: the head's failure is
+/// judged there and is repaired, instead of the watch ending as `ci-timeout` on the replaced run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_pinned_tip_whose_check_a_later_push_replaces_moves_the_watch_to_that_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  head_fails(&remote, &sha, &base);
+  let tip = advance_main(&outside).await;
+  let replaced =
+    ObservedRun { run_conclusion: Some("cancelled".to_string()), ..synthetic_run("rust-test", "push", None) };
+  remote.script(&tip, vec![pending_runs(), synthetic_runs(&[replaced])]);
+  let quiet = [sha.as_str(), base.as_str()];
+  let busy = BusyMain::new(&remote, &outside, &quiet);
+  let written = written_head(&sha, &base, seconds_ago(TIMEOUT_SECS - WATCH_LEFT_SECS));
+  let record = post_merge::observe(&busy, &ctx, written, CADENCE).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+  let repaired: Vec<String> = record.new_failures.iter().flatten().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(repaired, ["land::tests::breaks".to_string()], "{record:?}");
+  assert!(!record.error.as_deref().unwrap_or_default().contains(&tip), "{record:?}");
+}
+
+/// The pinned tip's push check is replaced, as in the test above, and the watch reads the commit that replaced it only
+/// after one `check_poll` has passed since the round that found the replacement began. The record still lands on that
+/// commit's verdict, and does not end as `ci-timeout`. The production `check_poll` is 120 s; this test shortens it to one
+/// second, since a 120 s wait would make the test two minutes long.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replaced_tip_is_read_again_one_check_poll_after_the_round_that_found_it() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (_, ctx, sha, base, _) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  head_fails(&remote, &sha, &base);
+  let tip = advance_main(&outside).await;
+  let replaced =
+    ObservedRun { run_conclusion: Some("cancelled".to_string()), ..synthetic_run("rust-test", "push", None) };
+  remote.script(&tip, vec![pending_runs(), synthetic_runs(&[replaced])]);
+  let quiet = [sha.as_str(), base.as_str()];
+  let busy = BusyMain::new(&remote, &outside, &quiet);
+  let check_poll = Duration::from_secs(1);
+  let cadence = Cadence { check_poll, ..CADENCE };
+  let written = written_head(&sha, &base, seconds_ago(TIMEOUT_SECS - WATCH_LEFT_SECS));
+  let record = post_merge::observe(&busy, &ctx, written, cadence).await.expect("the head observes");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+  let repaired: Vec<String> = record.new_failures.iter().flatten().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(repaired, ["land::tests::breaks".to_string()], "{record:?}");
+  let reads = busy.read_starts.into_inner().expect("the read starts lock");
+  let replaced_at = reads.iter().rev().find(|(read, _)| *read == tip).expect("the tip was read").1;
+  let moved_at = reads
+    .iter()
+    .find(|(read, at)| *read != tip && *at > replaced_at)
+    .expect("the watch read the commit that replaced the tip")
+    .1;
+  let waited = moved_at.duration_since(replaced_at);
+  assert!(
+    waited + Duration::from_millis(10) >= check_poll,
+    "the commit that replaced the tip was read {waited:?} after the tip, but the round waits {check_poll:?}"
+  );
 }

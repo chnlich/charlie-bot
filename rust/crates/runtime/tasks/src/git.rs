@@ -51,10 +51,10 @@ const WORKTREE_RETRY_BACKOFF_S: f64 = 0.1;
 /// `ref: refs/heads/` — the symref prefix `git ls-remote --symref` reports the default branch with.
 const SYMREF_PREFIX: &str = "ref: refs/heads/";
 
-// Test hooks (`test-hooks` feature, dev-dependency only): the hook values keep the
-// hung-git tests under a second. Production builds keep the limits above. The git
-// program override that routes these subprocesses through a test's script lives in
-// `charliebot_core::git`, which spawns them.
+// Test hooks (`test-hooks` feature, dev-dependency only): the remote hook keeps the
+// hung-remote tests under a second, and a test that hangs a write sets its own write limit.
+// Production builds keep the limits above. The git program override that routes these
+// subprocesses through a test's script lives in `charliebot_core::git`, which spawns them.
 
 /// The write-class limit a test set in place of the hook value; `None` keeps the hook value.
 #[cfg(feature = "test-hooks")]
@@ -78,24 +78,28 @@ pub fn override_git_write_timeout(limit: Duration) -> GitWriteTimeoutOverride {
   GitWriteTimeoutOverride
 }
 
-/// The test-build limit for write and remote calls: 300 ms, which keeps the hung-git tests under a second.
+/// The test-build write-class limit: 10 s, the limit the tests already give correct git writes under load. A test
+/// that hangs a write on purpose sets a shorter one with [`override_git_write_timeout`].
 #[cfg(feature = "test-hooks")]
-fn test_hook_git_timeout() -> Duration {
+const TEST_HOOK_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The test-build remote limit: 300 ms, which keeps the hung-remote tests under a second.
+#[cfg(feature = "test-hooks")]
+fn test_hook_git_remote_timeout() -> Duration {
   Duration::from_millis(300)
 }
 
-/// The worktree-add write limit: the hook value keeps the hung-worktree-add test under a second,
-/// unless a test replaced it with [`override_git_write_timeout`].
+/// The write-class limit: the test-build value unless a test replaced it with [`override_git_write_timeout`].
 #[cfg(feature = "test-hooks")]
 pub fn subprocess_git_write_timeout() -> Duration {
   let limit = *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned");
-  limit.unwrap_or_else(test_hook_git_timeout)
+  limit.unwrap_or(TEST_HOOK_GIT_WRITE_TIMEOUT)
 }
 
-/// The per-attempt remote limit; the hook value keeps the hung-remote tests under a second.
+/// The per-attempt remote limit; the test-build value keeps the hung-remote tests under a second.
 #[cfg(feature = "test-hooks")]
 pub fn subprocess_git_remote_attempt_timeout() -> Duration {
-  test_hook_git_timeout()
+  test_hook_git_remote_timeout()
 }
 
 #[cfg(not(feature = "test-hooks"))]

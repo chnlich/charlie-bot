@@ -253,6 +253,7 @@ mod tests {
     )
   }
 
+  #[ignore = "integration"]
   #[tokio::test]
   async fn an_open_pull_request_and_a_base_commit_that_touch_the_diff_are_listed_in_the_review_prompt() {
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -275,6 +276,7 @@ mod tests {
     assert!(review_prompt(Some(&block)).contains(&block), "the block reaches the review prompt");
   }
 
+  #[ignore = "integration"]
   #[tokio::test]
   async fn a_diff_that_no_open_pull_request_or_base_commit_touches_leaves_the_block_out() {
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -287,6 +289,7 @@ mod tests {
     assert_eq!(lines.len(), 2, "only the spec and the hint are context lines: {lines:?}");
   }
 
+  #[ignore = "integration"]
   #[tokio::test]
   async fn a_failing_github_read_leaves_a_one_line_note_and_the_review_prompt_still_builds() {
     let root = tempfile::tempdir().expect("a temporary directory");

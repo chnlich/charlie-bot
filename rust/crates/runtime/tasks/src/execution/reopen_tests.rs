@@ -106,6 +106,7 @@ async fn reopened_continuation(option: &BackendOption, transcript: bool) -> (Opt
   (continuation.native_id, continuation.reset_reason)
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_resumes_its_conversation_on_the_same_member() {
   let (native_id, reset) = reopened_continuation(&option("fable", MODEL), true).await;
@@ -113,6 +114,7 @@ async fn reopened_worker_resumes_its_conversation_on_the_same_member() {
   assert_eq!(reset, None);
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_on_another_member_starts_fresh_with_the_handoff_reason() {
   let (native_id, reset) = reopened_continuation(&option("fable-b", MODEL), true).await;
@@ -120,6 +122,7 @@ async fn reopened_worker_on_another_member_starts_fresh_with_the_handoff_reason(
   assert_eq!(reset.as_deref(), Some(backend_switch_reset_reason("fable", "fable-b").as_str()));
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_on_a_changed_model_starts_fresh_with_the_handoff_reason() {
   let (native_id, reset) = reopened_continuation(&option("fable", "claude-fable-6"), true).await;
@@ -127,6 +130,7 @@ async fn reopened_worker_on_a_changed_model_starts_fresh_with_the_handoff_reason
   assert_eq!(reset.as_deref(), Some(model_switch_reset_reason(MODEL, "claude-fable-6").as_str()));
 }
 
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_whose_transcript_is_gone_starts_fresh_with_the_handoff_reason() {
   let (native_id, reset) = reopened_continuation(&option("fable", MODEL), false).await;
@@ -203,6 +207,7 @@ impl SequenceController for OneRoundWorkers {
 
 /// A worker that a one-round controller holds keeps today's rules when a message reopens it: its next run inherits
 /// neither the branch nor the conversation of its last run.
+#[ignore = "integration"]
 #[tokio::test]
 async fn one_round_worker_keeps_today_rules_when_a_message_reopens_it() {
   let home = tempfile::tempdir().unwrap();
@@ -293,6 +298,7 @@ impl ReopenedRepo {
 
 /// A reopened worker whose branch still exists, with no worktree, gets a worktree of that branch under the worktree
 /// root, and its HEAD is the branch's last commit.
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_with_a_live_branch_gets_a_worktree_of_it() {
   let home = tempfile::tempdir().unwrap();
@@ -311,6 +317,7 @@ async fn reopened_worker_with_a_live_branch_gets_a_worktree_of_it() {
 }
 
 /// A reopened worker whose branch is gone starts a new branch from the base, and its input names both branches.
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_whose_branch_is_gone_starts_a_new_branch_and_says_so() {
   let home = tempfile::tempdir().unwrap();
@@ -332,6 +339,7 @@ async fn reopened_worker_whose_branch_is_gone_starts_a_new_branch_and_says_so() 
 
 /// A reopened worker whose pull request merged counts its branch as gone: the landing record names the branch's
 /// commit, and the branch keeps its commit while the run starts a new branch.
+#[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_whose_pull_request_merged_starts_a_new_branch() {
   let home = tempfile::tempdir().unwrap();
@@ -348,6 +356,7 @@ async fn reopened_worker_whose_pull_request_merged_starts_a_new_branch() {
 }
 
 /// A landing record whose commit predates the branch belongs to an earlier branch of the task, so the branch is live.
+#[ignore = "integration"]
 #[tokio::test]
 async fn landing_record_of_an_earlier_branch_does_not_end_a_live_branch() {
   let home = tempfile::tempdir().unwrap();
@@ -365,6 +374,7 @@ async fn landing_record_of_an_earlier_branch_does_not_end_a_live_branch() {
 
 /// A head that the gate refused before its write leaves a `ci-failed` record with no `pushed_at`: the record names no
 /// landed commit, so the worker's branch stays live.
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_refused_head_record_does_not_end_a_live_branch() {
   let home = tempfile::tempdir().unwrap();
@@ -380,6 +390,7 @@ async fn a_refused_head_record_does_not_end_a_live_branch() {
 }
 
 /// A git failure is an error, not a missing branch: git cannot start in a directory that does not exist.
+#[ignore = "integration"]
 #[tokio::test]
 async fn a_git_failure_is_an_error_not_a_missing_branch() {
   let home = tempfile::tempdir().unwrap();

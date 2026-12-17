@@ -791,7 +791,7 @@ fn replays_are_not_double_counted() {
     "sess1",
     &[call("m1", NAME, "2024-01-01T00:00:00Z", [100, 0, 0, 10], &["sess1"])],
   );
-  let mut ledger = UsageLedger::open(":memory:").unwrap();
+  let mut ledger = UsageLedger::in_memory().unwrap();
   capture_round(&mut ledger, &config, &registry);
   let before = row(&page_rows(&mut ledger), "Claude Code", NAME).clone();
 
@@ -814,7 +814,7 @@ fn a_rewritten_file_reads_whole() {
     "sess1",
     &[call("m1", NAME, "2024-01-01T00:00:00Z", [10, 0, 0, 5], &["sess1"])],
   );
-  let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
+  let mut ledger = UsageLedger::in_memory().unwrap();
   capture_round(&mut ledger, &config, &registry);
 
   // Whole-file rewrite: early content replaced, last record preserved.
@@ -1020,7 +1020,7 @@ fn appended_line_is_captured_and_second_dir_replay_counts_once() {
   let (config, registry) = claude_fixture(&home);
   let original = call("m1", NAME, "2024-01-01T00:00:00Z", [10, 0, 0, 5], &["sess1"]);
   cli_file(&home, "claude", "sess1", std::slice::from_ref(&original));
-  let mut ledger = UsageLedger::open(":memory:").unwrap();
+  let mut ledger = UsageLedger::in_memory().unwrap();
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "Claude Code"), 1);
 
   cli_file(&home, "claude", "replay", std::slice::from_ref(&original));

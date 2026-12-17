@@ -528,22 +528,30 @@ impl CronScheduler {
         .hooks
         .scheduled_handler_named(handler)
         .ok_or_else(|| anyhow::anyhow!("Unknown handler: {handler:?}"))?;
-      let event = match handler(Arc::clone(&self.features)).await {
-        Ok(message) => {
-          json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_OK, "message": message})
-        }
+      let args = task.handler_args.clone().unwrap_or_default();
+      let (status, event) = match handler(Arc::clone(&self.features), args).await {
+        // An empty summary is a fire with nothing to report, so it posts no row to the bound session.
+        Ok(message) if message.is_empty() => ("success", None),
+        Ok(message) => (
+          "success",
+          Some(
+            json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_OK, "message": message}),
+          ),
+        ),
         Err(error) => {
           tracing::warn!(task = %task.name, error = %error, "handler_task_error");
-          json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": error.to_string()})
+          (
+            "failed",
+            Some(
+              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": error.to_string()}),
+            ),
+          )
         }
       };
-      let status = if event.get("status").and_then(Value::as_str) == Some(event_types::HANDLER_STATUS_OK) {
-        "success"
-      } else {
-        "failed"
-      };
       self.update_status(&session.id, &task.name, status).await?;
-      self.features.store.persist_and_broadcast(&session.id, event).await?;
+      if let Some(event) = event {
+        self.features.store.persist_and_broadcast(&session.id, event).await?;
+      }
       return Ok(TaskRunResult { session_id: session.id, thread_id: None });
     }
     let executor: Arc<dyn SequenceExecutor> = self.tasks.adapter.clone();

@@ -48,7 +48,7 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
   let handler = features.hooks.scheduled_handler_named("backup").expect("the backup handler registers");
   let error = tokio::runtime::Runtime::new()
     .unwrap()
-    .block_on(handler(Arc::clone(&features)))
+    .block_on(handler(Arc::clone(&features), serde_json::Map::new()))
     .expect_err("the handler needs backup.repository");
   assert!(error.to_string().contains("backup.repository is not set"), "{error:#}");
   let dms = DMS.lock().expect("the synthetic DM record is never poisoned").clone();
@@ -68,7 +68,7 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
     &format!("  repository: {}\n  password_file: {}", settings.repository, settings.password_file.display()),
   );
   let features = features_over(&home);
-  let result = tokio::runtime::Runtime::new().unwrap().block_on(handler(Arc::clone(&features)));
+  let result = tokio::runtime::Runtime::new().unwrap().block_on(handler(Arc::clone(&features), serde_json::Map::new()));
   assert!(result.is_ok(), "{result:?}");
   assert!(DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(), "a successful run sends no DM");
 }

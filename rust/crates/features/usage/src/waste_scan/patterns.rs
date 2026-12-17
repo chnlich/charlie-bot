@@ -195,6 +195,7 @@ pub(crate) fn analyze(
   logs: &[RunLogSummary],
   window: &Window,
   caller_session_id: Option<&str>,
+  gemini_daily_alert_usd: Option<f64>,
 ) -> anyhow::Result<Analysis> {
   let ledger_calls = data.calls.as_slice();
   let observed = observed_calls(data, logs, ledger_calls, window)?;
@@ -364,7 +365,7 @@ pub(crate) fn analyze(
     "review_rounds_per_impl": ratio(review_runs as f64, implementation_runs as f64),
     "compactions": compaction_count,
   });
-  let totals = totals_json(ledger_calls, data, window, caller_session_id)?;
+  let totals = totals_json(ledger_calls, data, window, caller_session_id, gemini_daily_alert_usd)?;
   let total_usd = totals["list_usd"].as_f64().unwrap_or(0.0);
   let pattern_json = patterns
     .iter()

@@ -234,14 +234,19 @@ pub fn repo_root() -> PathBuf {
 }
 
 fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry
-    .scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("synthetic result".to_string()) }))?;
+  registry.scheduled_handler("synthetic_handler", |_features, _args| {
+    Box::pin(async { Ok("synthetic result".to_string()) })
+  })?;
   registry.scheduled_handler("slow_synthetic_handler", slow_synthetic_handler)?;
   registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)?;
+  registry.scheduled_handler("silent_synthetic_handler", silent_synthetic_handler)?;
   registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)
 }
 
-fn held_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+fn held_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     HELD_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
     HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
@@ -259,7 +264,24 @@ pub(crate) fn release_held_handler() {
   HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
 }
 
-fn slow_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+/// Returns an empty summary when its task passes `silent` in `handler_args`, and fails when it passes none.
+fn silent_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async move {
+    if args.contains_key("silent") {
+      Ok(String::new())
+    } else {
+      Err(anyhow::anyhow!("the silent handler got no handler_args"))
+    }
+  })
+}
+
+fn slow_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     SLOW_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
     SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
@@ -273,7 +295,10 @@ pub(crate) fn release_slow_handler() {
   SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
 }
 
-fn waiting_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+fn waiting_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     SLOW_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
     Ok("waiting synthetic result".to_string())

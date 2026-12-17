@@ -12,7 +12,10 @@ use crate::register;
 
 static HANDLER_POLLS: AtomicUsize = AtomicUsize::new(0);
 
-fn handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+fn handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   Box::pin(async {
     HANDLER_POLLS.fetch_add(1, Ordering::SeqCst);
     Ok("synthetic result".to_string())

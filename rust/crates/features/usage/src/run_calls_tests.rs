@@ -170,26 +170,22 @@ fn a_one_hour_split_that_does_not_add_up_fails_and_names_the_run() {
 }
 
 #[test]
-fn a_gemini_4_call_before_the_cutover_keeps_its_input_fresh() {
-  let objects = [assistant("m1", "gemini-4-neon", 1000, 0, 3096, 4)];
-  let records = split_calls(&facts(), &objects, &totals(1000, 0, 3096, 4)).unwrap().unwrap();
-  assert_eq!(records[0].in_fresh.int(), 1000);
-  assert_eq!(records[0].cache_write.int(), 0);
+fn a_run_whose_start_time_is_not_text_fails_and_names_the_run() {
+  let objects = [assistant("m1", "claude-haiku-5-5", 10, 0, 5, 4)];
+  let facts = RunFacts { started_at: SqlValue::Integer(1), ..facts() };
+  let error = split_calls(&facts, &objects, &totals(10, 0, 5, 4)).unwrap_err();
+  assert!(format!("{error:#}").contains("run r1 has a start time that is not text"), "{error:#}");
 }
 
 #[test]
-fn a_gemini_4_call_from_the_cutover_moves_a_cacheable_prompt_into_cache_write() {
+fn a_gemini_4_message_keeps_its_logged_counts_even_from_the_cutover() {
+  // Gemini 4 runs stay whole in run_split and never reach this split, so the cutover's cache-write rule does not
+  // apply here: a message whose counts reach this split keeps them as logged, from the cutover too.
   let started = "2027-01-12T00:00:00Z";
-  let objects = [
-    assistant("m1", "gemini-4-neon", 1000, 0, 3096, 4),
-    assistant("m2", "gemini-4-neon", 1000, 0, 0, 4),
-  ];
+  let objects = [assistant("m1", "gemini-4-neon", 1000, 0, 3096, 4)];
   let records =
-    split_calls(&facts_started(started), &objects, &totals(2000, 0, 3096, 8)).unwrap().unwrap();
-  // m1's prompt is 4096 tokens, the floor, so its input is cache write; m2's 1000 tokens stay fresh.
-  assert_eq!(records[0].in_fresh.int(), 0);
-  assert_eq!(records[0].cache_write.int(), 1000);
+    split_calls(&facts_started(started), &objects, &totals(1000, 0, 3096, 4)).unwrap().unwrap();
+  assert_eq!(records[0].in_fresh.int(), 1000);
+  assert_eq!(records[0].cache_write.int(), 0);
   assert_eq!(records[0].cache_read.int(), 3096);
-  assert_eq!(records[1].in_fresh.int(), 1000);
-  assert_eq!(records[1].cache_write.int(), 0);
 }

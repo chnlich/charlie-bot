@@ -29,7 +29,7 @@ async fn a_capture_that_stops_on_a_mismatched_run_fails_the_handler_and_names_th
   .unwrap();
   fs::write(directory.join("agent.raw.ndjson"), MISMATCHED_RUN).unwrap();
 
-  let error = run_usage_ledger(features).await.unwrap_err();
+  let error = run_usage_ledger(features, serde_json::Map::new()).await.unwrap_err();
   let text = format!("{error:#}");
   assert!(text.contains("capturing run run-claude"), "{text}");
   assert!(text.contains("run run-claude does not split"), "{text}");

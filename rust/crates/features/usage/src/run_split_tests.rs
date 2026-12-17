@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
   CLAUDE_CODE_SOURCE, KeepWhole, mark_gone_transcript_splits, mark_keep_whole, record_run_file,
-  restore_runs, retire_whole_run,
+  restore_runs, retire_whole_run, splits_per_call,
 };
 use crate::ledger::UsageLedger;
 use crate::run_calls::{RunFacts, RunTotals, split_calls};
@@ -227,4 +227,11 @@ fn the_backup_holds_the_run_row_as_it_was_stored() {
   assert_eq!(usage["record_id"], "run:r1");
   assert_eq!(usage["kind"], "fallback");
   assert_eq!(usage["cache_write_1h"], Value::Null);
+}
+
+#[test]
+fn only_a_claude_model_run_splits_per_call_and_a_gemini_4_run_stays_whole() {
+  assert!(splits_per_call("claude-haiku-5-5"));
+  assert!(!splits_per_call("gemini-4-neon"));
+  assert!(!splits_per_call("gemini-4-hydrogen"));
 }

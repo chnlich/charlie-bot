@@ -130,7 +130,7 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("test.must_schedule", |registry| {
-        registry.scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("ok".to_string()) }))?;
+        registry.scheduled_handler("synthetic_handler", |_features, _args| Box::pin(async { Ok("ok".to_string()) }))?;
         registry.must_be_scheduled("synthetic_handler")
       })
       .unwrap();
@@ -192,7 +192,7 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("test.plain", |registry| {
-        registry.scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("ok".to_string()) }))
+        registry.scheduled_handler("synthetic_handler", |_features, _args| Box::pin(async { Ok("ok".to_string()) }))
       })
       .unwrap();
     write_task(home.path(), "gone", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));

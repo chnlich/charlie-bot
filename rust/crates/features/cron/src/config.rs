@@ -86,6 +86,10 @@ pub struct ScheduledTaskConfig {
   /// place of a prompt. A name that no feature registers fails each fire with "Unknown handler".
   #[serde(default)]
   pub handler: Option<String>,
+  /// The arguments that each fire passes to the handler, such as `gemini_daily_alert_usd`. A handler reads the keys it
+  /// names and fails a fire that lacks one. Needs a task with `handler`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub handler_args: Option<serde_json::Map<String, serde_json::Value>>,
   /// An ordered list of steps. The steps run one after another in list order, each with its own prompt. The list must
   /// not be empty, and a task with steps has no `prompt` or `handler`.
   #[serde(default)]
@@ -154,6 +158,9 @@ pub fn validate_task(task: &ScheduledTaskConfig) -> Result<(), String> {
     + usize::from(task.handler.as_ref().is_some_and(|value| !value.is_empty()));
   if source_count != 1 {
     return Err("task must have exactly one of 'prompt', 'prompt_file', 'steps', or 'handler'".to_string());
+  }
+  if task.handler_args.is_some() && task.handler.as_deref().is_none_or(str::is_empty) {
+    return Err("handler_args needs a task with 'handler'".to_string());
   }
   if task.mode == Some(TaskMode::Master) {
     if task.prompt.as_deref().unwrap_or_default().is_empty() {
@@ -327,6 +334,7 @@ mod tests {
       mode: Some(TaskMode::Master),
       prompt: Some("Synthetic prompt\n".to_string()),
       handler: None,
+      handler_args: None,
       steps: None,
       improve_host: None,
       requires: None,
@@ -338,5 +346,20 @@ mod tests {
 
     let empty_session_task = ScheduledTaskConfig { session_id: Some(String::new()), ..task };
     validate_task(&empty_session_task).expect("an empty session_id counts as unbound");
+  }
+
+  #[test]
+  fn handler_args_need_a_task_with_a_handler() {
+    let task: ScheduledTaskConfig = serde_json::from_value(serde_json::json!({
+      "name": "args-without-handler",
+      "cron": "0 8 * * *",
+      "prompt": "Synthetic prompt\n",
+      "timezone": "UTC",
+      "enabled": true,
+      "handler_args": {"gemini_daily_alert_usd": 250}
+    }))
+    .expect("the task parses");
+    let error = validate_task(&task).expect_err("handler_args without a handler is refused");
+    assert!(error.contains("handler_args"), "{error}");
   }
 }

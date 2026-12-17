@@ -4,6 +4,7 @@
 mod attribution;
 mod extract;
 mod gemini;
+mod gemini_daily;
 mod patterns;
 mod report;
 mod run_logs;
@@ -16,6 +17,8 @@ use charliebot_core::run_token::SESSION_ID_ENV;
 use jiff::Timestamp;
 use serde_json::Value;
 
+pub use gemini::{check_daily_alert_usd, parse_daily_alert_usd};
+pub use gemini_daily::daily_alert as gemini_daily_alert;
 use types::Window;
 pub use types::{ScanOptions, ScanOutput};
 
@@ -26,7 +29,13 @@ pub fn scan_window(home: &Path, options: &ScanOptions) -> anyhow::Result<ScanOut
     data.runs.values().filter(|run| types::run_overlaps_window(run, &window)).collect::<Vec<_>>();
   let logs = run_logs::scan_runs(&overlapping)?;
   let caller_session = std::env::var(SESSION_ID_ENV).ok();
-  let analysis = patterns::analyze(&data, &logs, &window, caller_session.as_deref())?;
+  let analysis = patterns::analyze(
+    &data,
+    &logs,
+    &window,
+    caller_session.as_deref(),
+    options.gemini_daily_alert_usd,
+  )?;
   let baseline = options
     .baseline
     .as_ref()

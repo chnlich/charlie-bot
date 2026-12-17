@@ -1,6 +1,6 @@
-//! The Gemini block of a scan's totals: each day's list cost and cache hit rate, the window's total, and the days whose
-//! list cost is above the daily alert. A Gemini call is one whose model family is `gemini`. Its hit rate is its
-//! cache-read tokens over its whole prompt: cache reads, uncached input and cache writes.
+//! The Gemini block of a scan's totals: each day's list cost and cache hit rate, the window's total, and, when the scan
+//! sets a daily alert, the days whose list cost is above it. A Gemini call is one whose model family is `gemini`. Its
+//! hit rate is its cache-read tokens over its whole prompt: cache reads, uncached input and cache writes.
 
 use std::collections::BTreeMap;
 
@@ -9,15 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use super::types::{UsageCall, percentage};
 
-/// A day whose Gemini list cost is above this many USD is flagged.
-const DAILY_ALERT_USD: f64 = 250.0;
-
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct GeminiTotals {
   pub daily: Vec<GeminiDay>,
   pub total_list_usd: f64,
   pub overall_hit_rate_pct: f64,
-  pub daily_alert_threshold_usd: f64,
+  /// The daily alert in USD. Absent when the scan sets none, and then no day is flagged.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub daily_alert_threshold_usd: Option<f64>,
   pub days_over_threshold: Vec<GeminiAlert>,
 }
 
@@ -34,6 +33,21 @@ pub(crate) struct GeminiDay {
 pub(crate) struct GeminiAlert {
   pub date: String,
   pub list_usd: f64,
+}
+
+/// The daily alert of a scan, in USD: a finite amount that is not negative.
+pub fn check_daily_alert_usd(usd: f64) -> Result<f64, String> {
+  if usd.is_finite() && usd >= 0.0 {
+    Ok(usd)
+  } else {
+    Err(format!("the daily alert must be a finite USD amount of 0 or more, got {usd}"))
+  }
+}
+
+/// The value of `--gemini-daily-alert-usd`: a number that `check_daily_alert_usd` accepts.
+pub fn parse_daily_alert_usd(text: &str) -> Result<f64, String> {
+  let usd = text.parse::<f64>().map_err(|error| format!("'{text}' is not a number: {error}"))?;
+  check_daily_alert_usd(usd)
 }
 
 #[derive(Default)]
@@ -64,8 +78,13 @@ impl Tally {
   }
 }
 
-/// The Gemini block for the calls in the window, with one entry per date in `dates`.
-pub(crate) fn totals(calls: &[&UsageCall], dates: &[String]) -> GeminiTotals {
+/// The Gemini block for the calls in the window, with one entry per date in `dates`. A `daily_alert_usd` flags each
+/// day whose list cost is strictly above it; `None` flags no day.
+pub(crate) fn totals(
+  calls: &[&UsageCall],
+  dates: &[String],
+  daily_alert_usd: Option<f64>,
+) -> GeminiTotals {
   let mut days: BTreeMap<String, Tally> =
     dates.iter().map(|date| (date.clone(), Tally::default())).collect();
   let mut all = Tally::default();
@@ -83,21 +102,24 @@ pub(crate) fn totals(calls: &[&UsageCall], dates: &[String]) -> GeminiTotals {
       hydrogen_usd: tally.hydrogen_usd,
     })
     .collect();
-  let days_over_threshold = daily
-    .iter()
-    .filter(|day| day.list_usd > DAILY_ALERT_USD)
-    .map(|day| GeminiAlert { date: day.date.clone(), list_usd: day.list_usd })
-    .collect();
+  let days_over_threshold = daily_alert_usd.map_or_else(Vec::new, |usd| {
+    daily
+      .iter()
+      .filter(|day| day.list_usd > usd)
+      .map(|day| GeminiAlert { date: day.date.clone(), list_usd: day.list_usd })
+      .collect()
+  });
   GeminiTotals {
     daily,
     total_list_usd: all.list_usd,
     overall_hit_rate_pct: all.hit_rate_pct(),
-    daily_alert_threshold_usd: DAILY_ALERT_USD,
+    daily_alert_threshold_usd: daily_alert_usd,
     days_over_threshold,
   }
 }
 
-/// The three Gemini lines of a scan's `## Totals`: the window's total and breakdown, each day, and the daily alert.
+/// The Gemini lines of a scan's `## Totals`: the window's total and breakdown, each day, and the daily alert when the
+/// scan sets one.
 pub(crate) fn markdown_lines(block: &GeminiTotals) -> Vec<String> {
   let neon: f64 = block.daily.iter().map(|day| day.neon_usd).sum();
   let hydrogen: f64 = block.daily.iter().map(|day| day.hydrogen_usd).sum();
@@ -107,17 +129,7 @@ pub(crate) fn markdown_lines(block: &GeminiTotals) -> Vec<String> {
     .map(|day| format!("{} USD {:.2} at {:.1}%", day.date, day.list_usd, day.hit_rate_pct))
     .collect::<Vec<_>>()
     .join(", ");
-  let alert = if block.days_over_threshold.is_empty() {
-    "none".to_string()
-  } else {
-    block
-      .days_over_threshold
-      .iter()
-      .map(|day| format!("{} USD {:.2}", day.date, day.list_usd))
-      .collect::<Vec<_>>()
-      .join(", ")
-  };
-  vec![
+  let mut lines = vec![
     format!(
       "- Gemini, {} days: USD {:.2} list (neon USD {neon:.2}, hydrogen USD {hydrogen:.2}), hit rate {:.2}%.",
       block.daily.len(),
@@ -125,8 +137,21 @@ pub(crate) fn markdown_lines(block: &GeminiTotals) -> Vec<String> {
       block.overall_hit_rate_pct
     ),
     format!("- Gemini per day: {days}."),
-    format!("- Gemini daily alert (>${DAILY_ALERT_USD:.0}): {alert}"),
-  ]
+  ];
+  if let Some(usd) = block.daily_alert_threshold_usd {
+    let alert = if block.days_over_threshold.is_empty() {
+      "none".to_string()
+    } else {
+      block
+        .days_over_threshold
+        .iter()
+        .map(|day| format!("{} USD {:.2}", day.date, day.list_usd))
+        .collect::<Vec<_>>()
+        .join(", ")
+    };
+    lines.push(format!("- Gemini daily alert (>USD {usd:.2}): {alert}"));
+  }
+  lines
 }
 
 #[cfg(test)]
@@ -176,7 +201,7 @@ mod tests {
     );
     let claude =
       call("2026-12-11", "claude-haiku-5-5", TokenCounts { input: 1.0, ..Default::default() }, 5.0);
-    let block = totals(&[&neon, &hydrogen, &claude], &dates());
+    let block = totals(&[&neon, &hydrogen, &claude], &dates(), None);
     assert_eq!(block.daily.len(), 2);
     let first = &block.daily[0];
     assert_eq!(
@@ -194,10 +219,10 @@ mod tests {
 
   #[test]
   fn a_day_above_the_alert_is_flagged_and_one_at_it_is_not() {
-    let at = call("2026-12-10", "gemini-4-neon", TokenCounts::default(), 250.0);
+    let at = call("2026-12-10", "gemini-4-neon", TokenCounts::default(), 100.0);
     let over = call("2026-12-11", "gemini-4-hydrogen", TokenCounts::default(), 250.5);
-    let block = totals(&[&at, &over], &dates());
-    assert_eq!(block.daily_alert_threshold_usd, 250.0);
+    let block = totals(&[&at, &over], &dates(), Some(100.0));
+    assert_eq!(block.daily_alert_threshold_usd, Some(100.0));
     assert_eq!(
       block.days_over_threshold,
       [GeminiAlert { date: "2026-12-11".into(), list_usd: 250.5 }]
@@ -206,17 +231,40 @@ mod tests {
   }
 
   #[test]
-  fn the_block_round_trips_through_json_and_renders_three_lines() {
+  fn without_an_alert_no_day_is_flagged_and_no_alert_line_is_rendered() {
+    let over = call("2026-12-11", "gemini-4-hydrogen", TokenCounts::default(), 900.0);
+    let block = totals(&[&over], &dates(), None);
+    assert_eq!(block.daily_alert_threshold_usd, None);
+    assert!(block.days_over_threshold.is_empty());
+    let lines = markdown_lines(&block);
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| !line.contains("daily alert")));
+    let value = serde_json::to_value(&block).unwrap();
+    assert!(value.get("daily_alert_threshold_usd").is_none());
+  }
+
+  #[test]
+  fn the_block_round_trips_through_json_and_renders_three_lines_with_an_alert() {
     let neon = call(
       "2026-12-10",
       "gemini-4-neon",
       TokenCounts { input: 100.0, cache_read: 300.0, ..Default::default() },
       1.75,
     );
-    let block = totals(&[&neon], &dates());
+    let block = totals(&[&neon], &dates(), Some(100.0));
     let value = serde_json::to_value(&block).unwrap();
     let back: GeminiTotals = serde_json::from_value(value).unwrap();
     assert_eq!(back, block);
     assert_eq!(markdown_lines(&back).len(), 3);
+  }
+
+  #[test]
+  fn the_daily_alert_accepts_finite_amounts_of_zero_or_more_only() {
+    assert_eq!(check_daily_alert_usd(0.0), Ok(0.0));
+    assert_eq!(parse_daily_alert_usd("100"), Ok(100.0));
+    assert!(parse_daily_alert_usd("-1").is_err());
+    assert!(parse_daily_alert_usd("NaN").is_err());
+    assert!(parse_daily_alert_usd("inf").is_err());
+    assert!(parse_daily_alert_usd("ten").is_err());
   }
 }

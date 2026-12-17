@@ -1283,6 +1283,7 @@ mod tests {
       mode: Some(TaskMode::Worker),
       prompt: None,
       handler: None,
+      handler_args: None,
       steps: Some(vec![step("select", "Select candidates."), step("review", "Review the diff.")]),
       improve_host: None,
       requires: None,
@@ -1405,6 +1406,7 @@ mod tests {
       mode: Some(TaskMode::Worker),
       prompt: None,
       handler: None,
+      handler_args: None,
       steps: Some(vec![
         StepConfig {
           name: "select".to_string(),
@@ -1562,6 +1564,7 @@ mod tests {
       mode: Some(TaskMode::Worker),
       prompt: None,
       handler: None,
+      handler_args: None,
       steps: Some(vec![StepConfig {
         name: "select".to_string(),
         prompt_file: None,

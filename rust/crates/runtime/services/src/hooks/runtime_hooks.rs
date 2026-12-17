@@ -706,9 +706,11 @@ pub trait FileView: Send + Sync {
 /// can resolve the usage sources and backend attributions the packages registered. It fails with its message.
 pub type StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), String>;
 
-/// A scheduled handler (`scheduled_handlers.register_handler`): a cron task with `handler: <name>` awaits it, and
-/// the `Ok` string is the fire's summary.
-pub type ScheduledHandlerFn = fn(Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>>;
+/// A scheduled handler (`scheduled_handlers.register_handler`): a cron task with `handler: <name>` awaits it with the
+/// task's `handler_args` (an empty map when the task sets none). The `Ok` string is the fire's summary; an empty summary
+/// posts nothing to the task's bound session, and an `Err` posts its message there as a failure.
+pub type ScheduledHandlerFn =
+  fn(Arc<FeatureContext>, serde_json::Map<String, serde_json::Value>) -> BoxFuture<'static, anyhow::Result<String>>;
 
 /// A zero-argument callable a template calls at render (`page_render.register_template_global`). The function sees
 /// the live config and credentials through the feature context. An `Err` fails the render with its message.

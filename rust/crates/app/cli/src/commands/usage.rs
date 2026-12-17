@@ -7,7 +7,7 @@ use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_usage_page::run_split::{backfill_cache_write_1h, mark_keep_whole, restore_runs};
-use charliebot_usage_page::waste_scan::{ScanOptions, ScanOutput, scan_window};
+use charliebot_usage_page::waste_scan::{ScanOptions, ScanOutput, parse_daily_alert_usd, scan_window};
 use charliebot_usage_page::{UsageLedger, capture_local, default_ledger_path, host_name, rebuild_run_records};
 use clap::{Parser, Subcommand};
 use serde_json::{Map, Value, json};
@@ -32,6 +32,9 @@ enum UsageVerb {
     /// Prior scan JSON snapshot for rate and guardrail comparison
     #[arg(long)]
     baseline: Option<PathBuf>,
+    /// Flag each day whose Gemini list cost is above this many USD; absent, no day is flagged
+    #[arg(long = "gemini-daily-alert-usd", value_name = "USD", value_parser = parse_daily_alert_usd)]
+    gemini_daily_alert_usd: Option<f64>,
   },
   #[command(flatten)]
   Ledger(LedgerVerb),
@@ -90,8 +93,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cfg = registry.load_config(&home).map_err(|error| CliExit::error(error.to_string()))?;
   charliebot_core::instance_zone::install(&cfg.timezone);
   let verb = match cli.verb {
-    UsageVerb::Scan { days, out, baseline } => {
-      return run_scan(&cfg.charliebot_home, ScanOptions { days, out, baseline });
+    UsageVerb::Scan { days, out, baseline, gemini_daily_alert_usd } => {
+      let options = ScanOptions { days, out, baseline, gemini_daily_alert_usd };
+      return run_scan(&cfg.charliebot_home, options);
     }
     UsageVerb::Ledger(verb) => verb,
   };

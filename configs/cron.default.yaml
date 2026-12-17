@@ -10,7 +10,8 @@
 # and the session page shows them.
 #
 # The prompt source of every task is exactly one of `prompt_file`, `steps`,
-# or `handler`. `steps` is an ordered worker list: each step declares
+# or `handler`. A `handler` task may set `handler_args`, a map the handler
+# receives with its fire. `steps` is an ordered worker list: each step declares
 # `name`, `prompt_file`, and an optional `backend` (a step without one runs on
 # the bound session's backend), starts after the previous step exits 0 with that
 # step's result, and the session master is woken once at the end with one

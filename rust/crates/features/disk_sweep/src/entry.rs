@@ -23,7 +23,10 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("disk_sweep", run_handler)
 }
 
-fn run_handler(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+fn run_handler(
+  context: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let started = Instant::now();
     let cfg = context.config.get()?;

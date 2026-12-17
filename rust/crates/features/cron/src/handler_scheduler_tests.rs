@@ -140,3 +140,30 @@ async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_stat
   assert!(message.contains("exit status 87"), "{message}");
   assert!(message.contains("The connectivity check to build-host failed (exit 7)."), "{message}");
 }
+
+/// A fire whose handler returns an empty summary is recorded as a success and posts no `handler_result` row to the bound
+/// session. The handler receives the task's `handler_args`, or it fails.
+#[tokio::test]
+async fn an_empty_summary_fire_passes_its_args_and_posts_no_row() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "silent",
+    &json!({"cron":"17 * * * *","handler":"silent_synthetic_handler","handler_args":{"silent":true},"enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
+
+  scheduler.tick_at(clock).await.unwrap();
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  // The status is the fire's last write when the summary is empty, so the events read after it is final.
+  wait_for_status(&features, session_id, "silent", "success").await;
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  assert!(
+    events.iter().all(|event| event["type"].as_str() != Some(charliebot_core::event_types::HANDLER_RESULT)),
+    "an empty summary posts no handler_result row"
+  );
+}

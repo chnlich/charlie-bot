@@ -336,6 +336,7 @@ pub(crate) fn totals_json(
   data: &ExtractedData,
   window: &Window,
   caller_session_id: Option<&str>,
+  gemini_daily_alert_usd: Option<f64>,
 ) -> anyhow::Result<Value> {
   let in_window = calls.iter().filter(|call| call.is_in_window(window)).collect::<Vec<_>>();
   let mut models = BTreeMap::<String, f64>::new();
@@ -378,7 +379,8 @@ pub(crate) fn totals_json(
   let daily_max = daily_values.iter().copied().reduce(f64::max).unwrap_or(0.0);
   let daily_median = median(&daily_values);
   let run_count = data.runs.values().filter(|run| run_in_window(run, window)).count();
-  let gemini = serde_json::to_value(gemini::totals(&in_window, &window.dates))?;
+  let gemini =
+    serde_json::to_value(gemini::totals(&in_window, &window.dates, gemini_daily_alert_usd))?;
   let mut totals = json!({
     "gemini": gemini,
     "list_usd": list_usd,
@@ -492,7 +494,8 @@ mod tests {
       "rates": rates,
       "guardrails": guardrails
     });
-    snapshot["totals"]["gemini"] = json!(gemini::totals(&[], &["2026-01-01".to_string()]));
+    snapshot["totals"]["gemini"] =
+      json!(gemini::totals(&[], &["2026-01-01".to_string()], Some(100.0)));
     let rendered = markdown(&snapshot).expect("summary renders");
     assert!(rendered.lines().count() <= 110);
   }

@@ -71,8 +71,10 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   let _caller = CallerEnvGuard::clear();
   let fixture = fixture()?;
   let out = fixture.home.join("output");
-  let output =
-    scan_window(&fixture.home, &ScanOptions { days: 7, out: Some(out.clone()), baseline: None })?;
+  let output = scan_window(
+    &fixture.home,
+    &ScanOptions { days: 7, out: Some(out.clone()), baseline: None, gemini_daily_alert_usd: None },
+  )?;
   let ScanOutput::Pointer(pointer) = output else {
     anyhow::bail!("--out should return a JSON pointer");
   };
@@ -115,7 +117,12 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   let baseline_out = fixture.home.join("baseline-output");
   let baseline_result = scan_window(
     &fixture.home,
-    &ScanOptions { days: 7, out: Some(baseline_out), baseline: Some(baseline_path) },
+    &ScanOptions {
+      days: 7,
+      out: Some(baseline_out),
+      baseline: Some(baseline_path),
+      gemini_daily_alert_usd: None,
+    },
   )?;
   let ScanOutput::Pointer(baseline_pointer) = baseline_result else {
     anyhow::bail!("baseline scan with --out should return a pointer");
@@ -128,8 +135,10 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   assert_eq!(compared["baseline_diff"]["rates"]["F"]["delta_pct"], 100.0);
   assert_eq!(compared["baseline_diff"]["rates"]["F"]["beyond_spread"], true);
 
-  let markdown_output =
-    scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
+  let markdown_output = scan_window(
+    &fixture.home,
+    &ScanOptions { days: 7, out: None, baseline: None, gemini_daily_alert_usd: None },
+  )?;
   let ScanOutput::Markdown(markdown) = markdown_output else {
     anyhow::bail!("omitting --out should return Markdown");
   };
@@ -142,14 +151,20 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
 fn caller_cost_is_optional_and_includes_descendant_sessions() -> Result<()> {
   let fixture = fixture()?;
   let caller = CallerEnvGuard::clear();
-  let omitted = scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
+  let omitted = scan_window(
+    &fixture.home,
+    &ScanOptions { days: 7, out: None, baseline: None, gemini_daily_alert_usd: None },
+  )?;
   let ScanOutput::Markdown(omitted) = omitted else {
     anyhow::bail!("scan without --out should return Markdown");
   };
   assert!(!omitted.contains("Calling session and descendants:"));
 
   caller.set(&fixture.root_session);
-  let included = scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
+  let included = scan_window(
+    &fixture.home,
+    &ScanOptions { days: 7, out: None, baseline: None, gemini_daily_alert_usd: None },
+  )?;
   let ScanOutput::Markdown(included) = included else {
     anyhow::bail!("scan without --out should return Markdown");
   };
@@ -157,7 +172,10 @@ fn caller_cost_is_optional_and_includes_descendant_sessions() -> Result<()> {
   assert!(included.contains(&format!("USD {:.4}", fixture.expected_total)));
 
   caller.set(UNKNOWN_SESSION);
-  let unknown = scan_window(&fixture.home, &ScanOptions { days: 7, out: None, baseline: None })?;
+  let unknown = scan_window(
+    &fixture.home,
+    &ScanOptions { days: 7, out: None, baseline: None, gemini_daily_alert_usd: None },
+  )?;
   let ScanOutput::Markdown(unknown) = unknown else {
     anyhow::bail!("scan without --out should return Markdown");
   };
@@ -207,8 +225,15 @@ fn old_metadata_mtimes_keep_every_in_window_call_attributed() -> Result<()> {
 }
 
 fn scan_snapshot(home: &Path, out: &str) -> Result<Value> {
-  let output =
-    scan_window(home, &ScanOptions { days: 7, out: Some(home.join(out)), baseline: None })?;
+  let output = scan_window(
+    home,
+    &ScanOptions {
+      days: 7,
+      out: Some(home.join(out)),
+      baseline: None,
+      gemini_daily_alert_usd: None,
+    },
+  )?;
   let ScanOutput::Pointer(pointer) = output else {
     anyhow::bail!("--out should return a JSON pointer");
   };

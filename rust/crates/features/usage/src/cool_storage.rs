@@ -52,7 +52,10 @@ const RUN_EVIDENCE_KEYS: [&str; 3] =
   [OBSERVATION_RAW_LOG_REF, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF];
 
 /// The `cool_storage` scheduled handler: the real sweep at the wall clock, off the async runtime.
-pub fn run_handler(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+pub fn run_handler(
+  context: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let context_for_sweep = Arc::clone(&context);
     let categories = tokio::task::spawn_blocking(move || {

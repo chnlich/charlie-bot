@@ -630,6 +630,7 @@ async fn scheduled_step_run_pins_its_configured_prompt() {
     mode: Some(TaskMode::Worker),
     prompt: None,
     handler: None,
+    handler_args: None,
     steps: Some(vec![
       StepConfig {
         name: "select".to_string(),
@@ -852,6 +853,7 @@ fn worker_task(name: &str, node_id: &str, repo: Option<&Path>) -> ScheduledTaskC
     mode: Some(TaskMode::Worker),
     prompt: Some(task_spec_markdown("Synthetic scheduled work")),
     handler: None,
+    handler_args: None,
     steps: None,
     improve_host: None,
     requires: None,
@@ -986,6 +988,7 @@ async fn a_pool_fire_runs_on_the_member_the_pool_selects() {
     mode: Some(TaskMode::Worker),
     prompt: Some(task_spec_markdown("Summarize the queue.")),
     handler: None,
+    handler_args: None,
     steps: None,
     improve_host: None,
     requires: None,
@@ -1023,6 +1026,7 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
     mode: Some(TaskMode::Worker),
     prompt: Some(task_spec_markdown("Summarize the queue.")),
     handler: None,
+    handler_args: None,
     steps: None,
     improve_host: None,
     requires: None,

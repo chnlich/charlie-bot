@@ -16,6 +16,8 @@ pub struct ScanOptions {
   pub days: u32,
   pub out: Option<PathBuf>,
   pub baseline: Option<PathBuf>,
+  /// Flags each day whose Gemini list cost is above this many USD. `None` flags no day.
+  pub gemini_daily_alert_usd: Option<f64>,
 }
 
 pub enum ScanOutput {

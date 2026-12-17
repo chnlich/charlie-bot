@@ -12,6 +12,7 @@ pub mod cool_storage;
 mod count;
 mod entry;
 mod ext_usage;
+mod gemini_daily_alert;
 mod initial_strip;
 pub mod ledger;
 mod list_usd;

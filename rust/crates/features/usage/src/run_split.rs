@@ -76,6 +76,12 @@ pub(crate) enum RunSplit {
   Other,
 }
 
+/// Whether a run of this model splits per call: the page prices Claude models per call, and no other model's log is
+/// split here, so its row stays whole.
+pub(crate) fn splits_per_call(model: &str) -> bool {
+  model.starts_with("claude-")
+}
+
 /// The per-call records of one run whose source is Claude Code, as a `RunSplit`. A split that does not add up fails,
 /// naming the run.
 pub(crate) fn claude_run_records(
@@ -94,9 +100,10 @@ pub(crate) fn claude_run_records(
     return Ok(RunSplit::Other);
   }
   // The split covers the Claude models the page prices per call. A run of another model that a Claude Code backend
-  // routes (DeepSeek, GLM, Gemini) keeps its row whole: its log's per-call counts do not add up to its result, and
-  // the page prices its row without a per-call split.
-  if !thread_row_model(metadata, config, registry, backend)?.starts_with("claude-") {
+  // routes (DeepSeek, GLM, Gemini) keeps its row whole: its log's per-call counts do not add up to its result (checked
+  // for Gemini 4), and the page prices its row without a per-call split. Gemini 4's cache-write rule from 2027-01-12
+  // applies to its native call rows at capture, not to these whole rows.
+  if !splits_per_call(&thread_row_model(metadata, config, registry, backend)?) {
     return Ok(RunSplit::Other);
   }
   let id = run_id(path)?;

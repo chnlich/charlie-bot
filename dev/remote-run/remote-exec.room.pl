@@ -1,10 +1,11 @@
-# Makes room on this build host for one build: removes the rust/target and web/target directories of the least recently
-# used trees that the same caller host owns, until the free space reaches the floor.
+# Makes room on this build host for one build: removes the build directories of the least recently used trees that the
+# same caller host owns (see @ROOM_TARGETS), until the free space reaches the floor.
 #
 # remote-exec.pl loads this file after its own helpers are defined, so the functions here call its tree, owner and lock
 # helpers. Each removal is decided under the owner lock, just before it runs, by the same checks as a sweep: the owner
 # record is current and names the caller, the tree is not the build's own, its last use is older than
-# ROOM_RECENT_SECONDS, its activity lock is free, and no process uses the tree.
+# ROOM_RECENT_SECONDS, its activity lock is free, no process uses the tree, and the directory is a build directory that
+# room_is_build_dir admits.
 #
 # Modes: delete removes; dry-run prints what delete would remove and removes nothing; read-only only reports the free
 # space, for a host whose build directories this run does not remove. Delete and read-only write an enough or short row
@@ -18,7 +19,12 @@ use File::Path qw(remove_tree);
 use POSIX qw(strftime);
 
 my $ROOM_RECENT_SECONDS = 600;
-my @ROOM_TARGETS = ('rust/target', 'web/target');
+# The build directories a removal may take, each relative to its tree: rust/target and web/target, and target, the
+# build directory of a cargo workspace at the tree's root. %ROOM_TARGET_MARKER names the file that a directory must hold
+# to be removed. Cargo writes CACHEDIR.TAG into the target directory it creates, and a repository may keep its sources
+# in a directory named target, so the root target needs the marker.
+my @ROOM_TARGETS = ('rust/target', 'web/target', 'target');
+my %ROOM_TARGET_MARKER = ('target' => 'CACHEDIR.TAG');
 my %ROOM_MODES = map { $_ => 1 } ('delete', 'dry-run', 'read-only');
 
 # The free KiB of the file system that holds $path, from df.
@@ -57,8 +63,20 @@ sub room_remove_dir {
   }
 }
 
+# True when $tree/$target is a build directory that a removal may take: a directory that is not a symlink and, when
+# %ROOM_TARGET_MARKER names a marker for $target, a directory that holds that marker as a regular file, not a symlink.
+sub room_is_build_dir {
+  my ($tree, $target) = @_;
+  my $path = "$tree/$target";
+  return 0 unless -d $path && !-l $path;
+  my $marker = $ROOM_TARGET_MARKER{$target};
+  return 1 unless defined $marker;
+  my $marker_path = "$path/$marker";
+  return -f $marker_path && !-l $marker_path ? 1 : 0;
+}
+
 # The current owner records of the caller host, each with its tree's name and last use, least recently used first. A
-# tree without a last-use record is left out, and make_room skips a tree without a target directory. The records are
+# tree without a last-use record is left out, and make_room skips a tree without a build directory. The records are
 # read under the owner lock, so a claim's write is never seen half done.
 sub room_candidates {
   my ($base_dir, $caller_host, $own_name) = @_;
@@ -101,7 +119,7 @@ sub make_room {
     next unless $format eq 'current' && $recorded_host eq $caller_host;
     my ($tree_name) = tree_request($caller_host, "$base_dir/trees/$name");
     my $tree = "$base_dir/trees/$tree_name";
-    my @targets = grep { -d "$tree/$_" && !-l "$tree/$_" } @ROOM_TARGETS;
+    my @targets = grep { room_is_build_dir($tree, $_) } @ROOM_TARGETS;
     next unless @targets;
     my $last_use = read_last_use($name);
     next unless defined $last_use;

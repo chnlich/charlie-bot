@@ -90,12 +90,15 @@ whatever its free space.
 
 ## Cleaning
 
-The build-directory cleaner runs only on the cleaning host. It removes only the `rust/target` and `web/target` directories
-of a tree, never a tree's sources or the tree itself. A directory goes only when every check below holds. The checks run
-again under the owner lock just before each removal, so a build that claims its tree in the meantime keeps it. The
-closed-tree sweep (step 3 of "What one run does") is a separate pass: it removes whole trees on every listed host, under
-its own selection, and the cleaner does not change that selection:
+The build-directory cleaner runs only on the cleaning host. It removes only a tree's build directories: `rust/target`,
+`web/target`, and `target` at the tree's root, where a cargo workspace at the root builds. It never removes a tree's
+sources or the tree itself. A directory goes only when every check below holds. The checks run again under the owner
+lock just before each removal, so a build that claims its tree in the meantime keeps it. The closed-tree sweep (step 3
+of "What one run does") is a separate pass: it removes whole trees on every listed host, under its own selection, and
+the cleaner does not change that selection:
 
+- the directory is not a symlink, and a root `target` also holds cargo's marker file `CACHEDIR.TAG` as a regular file, not
+  a symlink, so a directory of that name that holds a repository's sources keeps its files;
 - the tree's owner record is in the current format and names this caller host, so a record of another host, or a record
   in the old path-only format, keeps its tree;
 - the tree is not the run's own tree (a dry run does not know the run's tree, so its listing can name it);
@@ -106,16 +109,16 @@ its own selection, and the cleaner does not change that selection:
 The removals go least recently used first, one directory at a time, and stop as soon as the free space reaches the floor.
 Every removal, and each cleaning pass's end, appends a row to `build-dirs.log` in the host's remote base. Its columns are
 the UTC time, the event, the path, the size in MiB and the free space in MiB after the event. The events are `delete` (a
-removed directory, with its path `<tree>/rust/target` or `<tree>/web/target`), `enough` (the floor is free) and `short`
-(the floor is still not free). The path of `enough` and `short` is the run's tree name, or `-` for a sweep, and their size
-is `-`. A read-only host writes its `enough` or `short` row too, and no `delete` row.
+removed directory, with its path `<tree>/rust/target`, `<tree>/web/target` or `<tree>/target`), `enough` (the floor is
+free) and `short` (the floor is still not free). The path of `enough` and `short` is the run's tree name, or `-` for a
+sweep, and their size is `-`. A read-only host writes its `enough` or `short` row too, and no `delete` row.
 
 A removal holds the tree's activity lock until it ends, so a command for that tree waits for the lock and runs after the
 removal. A build that claims its tree after the cleaner selected it keeps the build directory: the cleaner reads the
 tree's last use again under the owner lock, and a tree used within 10 minutes is kept. A cleaning pass starts only for a
 command that needs room (see "Build hosts"); a command without cargo starts none.
 
-`run.sh --dry-run` lists the directories the cleaning host would remove, each as `would-delete <tree>/rust/target <MiB>
+`run.sh --dry-run` lists the directories the cleaning host would remove, each as `would-delete <tree>/<directory> <MiB>
 MiB`, and then the summary `make-room: <enough|short> free_kib=<KiB> removed=<n> in_use=<n> recent=<n>`, whose free space
 is the projected one. It removes nothing and writes no row to the log.
 

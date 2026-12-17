@@ -24,8 +24,8 @@
 # runs in the tree, and the sweep reads it without walking the tree. The owner lock is always taken before a tree's
 # activity lock, and a claim takes the activity lock without waiting.
 #
-# The --make-room mode removes the rust/target and web/target directories of the caller's least recently used trees;
-# its code is remote-exec.room.pl, which this program loads and which is synced beside it.
+# The --make-room mode removes the build directories of the caller's least recently used trees (see @ROOM_TARGETS in
+# remote-exec.room.pl); its code is that file, which this program loads and which is synced beside it.
 
 use strict;
 use warnings;

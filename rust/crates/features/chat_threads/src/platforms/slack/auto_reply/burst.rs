@@ -1,6 +1,8 @@
 //! A burst: one asker's messages in one place, each within ten minutes of the one before. The pipeline reads a burst as
 //! it stood at its as-of time, and the backfill finds each burst from a message sent to the operator.
 
+use std::fmt::{Display, Formatter};
+
 use anyhow::Result;
 
 use super::ts::SlackTs;
@@ -24,8 +26,8 @@ pub struct ReachesWindowStart {
   pub first: SlackTs,
 }
 
-impl std::fmt::Display for ReachesWindowStart {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for ReachesWindowStart {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     write!(f, "the burst at {} starts at the edge of its read window", self.first)
   }
 }

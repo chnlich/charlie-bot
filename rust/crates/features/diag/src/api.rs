@@ -11,6 +11,7 @@
 //! received bytes by endpoint. `version_mismatch` carries the versions of a page and its peer that
 //! disagree.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::Router;
@@ -313,8 +314,7 @@ fn log_traffic(body: &TrafficBody, forwarded_for: &str) {
 
 /// `error` cut to its first `MAX_ERROR_CHARS` code points. The check borrows the validated string and inspects
 /// only the first character past the limit before allocating the retained prefix.
-pub fn cut_error<'a>(error: Option<&'a str>) -> Option<std::borrow::Cow<'a, str>> {
-  use std::borrow::Cow;
+pub fn cut_error<'a>(error: Option<&'a str>) -> Option<Cow<'a, str>> {
   error.map(|error| match error.char_indices().nth(MAX_ERROR_CHARS) {
     Some((end, _)) => Cow::Owned(error[..end].to_owned()),
     None => Cow::Borrowed(error),

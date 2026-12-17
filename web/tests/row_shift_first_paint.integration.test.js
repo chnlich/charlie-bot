@@ -416,7 +416,8 @@ after(() => {
 function checkFirstRowGap(t, open, samples, slack, failures) {
   const gap = firstRowGap(samples);
   t.diagnostic(`open ${open}: first-row frame ${gap.first} gap ${gap.gap.toFixed(1)} px`
-    + ` (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
+    + ` (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight}),`
+    + ` load1 ${os.loadavg()[0].toFixed(2)}`);
   if (gap.gap > slack) {
     failures.push(`open ${open}: the first-row frame ${gap.first} leaves ${gap.gap.toFixed(1)} px of scroll range `
       + `unused (scrollTop ${gap.scrollTop}, scrollHeight ${gap.scrollHeight}, clientHeight ${gap.clientHeight})`);
@@ -474,7 +475,7 @@ test('no row moves when the artifact-cards module arrives after the first-row fr
     const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false});
     const {first, steps} = viewportSteps(samples);
     assert.ok(first >= 0, `no row was rendered in ${samples.length} frames`);
-    t.diagnostic(`the module was held past the first-row frame ${first}`);
+    t.diagnostic(`the module was held past the first-row frame ${first}, load1 ${os.loadavg()[0].toFixed(2)}`);
     if (steps.length > 0) {
       const moves = steps.map((s) =>
         `  frame ${s.frame}, row ${s.row}: top ${s.before.toFixed(1)} -> ${s.after.toFixed(1)}`);

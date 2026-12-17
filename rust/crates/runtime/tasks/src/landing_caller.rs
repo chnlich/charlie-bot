@@ -23,8 +23,8 @@ use charliebot_store::run_records::RunRecord;
 use crate::caller_identity;
 
 /// The review start a verified repo-review caller recorded on its run: the task-branch head its first review saw.
-/// The landing entries compare the branch head against `sha` and refuse a head that moved after the review
-/// started.
+/// The landing entries compare the branch head against `sha`. A head that moved after the review started lands only
+/// when its change is the reviewed one (`land/review_rebase.rs`); any other head is recorded as `review-needed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewStart {
   /// The review run that carries the record.
@@ -71,24 +71,6 @@ fn review_start_of(caller: &RunRecord) -> Option<ReviewStart> {
   }
   let sha = caller.review_start_sha.clone()?;
   Some(ReviewStart { run_id: caller.id.clone(), sha })
-}
-
-/// Refuse a landing whose worktree head moved past the sha the caller's first review recorded: a commit, an amend
-/// or a rebase after the review started needs a new independent review of the new head. `head` is the worktree's
-/// current head, which the caller reads before this check; a call with no review start passes.
-pub fn refuse_moved_review_head(review_start: Option<&ReviewStart>, head: &str) -> anyhow::Result<()> {
-  let Some(start) = review_start else {
-    return Ok(());
-  };
-  anyhow::ensure!(
-    head == start.sha,
-    "review run {} refuses to land: the task branch head is {head}, but its first review recorded {}; \
-     a commit, amend or rebase after the review started needs a new independent review of the new head. \
-     The delegator should re-dispatch the task.",
-    start.run_id,
-    start.sha
-  );
-  Ok(())
 }
 
 /// The review run that lands a web page change: its token must verify and its run kind must be review. Returns the run's raw

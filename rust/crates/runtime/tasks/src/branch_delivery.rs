@@ -63,7 +63,7 @@ pub async fn deliver(
 }
 
 /// Push the task branch of a loaded venue and record the approval. `review_start` is the start the caller's first
-/// review recorded: the push is refused when the worktree head moved past it.
+/// review recorded: a head that moved to another change is recorded as `review-needed` and not pushed.
 pub(crate) async fn publish(
   ctx: &TaskLanding,
   home: &Path,
@@ -84,10 +84,17 @@ pub(crate) async fn publish(
   let published = review_text::review_published_branch(&ctx.base_branch);
   land::fetch_base(&ctx.worktree, published).await?;
   land::outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &remote_ref(published), None).await?;
-  // The branch goes to origin only at the head the review recorded: a commit, amend or rebase after the review
-  // started needs a new independent review, so the head is compared here, right before the push.
+  // The branch goes to origin only at the head the review recorded or a clean rebase of its change. Any other head is
+  // recorded as `review-needed` here, right before the push, and the server queues a new review of it.
   let head = land::head_sha(&ctx.worktree).await?;
-  crate::landing_caller::refuse_moved_review_head(review_start, &head)?;
+  let prev = land::read_landing_record(&ctx.session_dir)?;
+  if let Some(record) =
+    land::review_rebase::check_review_head(ctx, published, review_start, &head, prev.as_ref(), &remote_ref(published))
+      .await?
+  {
+    land::write_landing_record(&ctx.session_dir, &record)?;
+    return Ok(record);
+  }
   land::push_task_branch(ctx, &ctx.branch_name).await?;
   let record = LandingRecord {
     state: land::STATE_APPROVED_NOT_LANDED.to_string(),

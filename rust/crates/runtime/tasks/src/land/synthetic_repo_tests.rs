@@ -8,6 +8,7 @@ use charliebot_store::{layout, run_records};
 
 use super::ci_gate::{ObservedRun, PagedRead, QUEUE_WAIT, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
 use super::junit::{JobFailures, TestId};
+use super::record::MAX_FIX_ROUNDS;
 use super::tests::{ADDED_INTEGRATION, PARENT_INTEGRATION};
 use super::watch_clock::RateLimited;
 
@@ -2242,6 +2243,16 @@ const SESSION_REVIEW_MOVED: &str = "00000000-0000-4000-8000-000000000061";
 const SESSION_REVIEW_AMENDED: &str = "00000000-0000-4000-8000-000000000062";
 const SESSION_QUEUED_SHA: &str = "00000000-0000-4000-8000-000000000063";
 const SESSION_QUEUED_NO_RECORD: &str = "00000000-0000-4000-8000-000000000064";
+const SESSION_REVIEW_REBASED: &str = "00000000-0000-4000-8000-000000000065";
+const SESSION_REVIEW_CONFLICT: &str = "00000000-0000-4000-8000-000000000066";
+
+/// Moves main by one commit that writes `file` as `content`, the way another task's landing moves it.
+async fn push_main_writing(outside: &Path, file: &str, content: &str) {
+  git_ok(outside, &["fetch", "-q", "origin", "main"]);
+  git_ok(outside, &["checkout", "-q", "--detach", "origin/main"]);
+  commit(outside, file, content);
+  git_ok(outside, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+}
 
 /// The review start a repo review run's record holds for the queued head `sha`.
 fn review_start(sha: &str) -> crate::landing_caller::ReviewStart {
@@ -2286,10 +2297,10 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
   assert_eq!(main.split_whitespace().next(), Some(landed.sha.as_str()), "the landed commit is main's tip");
 }
 
-/// The review-start check of `land_in` on a moved head: a commit after the review started, and an amend that
-/// rewrites the head while the commit count stays, are each refused before anything is armed, and the refusal
-/// names the recorded start, the current head and the new independent review the head needs.
-async fn review_landing_refuses_a_moved_head(session_id: &str, move_head: impl FnOnce(&Path)) {
+/// The review-start check of `land_in` on a moved head with a new change: a commit after the review started, and an
+/// amend that rewrites the head while the commit count stays, each record the head as `review-needed` and leave main
+/// and the branch as they are. The record names the recorded start.
+async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_head: impl FnOnce(&Path)) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), session_id).await;
   let mut ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
@@ -2303,37 +2314,110 @@ async fn review_landing_refuses_a_moved_head(session_id: &str, move_head: impl F
   let remote = QueueRemote::new(&outside);
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
 
-  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+  let record = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
     .await
-    .expect_err("a head that moved after the review started is refused");
-  let text = format!("{error:#}");
-  assert!(text.contains(&sha), "the refusal names the review start: {text}");
-  assert!(text.contains(&moved), "the refusal names the current head: {text}");
-  assert!(text.contains("independent review"), "the refusal asks for a new review: {text}");
+    .expect("a head with a new change is recorded for a new review");
+  assert_eq!(record.state, STATE_REVIEW_NEEDED, "{record:?}");
+  assert_eq!(record.sha, moved, "the record names the moved head");
+  let text = record.error.as_deref().unwrap_or_default();
+  assert!(text.contains(&sha), "the record names the review start: {text}");
   let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   assert_eq!(main_after, main_before, "main is untouched");
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads");
-  assert!(
-    stored.as_ref().is_none_or(|record| record.sha == sha && record.state == STATE_WAITING),
-    "no record of the moved head is armed: {stored:?}"
-  );
+  assert_eq!(stored.map(|stored| (stored.state, stored.sha)), Some((STATE_REVIEW_NEEDED.to_string(), moved)));
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_review_landing_refuses_a_commit_made_after_the_review_started() {
-  review_landing_refuses_a_moved_head(SESSION_REVIEW_MOVED, |work| commit(work, "late.txt", "late\n")).await;
+async fn a_review_landing_records_a_commit_made_after_the_review_for_review() {
+  review_landing_records_a_moved_head_for_review(SESSION_REVIEW_MOVED, |work| commit(work, "late.txt", "late\n")).await;
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_review_landing_refuses_a_head_amended_after_the_review_started() {
-  review_landing_refuses_a_moved_head(SESSION_REVIEW_AMENDED, |work| {
+async fn a_review_landing_records_a_head_amended_after_the_review_for_review() {
+  review_landing_records_a_moved_head_for_review(SESSION_REVIEW_AMENDED, |work| {
     fs::write(work.join("task.txt"), "amended\n").expect("the file is written");
     git_ok(work, &["add", "task.txt"]);
     git_ok(work, &["commit", "-q", "--amend", "--no-edit"]);
   })
   .await;
+}
+
+/// A review run rebases the reviewed commit onto a main that moved, as the review step tells it. The landing reads the
+/// rebased head against the reviewed one: its tree is the clean merge of the reviewed change onto the moved main, so the
+/// review-start check passes and the landing arms.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_queue_repo(root.path(), "main");
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root.path(), "task");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, SESSION_REVIEW_REBASED, &repo, &work, "task");
+  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_REBASED).await.expect("the task session loads");
+  let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_REBASED);
+  ctx.queue_program = owner.program.clone();
+  let reviewed = head(&work);
+  let options = LandOptions { review_start: Some(review_start(&reviewed)), ..LandOptions::default() };
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  push_main_writing(&outside, "main.txt", "main\n").await;
+  git_ok(&work, &["fetch", "-q", "origin"]);
+  git_ok(&work, &["rebase", "-q", "origin/main"]);
+  let rebased = head(&work);
+  assert_ne!(rebased, reviewed, "the review run's rebase rewrote the reviewed commit");
+
+  let waiting = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+    .await
+    .expect("a clean rebase of the reviewed change passes the review-start check");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_eq!(waiting.sha, rebased, "the landing arms the rebased head");
+}
+
+/// A review run that resolves a rebase conflict writes a head whose tree the clean merge does not give. The head is
+/// recorded as `review-needed`, so the server queues a new review of it, and main stays as it was.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_landing_records_a_conflict_resolution_for_review() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_queue_repo(root.path(), "main");
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root.path(), "task");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, SESSION_REVIEW_CONFLICT, &repo, &work, "task");
+  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_CONFLICT).await.expect("the task session loads");
+  let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_CONFLICT);
+  ctx.queue_program = owner.program.clone();
+  let reviewed = head(&work);
+  let options = LandOptions { review_start: Some(review_start(&reviewed)), ..LandOptions::default() };
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  // Main and the task both write task.txt, so the review run's rebase conflicts.
+  push_main_writing(&outside, "task.txt", "main side\n").await;
+  git_ok(&work, &["fetch", "-q", "origin"]);
+  let conflict =
+    Command::new("git").arg("-C").arg(&work).args(["rebase", "-q", "origin/main"]).output().expect("git runs");
+  assert!(!conflict.status.success(), "the reviewed task.txt conflicts with main's");
+  fs::write(work.join("task.txt"), "resolved\n").expect("the resolution is written");
+  git_ok(&work, &["add", "task.txt"]);
+  git_ok(&work, &["-c", "core.editor=true", "rebase", "--continue"]);
+  let resolved = head(&work);
+  assert_ne!(resolved, reviewed, "the resolution commit replaces the reviewed commit");
+  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+
+  let record = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+    .await
+    .expect("a resolved conflict is recorded for a new review");
+  assert_eq!(record.state, STATE_REVIEW_NEEDED, "{record:?}");
+  assert_eq!(record.sha, resolved, "the record names the resolved head");
+  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main_after, main_before, "main is untouched");
 }
 
 /// A `land queue run` lands only the head the session's landing record names: a `--sha` that names any other commit,

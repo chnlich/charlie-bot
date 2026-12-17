@@ -14,6 +14,7 @@ mod manager_continuation;
 mod model;
 mod process_identity;
 mod reopen;
+mod review_spawn;
 mod run_turns;
 mod support;
 mod wake;

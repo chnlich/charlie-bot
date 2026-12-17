@@ -63,7 +63,7 @@ const VERIFY_ONLY_STEP: &str = "9. The work run delivered no commit, so this run
 stated blocker or no-change-needed claim against the task spec and the worktree, and report the finding in your \
 closing words. Do not write the missing change; make no commit, no push and no landing.";
 
-const COMMIT_STEP: &str = "10. Before the rebase, confirm every change you keep is committed and restore tool-generated files with `git restore <path>`; untracked files stay in place.";
+const COMMIT_STEP: &str = "10. Confirm every change you keep is committed and restore tool-generated files with `git restore <path>`; untracked files stay in place. Leave the task branch where it is: `charliebot land` rebases it onto the base branch by itself.";
 
 const LAND_STEP: &str = "11. This step is the review's delivery, not a skill. On a base other than the repository's default \
 branch, `charliebot land` opens no PR and moves only that base. So a spec line that rules out opening or merging a PR \
@@ -80,7 +80,7 @@ When `error` says that main's runs have not finished, end the run blocked with t
   nothing; `error` names the conflicting paths and base commit. That is a fix round of this task: fetch, rebase the task \
   branch onto the base branch's `origin` ref, resolve each named path, check the resolved change against the review \
   checklist, commit, and land again. A `landing-error` past the last fix round \
-names its paths in `error`: end the run blocked and name them. For every other state, end the run blocked and name the \
+names its paths in `error`: end the run blocked and name them. On `review-needed`, the head holds a change that this review did not read, such as a fix this run committed or a resolved conflict: end the run and name the state, since the server queues a new independent review of that head. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \

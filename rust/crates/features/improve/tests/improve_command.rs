@@ -64,7 +64,9 @@ fn a_stopped_loop_releases_its_lock_for_a_new_loop_id() {
   )
   .expect("the first loop reserves");
 
-  assert!(command::stop_improve_loop(&cfg, SESSION).expect("the loop stops"));
+  let running =
+    command::find_running_loop(&cfg, SESSION).expect("the loop reads").expect("a loop runs");
+  command::mark_loop_stopped(&cfg, SESSION, running).expect("the loop stops");
   command::clear_active_loop_lock(&cfg, SESSION).expect("the controller releases the active lock");
   let second = command::reserve_loop_state(
     &cfg,

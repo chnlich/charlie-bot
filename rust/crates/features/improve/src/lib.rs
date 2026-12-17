@@ -12,6 +12,7 @@ mod expected_outputs;
 pub mod judgment;
 pub mod landing;
 pub mod sequence;
+pub mod user_stop;
 pub(crate) mod wire;
 
 pub use entry::register;

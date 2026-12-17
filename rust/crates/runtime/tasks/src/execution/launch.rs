@@ -3,7 +3,6 @@
 
 use super::disk::*;
 use super::failover::*;
-use super::held_runs::holds_on_low_disk;
 use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
@@ -46,17 +45,28 @@ impl TaskExecutionAdapter {
   }
 
   fn launch_with_created_at(&self, session_id: &str, run_id: &str, created_at: Option<Instant>) -> StoreResult<()> {
-    let key = (session_id.to_string(), run_id.to_string());
+    self.claim_launch(session_id, run_id, None, created_at);
+    Ok(())
+  }
+
+  /// Claim a registered run and schedule its launch task. The claim and the task's registration share one lock window,
+  /// so a held-run start cannot land between them. A run that a claim or a held launch already holds is left to it.
+  pub(super) fn claim_launch(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    prompt: Option<String>,
+    created_at: Option<Instant>,
+  ) {
+    let key: LaunchKey = (session_id.to_string(), run_id.to_string());
     let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
     if state.inflight.contains(&key) {
-      return Ok(());
+      return;
     }
     state.inflight.insert(key.clone());
     let (sender, _) = watch::channel(None);
     state.settlements.insert(key, sender);
-    drop(state);
-    self.schedule_launch(session_id.to_string(), run_id.to_string(), None, created_at);
-    Ok(())
+    self.schedule_locked(&mut state, session_id.to_string(), run_id.to_string(), prompt, created_at);
   }
 
   /// Recheck a registered run and execute its manager turn.
@@ -99,7 +109,7 @@ impl TaskExecutionAdapter {
         session_id,
         run_id,
         worker_run,
-        holds_on_low_disk(run.kind),
+        || self.ended_sequence_stop(&cfg, &run),
         || disk_headroom_withhold_reason(&cfg, 0),
       );
     }
@@ -108,7 +118,13 @@ impl TaskExecutionAdapter {
       Ok(LaunchDecision::Settled(settlement)) => return Ok(settlement),
       Ok(LaunchDecision::Held { reason }) => {
         self.features.store.record_held_since(session_id, run_id).await?;
-        self.note_held(session_id, run_id);
+        let awaited = run.sequence_ref.is_some();
+        // The held-run pass starts an awaited run again from the text its launch had. A launch without text, as a
+        // failover retry of a sequence run is, has none to keep, and starts without it.
+        if awaited && let Some(text) = launch_prompt {
+          self.persist_launch_text(session_id, run_id, text)?;
+        }
+        self.note_held(session_id, run_id, awaited);
         return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("held: {reason}")) });
       }
       Ok(LaunchDecision::Withheld { reason, stop_request }) => Some((reason, stop_request)),
@@ -188,6 +204,7 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
+  /// Schedule the launch task of a run whose claim the caller already holds.
   pub(super) fn schedule_launch(
     &self,
     session_id: String,
@@ -195,8 +212,21 @@ impl TaskExecutionAdapter {
     prompt: Option<String>,
     created_at: Option<Instant>,
   ) {
-    let key = (session_id.clone(), run_id.clone());
     let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
+    self.schedule_locked(&mut state, session_id, run_id, prompt, created_at);
+  }
+
+  /// Register the launch task of a run under the lock the caller holds. The task's own removal of its entry takes that
+  /// lock too, so the task cannot end before its entry exists.
+  pub(super) fn schedule_locked(
+    &self,
+    state: &mut LaunchState,
+    session_id: String,
+    run_id: String,
+    prompt: Option<String>,
+    created_at: Option<Instant>,
+  ) {
+    let key = (session_id.clone(), run_id.clone());
     if state.let_go {
       // A task started now would outlive the let-go and run into the runtime's teardown. The run stays queued, and the
       // next boot's dispatch launches it.
@@ -207,6 +237,13 @@ impl TaskExecutionAdapter {
     let adapter = self.clone();
     // The task's own removal of its entry takes this lock, so it cannot run before the insert below.
     let task = tokio::spawn(async move {
+      // This launch decides the run's hold again: a run still held is noted once more when the decision holds it.
+      adapter
+        .launches
+        .lock()
+        .expect("task execution launch state is not poisoned")
+        .held
+        .remove(&(session_id.clone(), run_id.clone()));
       let result = adapter.execute_run_with_prompt(&session_id, &run_id, prompt.as_deref()).await;
       let settlement = match result {
         Ok(settlement) => settlement,
@@ -250,8 +287,12 @@ impl TaskExecutionAdapter {
       };
       let key = (session_id, run_id);
       let mut state = adapter.launches.lock().expect("task execution launch state is not poisoned");
-      state.inflight.remove(&key);
       state.tasks.remove(&key);
+      if state.held.get(&key) == Some(&true) {
+        // A held run that a sequence awaits keeps its entry: the held-run pass starts it again and settles it.
+        return;
+      }
+      state.inflight.remove(&key);
       if let Some(sender) = state.settlements.remove(&key) {
         let _ = sender.send(Some(settlement));
       }
@@ -537,6 +578,8 @@ impl TaskExecutionAdapter {
       if let Err(landing_error) = self.record_launch_error_event(session_id, run_id, &error_text, None).await {
         tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %landing_error, "task_run_launch_failure_landing_failed");
       }
+      // The launched run's end lands when the space returns, as every other out-of-space landing does.
+      self.note_launch_out_of_space(session_id, run_id);
       return;
     }
     let landing = async {

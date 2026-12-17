@@ -359,14 +359,15 @@ pub fn find_running_loop(
   Ok(None)
 }
 
-/// The stopping of the session's running loop. Returns `false` when no loop runs.
-pub fn stop_improve_loop(cfg: &CharlieBotConfig, session_id: &str) -> anyhow::Result<bool> {
-  let Some(mut state) = find_running_loop(cfg, session_id)? else {
-    return Ok(false);
-  };
+/// Saves a running loop as stopped. The caller ends the loop's held iterations first: the loop reads as stopped only
+/// after each of them has its durable stop (`user_stop::stop_user_loop`).
+pub fn mark_loop_stopped(
+  cfg: &CharlieBotConfig,
+  session_id: &str,
+  mut state: ImproveState,
+) -> anyhow::Result<()> {
   state.status = LoopStatus::Stopped;
-  save_loop_state(cfg, session_id, &state)?;
-  Ok(true)
+  save_loop_state(cfg, session_id, &state)
 }
 
 /// The resolved path, non-strictly: symlinks in the existing prefix are followed and

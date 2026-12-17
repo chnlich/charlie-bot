@@ -17,14 +17,16 @@ use super::CronScheduler;
 use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
 use crate::handler_runs::HandlerRuns;
 use crate::test_support::{
-  AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, auto_manager, bound_round_leaf, feature_context, feature_context_with_auto,
+  AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, LOW_DISK_FLOOR_GIB, auto_manager, bound_round_leaf, feature_context,
+  feature_context_on_home, feature_context_with_auto, feature_context_with_disk_floor,
   feature_context_with_login_hosts, host_probe_count, install_execution, keyed_child_manager, keyed_manager, manager,
   repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_services::hooks::HostLogin;
+use charliebot_tasks::recovery;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
-use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
+use charliebot_tasks::test_support::recovery_support::{settle_until, task_spec_markdown};
 
 /// One task's value under `key` in the session's schedule slots.
 fn task_slot(meta: &SessionMetadata, task_name: &str, key: &str) -> Option<Value> {
@@ -960,8 +962,14 @@ async fn assert_repo_fire_prepares_a_worktree() {
     "rev-parse --verify --quiet refs/remotes/origin/main".to_string(),
     format!("worktree add -b {branch_name} {} origin/main", requested_worktree.display()),
   ];
-  // Delivery removes the worktree after the terminal fact, so the snapshot may stop at any call of that cleanup.
-  let cleanup_calls = [format!("worktree remove --force {worktree_path}"), "worktree prune".to_string()];
+  // Delivery archives the worktree's files, then removes it after the terminal fact, so the snapshot may stop at any
+  // call of that cleanup.
+  let cleanup_calls = [
+    "ls-files -z --others --exclude-standard".to_string(),
+    "ls-files -z --others --ignored --exclude-standard".to_string(),
+    format!("worktree remove --force {worktree_path}"),
+    "worktree prune".to_string(),
+  ];
   let calls = git.calls();
   assert!(calls.starts_with(&launch_calls), "{calls:?}");
   assert!(cleanup_calls.starts_with(&calls[launch_calls.len()..]), "{calls:?}");
@@ -1551,6 +1559,179 @@ async fn a_steps_round_stays_in_flight_until_its_chain_settles() {
   features.store.record_finish_locked(&guard, &failed_leaf.id, &failed_step0.id, failed).await.unwrap();
   drop(guard);
   assert_eq!(crate::rounds::round_in_flight(&features, &failed_task, &failed_node.id, &cfg).unwrap(), None);
+}
+
+/// The round leaf under `node_id`: each steps fire registers one leaf there.
+fn only_round_leaf(features: &FeatureContext, node_id: &str) -> String {
+  let mut leaves = features.store.child_ids(node_id).unwrap();
+  assert_eq!(leaves.len(), 1, "one steps fire is one round: {leaves:?}");
+  leaves.remove(0)
+}
+
+/// The step runs of a round, in position order.
+fn step_runs(features: &FeatureContext, leaf_id: &str) -> Vec<RunRecord> {
+  let mut runs = features.store.list_run_records_sync(leaf_id).unwrap();
+  runs.sort_by_key(|run| run.sequence_ref.as_ref().map(|seq| seq.position));
+  runs
+}
+
+/// The round's two step runs once both have ended, in position order.
+async fn ended_steps(features: &FeatureContext, leaf_id: &str) -> Vec<RunRecord> {
+  settle_until(|| {
+    let runs = features.store.list_run_records_sync(leaf_id)?;
+    Ok(runs.len() == 2 && runs.iter().all(|run| run.ended_at.is_some()))
+  })
+  .await
+  .unwrap();
+  step_runs(features, leaf_id)
+}
+
+/// A steps task bound to a fresh manager node, fired at minute 1 on a floor that holds its step 0. Returns the node,
+/// the task, the round's leaf and step 0's run id once the launch holds step 0.
+async fn held_steps_round(
+  tasks: &Arc<TaskRuntime>,
+  name: &str,
+) -> (SessionMetadata, ScheduledTaskConfig, String, String) {
+  let features = Arc::clone(&tasks.features);
+  install_execution(tasks).await;
+  let node = manager(&features, &format!("{name}-node")).await.unwrap();
+  let task = write_steps_task(tasks, name, &node);
+  CronScheduler::new(Arc::clone(tasks), HandlerRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
+  let leaf_id = only_round_leaf(&features, &node.id);
+  let step0 = step_runs(&features, &leaf_id).first().expect("step 0 is registered").id.clone();
+  let key = (leaf_id.clone(), step0.clone());
+  settle_until(|| Ok(tasks.adapter.held_runs().contains(&key))).await.unwrap();
+  (node, task, leaf_id, step0)
+}
+
+/// The low-disk check holds a steps round's first step. The held step keeps its round busy, so a fire in the meantime is
+/// skipped. When the space returns, the held step runs once and the second step follows it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_first_step_keeps_its_round_busy_and_both_steps_run_in_order_when_space_returns() {
+  let (_home, tasks, floor) = feature_context_with_disk_floor(LOW_DISK_FLOOR_GIB);
+  let features = Arc::clone(&tasks.features);
+  let cfg = (*features.config.get().unwrap()).clone();
+  let (node, task, leaf_id, step0) = held_steps_round(&tasks, "synthetic-steps-held").await;
+
+  let held = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
+  assert!(held.pid.is_none() && held.held_since.is_some(), "a held step has no process and a first hold time");
+  assert_eq!(features.store.run_display_state(&leaf_id, &step0).unwrap(), RunDisplayState::Queued);
+  assert_eq!(
+    crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(),
+    Some(leaf_id.clone()),
+    "the held step keeps the round in flight"
+  );
+
+  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(utc_at(2, 30)).await.unwrap();
+  let skips = skipped_events(&features, &node.id);
+  let busy = skips.iter().any(|skip| {
+    skip
+      .get("reason")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|reason| reason.starts_with("previous round still running"))
+  });
+  assert!(busy, "a fire while step 0 is held is skipped as busy: {skips:?}");
+  assert_eq!(features.store.list_run_records_sync(&leaf_id).unwrap().len(), 1, "no second step starts");
+
+  floor.set(&tasks, 0).unwrap();
+  tasks.adapter.start_held_runs(UtcDateTime::now()).await.unwrap();
+  let runs = ended_steps(&features, &leaf_id).await;
+  assert_eq!(runs[0].id, step0, "the held step is the first step, and it runs once");
+  assert_eq!(runs.iter().map(|run| run.exit_code).collect::<Vec<_>>(), [Some(0), Some(0)]);
+  assert!(runs[1].started_at >= runs[0].ended_at, "the second step starts after the first ends");
+}
+
+/// A restart while the first step is held keeps it held: the boot pass holds it again, and when the space returns the
+/// held-run pass starts it once. The round then runs its second step.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_first_step_starts_once_across_a_restart_when_space_returns() {
+  let (home, tasks, floor) = feature_context_with_disk_floor(LOW_DISK_FLOOR_GIB);
+  let (_node, _task, leaf_id, step0) = held_steps_round(&tasks, "synthetic-steps-restart").await;
+  drop(tasks);
+
+  let (_home, tasks) = feature_context_on_home(home, &floor);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  recovery::reconcile_task_tree(&tasks.features, &tasks.adapter).await.unwrap();
+  let key = (leaf_id.clone(), step0.clone());
+  settle_until(|| Ok(tasks.adapter.held_runs().contains(&key))).await.unwrap();
+  let held = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
+  assert!(held.pid.is_none(), "still held after the restart while the disk is low");
+
+  floor.set(&tasks, 0).unwrap();
+  tasks.adapter.start_held_runs(UtcDateTime::now()).await.unwrap();
+  let runs = ended_steps(&features, &leaf_id).await;
+  assert_eq!(runs[0].id, step0, "the held step starts once across the restart");
+  assert_eq!(runs.iter().map(|run| run.exit_code).collect::<Vec<_>>(), [Some(0), Some(0)]);
+}
+
+/// A stop of the held first step ends the round: the held-run pass releases the step without a launch, and the round
+/// registers no second step and is no longer in flight.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_of_a_held_first_step_ends_the_round_without_a_second_step() {
+  let (_home, tasks, _floor) = feature_context_with_disk_floor(LOW_DISK_FLOOR_GIB);
+  let features = Arc::clone(&tasks.features);
+  let cfg = (*features.config.get().unwrap()).clone();
+  let (node, task, leaf_id, step0) = held_steps_round(&tasks, "synthetic-steps-stopped").await;
+
+  features.store.request_stop(&leaf_id, &step0, "manager stopped the step").await.unwrap();
+  tasks.adapter.start_held_runs(UtcDateTime::now()).await.unwrap();
+  // The stop's launch records the withhold on the leaf, as a stopped queued step's launch does.
+  settle_until(|| {
+    let facts = features.store.load_all_facts(&leaf_id).unwrap();
+    let withheld = facts
+      .iter()
+      .any(|fact| fact.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD));
+    Ok(withheld)
+  })
+  .await
+  .unwrap();
+  assert!(!tasks.adapter.held_runs().contains(&(leaf_id.clone(), step0.clone())), "the stopped step leaves the hold");
+
+  let run = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
+  assert!(run.pid.is_none(), "a stopped step never launches");
+  assert_eq!(features.store.run_display_state(&leaf_id, &step0).unwrap(), RunDisplayState::Stopped);
+  assert_eq!(features.store.list_run_records_sync(&leaf_id).unwrap().len(), 1, "no second step is registered");
+  assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), None);
+}
+
+/// A stop of the held first step, then a restart before the held-run pass: the boot pass holds the stopped step again, the
+/// pass withholds its launch, and the round ends without a second step.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_of_a_held_first_step_survives_a_restart_and_ends_the_round() {
+  let (home, tasks, floor) = feature_context_with_disk_floor(LOW_DISK_FLOOR_GIB);
+  let (node, task, leaf_id, step0) = held_steps_round(&tasks, "synthetic-steps-stopped-restart").await;
+  tasks.features.store.request_stop(&leaf_id, &step0, "manager stopped the step").await.unwrap();
+  drop(tasks);
+
+  let (_home, tasks) = feature_context_on_home(home, &floor);
+  let features = Arc::clone(&tasks.features);
+  let cfg = (*features.config.get().unwrap()).clone();
+  install_execution(&tasks).await;
+  recovery::reconcile_task_tree(&tasks.features, &tasks.adapter).await.unwrap();
+  let key = (leaf_id.clone(), step0.clone());
+  settle_until(|| Ok(tasks.adapter.held_runs().contains(&key))).await.unwrap();
+
+  tasks.adapter.start_held_runs(UtcDateTime::now()).await.unwrap();
+  settle_until(|| {
+    let facts = features.store.load_all_facts(&leaf_id)?;
+    let withheld = facts
+      .iter()
+      .any(|fact| fact.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD));
+    Ok(withheld)
+  })
+  .await
+  .unwrap();
+  assert!(!tasks.adapter.held_runs().contains(&key), "the stopped step leaves the hold");
+
+  let run = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
+  assert!(run.pid.is_none(), "a stopped step never launches after the restart");
+  assert_eq!(features.store.list_run_records_sync(&leaf_id).unwrap().len(), 1, "no second step is registered");
+  assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), None);
 }
 
 /// A two-step worker task on disk, bound to `node` and due every minute in UTC, loaded as the scheduler loads it.

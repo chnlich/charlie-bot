@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use charliebot_core::config::{
@@ -16,13 +17,13 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
 use charliebot_services::hooks::HostRowReaders;
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
-use charliebot_services::test_home::features_with_config;
+use charliebot_services::test_home::{ConfigLoader, features_with_config_reload};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support::rotation_pools;
-use charliebot_tasks::test_support::task_runtime_over;
+use charliebot_tasks::test_support::{served_checkout, task_runtime_over};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -149,21 +150,80 @@ fn feature_context_with_entries(
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
 ) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  feature_context_at(entries, auto, login_hosts, repo_root())
+  let home = tempfile::tempdir().expect("temporary cron home");
+  let checkout = served_repo_checkout(&home);
+  feature_context_at(home, entries, auto, login_hosts, checkout, &DiskFloor::default())
 }
 
 /// A feature context whose repo root is `repo`, for a test that reads templates from a checkout of its own.
 pub fn feature_context_with_repo_root(repo: &Path) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  feature_context_at(&[("synthetic", "synthetic", Mapping::new())], None, &[], repo.to_path_buf())
+  // The test's own checkout reads an empty turn-end check list, as the served checkout of the real repo does.
+  std::fs::create_dir_all(repo.join("hooks")).expect("hooks directory provisions");
+  std::fs::write(repo.join("hooks/turn_end.json"), "[]").expect("empty check list writes");
+  feature_context_at(
+    tempfile::tempdir().expect("temporary cron home"),
+    &[("synthetic", "synthetic", Mapping::new())],
+    None,
+    &[],
+    repo.to_path_buf(),
+    &DiskFloor::default(),
+  )
+}
+
+/// The disk floor a test feature context serves. The served configuration reads it at each reload, and `set` rewrites
+/// the config file so the reload sees the change.
+#[derive(Clone, Default)]
+pub struct DiskFloor(Arc<AtomicI64>);
+
+impl DiskFloor {
+  pub fn new(min_free_disk_gib: i64) -> DiskFloor {
+    DiskFloor(Arc::new(AtomicI64::new(min_free_disk_gib)))
+  }
+
+  /// Serve `min_free_disk_gib` from now on: a launch after this checks that floor.
+  pub fn set(&self, tasks: &TaskRuntime, min_free_disk_gib: i64) -> anyhow::Result<()> {
+    self.0.store(min_free_disk_gib, Ordering::SeqCst);
+    let config_file = tasks.features.config.get()?.config_file();
+    std::fs::write(config_file, format!("server:\n  min_free_disk_gib: {min_free_disk_gib}\n"))?;
+    Ok(())
+  }
+
+  fn get(&self) -> i64 {
+    self.0.load(Ordering::SeqCst)
+  }
+}
+
+/// A disk floor that refuses every launch: far above any disk, so each queued run waits.
+pub const LOW_DISK_FLOOR_GIB: i64 = 1_000_000_000;
+
+/// The synthetic feature context over `home` serving the disk floor `floor`. A restart builds the next server's context
+/// this way, over the home of the earlier one.
+pub fn feature_context_on_home(home: tempfile::TempDir, floor: &DiskFloor) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  let checkout = served_repo_checkout(&home);
+  feature_context_at(home, &[("synthetic", "synthetic", Mapping::new())], None, &[], checkout, floor)
+}
+
+/// A synthetic feature context whose disk floor is `min_free_disk_gib`, with the handle that changes the floor.
+pub fn feature_context_with_disk_floor(min_free_disk_gib: i64) -> (tempfile::TempDir, Arc<TaskRuntime>, DiskFloor) {
+  let floor = DiskFloor::new(min_free_disk_gib);
+  let (home, tasks) = feature_context_on_home(tempfile::tempdir().expect("temporary cron home"), &floor);
+  (home, tasks, floor)
+}
+
+/// The checkout of the real repo that the fixture's runs read, served from `home`: the repo's files, with an empty
+/// turn-end check list. The production checks are the server's contributions, which this fixture does not register.
+fn served_repo_checkout(home: &tempfile::TempDir) -> PathBuf {
+  served_checkout(&repo_root(), home.path()).expect("served checkout provisions")
 }
 
 fn feature_context_at(
+  home: tempfile::TempDir,
   entries: &[(&str, &str, Mapping)],
   auto: Option<PoolConfig>,
   login_hosts: &[&str],
   repo: PathBuf,
+  floor: &DiskFloor,
 ) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  let home = tempfile::tempdir().expect("temporary cron home");
   std::fs::create_dir_all(home.path().join("sessions")).expect("session directory provisions");
   std::fs::create_dir_all(home.path().join("config.d/cron.d")).expect("cron directory provisions");
   std::fs::create_dir_all(home.path().join("state")).expect("state directory provisions");
@@ -188,9 +248,9 @@ fn feature_context_at(
   // The synthetic sessions have no metadata; a zero cap starts no session cgroup, so no spawn walks the task-parent
   // chain.
   cfg.server.session_memory_max_mb = 0;
-  // A worker launch is withheld below `server.min_free_disk_gib`. The production default of 10 GiB can exceed a CI
-  // runner's free disk, so this fixture pins the check off; the tasks crate tests the withhold itself.
-  cfg.server.min_free_disk_gib = 0;
+  // A worker launch is held below `server.min_free_disk_gib`. The fixture serves the floor it is given, 0 unless a test
+  // asks for one, so the check is off by default: the production default of 10 GiB can exceed a CI runner's free disk.
+  cfg.server.min_free_disk_gib = floor.get();
   for (id, backend_type, type_fields) in entries {
     cfg.backends.options.push(BackendOption {
       id: id.to_string(),
@@ -210,12 +270,6 @@ fn feature_context_at(
   cfg.backends.pools.extend(auto);
   std::fs::write(cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")
     .expect("credentials file writes");
-  let config_value = cfg.clone();
-  let _config = Arc::new(HotReload::new(
-    cfg.config_file(),
-    "cron_test_config_reload_failed",
-    Box::new(move || Ok(config_value.clone())),
-  ));
   let credential_home = cfg.charliebot_home.clone();
   let _credentials = Arc::new(HotReload::new(
     cfg.credentials_file(),
@@ -223,7 +277,15 @@ fn feature_context_at(
     Box::new(move || load_credentials(&credential_home)),
   ));
   let agent_env = charliebot_agents::gh_wrapper::stub_environment(home.path(), "/usr/bin");
-  let features = features_with_config(home.path(), &repo, agent_env, cfg, registry);
+  // The served config reads the floor at each reload, so a `DiskFloor::set` reaches the next read of the config.
+  let config_value = cfg.clone();
+  let served_floor = floor.clone();
+  let reload: ConfigLoader = Box::new(move || {
+    let mut served = config_value.clone();
+    served.server.min_free_disk_gib = served_floor.get();
+    Ok(served)
+  });
+  let features = features_with_config_reload(home.path(), &repo, agent_env, cfg, registry, reload);
   let tasks = task_runtime_over(features);
   late_tasks.set(Arc::clone(&tasks));
   (home, tasks)
@@ -508,8 +570,8 @@ const FAKE_TIP: &str = "1111111111111111111111111111111111111111";
 pub static GIT_PROGRAM_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A `git` stand-in for the repo-backed cron tests. A `/bin/sh` script records each call's argv. It answers the
-/// calls `prepare_worktree` makes for origin's `main`, plus the delivery cleanup that removes the worktree. Every
-/// other call fails, so the test reports it. The core git module's `test-hooks` program override routes its git
+/// calls `prepare_worktree` makes for origin's `main`, plus the delivery cleanup that archives the worktree's files
+/// (none of them untracked) and removes the worktree. Every other call fails, so the test reports it. The core git module's `test-hooks` program override routes its git
 /// spawns through the script.
 pub struct FakeGit {
   dir: tempfile::TempDir,
@@ -554,6 +616,8 @@ case "$*" in
     echo '{tip}' ;;
   "worktree add -b "*)
     mkdir -p "$5" ;;
+  "ls-files -z --others --exclude-standard" | "ls-files -z --others --ignored --exclude-standard")
+    : ;;
   "worktree remove --force "*)
     rm -rf "$4" ;;
   "worktree prune")

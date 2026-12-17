@@ -1032,6 +1032,9 @@ async fn reconcile_node_inner(
   steps.end("recover_pending_reports");
   adapter.dispatch.dispatch_pending(session_id).await?;
   steps.end("dispatch_pending");
+  // The held-run pass starts the awaited runs that a restart left held; the pass's next round finds them.
+  adapter.adopt_held_runs(session_id)?;
+  steps.end("adopt_held_runs");
   Ok(())
 }
 

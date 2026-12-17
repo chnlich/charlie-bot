@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::sequence::{
-  QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+  EndedRunStop, QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
 };
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::RunRecord;
@@ -16,8 +17,10 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::LOG_TARGET;
+use crate::command::{self, LoopStatus};
 use crate::sequence::{
-  SEQUENCE_KIND, close_ended_loop_child, is_improve_child_request, reconcile_interrupted_sequences,
+  SEQUENCE_KIND, close_ended_loop_child, improve_close_request_id, is_improve_child_request,
+  reconcile_interrupted_sequences,
 };
 
 /// The improve controller. It is stateless: the iteration context is composed by the runner, which holds the repo root.
@@ -111,24 +114,50 @@ impl SequenceController for ImproveSequenceController {
   fn bound_session_ids(&self) -> Option<Vec<String>> {
     Some(Vec::new())
   }
+
+  fn ended_run_stop(
+    &self,
+    cfg: &CharlieBotConfig,
+    run: &RunRecord,
+  ) -> anyhow::Result<Option<EndedRunStop>> {
+    let seq = run
+      .sequence_ref
+      .as_ref()
+      .with_context(|| format!("run {} carries no sequence_ref", run.id))?;
+    let (session_id, loop_id) = loop_of_owner_ref(&seq.owner_ref)?;
+    if command::require_loop_state(cfg, session_id, loop_id)?.status != LoopStatus::Stopped {
+      return Ok(None);
+    }
+    // The loop's close request id: the close step later stops the same run under it, so the run keeps one stop fact.
+    Ok(Some(EndedRunStop {
+      reason: format!("improve loop {loop_id} is stopped"),
+      stop_request: improve_close_request_id(loop_id),
+    }))
+  }
 }
 
-/// The owning loop's close step, run and located through the Run's `owner_ref`: `<sessions>/<session>/loops/<loop id>`.
-async fn close_loop_for_run(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow::Result<()> {
-  let seq =
-    run.sequence_ref.as_ref().with_context(|| format!("run {} carries no sequence_ref", run.id))?;
-  let loop_dir = Path::new(&seq.owner_ref);
+/// The session and the loop id that an `owner_ref` names: `<sessions>/<session>/loops/<loop id>`.
+fn loop_of_owner_ref(owner_ref: &str) -> anyhow::Result<(&str, i64)> {
+  let loop_dir = Path::new(owner_ref);
   let session_id = loop_dir
     .parent()
     .and_then(Path::parent)
     .and_then(Path::file_name)
     .and_then(|name| name.to_str())
-    .with_context(|| format!("owner_ref {} names no session directory", seq.owner_ref))?;
+    .with_context(|| format!("owner_ref {owner_ref} names no session directory"))?;
   let loop_id = loop_dir
     .file_name()
     .and_then(|name| name.to_str())
     .and_then(|name| name.parse::<i64>().ok())
-    .with_context(|| format!("owner_ref {} names no loop id", seq.owner_ref))?;
+    .with_context(|| format!("owner_ref {owner_ref} names no loop id"))?;
+  Ok((session_id, loop_id))
+}
+
+/// The owning loop's close step, run and located through the Run's `owner_ref`.
+async fn close_loop_for_run(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow::Result<()> {
+  let seq =
+    run.sequence_ref.as_ref().with_context(|| format!("run {} carries no sequence_ref", run.id))?;
+  let (session_id, loop_id) = loop_of_owner_ref(&seq.owner_ref)?;
   close_ended_loop_child(tree, tree.config(), session_id, loop_id).await;
   Ok(())
 }

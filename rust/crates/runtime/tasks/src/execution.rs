@@ -669,16 +669,7 @@ impl SequenceExecutor for TaskExecutionAdapter {
     prompt: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(async move {
-      let key = (session_id.to_string(), run_id.to_string());
-      let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
-      if state.inflight.contains(&key) {
-        return Ok(());
-      }
-      state.inflight.insert(key.clone());
-      let (sender, _) = watch::channel(None);
-      state.settlements.insert(key, sender);
-      drop(state);
-      self.schedule_launch(session_id.to_string(), run_id.to_string(), prompt.map(str::to_string), None);
+      self.claim_launch(session_id, run_id, prompt.map(str::to_string), None);
       Ok(())
     })
   }

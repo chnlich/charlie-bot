@@ -1291,6 +1291,141 @@ async fn disk_headroom_holds_queued_review_run_and_starts_it_once_when_space_ret
   Ok(())
 }
 
+/// A refused launch of each worker run kind leaves the run queued in an open task: no process, no stop request and no
+/// withheld fact. The four kinds share one held-run path, so this one pass checks each of them.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_refused_launch_of_each_worker_kind_stays_queued_in_an_open_task() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  for (kind, name) in [
+    (RunKind::Work, "work"),
+    (RunKind::Review, "review"),
+    (RunKind::Iteration, "iteration"),
+    (RunKind::ScheduledStep, "step"),
+  ] {
+    let worker = stack.node(name, Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+    let run_id = register_queued_run_of_kind(&stack, &worker.id, kind).await?;
+    stack.dispatch.dispatch_pending(&worker.id).await?;
+    let key = (worker.id.clone(), run_id.clone());
+    settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+
+    let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
+    assert!(run.pid.is_none(), "{name}: the held run has no process");
+    assert_eq!(stack.store().node_state(&worker.id)?.task_state()?, "open", "{name}: the task stays open");
+    assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued, "{name}");
+    let stop_requested =
+      stack.run_events(&worker.id)?.iter().any(|event| event["type"] == event_types::RUN_STOP_REQUESTED);
+    assert!(!stop_requested, "{name}: no stop request");
+    assert!(withheld_reason(&stack, &worker.id)?.is_none(), "{name}: no withheld fact");
+  }
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A launch without launch text of a run that a sequence awaits, as a failover retry of a sequence run is, is held for
+/// the headroom like any other launch. The run stays queued in its open task, and the hold keeps its launch entry.
+#[tokio::test]
+#[ignore = "integration"]
+async fn disk_headroom_holds_an_awaited_run_launched_without_text() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("iteration", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = "run-failover-retry";
+  let record = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    sequence_ref: Some(charliebot_store::run_records::SequenceRef {
+      kind: "improve".to_string(),
+      owner_ref: "synthetic-owner".to_string(),
+      position: 0,
+    }),
+    ..synthetic_run(&worker.id, run_id, RunKind::Iteration)
+  };
+  register_run(&stack, record, "do the work").await?;
+  stack.adapter.launch(&worker.id, run_id)?;
+  let key = (worker.id.clone(), run_id.to_string());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+
+  let run = stack.store().read_run_sync(&worker.id, run_id)?.expect("the retry run is recorded");
+  assert!(run.pid.is_none(), "the held retry has no process");
+  assert_eq!(stack.store().node_state(&worker.id)?.task_state()?, "open", "the task stays open");
+  assert_eq!(stack.store().run_display_state(&worker.id, run_id)?, RunDisplayState::Queued);
+  assert!(withheld_reason(&stack, &worker.id)?.is_none(), "no withheld fact");
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A user's stop of a held run ends it in its open task. The held-run pass launches the stopped run once, and that
+/// launch is withheld by the stop, which records the withhold on the task, as a stopped queued run's launch does.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_of_a_held_run_is_withheld_by_the_stop() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("work", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let run_id = register_queued_run_of_kind(&stack, &worker.id, RunKind::Work).await?;
+  stack.dispatch.dispatch_pending(&worker.id).await?;
+  let key = (worker.id.clone(), run_id.clone());
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
+
+  stack.store().request_stop(&worker.id, &run_id, "manager stopped the run").await?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  settle_until(|| Ok(withheld_reason(&stack, &worker.id).unwrap().is_some())).await?;
+
+  let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the queued run is recorded");
+  assert!(run.pid.is_none(), "a stopped run never launches");
+  assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Stopped);
+  assert!(!stack.adapter.held_runs().contains(&key), "the stopped run leaves the hold");
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// Register a queued run of `kind` on `worker_id` with the fields its launch reads. A review run reviews a terminal work
+/// run, as the review test above leaves it. Returns the queued run's id.
+async fn register_queued_run_of_kind(stack: &Stack, worker_id: &str, kind: RunKind) -> anyhow::Result<String> {
+  let review_of_run_id = if kind == RunKind::Review {
+    register_run(stack, work_run(worker_id, "run-work", None), "do the work").await?;
+    stack.record_terminal(worker_id, "run-work", RunOutcomeKind::Success).await?;
+    Some("run-work".to_string())
+  } else {
+    None
+  };
+  let run_id = "run-queued";
+  let record = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    review_of_run_id,
+    ..synthetic_run(worker_id, run_id, kind)
+  };
+  register_run(stack, record, "do the work").await?;
+  Ok(run_id.to_string())
+}
+
 /// The disk stays low across a server restart. The new process holds the run again at its boot dispatch, and the
 /// held-run pass starts it once the space returns.
 #[tokio::test]

@@ -87,6 +87,11 @@ pub fn loop_owner_ref(cfg: &CharlieBotConfig, session_id: &str, loop_id: i64) ->
   command::loop_dir(cfg, session_id, loop_id).to_string_lossy().into_owned()
 }
 
+/// Whether the loop reads as stopped now. A stopped loop launches no further iteration.
+fn loop_stopped(cfg: &CharlieBotConfig, spec: &LoopSpec<'_>) -> anyhow::Result<bool> {
+  Ok(command::require_loop_state(cfg, spec.session_id, spec.loop_id)?.status == LoopStatus::Stopped)
+}
+
 /// The prefix of every loop worker child's create request id.
 const IMPROVE_CHILD_REQUEST_PREFIX: &str = "improve:";
 
@@ -510,6 +515,11 @@ async fn run_loop(
       register_iteration_run(tree, spec, cfg, iteration, attempt, &pin, iteration_pool_id).await?;
     let mut outcome = tree.terminal_outcome_of(spec.child_id, &run.id).await?;
     if outcome.is_none() {
+      // The loop may have been stopped after its top check and before this registration. Its stop's second pass lists
+      // the iterations before it runs, so an iteration registered after that pass is ended here, unlaunched.
+      if loop_stopped(cfg, spec)? {
+        break;
+      }
       // The iteration's full context is composed here, where the repo root is in hand: the controller's launch hook
       // receives no startup state. A replayed registration of a live Run is followed, never relaunched.
       let context = {
@@ -520,6 +530,10 @@ async fn run_loop(
       };
       let settlement = executor.launch_and_settle(spec.child_id, &run.id, Some(&context)).await?;
       if let Some(reason) = settlement.withheld {
+        // A stop of the loop releases the iteration that never started: the loop ends as stopped, as before the launch.
+        if loop_stopped(cfg, spec)? {
+          break;
+        }
         settle_withheld_iteration(spec, cfg, tree, progress, iteration, &run.id, &reason).await?;
         return Ok(());
       }
@@ -971,6 +985,11 @@ async fn close_ended_loop_child_inner(
   for run in &run_records {
     if tree.run_has_terminal_fact(run, &events) || run.pid.is_some() {
       continue;
+    }
+    if run.held_since.is_some() && state.status == LoopStatus::Interrupted {
+      // A restart left this iteration held. The held-run pass starts it once the headroom returns, and its finish runs
+      // this step again. A loop that ends any other way stops the held iteration here, as a queued one.
+      return Ok(());
     }
     // A queued iteration never launches on its own, so the durable stop request settles what would block the close.
     tree.request_stop(&child_id, &run.id, &request_id).await?;

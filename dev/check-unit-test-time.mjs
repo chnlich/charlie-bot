@@ -26,6 +26,7 @@ import process from 'node:process';
 const DEFAULT_PARALLEL_LIMIT_S = 0.1;
 const DEFAULT_ALONE_LIMIT_S = 0.15;
 const RERUN_TIMEOUT_MS = 55 * 60_000;
+const RUST_FILTER_CHUNK_BYTES = 64 * 1024;
 const RUNNER_DIRECTORY = { rust: 'rust', node: 'web' };
 
 main();
@@ -279,12 +280,53 @@ function unescapeXml(text) {
 
 // ---------- isolated runners ----------
 
-// One `cargo nextest run` under profile check runs the selected tests one at a time in separate processes.
-// Remove the previous report so a failed run cannot be mistaken for a fresh result.
+// One `cargo nextest run` under profile check runs the selected tests one at a time in separate processes. The
+// selection goes in one argument, and Linux refuses an argument of 128 KiB or more (E2BIG), so the suspects run in
+// chunks whose filters stay under RUST_FILTER_CHUNK_BYTES.
 function isolateWithRust(suspects, options) {
-  const filter = suspects
-    .map((suspect) => `(test(=${filterLiteral(suspect.name)}) and binary_id(=${filterLiteral(suspect.binaryId)}))`)
-    .join(' or ');
+  const byId = new Map();
+  for (const chunk of chunkByFilterBytes(suspects, RUST_FILTER_CHUNK_BYTES)) {
+    const run = runNextestChunk(chunk, options);
+    if (run.error !== undefined) {
+      return { byId, error: run.error };
+    }
+    for (const [key, row] of run.byId) {
+      byId.set(key, row);
+    }
+  }
+  return { byId, error: undefined };
+}
+
+function rustFilterFragment(suspect) {
+  return `(test(=${filterLiteral(suspect.name)}) and binary_id(=${filterLiteral(suspect.binaryId)}))`;
+}
+
+// Splits the suspects, in order, into groups whose joined filter is at most `limit` bytes. A suspect over the limit
+// alone keeps a group of its own.
+function chunkByFilterBytes(suspects, limit) {
+  const chunks = [];
+  let chunk = [];
+  let bytes = 0;
+  for (const suspect of suspects) {
+    const size = Buffer.byteLength(rustFilterFragment(suspect)) + Buffer.byteLength(' or ');
+    if (chunk.length > 0 && bytes + size > limit) {
+      chunks.push(chunk);
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(suspect);
+    bytes += size;
+  }
+  if (chunk.length > 0) {
+    chunks.push(chunk);
+  }
+  return chunks;
+}
+
+// Runs one chunk of suspects under nextest and reads its report. Remove the previous report so a failed run cannot be
+// mistaken for a fresh result.
+function runNextestChunk(suspects, options) {
+  const filter = suspects.map(rustFilterFragment).join(' or ');
   // nextest 0.9.150 writes the report of profile `check` under the workspace's target/nextest/, even when
   // CARGO_TARGET_DIR points elsewhere (checked on host3 with an absolute value). The build itself still honors
   // CARGO_TARGET_DIR through the inherited environment.

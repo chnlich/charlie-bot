@@ -1,14 +1,13 @@
 //! The cron task binding and durable `cron_steps` sequence controller.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::home;
-use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_services::Late;
 use charliebot_services::sequence::{
   ListingContribution, QuotaFailure, SequenceBinding, SequenceController, SequenceExecutor, SequenceTree,
@@ -17,7 +16,7 @@ use charliebot_store::metadata::{
   SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TASK, SCHEDULE_TIMEZONE,
   SCHEDULED_TASK, SessionMetadata, UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, SequenceRef};
+use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, SequenceRef, stop_requested_in_events};
 use charliebot_store::{StoreError, StoreResult};
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
 use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
@@ -337,7 +336,7 @@ impl SequenceController for CronSequenceController {
         .map(|sequence| sequence.owner_ref.clone());
       let result = match quota {
         Some(quota) => {
-          let switched = match steps_task_of(run, tree) {
+          let switched = match steps_task_of(run, tree, self.tasks.get().features.services.repo_root.path()) {
             Ok(Some(task)) => switch_failed_step(&self.tasks.get(), session_id, run, quota, tree, &task).await,
             Ok(None) => Ok(None),
             Err(error) => Err(error),
@@ -492,10 +491,10 @@ fn current_step_runs(
 
 /// The cron task a steps run belongs to, when the run is a step of a task that declares steps. A run whose task file is
 /// gone, or whose task has no steps, takes the normal chain path, so it yields None.
-fn steps_task_of(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow::Result<Option<ScheduledTaskConfig>> {
+fn steps_task_of(run: &RunRecord, tree: &dyn SequenceTree, repo: &Path) -> anyhow::Result<Option<ScheduledTaskConfig>> {
   let Some(sequence) = run.sequence_ref.as_ref() else { return Ok(None) };
   let Some((task_name, _)) = parse_firing_ref(&sequence.owner_ref) else { return Ok(None) };
-  let Some(task) = load_bound_task(&task_name, tree.config())? else { return Ok(None) };
+  let Some(task) = load_bound_task(&task_name, tree.config(), repo)? else { return Ok(None) };
   Ok(task.steps.as_ref().is_some_and(|steps| !steps.is_empty()).then_some(task))
 }
 
@@ -591,7 +590,7 @@ async fn redrive_firing(tasks: &TaskRuntime, leaf_id: &str, tree: &dyn SequenceT
     tracing::warn!(leaf = leaf_id, owner_ref = %sequence.owner_ref, "cron_firing_ref_unparsable");
     return Ok(BoundaryState::Finished);
   };
-  let Some(task) = load_bound_task(&task_name, tree.config())? else {
+  let Some(task) = load_bound_task(&task_name, tree.config(), tasks.features.services.repo_root.path())? else {
     tracing::warn!(leaf = leaf_id, task = task_name, "cron_firing_task_missing");
     return Ok(BoundaryState::Finished);
   };
@@ -631,6 +630,11 @@ async fn reconcile_bound_firing(
     let run = &by_position[&position];
     if run.pid.is_some() {
       return Ok(BoundaryState::Running);
+    }
+    if run.held_since.is_some() && stop_requested_in_events(&events, &run.id, None) {
+      // A held step that a stop ended never launches again: the held-run pass withholds it and the round ends here. A
+      // step that never held relaunches as before, and its launch is withheld by the stop.
+      return Ok(BoundaryState::Finished);
     }
     if let Some(conflict) = distinct_backend_conflict(task, tree.config(), &parent.backend)? {
       let summary = format!(
@@ -924,14 +928,13 @@ fn run_result_text(tree: &dyn SequenceTree, session_id: &str, run_id: &str) -> a
   Ok(charliebot_tasks::review::read_worker_summary_file(&path)?.unwrap_or_default())
 }
 
-fn load_bound_task(name: &str, cfg: &CharlieBotConfig) -> anyhow::Result<Option<ScheduledTaskConfig>> {
+/// The bound task file under the cron directory, read for the checkout the server serves.
+fn load_bound_task(name: &str, cfg: &CharlieBotConfig, repo: &Path) -> anyhow::Result<Option<ScheduledTaskConfig>> {
   let path = loader::cron_path(cfg, name);
   if !path.is_file() {
     return Ok(None);
   }
-  let repo =
-    std::env::var_os(REPO_ROOT_ENV).map(PathBuf::from).ok_or_else(|| anyhow::anyhow!("{REPO_ROOT_ENV} is not set"))?;
-  loader::load_file(&path, name, &repo, &crate::config::browser_login_hosts(cfg)).map(Some).map_err(anyhow::Error::msg)
+  loader::load_file(&path, name, repo, &crate::config::browser_login_hosts(cfg)).map(Some).map_err(anyhow::Error::msg)
 }
 
 fn cron_home() -> PathBuf {

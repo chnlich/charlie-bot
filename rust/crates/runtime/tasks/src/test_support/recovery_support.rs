@@ -73,6 +73,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 mod controllers;
+mod disk_stacks;
 pub use controllers::*;
 use controllers::{
   probe_log_path, read_marker_at, register_loop_controller, register_probe_controller, write_marker_at,
@@ -654,9 +655,7 @@ impl Stack {
     pool: Vec<String>,
     extra: PackageRegistration,
   ) -> anyhow::Result<Stack> {
-    let home = tempfile::tempdir()?;
-    let cfg = config(home.path(), options, pool, 0);
-    Stack::assemble(Arc::new(home), cfg, registry(Some(extra))?).await
+    Stack::start_with_package_min_free_disk_gib(options, pool, 0, extra).await
   }
 
   pub async fn start_with_min_free_disk_gib(

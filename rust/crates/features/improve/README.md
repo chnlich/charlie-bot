@@ -21,7 +21,7 @@ failure and selects again on the next iteration.
   signals the switch helper's scan reads
 - `command::read_loop_goal` and `read_loop_plan`
 - `command::load_loop_state`, `save_loop_state`, `require_loop_state` and `clear_active_loop_lock`
-- `command::find_running_loop` and `stop_improve_loop`
+- `command::find_running_loop` and `mark_loop_stopped`, with `user_stop::stop_user_loop` as the user's stop order
 - `command::{STATE_FILE, GOAL_FILE, PLAN_FILE, ACTIVE_LOCK_FILE}`
 - `judgment::{ITERATION_SUMMARIES_HEADING, RUNNER_FALLBACK_REPORT_MARKER, WORKTREE_CREATE_ERROR_PREFIX}` and
   `judgment::LOOP_FAILURE_ERROR_PREFIX`

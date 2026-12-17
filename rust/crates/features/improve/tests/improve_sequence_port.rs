@@ -11,7 +11,7 @@ use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_improve::{command, landing, register, sequence};
+use charliebot_improve::{command, landing, register, sequence, user_stop};
 use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
@@ -20,8 +20,9 @@ use charliebot_services::{Late, RuntimeHooks};
 use charliebot_store::metadata::{
   SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, SequenceRef};
-use charliebot_store::{CreateTask, StoreResult, TaskCaller};
+use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, SequenceRef};
+use charliebot_store::write_faults;
+use charliebot_store::{CreateTask, RunRecord, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::spawner_backends::{self, SubagentRole};
 use charliebot_tasks::test_support::process_guard;
@@ -68,6 +69,8 @@ const QUOTA_RESET: &str = "2999-01-01T00:00:00Z";
 /// Write-class git limit for the loop tests. It matches the test-build write limit of `charliebot_tasks::git`, and the
 /// loop tests set it explicitly so that a `git worktree add` on a loaded host finishes before their first run.
 const LOOP_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A floor that refuses every launch: far above any disk, so each queued run waits.
+const LOW_FLOOR_GIB: i64 = 1_000_000_000;
 
 static QUOTA_REJECTED_HOMES: LazyLock<Mutex<HashSet<PathBuf>>> =
   LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -190,7 +193,36 @@ impl LoopHarness {
     extra_ids: &[&str],
     scripts: Vec<String>,
   ) -> anyhow::Result<LoopHarness> {
-    LoopHarness::new_with_keyed(pool_ids, extra_ids, scripts, false).await
+    LoopHarness::new_with_keyed(pool_ids, extra_ids, scripts, false, 0).await
+  }
+
+  /// A loop on a home whose disk floor refuses every launch, so each iteration waits in its queue until the floor is
+  /// lowered. The loop's backend is the `fake` option, with the given scripts.
+  async fn new_low_disk(scripts: Vec<String>) -> anyhow::Result<LoopHarness> {
+    LoopHarness::new_with_keyed(&[], &[], scripts, false, LOW_FLOOR_GIB).await
+  }
+
+  /// Restart the server on this loop's home with the disk floor `min_free_disk_gib`: the stack is rebuilt over the
+  /// records and facts the earlier stack left. The loop's state names the earlier server's pid, which the restart finds
+  /// stale, as a real restart does.
+  async fn restart(&mut self, min_free_disk_gib: i64) -> anyhow::Result<()> {
+    let mut state =
+      command::load_loop_state(&self.stack.cfg, &self.manager.id, self.state.loop_id)?
+        .expect("the loop state is on disk");
+    state.server_pid = Some(0);
+    command::save_loop_state(&self.stack.cfg, &self.manager.id, &state)?;
+    let stack = Stack::start_on_home_with_package(
+      Arc::clone(&self.stack.home),
+      vec![self.scripts.option("fake", TEST_BACKEND_TYPE)],
+      Vec::new(),
+      min_free_disk_gib,
+      ("test.improve_port", register_improve_port),
+    )
+    .await?;
+    stack.dispatch.set_executor(Some(Arc::new(ParentWakes(Arc::clone(&self.wakes)))));
+    stack.boot().await?;
+    self.stack = stack;
+    Ok(())
   }
 
   /// A loop whose worker child's task names an improve host, so every run of the loop is a keyed round. The host is a
@@ -200,7 +232,7 @@ impl LoopHarness {
     extra_ids: &[&str],
     scripts: Vec<String>,
   ) -> anyhow::Result<LoopHarness> {
-    LoopHarness::new_with_keyed(pool_ids, extra_ids, scripts, true).await
+    LoopHarness::new_with_keyed(pool_ids, extra_ids, scripts, true, 0).await
   }
 
   async fn new_with_keyed(
@@ -208,6 +240,7 @@ impl LoopHarness {
     extra_ids: &[&str],
     scripts: Vec<String>,
     keyed: bool,
+    min_free_disk_gib: i64,
   ) -> anyhow::Result<LoopHarness> {
     let git_override_guard = GIT_OVERRIDE_LOCK.lock().await;
     let write_timeout = charliebot_tasks::git::override_git_write_timeout(LOOP_GIT_WRITE_TIMEOUT);
@@ -220,9 +253,13 @@ impl LoopHarness {
     }
     let options = option_ids.iter().map(|id| scripts.option(id, TEST_BACKEND_TYPE)).collect();
     let pool = pool_ids.iter().map(|id| id.to_string()).collect();
-    let stack =
-      Stack::start_with_package(options, pool, ("test.improve_port", register_improve_port))
-        .await?;
+    let stack = Stack::start_with_package_min_free_disk_gib(
+      options,
+      pool,
+      min_free_disk_gib,
+      ("test.improve_port", register_improve_port),
+    )
+    .await?;
     if keyed {
       install_local_improve_launcher(&stack)?;
     }
@@ -1430,5 +1467,401 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
     anyhow::ensure!(std::time::Instant::now() < deadline, "the loop settles within thirty seconds");
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
+  Ok(())
+}
+
+/// The run of the loop's iteration that the low-disk check held, once the loop reaches its hold.
+async fn held_iteration(harness: &LoopHarness) -> anyhow::Result<String> {
+  let child = harness.child.id.clone();
+  let mut held = Vec::new();
+  recovery_support::settle_until(|| {
+    held = harness
+      .stack
+      .adapter
+      .held_runs()
+      .into_iter()
+      .filter(|(session, _)| *session == child)
+      .map(|(_, run)| run)
+      .collect();
+    Ok(!held.is_empty())
+  })
+  .await?;
+  Ok(held.remove(0))
+}
+
+/// The backend builds of one iteration run, counted by its run directory.
+fn builds_of_run(harness: &LoopHarness, run_id: &str) -> usize {
+  let run_dir = harness.stack.store().run_dir(&harness.child.id, run_id);
+  harness
+    .scripts
+    .builds()
+    .iter()
+    .filter(|build| build.launch.log_dir.as_deref() == Some(run_dir.as_path()))
+    .count()
+}
+
+/// Whether the loop's child carries a fact of `event_type`.
+fn child_has_event(harness: &LoopHarness, event_type: &str) -> bool {
+  harness.events(&harness.child.id).iter().any(|event| event["type"].as_str() == Some(event_type))
+}
+
+fn loop_status(harness: &LoopHarness) -> anyhow::Result<command::LoopStatus> {
+  let state =
+    command::load_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
+      .expect("the loop state is on disk");
+  Ok(state.status)
+}
+
+/// A held iteration waits in its queue: no stop request, no withheld fact, no build, and its child stays open. Once the
+/// floor is lowered, the held-run pass starts it once, and the loop goes on with its next iteration.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_iteration_starts_once_when_space_returns_and_the_loop_continues()
+-> anyhow::Result<()> {
+  let harness = LoopHarness::new_low_disk(vec![
+    recovery_support::result_script("first words"),
+    recovery_support::result_script("second words"),
+  ])
+  .await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+
+  let run = harness
+    .stack
+    .store()
+    .read_run_sync(&harness.child.id, &run_id)?
+    .expect("the held iteration is recorded");
+  assert!(
+    run.pid.is_none() && run.held_since.is_some(),
+    "a held iteration has no process and a first hold time"
+  );
+  assert_eq!(
+    harness.stack.store().run_display_state(&harness.child.id, &run_id)?,
+    RunDisplayState::Queued
+  );
+  assert_eq!(harness.stack.store().task_state(&harness.child.id)?, "open");
+  assert!(!child_has_event(&harness, event_types::RUN_STOP_REQUESTED));
+  assert!(!child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
+  assert_eq!(builds_of_run(&harness, &run_id), 0);
+  assert!(harness.iteration_reports().is_empty());
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Running);
+
+  harness.stack.set_min_free_disk_gib(0)?;
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.finish_loop(task).await;
+
+  let runs = harness.stack.run_records(&harness.child.id)?;
+  assert_eq!(
+    runs
+      .iter()
+      .filter_map(|run| run.sequence_ref.as_ref().map(|seq| seq.position))
+      .collect::<Vec<_>>(),
+    [1, 2],
+    "the loop goes on with its next iteration, and the held iteration is not counted twice"
+  );
+  assert_eq!(builds_of_run(&harness, &run_id), 1, "the held iteration starts once");
+  assert_eq!(harness.iteration_reports().len(), 2);
+  assert_eq!(harness.final_reports().len(), 1);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert!(!child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
+  Ok(())
+}
+
+/// A user's stop of the loop while its iteration is held ends the loop as stopped: the held-run pass releases the
+/// iteration without a build, the loop starts no second iteration, and the child closes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_user_stop_of_a_held_iteration_ends_the_loop_as_stopped() -> anyhow::Result<()> {
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+
+  let stopped =
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?;
+  assert!(stopped, "the user's stop finds the running loop");
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    builds_of_run(&harness, &run_id),
+    0,
+    "the stopped iteration never reaches its backend"
+  );
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
+/// An iteration that becomes held after the stop's first pass, and before the loop saves Stopped, ends with the loop: the
+/// second pass stops it, so the held-run pass starts no build. The test runs the stop's passes in their order and holds
+/// the iteration between the first pass and the save.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_iteration_held_between_the_stop_passes_ends_with_the_loop() -> anyhow::Result<()> {
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  let manager = harness.manager.id.clone();
+  let loop_id = harness.state.loop_id;
+  let store = harness.stack.store();
+  // The first pass finds no iteration yet, so the iteration below becomes held after it.
+  user_stop::stop_held_iterations(store, &manager, loop_id).await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+
+  let running = command::find_running_loop(&harness.stack.cfg, &manager)?.expect("the loop runs");
+  command::mark_loop_stopped(&harness.stack.cfg, &manager, running)?;
+  user_stop::stop_unlaunched_iterations(store, &manager, loop_id).await?;
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    builds_of_run(&harness, &run_id),
+    0,
+    "the iteration held after the first pass never reaches its backend"
+  );
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  Ok(())
+}
+
+/// A user's stop whose stop of the held iteration fails leaves the loop running, so the loop never reads as stopped
+/// while its iteration can still start. The retried stop ends the loop as stopped, and the held iteration never builds,
+/// even when the space returns.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_stop_of_a_held_iteration_leaves_the_loop_running_and_its_retry_starts_no_build()
+-> anyhow::Result<()> {
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+
+  let fault = write_faults::inject_chat_append_fault(
+    harness.stack.store(),
+    event_types::RUN_STOP_REQUESTED,
+    &[harness.child.id.as_str()],
+    1,
+    libc::EIO,
+  );
+  let stop =
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id).await;
+  drop(fault);
+  assert!(stop.is_err(), "the held iteration's stop fails, and the user's stop reports it");
+  assert_eq!(
+    loop_status(&harness)?,
+    command::LoopStatus::Running,
+    "a failed stop leaves the loop running"
+  );
+  assert!(
+    !child_has_event(&harness, event_types::RUN_STOP_REQUESTED),
+    "the failed stop wrote no fact"
+  );
+
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?,
+    "the retried stop finds the still-running loop"
+  );
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    builds_of_run(&harness, &run_id),
+    0,
+    "the stopped held iteration never reaches its backend"
+  );
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
+/// A run-level stop of a held iteration ends it as it ends a queued iteration: the loop is blocked, its child closes,
+/// and the parent is woken.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_run_stop_of_a_held_iteration_blocks_the_loop_and_closes_its_child() -> anyhow::Result<()>
+{
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+
+  harness
+    .stack
+    .store()
+    .request_stop(&harness.child.id, &run_id, "manager stopped the iteration")
+    .await?;
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(builds_of_run(&harness, &run_id), 0);
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Blocked);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert_eq!(harness.final_reports().len(), 1);
+  assert!(harness.wake_count() >= 1, "the parent hears of the blocked loop");
+  Ok(())
+}
+
+/// A restart while an iteration is held keeps it held, and the boot finds the loop interrupted. Once the floor is
+/// lowered, the held-run pass starts the iteration once. An interrupted loop is not resumed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_while_an_iteration_is_held_starts_it_once_when_space_returns()
+-> anyhow::Result<()> {
+  let mut harness = LoopHarness::new_low_disk(vec![
+    recovery_support::result_script("first words"),
+    recovery_support::result_script("second words"),
+  ])
+  .await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+  drop(task);
+  harness.restart(LOW_FLOOR_GIB).await?;
+
+  let child = harness.child.id.clone();
+  let key = (child.clone(), run_id.clone());
+  recovery_support::settle_until(|| Ok(harness.stack.adapter.held_runs().contains(&key))).await?;
+  let run =
+    harness.stack.store().read_run_sync(&child, &run_id)?.expect("the held iteration is recorded");
+  assert!(run.pid.is_none(), "still held after the restart while the disk is low");
+  assert_eq!(builds_of_run(&harness, &run_id), 0);
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Interrupted);
+
+  harness.stack.set_min_free_disk_gib(0)?;
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.stack.wait_terminal(&child, &run_id).await?;
+  recovery_support::settle_until(|| Ok(child_close_facts(&harness.events(&child)).len() == 1))
+    .await?;
+  harness.track_processes();
+  assert_eq!(
+    builds_of_run(&harness, &run_id),
+    1,
+    "the held iteration starts once across the restart"
+  );
+  assert_eq!(harness.stack.run_records(&child)?.len(), 1, "an interrupted loop is not resumed");
+  Ok(())
+}
+
+/// Registers one iteration Run of the harness's loop as the loop registers its iterations, with no launch.
+async fn register_unlaunched_iteration(
+  harness: &LoopHarness,
+  position: i64,
+) -> anyhow::Result<String> {
+  let run_id = format!("iteration-{position}");
+  let owner_ref =
+    sequence::loop_owner_ref(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id);
+  let record = RunRecord {
+    backend: Some(recovery_support::BACKEND_ID.to_string()),
+    model: Some(format!("{}-model", recovery_support::BACKEND_ID)),
+    sequence_ref: Some(SequenceRef {
+      kind: sequence::SEQUENCE_KIND.to_string(),
+      owner_ref,
+      position,
+    }),
+    ..recovery_support::synthetic_run(&harness.child.id, &run_id, RunKind::Iteration)
+  };
+  harness.stack.register(record).await?;
+  Ok(run_id)
+}
+
+/// An iteration registered after the second pass of a user's stop never launches. Its launch decision reads the stopped
+/// loop and withholds it before the disk check, so it is not held for space either.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_iteration_registered_after_the_second_pass_of_a_stop_never_launches()
+-> anyhow::Result<()> {
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?,
+    "the user's stop finds the running loop"
+  );
+  let run_id = register_unlaunched_iteration(&harness, 1).await?;
+
+  let settlement = harness.stack.adapter.execute_run(&harness.child.id, &run_id).await?;
+  assert!(settlement.withheld.is_some(), "the stopped loop's iteration is withheld");
+  assert!(harness.stack.adapter.held_runs().is_empty(), "it is withheld, not held for disk");
+  assert_eq!(builds_of_run(&harness, &run_id), 0);
+  assert!(child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
+  assert!(child_has_event(&harness, event_types::RUN_STOP_REQUESTED));
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  Ok(())
+}
+
+/// A user's stop whose second pass fails leaves an unlaunched iteration without its stop fact. The retry finds no running
+/// loop, so the iteration's launch decision must withhold it: with the space back, it builds nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_second_pass_leaves_an_unlaunched_iteration_that_never_builds()
+-> anyhow::Result<()> {
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  harness.stack.set_min_free_disk_gib(0)?;
+  let run_id = register_unlaunched_iteration(&harness, 1).await?;
+
+  let fault = write_faults::inject_chat_append_fault(
+    harness.stack.store(),
+    event_types::RUN_STOP_REQUESTED,
+    &[harness.child.id.as_str()],
+    1,
+    libc::EIO,
+  );
+  let stop =
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id).await;
+  drop(fault);
+  assert!(
+    stop.is_err(),
+    "the second pass's stop of the iteration fails, and the user's stop reports it"
+  );
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert!(
+    !child_has_event(&harness, event_types::RUN_STOP_REQUESTED),
+    "the failed stop wrote no fact"
+  );
+
+  let settlement = harness.stack.adapter.execute_run(&harness.child.id, &run_id).await?;
+  assert!(settlement.withheld.is_some(), "the stopped loop's iteration is withheld at its launch");
+  assert_eq!(builds_of_run(&harness, &run_id), 0, "the iteration never reaches its backend");
+  Ok(())
+}
+
+/// A held iteration whose loop reads as stopped, with no durable stop of its own, does not start when the space returns.
+/// Its launch decision withholds it, and the loop ends as stopped with its child closed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_iteration_of_a_stopped_loop_ends_without_a_build_when_space_returns()
+-> anyhow::Result<()> {
+  let harness =
+    LoopHarness::new_low_disk(vec![recovery_support::result_script("never words")]).await?;
+  let task = harness.start_loop(2);
+  let run_id = held_iteration(&harness).await?;
+
+  // The loop reads as stopped while its held iteration has no stop of its own, as a stop whose second pass is lost leaves it.
+  let running =
+    command::find_running_loop(&harness.stack.cfg, &harness.manager.id)?.expect("the loop runs");
+  command::mark_loop_stopped(&harness.stack.cfg, &harness.manager.id, running)?;
+  harness.stack.set_min_free_disk_gib(0)?;
+  harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    builds_of_run(&harness, &run_id),
+    0,
+    "the stopped iteration never reaches its backend"
+  );
+  assert!(child_has_event(&harness, event_types::RUN_LAUNCH_WITHHELD));
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1, "no second iteration starts");
+  assert_eq!(loop_status(&harness)?, command::LoopStatus::Stopped);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert_eq!(harness.final_reports().len(), 1);
   Ok(())
 }

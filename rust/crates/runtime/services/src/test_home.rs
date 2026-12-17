@@ -55,6 +55,19 @@ pub fn features_with_config(
 ) -> Arc<FeatureContext> {
   let served = cfg.clone();
   let reload: ConfigLoader = Box::new(move || Ok(served.clone()));
+  features_with_config_reload(home, repo_root, agent_env, cfg, hooks, reload)
+}
+
+/// The feature context of [`features_with_config`] whose config reloads through `reload`. A test that changes a value
+/// the served config reads at each reload builds its context with this.
+pub fn features_with_config_reload(
+  home: &Path,
+  repo_root: &Path,
+  agent_env: Env,
+  cfg: CharlieBotConfig,
+  hooks: Arc<RuntimeHooks>,
+  reload: ConfigLoader,
+) -> Arc<FeatureContext> {
   assemble(home, repo_root, agent_env, hooks, cfg, reload)
 }
 

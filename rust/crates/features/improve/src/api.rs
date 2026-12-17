@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use crate::LOG_TARGET;
 use crate::command::{self, ImproveLoopAlreadyRunningError, ImproveState, LoopStatus, Reservation};
 use crate::sequence::{self, LoopSpec, run_improve_sequence};
+use crate::user_stop;
 use crate::wire;
 
 /// The iteration count a start request that names none runs.
@@ -328,7 +329,7 @@ async fn stop_improve(
     Ok(cfg) => cfg,
     Err(error) => return runtime_error(error),
   };
-  match command::stop_improve_loop(&cfg, &session_id) {
+  match user_stop::stop_user_loop(&features.store, &cfg, &session_id).await {
     Ok(true) => {
       tracing::info!(target: LOG_TARGET, session = session_id.as_str(), "improve_loop_stopped");
       responses::json(

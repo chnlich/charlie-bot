@@ -352,9 +352,10 @@ pub struct ServerConfig {
   #[serde(default = "default_switch_on")]
   pub enable_offline_shell: bool,
   /// The free space, in GiB, that the charliebot home and the worktree directory must keep before a worker run starts.
-  /// A Work or Review run that finds less stays queued and starts once the space is back. An improve iteration or a
-  /// cron step that finds less is withheld, and its reason names the free space, the limit and the path that is short.
-  /// 0 turns the check off.
+  /// A worker run that finds less stays queued and starts once the space is back: a Work, Review, improve iteration or
+  /// cron step run alike. Its parent gets one wait report after 30 minutes, naming the free space, the limit and the
+  /// path that is short. A loop or a cron round waits for its held run, and a stop still ends the run. Manager turns
+  /// never check. 0 turns the check off.
   #[serde(default = "default_min_free_disk_gib")]
   pub min_free_disk_gib: i64,
   /// The address a person reaches this server at, e.g. `https://<host>.<tailnet>:18498`. It has no default: a guessed

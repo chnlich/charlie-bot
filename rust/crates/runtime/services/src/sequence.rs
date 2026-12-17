@@ -51,6 +51,14 @@ pub trait SequenceBinding: Send + Sync {
 /// One controller's listing contribution: the sessions it binds, and the row fields it renders for them.
 pub type ListingContribution = (Option<Vec<String>>, HashMap<String, Map<String, Value>>);
 
+/// The stop that a sequence puts on one of its runs that must not launch because the sequence ended.
+pub struct EndedRunStop {
+  /// The reason the run's launch is withheld with.
+  pub reason: String,
+  /// The durable stop request the run records, under which it never launches.
+  pub stop_request: String,
+}
+
 /// A package's runtime interface for one kind of durable sequence (`sequence_controllers.SequenceController`).
 pub trait SequenceController: Send + Sync {
   /// The sequence kind this controller owns: the `sequence_ref.kind` of its runs.
@@ -87,6 +95,13 @@ pub trait SequenceController: Send + Sync {
 
   /// Reconcile sequence state before ordinary run recovery.
   fn reconcile_interrupted<'a>(&'a self, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>>;
+
+  /// The stop that a run of this sequence takes at its launch decision when the sequence has ended, or `None` when the
+  /// run may launch. Each launch decision reads it, a fresh launch and a held run's start alike, so a run held while its
+  /// sequence ended ends instead of starting. The default is for a sequence that never ends its runs this way.
+  fn ended_run_stop(&self, _cfg: &CharlieBotConfig, _run: &RunRecord) -> anyhow::Result<Option<EndedRunStop>> {
+    Ok(None)
+  }
 
   /// The binding of `session_id`, if this controller binds it.
   ///

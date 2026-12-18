@@ -135,6 +135,19 @@ pub(crate) fn newest_push<'a>(runs: &'a [ObservedRun], name: &str) -> Option<&'a
   runs.iter().filter(|run| run.name == name && run.event.as_deref() == Some("push")).max_by_key(|run| run.id)
 }
 
+/// The names among `names` whose newest push run in `runs` was replaced, so that the commit holds no verdict of them.
+pub(crate) fn replaced_among<'a>(runs: &[ObservedRun], names: impl Iterator<Item = &'a str>) -> Vec<String> {
+  names.filter(|name| newest_push(runs, name).is_some_and(replaced)).map(str::to_string).collect()
+}
+
+/// The checks of `runs` whose newest push run was replaced. A repository without the required list names no check, so
+/// every push check of `runs` counts.
+pub(crate) fn replaced_checks(runs: &[ObservedRun]) -> Vec<String> {
+  let names: BTreeSet<&str> =
+    runs.iter().filter(|run| run.event.as_deref() == Some("push")).map(|run| run.name.as_str()).collect();
+  replaced_among(runs, names.into_iter())
+}
+
 /// What reading a paged GitHub list came back as.
 pub(crate) enum PagedRead {
   /// Every item of the list, in the order GitHub lists them.
@@ -446,7 +459,7 @@ impl Expectation {
   /// The required push checks whose newest push run in `runs` was replaced, so the commit holds no verdict of its own
   /// for them.
   pub(crate) fn replaced_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
-    self.push_checks().filter(|name| newest_push(runs, name).is_some_and(replaced)).map(str::to_string).collect()
+    replaced_among(runs, self.push_checks())
   }
 
   /// The `name (push)` pairs that no run of `runs` holds yet. After a merge no pull request run of the commit can still

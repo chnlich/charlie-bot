@@ -1,7 +1,10 @@
 //! A head in a repository that holds no required-checks list: the checks that GitHub reports for the head decide its
 //! pull request's merge and its landing, each by its newest run, and main is not read before the write.
 
+use super::newest_main::WATCH_LEFT_SECS;
+use super::replaced_runs::replaced_push;
 use super::*;
+use crate::land::ci_gate::NO_CHECK_RUN;
 use crate::land::reported_head::ReportedGate;
 
 /// A task on a repository that holds no required-checks list: its landing context, its clone, the head sha and main's
@@ -229,4 +232,85 @@ async fn a_queued_head_without_the_required_list_is_refused_naming_its_failed_re
   let cause = record.error.unwrap_or_default();
   assert!(cause.contains("rust-test"), "the record names the check: {cause}");
   assert!(cause.contains(&scoped_url(&sha, &failing)), "the record names the run link: {cause}");
+}
+
+/// A push check run of `name` that concluded `conclusion`, or is still going when it is `None`, with its workflow run.
+fn push_run(name: &str, conclusion: Option<&str>, id: i64) -> ObservedRun {
+  ObservedRun { run_conclusion: conclusion.map(str::to_string), id, ..synthetic_run(name, "push", conclusion) }
+}
+
+/// The push run of `name` that GitHub replaced before any job started: no check run was created for it, so its row
+/// takes the no-run id, and its workflow run was cancelled.
+fn never_started_push(name: &str) -> ObservedRun {
+  ObservedRun { id: NO_CHECK_RUN, ..replaced_push(name) }
+}
+
+/// A main commit whose push run of `rust-test` was replaced before it started takes its verdict from the first later
+/// commit of main that ran the check green, in a repository without the list: the commit lands, and the record names
+/// that commit and reads back as landed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replaced_push_run_takes_the_verdict_of_a_later_green_commit_in_a_repo_without_the_list() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (ctx, _, sha, base) = unlisted_task(root.path());
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&sha, vec![vec![never_started_push("rust-test"), push_run("Lint", Some("success"), 1)]]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![vec![push_run("rust-test", Some("success"), 1)]]);
+  let record = post_merge::observe(&remote, &ctx, unobserved_write(&sha, &base), CADENCE)
+    .await
+    .expect("the observation reads the head");
+  assert_eq!(record.state, STATE_LANDED, "{:?}", record.error);
+  assert!(record.error.as_deref().unwrap_or_default().contains(&later), "the record names the verdict run: {record:?}");
+  let read = post_merge::record_verdict(&remote, &ctx, &record).await.expect("the landed record reads back");
+  assert!(read.new.is_empty(), "the read back holds no failure");
+}
+
+/// A main commit whose push run of `rust-test` was replaced takes the verdict of the first later commit that ran the
+/// check red. The commit still lands, with a note that names that later commit; the failure counts against that commit
+/// alone.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replaced_push_run_whose_later_run_fails_fails_only_that_later_commit_without_the_list() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (ctx, _, sha, base) = unlisted_task(root.path());
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&sha, vec![vec![never_started_push("rust-test"), push_run("Lint", Some("success"), 1)]]);
+  let red_commit = advance_main(&outside).await;
+  let failing = ObservedRun { run_conclusion: Some("failure".to_string()), ..red("rust-test", "push") };
+  remote.script(&red_commit, vec![vec![failing.clone()]]);
+  let head_record = post_merge::observe(&remote, &ctx, unobserved_write(&sha, &base), CADENCE)
+    .await
+    .expect("the observation reads the head");
+  assert_eq!(head_record.state, STATE_LANDED, "{:?}", head_record.error);
+  assert!(head_record.new_failures.is_none(), "the replaced commit holds no failure: {head_record:?}");
+  assert!(head_record.error.as_deref().unwrap_or_default().contains(&red_commit), "{head_record:?}");
+  let red_record = post_merge::observe(&remote, &ctx, unobserved_write(&red_commit, &sha), CADENCE)
+    .await
+    .expect("the red commit observes");
+  assert_eq!(red_record.state, STATE_CI_FAILED, "{red_record:?}");
+  let checks: Vec<&str> =
+    red_record.new_failures.as_deref().unwrap_or_default().iter().map(|f| f.check.as_str()).collect();
+  assert_eq!(checks, ["rust-test"], "the red commit names its failed check");
+  let read = post_merge::record_verdict(&remote, &ctx, &red_record).await.expect("the failed record reads back");
+  assert_eq!(read.new.iter().map(|failure| failure.check.as_str()).collect::<Vec<_>>(), ["rust-test"]);
+}
+
+/// A replaced push run whose later commits never run its check waits within the watch's bound, and then ends as
+/// `ci-timeout` naming the check.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replaced_push_run_with_no_later_run_inside_the_bound_times_out_in_a_repo_without_the_list() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (ctx, _, sha, base) = unlisted_task(root.path());
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&sha, vec![vec![never_started_push("rust-test"), push_run("Lint", Some("success"), 1)]]);
+  let pushed_at = seconds_ago(TIMEOUT_SECS - WATCH_LEFT_SECS);
+  let written = LandingRecord { pushed_at: Some(pushed_at), base_before: Some(base), ..queue_record(701, &sha) };
+  let record = post_merge::observe(&remote, &ctx, written, CADENCE).await.expect("the observation reads the head");
+  assert_eq!(record.state, STATE_CI_TIMEOUT, "{:?}", record.error);
+  assert!(record.error.as_deref().unwrap_or_default().contains("rust-test"), "the timeout names the check: {record:?}");
 }

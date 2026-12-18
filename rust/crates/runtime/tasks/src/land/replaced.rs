@@ -28,7 +28,7 @@ const REFERENCE_WALK: usize = 100;
 
 /// The run that holds the verdict of a replaced check: the run of a later commit of main.
 #[derive(Clone)]
-pub(super) struct Tester {
+pub(crate) struct Tester {
   pub(super) check: String,
   pub(super) commit: String,
   pub(super) run: ObservedRun,
@@ -52,8 +52,8 @@ pub(super) enum Reference {
   Settled { commit: Option<String>, runs: Vec<ObservedRun> },
 }
 
-/// The verdict of `commit`'s replaced checks, read from the commits of main after it. A commit with no replaced check
-/// settles at once and reads nothing from main.
+/// The verdict of `commit`'s replaced required checks, read from the commits of main after it. A commit with no
+/// replaced check settles at once and reads nothing from main.
 pub(super) async fn settle<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -61,7 +61,17 @@ pub(super) async fn settle<R: LandRemote>(
   expectation: &Expectation,
   runs: &[ObservedRun],
 ) -> anyhow::Result<Settle> {
-  let checks = expectation.replaced_on_main(runs);
+  settle_checks(remote, ctx, commit, &expectation.replaced_on_main(runs)).await
+}
+
+/// The verdict of each of `checks`, the checks whose push run `commit` replaced, read from the commits of main after
+/// it. A list of no checks settles at once and reads nothing from main.
+pub(super) async fn settle_checks<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  commit: &str,
+  checks: &[String],
+) -> anyhow::Result<Settle> {
   if checks.is_empty() {
     return Ok(Settle::Settled(Vec::new()));
   }
@@ -73,7 +83,7 @@ pub(super) async fn settle<R: LandRemote>(
   let mut pending = Vec::new();
   let mut waiting_on = None;
   for check in checks {
-    match verdict_run(remote, ctx, &later, &check).await? {
+    match verdict_run(remote, ctx, &later, check).await? {
       Verdict::Found(tester) => testers.push(*tester),
       Verdict::Waiting { commit, runs } => {
         pending.push(format!("{check} (push) replaced, and its run on {commit} is still going"));

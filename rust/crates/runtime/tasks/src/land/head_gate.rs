@@ -334,7 +334,7 @@ pub(crate) async fn queue_order<R: LandRemote>(
   };
   let record = match gate {
     Gate::Reported(ReportedGate::Clear { .. }) => return Ok(Ok(QueueOrder::Timed(queue_order_time()?))),
-    Gate::Reported(ReportedGate::Failed { runs, named }) => {
+    Gate::Reported(ReportedGate::Failed { runs, named, .. }) => {
       let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
       LandingRecord { new_failures: Some(reported_head::failures(&runs)), error: Some(named), ..record }
     }
@@ -402,7 +402,8 @@ pub(crate) async fn await_gate<R: LandRemote>(
   watch: Watch<'_>,
 ) -> anyhow::Result<Gate> {
   if !has_required_checks(&ctx.worktree, sha).await? {
-    return Ok(Gate::Reported(reported_head::await_reported(remote, ctx, sha, watch).await?));
+    let reported = reported_head::await_reported(remote, ctx, sha, watch, reported_head::ReplacedRuns::Count).await?;
+    return Ok(Gate::Reported(reported));
   }
   Ok(Gate::Listed(await_head(remote, ctx, sha, watch).await?))
 }

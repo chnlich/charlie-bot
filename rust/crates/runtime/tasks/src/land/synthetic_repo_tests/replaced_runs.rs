@@ -14,7 +14,7 @@ use super::*;
 
 /// The push run of `name` that GitHub replaced before it started: its workflow run concluded `cancelled`, and its check
 /// never started, so it holds no verdict.
-fn replaced_push(name: &str) -> ObservedRun {
+pub(super) fn replaced_push(name: &str) -> ObservedRun {
   ObservedRun { run_conclusion: Some("cancelled".to_string()), ..synthetic_run(name, "push", None) }
 }
 

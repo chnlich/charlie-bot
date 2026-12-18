@@ -47,7 +47,8 @@ fn config_text(port: u16) -> String {
   )
 }
 
-/// `config_text` with its `claude-fable` option removed, so a default cron entry names a backend the config lacks.
+/// `config_text` with its `claude-fable` option removed, so a default cron entry names a backend
+/// the config lacks.
 fn config_text_without_fable(port: u16) -> String {
   let fable =
     "    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
@@ -89,8 +90,8 @@ fn test_server_binary(root: &Path) -> PathBuf {
 #[derive(Clone, Copy)]
 enum Cpus {
   All,
-  /// The first CPU the test itself may run on. The walk then runs every batch on its own thread, so its length follows
-  /// the fixture and not the host's core count.
+  /// The first CPU the test itself may run on. The walk then runs every batch on its own thread, so
+  /// its length follows the fixture and not the host's core count.
   One,
 }
 
@@ -102,7 +103,8 @@ fn pin_to_one_cpu(command: &mut Command) {
     .expect("the test may run on at least one CPU");
   let mut one = CpuSet::new();
   one.set(cpu).expect("the CPU index is within the set");
-  // SAFETY: the hook makes one system call and allocates nothing, so it is safe between fork and exec.
+  // SAFETY: the hook makes one system call and allocates nothing, so it is safe between fork and
+  // exec.
   unsafe {
     command.pre_exec(move || sched_setaffinity(Pid::from_raw(0), &one).map_err(io::Error::from));
   }
@@ -186,27 +188,40 @@ fn wait_for_event(
   event: &str,
   timeout: Duration,
 ) -> Vec<String> {
+  wait_for_events(child, receiver, &[event], timeout)
+}
+
+/// Reads the server log until every named event has been logged, in whatever order they come, and
+/// returns the lines read. Two events logged by tasks that race after the port opens need this,
+/// since either may come first.
+fn wait_for_events(
+  child: &mut ServerChild,
+  receiver: &Receiver<io::Result<String>>,
+  events: &[&str],
+  timeout: Duration,
+) -> Vec<String> {
   let deadline = Instant::now() + timeout;
   let mut lines = Vec::new();
+  let mut missing: Vec<&str> = events.to_vec();
   loop {
     let remaining = deadline.saturating_duration_since(Instant::now());
-    assert!(!remaining.is_zero(), "the server did not log {event}; output: {lines:?}");
+    assert!(!remaining.is_zero(), "the server did not log {missing:?}; output: {lines:?}");
     match receiver.recv_timeout(remaining) {
       Ok(Ok(line)) => {
-        let matched = is_event(&line, event);
+        missing.retain(|event| !is_event(&line, event));
         lines.push(line);
-        if matched {
+        if missing.is_empty() {
           return lines;
         }
       }
       Ok(Err(error)) => panic!("reading the server log failed: {error}"),
       Err(mpsc::RecvTimeoutError::Timeout) => {
         let status = child.0.try_wait().expect("the server child status can be read");
-        panic!("the server did not log {event} within {timeout:?}; status: {status:?}; output: {lines:?}");
+        panic!("the server did not log {missing:?} within {timeout:?}; status: {status:?}; output: {lines:?}");
       }
       Err(mpsc::RecvTimeoutError::Disconnected) => {
         let status = child.0.try_wait().expect("the server child status can be read");
-        panic!("the server log closed before {event}; status: {status:?}; output: {lines:?}");
+        panic!("the server log closed before {missing:?}; status: {status:?}; output: {lines:?}");
       }
     }
   }
@@ -302,7 +317,8 @@ fn assert_boot_signal(signal_to_send: Signal) {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
 }
 
-// The delay gate `wait_test_recovery_gate` exists only in debug builds, so a release build has no gate to stop in.
+// The delay gate `wait_test_recovery_gate` exists only in debug builds, so a release build has no
+// gate to stop in.
 #[cfg(debug_assertions)]
 #[test]
 #[ignore = "integration"]
@@ -310,7 +326,8 @@ fn sigterm_stops_task_recovery_during_boot() {
   assert_boot_signal(Signal::SIGTERM);
 }
 
-// The delay gate `wait_test_recovery_gate` exists only in debug builds, so a release build has no gate to stop in.
+// The delay gate `wait_test_recovery_gate` exists only in debug builds, so a release build has no
+// gate to stop in.
 #[cfg(debug_assertions)]
 #[test]
 #[ignore = "integration"]
@@ -354,8 +371,9 @@ fn startup_seeds_the_missing_default_cron_files() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
 }
 
-/// A fresh home whose config lacks the backend that the memory-curator default names starts: the entry is skipped with
-/// one warning that names it and the backend, the other default files are seeded, and the next boot starts too.
+/// A fresh home whose config lacks the backend that the memory-curator default names starts: the
+/// entry is skipped with one warning that names it and the backend, the other default files are
+/// seeded, and the next boot starts too.
 #[test]
 #[ignore = "integration"]
 fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
@@ -390,8 +408,9 @@ fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
 }
 
-/// A port another listener holds: the bind fails before `server_ready` is logged, so the server logs `bind_failed` as
-/// an error line that carries the address, logs no `server_ready`, and exits with the config status.
+/// A port another listener holds: the bind fails before `server_ready` is logged, so the server
+/// logs `bind_failed` as an error line that carries the address, logs no `server_ready`, and exits
+/// with the config status.
 #[test]
 #[ignore = "integration"]
 fn a_failed_bind_logs_an_error_line_and_exits_with_the_config_status() {
@@ -418,7 +437,8 @@ fn a_failed_bind_logs_an_error_line_and_exits_with_the_config_status() {
   assert_eq!(status.code(), Some(1), "{status:?}");
 }
 
-/// The ready boot logs one `memory_accounting` reading after `server_ready`, carrying each field the readback names.
+/// The ready boot logs one `memory_accounting` reading after `server_ready`, carrying each field
+/// the readback names.
 #[test]
 #[ignore = "integration"]
 fn the_ready_boot_logs_one_memory_accounting_reading() {
@@ -456,8 +476,9 @@ fn the_ready_boot_logs_one_memory_accounting_reading() {
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
 }
 
-/// A listener the test binds and hands to the server on stdin: the server serves that socket and logs `server_ready`.
-/// The configured port is the handed socket's own port, so a server that binds it again fails with `bind_failed`.
+/// A listener the test binds and hands to the server on stdin: the server serves that socket and
+/// logs `server_ready`. The configured port is the handed socket's own port, so a server that binds
+/// it again fails with `bind_failed`.
 #[test]
 #[ignore = "integration"]
 fn a_handed_listener_serves_the_configured_port_without_binding_it_again() {
@@ -470,8 +491,9 @@ fn a_handed_listener_serves_the_configured_port_without_binding_it_again() {
   wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
 }
 
-/// The idle-compaction startup segment's limit. The log counts whole milliseconds, so a start that takes under one
-/// millisecond reads 0; the limit leaves room for a loaded host, and is far below the 25-40 second boot the scan held.
+/// The idle-compaction startup segment's limit. The log counts whole milliseconds, so a start that
+/// takes under one millisecond reads 0; the limit leaves room for a loaded host, and is far below
+/// the 25-40 second boot the scan held.
 const IDLE_COMPACTION_START_LIMIT_MS: u64 = 100;
 
 /// The status line of the server's answer to a GET of `/` on `port`.
@@ -484,8 +506,8 @@ fn first_status_line(port: u16) -> String {
   line.trim_end().to_string()
 }
 
-/// The idle-compaction startup service starts its scan in the background, so its start segment stays short and the
-/// first request is answered at once after `server_ready`.
+/// The idle-compaction startup service starts its scan in the background, so its start segment
+/// stays short and the first request is answered at once after `server_ready`.
 #[test]
 #[ignore = "integration"]
 fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
@@ -523,18 +545,19 @@ fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
 }
 
-/// Task-tree nodes the boot pass walks, and the chat events each node carries. On one CPU the walk takes at least
-/// `WALK_MIN_MS`, so the signal lands between nodes. Each node's events are inert: the store names their type and every
-/// fold ignores it, which lengthens the walk without a directory per node. A type the store does not name logs a
-/// `store_fold_unnamed_type` error line from each fold for each event, millions of lines whose writing, not the walk,
-/// would set the boot's length. A release build walks an event about six times faster than a debug build, so its nodes
-/// carry five times the events.
+/// Task-tree nodes the boot pass walks, and the chat events each node carries. On one CPU the walk
+/// takes at least `WALK_MIN_MS`, so the signal lands between nodes. Each node's events are inert:
+/// the store names their type and every fold ignores it, which lengthens the walk without a
+/// directory per node. A type the store does not name logs a `store_fold_unnamed_type` error line
+/// from each fold for each event, millions of lines whose writing, not the walk, would set the
+/// boot's length. A release build walks an event about six times faster than a debug build, so its
+/// nodes carry five times the events.
 const WALK_SESSIONS: usize = 200;
 const WALK_EVENTS: usize = if cfg!(debug_assertions) { 4_800 } else { 24_000 };
 const WALK_MIN_MS: u64 = 2_000;
 
-/// Writes task-tree nodes: a profiled session whose chat events open with a creation boundary. A session without a
-/// profile is a v1 session, and the startup check refuses a home that holds one.
+/// Writes task-tree nodes: a profiled session whose chat events open with a creation boundary. A
+/// session without a profile is a v1 session, and the startup check refuses a home that holds one.
 fn write_sessions(home: &Path, count: usize) {
   let sessions = home.join("sessions");
   for index in 0..count {
@@ -564,8 +587,9 @@ fn recovery_elapsed_ms(lines: &[String]) -> u64 {
     .expect("elapsed_ms is a whole number of milliseconds")
 }
 
-/// The `startup_segment` lines of one start, as (segment, elapsed_ms), must sum to its `ready_in_ms` and name the
-/// task-tree walk, because the startup rewrite ranks its work by these segments.
+/// The `startup_segment` lines of one start, as (segment, elapsed_ms), must sum to its
+/// `ready_in_ms` and name the task-tree walk, because the startup rewrite ranks its work by these
+/// segments.
 fn assert_segments_cover_ready(lines: &[String]) {
   let ready_line = lines.iter().find(|line| is_event(line, "server_ready")).expect("the start logs server_ready");
   let ready_in_ms: u64 = field_of(ready_line, "ready_in_ms")
@@ -592,9 +616,9 @@ fn assert_segments_cover_ready(lines: &[String]) {
   );
 }
 
-/// SIGTERM during a real node walk. Neither boot sets the delay gate, so the walk's own stop checks end it. Both boots
-/// run on one CPU, where the walk's length follows the fixture; on many cores its parallel reads end it in a fraction of
-/// `WALK_MIN_MS`.
+/// SIGTERM during a real node walk. Neither boot sets the delay gate, so the walk's own stop checks
+/// end it. Both boots run on one CPU, where the walk's length follows the fixture; on many cores
+/// its parallel reads end it in a fraction of `WALK_MIN_MS`.
 #[test]
 #[ignore = "integration"]
 fn sigterm_stops_the_node_walk_without_the_delay_gate() {
@@ -609,7 +633,8 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
   drain_logs(&receiver, &mut lines);
   println!("SIGTERM during the node walk exited in {:.3}s", elapsed.as_secs_f64());
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the process took {elapsed:?} to stop");
-  // A full walk takes at least WALK_MIN_MS, so an exit sooner than that means the stop ended the walk.
+  // A full walk takes at least WALK_MIN_MS, so an exit sooner than that means the stop ended the
+  // walk.
   assert!(elapsed < Duration::from_millis(WALK_MIN_MS), "the stop took {elapsed:?}; the walk ran to its end");
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(
@@ -626,8 +651,14 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
   );
 
   let (mut restarted, restarted_receiver) = start_server(temporary.path(), &home, false, Cpus::One);
-  let mut restarted_lines =
-    wait_for_event(&mut restarted, &restarted_receiver, "server_ready", Duration::from_secs(60));
+  // The launches of the pass run after the port opens, so the done line may come after
+  // server_ready: the walk's time is read once both lines are logged.
+  let mut restarted_lines = wait_for_events(
+    &mut restarted,
+    &restarted_receiver,
+    &["server_ready", "task_tree_recovery_done"],
+    Duration::from_secs(60),
+  );
   let walk_ms = recovery_elapsed_ms(&restarted_lines);
   println!("the node walk over {WALK_SESSIONS} sessions took {walk_ms} ms");
   assert!(walk_ms >= WALK_MIN_MS, "the node walk took {walk_ms} ms, under the {WALK_MIN_MS} ms the test needs");
@@ -651,7 +682,8 @@ const STOP_WAIT: Duration = Duration::from_secs(60);
 const OPEN_STREAMS: usize = 4;
 /// The access key of the stop reproduction's credentials file.
 const STOP_ACCESS_KEY: &str = "synthetic-key";
-/// The remote runner's sweep in the stop reproduction: a sweep that is still running when the stop begins.
+/// The remote runner's sweep in the stop reproduction: a sweep that is still running when the stop
+/// begins.
 const SLOW_SWEEP_BODY: &str = "#!/bin/sh\nsleep 120\n";
 /// The stop's log events that the reproduction prints, in the order they are logged.
 const STOP_EVENTS: [&str; 8] = [
@@ -665,8 +697,8 @@ const STOP_EVENTS: [&str; 8] = [
   "charliebot_shutdown",
 ];
 
-/// A repository root for the test server: the checkout's entries, except that the remote runner is a stub whose
-/// sweep runs `sweep_body`.
+/// A repository root for the test server: the checkout's entries, except that the remote runner is
+/// a stub whose sweep runs `sweep_body`.
 fn stub_repo_root(root: &Path, sweep_body: &str) -> PathBuf {
   let checkout = real_repo_root();
   let repo = root.join("repo");
@@ -690,7 +722,8 @@ fn link_entries(from: &Path, to: &Path, skip: &str) {
   }
 }
 
-/// Opens a session's event stream on `port` through the WebSocket upgrade and holds it open: the caller reads no frame.
+/// Opens a session's event stream on `port` through the WebSocket upgrade and holds it open: the
+/// caller reads no frame.
 fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
   let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
   stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
@@ -714,8 +747,8 @@ fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
   reader.into_inner()
 }
 
-/// Starts a POST to `path` whose body is still arriving: the server keeps the request in flight, and the caller holds
-/// the connection until the test ends.
+/// Starts a POST to `path` whose body is still arriving: the server keeps the request in flight,
+/// and the caller holds the connection until the test ends.
 fn hold_unfinished_post(port: u16, path: &str) -> std::net::TcpStream {
   let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
   let head = format!(
@@ -726,9 +759,9 @@ fn hold_unfinished_post(port: u16, path: &str) -> std::net::TcpStream {
   stream
 }
 
-/// SIGTERM while a live run, a scheduled sweep, open event streams and an unfinished request are all in flight. The
-/// stop must end within `STOP_BOUND`, the live run's agent must outlive it, and the next server on the same home must
-/// resume that run and stop within `STOP_BOUND` as well.
+/// SIGTERM while a live run, a scheduled sweep, open event streams and an unfinished request are
+/// all in flight. The stop must end within `STOP_BOUND`, the live run's agent must outlive it, and
+/// the next server on the same home must resume that run and stop within `STOP_BOUND` as well.
 #[test]
 #[ignore = "integration"]
 fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
@@ -783,7 +816,8 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
 
   let (mut next, next_receiver) = spawn_server(temporary.path(), &home, false, Cpus::All, None, &path, &repo);
   let mut next_lines = wait_for_event(&mut next, &next_receiver, "task_recovery_resume", Duration::from_secs(90));
-  // The next server's own cron firing may spawn an agent of its own; the test ends each one it logged.
+  // The next server's own cron firing may spawn an agent of its own; the test ends each one it
+  // logged.
   for pid in spawned_pids(&next_lines) {
     signal::kill(Pid::from_raw(pid), Signal::SIGKILL).expect("the test ends the agent the next server spawned");
   }

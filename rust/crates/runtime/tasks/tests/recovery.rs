@@ -1995,6 +1995,43 @@ async fn a_drained_run_dispatches_its_pending_input_and_report() -> anyhow::Resu
   Ok(())
 }
 
+/// A live message admitted after the walk and before the launches run joins the node's queued input
+/// without a second
+/// launch. The walk leaves the queued input for the launches, and the launches wait for the port,
+/// so the message lands
+/// in between. Each input is claimed by exactly one run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_message_before_the_launches_runs_each_input_once() -> anyhow::Result<()> {
+  let (stack, _manager_id, worker_id) = ending_worker(false, vec![result_script("noted"); 4]).await?;
+  let log = LogCapture::default();
+  let _capture = log.install();
+  // The input is queued before the boot: with no executor, admitting it launches nothing.
+  stack.dispatch.set_executor(None);
+  let queued =
+    stack.dispatch.admit_input(&worker_id, event_types::USER, "queued before the boot", "user", json!({})).await?;
+  let queued_id = queued["id"].as_str().context("the queued input has an id")?.to_string();
+  stack.dispatch.set_executor(Some(stack.adapter.clone()));
+
+  recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
+  anyhow::ensure!(
+    stack.dispatch.pending_inputs(&worker_id)?.len() == 1,
+    "the walk leaves the queued input for the launches"
+  );
+  // The launches wait for the port, so a live message admitted now reaches the node before they
+  // run.
+  let live = stack.dispatch.admit_input(&worker_id, event_types::USER, "a live message", "user", json!({})).await?;
+  let live_id = live["id"].as_str().context("the live input has an id")?.to_string();
+
+  open_port_and_wait_for_done_lines(&stack, &log, 1).await?;
+  settle_until(|| Ok(stack.dispatch.pending_inputs(&worker_id)?.is_empty())).await?;
+  for input_id in [&queued_id, &live_id] {
+    let claims = stack.run_records(&worker_id)?.iter().filter(|run| run.input_event_ids.contains(input_id)).count();
+    assert_eq!(claims, 1, "input {input_id} is claimed by one run: {:?}", stack.run_records(&worker_id)?);
+  }
+  Ok(())
+}
+
 /// A manager resume whose follow returns an error lands the first launch's failure: a failed end record and the
 /// "Turn failed" notice in the manager's own session.
 #[tokio::test]
@@ -2853,6 +2890,27 @@ async fn wait_for_child_reports(stack: &Stack, manager_id: &str, count: usize) -
   Ok(())
 }
 
+/// Makes the stack ready the way the boot does: the readiness mark, then the listener's port, which
+/// opens right after
+/// it. The walk's launches wait for the port, so a test whose launches must run opens it as well.
+fn become_ready(stack: &Stack) {
+  stack.features.services.startup_stop.mark_ready();
+  stack.features.services.open_port();
+}
+
+/// Opens the port, then polls until `count` passes have logged their done line, and fails after 30
+/// s. A pass logs its
+/// done line from its launches, which run once the port is open.
+async fn open_port_and_wait_for_done_lines(stack: &Stack, log: &LogCapture, count: usize) -> anyhow::Result<()> {
+  stack.features.services.open_port();
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while log.text().matches("task_tree_recovery_done").count() < count {
+    anyhow::ensure!(Instant::now() < deadline, "no {count} done line within 30 s");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  Ok(())
+}
+
 /// Asserts that the worker is completed and that the manager holds exactly one report, the landed completion.
 fn assert_one_landed_report(
   stack: &Stack,
@@ -2882,7 +2940,7 @@ async fn a_landing_waiting_at_boot_settles_once_after_ready() -> anyhow::Result<
   assert_eq!(stack.store().task_state(&worker_id)?, "open");
   assert!(child_reports(&stack, &manager_id)?.is_empty(), "the boot pass reports nothing before ready");
 
-  stack.features.services.startup_stop.mark_ready();
+  become_ready(&stack);
   wait_for_child_reports(&stack, &manager_id, 1).await?;
   tokio::time::sleep(Duration::from_millis(200)).await;
   assert_one_landed_report(&stack, &manager_id, &worker_id, &repo, &branch)
@@ -2905,7 +2963,7 @@ async fn a_restart_before_ready_still_settles_the_landing_once() -> anyhow::Resu
   assert_eq!(second.store().task_state(&worker_id)?, "open");
   assert!(child_reports(&second, &manager_id)?.is_empty());
 
-  second.features.services.startup_stop.mark_ready();
+  become_ready(&second);
   wait_for_child_reports(&second, &manager_id, 1).await?;
   tokio::time::sleep(Duration::from_millis(200)).await;
   assert_one_landed_report(&second, &manager_id, &worker_id, &repo, &branch)
@@ -2939,8 +2997,14 @@ async fn a_drained_review_landing_waits_for_ready() -> anyhow::Result<()> {
   recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
   assert!(child_reports(&stack, &manager.id)?.is_empty(), "the boot pass reports nothing before ready");
+  assert!(
+    !stack.store().run_has_terminal_outcome(&worker.id, "review-drained")?,
+    "the dead run's drain waits for the port"
+  );
 
+  // The drain is a launch step, so it runs once the port opens after ready, as the server opens it.
   stack.features.services.startup_stop.mark_ready();
+  stack.features.services.open_port();
   wait_for_child_reports(&stack, &manager.id, 1).await?;
   tokio::time::sleep(Duration::from_millis(200)).await;
   assert_one_landed_report(&stack, &manager.id, &worker.id, &repo, &branch)
@@ -6379,8 +6443,10 @@ async fn recovery_done_logs_one_line_with_marker_and_skip_counters() -> anyhow::
   .await?;
 
   recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
+  open_port_and_wait_for_done_lines(&stack, &log, 1).await?;
   backdate_durable_files(&stack, &worker.id, Duration::from_secs(2))?;
   recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
+  open_port_and_wait_for_done_lines(&stack, &log, 2).await?;
   let text = log.text();
   assert_eq!(text.matches("task_tree_recovery_done").count(), 2, "one done line per pass: {text}");
   assert!(text.contains("full=2"), "first pass counts the full checks: {text}");

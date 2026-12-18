@@ -1,24 +1,26 @@
 //! `charliebot-server`: the CharlieBot HTTP server.
 //!
-//! Startup: replace the process environment with the agent environment before any thread starts, build the registry
-//! from the composition root, load and check the config, take the home writer fence (another holder exits 3 after
-//! logging `server_startup_refused_home_writer_fence`), capture the build identity, initialize the home, log
-//! `charliebot_home_ready`, run the lifespan's startup steps, bind the configured host and port (port 0 lets the kernel
-//! choose one), then log
-//! `server_ready`. SIGINT and SIGTERM are installed before startup. A boot stop waits for the current safe point, stops
-//! started services, closes shared clients, releases the fence and logs `charliebot_shutdown` with `boot=true`. After
-//! `server_ready`, a stop signal takes a 9 second deadline (`stop_budget`): it closes the WebSockets, drains requests for
-//! up to 2 seconds, stops services within what is left of the deadline, closes shared clients, releases the fence and
-//! logs `charliebot_shutdown`. SIGTERM then restores its default disposition and raises SIGTERM
-//! without let-go steps. SIGINT runs let-go steps after the log and returns 0. A failed bind logs `bind_failed` with no
-//! `server_ready`, runs let-go steps after its shutdown line and returns 1.
+//! Startup: replace the process environment with the agent environment before any thread starts,
+//! build the registry from the composition root, load and check the config, take the home writer
+//! fence (another holder exits 3 after logging `server_startup_refused_home_writer_fence`), capture
+//! the build identity, initialize the home, log `charliebot_home_ready`, run the lifespan's startup
+//! steps, bind the configured host and port (port 0 lets the kernel choose one), then log
+//! `server_ready`. SIGINT and SIGTERM are installed before startup. A boot stop waits for the
+//! current safe point, stops started services, closes shared clients, releases the fence and logs
+//! `charliebot_shutdown` with `boot=true`. After `server_ready`, a stop signal takes a 9 second
+//! deadline (`stop_budget`): it closes the WebSockets, drains requests for up to 2 seconds, stops
+//! services within what is left of the deadline, closes shared clients, releases the fence and logs
+//! `charliebot_shutdown`. SIGTERM then restores its default disposition and raises SIGTERM without
+//! let-go steps. SIGINT runs let-go steps after the log and returns 0. A failed bind logs
+//! `bind_failed` with no `server_ready`, runs let-go steps after its shutdown line and returns 1.
 //!
-//! Each startup phase ends one `startup_segment` line (`charliebot_services::startup_timing`), and the segments of one
-//! start sum to its `server_ready` `ready_in_ms`.
+//! Each startup phase ends one `startup_segment` line (`charliebot_services::startup_timing`), and
+//! the segments of one start sum to its `server_ready` `ready_in_ms`.
 //!
-//! The repo root variable (`charliebot_core::repo_root::REPO_ROOT_ENV`) names the charlie-bot checkout whose page
-//! packages and `configs/` the server serves. Its `web/`, `prompts/` and `skills/` trees are the ones beside the server
-//! binary when that release directory holds each tree, and the checkout's otherwise (`RepoRoot::served_root`).
+//! The repo root variable (`charliebot_core::repo_root::REPO_ROOT_ENV`) names the charlie-bot
+//! checkout whose page packages and `configs/` the server serves. Its `web/`, `prompts/` and
+//! `skills/` trees are the ones beside the server binary when that release directory holds each
+//! tree, and the checkout's otherwise (`RepoRoot::served_root`).
 
 mod allocator;
 mod app;
@@ -198,7 +200,8 @@ fn run_server() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
-  // Before the logger and the runtime start, so the environment changes while this is the only thread.
+  // Before the logger and the runtime start, so the environment changes while this is the only
+  // thread.
   let (repo_root, web_root, agent_base) = match replace_environment() {
     Ok(inputs) => inputs,
     Err(message) => {
@@ -363,8 +366,9 @@ async fn run(
     Arc::clone(&registry),
     services,
   ));
-  // The task objects, the trigger manager and the session handles are built over the features, then the late cells the
-  // registrations captured are filled. The lifespan's steps and the routes read them from those cells.
+  // The task objects, the trigger manager and the session handles are built over the features, then
+  // the late cells the registrations captured are filled. The lifespan's steps and the routes read
+  // them from those cells.
   if let Err(error) = charliebot_wiring::build_objects(Arc::clone(&features), &wired.late) {
     writer_fence.release();
     tracing::error!(error = %format!("{error:#}"), "boot_objects_failed");
@@ -385,11 +389,12 @@ async fn run(
   if startup_stop.is_cancelled() {
     return finish_boot_stop(Some(&mut lifespan), Some(&mut writer_fence), signal_receiver).await;
   }
-  // A page read that finds the task-tree index past its TTL rebuilds it on a background thread instead of stalling
-  // for the walk over the home. The store needs its own handle for that, so it is installed once the boot's
-  // recovery has finished.
+  // A page read that finds the task-tree index past its TTL rebuilds it on a background thread
+  // instead of stalling for the walk over the home. The store needs its own handle for that, so it
+  // is installed once the boot's recovery has finished.
   features.store.enable_tree_index_background_refresh();
-  // The checkpoint refresh folds each session's due tail on a timer, so a boot after long uptime folds a short tail.
+  // The checkpoint refresh folds each session's due tail on a timer, so a boot after long uptime
+  // folds a short tail.
   charliebot_store::checkpoint_refresh::spawn(Arc::clone(&features.store))
     .expect("the checkpoint refresh thread starts");
   let state = Arc::new(AppState {
@@ -402,8 +407,9 @@ async fn run(
   if !startup_stop.mark_ready() {
     return finish_boot_stop(Some(&mut lifespan), Some(&mut writer_fence), signal_receiver).await;
   }
-  // The listener is bound, or the one handed over on stdin is taken, before `server_ready` is logged, so the line means
-  // the server's port answers. A failed bind logs `bind_failed` and stops without `server_ready`.
+  // The listener is bound, or the one handed over on stdin is taken, before `server_ready` is
+  // logged, so the line means the server's port answers. A failed bind logs `bind_failed` and stops
+  // without `server_ready`.
   let listener = match listener::listen(&cfg.server.host, cfg.server.port, use_inherited_listener).await {
     Ok(listener) => listener,
     Err(message) => {
@@ -412,12 +418,16 @@ async fn run(
       return finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), deadline, StopReason::BindFailure).await;
     }
   };
-  // The socket handshake reports its uptime from this instant, so a watched restart's return point is the readiness.
+  // The socket handshake reports its uptime from this instant, so a watched restart's return point
+  // is the readiness.
   state.features.services.ready_at.set(Instant::now()).expect("the ready clock is set once, at readiness");
-  // `server_ready` is logged after the ready-phase services start and after the bind.
-  // The host_auth poller's 300 ms startup tail keeps its first state read after this line while preserving the stop
-  // check: a boot stopped before readiness does not emit `server_ready`.
-  // The boot's storage reads ride on the same line, so a slow boot states in one place what its disk wait cost.
+  // Work that waits for the port (the trigger walk, the deferred launches of the boot pass) starts
+  // after this line.
+  state.features.services.open_port();
+  // `server_ready` is logged after the ready-phase services start and after the bind. The host_auth
+  // poller's 300 ms startup tail keeps its first state read after this line while preserving the
+  // stop check: a boot stopped before readiness does not emit `server_ready`. The boot's storage
+  // reads ride on the same line, so a slow boot states in one place what its disk wait cost.
   let storage_reads = charliebot_core::proc_identity::read_self_storage_reads();
   let ready_in_ms = clock.segment("ready");
   match storage_reads {
@@ -426,7 +436,8 @@ async fn run(
     }
     None => tracing::info!(ready_in_ms, "{}", event_types::SERVER_READY_EVENT),
   }
-  // The loop's first reading is the ready reading. The loop starts after the bind, so a failed bind logs no reading.
+  // The loop's first reading is the ready reading. The loop starts after the bind, so a failed bind
+  // logs no reading.
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
   runtime_lag_probe::start(runtime_lag_probe_log);
 
@@ -528,13 +539,14 @@ async fn stop_lifespan(lifespan: &mut Lifespan, deadline: tokio::time::Instant) 
 /// The services whose shutdown time the `charliebot_shutdown` line reports.
 const REPORTED_STEPS: [&str; 7] = [DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK];
 
-/// The `charliebot_shutdown` line: the total shutdown time, the reported services' shutdown times and the shared-client
-/// timings. A reported service with no record has no `_ms` field and is named in `missing_steps`, so the line never
-/// shows a zero for a service it did not time.
+/// The `charliebot_shutdown` line: the total shutdown time, the reported services' shutdown times
+/// and the shared-client timings. A reported service with no record has no `_ms` field and is named
+/// in `missing_steps`, so the line never shows a zero for a service it did not time.
 ///
-/// `ws_close_ms` covers each open session WebSocket's close request and its reply, one socket after another.
-/// `http_client_ms` times the synchronous drop of the shared client; its connections close when the last clone drops.
-/// A service's time covers only its `stop` call; a task that `stop` does not await runs until the process exits.
+/// `ws_close_ms` covers each open session WebSocket's close request and its reply, one socket after
+/// another. `http_client_ms` times the synchronous drop of the shared client; its connections close
+/// when the last clone drops. A service's time covers only its `stop` call; a task that `stop` does
+/// not await runs until the process exits.
 fn log_shutdown(shutdown_started: Instant, closes: CloseTimings, during_boot: bool) {
   let missing: Vec<&str> =
     REPORTED_STEPS.into_iter().filter(|name| step_ms(&closes.step_closes, name).is_none()).collect();
@@ -575,10 +587,11 @@ struct StateParts {
   credentials: Arc<HotReload<Credentials>>,
 }
 
-/// The checkout and the web root that the server serves, read once, and the agent environment built from the process
-/// environment. The process environment itself keeps the operator's values. The agent PATH's server entry is the launch
-/// directory: the path through which the launcher started the server, so after a release switch the entry still
-/// resolves to the release that serves. Any error names the input it concerns.
+/// The checkout and the web root that the server serves, read once, and the agent environment built
+/// from the process environment. The process environment itself keeps the operator's values. The
+/// agent PATH's server entry is the launch directory: the path through which the launcher started
+/// the server, so after a release switch the entry still resolves to the release that serves. Any
+/// error names the input it concerns.
 fn replace_environment() -> Result<(RepoRoot, PathBuf, AgentBaseEnvironment), String> {
   let repo_root = RepoRoot::new(std::env::var_os(REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let server_bin_dir = launch_bin_dir()?;
@@ -593,10 +606,11 @@ fn replace_environment() -> Result<(RepoRoot, PathBuf, AgentBaseEnvironment), St
   Ok((repo_root, web_root, agent_base))
 }
 
-/// The directory of the path through which the server binary was launched, from `argv[0]`. Linux resolves
-/// `current_exe()` through symlinks, so a server started through `~/tools/charliebot-releases/current` would pin the agent
-/// PATH to one release directory, and a run the server reattaches after a switch would keep calling the old release's
-/// CLI. `argv[0]` keeps the launch path, so the entry follows the `current` link across switches.
+/// The directory of the path through which the server binary was launched, from `argv[0]`. Linux
+/// resolves `current_exe()` through symlinks, so a server started through
+/// `~/tools/charliebot-releases/current` would pin the agent PATH to one release directory, and a
+/// run the server reattaches after a switch would keep calling the old release's CLI. `argv[0]`
+/// keeps the launch path, so the entry follows the `current` link across switches.
 fn launch_bin_dir() -> Result<PathBuf, String> {
   let argv0 =
     std::env::args_os().next().ok_or("cannot determine the server launch path: the process has no argv[0]")?;
@@ -604,10 +618,11 @@ fn launch_bin_dir() -> Result<PathBuf, String> {
   launch_bin_dir_from(&argv0, &cwd)
 }
 
-/// The launch directory from one `argv[0]` against one current directory. A path with a directory part names the
-/// launch; a bare command name does not, and resolving it another way would fall back to the symlink-resolved
-/// executable path, so it stops the start with the named input. A relative launch path joins the current directory
-/// without resolving links, and `components` drops its `.` entries, so the directory reads as the launch directory.
+/// The launch directory from one `argv[0]` against one current directory. A path with a directory
+/// part names the launch; a bare command name does not, and resolving it another way would fall
+/// back to the symlink-resolved executable path, so it stops the start with the named input. A
+/// relative launch path joins the current directory without resolving links, and `components` drops
+/// its `.` entries, so the directory reads as the launch directory.
 fn launch_bin_dir_from(argv0: &OsStr, cwd: &Path) -> Result<PathBuf, String> {
   let launch_path = Path::new(argv0);
   let joined = if launch_path.is_absolute() {
@@ -626,7 +641,8 @@ fn launch_bin_dir_from(argv0: &OsStr, cwd: &Path) -> Result<PathBuf, String> {
     .ok_or_else(|| format!("the server launch path {argv0:?} names no parent directory"))
 }
 
-/// The home's loaded files, checked against the checkout and the web root; any error names the input it concerns.
+/// The home's loaded files, checked against the checkout and the web root; any error names the
+/// input it concerns.
 fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot, web_root: &Path) -> Result<StateParts, String> {
   if !web_templates_directory(web_root).is_dir() {
     return Err(format!(
@@ -651,8 +667,8 @@ fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot, web_root: &Pa
   Ok(parts)
 }
 
-/// SIGTERM and SIGINT, installed before startup. A signal during startup stops startup at the next safe point, before
-/// `server_ready` is logged.
+/// SIGTERM and SIGINT, installed before startup. A signal during startup stops startup at the next
+/// safe point, before `server_ready` is logged.
 struct StopSignal {
   terminate: tokio::signal::unix::Signal,
   interrupt: tokio::signal::unix::Signal,
@@ -844,8 +860,9 @@ mod tests {
     fs::set_permissions(path, permissions).unwrap();
   }
 
-  /// The release layout the launcher starts: one release directory with the two binaries, and the `current` link a
-  /// switch moves. Returns the release directory the link resolves to and the link itself.
+  /// The release layout the launcher starts: one release directory with the two binaries, and the
+  /// `current` link a switch moves. Returns the release directory the link resolves to and the link
+  /// itself.
   fn release_layout(root: &Path) -> (PathBuf, PathBuf) {
     let release = root.join("releases/0e876cb17");
     fs::create_dir_all(&release).unwrap();
@@ -872,8 +889,9 @@ mod tests {
     directory
   }
 
-  /// The server started through the `current` link gives agents the link's directory on PATH, so a later switch moves
-  /// the entry to the release that serves. The resolved release directory stays off PATH.
+  /// The server started through the `current` link gives agents the link's directory on PATH, so a
+  /// later switch moves the entry to the release that serves. The resolved release directory stays
+  /// off PATH.
   #[test]
   fn a_launch_through_the_release_link_gives_agents_the_link_directory_on_path() {
     let root = tempfile::tempdir().unwrap();
@@ -898,7 +916,8 @@ mod tests {
     assert!(!entries.contains(&release), "the resolved release directory must not reach agent PATH");
   }
 
-  /// A relative launch path with a directory part joins the current directory, and the link survives the join.
+  /// A relative launch path with a directory part joins the current directory, and the link
+  /// survives the join.
   #[test]
   fn a_relative_launch_path_joins_the_current_directory_without_resolving_links() {
     let root = tempfile::tempdir().unwrap();
@@ -917,8 +936,8 @@ mod tests {
     assert_eq!(in_cwd, cwd);
   }
 
-  /// A bare command name determines no launch path: the error names the input instead of falling back to the
-  /// symlink-resolved executable path.
+  /// A bare command name determines no launch path: the error names the input instead of falling
+  /// back to the symlink-resolved executable path.
   #[test]
   fn a_bare_command_name_is_an_error_that_names_the_input() {
     let root = tempfile::tempdir().unwrap();

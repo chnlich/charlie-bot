@@ -9,6 +9,7 @@ use anyhow::{Context, anyhow};
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::{event_types, text_repr};
 use charliebot_services::hooks::FeatureContext;
+use charliebot_services::startup_timing::SlowBootStep;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus, WatchTarget, fresh_uuid};
@@ -36,6 +37,7 @@ mod session_scan;
 mod target_labels;
 mod wait;
 mod wait_limits;
+pub(crate) mod walk_retry;
 mod watch_renewal;
 mod watch_targets;
 use fire_log::log_remote_fired;
@@ -51,14 +53,15 @@ use target_labels::slurm_label;
 pub use wait_limits::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, max_delay_seconds};
 use watch_targets::{remote_pid, slurm_job};
 
-/// One session's trigger files, in newest-first creation order. The files are the state, so a listing needs the store's
-/// session directory and no manager.
+/// One session's trigger files, in newest-first creation order. The files are the state, so a
+/// listing needs the store's session directory and no manager.
 pub async fn list_session_triggers(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
   let directory = layout::triggers_dir(&features.store.session_dir(session_id));
   tokio::task::spawn_blocking(move || trigger_list::list(&directory)).await.context("trigger-file list task failed")?
 }
 
-/// `list_session_triggers` for a caller already on a blocking thread, through the same list implementation.
+/// `list_session_triggers` for a caller already on a blocking thread, through the same list
+/// implementation.
 pub fn list_session_triggers_sync(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
   trigger_list::list(&layout::triggers_dir(&features.store.session_dir(session_id)))
 }
@@ -97,8 +100,8 @@ impl TriggerManager {
     }
   }
 
-  /// One trigger created: remote targets verified, the session limit enforced, the record persisted, and its waiter
-  /// started.
+  /// One trigger created: remote targets verified, the session limit enforced, the record
+  /// persisted, and its waiter started.
   #[allow(clippy::too_many_arguments)]
   pub async fn create_trigger(
     self: &Arc<Self>,
@@ -134,9 +137,9 @@ impl TriggerManager {
     verify_local_pids(&targets).map_err(TriggerCreateError::Verify)?;
     let remote_pids = targets.iter().filter_map(remote_pid).collect::<Vec<_>>();
     let remote_slurm = targets.iter().filter_map(slurm_job).filter(|target| target.host.is_some()).collect::<Vec<_>>();
-    // The id exists before the verifications because the verify ssh starts a pid-only target's end recorder under
-    // it, and every verify's remote_ssh_started row names it. A refused registration leaves a recorder that its own
-    // timeout bounds.
+    // The id exists before the verifications because the verify ssh starts a pid-only target's end
+    // recorder under it, and every verify's remote_ssh_started row names it. A refused registration
+    // leaves a recorder that its own timeout bounds.
     let trigger_id = fresh_uuid();
     if !remote_pids.is_empty() {
       self.verify_remote_pids(&remote_pids, &trigger_id, delay_seconds).await.map_err(TriggerCreateError::Verify)?;
@@ -186,6 +189,8 @@ impl TriggerManager {
       renewed_at: Vec::new(),
     };
     self.save_trigger(&trigger).await.map_err(TriggerCreateError::Failure)?;
+    // The boot walk may already have started a trigger file it read after this save; that task
+    // fires it.
     self.start_task(trigger.clone(), false);
     tracing::info!(
       target: TRIGGERS_LOG_TARGET,
@@ -204,8 +209,8 @@ impl TriggerManager {
     max_wait_seconds: i64,
   ) -> Result<(), String> {
     let probes = targets.iter().map(|target| {
-      // A pid-only target gets its end recorder inside this verify ssh. A `--cmd` target reads its end from the
-      // exit file's mtime instead.
+      // A pid-only target gets its end recorder inside this verify ssh. A `--cmd` target reads its
+      // end from the exit file's mtime instead.
       let recorder =
         (target.exit_file.is_none() && max_wait_seconds > 0).then_some(RecorderStart { trigger_id, max_wait_seconds });
       let remote = pid_probe_command(target, recorder.as_ref(), None);
@@ -258,8 +263,8 @@ impl TriggerManager {
       ids.sort_unstable();
       for job_id in ids {
         let key = slurm_label(Some(host), job_id);
-        // A held job is already stuck at registration. Name Slurm's hold reason so the caller learns it now, instead
-        // of reading a plain PENDING as a job that will start on its own.
+        // A held job is already stuck at registration. Name Slurm's hold reason so the caller
+        // learns it now, instead of reading a plain PENDING as a job that will start on its own.
         let state = match reading.states.get(&job_id) {
           Some(row) => {
             let state_key = row.state.split_whitespace().next().unwrap_or_default();
@@ -285,13 +290,14 @@ impl TriggerManager {
     list_session_triggers(&self.features, session_id).await
   }
 
-  /// One pending trigger cancelled, with its waiter stopped, and its `--cmd` command ended. Returns true when this call
-  /// ended a command or cancelled the trigger. A fired trigger stays as it is and returns false.
+  /// One pending trigger cancelled, with its waiter stopped, and its `--cmd` command ended. Returns
+  /// true when this call ended a command or cancelled the trigger. A fired trigger stays as it is
+  /// and returns false.
   ///
-  /// The trigger is saved cancelled before its command is ended, so a command that cannot be ended leaves the trigger
-  /// cancelled and returns a `CommandEndFailed` that names the process. A repeat cancel of a cancelled trigger ends the
-  /// timed commands again: it returns true when one is killed, and false when none is, so a command that has ended is
-  /// reported as already cancelled.
+  /// The trigger is saved cancelled before its command is ended, so a command that cannot be ended
+  /// leaves the trigger cancelled and returns a `CommandEndFailed` that names the process. A repeat
+  /// cancel of a cancelled trigger ends the timed commands again: it returns true when one is
+  /// killed, and false when none is, so a command that has ended is reported as already cancelled.
   pub async fn cancel_trigger(&self, session_id: &str, trigger_id: &str) -> anyhow::Result<bool> {
     let mut trigger = self.load_trigger(session_id, trigger_id).await?;
     match trigger.status {
@@ -316,15 +322,18 @@ impl TriggerManager {
 
   /// The restart of every pending trigger found under the configured sessions directory.
   ///
-  /// One blocking walk reads every session's trigger files in parallel, and the pending triggers then start in directory
-  /// order. A trigger task writes only its own file, so reading every file before the first start reads what the
-  /// walk would read with the starts in between.
+  /// One blocking walk reads every session's trigger files in parallel, and the pending triggers
+  /// then start in directory order. A trigger task writes only its own file, so reading every file
+  /// before the first start reads what the walk would read with the starts in between. The boot
+  /// step runs this walk after the port opens, so a trigger that a live create registered first is
+  /// skipped here rather than started twice.
   pub async fn recover_pending(self: &Arc<Self>) -> anyhow::Result<()> {
     let stop = self.features.services.startup_stop.clone();
     let sessions_dir = self.features.store.config().sessions_dir();
     let home = self.features.store.config().charliebot_home.clone();
-    // A file this index proves not pending needs no read. Its row is served only while the file keeps the identity the
-    // row recorded, and a file whose status changed was rewritten since.
+    // A file this index proves not pending needs no read. Its row is served only while the file
+    // keeps the identity the row recorded, and a file whose status changed was rewritten since.
+    let _walk_timer = SlowBootStep::start("trigger_walk");
     let index = TriggerIndex::read(&home);
     let walk_stop = stop.clone();
     let walk = tokio::task::spawn_blocking(move || read_session_triggers(&sessions_dir, &walk_stop, &index))
@@ -348,8 +357,7 @@ impl TriggerManager {
             continue;
           }
         };
-        if trigger.status == TriggerStatus::Pending {
-          self.start_task(trigger.clone(), true);
+        if trigger.status == TriggerStatus::Pending && self.start_task(trigger.clone(), true) {
           recovered += 1;
           tracing::info!(
             target: TRIGGERS_LOG_TARGET,
@@ -362,28 +370,34 @@ impl TriggerManager {
       log_slow_trigger_recovery(&session.dir, recovered, session.read_time);
     }
     walk.end?;
-    // The rows this boot proved: the files it read as not pending, and the files the index served. The write keeps the
-    // next boot's walk to the files that are pending or new.
+    // The rows this boot proved: the files it read as not pending, and the files the index served.
+    // The write keeps the next boot's walk to the files that are pending or new.
     if let Err(error) = trigger_index::write(&home, &walk.index_rows) {
       tracing::warn!(target: TRIGGERS_LOG_TARGET, error = %error, "trigger_index_write_failed");
     }
     Ok(())
   }
 
-  fn start_task(self: &Arc<Self>, trigger: PendingTrigger, recovered: bool) {
+  /// Starts the trigger's waiter unless a waiter for the same trigger is already registered, and
+  /// returns whether it started one. The check and the insert share the map's lock, so a live
+  /// create and the boot walk cannot both start the same trigger: whichever registers first fires
+  /// it.
+  fn start_task(self: &Arc<Self>, trigger: PendingTrigger, recovered: bool) -> bool {
     let id = trigger.id.clone();
-    let task_id = id.clone();
+    let mut tasks = self.tasks.lock().expect("trigger task map is not poisoned");
+    if tasks.contains_key(&id) {
+      return false;
+    }
     let manager = Arc::clone(self);
-    let (start, wait) = tokio::sync::oneshot::channel();
+    let task_id = id.clone();
     let handle = tokio::spawn(async move {
-      let _ = wait.await;
       if let Err(error) = manager.wait_and_fire(trigger, recovered).await {
         tracing::error!(target: TRIGGERS_LOG_TARGET, trigger_id = %id, error = %error, "trigger_wait_failed");
       }
       manager.tasks.lock().expect("trigger task map is not poisoned").remove(&id);
     });
-    self.tasks.lock().expect("trigger task map is not poisoned").insert(task_id, handle);
-    start.send(()).expect("the newly spawned trigger waiter is alive");
+    tasks.insert(task_id, handle);
+    true
   }
 
   async fn dormancy_reason(&self, session_id: &str) -> anyhow::Result<Option<String>> {
@@ -443,8 +457,9 @@ impl TriggerManager {
       reason,
       "trigger_cancelled_archived_session"
     );
-    // The trigger is saved cancelled before its command is ended, so a command that cannot be verified still leaves
-    // the trigger cancelled, and the error is returned to the caller that logs it.
+    // The trigger is saved cancelled before its command is ended, so a command that cannot be
+    // verified still leaves the trigger cancelled, and the error is returned to the caller that
+    // logs it.
     let ends = self.command_ends(trigger).await?;
     self.end_command_groups(&trigger.id, &ends).await?;
     Ok(())
@@ -517,7 +532,8 @@ impl PendingTriggerCancel for TriggerManager {
           return outcome;
         }
       };
-      // Every pending trigger is attempted: one whose command cannot be ended does not keep the others pending.
+      // Every pending trigger is attempted: one whose command cannot be ended does not keep the
+      // others pending.
       for trigger in triggers {
         if trigger.status != TriggerStatus::Pending {
           continue;
@@ -526,7 +542,8 @@ impl PendingTriggerCancel for TriggerManager {
           Ok(true) => outcome.cancelled.push(trigger.id),
           Ok(false) => {}
           Err(error) => {
-            // A trigger whose command could not be ended is cancelled, so it is listed as cancelled and as a failure.
+            // A trigger whose command could not be ended is cancelled, so it is listed as cancelled
+            // and as a failure.
             if error.is::<CommandEndFailed>() {
               outcome.cancelled.push(trigger.id.clone());
             }
@@ -539,8 +556,9 @@ impl PendingTriggerCancel for TriggerManager {
   }
 }
 
-/// The line that a worker's close reports for a trigger whose cancel failed: the refusal of a command that cannot be
-/// verified, the statement of a command that could not be ended, or the error.
+/// The line that a worker's close reports for a trigger whose cancel failed: the refusal of a
+/// command that cannot be verified, the statement of a command that could not be ended, or the
+/// error.
 fn pending_cancel_failure(trigger_id: &str, error: anyhow::Error) -> String {
   match error.downcast::<CommandUnverified>() {
     Ok(unverified) => unverified.refusal(),

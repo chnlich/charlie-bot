@@ -1,15 +1,17 @@
 //! The lifespan steps of the server and the runner that orders them.
 //!
-//! Startup runs after the home writer fence and the home seeding. In registration order it runs the pre-recovery
-//! steps, then the recovery steps, then the early services, then at most one trigger step, then the ready services.
-//! Each recovery step starts as a task before the early services and is awaited after them, so no agent process
-//! starts before recovery completes. Each step and service logs one `startup_segment` line through the server's
+//! Startup runs after the home writer fence and the home seeding. In registration order it runs the
+//! pre-recovery steps, then the recovery steps, then the early services, then the ready services.
+//! Each recovery step starts as a task before the early services and is awaited after them, so the
+//! state it repairs is right before the port opens. The trigger step runs as a task after the port
+//! opens, as does each work the recovery steps defer, so their work starts no run before the port
+//! answers. Each step and service logs one `startup_segment` line through the server's
 //! [`StartupClock`].
 //!
-//! Shutdown stops the ready services in reverse registration order, then the early ones in reverse, then closes the
-//! shared HTTP client and WebSockets. The server releases the home fence and logs `charliebot_shutdown` next. On
-//! SIGINT and failed bind it then runs let-go steps; on SIGTERM it skips them, restores SIGTERM's default
-//! disposition and re-raises it.
+//! Shutdown stops the ready services in reverse registration order, then the early ones in reverse,
+//! then closes the shared HTTP client and WebSockets. The server releases the home fence and logs
+//! `charliebot_shutdown` next. On SIGINT and failed bind it then runs let-go steps; on SIGTERM it
+//! skips them, restores SIGTERM's default disposition and re-raises it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,21 +24,24 @@ use tokio::time::{Instant, timeout_at};
 use crate::hooks::FeatureContext;
 pub use crate::hooks::StepFn;
 use crate::startup_stop::StartupStop;
-use crate::startup_timing::StartupClock;
+use crate::startup_timing::{SlowBootStep, StartupClock};
 use crate::websocket::{Phase, Service, ServiceContext};
 
-/// How long one service stop may take before the stop logs `service_stop_timed_out` and goes on with the next one. It is
-/// longer than the scheduler's handler grace, which the scheduler stop spends first.
+/// How long one service stop may take before the stop logs `service_stop_timed_out` and goes on
+/// with the next one. It is longer than the scheduler's handler grace, which the scheduler stop
+/// spends first.
 const SERVICE_STOP_BOUND: Duration = Duration::from_secs(3);
 /// How long the open WebSockets may take to close at the start of a stop.
 const SOCKET_CLOSE_BOUND: Duration = Duration::from_secs(1);
-/// The whole stop after a stop signal, and the stop of a failed startup. The server takes this deadline when the signal
-/// arrives, and each part of the stop takes only the time left to it, so the process ends within the budget.
+/// The whole stop after a stop signal, and the stop of a failed startup. The server takes this
+/// deadline when the signal arrives, and each part of the stop takes only the time left to it, so
+/// the process ends within the budget.
 pub const STOP_BUDGET: Duration = Duration::from_secs(9);
 /// A stop step that takes longer than this is logged with its name and its time.
 pub const SLOW_STOP_STEP: Duration = Duration::from_secs(1);
 
-/// The end of one part of a stop: its own bound from now, or the stop's deadline when that comes first.
+/// The end of one part of a stop: its own bound from now, or the stop's deadline when that comes
+/// first.
 pub fn bounded_by(deadline: Instant, bound: Duration) -> Instant {
   deadline.min(Instant::now() + bound)
 }
@@ -67,7 +72,8 @@ pub struct StepTiming {
   pub elapsed: Duration,
 }
 
-/// How long each shutdown step took. The `charliebot_shutdown` line reports each value in milliseconds.
+/// How long each shutdown step took. The `charliebot_shutdown` line reports each value in
+/// milliseconds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CloseTimings {
   /// The service timings, in shutdown order.
@@ -81,7 +87,8 @@ pub struct CloseTimings {
 /// One spawned recovery step's outcome: the step's error, prefixed with its name.
 type RecoveryOutcome = Shared<BoxFuture<'static, Result<(), String>>>;
 
-/// The outcome of [`Lifespan::shutdown`]. Every stop runs even when one fails, so the closes are timed either way.
+/// The outcome of [`Lifespan::shutdown`]. Every stop runs even when one fails, so the closes are
+/// timed either way.
 pub struct Shutdown {
   pub closes: CloseTimings,
   /// The first stop failure, if any.
@@ -89,8 +96,9 @@ pub struct Shutdown {
 }
 
 impl Lifespan {
-  /// The startup steps run in the order of the module docs, ending one `clock` segment per step and service. A failure
-  /// stops the services that started, runs the let-go steps, and returns the startup error.
+  /// The startup steps run in the order of the module docs, ending one `clock` segment per step and
+  /// service. A failure stops the services that started, runs the let-go steps, and returns the
+  /// startup error.
   pub async fn start(
     features: Arc<FeatureContext>,
     clock: &mut StartupClock,
@@ -132,7 +140,8 @@ impl Lifespan {
     }
 
     let recovery = self.spawn_recovery_steps();
-    // Resolves when every step has succeeded or the first one has failed, as the startup path's own waits do.
+    // Resolves when every step has succeeded or the first one has failed, as the startup path's own
+    // waits do.
     let outcomes: Vec<RecoveryOutcome> =
       recovery.iter().map(|(_, outcome)| outcome.clone()).collect();
     let recovery_done: Shared<BoxFuture<'static, ()>> = async move {
@@ -159,10 +168,8 @@ impl Lifespan {
       if self.stop.is_cancelled() {
         return Ok(false);
       }
-      step(Arc::clone(&self.features))
-        .await
-        .with_context(|| format!("trigger step {name:?} failed"))?;
-      clock.segment(&format!("trigger:{name}"));
+      spawn_after_port(name, step(Arc::clone(&self.features)), Arc::clone(&self.features));
+      clock.segment(&format!("trigger_spawn:{name}"));
       if self.stop.is_cancelled() {
         return Ok(false);
       }
@@ -170,8 +177,8 @@ impl Lifespan {
     self.start_services(Phase::Ready, &recovery_done, clock).await
   }
 
-  /// Every registered recovery step spawned as its own task, so the early services start while the steps run. Returns
-  /// each step's name and outcome in registration order.
+  /// Every registered recovery step spawned as its own task, so the early services start while the
+  /// steps run. Returns each step's name and outcome in registration order.
   fn spawn_recovery_steps(&self) -> Vec<(&'static str, RecoveryOutcome)> {
     self
       .features
@@ -228,8 +235,8 @@ impl Lifespan {
     }
   }
 
-  /// The first service failure, after stopping started services in reverse phase order and closing the shared clients.
-  /// No service stop runs past `deadline`.
+  /// The first service failure, after stopping started services in reverse phase order and closing
+  /// the shared clients. No service stop runs past `deadline`.
   pub async fn shutdown(&mut self, deadline: Instant) -> Shutdown {
     let (step_closes, error) = self.stop_services(deadline).await;
     let closes = self.close_clients(step_closes).await;
@@ -272,9 +279,9 @@ impl Lifespan {
     (step_closes, first_error)
   }
 
-  /// Closes every open session WebSocket, at the start of a stop, so each client reconnects to the next server. The
-  /// closes wait at most `SOCKET_CLOSE_BOUND` and never past `deadline`; a close still pending then is logged and the
-  /// stop goes on.
+  /// Closes every open session WebSocket, at the start of a stop, so each client reconnects to the
+  /// next server. The closes wait at most `SOCKET_CLOSE_BOUND` and never past `deadline`; a close
+  /// still pending then is logged and the stop goes on.
   pub async fn close_sockets(&mut self, deadline: Instant) {
     let started = Instant::now();
     let bound = bounded_by(deadline, SOCKET_CLOSE_BOUND);
@@ -316,8 +323,29 @@ impl Lifespan {
   }
 }
 
-/// The wait for each spawned recovery step in registration order, ending one `recovery:<step>` segment per step. The
-/// first failing step's error ends the wait, with the step's name in it.
+/// Runs `run`, a step's future, in its own task once the port is open. A stop request before the
+/// port opens ends the step without running it. The port is already open when the step fails, so
+/// its error is logged here.
+pub fn spawn_after_port(
+  name: &'static str,
+  run: BoxFuture<'static, anyhow::Result<()>>,
+  features: Arc<FeatureContext>,
+) {
+  tokio::spawn(async move {
+    if !features.services.wait_port_open().await {
+      return;
+    }
+    // The timer starts once the port is open, so the wait for the port is not counted as the step's
+    // time.
+    let _timer = SlowBootStep::start(name);
+    if let Err(error) = run.await {
+      tracing::error!(step = name, error = %format!("{error:#}"), "post_port_step_failed");
+    }
+  });
+}
+
+/// The wait for each spawned recovery step in registration order, ending one `recovery:<step>`
+/// segment per step. The first failing step's error ends the wait, with the step's name in it.
 async fn await_recovery(
   recovery: Vec<(&'static str, RecoveryOutcome)>,
   clock: &mut StartupClock,
@@ -381,6 +409,23 @@ mod tests {
     })
   }
 
+  /// A trigger step that never ends: the port opens without waiting for it.
+  fn held_trigger(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+    Box::pin(std::future::pending())
+  }
+
+  /// Yields until `entry` is logged. The post-port steps run in their own tasks, so a test waits
+  /// for them this way.
+  async fn until_logged(entry: &str) {
+    for _ in 0..10_000 {
+      if TRACE.lock().unwrap().iter().any(|logged| logged == entry) {
+        return;
+      }
+      tokio::task::yield_now().await;
+    }
+    panic!("{entry} did not run after the port opened: {:?}", TRACE.lock().unwrap());
+  }
+
   fn let_go(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
     Box::pin(async {
       log("let_go");
@@ -388,7 +433,8 @@ mod tests {
     })
   }
 
-  /// A service that logs its start and stop. A ready service fails its start when no step inserted the marker.
+  /// A service that logs its start and stop. A ready service fails its start when no step inserted
+  /// the marker.
   struct Probe {
     name: &'static str,
     phase: Phase,
@@ -443,7 +489,8 @@ mod tests {
     registry.let_go_step("let_go", Arc::new(let_go))
   }
 
-  /// A second package's recovery step, slow enough that the first recovery's start and end interleave with it.
+  /// A second package's recovery step, slow enough that the first recovery's start and end
+  /// interleave with it.
   fn recover_second(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
     Box::pin(async {
       log("second_recovery_start");
@@ -457,7 +504,7 @@ mod tests {
     registry.recovery_step("second_recover", Arc::new(recover_second))
   }
 
-  /// Every registered recovery step runs, and each completes before the trigger step.
+  /// Every registered recovery step runs, and each completes before the ready services start.
   #[tokio::test]
   async fn lifespan_runs_every_registered_recovery_step() {
     let _guard = TEST_LOCK.lock().await;
@@ -481,6 +528,8 @@ mod tests {
         StartupOutcome::Ready(lifespan) => lifespan,
         StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
       };
+    lifespan.features.services.open_port();
+    until_logged("trigger").await;
     charliebot_compat::http_client::shared_client().unwrap();
     let started = TRACE.lock().unwrap().clone();
     let position = |entry: &str| {
@@ -521,6 +570,12 @@ mod tests {
         StartupOutcome::Ready(lifespan) => lifespan,
         StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
       };
+    assert!(
+      !TRACE.lock().unwrap().iter().any(|logged| logged == "trigger"),
+      "the trigger step waits for the port"
+    );
+    lifespan.features.services.open_port();
+    until_logged("trigger").await;
     charliebot_compat::http_client::shared_client().unwrap();
     let started = TRACE.lock().unwrap().clone();
     let position = |entry: &str| {
@@ -532,10 +587,10 @@ mod tests {
     assert!(position("pre_alpha") < position("pre_beta"));
     assert!(position("pre_beta") < position("recovery_start"));
     assert!(position("early_alpha:start") < position("early_beta:start"));
-    assert!(position("early_beta:start") < position("trigger"));
-    assert!(position("recovery_end") < position("trigger"));
-    assert!(position("trigger") < position("ready_alpha:start"));
+    assert!(position("early_beta:start") < position("recovery_end"));
+    assert!(position("recovery_end") < position("ready_alpha:start"));
     assert!(position("ready_alpha:start") < position("ready_beta:start"));
+    assert!(position("ready_beta:start") < position("trigger"));
 
     let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
     assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
@@ -552,6 +607,44 @@ mod tests {
     );
     lifespan.run_let_go_steps().await.unwrap();
     assert_eq!(TRACE.lock().unwrap().last().map(String::as_str), Some("let_go"));
+  }
+
+  /// The port opens while a post-port step is held: Startup returns Ready without the step, and the
+  /// port signal releases the waiters the held step does not block.
+  #[tokio::test]
+  async fn the_port_opens_while_a_post_port_step_is_held() {
+    let _guard = TEST_LOCK.lock().await;
+    TRACE.lock().unwrap().clear();
+    MARKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    let home = tempfile::tempdir().unwrap();
+    let mut registry = RuntimeHooks::new();
+    alpha(&mut registry).unwrap();
+    registry.add_page_package("features.alpha").unwrap();
+    registry.trigger_step("trigger", Arc::new(held_trigger)).unwrap();
+    registry.add_page_package("features.held").unwrap();
+    let features = features_over(home.path(), Arc::new(registry));
+
+    let mut lifespan =
+      match Lifespan::start(features, &mut StartupClock::new(std::time::Instant::now()))
+        .await
+        .unwrap()
+      {
+        StartupOutcome::Ready(lifespan) => lifespan,
+        StartupOutcome::Stopped(_) => panic!("startup stopped without a stop request"),
+      };
+    assert!(!lifespan.features.services.port_is_open(), "the port is not open before the signal");
+    lifespan.features.services.open_port();
+    assert!(
+      lifespan.features.services.wait_port_open().await,
+      "the port is open while the step is held"
+    );
+    assert!(
+      !TRACE.lock().unwrap().iter().any(|logged| logged == "trigger"),
+      "the held step has not ended"
+    );
+
+    let shutdown = lifespan.shutdown(Instant::now() + STOP_BUDGET).await;
+    assert!(shutdown.error.is_none(), "{:?}", shutdown.error);
   }
 
   #[tokio::test]
@@ -659,7 +752,8 @@ mod tests {
     lifespan.close_sockets(deadline).await;
     let shutdown = lifespan.shutdown(deadline).await;
 
-    // The socket takes its 1 s, two services take their 3 s each, and the last service gets the 2 s left.
+    // The socket takes its 1 s, two services take their 3 s each, and the last service gets the 2 s
+    // left.
     assert_eq!(stop_started.elapsed(), STOP_BUDGET);
     assert!(shutdown.error.is_some(), "the stuck services are an error");
   }

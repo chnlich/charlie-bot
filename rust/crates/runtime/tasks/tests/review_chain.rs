@@ -1,7 +1,9 @@
 //! Review context, backend rotation, review delivery and recovery parity tests.
+//!
+//! The boot pass's launch steps lengthen the future that `Stack::start_with` awaits, and the
+//! test bodies await it inline. The compiler's layout query for those bodies overflows the
+//! default depth of 128.
 
-// The test futures in this file exceed rustc's default query depth once the landing code of main is merged with the
-// landing code of this branch; rustc then stops with "queries overflow the depth limit".
 #![recursion_limit = "256"]
 
 #[allow(dead_code)]

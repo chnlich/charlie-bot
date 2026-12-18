@@ -6,8 +6,9 @@
 //! A run's terminal fact lands before its finish handoff, and the handoff sends a notice. A test that expects a notice
 //! waits for the notice; a test that expects none waits a grace window after the terminal fact.
 
-// The test futures in this file exceed rustc's default query depth once the landing code of main is merged with the
-// landing code of this branch; rustc then stops with "queries overflow the depth limit".
+// The test futures in this file exceed rustc's default query depth: the boot pass launch steps
+// lengthen
+// the boot future these tests await inline (see review_chain.rs).
 #![recursion_limit = "256"]
 
 use std::collections::BTreeMap;

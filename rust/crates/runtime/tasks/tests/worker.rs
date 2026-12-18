@@ -4,6 +4,9 @@
 //! registration is a plain function pointer, so the factory reaches its script queue through a token that rides in the
 //! option's type fields. The Claude relay tests hand their account state to the `cc-claude` registration through a
 //! thread-local, which the registration reads on the same thread.
+//!
+//! The reattach test bodies await the boot pass's launch steps inline, and the layout query
+//! for those bodies overflows the default depth of 128.
 
 // The test futures in this file exceed rustc's default query depth; without the raised limit rustc stops with "queries
 // overflow the depth limit".

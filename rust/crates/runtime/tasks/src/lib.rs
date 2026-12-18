@@ -73,8 +73,6 @@ pub mod memo_size;
 pub mod midturn_delivery;
 mod native_session;
 mod no_work;
-mod offer_deferral;
-mod offer_drain;
 pub mod on_demand_context;
 pub mod page_read;
 pub mod prompts;
@@ -128,7 +126,8 @@ pub use entry::register;
 #[cfg(test)]
 mod test_fixtures;
 
-/// The fixtures that this crate's integration tests and `charliebot-improve` run against. Off by default; only test
-/// dev-dependencies turn the feature on, so a production build carries none of the fake backends or scripts.
+/// The fixtures that this crate's integration tests and `charliebot-improve` run against. Off by
+/// default; only test dev-dependencies turn the feature on, so a production build carries none of
+/// the fake backends or scripts.
 #[cfg(feature = "test-fixtures")]
 pub mod test_support;

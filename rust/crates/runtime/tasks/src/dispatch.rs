@@ -22,7 +22,6 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use crate::midturn_delivery::ClaimEchoedInputs;
-use crate::offer_deferral::DeferredOffers;
 use crate::turn_merge;
 
 mod admission;
@@ -69,8 +68,6 @@ pub struct Dispatcher {
   sequence_completion: Arc<dyn SequenceCompletion>,
   run_completion: Arc<dyn RunFinishedCompletion>,
   executor: RwLock<Option<Arc<dyn DispatchExecutor>>>,
-  /// The sessions whose live-input offer waits for the server's readiness.
-  pub(crate) deferred_offers: DeferredOffers,
 }
 
 impl Dispatcher {
@@ -81,14 +78,7 @@ impl Dispatcher {
     sequence_completion: Arc<dyn SequenceCompletion>,
     run_completion: Arc<dyn RunFinishedCompletion>,
   ) -> Dispatcher {
-    Dispatcher {
-      store,
-      features,
-      sequence_completion,
-      run_completion,
-      executor: RwLock::new(None),
-      deferred_offers: DeferredOffers::default(),
-    }
+    Dispatcher { store, features, sequence_completion, run_completion, executor: RwLock::new(None) }
   }
 
   /// Install the execution adapter used by later dispatch decisions.
@@ -117,8 +107,9 @@ impl Dispatcher {
       .await
   }
 
-  /// Persist one task input as `admit_input` does, calling `admission.on_admitted` only after this call appends a new event
-  /// and before it announces the event. A replay with the same request or input id does not call it.
+  /// Persist one task input as `admit_input` does, calling `admission.on_admitted` only after this
+  /// call appends a new event and before it announces the event. A replay with the same request or
+  /// input id does not call it.
   pub(crate) async fn admit_input_with_admission<F>(
     &self,
     session_id: &str,
@@ -210,7 +201,8 @@ impl Dispatcher {
       if task_state != "open" && meta.profile == TaskProfile::Worker && task_state != "archived" {
         return Err(StoreError::forbidden(finished_worker_refusal(session_id, task_state)));
       }
-      // A cold-read worker refuses a user message in every state, so it is checked before the restore as well.
+      // A cold-read worker refuses a user message in every state, so it is checked before the
+      // restore as well.
       crate::cold_read_input::refuse_user_message(&meta, event_type)?;
       let mut payload = vec![("content".to_string(), Value::String(content.to_string()))];
       if let Some(request_id) = fields.request_id.as_deref() {
@@ -248,11 +240,12 @@ impl Dispatcher {
         restore_announcements = announcements;
         lap("reopen");
       }
-      // A real user message is the one input that reorders the sidebar. It lifts only the node it was sent to, to
-      // the event's time, and never backward. Rows order by updated_at, so that node moves to the front of its
-      // siblings while its parent and ancestors keep their places. The lift stays after the archived-chain restore
-      // above, so a message to an archived node lifts the reopened node. It also stays before the append below, whose
-      // task_tree_changed broadcast makes the browser refetch the list that must read the lifted value.
+      // A real user message is the one input that reorders the sidebar. It lifts only the node it
+      // was sent to, to the event's time, and never backward. Rows order by updated_at, so that
+      // node moves to the front of its siblings while its parent and ancestors keep their places.
+      // The lift stays after the archived-chain restore above, so a message to an archived node
+      // lifts the reopened node. It also stays before the append below, whose task_tree_changed
+      // broadcast makes the browser refetch the list that must read the lifted value.
       if event_type == event_types::USER {
         self.lift_user_message_node(session_id, &event).await?;
       }
@@ -289,8 +282,8 @@ impl Dispatcher {
     Ok(())
   }
 
-  /// Lift only the node a real user message was sent to, forward only, so its parent and ancestors keep their
-  /// sidebar places. The caller runs this before the append that broadcasts the change.
+  /// Lift only the node a real user message was sent to, forward only, so its parent and ancestors
+  /// keep their sidebar places. The caller runs this before the append that broadcasts the change.
   async fn lift_user_message_node(&self, session_id: &str, event: &Value) -> StoreResult<()> {
     let timestamp = event
       .get("timestamp")
@@ -309,19 +302,22 @@ impl Dispatcher {
     Ok(())
   }
 
-  /// Return the pending inputs that ask for a turn: every pending input but the deferred ones (`deferred_delivery`).
+  /// Return the pending inputs that ask for a turn: every pending input but the deferred ones
+  /// (`deferred_delivery`).
   pub fn pending_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
     Ok(deferred_delivery::waking(self.all_pending_inputs(session_id)?))
   }
 
-  /// Return the task's currently pending input facts from the durable boundary and run records, deferred ones included.
+  /// Return the task's currently pending input facts from the durable boundary and run records,
+  /// deferred ones included.
   pub fn all_pending_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
     let facts = self.store.node_state(session_id)?;
     let task = facts.task()?;
     if task.boundary_index.is_none() && task.imported_pending_ids.is_empty() {
       return Err(charliebot_store::task_node_absence::not_a_task_tree_node(session_id));
     }
-    // Claimed inputs only remove candidates, so with none the run listing can matter only through an unknown outcome.
+    // Claimed inputs only remove candidates, so with none the run listing can matter only through
+    // an unknown outcome.
     if task.input_candidates.is_empty() && !facts.runs.has_unknown_outcome() {
       return Ok(Vec::new());
     }
@@ -329,7 +325,8 @@ impl Dispatcher {
     let mut claimed = HashSet::new();
     for run in run_records {
       let launched = run.pid.is_some() || facts.runs.terminal_outcome(&run.id)?.is_some();
-      // A run withheld for low disk keeps its inputs claimed: the parent re-dispatches them, and no later batch runs them.
+      // A run withheld for low disk keeps its inputs claimed: the parent re-dispatches them, and no
+      // later batch runs them.
       let withheld = facts.runs.stop_requested(&run.id, Some(&launch_withheld_stop_request_id(&run.id)));
       if !launched && !withheld && facts.runs.stop_requested(&run.id, None) {
         continue;
@@ -385,8 +382,9 @@ impl Dispatcher {
     Ok(batch)
   }
 
-  /// Append the still-pending USER events that this launched Run echoed (`claim_echoed_user_inputs`). The caller decides
-  /// which Runs take live input (`midturn_delivery::claim_finish_inputs`).
+  /// Append the still-pending USER events that this launched Run echoed
+  /// (`claim_echoed_user_inputs`). The caller decides which Runs take live input
+  /// (`midturn_delivery::claim_finish_inputs`).
   pub async fn claim_echoed_user_inputs(
     &self,
     session_id: &str,
@@ -429,8 +427,9 @@ impl Dispatcher {
 
   /// Decide whether pending inputs should start a run, and ask the executor when one is available.
   pub async fn dispatch_pending(&self, session_id: &str) -> StoreResult<Value> {
-    // A dispatch lists the session's run records in several steps (the claimed-input check, the queued-run scan, the
-    // claim); the session hold reads them once and answers the later steps from that listing.
+    // A dispatch lists the session's run records in several steps (the claimed-input check, the
+    // queued-run scan, the claim); the session hold reads them once and answers the later steps
+    // from that listing.
     let _run_lists = self.store.hold_session_run_lists(session_id);
     let meta = self.store.load_task_meta(session_id).await?;
     let pending = self.pending_inputs(session_id)?;
@@ -454,14 +453,6 @@ impl Dispatcher {
           continue;
         }
         if run.pid.is_some() {
-          if self.deferred_offers.defer_until_ready(&self.features, session_id) {
-            decision.insert("launch".to_string(), Value::Bool(false));
-            decision.insert(
-              "reason".to_string(),
-              json!(format!("run {} takes this node's inputs once the server is ready", run.id)),
-            );
-            return Ok(Value::Object(decision));
-          }
           crate::midturn_delivery::offer(&self.features, &meta, &run, &pending)
             .await
             .map_err(|error| StoreError::new(error.to_string()))?;
@@ -524,8 +515,9 @@ impl Dispatcher {
     Value::Object(decision)
   }
 
-  /// Reopen the archived chain that holds `session_id`, through the restore an operator's message runs, so that an
-  /// input from an external thread mention is admitted to it. An open node has no chain and reopens nothing.
+  /// Reopen the archived chain that holds `session_id`, through the restore an operator's message
+  /// runs, so that an input from an external thread mention is admitted to it. An open node has no
+  /// chain and reopens nothing.
   pub async fn reopen_chain_for_input(
     &self,
     session_id: &str,
@@ -535,8 +527,8 @@ impl Dispatcher {
     self.sequence_completion.restore_chain(session_id, request_id, reason).await
   }
 
-  /// Dispatch the parent's newly delivered report through its durable input queue. A deferred report starts no turn:
-  /// the parent's next turn claims it with its other inputs.
+  /// Dispatch the parent's newly delivered report through its durable input queue. A deferred
+  /// report starts no turn: the parent's next turn claims it with its other inputs.
   pub async fn wake_parent(&self, parent_id: &str, report: &ChatEvent) -> StoreResult<bool> {
     if deferred_delivery::is_deferred(report) {
       return Ok(false);
@@ -683,8 +675,9 @@ impl Dispatcher {
       .await
   }
 
-  /// Persist a report with an explicit actor while the caller holds the shared control lock. A `deferred` report is
-  /// stored with the no-wake mark, so its parent reads it at the parent's next turn and no wake starts.
+  /// Persist a report with an explicit actor while the caller holds the shared control lock. A
+  /// `deferred` report is stored with the no-wake mark, so its parent reads it at the parent's next
+  /// turn and no wake starts.
   #[allow(clippy::too_many_arguments)]
   pub async fn deliver_child_report_locked_as_actor(
     &self,
@@ -954,8 +947,9 @@ impl SequenceDispatch for Dispatcher {
   }
 }
 
-/// Open the busy interval of a worker run at its recorded start. The launch and the re-attach of a worker run both call
-/// it. The run's terminal fact closes the interval (`Store::record_finish_locked`).
+/// Open the busy interval of a worker run at its recorded start. The launch and the re-attach of a
+/// worker run both call it. The run's terminal fact closes the interval
+/// (`Store::record_finish_locked`).
 pub async fn note_run_liveness(store: &Store, session_id: &str, run: &RunRecord) {
   let result = note_run_liveness_inner(store, session_id, run).await;
   if let Err(error) = result {
@@ -981,8 +975,8 @@ async fn note_run_liveness_inner(store: &Store, session_id: &str, run: &RunRecor
   Ok(())
 }
 
-/// The stop-request id of a worker run withheld for low free disk. The withhold is durable: the run never launches
-/// again, even after the disk recovers, and the parent re-dispatches the work.
+/// The stop-request id of a worker run withheld for low free disk. The withhold is durable: the run
+/// never launches again, even after the disk recovers, and the parent re-dispatches the work.
 pub fn launch_withheld_stop_request_id(run_id: &str) -> String {
   format!("launch-withheld:{run_id}")
 }
@@ -1004,8 +998,8 @@ pub fn inputs_not_pending_conflict(session_id: &str, unknown: &[String]) -> Stri
   format!("input(s) not pending for {session_id}: {}", unknown.join(", "))
 }
 
-/// The refusal sentence for a user message to a worker that finished (`task_state` names how it closed). The sender
-/// sees it in the web UI, so it names the state and where new work goes.
+/// The refusal sentence for a user message to a worker that finished (`task_state` names how it
+/// closed). The sender sees it in the web UI, so it names the state and where new work goes.
 fn finished_worker_refusal(session_id: &str, task_state: &str) -> String {
   format!(
     "worker task {session_id} has finished ({task_state}) and takes no new messages; new work goes through its parent \
@@ -1013,7 +1007,8 @@ fn finished_worker_refusal(session_id: &str, task_state: &str) -> String {
   )
 }
 
-/// Format a child report as the parent's typed turn input (`task_input_prompt.child_report_text` owns the format).
+/// Format a child report as the parent's typed turn input (`task_input_prompt.child_report_text`
+/// owns the format).
 pub use crate::task_input_prompt::child_report_text;
 
 /// Return the task input type assigned to a verified operator or agent caller.
@@ -1463,8 +1458,8 @@ mod tests {
         .await
         .unwrap();
     }
-    // Fold neither side before the first scan. It folds the child and the recipient once each, and every close event
-    // then asks the recipient's id index instead of walking its event history.
+    // Fold neither side before the first scan. It folds the child and the recipient once each, and
+    // every close event then asks the recipient's id index instead of walking its event history.
     let dispatcher = dispatcher(&features);
     let before = features.store.history_work();
 

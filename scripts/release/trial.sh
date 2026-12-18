@@ -98,6 +98,9 @@
 # Evidence goes to $CHARLIEBOT_RELEASE_RUN_DIR/trial-<UTC>/ (or a directory under $CHARLIEBOT_RELEASE_LOG_DIR) and is
 # kept after a failure.
 set -uo pipefail
+# The bench lock is held on descriptor 9 by the perf and lab drivers. A trial's servers and commands outlive the step
+# that started them, so they must not keep the lock: the descriptor is closed for this script and everything it starts.
+exec 9>&-
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

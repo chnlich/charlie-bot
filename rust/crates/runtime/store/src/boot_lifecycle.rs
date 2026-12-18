@@ -1,23 +1,26 @@
 //! The boot pass's lifecycle verdicts, carried across boots in the startup-only boot proof.
 //!
-//! A node's lifecycle verdict is the newest lifecycle fact of its history, and a walk for it reads the history back to
-//! that fact: the live log from its end, then every archive. A node with no lifecycle fact is open, and its walk reads
-//! the whole history.
+//! A node's lifecycle verdict is the newest lifecycle fact of its history, and a walk for it reads
+//! the history back to that fact: the live log from its end, then every archive. A node with no
+//! lifecycle fact is open, and its walk reads the whole history.
 //!
-//! A proof row records the history's fingerprint: the live log's size and mtime, and a digest of the archive set (each
-//! archive's name, size and mtime). A boot pass serves the verdict while the history keeps that fingerprint. When the
-//! live log has only grown and the archive set is unchanged, the bytes from the recorded size to the end are the only
-//! bytes that can hold a new fact. The pass scans those bytes, and keeps the recorded verdict when they hold no
-//! lifecycle fact. The server rewrites a live log only when it moves lines into an archive, which changes the archive
-//! digest; its other writes append. Any other change walks the history in full.
+//! A proof row records the history's fingerprint: the live log's size and mtime, and a digest of
+//! the archive set (each archive's name, size and mtime). A boot pass serves the verdict while the
+//! history keeps that fingerprint. When the live log has only grown and the archive set is
+//! unchanged, the bytes from the recorded size to the end are the only bytes that can hold a new
+//! fact. The pass scans those bytes, and keeps the recorded verdict when they hold no lifecycle
+//! fact. The server rewrites a live log only when it moves lines into an archive, which changes the
+//! archive digest; its other writes append. Any other change walks the history in full.
 //!
 //! A walk's verdict is recorded only when every file in its fingerprint was last modified at least
-//! [`RACY_MTIME_SLACK_NS`] before the walk. A change in the same coarse clock tick as the recorded mtime would otherwise
-//! keep the recorded size and mtime, so such a history walks again until its files settle.
+//! [`RACY_MTIME_SLACK_NS`] before the walk. A change in the same coarse clock tick as the recorded
+//! mtime would otherwise keep the recorded size and mtime, so such a history walks again until its
+//! files settle.
 //!
 //! The verdicts apply only inside a pass, between [`Store::begin_boot_lifecycle_pass`] and
-//! [`Store::end_boot_lifecycle_pass`]. Outside a pass a lookup walks the history as it always has and records nothing.
-//! A pass keeps each row it did not look up while the row's session still has a metadata file.
+//! [`Store::end_boot_lifecycle_pass`]. Outside a pass a lookup walks the history as it always has
+//! and records nothing. A pass keeps each row it did not look up while the row's session still has
+//! a metadata file.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
@@ -39,7 +42,8 @@ use crate::task_tree::lifecycle_state_of;
 use crate::task_tree_state::TaskState;
 use crate::{Store, StoreResult};
 
-/// A history file modified this recently before a walk is not recorded (2 s, past the coarse clock's tick).
+/// A history file modified this recently before a walk is not recorded (2 s, past the coarse
+/// clock's tick).
 const RACY_MTIME_SLACK_NS: i128 = 2_000_000_000;
 
 /// A history's fingerprint now, and whether each of its files is settled enough to record.
@@ -48,12 +52,12 @@ struct LifecycleKey {
   settled: bool,
 }
 
-/// A history's fingerprint as a proof row holds it: the live log's size and mtime, or its absence, and the archive
-/// digest.
+/// A history's fingerprint as a proof row holds it: the live log's size and mtime, or its absence,
+/// and the archive digest.
 ///
-/// The row's fingerprint text is `live <size> <mtime_ns> <archives>` or `absent <archives>`. The live size is in the
-/// text, so a boot reads the size that a row saved without a field of its own. A row written before this form holds a
-/// bare digest, which [`Self::parse`] rejects.
+/// The row's fingerprint text is `live <size> <mtime_ns> <archives>` or `absent <archives>`. The
+/// live size is in the text, so a boot reads the size that a row saved without a field of its own.
+/// A row written before this form holds a bare digest, which [`Self::parse`] rejects.
 #[derive(Debug, PartialEq, Eq)]
 struct HistoryPrint {
   live: Option<LivePrint>,
@@ -77,7 +81,8 @@ impl HistoryPrint {
     }
   }
 
-  /// The fingerprint that a row's text holds, or `None` for text of no shape that [`Self::encode`] writes.
+  /// The fingerprint that a row's text holds, or `None` for text of no shape that [`Self::encode`]
+  /// writes.
   fn parse(text: &str) -> Option<Self> {
     let fields = text.split(' ').collect::<Vec<_>>();
     match fields.as_slice() {
@@ -91,8 +96,9 @@ impl HistoryPrint {
   }
 }
 
-/// The bytes of the live log that `now` adds to `saved`, when `now` is `saved` with its live log grown and its archive
-/// digest unchanged. Any other change returns `None`, and the history walks in full.
+/// The bytes of the live log that `now` adds to `saved`, when `now` is `saved` with its live log
+/// grown and its archive digest unchanged. Any other change returns `None`, and the history walks
+/// in full.
 fn appended_range(saved: &HistoryPrint, now: &HistoryPrint) -> Option<Range<u64>> {
   let (Some(old), Some(new)) = (saved.live, now.live) else { return None };
   (old.size < new.size && saved.archives == now.archives).then_some(old.size..new.size)
@@ -110,10 +116,16 @@ impl Store {
     });
   }
 
-  /// Close the boot pass and return the rows it keeps: one per node it served or walked with settled files, and each
-  /// seeded row of a node it did not look up while that node still has a metadata file and the row holds this form's
-  /// fingerprint. A row of an earlier form is dropped, and its node walks again when a pass looks it up. A metadata
-  /// read that fails for a reason other than absence fails the close, so no proof is written from it.
+  /// Whether a boot pass is open: begun and not yet ended.
+  pub fn boot_lifecycle_pass_open(&self) -> bool {
+    lock(&self.boot_lifecycle, "boot lifecycle pass mutex").is_some()
+  }
+
+  /// Close the boot pass and return the rows it keeps: one per node it served or walked with
+  /// settled files, and each seeded row of a node it did not look up while that node still has a
+  /// metadata file and the row holds this form's fingerprint. A row of an earlier form is dropped,
+  /// and its node walks again when a pass looks it up. A metadata read that fails for a reason
+  /// other than absence fails the close, so no proof is written from it.
   pub fn end_boot_lifecycle_pass(&self) -> StoreResult<Vec<LifecycleProofRow>> {
     let pass = lock(&self.boot_lifecycle, "boot lifecycle pass mutex").take();
     let pass = pass.expect("a boot lifecycle pass is begun before it ends");
@@ -145,9 +157,9 @@ impl Store {
     Ok(kept.into_values().collect())
   }
 
-  /// The lifecycle state of the history at `identity`. Inside a pass, the seeded row answers when its fingerprint still
-  /// matches; a row whose live log only grew is answered from the appended bytes; any other case walks the history.
-  /// Outside a pass this is the walk.
+  /// The lifecycle state of the history at `identity`. Inside a pass, the seeded row answers when
+  /// its fingerprint still matches; a row whose live log only grew is answered from the appended
+  /// bytes; any other case walks the history. Outside a pass this is the walk.
   pub(crate) fn lifecycle_state_for_boot(
     &self,
     session_id: &str,
@@ -214,8 +226,8 @@ impl Store {
     Ok(state)
   }
 
-  /// The newest lifecycle fact in the live log's bytes `range`, and the bytes the scan examined. The range starts on a
-  /// line boundary, so every line it holds is whole.
+  /// The newest lifecycle fact in the live log's bytes `range`, and the bytes the scan examined.
+  /// The range starts on a line boundary, so every line it holds is whole.
   pub(crate) fn lifecycle_state_appended(
     &self,
     session_id: &str,
@@ -230,8 +242,8 @@ impl Store {
     )
   }
 
-  /// The seeded row for `session_id`. The lookup also marks the session as looked up, so the pass's end keeps no
-  /// seeded row for it that the pass did not answer.
+  /// The seeded row for `session_id`. The lookup also marks the session as looked up, so the pass's
+  /// end keeps no seeded row for it that the pass did not answer.
   fn seeded_row(&self, session_id: &str) -> Option<LifecycleProofRow> {
     let mut guard = lock(&self.boot_lifecycle, "boot lifecycle pass mutex");
     let pass = guard.as_mut()?;
@@ -239,7 +251,8 @@ impl Store {
     pass.seeded.get(session_id).cloned()
   }
 
-  /// Keep a verdict for the pass's end. A pass that ended meanwhile keeps nothing, as no boot will read it.
+  /// Keep a verdict for the pass's end. A pass that ended meanwhile keeps nothing, as no boot will
+  /// read it.
   fn carry_boot_lifecycle(&self, row: LifecycleProofRow) {
     if let Some(pass) = lock(&self.boot_lifecycle, "boot lifecycle pass mutex").as_mut() {
       pass.carried.insert(row.session_id.clone(), row);
@@ -253,8 +266,8 @@ impl Store {
     }
   }
 
-  /// Whether `session_id` still names a node, by its metadata file. Only absence answers no; any other read error is
-  /// returned to the caller.
+  /// Whether `session_id` still names a node, by its metadata file. Only absence answers no; any
+  /// other read error is returned to the caller.
   fn node_has_metadata(&self, session_id: &str) -> StoreResult<bool> {
     let path = layout::metadata_path(&self.session_dir(session_id));
     match std::fs::metadata(&path) {
@@ -278,14 +291,14 @@ impl Store {
     Ok((archives, newest))
   }
 
-  /// The digest of a session's archive set: each archive's name, size and mtime. A rotation changes it, and the
-  /// runtime tail scan reads it to tell a rotated history from an appended one.
+  /// The digest of a session's archive set: each archive's name, size and mtime. A rotation changes
+  /// it, and the runtime tail scan reads it to tell a rotated history from an appended one.
   pub(crate) fn archive_digest(&self, session_id: &str) -> StoreResult<String> {
     Ok(sha256_hex(&self.archive_print(session_id)?.0))
   }
 
-  /// The fingerprint of a history: the live log's identity, then a digest of each archive's name and identity in
-  /// archive order.
+  /// The fingerprint of a history: the live log's identity, then a digest of each archive's name
+  /// and identity in archive order.
   fn lifecycle_key(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<LifecycleKey> {
     let (archives, archive_newest) = self.archive_print(session_id)?;
     let newest = identity.map(|live| live.mtime_ns).max(archive_newest);
@@ -329,7 +342,8 @@ mod tests {
   const REOPEN_FACT: &str = "{\"id\": \"e3\", \"type\": \"task_reopened\"}\n";
   const PLAIN_EVENT: &str = "{\"id\": \"e4\", \"type\": \"assistant\", \"content\": \"x\"}\n";
 
-  /// Set a file's mtime to `seconds_ago` before now, so a later boot sees it settled and of its own identity.
+  /// Set a file's mtime to `seconds_ago` before now, so a later boot sees it settled and of its own
+  /// identity.
   fn settle(path: &Path, seconds_ago: u64) {
     let when = SystemTime::now() - Duration::from_secs(seconds_ago);
     fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
@@ -344,8 +358,9 @@ mod tests {
     events
   }
 
-  /// One boot over the home: the store begins a pass seeded by the proof file, reads the node's verdict, and writes the
-  /// proof the pass carries. Returns the verdict and what the pass's lookups did.
+  /// One boot over the home: the store begins a pass seeded by the proof file, reads the node's
+  /// verdict, and writes the proof the pass carries. Returns the verdict and what the pass's
+  /// lookups did.
   fn boot_read(home: &Path, session_id: &str) -> (TaskState, LifecycleCounts) {
     let store = make_store(home);
     let proof = boot_proof::BootProof::read(home);
@@ -366,7 +381,8 @@ mod tests {
     let events = write_history(home.path(), "closed", &format!("{OPEN_TASK}{CLOSE_FACT}"));
     assert_eq!(fs::metadata(&events).unwrap().len(), (OPEN_TASK.len() + CLOSE_FACT.len()) as u64);
 
-    // The walk reads back from the end to the newline before the closing fact, one byte past the fact's own line.
+    // The walk reads back from the end to the newline before the closing fact, one byte past the
+    // fact's own line.
     let walked = LifecycleCounts { walked: 1, scanned_bytes: CLOSE_FACT.len() as u64 + 1, ..Default::default() };
     assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), walked), "the first boot walks the history");
     let served = LifecycleCounts { served: 1, ..Default::default() };
@@ -475,8 +491,9 @@ mod tests {
     let events = write_history(home.path(), "rotated", &format!("{OPEN_TASK}{CLOSE_FACT}"));
     assert_eq!(boot_read(home.path(), "rotated").0, "completed");
 
-    // Rotation moves the old lines into a new archive, and the live log is rewritten in place with later events. The
-    // live log is longer than the recorded size, so only the new archive keeps this history from an appended scan.
+    // Rotation moves the old lines into a new archive, and the live log is rewritten in place with
+    // later events. The live log is longer than the recorded size, so only the new archive keeps
+    // this history from an appended scan.
     let archive_dir = layout::archives_dir(&make_store(home.path()).session_dir("rotated"));
     fs::create_dir_all(&archive_dir).unwrap();
     let archive = archive_dir.join("chat_events.2026-W48.jsonl");
@@ -502,7 +519,8 @@ mod tests {
     settle(&archive, 3600);
     assert_eq!(boot_read(home.path(), "archived").0, "open");
 
-    // The live log keeps its size and mtime: the walk of the archive is the only thing that changed.
+    // The live log keeps its size and mtime: the walk of the archive is the only thing that
+    // changed.
     append(&archive, CLOSE_FACT);
     settle(&archive, 1800);
 
@@ -607,5 +625,31 @@ mod tests {
     let (state, counts) = boot_read(home.path(), "corrupt");
     assert_eq!(state, "completed", "a corrupt proof serves nothing");
     assert_eq!(counts.walked, 1, "a corrupt proof walks the history");
+  }
+
+  /// A live close that lands after the port, while the pass is open, is the newest fact of the
+  /// lookup that follows it, and the lookup answers what a walk of the history answers.
+  #[test]
+  fn a_lookup_after_the_port_during_the_pass_gives_the_walks_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let events = write_history(home.path(), "closed-after-port", OPEN_TASK);
+    assert_eq!(boot_read(home.path(), "closed-after-port").0, "open");
+
+    let store = make_store(home.path());
+    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    assert_eq!(store.task_state_fast("closed-after-port").unwrap(), "open", "the walk-phase lookup is served");
+
+    append(&events, CLOSE_FACT);
+    settle(&events, 1800);
+    let lookup = store.task_state_fast("closed-after-port").unwrap();
+    assert!(store.boot_lifecycle_pass_open(), "the pass stays open while the launches run");
+    assert_eq!(lookup, "completed", "the lookup after the port reads the appended close");
+    assert_eq!(lookup, store.task_state("closed-after-port").unwrap(), "the full fold gives the same verdict");
+    assert_eq!(
+      lookup,
+      make_store(home.path()).task_state_fast("closed-after-port").unwrap(),
+      "a walk outside the pass gives the same verdict"
+    );
+    store.end_boot_lifecycle_pass().unwrap();
   }
 }

@@ -1,17 +1,20 @@
-//! The runtime-layer services that the server builds before its lifespan starts: the checkout, the page templates, the
-//! agent environment and the stop request. Each field is a concrete type of this crate's layer or below.
+//! The runtime-layer services that the server builds before its lifespan starts: the checkout, the
+//! page templates, the agent environment and the stop request. Each field is a concrete type of
+//! this crate's layer or below.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use charliebot_core::RepoRoot;
+use tokio::sync::watch;
 
 use crate::child_env::AgentBaseEnvironment;
 use crate::startup_stop::StartupStop;
 use crate::templating::Templating;
 
-/// The runtime-layer services that the server builds before its lifespan starts. Each field is a concrete type of this
-/// crate's layer or below, so a feature reads it without naming a higher layer.
+/// The runtime-layer services that the server builds before its lifespan starts. Each field is a
+/// concrete type of this crate's layer or below, so a feature reads it without naming a higher
+/// layer.
 pub struct RuntimeServices {
   /// The checkout the server runs from.
   pub repo_root: Arc<RepoRoot>,
@@ -19,21 +22,47 @@ pub struct RuntimeServices {
   pub templating: Arc<Templating>,
   /// The stop request shared by startup steps.
   pub startup_stop: StartupStop,
-  /// The environment every agent spawn starts from, built once from the server's process environment at boot.
+  /// The environment every agent spawn starts from, built once from the server's process
+  /// environment at boot.
   pub agent_base: Arc<AgentBaseEnvironment>,
-  /// The instant the server became ready. It is set once, when the lifespan's ready phase completes.
+  /// The instant the server became ready. It is set once, when the lifespan's ready phase
+  /// completes.
   pub ready_at: OnceLock<Instant>,
+  /// Turned on once the listener is bound. Work that may run after the port opens waits for it.
+  port_open: watch::Sender<bool>,
 }
 
 impl RuntimeServices {
-  /// The runtime services over the checkout, the page templates, the agent environment and the stop request the boot
-  /// shares with its signal handler. The server is not ready yet.
+  /// The runtime services over the checkout, the page templates, the agent environment and the stop
+  /// request the boot shares with its signal handler. The server is not ready yet.
   pub fn new(
     repo_root: Arc<RepoRoot>,
     templating: Arc<Templating>,
     agent_base: Arc<AgentBaseEnvironment>,
     startup_stop: StartupStop,
   ) -> Self {
-    Self { repo_root, templating, startup_stop, agent_base, ready_at: OnceLock::new() }
+    let port_open = watch::channel(false).0;
+    Self { repo_root, templating, startup_stop, agent_base, ready_at: OnceLock::new(), port_open }
+  }
+
+  /// Records that the listener is bound. The boot calls it once, right after the ready instant is
+  /// set.
+  pub fn open_port(&self) {
+    self.port_open.send_replace(true);
+  }
+
+  /// Whether the listener is bound.
+  pub fn port_is_open(&self) -> bool {
+    *self.port_open.borrow()
+  }
+
+  /// Waits until the listener is bound and returns true, or returns false when a stop request
+  /// arrives first.
+  pub async fn wait_port_open(&self) -> bool {
+    let mut open = self.port_open.subscribe();
+    tokio::select! {
+      waited = open.wait_for(|open| *open) => waited.is_ok(),
+      () = self.startup_stop.cancelled() => false,
+    }
   }
 }

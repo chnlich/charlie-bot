@@ -163,25 +163,42 @@ post-finish completion traits are supplied by the execution and completion stage
 
 ## Startup recovery and shutdown
 
-`recovery::recovery_step`, registered as `task_recovery`, runs after the pre-recovery step. It re-attaches manager turns
-that are still alive, drains runs that exited while the server was down, and replays the follow-ups their crash window
-lost. A replayed run end decides its delivery pause again from the state at the boot, and sends no pending-trigger
-notice: that notice belongs to the live end of the run. `recovery::let_go_step`, registered as `task_execution`, runs
+`recovery::recovery_step`, registered as `task_recovery`, runs after the pre-recovery step. Before the port opens, its walk
+settles each node's state: it re-attaches manager turns that are still alive and drains runs that exited while the server
+was down. A replayed run end decides its delivery pause again from the state at the boot, and sends no pending-trigger
+notice: that notice belongs to the live end of the run.
+
+The launch steps wait for the port. The walk returns the nodes whose pass is still open and the report recipients that no
+pass covers. `recovery::launch::run` scans those recipients first, so the report checks read their seals, then runs the
+nodes as `task_tree_launches` after the port opens. Each node replays the follow-ups its crash window lost
+(`replay_followups`), delivers its pending close reports (`recover_pending_reports`), launches its pending inputs
+(`dispatch_pending`) and restarts its awaited held runs (`adopt_held_runs`). A live message for the same session may
+arrive first: each step consumes its work under the control lock or applies it under a stable id, so no input or report
+lands twice. The pass marker is written only after every launch ends, so a stop before then makes the next boot repeat
+the pass. The trigger walk runs after the port as its own step (`spawn_after_port`) and returns no error: a failed walk is
+logged as `trigger_walk_failed`, and the walk runs again every 60 s until one succeeds (`triggers/walk_retry.rs`).
+
+`recovery::let_go_step`, registered as `task_execution`, runs
 after services stop. It first cancels each run launch and waits for it to end: the run keeps no terminal fact, a started
 agent keeps running, and the next boot launches or re-attaches the run. A launch requested after this point starts no
 task. It then cancels the queue's consumers: a turn whose record is durable detaches, and an uncovered turn terminates.
 
 - `recovery::recovery_step`
+- `recovery::launch::run` (the post-port launch steps)
 - `recovery::reconcile_task_tree`
 - `recovery::reconcile_node`
-- `recovery::replay_followups` (private)
-- `recovery::replay_owes_review`
+- `recovery::replay::replay_followups` (private; re-exported as `recovery::replay_followups`)
+- `recovery::replay::replay_owes_review` (re-exported as `recovery::replay_owes_review`)
 - `recovery::closed_task_stop_request_id`
-- `recovery::resume_run` (private `resume_run_checked`, `enqueue_manager_resume`)
-- `recovery::repair_end_metadata`
+- `recovery::resume_run` (private `recovery::replay::resume_run_checked`, `recovery::replay::enqueue_manager_resume`)
+- `recovery::replay::repair_end_metadata`
 - `recovery::let_go_step`
 - `TaskExecutionAdapter::let_go_launches`
 - `recovery::start_end_landing_retry`, `retry_while_out_of_space`, `RUN_END_LANDING_RETRY_INTERVAL`
+
+The replay steps live in `recovery/replay.rs`, and the helpers that the node pass and the launches share live in
+`recovery/shared.rs`. `recovery/launch.rs` imports the names it uses and does not glob `recovery`, so the module graph
+has no cycle; `no_crate_has_a_module_cycle` in the structure tests enforces that.
 
 A manager turn that is alive enqueues a master resume through `MasterQueue::enqueue_master_resume`, and the follow is
 tracked and never awaited, so the boot pass does not wait on the queue. The resumed record carries no input ids. The
@@ -332,7 +349,7 @@ the validated checkout root held in typed startup state.
 - `cold_read::format_report`, `cold_read::ColdReadOutcome` (`ColdReadOutcome` has the `Answered` and `AllFailed` branches that `format_report` renders)
 - `cold_read::page_sha256`
 - `execution::TaskExecutionAdapter::after_cold_read_run` (`pub(crate)`)
-- `recovery::replay_followups` cold-read rows (private)
+- `recovery::replay::replay_followups` cold-read rows (private)
 - `text_length::weighted_length`
 - `routes::session_message`
 

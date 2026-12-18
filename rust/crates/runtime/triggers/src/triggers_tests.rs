@@ -13,7 +13,8 @@ impl TriggerManager {
     self
   }
 
-  /// The test builder with the held sessions turned on or off, at the given silence and reconnect limits.
+  /// The test builder with the held sessions turned on or off, at the given silence and reconnect
+  /// limits.
   fn with_held_session(mut self, enabled: bool, timing: held_session::HeldTiming) -> Self {
     self.held = self.held_for_tests(enabled, timing);
     self
@@ -32,8 +33,8 @@ mod watch_renewal_tests;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
@@ -138,8 +139,8 @@ fn tasks_over(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::task_runt
   charliebot_tasks::test_support::task_runtime_over(Arc::clone(features))
 }
 
-/// The dispatcher of the task objects built over `features`, with no executor: an admitted input queues and no run
-/// starts, so a fired trigger reads as delivered to the queue.
+/// The dispatcher of the task objects built over `features`, with no executor: an admitted input
+/// queues and no run starts, so a fired trigger reads as delivered to the queue.
 fn queueing_dispatch(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::dispatch::Dispatcher> {
   let dispatch = Arc::clone(&tasks_over(features).dispatch);
   dispatch.set_executor(None);
@@ -151,8 +152,8 @@ fn manager_over(features: &Arc<FeatureContext>) -> Arc<TriggerManager> {
   Arc::new(TriggerManager::new(Arc::clone(features), queueing_dispatch(features)))
 }
 
-/// The pending-trigger owner the task objects read through. The manager dispatches through those objects, so the server
-/// sets it after they are built; the test sets it the same way.
+/// The pending-trigger owner the task objects read through. The manager dispatches through those
+/// objects, so the server sets it after they are built; the test sets it the same way.
 struct LateCancel(std::sync::OnceLock<Arc<TriggerManager>>);
 
 impl PendingTriggerCancel for LateCancel {
@@ -259,8 +260,8 @@ fn fake_manager_with_squeue(
   Arc::new(fake_probe_manager(features, root, ssh_behavior, sacct_behavior, squeue_behavior, Duration::from_millis(2)))
 }
 
-/// A manager whose probe programs are the fake helper. The remote `sacct` and `squeue` of a probe find the same
-/// fakes by name on the helper's `PATH`, and the probes' interval is `interval`.
+/// A manager whose probe programs are the fake helper. The remote `sacct` and `squeue` of a probe
+/// find the same fakes by name on the helper's `PATH`, and the probes' interval is `interval`.
 fn fake_probe_manager(
   features: Arc<FeatureContext>,
   root: &Path,
@@ -292,7 +293,8 @@ fn fake_probe_manager(
   )
 }
 
-/// How many held sessions the fake ssh has started: each one runs the held script as a `sh -c` remote command.
+/// How many held sessions the fake ssh has started: each one runs the held script as a `sh -c`
+/// remote command.
 fn held_session_starts(root: &Path) -> usize {
   let log = root.join("fake-bin/fake-ssh.argv.jsonl");
   if !log.exists() {
@@ -394,7 +396,8 @@ fn exit_read_command_hands_the_remote_shell_the_same_path() {
   let dir = tempfile::tempdir().expect("temporary directory");
   for name in ["exit code.txt", "it's done", "quote\"d", "dollar$HOME", "semi;colon"] {
     let path = dir.path().join(name);
-    // The wrapper writes the exit file with `echo`, which ends in a newline. The content line ends there.
+    // The wrapper writes the exit file with `echo`, which ends in a newline. The content line ends
+    // there.
     std::fs::write(&path, format!("{name}-status\n")).expect("write exit file");
     let command = end_record::exit_read_command(path.to_str().expect("UTF-8 path")).expect("path has no NUL byte");
     let output = std::process::Command::new("sh").arg("-c").arg(&command).output().expect("sh runs");
@@ -523,8 +526,8 @@ async fn recovery_starts_only_pending_trigger_waiters() {
   manager.cancel_trigger(SESSION_ID, "synthetic-recovery-pending").await.expect("cancel recovered waiter");
 }
 
-/// The registration cap applies only when a trigger is registered. A trigger stored with a longer wait keeps its
-/// deadline and its waiter when the next boot recovers it.
+/// The registration cap applies only when a trigger is registered. A trigger stored with a longer
+/// wait keeps its deadline and its waiter when the next boot recovers it.
 #[tokio::test]
 #[ignore = "integration"]
 async fn recovery_keeps_a_wait_longer_than_the_registration_cap() {
@@ -544,8 +547,299 @@ async fn recovery_keeps_a_wait_longer_than_the_registration_cap() {
   manager.cancel_trigger(SESSION_ID, &registered.id).await.expect("cancel the recovered waiter");
 }
 
-/// The walk records the non-pending trigger files it read, and a later boot serves those rows instead of opening the
-/// files. A file rewritten after its row was written no longer matches the row, so the boot reads it and starts it.
+/// A trigger that a live create registered before the boot walk keeps its waiter when the walk
+/// reaches it. The walk starts nothing for it, so the trigger fires once.
+#[tokio::test]
+async fn a_boot_walk_keeps_the_waiter_a_live_create_registered() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  let trigger = pending_trigger("synthetic-claimed-first", SESSION_ID, near_future(3600), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save the trigger");
+  assert!(manager.start_task(trigger.clone(), false), "the live create registers the waiter first");
+  let registered = manager.tasks.lock().expect("trigger task map is not poisoned")[&trigger.id].id();
+
+  manager.recover_pending().await.expect("the boot walk");
+
+  let after = manager.tasks.lock().expect("trigger task map is not poisoned")[&trigger.id].id();
+  assert_eq!(after, registered, "the boot walk starts no second waiter for the trigger");
+  manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the waiter");
+}
+
+/// How many pending inputs of `session_id` a trigger delivered. Each delivery admits the trigger's
+/// id as the input id, which the admitted event keeps as its `id`.
+fn trigger_inputs(dispatch: &charliebot_tasks::dispatch::Dispatcher, session_id: &str, trigger_id: &str) -> usize {
+  dispatch
+    .pending_inputs(session_id)
+    .expect("read the pending inputs")
+    .iter()
+    .filter(|event| event.get("id").and_then(CompactValue::as_str) == Some(trigger_id))
+    .count()
+}
+
+/// Waits until the trigger's waiter has ended, which is when its wake has been delivered. The
+/// waiter's handle leaves the manager's map and is awaited, so the wait ends when the waiter does.
+/// A waiter that has not ended within 20 s fails with the trigger's status on disk. A waiter that
+/// already ended is not in the map, and the caller's assertions read what it delivered.
+async fn wait_for_wake(manager: &TriggerManager, session_id: &str, trigger_id: &str) {
+  let waiter = manager.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id);
+  let Some(waiter) = waiter else { return };
+  match timeout(Duration::from_secs(20), waiter).await {
+    Ok(joined) => joined.expect("the trigger's waiter does not panic"),
+    Err(_) => {
+      let status = match manager.load_trigger(session_id, trigger_id).await {
+        Ok(trigger) => format!("{:?}", trigger.status),
+        Err(error) => format!("unreadable ({error:#})"),
+      };
+      panic!("the wake did not land within 20 s: the waiter still runs, file status: {status}");
+    }
+  }
+}
+
+/// The launch executor a server installs, as the restart test needs it. A launch reserves a run for
+/// the batch it is handed, claims that batch under the control lock, and records the launch with
+/// this process as the run's pid, which is what the server's executor records once its process
+/// starts. A launch of a run that already has a pid does nothing. Each reservation's claimed input
+/// ids are kept, so a test counts the launches of each input.
+struct RecordingLaunch {
+  features: Arc<FeatureContext>,
+  dispatch: Weak<charliebot_tasks::dispatch::Dispatcher>,
+  /// Serializes the launches, so each reads the pending inputs that the earlier launches left.
+  gate: tokio::sync::Mutex<()>,
+  claims: StdMutex<Vec<String>>,
+}
+
+impl RecordingLaunch {
+  fn claimed(&self) -> Vec<String> {
+    self.claims.lock().expect("the claim record is not poisoned").clone()
+  }
+}
+
+impl charliebot_tasks::dispatch::DispatchExecutor for RecordingLaunch {
+  fn launch<'a>(
+    &'a self,
+    session_id: &'a str,
+    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    launch_run_id: Option<&'a str>,
+  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+    Box::pin(async move {
+      let _gate = self.gate.lock().await;
+      let dispatch = self.dispatch.upgrade().expect("the dispatcher outlives its executor");
+      let (run_id, batch) = match launch_run_id {
+        Some(run_id) => {
+          let run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+            charliebot_store::StoreError::new(format!("run {run_id} is not recorded for {session_id}"))
+          })?;
+          if run.pid.is_some() {
+            return Ok(None);
+          }
+          (run_id.to_string(), run.input_event_ids)
+        }
+        None => {
+          let guard = self.features.store.control_lock().await;
+          let Some(first) = dispatch.pending_inputs(session_id)?.first().cloned() else {
+            return Ok(None);
+          };
+          let first_id = first.get("id").and_then(CompactValue::as_str).expect("the input has an id");
+          let run_id = format!("recording-{first_id}");
+          self.features.store.register_run_locked(&guard, session_id, queued_run(session_id, &run_id), None).await?;
+          let batch = dispatch.claim_input_batch_locked(&guard, session_id, &run_id, None)?;
+          (run_id, batch)
+        }
+      };
+      let pid = std::process::id();
+      let pid_start = charliebot_core::proc_identity::read_pid_stat(pid)
+        .ok_or_else(|| charliebot_store::StoreError::new("this test process has no stat file"))?
+        .pid_start;
+      self.features.store.record_launch(session_id, &run_id, pid, &pid_start).await?;
+      self.claims.lock().expect("the claim record is not poisoned").extend(batch);
+      Ok(Some(run_id))
+    })
+  }
+}
+
+/// A queued manager run with no inputs yet, for a launch to claim a batch into.
+fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
+  RunRecord {
+    id: run_id.to_string(),
+    session_id: session_id.to_string(),
+    kind: RunKind::ManagerTurn,
+    input_event_ids: Vec::new(),
+    task_spec_hash: None,
+    task_spec_ref: None,
+    prompt_snapshot_ref: None,
+    retry_of_run_id: None,
+    review_of_run_id: None,
+    backend: Some("synthetic".to_string()),
+    model: None,
+    native_session_id: None,
+    pid: None,
+    pid_start: None,
+    started_at: None,
+    ended_at: None,
+    exit_code: None,
+    error: None,
+    repo_path: None,
+    base_branch: None,
+    branch_name: None,
+    worktree_path: None,
+    work_commits: None,
+    review_start_sha: None,
+    force_push_start_sha: None,
+    sequence_ref: None,
+    raw_log_ref: None,
+    events_ref: None,
+    result_ref: None,
+    claimed_at: None,
+    held_since: None,
+  }
+}
+
+/// A dispatcher over `features` that launches through a [`RecordingLaunch`], and the recorder it
+/// installs.
+fn recording_dispatch(
+  features: &Arc<FeatureContext>,
+) -> (Arc<charliebot_tasks::dispatch::Dispatcher>, Arc<RecordingLaunch>) {
+  let dispatch = Arc::clone(&tasks_over(features).dispatch);
+  let recorder = Arc::new(RecordingLaunch {
+    features: Arc::clone(features),
+    dispatch: Arc::downgrade(&dispatch),
+    gate: tokio::sync::Mutex::new(()),
+    claims: StdMutex::new(Vec::new()),
+  });
+  dispatch.set_executor(Some(recorder.clone()));
+  (dispatch, recorder)
+}
+
+/// A restart that finds a pending dispatch, a pending report and a due trigger does each of the
+/// three once. The first boot fires the trigger and delivers the report. A second boot over the
+/// same home, with the first boot's waiter ended, delivers neither again and leaves each queued
+/// input once.
+#[tokio::test]
+async fn a_restart_delivers_a_pending_report_and_a_due_trigger_once() {
+  let (home, features) = feature_context();
+  let parent = "restart-parent";
+  let queue = "restart-queue";
+  add_task_node(&features, parent).await;
+  add_task_node(&features, queue).await;
+  let child = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "restart-child".to_string(),
+        task_parent_id: Some(parent.to_string()),
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic restart child".to_string()),
+        backend: Some("synthetic".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .expect("create the report child");
+  let guard = features.store.control_lock().await;
+  features
+    .store
+    .append_control_fact(
+      &guard,
+      &child.id,
+      json!({
+        "id": "restart-close",
+        "type": "task_closed",
+        "outcome": "completed",
+        "report_to": parent,
+        "summary": "synthetic completed work",
+      }),
+    )
+    .await
+    .expect("close the report child");
+  features
+    .store
+    .append_control_fact(&guard, parent, json!({"type": "task_closed", "outcome": "completed"}))
+    .await
+    .expect("close the parent");
+  drop(guard);
+  let follow_up = queueing_dispatch(&features)
+    .admit_input(queue, event_types::USER, "a pending follow-up", "user", json!({}))
+    .await
+    .expect("queue the pending follow-up");
+  let follow_up_id = follow_up.get("id").and_then(CompactValue::as_str).expect("the follow-up has an id").to_string();
+  let trigger = pending_trigger("synthetic-restart-due", queue, near_future(0), Vec::new());
+  let (dispatch, first_launches) = recording_dispatch(&features);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features), Arc::clone(&dispatch)));
+  manager.save_trigger(&trigger).await.expect("save the due trigger");
+
+  // The first boot's launch steps, in their order: the trigger walk, the report walk, then the
+  // queue's pending dispatch.
+  manager.recover_pending().await.expect("the first boot's trigger walk");
+  let delivered = dispatch.recover_pending_reports(&child.id).await.expect("the first boot's report walk");
+  assert_eq!(delivered.len(), 1, "the first boot delivers the report");
+  let report_id = delivered[0].get("id").and_then(CompactValue::as_str).expect("the report has an id").to_string();
+  dispatch.dispatch_pending(queue).await.expect("the first boot's dispatch of the queue");
+  wait_for_wake(&manager, queue, &trigger.id).await;
+  drop(manager);
+  drop(dispatch);
+
+  let restarted = charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+  let (dispatch, second_launches) = recording_dispatch(&restarted);
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&restarted), Arc::clone(&dispatch)));
+  manager.recover_pending().await.expect("the second boot's trigger walk");
+  assert!(
+    !manager.tasks.lock().expect("trigger task map is not poisoned").contains_key(&trigger.id),
+    "a fired trigger starts no second waiter after the restart"
+  );
+  let redelivered = dispatch.recover_pending_reports(&child.id).await.expect("the second boot's report walk");
+  assert!(redelivered.is_empty(), "the second boot delivers no report again");
+  dispatch.dispatch_pending(queue).await.expect("the second boot's dispatch of the queue");
+  let reports = restarted
+    .store
+    .load_all_facts_view_sync(parent)
+    .expect("read the parent's facts")
+    .iter()
+    .filter(|event| event.get("id").and_then(CompactValue::as_str) == Some(report_id.as_str()))
+    .count();
+  assert_eq!(reports, 1, "the parent keeps one durable report");
+  assert!(second_launches.claimed().is_empty(), "the second boot launches no input the first boot launched");
+  // An input is either claimed by a launch or still queued: the first run holds its process, so a
+  // later input waits queued for that run's mid-turn delivery. Each input is one of the two, once.
+  let claimed = [first_launches.claimed(), second_launches.claimed()].concat();
+  let queued = dispatch.pending_inputs(queue).expect("read the pending inputs");
+  for input_id in [follow_up_id.as_str(), trigger.id.as_str()] {
+    let launches = claimed.iter().filter(|claimed_id| claimed_id.as_str() == input_id).count();
+    let waiting =
+      queued.iter().filter(|event| event.get("id").and_then(CompactValue::as_str) == Some(input_id)).count();
+    assert_eq!(launches + waiting, 1, "input {input_id} is launched or queued once across the restart");
+  }
+}
+
+/// A user message that reaches a due trigger's session before the boot walk queues ahead of the
+/// wake, and the walk queues the wake once and changes neither input.
+#[tokio::test]
+async fn a_user_message_before_the_boot_walk_keeps_each_queued_input_once() {
+  let (_home, features) = feature_context();
+  let queue = "message-first-queue";
+  add_task_node(&features, queue).await;
+  let dispatch = queueing_dispatch(&features);
+  let manager = manager_over(&features);
+  let trigger = pending_trigger("synthetic-message-first", queue, near_future(0), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save the due trigger");
+  dispatch
+    .admit_input(queue, event_types::USER, "a message that arrives first", "user", json!({}))
+    .await
+    .expect("admit the user message");
+
+  manager.recover_pending().await.expect("the boot walk");
+
+  wait_for_wake(&manager, queue, &trigger.id).await;
+  assert_eq!(dispatch.pending_inputs(queue).expect("read the pending inputs").len(), 2);
+  assert_eq!(trigger_inputs(&dispatch, queue, &trigger.id), 1, "the wake is queued once");
+}
+
+/// The walk records the non-pending trigger files it read, and a later boot serves those rows
+/// instead of opening the files. A file rewritten after its row was written no longer matches the
+/// row, so the boot reads it and starts it.
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_trigger_index_serves_a_file_status_until_the_file_is_rewritten() {
@@ -570,7 +864,8 @@ async fn the_trigger_index_serves_a_file_status_until_the_file_is_rewritten() {
     "a served file starts nothing"
   );
 
-  // The status changes to pending by replacing the file, so the row no longer matches and the fit is read.
+  // The status changes to pending by replacing the file, so the row no longer matches and the fit
+  // is read.
   let mut pending = filed.clone();
   pending.status = TriggerStatus::Pending;
   pending.fire_at = near_future(3600);
@@ -816,7 +1111,8 @@ async fn local_pid_that_is_a_launcher_wrapper_is_refused_before_it_is_saved() {
 
   let (_home, features) = feature_context();
   let manager = manager_over(&features);
-  // Made a process-group leader, `setsid` forks its job and waits for it, so the pid keeps the `setsid` command name.
+  // Made a process-group leader, `setsid` forks its job and waits for it, so the pid keeps the
+  // `setsid` command name.
   let mut child = std::process::Command::new("setsid")
     .args(["-w", "sh", "-c", "read -r release"])
     .process_group(0)
@@ -839,7 +1135,8 @@ async fn local_pid_that_is_a_launcher_wrapper_is_refused_before_it_is_saved() {
 async fn live_local_pids_of_each_launch_shape_are_accepted() {
   let (_home, features) = feature_context();
   let manager = manager_over(&features);
-  // `nohup` execs its job after the spawn returns, so the pid is watched once it reads the job's command name.
+  // `nohup` execs its job after the spawn returns, so the pid is watched once it reads the job's
+  // command name.
   let mut launches = Vec::new();
   for (program, args, settled_name) in [
     ("sleep", vec!["600"], "sleep"),
@@ -893,7 +1190,8 @@ async fn live_sh_held_wrapper_pid_is_accepted() {
   child.wait().expect("reap the held shell");
 }
 
-/// Runs one probe command through the local shell, as the remote shell would, and returns its stdout.
+/// Runs one probe command through the local shell, as the remote shell would, and returns its
+/// stdout.
 fn run_probe_shell(command: &str) -> String {
   let output = std::process::Command::new("sh").arg("-c").arg(command).output().expect("sh runs the probe");
   String::from_utf8_lossy(&output.stdout).into_owned()
@@ -1068,7 +1366,8 @@ fn spawn_sleeper() -> std::process::Child {
   std::process::Command::new("sleep").arg("600").spawn().expect("spawn a live sleeper")
 }
 
-/// The kill and reap of a sleeper. A reaped pid stops answering `kill -0`, as a finished remote job does.
+/// The kill and reap of a sleeper. A reaped pid stops answering `kill -0`, as a finished remote job
+/// does.
 fn end_sleeper(mut child: std::process::Child) {
   child.kill().expect("kill the sleeper");
   child.wait().expect("reap the sleeper");
@@ -1189,7 +1488,8 @@ async fn silent_held_session_is_killed_and_reconnects() {
   let child = spawn_sleeper();
   let pid = i64::from(child.id());
   let watch = manager.held.watch("synthetic-held-silence", vec![held_pid(pid)]);
-  // The script prints its first heartbeat and then stays quiet for thirty seconds, so each session goes silent.
+  // The script prints its first heartbeat and then stays quiet for thirty seconds, so each session
+  // goes silent.
   wait_until(|| held_session_starts(home.path()) >= 3, "reconnects after silence").await;
   drop(watch);
   end_sleeper(child);
@@ -1212,8 +1512,8 @@ async fn reopened_session_reports_an_end_inside_the_gap() {
   let alive_pid = i64::from(alive.id());
   let first = manager.held.watch("synthetic-held-first", vec![held_pid(alive_pid)]);
   wait_until(|| held_session_starts(home.path()) >= 1, "the first held session").await;
-  // The second wait names a pid that ended before it registered. Only the reopened session's first pass can
-  // report it, because the interval probe is an hour away.
+  // The second wait names a pid that ended before it registered. Only the reopened session's first
+  // pass can report it, because the interval probe is an hour away.
   let gone = spawn_sleeper();
   let gone_pid = i64::from(gone.id());
   end_sleeper(gone);
@@ -1248,9 +1548,9 @@ async fn a_watch_that_names_a_reported_pid_reopens_the_session() {
   end_sleeper(gone);
   let end = timeout(Duration::from_secs(20), first.recv()).await.expect("the first watch reports the end");
   assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid: gone_pid });
-  // A second wait names the pid the running script already reported. Only a reopened session can report it again,
-  // because the running script dropped the pid from its watch set. Reusing it leaves this wait to the interval
-  // probe, an hour away.
+  // A second wait names the pid the running script already reported. Only a reopened session can
+  // report it again, because the running script dropped the pid from its watch set. Reusing it
+  // leaves this wait to the interval probe, an hour away.
   let mut second = manager.held.watch("synthetic-held-late", vec![held_pid(gone_pid)]);
   let end = timeout(Duration::from_secs(20), second.recv()).await.expect("the reopened session reports the end");
   assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid: gone_pid });
@@ -1280,8 +1580,9 @@ async fn a_resubscribed_pid_is_reported_again() {
   end_sleeper(child);
   let end = timeout(Duration::from_secs(20), watch.recv()).await.expect("the first end");
   assert_eq!(end, HeldEnd::Pid { host: "synthetic-host".to_string(), pid });
-  // A readback that still finds the pid alive takes the target back, and the reopened session reports it again.
-  // Without the call the watch keeps no target and only the interval probe would see a later end.
+  // A readback that still finds the pid alive takes the target back, and the reopened session
+  // reports it again. Without the call the watch keeps no target and only the interval probe would
+  // see a later end.
   let starts = held_session_starts(home.path());
   watch.resubscribe(held_pid(pid));
   let end = timeout(Duration::from_secs(20), watch.recv()).await.expect("the reopened session reports the pid");
@@ -1604,7 +1905,8 @@ async fn a_held_job_ends_a_multi_host_slurm_wait() {
 
 #[test]
 fn slurm_probe_reads_rows_and_reasons() {
-  // The remote probe leads with an epoch line and a zone line. The zone reads like a signed integer.
+  // The remote probe leads with an epoch line and a zone line. The zone reads like a signed
+  // integer.
   let stdout = "1794574841.298676920\n-0800\n1|PENDING|0:0|Unknown\n2|RUNNING|0:0|\n@@charliebot-squeue@@\n\
                   1|PENDING|JobHeldUser\n@@charliebot-squeue-exit 0@@\n";
   let probe = read_slurm_probe(stdout).expect("the probe parses");
@@ -1956,7 +2258,8 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
 
   let cancelled = manager.load_trigger(&worker.id, &worker_trigger.id).await.expect("read worker trigger");
   assert_eq!(cancelled.status, TriggerStatus::Cancelled);
-  // The fire of the trigger as it stood before the cancel finds no pending record, so it resumes nothing.
+  // The fire of the trigger as it stood before the cancel finds no pending record, so it resumes
+  // nothing.
   let stale_fire = pending_trigger(&worker_trigger.id, &worker.id, near_future(0), Vec::new());
   manager.wait_and_fire(stale_fire, false).await.expect("a fire after the cancel returns");
   assert_eq!(manager.load_trigger(&worker.id, &worker_trigger.id).await.expect("read worker trigger"), cancelled);
@@ -1998,9 +2301,9 @@ async fn schedule_route_maps_the_pending_limit_to_422() {
   );
 }
 
-/// One `--cmd` watch registered and fired, its command having left `exit_code` in its exit file. Its pid is gone, so
-/// the wake reads the exit file at once. The returned pair is the fired record and the wake text admitted to the
-/// session.
+/// One `--cmd` watch registered and fired, its command having left `exit_code` in its exit file.
+/// Its pid is gone, so the wake reads the exit file at once. The returned pair is the fired record
+/// and the wake text admitted to the session.
 async fn fire_cmd_watch(exit_code: &str, trigger_id: &str) -> (PendingTrigger, String) {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
@@ -2188,7 +2491,8 @@ async fn assert_validation_detail(response: Response, expected: &[(&str, Value)]
 async fn schedule_route_reports_the_first_field_error_in_field_order() {
   let (_home, features) = feature_context();
   let manager = manager_over(&features);
-  // serde stops at the first failing key of the body, so the message error is the only one reported.
+  // serde stops at the first failing key of the body, so the message error is the only one
+  // reported.
   let response = send(
     &routes(&manager),
     Method::POST,
@@ -2309,7 +2613,8 @@ async fn cancel_route_returns_not_found_and_success_answers() {
   );
 }
 
-/// A cancel request with an optional bearer credential, as the CLI sends it under a run and the operator without one.
+/// A cancel request with an optional bearer credential, as the CLI sends it under a run and the
+/// operator without one.
 async fn post_cancel(router: &Router, path: &str, bearer: Option<&str>) -> Response {
   let mut request = Request::builder().method(Method::POST).uri(path);
   if let Some(token) = bearer {
@@ -2430,12 +2735,14 @@ async fn cancel_route_refuses_an_agent_for_another_sessions_trigger() {
   assert_eq!(post_cancel(&router, &own_path, Some(&token)).await.status(), StatusCode::OK);
   let cancelled = manager.load_trigger(SESSION_ID, &own.id).await.expect("read own trigger");
   assert_eq!(cancelled.status, TriggerStatus::Cancelled);
-  // The fire of the trigger as it stood before the cancel finds no pending record, so it wakes nothing.
+  // The fire of the trigger as it stood before the cancel finds no pending record, so it wakes
+  // nothing.
   let stale_fire = pending_trigger(&own.id, SESSION_ID, near_future(0), Vec::new());
   manager.wait_and_fire(stale_fire, false).await.expect("a fire after the cancel returns");
   assert_eq!(manager.load_trigger(SESSION_ID, &own.id).await.expect("read own trigger"), cancelled);
 
-  // The operator caller carries no run token, and it still cancels a pending trigger of any session.
+  // The operator caller carries no run token, and it still cancels a pending trigger of any
+  // session.
   assert_eq!(post_cancel(&router, &other_path, None).await.status(), StatusCode::OK);
   assert_eq!(
     manager.load_trigger(OTHER_SESSION_ID, &other.id).await.expect("read other trigger").status,
@@ -2615,7 +2922,8 @@ fn pid_probe_read_takes_the_date_and_end_lines_between_it_and_the_verdict() {
   let read = end_record::pid_probe_read("ALIVE\n");
   assert_eq!(read.now_ns, None, "a probe without the read prefix states no clock");
   assert_eq!(read.end_ns, None);
-  // A DEAD probe whose verdict failed prints the shell's kill error between the date line and the verdict.
+  // A DEAD probe whose verdict failed prints the shell's kill error between the date line and the
+  // verdict.
   let read = end_record::pid_probe_read("1700000100.0\nbash: kill: (41) - No such process\nDEAD\n");
   assert_eq!(read.now_ns, Some(1_700_000_100_000_000_000));
   assert_eq!(read.end_ns, None);
@@ -2734,7 +3042,8 @@ fn fire_log_lags_from_the_fire_moment_for_every_end_source() {
     }],
   );
   let created = trigger.created_at.into_inner();
-  // The job ended 4 s after registration, the server learned it 8 s later, and the wake fired 38 s after that.
+  // The job ended 4 s after registration, the server learned it 8 s later, and the wake fired 38 s
+  // after that.
   let seen_gone_at = created + time::Duration::seconds(12);
   let fired_at = UtcDateTime::from(created + time::Duration::seconds(50));
   for source in [EndSource::SacctEnd, EndSource::ExitFileMtime, EndSource::EndRecorder] {
@@ -2779,7 +3088,8 @@ fn fire_log_counts_a_wait_registered_after_the_end_from_the_registration() {
 
 // ---- End-time readback: scripted ssh sequences ----
 
-/// The fixed end instant a scripted sequence writes, far before any test's creation time, as one epoch.ns line.
+/// The fixed end instant a scripted sequence writes, far before any test's creation time, as one
+/// epoch.ns line.
 const SCRIPTED_END_NS: i128 = 1_700_000_060_500_000_000;
 
 /// The same instant as the epoch.ns line the recorder writes.
@@ -2841,8 +3151,9 @@ async fn wait_until_fired(manager: &Arc<TriggerManager>, trigger_id: &str) -> Pe
   panic!("trigger {trigger_id} never fired");
 }
 
-/// The wait until the capture holds one trigger's `trigger_fired` line. `stamp_fired` writes the Fired record before
-/// it emits that line, so a test that read the capture the moment the record turned Fired could still miss it.
+/// The wait until the capture holds one trigger's `trigger_fired` line. `stamp_fired` writes the
+/// Fired record before it emits that line, so a test that read the capture the moment the record
+/// turned Fired could still miss it.
 async fn wait_for_fire_line(log: &LogCapture, trigger_id: &str) {
   for _ in 0..500 {
     if log.text().lines().any(|line| line.contains("trigger_fired") && line.contains(trigger_id)) {
@@ -2853,8 +3164,8 @@ async fn wait_for_fire_line(log: &LogCapture, trigger_id: &str) {
   panic!("the trigger_fired line for {trigger_id} never appeared; captured:\n{}", log.text());
 }
 
-/// A scripted pid-only wake, end to end. The verify ssh starts the end recorder, the probes wake on the
-/// ALIVE→DEAD transition, and the DEAD probe reads the end file back in the same ssh.
+/// A scripted pid-only wake, end to end. The verify ssh starts the end recorder, the probes wake on
+/// the ALIVE→DEAD transition, and the DEAD probe reads the end file back in the same ssh.
 #[tokio::test]
 #[ignore = "integration"]
 async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
@@ -2892,7 +3203,8 @@ async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
   let fired = wait_until_fired(&manager, &trigger.id).await;
   assert_eq!(fired.fire_reason.as_deref(), Some("completed"), "the wait that wakes today still wakes");
 
-  // ssh processes per wake: the same 3 the before build starts (1 verify + 2 probe rounds), each logged once.
+  // ssh processes per wake: the same 3 the before build starts (1 verify + 2 probe rounds), each
+  // logged once.
   assert_eq!(fake_calls(home.path(), "fake-ssh"), 3);
   let started_lines = log_line_count(&log.text(), "remote_ssh_started");
   assert_eq!(started_lines, 3, "{}", log.text());
@@ -2905,7 +3217,8 @@ async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
   assert_eq!(purposes, ["verify", "probe", "probe"], "{}", log.text());
   assert_eq!(fake_argv(home.path(), "fake-ssh").len(), 3, "every logged start names one ssh process");
 
-  // The recorder rode the verify ssh, and the end readback rode the DEAD probe: no extra ssh per wake.
+  // The recorder rode the verify ssh, and the end readback rode the DEAD probe: no extra ssh per
+  // wake.
   let argv = fake_argv(home.path(), "fake-ssh");
   let verify_command = argv[0].last().expect("the remote command");
   assert!(verify_command.contains(&format!("watch-{}/41.end", trigger.id)), "{verify_command}");
@@ -2920,7 +3233,8 @@ async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
     "{dead_command}"
   );
 
-  // The trigger_fired line carries the new fields, and the end converts by the offset it measured in the same ssh.
+  // The trigger_fired line carries the new fields, and the end converts by the offset it measured
+  // in the same ssh.
   wait_for_fire_line(&log, &trigger.id).await;
   let text = log.text();
   let fired_lines: Vec<&str> =
@@ -2948,7 +3262,8 @@ async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
   assert!(wait_s > 0.0, "{line}");
 }
 
-/// The same scripted wake after boot recovery: the waiter the recovery started logs `recovered=true`.
+/// The same scripted wake after boot recovery: the waiter the recovery started logs
+/// `recovered=true`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_recovered_remote_wake_logs_recovered_true() {
@@ -2986,8 +3301,8 @@ async fn a_recovered_remote_wake_logs_recovered_true() {
   assert!(line.contains("end_source=end_recorder"), "{line}");
 }
 
-/// A scripted remote slurm wake: the sacct readback ssh that answers the terminal state also carries the clock
-/// and zone lines the `End` conversion reads.
+/// A scripted remote slurm wake: the sacct readback ssh that answers the terminal state also
+/// carries the clock and zone lines the `End` conversion reads.
 #[tokio::test]
 #[ignore = "integration"]
 async fn scripted_remote_slurm_wake_reads_the_sacct_end() {
@@ -3021,7 +3336,8 @@ async fn scripted_remote_slurm_wake_reads_the_sacct_end() {
   assert_eq!(end.end_at.expect("the end converts").unix_timestamp_nanos(), expected_utc - offset_ms * 1_000_000);
 }
 
-/// A scripted `--cmd` wake: the exit read it pays anyway also reads the file's mtime as the end instant.
+/// A scripted `--cmd` wake: the exit read it pays anyway also reads the file's mtime as the end
+/// instant.
 #[tokio::test]
 #[ignore = "integration"]
 async fn scripted_remote_cmd_wake_reads_the_exit_file_mtime() {
@@ -3065,8 +3381,8 @@ async fn scripted_remote_cmd_wake_reads_the_exit_file_mtime() {
   assert_eq!(purposes, ["probe", "probe", "readback"], "{}", log.text());
 }
 
-/// A scripted pid-only wake whose recorder left no end file: the fire is untouched and the warning names the
-/// trigger, and the line reads `end_source=none` without the end-derived fields.
+/// A scripted pid-only wake whose recorder left no end file: the fire is untouched and the warning
+/// names the trigger, and the line reads `end_source=none` without the end-derived fields.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_dead_probe_without_an_end_file_warns_and_fires_without_end_fields() {

@@ -1,15 +1,16 @@
+use super::replay::{replay_followups_with_records, replay_review_facts_until, resume_spawn_callback};
+use super::shared::SLOW_RECOVERY_STEP_MS;
 use super::*;
 use crate::review_supersession::review_superseded;
 use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
+use anyhow::anyhow;
+use charliebot_core::parallel_walk;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::midturn_delivery::{
-  DeliveryState, EncodedInput, MidturnCodec, Observed, bind_process, release_run,
-};
 use charliebot_store::layout;
-use charliebot_store::metadata::TaskSpec;
+use charliebot_store::metadata::{TaskProfile, TaskSpec};
 use charliebot_store::run_records::{self, RunOutcome, RunOutcomeKind, SequenceRef};
-use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
+use charliebot_store::{CreateTask, HistoryWork, Store, TaskCaller};
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::sync::atomic::Ordering;
@@ -253,8 +254,8 @@ async fn a_retry_waits_for_its_triggering_run_to_leave_the_launch_set() {
   assert!(!driven.load(std::sync::atomic::Ordering::Acquire));
 }
 
-/// A fresh synthetic home whose startup state holds the task execution runtime, as the startup step builds it.
-/// The task objects over an empty home, as the server's wiring builds them.
+/// A fresh synthetic home whose startup state holds the task execution runtime, as the startup step
+/// builds it. The task objects over an empty home, as the server's wiring builds them.
 async fn startup_features() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary directory exists");
   std::fs::write(
@@ -269,7 +270,8 @@ async fn startup_features() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   (home, tasks)
 }
 
-/// Creates an open task holding one queued run of `sequence_kind`, which no controller launches or claims.
+/// Creates an open task holding one queued run of `sequence_kind`, which no controller launches or
+/// claims.
 async fn queue_sequence_run(features: &Arc<FeatureContext>, sequence_kind: &str, run_kind: RunKind) -> String {
   let store = &features.store;
   let task = store
@@ -303,8 +305,13 @@ async fn node_pass(tasks: &TaskRuntime, session_id: &str) -> anyhow::Result<()> 
   reconcile_node(&tasks.features, &tasks.adapter, session_id, &mut PassCounters::default(), None).await
 }
 
-/// Create an open synthetic worker under `parent_id`.
-async fn synthetic_worker_child(features: &Arc<FeatureContext>, parent_id: &str, request_id: &str) -> String {
+/// Create an open synthetic worker of `task_type` under `parent_id`.
+async fn synthetic_worker_child(
+  features: &Arc<FeatureContext>,
+  parent_id: &str,
+  request_id: &str,
+  task_type: TaskType,
+) -> String {
   features
     .store
     .create_task(
@@ -315,7 +322,7 @@ async fn synthetic_worker_child(features: &Arc<FeatureContext>, parent_id: &str,
         task: Some(TaskSpec {
           goal: "synthetic implementation".to_string(),
           repo_path: Some("/synthetic/repo".to_string()),
-          task_type: Some(TaskType::Implement),
+          task_type: Some(task_type),
           ..TaskSpec::default()
         }),
         name: Some(request_id.to_string()),
@@ -331,8 +338,8 @@ async fn synthetic_worker_child(features: &Arc<FeatureContext>, parent_id: &str,
     .id
 }
 
-/// Seal the log's facts while the event cache is cold, then drop the cache, as a recovery eviction does. The first
-/// eviction clears a cache that the test's own appends and deliveries warmed.
+/// Seal the log's facts while the event cache is cold, then drop the cache, as a recovery eviction
+/// does. The first eviction clears a cache that the test's own appends and deliveries warmed.
 fn seal_and_evict(features: &Arc<FeatureContext>, session_id: &str) {
   features.store.evict_recovery_history(session_id);
   let scan = features.store.scan_live_facts(session_id).unwrap().expect("the history scan completes");
@@ -340,9 +347,10 @@ fn seal_and_evict(features: &Arc<FeatureContext>, session_id: &str) {
   features.store.evict_recovery_history(session_id);
 }
 
-/// Append `line`, one complete log line, to the chat log of `session_id` as a writer outside the store does. The
-/// store's own append encodes the line through the test profile's unoptimized serializer, about 80 ms per 4 MiB event.
-/// The session's cache is dropped first, so the next read takes the line from the file.
+/// Append `line`, one complete log line, to the chat log of `session_id` as a writer outside the
+/// store does. The store's own append encodes the line through the test profile's unoptimized
+/// serializer, about 80 ms per 4 MiB event. The session's cache is dropped first, so the next read
+/// takes the line from the file.
 fn append_raw_chat_line(store: &charliebot_store::Store, session_id: &str, line: &str) {
   store.evict_recovery_history(session_id);
   let mut log = std::fs::OpenOptions::new()
@@ -517,7 +525,7 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     )
     .await
     .expect("the synthetic parent is created");
-  let child_id = synthetic_worker_child(features, &parent.id, "recovery-large-child").await;
+  let child_id = synthetic_worker_child(features, &parent.id, "recovery-large-child", TaskType::Implement).await;
   let parent_history = "x".repeat(4 * 1024 * 1024);
   let history_line = format!(
     "{{\"id\":\"large-parent-history\",\"type\":\"assistant\",\"timestamp\":\"2026-12-15T08:00:00Z\",\"content\":\"{parent_history}\"}}\n"
@@ -596,7 +604,8 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
   assert_eq!(reports, [delivered], "the report already delivered before recovery remains the only report");
 }
 
-/// Measure the old whole-history report check against the indexed recovery walk on a 700 MB parent log and 20 children.
+/// Measure the old whole-history report check against the indexed recovery walk on a 700 MB parent
+/// log and 20 children.
 #[tokio::test]
 #[ignore = "integration"]
 async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_parent() {
@@ -622,7 +631,8 @@ async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_paren
     .expect("the benchmark parent is created");
   store.evict_recovery_history(&parent.id);
   let path = store.chat_events_path(&parent.id);
-  // About 1 KB per event, as a chat log holds them: a whole read parses every event, so its cost follows the count.
+  // About 1 KB per event, as a chat log holds them: a whole read parses every event, so its cost
+  // follows the count.
   let file = std::fs::OpenOptions::new().append(true).open(&path).expect("the parent log opens");
   let mut log = std::io::BufWriter::new(file);
   let content = "x".repeat(1000);
@@ -642,7 +652,13 @@ async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_paren
 
   let mut children = Vec::with_capacity(20);
   for index in 0..20 {
-    let child_id = synthetic_worker_child(features, &parent.id, &format!("recovery-benchmark-child-{index:02}")).await;
+    let child_id = synthetic_worker_child(
+      features,
+      &parent.id,
+      &format!("recovery-benchmark-child-{index:02}"),
+      TaskType::Implement,
+    )
+    .await;
     let guard = store.control_lock().await;
     store
       .append_control_fact(
@@ -754,7 +770,8 @@ async fn a_walk_batch_keeps_each_result_in_order_and_ends_at_a_stop() {
     assert_eq!(sequential, index % 7 != 0 && index % 11 != 0, "candidate {index}");
   }
 
-  // A worker checks the stop before each item it takes, so a stop ends the batch with the later items unread.
+  // A worker checks the stop before each item it takes, so a stop ends the batch with the later
+  // items unread.
   let taken = std::sync::atomic::AtomicUsize::new(0);
   let stopped = parallel_walk::map_until(&candidates, &|| stop.is_cancelled(), |_| {
     taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -785,8 +802,8 @@ async fn startup_stop_cancels_one_in_flight_node_before_completion() {
   assert_eq!(completed.load(Ordering::SeqCst), 0, "the cancelled node pass never completes");
 }
 
-/// The boot pass folds a node that needs no work from its fact scan: it loads no event log and keeps none, so a later
-/// fact read answers from the seal and the first content read loads the log.
+/// The boot pass folds a node that needs no work from its fact scan: it loads no event log and
+/// keeps none, so a later fact read answers from the seal and the first content read loads the log.
 #[tokio::test]
 #[ignore = "integration"]
 async fn boot_recovery_folds_a_quiet_node_from_its_fact_scan_and_keeps_no_event_list() {
@@ -844,8 +861,8 @@ impl charliebot_core::test_support::EventSink for RenderedLines {
   }
 }
 
-/// The `run_id` of every captured line that renders `event` from `module`, the emitting module the rendered line's
-/// source location carries.
+/// The `run_id` of every captured line that renders `event` from `module`, the emitting module the
+/// rendered line's source location carries.
 fn captured_run_ids(lines: &std::sync::Mutex<Vec<String>>, event: &str, module: &str) -> Vec<String> {
   lines
     .lock()
@@ -858,10 +875,11 @@ fn captured_run_ids(lines: &std::sync::Mutex<Vec<String>>, event: &str, module: 
     .collect()
 }
 
-/// A run that ended before the last completed pass started was followed up by that pass, so the boot replay serves it
-/// without re-running the delivery. The session's newest run keeps its full follow-up: it is the one run a close
-/// request that arrived later acts on. A served run still counts as a follow-up and still logs the line the delivery
-/// logs, so the walk's counters and log items are a full replay's.
+/// A run that ended before the last completed pass started was followed up by that pass, so the
+/// boot replay serves it without re-running the delivery. The session's newest run keeps its full
+/// follow-up: it is the one run a close request that arrived later acts on. A served run still
+/// counts as a follow-up and still logs the line the delivery logs, so the walk's counters and log
+/// items are a full replay's.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
@@ -882,7 +900,7 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
     .await
     .expect("the served replay completes");
   assert_eq!(
-    captured_run_ids(&lines, "worker_delivery_awaits_review", "tasks/recovery.rs"),
+    captured_run_ids(&lines, "worker_delivery_awaits_review", "tasks/recovery/replay.rs"),
     [run_records[0].id.clone()],
     "the older run's delivery line comes from the serving branch"
   );
@@ -907,8 +925,9 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
   );
 }
 
-/// A run whose follow-up could still land something keeps its full replay. An open task's worker run can close the
-/// task, so it is never served. A manager turn a later run supersedes cannot act, so an open task serves it too.
+/// A run whose follow-up could still land something keeps its full replay. An open task's worker
+/// run can close the task, so it is never served. A manager turn a later run supersedes cannot act,
+/// so an open task serves it too.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
@@ -949,8 +968,8 @@ async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
   assert_eq!(manager_replay.replay_served, 1, "the superseded manager turn comes from the serving branch");
 }
 
-/// A node pass at the slow threshold logs each step it ran in run order, a repeated step once, and the whole-log
-/// reads the store made while it ran. A faster pass logs nothing.
+/// A node pass at the slow threshold logs each step it ran in run order, a repeated step once, and
+/// the whole-log reads the store made while it ran. A faster pass logs nothing.
 #[tokio::test]
 async fn a_slow_node_pass_logs_its_steps_and_whole_log_reads() {
   let (_home, tasks) = startup_features().await;
@@ -1046,9 +1065,10 @@ async fn a_queued_run_of_an_unknown_sequence_kind_lands_an_interrupted_finish() 
   assert_eq!(outcome, Some(RunOutcomeKind::Interrupted));
 }
 
-/// A queued run on a node whose newest `task_closed` fact repeats an earlier event id. The fold skips a repeated id,
-/// so the node stays open, and the pass keeps the run unsettled. A read of the newest lifecycle line alone would call
-/// the node closed and settle the run with a closed-task stop.
+/// A queued run on a node whose newest `task_closed` fact repeats an earlier event id. The fold
+/// skips a repeated id, so the node stays open, and the pass keeps the run unsettled. A read of the
+/// newest lifecycle line alone would call the node closed and settle the run with a closed-task
+/// stop.
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_closed_node_check_reads_the_task_state_of_the_full_fold() {
@@ -1072,11 +1092,13 @@ async fn the_closed_node_check_reads_the_task_state_of_the_full_fold() {
   );
 }
 
-/// A pid above Linux's `PID_MAX_LIMIT` (2^22 on 64-bit), so no process holds it and no stop signal is ever sent.
+/// A pid above Linux's `PID_MAX_LIMIT` (2^22 on 64-bit), so no process holds it and no stop signal
+/// is ever sent.
 const UNUSED_PID: u32 = (1 << 22) + 95;
 
-/// A malformed `task_imported` fact fails the task fold. The Run facts still answer, so the pass lands the durable
-/// stop of a dead launched run before the closed-node check returns the fold's error.
+/// A malformed `task_imported` fact fails the task fold. The Run facts still answer, so the pass
+/// lands the durable stop of a dead launched run before the closed-node check returns the fold's
+/// error.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_rejected_task_fold_fails_the_pass_after_the_stop_requests_land() {
@@ -1107,14 +1129,15 @@ async fn a_rejected_task_fold_fails_the_pass_after_the_stop_requests_land() {
   assert_eq!(outcome, Some(RunOutcomeKind::Interrupted), "the stop request landed before the pass failed");
 }
 
-/// Creates a closed implement worker node with `run_count` successful work runs. Each run carries the repository path,
-/// so the replay of its follow-up reads the node's shared facts.
+/// Creates a closed implement worker node with `run_count` successful work runs. Each run carries
+/// the repository path, so the replay of its follow-up reads the node's shared facts.
 async fn closed_worker_node(features: &Arc<FeatureContext>, request_id: &str, run_count: usize) -> String {
   synthetic_node(features, request_id, TaskProfile::Worker, RunKind::Work, run_count, true).await
 }
 
-/// Creates a node of `profile` with `run_count` successful `kind` runs, closed only when `close` is set. A worker
-/// node carries the implement task spec and the repository path its follow-up reads; a manager node carries no task.
+/// Creates a node of `profile` with `run_count` successful `kind` runs, closed only when `close` is
+/// set. A worker node carries the implement task spec and the repository path its follow-up reads;
+/// a manager node carries no task.
 async fn synthetic_node(
   features: &Arc<FeatureContext>,
   request_id: &str,
@@ -1172,8 +1195,9 @@ async fn synthetic_node(
   task.id
 }
 
-/// A re-attached turn's relay spawns the turn's next process, so the spawn callback records that process on the
-/// run: the next restart re-attaches to the relay, not to the survivor the follow replaced.
+/// A re-attached turn's relay spawns the turn's next process, so the spawn callback records that
+/// process on the run: the next restart re-attaches to the relay, not to the survivor the follow
+/// replaced.
 #[tokio::test]
 async fn a_resumed_turn_spawn_records_the_relayed_process_on_the_run() -> anyhow::Result<()> {
   let (_home, tasks) = startup_features().await;
@@ -1196,7 +1220,8 @@ async fn a_resumed_turn_spawn_records_the_relayed_process_on_the_run() -> anyhow
   Ok(())
 }
 
-/// The store's history work for one node's recovery pass, measured from a cold snapshot of that node.
+/// The store's history work for one node's recovery pass, measured from a cold snapshot of that
+/// node.
 async fn node_pass_history_work(
   features: &Arc<FeatureContext>,
   adapter: &TaskExecutionAdapter,
@@ -1307,9 +1332,10 @@ async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
   }
 }
 
-/// A turn that thinks for ten minutes after its input stores no event, so its node's log and metadata stay as the
-/// input left them, before the boot marker. The turn's unended run keeps the node, and once the run ends the same
-/// files skip: the verdict follows the run, not the log's growth.
+/// A turn that thinks for ten minutes after its input stores no event, so its node's log and
+/// metadata stay as the input left them, before the boot marker. The turn's unended run keeps the
+/// node, and once the run ends the same files skip: the verdict follows the run, not the log's
+/// growth.
 #[tokio::test]
 async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marker() {
   let (_home, tasks) = startup_features().await;
@@ -1362,9 +1388,10 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
   assert!(matches!(check(source(&session_dir)), SkipCheck::Skip { .. }), "the same quiet files skip once the run ends");
 }
 
-/// The skip check's existence test is the metadata file's own stat, which also gives the proof its metadata identity.
-/// A plain file where a session directory would be, and a directory without a metadata file, are no node; a node
-/// whose log is absent is a node that keeps its pass, as it did before.
+/// The skip check's existence test is the metadata file's own stat, which also gives the proof its
+/// metadata identity. A plain file where a session directory would be, and a directory without a
+/// metadata file, are no node; a node whose log is absent is a node that keeps its pass, as it did
+/// before.
 #[tokio::test]
 async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata_stat() {
   let (_home, tasks) = startup_features().await;
@@ -1394,9 +1421,10 @@ async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata
   );
 }
 
-/// A skip proof serves a node's verdict while the node's log and metadata keep the identities the row recorded, with
-/// no tail read and no run-record read. The served verdict equals the one the node's own files give. A node changed
-/// after the row was written, and a missing, stale or torn proof, get the verdict from the node's own files.
+/// A skip proof serves a node's verdict while the node's log and metadata keep the identities the
+/// row recorded, with no tail read and no run-record read. The served verdict equals the one the
+/// node's own files give. A node changed after the row was written, and a missing, stale or torn
+/// proof, get the verdict from the node's own files.
 #[tokio::test]
 async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identities() {
   let (home, tasks) = startup_features().await;
@@ -1442,7 +1470,8 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   assert_eq!(features.store.task_state_tail_read_count(), tails, "the proof answers without a tail read");
   assert_eq!(features.store.run_record_read_count(), runs, "the proof answers without a run-record read");
 
-  // A node whose log changed after the row was written runs its own check, and reaches the same verdict.
+  // A node whose log changed after the row was written runs its own check, and reaches the same
+  // verdict.
   features
     .store
     .append_chat_event(&session_id, json!({"id": "late", "type": "assistant", "content": "x"}))
@@ -1471,7 +1500,8 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
     WalkEntry::Skipped { .. } => {}
     _ => panic!("a torn proof leaves the walk's own verdict"),
   }
-  // A proof whose row names the pre-change identities serves nothing either: the row is stale for this node.
+  // A proof whose row names the pre-change identities serves nothing either: the row is stale for
+  // this node.
   BootProof::write(
     home.path(),
     &[SkipProofRow { session_id: session_id.clone(), source, newest_backend: own.clone() }],
@@ -1490,136 +1520,40 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   }
 }
 
-/// A codec that writes each prompt and input as one stdin line, keyed by the input id it carries.
-struct LineCodec;
-
-impl MidturnCodec for LineCodec {
-  fn encode_prompt(&mut self, prompt: &str) -> anyhow::Result<EncodedInput> {
-    Ok(EncodedInput { key: "prompt".to_string(), line: format!("{prompt}\n").into_bytes() })
-  }
-
-  fn encode_input(&mut self, input_id: &str, content: &str) -> anyhow::Result<Option<EncodedInput>> {
-    let line = format!("{{\"id\":\"{input_id}\",\"content\":{}}}\n", serde_json::to_string(content)?);
-    Ok(Some(EncodedInput { key: input_id.to_string(), line: line.into_bytes() }))
-  }
-
-  fn write_failed(&mut self, _key: &str) {}
-
-  fn observe(&mut self, _raw: &Value) -> anyhow::Result<Observed> {
-    Ok(Observed { events: Vec::new(), signals: Vec::new() })
-  }
-
-  fn turn_may_end(&self) -> bool {
-    true
-  }
-
-  fn resume(&mut self, _logged_keys: &[String], _transport_dir: &std::path::Path, _cursor: u64) -> anyhow::Result<()> {
-    Ok(())
-  }
-
-  fn restore_undelivered(&mut self, _undelivered: &[String]) -> anyhow::Result<()> {
-    Ok(())
-  }
-}
-
-/// A stdin that keeps every byte the dispatcher writes to the live run.
-struct RecordingStdin(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl tokio::io::AsyncWrite for RecordingStdin {
-  fn poll_write(
-    self: std::pin::Pin<&mut Self>,
-    _cx: &mut std::task::Context<'_>,
-    buf: &[u8],
-  ) -> std::task::Poll<std::io::Result<usize>> {
-    self.0.lock().expect("recording stdin mutex is not poisoned").extend_from_slice(buf);
-    std::task::Poll::Ready(Ok(buf.len()))
-  }
-
-  fn poll_flush(
-    self: std::pin::Pin<&mut Self>,
-    _cx: &mut std::task::Context<'_>,
-  ) -> std::task::Poll<std::io::Result<()>> {
-    std::task::Poll::Ready(Ok(()))
-  }
-
-  fn poll_shutdown(
-    self: std::pin::Pin<&mut Self>,
-    _cx: &mut std::task::Context<'_>,
-  ) -> std::task::Poll<std::io::Result<()>> {
-    std::task::Poll::Ready(Ok(()))
-  }
-}
-
-fn stdin_lines(recorded: &std::sync::Mutex<Vec<u8>>) -> Vec<String> {
-  let bytes = recorded.lock().expect("recording stdin mutex is not poisoned").clone();
-  String::from_utf8(bytes).expect("the live run's stdin is UTF-8").lines().map(str::to_string).collect()
-}
-
-/// One chat-log line past the one-megabyte bound at which a whole-log read is logged.
-fn oversized_assistant_line() -> String {
-  format!("{{\"id\":\"oversized-assistant\",\"type\":\"assistant\",\"content\":\"{}\"}}\n", "x".repeat(1_100_000))
-}
-
-/// A pending input of a session whose Run still runs is offered only once the server is ready. The boot pass reads no
-/// chat log for it and launches nothing, and the dispatch after readiness reads the log once and offers the input.
+/// The boot walk defers a node with a pending input to its launch, which runs after the port. A
+/// user message that arrives after the walk joins the queue, and the launch leaves each input
+/// pending once: neither is lost or doubled.
 #[tokio::test]
-async fn a_live_run_offer_waits_for_readiness_and_reads_no_chat_log_before_it() -> anyhow::Result<()> {
-  let (home, tasks) = startup_features().await;
+async fn a_deferred_launch_leaves_each_pending_input_once_when_a_message_arrives_first() -> anyhow::Result<()> {
+  let (_home, tasks) = startup_features().await;
   let features = &tasks.features;
-  let session =
-    test_fixtures::manager_session(features, "live-offer-manager", "fable", None, "claude-live-offer").await;
-  {
-    let guard = features.store.control_lock().await;
-    let live = RunRecord {
-      session_id: session.id.clone(),
-      pid: Some(UNUSED_PID),
-      ..run("live-offer-run", RunKind::ManagerTurn, Some("2026-10-18T10:00:00Z"))
-    };
-    features.store.register_run_locked(&guard, &session.id, live, None).await?;
-  }
-  let recorded = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-  let state = DeliveryState::new("live-offer-run", Box::new(LineCodec));
-  std::fs::create_dir_all(home.path().join("run"))?;
-  state.set_run_dir(&home.path().join("run"))?;
-  state.write_prompt(Box::new(RecordingStdin(Arc::clone(&recorded))), Arc::new(|| false), "Initial prompt").await?;
-  bind_process(state);
-  features
-    .store
-    .append_chat_event(&session.id, json!({"id": "pending-live-input", "type": "user", "content": "a follow-up"}))
+  let node =
+    synthetic_node(features, "deferred-launch-node", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
+  tasks
+    .adapter
+    .dispatch
+    .admit_input(&node, charliebot_core::event_types::USER, "a follow-up", "user", json!({}))
     .await?;
-  append_raw_chat_line(&features.store, &session.id, &oversized_assistant_line());
-  assert!(!features.services.startup_stop.is_ready(), "the boot pass runs before readiness");
 
-  features.store.evict_recovery_history(&session.id);
-  let before = features.store.history_work();
-  let boot = crate::offer_deferral::in_boot_walk_pass(tasks.adapter.dispatch.dispatch_pending(&session.id)).await?;
-  let after = features.store.history_work();
-  assert_eq!(boot["launch"], json!(false));
-  assert_eq!(
-    boot["reason"],
-    json!("run live-offer-run takes this node's inputs once the server is ready"),
-    "the live run's offer is deferred, not skipped for want of pending input"
-  );
-  assert_eq!(after.file_reads - before.file_reads, 0, "the boot pass reads no chat log for a live run's input");
-  assert_eq!(stdin_lines(&recorded).len(), 1, "the boot pass writes no input to the live run");
+  let crate::recovery::PassEnd::Launch(tail) = crate::recovery::walk_task_tree(features, &tasks.adapter).await? else {
+    anyhow::bail!("the walk leaves the node's launch for the port");
+  };
+  assert_eq!(tail.launches.len(), 1, "the walk defers the one node with a pending input");
+  assert_eq!(tasks.adapter.dispatch.pending_inputs(&node)?.len(), 1, "the walk admits no input");
 
-  features.services.startup_stop.mark_ready();
-  let before = features.store.history_work();
-  crate::offer_drain::drain(Arc::clone(&tasks.adapter)).await;
-  let after = features.store.history_work();
-  assert_eq!(after.file_reads - before.file_reads, 1, "the offer reads the chat log once, after readiness");
-  let lines = stdin_lines(&recorded);
-  assert_eq!(lines.len(), 2, "the drain writes the pending input once: {lines:?}");
-  assert!(lines[1].contains("a follow-up"), "{lines:?}");
-
-  tasks.adapter.dispatch.dispatch_pending(&session.id).await?;
-  assert_eq!(stdin_lines(&recorded).len(), 2, "a later dispatch does not write the delivered input again");
-  release_run("live-offer-run");
+  tasks
+    .adapter
+    .dispatch
+    .admit_input(&node, charliebot_core::event_types::USER, "a second follow-up", "user", json!({}))
+    .await?;
+  let counters = crate::recovery::launch::run(&tasks.adapter, tail).await?;
+  assert_eq!(counters.nodes, 1, "the launch ends the one node's pass");
+  assert_eq!(tasks.adapter.dispatch.pending_inputs(&node)?.len(), 2, "each input is queued once");
   Ok(())
 }
 
-/// A boot pass that finds the task-tree index past its TTL serves the index it holds. The pass rebuilds nothing, so the
-/// first build of the boot is the only one.
+/// A boot pass that finds the task-tree index past its TTL serves the index it holds. The pass
+/// rebuilds nothing, so the first build of the boot is the only one.
 #[tokio::test]
 async fn a_boot_pass_serves_an_aged_tree_index_without_rebuilding_it() -> anyhow::Result<()> {
   let (_home, tasks) = startup_features().await;
@@ -1636,5 +1570,164 @@ async fn a_boot_pass_serves_an_aged_tree_index_without_rebuilding_it() -> anyhow
     0,
     "a boot pass over an aged index serves it instead of rebuilding it"
   );
+  Ok(())
+}
+
+/// A dispatch executor that claims nothing and records each launch it is asked for. With
+/// `stop_on_launch`, its first launch also requests the stop, so the launches the boot makes after
+/// it are the ones the test forbids.
+struct RecordingLaunches {
+  features: Arc<FeatureContext>,
+  stop_on_launch: bool,
+  launched: std::sync::Mutex<Vec<String>>,
+}
+
+impl crate::dispatch::DispatchExecutor for RecordingLaunches {
+  fn launch<'a>(
+    &'a self,
+    session_id: &'a str,
+    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _launch_run_id: Option<&'a str>,
+  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+    Box::pin(async move {
+      self.launched.lock().expect("the launch record is not poisoned").push(session_id.to_string());
+      if self.stop_on_launch {
+        self.features.services.startup_stop.cancel();
+      }
+      Ok(None)
+    })
+  }
+}
+
+/// Two nodes with a pending input each, walked to their deferred launches, with a recording
+/// executor installed.
+async fn deferred_launches_over_two_nodes(
+  tasks: &Arc<TaskRuntime>,
+  stop_on_launch: bool,
+) -> anyhow::Result<(Vec<String>, Arc<RecordingLaunches>)> {
+  let features = &tasks.features;
+  let mut nodes = Vec::new();
+  for request_id in ["deferred-launch-first", "deferred-launch-second"] {
+    let node = synthetic_node(features, request_id, TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
+    tasks
+      .adapter
+      .dispatch
+      .admit_input(&node, charliebot_core::event_types::USER, "a follow-up", "user", json!({}))
+      .await?;
+    nodes.push(node);
+  }
+  let recorder =
+    Arc::new(RecordingLaunches { features: Arc::clone(features), stop_on_launch, launched: Default::default() });
+  tasks.adapter.dispatch.set_executor(Some(recorder.clone()));
+  Ok((nodes, recorder))
+}
+
+/// A stop request during the post-port launches ends them before the next node, and the pass writes
+/// nothing: the marker stays unwritten and the lifecycle pass stays open, so the next boot repeats
+/// the pass.
+#[tokio::test]
+async fn a_stop_during_the_launches_writes_no_marker_and_leaves_the_pass_open() -> anyhow::Result<()> {
+  let (home, tasks) = startup_features().await;
+  let (nodes, recorder) = deferred_launches_over_two_nodes(&tasks, true).await?;
+  let crate::recovery::PassEnd::Launch(tail) = crate::recovery::walk_task_tree(&tasks.features, &tasks.adapter).await?
+  else {
+    anyhow::bail!("the walk leaves both nodes' launches for the port");
+  };
+  assert_eq!(tail.launches.len(), 2, "the walk defers both nodes");
+  assert!(tasks.features.store.boot_lifecycle_pass_open(), "the walk opens the lifecycle pass");
+
+  crate::recovery::launch::run(&tasks.adapter, tail).await?;
+
+  let launched = recorder.launched.lock().expect("the launch record is not poisoned").clone();
+  assert_eq!(launched, vec![nodes[0].clone()], "the stop ends the launches before the second node");
+  assert!(read_boot_recovery_marker(home.path())?.is_none(), "a stopped pass writes no marker");
+  assert!(tasks.features.store.boot_lifecycle_pass_open(), "a stopped pass leaves its lifecycle pass open");
+  Ok(())
+}
+
+/// The control for the stop test: without a stop, the same launches reach every node, and the pass
+/// writes its marker and closes its lifecycle pass.
+#[tokio::test]
+async fn a_completed_launch_writes_the_marker_and_closes_the_pass() -> anyhow::Result<()> {
+  let (home, tasks) = startup_features().await;
+  let (nodes, recorder) = deferred_launches_over_two_nodes(&tasks, false).await?;
+  let crate::recovery::PassEnd::Launch(tail) = crate::recovery::walk_task_tree(&tasks.features, &tasks.adapter).await?
+  else {
+    anyhow::bail!("the walk leaves both nodes' launches for the port");
+  };
+
+  crate::recovery::launch::run(&tasks.adapter, tail).await?;
+
+  let launched = recorder.launched.lock().expect("the launch record is not poisoned").clone();
+  assert_eq!(launched, nodes, "each deferred node is launched once, in walk order");
+  assert!(read_boot_recovery_marker(home.path())?.is_some(), "a completed pass writes its marker");
+  assert!(!tasks.features.store.boot_lifecycle_pass_open(), "a completed pass closes its lifecycle pass");
+  Ok(())
+}
+
+/// The child reports the parent holds for `child_id`.
+fn child_reports_of(features: &Arc<FeatureContext>, parent_id: &str, child_id: &str) -> anyhow::Result<usize> {
+  Ok(
+    features
+      .store
+      .load_all_facts_view_sync(parent_id)?
+      .iter()
+      .filter(|event| {
+        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(charliebot_core::event_types::CHILD_REPORT)
+          && event.get("child_session_id").and_then(charliebot_store::compact::CompactValue::as_str) == Some(child_id)
+      })
+      .count(),
+  )
+}
+
+/// A live run that ends before the post-port launches reports its close once and launches its input
+/// no second time. The walk defers the worker for its pending input; the run then takes that input
+/// and finishes live, which closes the worker and reports it to the parent. The launches replay the
+/// finished run, and add neither a report nor a launch.
+#[tokio::test]
+async fn a_live_run_that_ends_before_the_launches_reports_once_and_launches_no_second_time() -> anyhow::Result<()> {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let parent = synthetic_node(features, "live-end-parent", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
+  let child = synthetic_worker_child(features, &parent, "live-end-child", TaskType::QuickEdit).await;
+  let input = tasks
+    .adapter
+    .dispatch
+    .admit_input(&child, charliebot_core::event_types::USER, "a follow-up", "user", json!({}))
+    .await?;
+  let input_id = input
+    .get("id")
+    .and_then(charliebot_store::compact::CompactValue::as_str)
+    .expect("the admitted input has an id")
+    .to_string();
+  let recorder =
+    Arc::new(RecordingLaunches { features: Arc::clone(features), stop_on_launch: false, launched: Default::default() });
+  tasks.adapter.dispatch.set_executor(Some(recorder.clone()));
+
+  let crate::recovery::PassEnd::Launch(tail) = crate::recovery::walk_task_tree(features, &tasks.adapter).await? else {
+    anyhow::bail!("the walk leaves the worker's launch for the port");
+  };
+  assert_eq!(tail.launches.iter().filter(|launch| launch.session_id == child).count(), 1, "the walk defers the worker");
+
+  let run_id = "live-ending-run";
+  {
+    let guard = features.store.control_lock().await;
+    let record = RunRecord {
+      session_id: child.clone(),
+      repo_path: Some("/synthetic/repo".to_string()),
+      ..run(run_id, RunKind::Work, None)
+    };
+    features.store.register_run_locked(&guard, &child, record, None).await?;
+  }
+  let outcome = RunOutcome { input_event_ids: vec![input_id], ..RunOutcome::new(RunOutcomeKind::Success) };
+  tasks.adapter.dispatch.finish_run(&child, run_id, outcome).await?;
+  assert_eq!(child_reports_of(features, &parent, &child)?, 1, "the live finish reports the worker once");
+
+  crate::recovery::launch::run(&tasks.adapter, tail).await?;
+
+  assert_eq!(child_reports_of(features, &parent, &child)?, 1, "the replay after the port adds no second report");
+  let launched = recorder.launched.lock().expect("the launch record is not poisoned").clone();
+  assert!(!launched.contains(&child), "the run took the input, so the launches launch nothing for the worker");
   Ok(())
 }

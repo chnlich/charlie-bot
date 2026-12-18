@@ -1,5 +1,5 @@
-//! The triggers package's contributions: the trigger routes over the manager, and the post-recovery step that starts the
-//! durable pending triggers.
+//! The triggers package's contributions: the trigger routes over the manager, and the post-recovery
+//! step that starts the durable pending triggers.
 
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ pub fn register(hooks: &mut RuntimeHooks, manager: &Late<TriggerManager>) -> Res
     "triggers",
     Arc::new(move |_features| -> BoxFuture<'static, anyhow::Result<()>> {
       let manager = step_manager.get();
-      Box::pin(async move { manager.recover_pending().await })
+      Box::pin(async move { triggers::walk_retry::recover_pending_until_walked(manager).await })
     }),
   )
 }

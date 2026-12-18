@@ -642,8 +642,8 @@ impl TaskExecutionAdapter {
         let (landing, reason) = crate::branch_delivery::approved_branch(&work_run, &session_dir).await?;
         WorkLanding { delivered: landing, on_main: None, reason }
       } else {
-        // Before readiness, the landing read waits for the ready phase: its GitHub verdict can take minutes, and the
-        // listener binds only after the boot pass.
+        // Before readiness, and while the boot pass's launches run, the landing read waits: its GitHub verdict can take
+        // minutes, and the launches dispatch queued inputs behind it.
         if crate::deferred_landing::defer_until_ready(self, session_id, run) {
           return Ok(());
         }

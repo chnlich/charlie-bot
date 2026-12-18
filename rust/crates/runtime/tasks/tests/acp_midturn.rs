@@ -1,5 +1,8 @@
 //! End-to-end ACP mid-turn tests against a scripted POSIX-shell `agy` binary: server restart mid-turn, worker
 //! queuing, turn-close timing, error deferral, handshake failure, and usage accounting.
+//!
+//! The turn futures await the boot pass's launch steps inline, so their layout query
+//! overflows the default depth of 128.
 
 // The test futures in this file exceed rustc's default query depth; without the raised limit rustc stops with "queries
 // overflow the depth limit".

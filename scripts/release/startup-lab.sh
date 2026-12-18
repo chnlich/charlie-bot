@@ -67,15 +67,19 @@ readonly SEED=1
 # port or answer its readiness poll; a lab start picks from this range, and its readiness needs its own server's log.
 readonly LAB_PORT_MIN=18700
 readonly LAB_PORT_MAX=18799
-# The scope caps the trial's memory, page cache included. trial.sh copies the 6 GiB seed inside it, so the cap must
-# hold the copy and the server or the cgroup reclaims the copy and a hot start reads from disk.
-readonly SCOPE_MEMORY_MAX=32G
+# The scope caps the trial's memory, page cache included. trial.sh copies the seed inside it, so the cap must hold the
+# copy and the server or the cgroup reclaims the copy and a hot start reads from disk. The 27,315-session lab home is
+# 22 GB of event logs, so its copy and a server fit in 48G.
+readonly SCOPE_MEMORY_MAX=48G
 # A hot start whose server read more than this from disk before server_ready did not find its files cached.
 readonly HOT_READ_BYTES_MAX=200000000
 # The verify serve command waits this long for the open tasks' live runs to end, and then for the log to stay
 # unchanged this many seconds.
 readonly RUN_END_WAIT_SECONDS=180
 readonly SETTLE_SECONDS=8
+# The walk's done line follows the launches that run after the port opens, so it comes after server_ready. A reading
+# that needs the whole boot waits this long for it.
+readonly WALK_DONE_WAIT_SECONDS=900
 # The start that `time` makes: release reattaches the live runs as live processes, crash leaves them dead.
 LAB_START=${LAB_START:-release}
 
@@ -192,7 +196,8 @@ cmd_summary() {
   done_line=$(grep -m1 -E '[[:space:]]task_tree_recovery_done[[:space:]]' "$log")
   printf 'log %s\n' "$log"
   printf '%s\n' "${done_line#*task_tree_recovery_done}" | sed 's/^ */walk /'
-  printf 'ready_in_ms=%s walk_ms=%s disk_read_bytes=%s\n' "$ready" "$walk" "$(server_disk_reads "$log")"
+  printf 'ready_in_ms=%s walk_ms=%s port_wait_ms=%s disk_read_bytes=%s\n' "$ready" "$walk" \
+    "$(log_field "$log" task_tree_recovery_done port_wait_ms)" "$(server_disk_reads "$log")"
   local segments segment_sum
   segments=$(grep -E '[[:space:]]startup_segment[[:space:]]' "$log") || fail "$log has no startup_segment line"
   printf 'segments:\n'
@@ -212,12 +217,17 @@ cmd_summary() {
     printf 'FAIL void: the server could not bind its port; another server answered the readiness poll\n'
     failed=1
   fi
-  local launches
-  launches=$(grep -cE '[[:space:]](master_cc_starting|master_cc_spawned|worker_spawned|task_run_launch_failed|task_run_launch_refused)[[:space:]]' "$log" || true)
+  # An agent spawn or a launch failure fails the start. The fixture's open tasks end through the turn silence check
+  # instead of a launch refusal, so that count is printed for a reader and not asserted.
+  local launches silence
+  local launch_events='(master_cc_starting|master_cc_spawned|worker_spawned|task_run_launch_failed|task_run_launch_refused)'
+  launches=$(grep -cE "[[:space:]]${launch_events}[[:space:]]" "$log" || true)
+  silence=$(grep -c '[[:space:]]turn_silence_check_failed[[:space:]]' "$log" || true)
+  printf 'turn_silence_check_failed=%s\n' "$silence"
   if (( launches == 0 )); then
     printf 'PASS no agent launch\n'
   else
-    printf 'FAIL %s agent launch lines\n' "$launches"
+    printf 'FAIL %s agent spawns or launch failures\n' "$launches"
     failed=1
   fi
   return "$failed"
@@ -313,6 +323,17 @@ cmd_fidelity() {
   return "$failed"
 }
 
+# Waits until the walk's done line is logged: it follows the launches that run after the port opens, so a reading that
+# needs the whole boot waits for it while the server still runs.
+wait_for_walk_done() {
+  local log=$1 pid=$2 deadline=$(( SECONDS + WALK_DONE_WAIT_SECONDS ))
+  until grep -qE '[[:space:]]task_tree_recovery_done[[:space:]]' "$log"; do
+    kill -0 "$pid" 2>/dev/null || fail "the trial server $pid exited before task_tree_recovery_done"
+    (( SECONDS < deadline )) || fail "no task_tree_recovery_done within $WALK_DONE_WAIT_SECONDS s: $log"
+    sleep 0.2
+  done
+}
+
 # The ready server's counters: CPU time and run-queue wait summed over its threads (schedstat, ns), I/O and memory.
 # The run-queue wait is the time its threads were runnable but waited for a CPU, so it measures host contention.
 cmd_serve_snapshot() {
@@ -331,6 +352,7 @@ cmd_serve_snapshot() {
     sed 's/^/io_/; s/: / /' /proc/"$pid"/io
     grep -E '^(VmHWM|VmRSS|Threads|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):' /proc/"$pid"/status | tr -d ':'
   } >"$run/proc.txt"
+  wait_for_walk_done "$log" "$pid"
   # A release start's live processes end after the readiness reading, so each resumed run's follow sees its process end
   # and the trial's wait for the home's runs can finish. A crash start attaches no live process and has no list.
   if [[ -e $run/live-pids.txt ]]; then
@@ -452,6 +474,7 @@ cmd_prime_snapshot() {
     kill -0 "$CHARLIEBOT_SERVE_PID" 2>/dev/null || fail 'the trial server exited before server_ready'
     sleep 0.2
   done
+  wait_for_walk_done "$log" "$CHARLIEBOT_SERVE_PID"
   mkdir -p "$run/checkpoints" "$run/startup"
   while IFS= read -r checkpoint; do
     session=$(basename "$(dirname "$(dirname "$checkpoint")")")

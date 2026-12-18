@@ -1,25 +1,29 @@
 //! A work run's branch facts: the prefix of task branches, the landing base that a start point implies (see `owner`),
-//! the commits a branch delivers, and the reason an assigned branch gives when it adds no commit past its creation
-//! point.
+//! the commits the run made on its branch (see `provenance`), the commits a branch delivers, and the reason an assigned
+//! branch gives when the run made no commit of its own.
 //!
-//! A branch started from a task branch delivers that task's inherited commits when it adds none of its own: a
-//! continuation with no commit of its own still delivers them, until the base holds them.
+//! A branch started from a task branch delivers that task's inherited commits when the run makes none of its own: a
+//! continuation with no commit of its own still delivers them, until the base holds them. A reset of the branch drops
+//! them, so a reset continuation delivers nothing.
 //!
-//! The no-commit reason: two different facts produce that state, and the report must name the one that holds. A run that made no commit
-//! leaves its worktree at the branch's tip. A run that committed on another branch (`git switch -c`, then a commit)
-//! leaves its worktree on that branch, past the creation point, while the assigned branch stays where it was. The
-//! landing reads only the assigned branch, so the second case is a commit the landing cannot see.
+//! The no-commit reason: two different facts produce that state, and the report must name the one that holds. A run that
+//! made no commit leaves its worktree at the branch's tip. A run that committed on another branch (`git switch -c`, then
+//! a commit) leaves its worktree on that branch, past the creation point, while the assigned branch stays where it was.
+//! The landing reads only the assigned branch, so the second case is a commit the landing cannot see.
 
 mod owner;
+mod provenance;
 
 use std::path::Path;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use charliebot_core::git::strip_remote_ref;
 
 use crate::git;
 
 pub(crate) use owner::landing_base;
+pub(crate) use provenance::own_commits;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -42,19 +46,17 @@ pub(crate) async fn created_from_task_branch(repo: &Path, branch: &str) -> anyho
   Ok(start.is_some_and(|start| strip_remote_ref(start).unwrap_or(start).starts_with(TASK_BRANCH_PREFIX)))
 }
 
-/// The commits a work branch delivers to `base`. A branch that adds commits past its creation point delivers those. A
-/// branch started from a task branch that adds none delivers the inherited commits that `base` does not hold, so a
-/// commit the base holds by ancestry or as a patch-equivalent does not count. Any other branch that adds none delivers
-/// nothing.
-pub(crate) async fn delivered_commit_count(
-  repo: &Path,
-  branch: &str,
-  base: &str,
-  creation: &str,
-) -> anyhow::Result<i64> {
-  let own = git::git_rev_list_count_checked(repo, &format!("{creation}..{branch}")).await?;
-  if own > 0 || !created_from_task_branch(repo, branch).await? {
-    return Ok(own);
+/// The commits a work branch delivers to `base`. A branch whose run made commits of its own delivers those (see
+/// `provenance`). A branch started from a task branch that made none, and that no reset dropped, delivers the inherited
+/// commits that `base` does not hold, so a commit the base holds by ancestry or as a patch-equivalent does not count.
+/// Any other branch delivers nothing.
+pub(crate) async fn delivered_commit_count(repo: &Path, branch: &str, base: &str) -> anyhow::Result<i64> {
+  let tip = git::git_rev_parse(repo, branch)
+    .await
+    .with_context(|| format!("branch {branch} does not resolve in {}", repo.display()))?;
+  let own = own_commits(repo, branch, &tip, base).await?;
+  if own.count > 0 || own.reset || !created_from_task_branch(repo, branch).await? {
+    return Ok(own.count);
   }
   unlanded_commit_count(repo, base, branch).await
 }
@@ -76,7 +78,7 @@ pub(crate) async fn no_commit_reason(
   creation: &str,
 ) -> anyhow::Result<String> {
   let no_commit = format!(
-    "the work run made no commit on {branch}: its tip {tip} holds no commit past its creation point {creation}"
+    "the work run made no commit on {branch}: its tip {tip} is not a commit the run made, so the branch adds no commit"
   );
   let head = read(worktree, &["rev-parse", "HEAD"]).await?;
   if head == tip {

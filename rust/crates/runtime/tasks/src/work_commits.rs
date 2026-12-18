@@ -2,9 +2,10 @@
 //! review run starts, and kept by every later spawned attempt of that review and read back by `charliebot land`.
 //!
 //! The count is the commits the work branch delivers to its base (`work_branch::delivered_commit_count`): the commits
-//! it adds after its reflog's creation point, or, for a branch started from a task branch that adds none, the
-//! inherited commits that the base does not hold yet. A base that moves forward after the branch was created does not
-//! change that start point, even when it advances to include a branch commit. The count is stored on the review run's
+//! the work run made on it (read from its reflog, so a base commit the branch was reset or rebased onto does not count),
+//! or, for a branch started from a task branch that made none and that no reset dropped, the inherited commits that the
+//! base does not hold yet. A base that moves forward after the branch was created does not change the count, even when
+//! it advances to include a branch commit. The count is stored on the review run's
 //! record as `work_commits`. The review prompt and the landing caller check (`landing_caller`) read that field and
 //! never count again, so a later landing of the inherited commits does not change the count.
 //!
@@ -88,11 +89,8 @@ pub(crate) async fn work_commits_for_review(
     .as_deref()
     .filter(|value| !value.is_empty())
     .with_context(|| format!("work run {} names a repository but no base branch", work_run.id))?;
-  let creation = git::git_branch_creation_point(Path::new(repo_path), branch)
-    .await
-    .with_context(|| format!("reading the creation point of work run {} on base {base}", work_run.id))?;
   let target = review_text::review_landing_target(base);
-  let count = work_branch::delivered_commit_count(Path::new(repo_path), branch, &target, &creation).await?;
+  let count = work_branch::delivered_commit_count(Path::new(repo_path), branch, &target).await?;
   u64::try_from(count)
     .map(Some)
     .with_context(|| format!("git counted {count} delivered commits of work run {}", work_run.id))

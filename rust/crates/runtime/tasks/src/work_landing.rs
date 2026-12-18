@@ -33,13 +33,13 @@ impl WorkLanding {
 
 /// The landing a work run delivers, or the reason it is not delivered.
 ///
-/// The branch must add a commit of its own past its creation point, or be a branch started from a task branch, whose
-/// inherited commits the review's landing put on the base. A branch that adds nothing points at a commit the base
-/// already holds, so the ancestry check alone would pass it; the creation point and the start point tell the cases
-/// apart.
+/// The branch must have made a commit of its own (see `work_branch::own_commits`), or be a branch started from a task
+/// branch that no reset dropped, whose inherited commits the review's landing put on the base. A branch that a reset or
+/// a rebase moved onto a base commit holds that commit's history, so counting its commits past the creation point would
+/// count the base's commits as its own.
 ///
 /// The session's landing record is settled against main first. When main holds the record's commit, that commit is the
-/// landed commit. A branch that adds no commit of its own has no commit left to verify once its landing put the
+/// landed commit. A branch that made no commit of its own has no commit left to verify once its landing put the
 /// inherited commits on the base, so its delivery is that record alone. Otherwise each commit the branch adds past its
 /// creation point must reach the base's ref, by ancestry or as a patch-equivalent commit (a rebasing merge gives new
 /// shas), and the landed commit is the one that holds the branch's tip. A refusal names the fact that failed.
@@ -67,17 +67,17 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
       )));
     }
   };
-  let own = match git::git_rev_list_count_checked(repo, &format!("{creation}..{tip}")).await {
+  let target = review_text::review_landing_target(base_branch);
+  let own = match work_branch::own_commits(repo, branch_name, &tip, &target).await {
     Ok(own) => own,
     Err(error) => {
       return Ok(WorkLanding::refused(format!("counting the commits of work branch {branch_name} failed: {error:#}")));
     }
   };
-  if own == 0 && !work_branch::created_from_task_branch(repo, branch_name).await? {
+  if own.count == 0 && (own.reset || !work_branch::created_from_task_branch(repo, branch_name).await?) {
     let reason = work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?;
     return Ok(WorkLanding::refused(reason));
   }
-  let target = review_text::review_landing_target(base_branch);
   let (settled, landing_ctx) = match land::read_landing_record(session_dir)? {
     Some(record) => {
       let ctx = TaskLanding::for_work(work_run, session_dir).await?;
@@ -89,11 +89,11 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
   let recorded = settled.as_ref().filter(|standing| standing.on_main).map(|standing| standing.record.sha.clone());
   let commit = match recorded {
     Some(sha) => sha,
-    None if own == 0 => {
+    None if own.count == 0 => {
       let fact = record_fact(settled.as_ref().map(|standing| &standing.record));
       return Ok(WorkLanding::refused(format!(
-        "{fact}, and work branch {branch_name} adds no commit past its creation point {creation}, so only a landing \
-         that {target} holds can deliver it"
+        "{fact}, and work branch {branch_name} adds no commit of its own, so only a landing that {target} holds can \
+         deliver it"
       )));
     }
     None => match git::git_verify_branch_landed(repo, &target, branch_name, &tip, &creation).await {

@@ -2083,6 +2083,39 @@ async fn an_empty_work_branch_reports_blocked_with_the_no_commit_reason() -> any
   Ok(())
 }
 
+/// A work branch cut from an older main commit, then reset onto a newer one, made no commit: its tip is a main commit,
+/// and the report names that fact and says the work did not land, rather than that it landed on main.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_work_branch_reset_onto_a_newer_main_commit_reports_no_commit_not_landed() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  stack.dispatch.set_executor(None);
+  let branch = "task/review-reset";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
+  repo.add_worktree(&worktree, branch)?;
+  // Main moves on, and the branch is reset onto the new main commit: the run itself made no commit.
+  git(&repo.repo, &["commit", "--allow-empty", "-m", "main moves on"])?;
+  git(&repo.repo, &["push", "origin", "HEAD:main"])?;
+  git(&worktree, &["reset", "--hard", "origin/main"])?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+
+  stack.node_pass(&worker.id).await?;
+  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().context("blocked report has a summary")?;
+  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(head.starts_with("review run review-run ended without landing work run run-work on main: "), "{head}");
+  assert!(head.contains("the work run made no commit on task/review-reset"), "{head}");
+  assert!(!head.contains("landed on main"), "{head}");
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate() -> anyhow::Result<()> {

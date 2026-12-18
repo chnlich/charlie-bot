@@ -242,3 +242,51 @@ async fn a_continuation_whose_review_recorded_no_landing_is_refused() {
     landing.reason
   );
 }
+
+/// A branch cut from an older main commit that is reset onto a newer main commit adds no commit of its own. The newer
+/// main commit is on main, but the run did not make it, so the run is not delivered.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_branch_reset_onto_a_newer_main_commit_is_refused_as_making_no_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  publish(&repo, &[]);
+  git(&repo, &["branch", "charliebot/task-reset", "origin/main"]);
+  commit(&repo, "moved.txt", "moved\n");
+  publish(&repo, &[]);
+  git(&repo, &["branch", "-f", "charliebot/task-reset", "origin/main"]);
+  let work = work_run_on(&repo, "charliebot/task-reset");
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+
+  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+
+  assert_eq!(landing.delivered, None);
+  assert_eq!(landing.on_main, None, "the newer main commit is not the run's landing");
+  assert!(landing.reason.contains("made no commit on charliebot/task-reset"), "the refusal: {}", landing.reason);
+}
+
+/// A branch cut from an older main commit that is rebased onto a newer main commit adds no commit of its own: the rebase
+/// fast-forwards it, so its tip is the newer main commit.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_branch_rebased_onto_a_newer_main_commit_is_refused_as_making_no_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  publish(&repo, &[]);
+  git(&repo, &["branch", "charliebot/task-rebase", "origin/main"]);
+  commit(&repo, "moved.txt", "moved\n");
+  publish(&repo, &[]);
+  git(&repo, &["switch", "-q", "charliebot/task-rebase"]);
+  git(&repo, &["rebase", "-q", "origin/main"]);
+  git(&repo, &["switch", "-q", "main"]);
+  let work = work_run_on(&repo, "charliebot/task-rebase");
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+
+  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+
+  assert_eq!(landing.delivered, None);
+  assert_eq!(landing.on_main, None, "the newer main commit is not the run's landing");
+  assert!(landing.reason.contains("made no commit on charliebot/task-rebase"), "the refusal: {}", landing.reason);
+}

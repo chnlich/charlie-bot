@@ -203,7 +203,15 @@ async fn write_squash(worktree: &Path, base: &str, squash: &Squash, text: &Resol
   if !ok {
     anyhow::bail!("moving the worktree to the squash commit {sha} failed in {}: {err}", worktree.display());
   }
-  let (ok, _, err) = git::git_stdout(worktree, &["reset", "-q", "--soft", &sha], GIT_WRITE_TIMEOUT, "git reset").await;
+  // The head moves as a commit of the branch, so its reflog reads `commit (squash)`. A reset would read as the run
+  // dropping its commits (see `work_branch::own_commits`).
+  let (ok, _, err) = git::git_stdout(
+    worktree,
+    &["update-ref", "-m", "commit (squash): landing", "HEAD", &sha],
+    GIT_WRITE_TIMEOUT,
+    "git update-ref",
+  )
+  .await;
   if !ok {
     anyhow::bail!("moving the head to the squash commit {sha} failed in {}: {err}", worktree.display());
   }

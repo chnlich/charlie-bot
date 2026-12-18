@@ -1,0 +1,342 @@
+//! The commits a work run made itself, read from its branch's reflog.
+//!
+//! A branch's tip can hold history the work run did not make: a branch reset or rebased onto a base commit holds that
+//! base's commits past its creation point. Counting the commits past the creation point then counts the base's commits
+//! as the run's own, so a run that made none looks like one that did. The reflog records what moved the branch, so the
+//! count walks it from the creation point:
+//!
+//! - A commit, cherry-pick or revert is the run's own work, and so is the squash commit that a landing writes onto
+//!   the branch (`commit (squash)`, see `land/squash.rs`).
+//! - A fast-forward adds the commits past the branch's previous tip. Those the target already holds are the base's
+//!   and count nothing; the rest are the run's own, such as a commit it made on another branch and reset onto.
+//! - A rebase replays the branch's commits onto the base it names, so the run's commits start after that base.
+//! - Any other move that drops the branch's history, a reset or `branch -f`, leaves the run no commit before it: its
+//!   commits start after the new tip, and the branch no longer holds the commits it inherited.
+
+use std::path::Path;
+
+use anyhow::Context as _;
+use charliebot_core::git::ancestry_args;
+
+use crate::git;
+
+/// The commits a work branch made itself, as its reflog and its tip give them.
+pub(crate) struct OwnCommits {
+  /// The commits past the start point that the run made. Zero when the run made none since its last drop.
+  pub(crate) count: i64,
+  /// Whether a reset dropped the branch's earlier history, so the commits it started with are no longer on the branch.
+  pub(crate) reset: bool,
+}
+
+/// What one reflog entry did to the branch.
+#[derive(Debug, PartialEq, Eq)]
+enum Move {
+  /// A commit, cherry-pick or revert the run made, or a fast-forward onto commits the target does not hold.
+  Made,
+  /// A move that keeps the branch's previous history and adds nothing the run made: a no-op, a fast-forward onto commits
+  /// the target holds, or a fast-forward rebase.
+  Kept,
+  /// A rebase that replayed the branch's commits onto `onto`.
+  Rebased { onto: String },
+  /// A move that dropped the branch's previous history and put the branch at `sha`.
+  Reset { sha: String },
+}
+
+/// The state the moves leave: the commit the run's commits start after, whether the run made one, and whether a reset
+/// dropped the branch's earlier history.
+#[derive(Debug, PartialEq, Eq)]
+struct Folded {
+  start: String,
+  made: bool,
+  reset: bool,
+}
+
+/// Folds the moves, oldest first, from the creation point.
+fn fold_moves(creation: &str, moves: &[Move]) -> Folded {
+  moves.iter().fold(Folded { start: creation.to_string(), made: false, reset: false }, |state, mv| match mv {
+    Move::Made => Folded { made: true, ..state },
+    Move::Kept => state,
+    Move::Rebased { onto } => Folded { start: onto.clone(), ..state },
+    Move::Reset { sha } => Folded { start: sha.clone(), made: false, reset: true },
+  })
+}
+
+/// The commits `branch` made itself, given its current tip `tip` and the `target` it delivers to.
+pub(crate) async fn own_commits(repo: &Path, branch: &str, tip: &str, target: &str) -> anyhow::Result<OwnCommits> {
+  let (creation, moves) = read_moves(repo, branch, target).await?;
+  let folded = fold_moves(&creation, &moves);
+  let count =
+    if folded.made { git::git_rev_list_count_checked(repo, &format!("{}..{tip}", folded.start)).await? } else { 0 };
+  Ok(OwnCommits { count, reset: folded.reset })
+}
+
+/// The creation point and the moves that followed it, read from the branch's reflog. `target` tells a fast-forward that
+/// adds the base's commits from one that adds the run's.
+async fn read_moves(repo: &Path, branch: &str, target: &str) -> anyhow::Result<(String, Vec<Move>)> {
+  let entries = reflog_entries(repo, branch).await?;
+  let (creation, later) = entries.split_first().with_context(|| format!("branch {branch} has no reflog entry"))?;
+  let mut moves = Vec::with_capacity(later.len());
+  let mut previous = creation.0.as_str();
+  for (sha, subject) in later {
+    let mv = if is_run_commit(subject) {
+      Move::Made
+    } else if sha == previous {
+      Move::Kept
+    } else if is_ancestor(repo, previous, sha).await? {
+      // A rebase that fast-forwards replays nothing. Any other fast-forward adds the run's commits unless the target
+      // already holds the new tip.
+      let adds_run_commits = !is_rebase(subject) && !is_ancestor(repo, sha, target).await?;
+      if adds_run_commits { Move::Made } else { Move::Kept }
+    } else if is_rebase(subject) {
+      let (_, onto) = subject
+        .rsplit_once(" onto ")
+        .with_context(|| format!("the rebase entry {subject:?} of branch {branch} names no base"))?;
+      Move::Rebased { onto: onto.to_string() }
+    } else {
+      Move::Reset { sha: sha.clone() }
+    };
+    moves.push(mv);
+    previous = sha.as_str();
+  }
+  Ok((creation.0.clone(), moves))
+}
+
+/// Whether a reflog subject records a commit the run made.
+fn is_run_commit(subject: &str) -> bool {
+  ["commit", "cherry-pick", "revert"].iter().any(|prefix| subject.starts_with(prefix))
+}
+
+/// Whether a reflog subject records a rebase. Git writes `rebase (finish)`, and `pull --rebase` writes its own
+/// command line before the same marker: `pull -q --rebase origin main (finish): refs/heads/b onto <sha>`.
+fn is_rebase(subject: &str) -> bool {
+  subject.contains(" (finish): ")
+}
+
+/// The `(sha, subject)` entries of the branch's reflog, oldest first.
+async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<(String, String)>> {
+  let reference = format!("refs/heads/{branch}");
+  let (ok, output, err) = git::git_stdout(
+    repo,
+    &["reflog", "show", "--format=%H %gs", &reference],
+    git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+    "git reflog show",
+  )
+  .await;
+  anyhow::ensure!(ok, "git reflog show {reference} failed in {}: {err}", repo.display());
+  // The reflog lists its newest entry first.
+  output
+    .lines()
+    .rev()
+    .map(|line| {
+      line
+        .split_once(' ')
+        .map(|(sha, subject)| (sha.to_string(), subject.to_string()))
+        .with_context(|| format!("the reflog line {line:?} of branch {branch} names no subject"))
+    })
+    .collect()
+}
+
+/// Whether `ancestor` is an ancestor of `descendant`. Git answers in its exit status: 0 when it is, 1 when it is not.
+async fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {
+  let proc = git::git_proc_bytes(repo, &ancestry_args(ancestor, descendant), git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
+    .await
+    .map_err(|error| {
+      anyhow::anyhow!("the ancestry check of {ancestor} against {descendant} failed: {}", error.text())
+    })?;
+  match proc.returncode {
+    0 => Ok(true),
+    1 => Ok(false),
+    code => anyhow::bail!(
+      "the ancestry check of {ancestor} against {descendant} exited {code} in {}: {}",
+      repo.display(),
+      git::trimmed(&proc.stderr)
+    ),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_branch_with_no_move_starts_at_its_creation_and_made_nothing() {
+    assert_eq!(fold_moves("A", &[]), Folded { start: "A".into(), made: false, reset: false });
+  }
+
+  #[test]
+  fn a_commit_counts_from_the_creation_point() {
+    assert_eq!(fold_moves("A", &[Move::Made]), Folded { start: "A".into(), made: true, reset: false });
+  }
+
+  #[test]
+  fn a_reset_onto_a_base_commit_drops_the_run_and_starts_again_there() {
+    let moves = [Move::Reset { sha: "M".into() }];
+    assert_eq!(fold_moves("A", &moves), Folded { start: "M".into(), made: false, reset: true });
+  }
+
+  #[test]
+  fn a_commit_before_a_reset_is_dropped_and_a_commit_after_it_counts_from_the_reset() {
+    let dropped = [Move::Made, Move::Reset { sha: "M".into() }];
+    assert_eq!(fold_moves("A", &dropped), Folded { start: "M".into(), made: false, reset: true });
+    let after = [Move::Made, Move::Reset { sha: "M".into() }, Move::Made];
+    assert_eq!(fold_moves("A", &after), Folded { start: "M".into(), made: true, reset: true });
+  }
+
+  #[test]
+  fn a_rebase_counts_the_commits_past_the_base_it_replayed_onto() {
+    let rebased = [Move::Made, Move::Rebased { onto: "B".into() }];
+    assert_eq!(fold_moves("A", &rebased), Folded { start: "B".into(), made: true, reset: false });
+  }
+
+  #[test]
+  fn a_rebase_of_a_branch_that_made_no_commit_counts_none() {
+    let rebased = [Move::Kept, Move::Rebased { onto: "B".into() }];
+    assert_eq!(fold_moves("A", &rebased), Folded { start: "B".into(), made: false, reset: false });
+  }
+
+  #[test]
+  fn a_fast_forward_keeps_the_run_and_its_start() {
+    assert_eq!(fold_moves("A", &[Move::Made, Move::Kept]), Folded { start: "A".into(), made: true, reset: false });
+  }
+
+  fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+      .arg("-C")
+      .arg(dir)
+      .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "-c", "commit.gpgsign=false"])
+      .args(args)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1")
+      .output()
+      .expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
+  }
+
+  fn commit(dir: &Path, file: &str) -> String {
+    std::fs::write(dir.join(file), format!("{file}\n")).expect("the file is written");
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-q", "-m", file]);
+    git(dir, &["rev-parse", "HEAD"])
+  }
+
+  /// A repository on `main` at A, with branch `work` cut from A and `main` then moved on to B.
+  fn repo_with_work_branch(root: &Path) -> (std::path::PathBuf, String) {
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).expect("the repository directory is created");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    commit(&repo, "base.txt");
+    git(&repo, &["branch", "work"]);
+    let base = commit(&repo, "moved.txt");
+    (repo, base)
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_branch_moved_onto_a_newer_base_commit_counts_no_commit_of_its_own() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, base) = repo_with_work_branch(root.path());
+    git(&repo, &["branch", "-f", "work", &base]);
+
+    let own = own_commits(&repo, "work", &base, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 0, "the base's commits are not the run's own");
+    assert!(!own.reset, "a move onto a descendant keeps the branch's history");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_reset_that_drops_the_run_commit_leaves_no_commit_of_its_own() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "work"]);
+    commit(&repo, "run.txt");
+    // `base` is main's commit, which does not hold the run's commit: the reset drops it.
+    git(&repo, &["reset", "-q", "--hard", &base]);
+    let tip = git(&repo, &["rev-parse", "work"]);
+
+    let own = own_commits(&repo, "work", &tip, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 0);
+    assert!(own.reset, "the reset dropped the run's commit");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_merge_fast_forward_onto_a_newer_base_commit_counts_no_commit_of_its_own() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "work"]);
+    // The reflog subject is `merge main: Fast-forward`, the one a work run's `git merge --ff-only` leaves.
+    git(&repo, &["merge", "-q", "--ff-only", "main"]);
+
+    let own = own_commits(&repo, "work", &base, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 0, "the base's commit is not the run's own");
+    assert!(!own.reset, "a fast-forward keeps the branch's history");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_fast_forward_onto_a_run_commit_made_on_another_branch_counts_it() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, _base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "-c", "tmp", "work"]);
+    let made = commit(&repo, "run.txt");
+    git(&repo, &["switch", "-q", "work"]);
+    git(&repo, &["reset", "-q", "--hard", &made]);
+
+    let own = own_commits(&repo, "work", &made, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 1, "the run's commit is not on main, so the fast-forward delivers it");
+    assert!(!own.reset, "a fast-forward keeps the branch's history");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_pull_rebase_of_a_run_commit_counts_it() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, _base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "work"]);
+    commit(&repo, "run.txt");
+    // `pull --rebase` replays the run's commit onto main; its reflog subject names the pull's command line.
+    git(&repo, &["pull", "-q", "--rebase", ".", "main"]);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+
+    let own = own_commits(&repo, "work", &tip, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 1, "the pull replayed the run's commit, so it still counts");
+    assert!(!own.reset, "a pull that rebases keeps the branch's history");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_rebase_counts_only_the_run_commit_past_the_base_it_replayed_onto() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, _base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "work"]);
+    commit(&repo, "run.txt");
+    git(&repo, &["rebase", "-q", "main"]);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+
+    let own = own_commits(&repo, "work", &tip, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 1, "the base's commit is not the run's own");
+    assert!(!own.reset);
+  }
+
+  #[test]
+  fn a_plain_rebase_and_a_pull_rebase_are_both_rebases() {
+    assert!(is_rebase("rebase (finish): refs/heads/work onto abc"));
+    assert!(is_rebase("pull -q --rebase origin main (finish): refs/heads/work onto abc"));
+    assert!(!is_rebase("commit: add marker"));
+    assert!(!is_rebase("reset: moving to abc"));
+    assert!(!is_rebase("merge origin/main: Fast-forward"));
+  }
+
+  #[test]
+  fn only_commit_cherry_pick_and_revert_subjects_are_the_runs_own_work() {
+    assert!(is_run_commit("commit: add marker"));
+    assert!(is_run_commit("commit (amend): add marker"));
+    assert!(is_run_commit("cherry-pick: add marker"));
+    assert!(is_run_commit("revert: add marker"));
+    assert!(is_run_commit("commit (squash): landing"));
+    assert!(!is_run_commit("rebase (finish): refs/heads/task onto abc"));
+    assert!(!is_run_commit("reset: moving to abc"));
+    assert!(!is_run_commit("merge origin/main: Fast-forward"));
+  }
+}

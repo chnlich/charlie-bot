@@ -808,6 +808,28 @@ async fn a_squash_of_a_branch_behind_main_keeps_main_change_to_a_file_the_branch
   );
 }
 
+/// A squash landing moves the branch's head to the squash commit, and the branch's reflog records that move. The run
+/// made the branch's commits, so the squash commit is the run's own landed commit, and the branch still counts it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_squash_landing_leaves_the_branch_one_commit_of_its_own() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  commit(&repo, "feature-one.txt", "one\n");
+  commit(&repo, "feature-two.txt", "two\n");
+  fetch_main(&repo).await;
+
+  squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &squash_options())
+    .await
+    .expect("the squash lands the branch");
+
+  let tip = head(&repo);
+  let own =
+    crate::work_branch::own_commits(&repo, "feature", &tip, "origin/main").await.expect("the own commits are read");
+  assert_eq!(own.count, 1, "the squash commit is the run's own landed commit");
+  assert!(!own.reset, "a squash is not a reset that dropped the run's commits");
+}
+
 /// The race of a landing in one repository: the rebase decision reads main at the branch's base, then another landing
 /// pushes main and moves the shared `origin/main` before the squash reads it. The squash must not commit the branch's
 /// own tree on the moved main, since that reverts main's change to a file the branch never touched.

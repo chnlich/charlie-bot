@@ -8,8 +8,8 @@
 //!
 //! `approved_branch` is the completion side. A branch delivery completes its task only while all of these hold: the
 //! record's state is `approved-not-landed`, the task branch still points at the recorded commit, the branch delivers a
-//! commit (one past its creation point, or an inherited commit of the task branch it started from that the base does
-//! not hold), and the recorded commit is published (`approved_published`): on origin's task branch after a fetch, or on
+//! commit (one the run made, or an inherited commit of the task branch it started from that the base does not hold),
+//! and the recorded commit is published (`approved_published`): on origin's task branch after a fetch, or on
 //! the base once a pull request merged it and GitHub deleted the task branch. The base holds it when the commit is an
 //! ancestor of the base, or a patch-equivalent of the commit or of the branch's whole change: a squash merge writes
 //! that whole change as one commit. So a completed repo implement task has either a landing verified on its base, or
@@ -156,7 +156,7 @@ pub(crate) async fn approved_branch(
   // A run that made no commit is no approval gap: its own reason is the fact to report, so it is judged first. The base
   // does not move in a branch delivery, so the inherited commits a task branch started from still count here.
   let target = review_text::review_landing_target(base_branch);
-  match work_branch::delivered_commit_count(repo, branch_name, &target, &creation).await {
+  match work_branch::delivered_commit_count(repo, branch_name, &target).await {
     Ok(0) => {
       let reason = work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?;
       return refuse(reason);

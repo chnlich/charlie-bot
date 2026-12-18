@@ -1028,6 +1028,8 @@ impl World {
       "code-style-rules.sh",
       "moved-references.sh",
       "live-sessions.sh",
+      "launch-steps.sh",
+      "launch-live-record.sh",
       "settled-items.sh",
       "skill-reads.sh",
       "evidence-age.sh",
@@ -1797,6 +1799,10 @@ impl World {
     harness::copy_file(
       &self.repo.join("dev/improve/launch-parallel.sh"),
       &launch.join("launch-parallel.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/launch-steps.sh"),
+      &launch.join("launch-steps.sh"),
     );
     harness::copy_file(&self.repo.join("dev/improve/open-tasks.sh"), &launch.join("open-tasks.sh"));
     harness::copy_file(

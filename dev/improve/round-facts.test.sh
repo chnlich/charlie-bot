@@ -43,13 +43,18 @@ EVIDENCE=$ROUND_ROOT/evidence/$IMPROVE_ROUND_START
 source "$FUNCTIONS"
 
 FOUR_FACTS=(inflight-files.txt round-events.ndjson kit-revision repository)
-OTHER_FACTS=(round-cleanup.txt review/option.json live-sessions.tsv)
+OTHER_FACTS=(round-cleanup.txt review/option.json live-sessions.tsv launch-steps.log)
 
-# make_launch: a fresh fixture launch that started, with the facts the runner keeps. The values are placeholders.
+# make_launch: a fresh fixture launch that started, with the facts the runner keeps. The values are placeholders. The
+# steps log holds one stamp from each side: the agent's, which the payload carries, and the host's.
 make_launch() {
   rm -rf -- "$LAUNCH_DIR" "$ROUND_ROOT/evidence"
   mkdir -p -- "$LAUNCH_DIR/review"
   : >"$LAUNCH_DIR/started"
+  printf 'agent-box-to-send\tstart=%s\tend=%s\tseconds=1.000\tload5=8.80\n' \
+    2026-12-18T07:09:29.000Z 2026-12-18T07:09:30.000Z >"$LAUNCH_DIR/launch-steps.log"
+  printf 'scope-start\tstart=%s\tend=%s\tseconds=4.000\tload5=8.80\n' \
+    2026-12-18T07:12:56.000Z 2026-12-18T07:13:00.000Z >>"$LAUNCH_DIR/launch-steps.log"
   printf 'example-owner/example-repo/src/lib.rs\n' >"$LAUNCH_DIR/inflight-files.txt"
   printf '{"event":"fixture"}\n' >"$LAUNCH_DIR/round-events.ndjson"
   printf '%s\n' 0123456789abcdef0123456789abcdef01234567 >"$LAUNCH_DIR/kit-revision"
@@ -85,7 +90,12 @@ grep -qF -- "$LAUNCH_DIR/kit-revision" "$STDERR_2" || fail "case 2: the stderr d
 [[ ! -e $EVIDENCE/kit-revision && ! -e $EVIDENCE/kit-revision.partial ]] \
   || fail "case 2: a kit-revision copy stands in the evidence directory"
 
-# The merge after the round reads the evidence directory, so it refuses on the same file before any GitHub call.
+# The merge after the round reads the evidence directory, so it refuses on the same file before any GitHub call. The
+# posting script requires the leak patterns of the profile home, so the test gives itself a profile home with one
+# pattern and reads no host's file.
+export CHARLIEBOT_HOME=$TMP_ROOT/profile
+mkdir -p -- "$CHARLIEBOT_HOME"
+printf 'improve-test-pattern-never-present\n' >"$CHARLIEBOT_HOME/skills_leak_patterns.local.txt"
 STUB_BIN=$TMP_ROOT/stub-bin
 GH_LOG=$TMP_ROOT/gh.log
 mkdir -- "$STUB_BIN"

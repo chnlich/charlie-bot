@@ -157,6 +157,12 @@ fail_ssh_call() {
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly SCRIPT_DIR=$script_dir
 source "$SCRIPT_DIR/live-sessions.sh"
+# The step stamps of the launch, and the live record's step, which runs after the in-flight list
+# (launch-live-record.sh).
+source "$SCRIPT_DIR/launch-steps.sh"
+source "$SCRIPT_DIR/launch-live-record.sh"
+# The launch's time to its send: the stamp that the send's line closes (launch-steps.log, agent-box-to-send).
+launch_started=$(launch_stamp_start)
 source "$SCRIPT_DIR/github-repo.sh"
 source "$SCRIPT_DIR/round-merge.sh"
 source "$SCRIPT_DIR/settled-items.sh"
@@ -459,6 +465,9 @@ if [[ $kind == claude ]]; then
   [[ -f $instructions ]] || fail 1 "the instructions file is missing: $instructions"
 fi
 
+# The agent-prepare span (launch-steps.log) runs from here to the environment loop of section 4.
+prepare_started=$(launch_stamp_start)
+
 # ---------- 1a. The member CLI version ----------
 # The round runs the version of this member CLI that this host runs: the agent binary's own `--version` output. The
 # runner installs that version on the improve host and runs no other CLI there.
@@ -599,6 +608,8 @@ payload=$(mktemp -d "$payload_parent/improve-launch.XXXXXXXX") || fail 1 'cannot
 # tarred with it.
 failure_dir=$(mktemp -d "$payload_parent/improve-failure.XXXXXXXX") \
   || { rm -rf -- "$payload"; fail 1 'cannot make the failure log directory'; }
+# The steps log that the payload carries: the header names the spans and the gap that no stamp covers.
+launch_steps_header >"$payload/launch-steps.log"
 # The round's standard output as this launch passed it on. A reattach resumes from its size.
 round_stream=$failure_dir/round.stdout
 prompt_copy=
@@ -673,6 +684,8 @@ cp -- "$SCRIPT_DIR/inflight-owners.sh" "$payload/inflight-owners.sh"
 # The in-flight rule and the owner lookup run their parallel path from this copy (launch-parallel.sh), which they source
 # beside themselves. The owner lookup reads the open tasks from its copy (open-tasks.sh), beside it as well.
 cp -- "$SCRIPT_DIR/launch-parallel.sh" "$payload/launch-parallel.sh"
+# The runner stamps its steps with the step stamp functions of this copy, into the same steps log the payload carries.
+cp -- "$SCRIPT_DIR/launch-steps.sh" "$payload/launch-steps.sh"
 cp -- "$SCRIPT_DIR/open-tasks.sh" "$payload/open-tasks.sh"
 # The runner sources the clone's sync and check from this copy.
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
@@ -721,9 +734,11 @@ printf '%s\n' "$gh_repository" >"$payload/repository"
 mkdir -- "$payload/local-only"
 inflight_stderr="$failure_dir/inflight-files.stderr"
 launch_step='the in-flight list (inflight-files.sh)'
+inflight_started=$(launch_stamp_start)
 inflight_status=0
 INFLIGHT_LOCAL_ONLY_DIR="$payload/local-only" "$SCRIPT_DIR/inflight-files.sh" "improve/$direction/" \
   >"$payload/inflight-files.txt" 2>"$inflight_stderr" || inflight_status=$?
+launch_stamp_end "$payload/launch-steps.log" inflight-files "$inflight_started"
 if (( inflight_status != 0 )); then
   cat -- "$inflight_stderr" >&2
   fail 1 "cannot list the in-flight files on this host: inflight-files exited $inflight_status"
@@ -738,11 +753,9 @@ cat -- "$inflight_stderr" >&2
 # sends no record and names why, in the failure directory's live-sessions.stderr. The round still starts, and a web page
 # PR of the round that names a session stops at pr-create for the missing record.
 launch_step='the live sessions record'
-if ! live_sessions_record "$payload/live-sessions.tsv" 2>"$failure_dir/live-sessions.stderr"; then
-  cat -- "$failure_dir/live-sessions.stderr" >&2
-  printf '%s no live sessions record was sent for this round; the failure text is in %s\n' \
-    "$STDERR_PREFIX" "$failure_dir/live-sessions.stderr" >&2
-fi
+launch_live_record "$payload" "$failure_dir"
+launch_stamp_end "$payload/launch-steps.log" agent-prepare "$prepare_started"
+env_started=$(launch_stamp_start)
 
 # The forwarded variables: the gateway and model settings of this backend, which start with
 # ANTHROPIC_ or CLAUDE_, and the two Bash timeouts the round needs. CLAUDE_CONFIG_DIR is the
@@ -765,9 +778,12 @@ while IFS= read -r name; do
 done < <(compgen -e | LC_ALL=C sort)
 
 copy_evidence "$EVIDENCE_COPY_SECONDS"
+launch_stamp_end "$payload/launch-steps.log" agent-env-evidence "$env_started"
 
 # One ssh carries every input as a tar stream on its standard input, so no input reaches an
-# argument. The tar holds no token: the next call sends those.
+# argument. The tar holds no token: the next call sends those. The stamp closes before the tar, so the payload
+# carries it.
+launch_stamp_end "$payload/launch-steps.log" agent-box-to-send "$launch_started"
 set +e
 tar -C "$payload" -cf - . |
   "${SSH[@]}" "$REMOTE_HOST" "umask 077; mkdir -p \"\$HOME/improve/launch/$launch_id\" && tar -C \"\$HOME/improve/launch/$launch_id\" -xf -" \

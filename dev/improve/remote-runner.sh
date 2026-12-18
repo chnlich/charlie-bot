@@ -213,6 +213,16 @@ fi
 if [[ $mode == run ]]; then
   grep -Fxq -- "$review_kind" "$member_kinds_file" || fail 1 "not a review CLI kind: $review_kind"
 fi
+# The host's step stamps go into the launch's steps log (launch-steps.sh): the run's chain starts at its receipt.
+[[ $LAUNCH_DIR == "$HOME_DIR"/improve/launch/* ]] || fail 1 "the launch directory is not under the improve root: $LAUNCH_DIR"
+if [[ $mode == run || $mode == in_scope ]]; then
+  [[ -d $LAUNCH_DIR ]] || fail 1 "the launch directory is missing: $LAUNCH_DIR"
+  [[ -r $LAUNCH_DIR/launch-steps.sh ]] || fail 1 "the step stamp module is missing: $LAUNCH_DIR/launch-steps.sh"
+  source "$LAUNCH_DIR/launch-steps.sh"
+fi
+if [[ $mode == run ]]; then
+  launch_stamp_receive "$LAUNCH_DIR/launch-steps.log"
+fi
 # The side environment's one owner, dev/improve/side-env.sh, which the launcher ships beside this file. It owns the
 # round home, the runner root and the side environment, and a kit entry that runs a side outside a round sources the
 # same file.
@@ -230,9 +240,7 @@ esac
 # The login records of this launch: the member's record and the review's record that `--prepare` wrote, each `NAME=value`
 # with a NUL after it.
 readonly MEMBER_CREDENTIAL="$LAUNCH_DIR/member-credential"
-[[ $LAUNCH_DIR == "$HOME_DIR"/improve/launch/* ]] || fail 1 "the launch directory is not under the improve root: $LAUNCH_DIR"
 if [[ $mode == run || $mode == in_scope ]]; then
-  [[ -d $LAUNCH_DIR ]] || fail 1 "the launch directory is missing: $LAUNCH_DIR"
   readonly ROUND_ROOT="$HOME_DIR/improve/$direction"
   # The directory that holds the round's two scratch directories, from the side environment's one owner. Production
   # leaves IMPROVE_SCRATCH_ROOT unset, so they sit in /tmp, where the write boundary allows them. A test world names a
@@ -1039,6 +1047,9 @@ run_in_scope() {
   # before the marker, so a refused directory leaves no marker and the launch keeps no facts.
   [[ ! -e $(round_evidence_dir) ]] || fail 1 "the round's evidence directory already exists: $(round_evidence_dir)"
   mkdir -- "$(round_evidence_dir)"
+  # The step chain continues from the launch's last mark (IMPROVE_SCOPE_STAMP); scope-start runs to the started marker.
+  launch_stamp_take_handover
+  launch_stamp_mark "$LAUNCH_DIR/launch-steps.log" scope-start
   # The marker tells the heartbeat that this launch owns the scope: a refusal leaves no marker,
   # so a heartbeat that closes cannot stop the previous round's scope.
   : >"$LAUNCH_DIR/started"
@@ -1212,11 +1223,13 @@ keep_round_fact() {
 
 # keep_round_facts: copy the round's facts into the round's evidence directory, which outlives the launch directory. A
 # merge outside the round reads these copies: the in-flight list, the event log at the round's end, the kit revision, the
-# repository (the GitHub repository the merge's gh calls act on), the review's launch record (review/option.json) and the
-# cleanup record. The live sessions record is kept when the launch sent one; a launch whose read failed sends none.
+# repository (the GitHub repository the merge's gh calls act on), the review's launch record (review/option.json), the
+# cleanup record and the launch's step stamps (launch-steps.log). The live sessions record is kept when the launch sent
+# one; a launch whose read failed sends none.
 keep_round_facts() {
   local fact
-  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt review/option.json; do
+  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt review/option.json \
+    launch-steps.log; do
     keep_round_fact "$fact" || return 1
   done
   if [[ -e $LAUNCH_DIR/live-sessions.tsv ]]; then
@@ -1327,13 +1340,14 @@ install_pattern_file
 rewrite_command
 # The round's clone is the source of the scan's transfers, so its identity is checked here, outside the scan's subshell:
 # inside it, the check's exit 4 would reach this shell as the subshell's exit 1.
-check_clone_identity
+launch_stamp_run "$LAUNCH_DIR/launch-steps.log" runner-preflight check_clone_identity
 # The call runs in a subshell. A function that exits inside a redirection keeps the redirection's saved output open in this
 # shell, so the round record's output would never reach its end and the wrapper would wait on it forever.
 ( other_inflight_files ) >>"$LAUNCH_DIR/inflight-files.txt" \
   || fail 1 "the in-flight scan of the clones exited $?; its failing step is named above"
+launch_stamp_mark "$LAUNCH_DIR/launch-steps.log" other-inflight-files
 sync_clone
-check_clone
+launch_stamp_run "$LAUNCH_DIR/launch-steps.log" clone-sync check_clone
 
 # The round works in the direction's root, because `--resume` finds a Claude session by the directory. The launch values
 # come first, from the side environment's one owner: the profile home and checkout, the launch's probe answer and
@@ -1373,11 +1387,12 @@ readonly ROUND_MEMORY_MAX=${IMPROVE_MEMORY_MAX-$UNIT_MEMORY_MAX}
 [[ $ROUND_MEMORY_MAX =~ ^[1-9][0-9]*[KMG]$ ]] \
   || fail 1 "IMPROVE_MEMORY_MAX is not a size such as 256M: $ROUND_MEMORY_MAX"
 
-ensure_cli "$commit"
+launch_stamp_mark "$LAUNCH_DIR/launch-steps.log" launch-values
+launch_stamp_run "$LAUNCH_DIR/launch-steps.log" ensure-cli ensure_cli "$commit"
 ensure_member_cli "$kind" "$member_version"
-ensure_member_cli "$review_kind" "$review_version"
+launch_stamp_run "$LAUNCH_DIR/launch-steps.log" member-cli ensure_member_cli "$review_kind" "$review_version"
 round_cgroup_create "$launch_id"
-check_boundary_starts
+launch_stamp_run "$LAUNCH_DIR/launch-steps.log" scope-setup check_boundary_starts
 
 # The side environment's remaining values, after the round's CLI setup and its write boundary's check. The browser is
 # the round's one Chrome. The PATH puts the round's member CLI first, then the review's CLI, so claude and codex resolve
@@ -1387,6 +1402,7 @@ side_env_export kit_revision="$commit" kit_dir="$RUNNER_ROOT/bin/$commit/kit" \
   skills_dir="$RUNNER_ROOT/bin/$commit/skills" browser="$ROUND_BROWSER" \
   path_prefix="$RUNNER_ROOT/members/$kind-$member_version/bin:$RUNNER_ROOT/members/$review_kind-$review_version/bin:$RUNNER_ROOT/bin/$commit" \
   || fail 1 "cannot set the round's side environment: $side_env_error"
+launch_stamp_mark "$LAUNCH_DIR/launch-steps.log" browser-env
 
 # A failed scope is dead: an OOM kill or another fatal end leaves the unit failed, and systemd-run
 # then refuses the same unit name forever, so the runner clears it before the start.
@@ -1419,12 +1435,14 @@ elif systemctl --user is-active --quiet "improve-$direction.scope"; then
     printf '%s stopped the stale scope improve-%s.scope: its round is over\n' "$STDERR_PREFIX" "$direction" >&2
   fi
 fi
-sweep_launch_files
+launch_stamp_mark "$LAUNCH_DIR/launch-steps.log" stale-scope
+launch_stamp_run "$LAUNCH_DIR/launch-steps.log" sweep-launch-files sweep_launch_files
 ensure_mock_home "$commit"
 # The shared mock home that ensure_mock_home generated and named. Every side of the round and every chain of them reads
 # it as IMPROVE_MOCK_HOME, and the scope inherits the launch's environment, as it inherits IMPROVE_ROUND_START below.
 side_env_export_mock_home "$side_env_mock_home" \
   || fail 1 "cannot set the round's shared mock home: $side_env_error"
+launch_stamp_mark "$LAUNCH_DIR/launch-steps.log" mock-home
 # The round's start stamp names its evidence directory, and the agent reads it as IMPROVE_ROUND_START. The launch sets
 # it before its scope starts, so the scope and the launch's end name the same directory.
 IMPROVE_ROUND_START=$(side_env_round_stamp)
@@ -1438,7 +1456,7 @@ if [[ $kind == codex || $review_kind == codex ]]; then
   OWNS_CODEX_AUTH=1
 fi
 # Background + wait lets HUP, INT and TERM traps fire during the round instead of waiting for systemd-run to exit.
-systemd-run --user --scope --unit "improve-$direction" \
+IMPROVE_SCOPE_STAMP=$LAUNCH_STAMP_LAST systemd-run --user --scope --unit "improve-$direction" \
   -p "MemoryMax=$ROUND_MEMORY_MAX" -p MemorySwapMax=0 -- \
   bash "$LAUNCH_DIR/remote-runner.sh" --in-scope "$launch_id" "$direction" "$kind" <&0 2>"$scope_stderr" &
 SCOPE_PID=$!

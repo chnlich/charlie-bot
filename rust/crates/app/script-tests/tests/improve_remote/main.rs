@@ -799,6 +799,152 @@ fn the_round_keeps_its_facts_in_the_evidence_directory_its_start_stamp_names() {
   }
 }
 
+/// The host's steps of a launch, in the order the runner stamps them: from its receipt through the mock home to the
+/// scope's start, whose line runs to the `started` marker.
+const HOST_STEPS: [&str; 13] = [
+  "runner-received",
+  "runner-preflight",
+  "other-inflight-files",
+  "clone-sync",
+  "launch-values",
+  "ensure-cli",
+  "member-cli",
+  "scope-setup",
+  "browser-env",
+  "stale-scope",
+  "sweep-launch-files",
+  "mock-home",
+  "scope-start",
+];
+
+/// One stamp line of a steps log: the step's name and its UTC start and end, which compare as text.
+struct StampLine {
+  step: String,
+  start: String,
+  end: String,
+}
+
+/// The stamp lines of a steps log in file order. The comment lines of its header are skipped.
+fn stamp_lines(log: &str) -> Vec<StampLine> {
+  log.lines().filter(|line| !line.starts_with('#')).map(stamp_line).collect()
+}
+
+/// Parse one stamp line. A stamp line holds exactly the step, the start, the end, the seconds and the load5, so any
+/// other text in it fails here.
+fn stamp_line(line: &str) -> StampLine {
+  let fields: Vec<&str> = line.split('\t').collect();
+  let (step, start, end, seconds, load5) = match fields.as_slice() {
+    [step, start, end, seconds, load5] => (*step, *start, *end, *seconds, *load5),
+    _ => panic!("a stamp line holds five tab-separated fields: {line:?}"),
+  };
+  let value = |field: &str, name: &str| {
+    field
+      .strip_prefix(name)
+      .unwrap_or_else(|| panic!("the {name} field is missing from the stamp line {line:?}"))
+      .to_string()
+  };
+  let seconds = value(seconds, "seconds=");
+  let (whole, fraction) = seconds.split_once('.').expect("the seconds hold a decimal point");
+  assert!(
+    !whole.is_empty()
+      && whole.bytes().all(|byte| byte.is_ascii_digit())
+      && fraction.len() == 3
+      && fraction.bytes().all(|byte| byte.is_ascii_digit()),
+    "the seconds are not a d.mmm time: {line:?}"
+  );
+  assert!(!value(load5, "load5=").is_empty(), "the load5 field is empty: {line:?}");
+  StampLine { step: step.to_string(), start: value(start, "start="), end: value(end, "end=") }
+}
+
+/// The steps log that the round kept in its evidence directory on the improve host, and the copy the launcher brought
+/// back. The two must match, and the host's copy is returned.
+fn kept_steps_log(world: &World, stamp: &str) -> String {
+  let remote = world
+    .remote_home
+    .join("improve")
+    .join(DIRECTION)
+    .join("evidence")
+    .join(stamp)
+    .join("launch-steps.log");
+  let local = world.local_evidence().join(stamp).join("launch-steps.log");
+  let log = fs::read_to_string(&remote)
+    .unwrap_or_else(|error| panic!("{} is not kept: {error}", remote.display()));
+  let copy = fs::read_to_string(&local)
+    .unwrap_or_else(|error| panic!("{} is not kept: {error}", local.display()));
+  assert_eq!(copy, log, "the launcher's copy of the steps log differs from the host's");
+  log
+}
+
+/// The host stamps its steps in order, from the runner's receipt through the mock home to the scope's start, and the
+/// round keeps the steps log in its evidence directory.
+#[test]
+#[ignore = "integration"]
+fn the_host_stamps_its_steps_in_order_from_the_receipt_to_the_scope_start() {
+  let world = World::new();
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
+  let stamp = world
+    .claude_environment()
+    .get("IMPROVE_ROUND_START")
+    .cloned()
+    .expect("the round's start stamp");
+  let log = kept_steps_log(&world, &stamp);
+  let lines = stamp_lines(&log);
+  let host: Vec<&StampLine> =
+    lines.iter().skip_while(|line| line.step != "runner-received").collect();
+  let steps: Vec<&str> = host.iter().map(|line| line.step.as_str()).collect();
+  assert_eq!(steps, HOST_STEPS, "the host's steps are not stamped in order:\n{log}");
+  for pair in host.windows(2) {
+    assert!(
+      pair[1].start >= pair[0].end,
+      "{} starts before {} ends:\n{log}",
+      pair[1].step,
+      pair[0].step
+    );
+  }
+}
+
+/// The agent box stamps its prepare span, its environment and evidence span, and the send, before the host receives
+/// the launch. The gap from the send's end to the receipt is the one stretch that no stamp covers.
+#[test]
+#[ignore = "integration"]
+fn the_agent_box_stamps_its_prepare_and_env_spans_before_the_send() {
+  let world = World::new();
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
+  let stamp = world
+    .claude_environment()
+    .get("IMPROVE_ROUND_START")
+    .cloned()
+    .expect("the round's start stamp");
+  let log = kept_steps_log(&world, &stamp);
+  let lines = stamp_lines(&log);
+  let agent: Vec<&StampLine> = lines
+    .iter()
+    .take_while(|line| line.step != "runner-received")
+    .filter(|line| line.step.starts_with("agent-"))
+    .collect();
+  let steps: Vec<&str> = agent.iter().map(|line| line.step.as_str()).collect();
+  assert_eq!(
+    steps,
+    ["agent-prepare", "agent-env-evidence", "agent-box-to-send"],
+    "the agent box's spans are not stamped in order:\n{log}"
+  );
+  let [prepare, env, send] = agent.as_slice() else {
+    unreachable!("three spans were asserted above")
+  };
+  let receipt = lines
+    .iter()
+    .find(|line| line.step == "runner-received")
+    .expect("the host's receipt is stamped");
+  assert!(prepare.end <= env.start, "agent-env-evidence starts before agent-prepare ends:\n{log}");
+  assert!(env.end <= send.end, "agent-box-to-send ends before agent-env-evidence:\n{log}");
+  assert!(send.start <= prepare.start, "agent-box-to-send starts after agent-prepare:\n{log}");
+  assert!(receipt.start >= send.end, "the receipt starts before the send ends:\n{log}");
+}
+
 /// The launch walks the live server's task tree, including archived rows, roots and the children of a row with children
 /// alike, and keeps each session the tree lists, with no call per session. The round keeps that record in its evidence
 /// directory with its other facts.
@@ -1525,6 +1671,10 @@ fn in_scope_command(
   command
 }
 
+/// The hand-over that a launch gives its scope: the chain's last mark, `<UTC> <nanoseconds> <load5>`, in the form that
+/// launch-steps.sh prints. A run that starts the scope without the launcher passes it, as the launcher's systemd call does.
+const SCOPE_HANDOVER: &str = "2026-12-18T07:12:56.000Z 1797575576000000000 0.42";
+
 /// The environment of the in-scope run of `direction` for `launch_id`. `extra` overrides any of it.
 fn in_scope_env(
   world: &World,
@@ -1553,6 +1703,7 @@ fn in_scope_env(
   env.insert("IMPROVE_DIRECTION".to_string(), direction.to_string());
   env.insert("IMPROVE_SCRATCH_ROOT".to_string(), world.scratch_root.display().to_string());
   env.insert("IMPROVE_BROWSER".to_string(), world.browser_path().display().to_string());
+  env.insert("IMPROVE_SCOPE_STAMP".to_string(), SCOPE_HANDOVER.to_string());
   env.insert("IMPROVE_SKILLS_DIR".to_string(), round_skills_dir(world).display().to_string());
   env.insert("IMPROVE_KIT_DIR".to_string(), world.repo.display().to_string());
   env.insert("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string());
@@ -5612,6 +5763,10 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     harness::copy_file(
       &harness::repo_root().join("dev/improve/launch-parallel.sh"),
       &launch.join("launch-parallel.sh"),
+    );
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/launch-steps.sh"),
+      &launch.join("launch-steps.sh"),
     );
     harness::copy_file(
       &harness::repo_root().join("dev/improve/open-tasks.sh"),

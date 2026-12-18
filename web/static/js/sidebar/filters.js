@@ -522,13 +522,23 @@ function requestSearchRows() {
 const SEARCH_BODY_LOADING = 'Searching message text…';
 const SEARCH_BODY_FAILED = 'Message search failed; try again.';
 
-// One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer. The
-// request carries `signal`, so a newer query's abort ends it.
-function fetchSearchAnswer(text, phase, signal) {
+// The response header that names the title state a title phase answered, and the parameter that names it in the full
+// answer that follows, so the full answer's title rows keep the marks the title phase painted.
+const TITLE_STATE_HEADER = 'x-search-title-state';
+
+// One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer. A full
+// answer that follows a title phase passes that phase's `titleState`. The request carries `signal`, so a newer
+// query's abort ends it. The answer resolves to its payload and the title state its response names.
+function fetchSearchAnswer(text, phase, signal, titleState = null) {
   globalThis.sidebarSearchCounters.fetch += 1;
   const phaseParam = phase ? '&phase=' + phase : '';
-  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam, {signal})
-    .then(res => res.json());
+  const stateParam = titleState ? '&title_state=' + encodeURIComponent(titleState) : '';
+  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam + stateParam, {signal})
+    .then(async (res) => {
+      if (!res.ok) throw new Error('search answer failed with status ' + res.status);
+      const titleState = phase === 'titles' ? res.headers.get(TITLE_STATE_HEADER) : null;
+      return {payload: await res.json(), titleState};
+    });
 }
 
 // Paints a search answer's rows, with the loading line under them while the message-text matches load. An answer
@@ -550,6 +560,7 @@ async function sendSearchRequest() {
   const generation = searchGeneration;
   const signal = searchAbort.signal;
   searchInFlightGeneration = generation;
+  let titleState = null;
   try {
     if (searchPending) {
       const titleSeq = factSeqAtRequest();
@@ -558,22 +569,24 @@ async function sendSearchRequest() {
         globalThis.sidebarSearchCounters.discard += 1;
         return;
       }
+      if (titles.titleState === null) throw new Error('the title phase named no title state');
+      titleState = titles.titleState;
       shownSearchQuery = text;
       searchPending = false;
       searchBodyPending = true;
-      paintSearchAnswer(titles, listingRows(titles, titleSeq), true);
+      paintSearchAnswer(titles.payload, listingRows(titles.payload, titleSeq), true);
     }
     // The full answer starts now, after every broadcast so far, so it already reads the state those broadcasts report.
     searchRefreshPending = false;
     const fullSeq = factSeqAtRequest();
-    const payload = await fetchSearchAnswer(text, null, signal);
+    const answer = await fetchSearchAnswer(text, null, signal, titleState);
     if (generation !== searchGeneration) {
       globalThis.sidebarSearchCounters.discard += 1;
       return;
     }
     shownSearchQuery = text;
     searchBodyPending = false;
-    paintSearchAnswer(payload, listingRows(payload, fullSeq), false);
+    paintSearchAnswer(answer.payload, listingRows(answer.payload, fullSeq), false);
   } catch (err) {
     if (generation !== searchGeneration) {
       globalThis.sidebarSearchCounters.discard += 1;

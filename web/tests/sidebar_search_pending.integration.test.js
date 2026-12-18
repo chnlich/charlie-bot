@@ -25,9 +25,17 @@ function deferredFetches(context) {
   return pending;
 }
 
-// Answers the request at `index` with `rows`, then lets the request that the answer starts reach the wire.
-async function answer(pending, index, rows) {
-  pending[index].resolve({json: async () => rows});
+// The response of a search request: its body, and the title state header a title phase names.
+function searchResponse(rows, titleState = null) {
+  const headers = {get: (name) => (name === 'x-search-title-state' ? titleState : null)};
+  return {ok: true, headers, json: async () => rows};
+}
+
+// Answers the request at `index` with `rows`, then lets the request that the answer starts reach the wire. A title
+// phase names `titleState` in its header, as the server does.
+async function answer(pending, index, rows, titleState = `state-${index}`) {
+  const isTitlePhase = /[?&]phase=titles(&|$)/.test(pending[index].url);
+  pending[index].resolve(searchResponse(rows, isTitlePhase ? titleState : null));
   await flush();
 }
 
@@ -279,7 +287,7 @@ test('a burst of broadcasts across a trailing window adds at most one request ea
   const broadcasts = 6;
   for (let round = 0; round < broadcasts; round += 1) {
     context.handleSidebarSearch('debug', true);
-    pending[pending.length - 1].resolve({json: async () => [makeSessionMeta('a')]});
+    pending[pending.length - 1].resolve(searchResponse([makeSessionMeta('a')]));
     await flush();
   }
 
@@ -360,6 +368,31 @@ test('a search row whose session stores a waiting item shows the orange marker',
   const markerClass = nav.innerHTML.match(/<[a-z]+ id="waiting-marker-w"[^>]*class="([^"]*)"/);
   assert.ok(markerClass, 'the search row paints its waiting marker');
   assert.equal(/\bhidden\b/.test(markerClass[1]), false, 'the marker is shown on the row that stores a waiting item');
+});
+
+// A row's markup from its id to its closing tag, so a repaint that moves a mark or a title shows as a change. A
+// spinner's animation-delay is the wall clock's phase at its paint (status.js), so it is not part of the mark.
+function rowMarkup(html, id) {
+  const start = html.indexOf('id="session-' + id + '"');
+  assert.notEqual(start, -1, `row ${id} is on screen`);
+  const end = html.indexOf('</a>', start);
+  assert.notEqual(end, -1, `row ${id} closes`);
+  return html.slice(start, end).replace(/animation-delay:-[\d.]+s/g, 'animation-delay:-0s');
+}
+
+test('a title row keeps its marks and title position when the full answer replaces it', async () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+  context.handleSidebarSearch('power-savings');
+  await answer(pending, 0, [makeSessionMeta('w', {has_waiting_items: true}), makeSessionMeta('p')], 'title-state-a');
+  const titleWaiting = rowMarkup(nav.innerHTML, 'w');
+  const titlePlain = rowMarkup(nav.innerHTML, 'p');
+
+  const full = [makeSessionMeta('w', {has_waiting_items: true}), makeSessionMeta('p'), makeSessionMeta('b')];
+  await answer(pending, 1, full);
+  assert.match(pending[1].url, /[?&]title_state=title-state-a(&|$)/, 'the full answer names the title state');
+  assert.equal(rowMarkup(nav.innerHTML, 'w'), titleWaiting, 'the waiting row paints the same marks and title position');
+  assert.equal(rowMarkup(nav.innerHTML, 'p'), titlePlain, 'the plain row paints the same marks and title position');
 });
 
 // ---------------------------------------------------------------------------

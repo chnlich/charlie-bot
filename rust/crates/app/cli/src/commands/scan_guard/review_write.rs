@@ -86,8 +86,9 @@ impl Boundary {
     let session_dir = sessions_dir_in(home).join(&claims.session_id);
     let run_dir = layout::runs_dir(&session_dir).join(&claims.run_id);
     let declaring = declaring_run(&session_dir, run)?;
-    let entries =
-      expected_outputs::declared_entries(&declaring, task).map_err(|error| format!("{error:#}"))?.unwrap_or_default();
+    let entries = expected_outputs::declared_entries(&declaring, task, &[session_dir.as_path()])
+      .map_err(|error| format!("{error:#}"))?
+      .unwrap_or_default();
     let outputs = entries.iter().filter(|entry| !entry.starts_with("ref:")).map(|entry| normalize(entry)).collect();
     Ok(Self {
       worktree_text: worktree.to_string(),
@@ -168,7 +169,6 @@ mod tests {
     _home_dir: tempfile::TempDir,
     _worktree_dir: tempfile::TempDir,
     _outside_dir: tempfile::TempDir,
-    _declared_dir: tempfile::TempDir,
     home: PathBuf,
     worktree: PathBuf,
     outside: PathBuf,
@@ -214,12 +214,13 @@ mod tests {
       let (home_dir, home) = scratch("home-");
       let (worktree_dir, worktree_path) = scratch("wt-");
       let (outside_dir, outside) = scratch("out-");
-      let (declared_dir, declared) = scratch("decl-");
       std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n")).unwrap();
       let session_dir = home.join("sessions").join(SESSION);
+      let declared = session_dir.join("declared");
       let runs = session_dir.join("data").join("runs");
       std::fs::create_dir_all(runs.join(WORK_RUN)).unwrap();
       std::fs::create_dir_all(runs.join(REVIEW_RUN)).unwrap();
+      std::fs::create_dir_all(&declared).unwrap();
       let spec = home.join("task-spec.md");
       std::fs::write(&spec, format!("## Goal\nreview fixture\n\n## Expected Outputs\n{outputs}")).unwrap();
       let mut caller_record = json!({"id": REVIEW_RUN, "session_id": SESSION, "kind": kind});
@@ -258,7 +259,6 @@ mod tests {
         _home_dir: home_dir,
         _worktree_dir: worktree_dir,
         _outside_dir: outside_dir,
-        _declared_dir: declared_dir,
         home,
         worktree: worktree_path,
         outside,

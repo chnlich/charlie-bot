@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::ConfigError;
+use super::error::ConfigError;
 
 pub(super) const SERVER_PORT_KEY: &str = "server.port";
 

@@ -4,10 +4,10 @@
 //! key. A call that carries no token is not an agent run and passes. Two verbs gate a verified caller, and they differ
 //! in which runs they admit:
 //!
-//! - `charliebot land` (and its branch delivery, and `charliebot land queue run --sha`) admits only a review run. A
-//!   work run of any task type, a manager turn, an iteration and a scheduled step are refused (`land_kind_refusal`).
-//!   The gate is `verify_land_caller`, and `refuse_land_caller` for the calls that also refuse a review run whose record
-//!   refuses it.
+//! - `charliebot land` (and its branch delivery, and `charliebot land queue run --sha`) admits only an unarchived review
+//!   run. An archived review session and a work run of any task type, a manager turn, an iteration or a scheduled step
+//!   are refused before landing state is read. The gate is `verify_land_caller`, and `refuse_land_caller` for the calls
+//!   that also refuse a review run whose record refuses it.
 //! - `charliebot land queue pr-merge` and `run --pr-merge` merge an existing pull request. They admit every run except
 //!   the work run of an implement task, which never lands its own change (`implement_work_refusal`), and a review run
 //!   whose work run delivered no commit (`landing_refusal`). The gate is `verify_caller` and `refuse_caller`.
@@ -78,8 +78,8 @@ pub fn verify_caller(
   Ok(Some(caller))
 }
 
-/// Verify the caller of a `charliebot land` call, which admits only a review run. `land` calls it before it reads the
-/// session's landing record or the venue, so a refused caller touches no git, queue or PR state.
+/// Verify the caller of a `charliebot land` call, which admits only an unarchived review run. `land` calls it before it
+/// reads the session's landing record or the venue, so a refused caller touches no git, queue or PR state.
 pub fn verify_land_caller(
   home: &Path,
   caller_run_token: Option<&str>,
@@ -88,6 +88,9 @@ pub fn verify_land_caller(
   let Some(caller) = verify_token(home, caller_run_token, call_session)? else {
     return Ok(None);
   };
+  if caller.run.kind == RunKind::Review && caller.archived {
+    anyhow::bail!("review task session {} is archived and cannot land", caller.claims.session_id);
+  }
   if let Some(refusal) = land_kind_refusal(&caller.run) {
     anyhow::bail!("{refusal}");
   }
@@ -328,6 +331,10 @@ mod tests {
   /// A profile home whose session `synthetic-session` holds a task of `task_type` (a wire name, or none) and a run of
   /// `kind` with a repository, one commit and a review start. Returns the home and the token that names the run.
   fn signed_caller(kind: &str, task_type: Option<&str>) -> (tempfile::TempDir, String) {
+    signed_caller_with_status(kind, task_type, "active")
+  }
+
+  fn signed_caller_with_status(kind: &str, task_type: Option<&str>, status: &str) -> (tempfile::TempDir, String) {
     let home = tempfile::tempdir().expect("temporary directory is available");
     std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n")
       .expect("the credentials file is written");
@@ -339,6 +346,7 @@ mod tests {
       json!({
         "id": "synthetic-session",
         "name": "synthetic",
+        "status": status,
         "profile": "worker",
         "schema_version": 2,
         "task": {"goal": "a synthetic goal", "task_type": task_type},
@@ -391,6 +399,51 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn an_archived_review_session_is_refused_by_both_landing_gates() {
+    let (home, token) = signed_caller_with_status("review", Some("implement"), "archived");
+    let verified = match verify_land_caller(home.path(), Some(&token), Some("synthetic-session")) {
+      Err(error) => error,
+      Ok(_) => panic!("an archived review session cannot pass the landing gate"),
+    };
+    let refused = match refuse_land_caller(home.path(), Some(&token), Some("synthetic-session")) {
+      Err(error) => error,
+      Ok(_) => panic!("an archived review session cannot pass branch delivery or queue landing"),
+    };
+    for error in [verified, refused] {
+      let message = format!("{error:#}");
+      assert!(message.contains("synthetic-session"), "{message}");
+      assert!(message.contains("archived") && message.contains("cannot land"), "{message}");
+    }
+  }
+
+  #[test]
+  fn completed_review_session_with_active_session_status_passes_both_landing_gates() {
+    let (home, token) = signed_caller_with_status("review", Some("implement"), "active");
+    let session_dir = sessions_dir_in(home.path()).join("synthetic-session");
+    let closed = charliebot_store::control_events::close_event(charliebot_store::control_events::CloseFact {
+      session_id: "synthetic-session",
+      request_id: "completed-task",
+      outcome: "completed",
+      summary: "completed",
+      result_refs: &[],
+      run_ids: &[],
+      report_to: None,
+      sequence_outcome: None,
+      archived_with: None,
+      archived_by: None,
+      actor: charliebot_store::control_events::ACTOR_AGENT,
+    });
+    std::fs::write(
+      layout::chat_events_path(&session_dir),
+      format!("{}\n", serde_json::to_string(&closed).expect("the close event serializes")),
+    )
+    .expect("the completed task event is written");
+
+    assert!(verify_land_caller(home.path(), Some(&token), Some("synthetic-session")).is_ok());
+    assert!(refuse_land_caller(home.path(), Some(&token), Some("synthetic-session")).is_ok());
   }
 
   #[test]

@@ -17,7 +17,7 @@ use crate::expected_outputs_worktree::refuse_worktree_path;
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
-  "absolute path or glob of files outside the worktree directory, no space; ",
+  "absolute path or non-recursive glob of files outside the worktree directory, no space; ",
   "ref:refs/heads/<branch> on origin, no space; or only - (none)"
 );
 
@@ -79,7 +79,8 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
 }
 
 /// Parse one bullet into an absolute path or glob, a git reference, or `(none)`. The bullet is the whole entry: a
-/// space, a `$`, a `host:` prefix or a relative form is refused, so the close matches exactly what the author wrote.
+/// space, a `$`, a `host:` prefix, a recursive glob, or a relative form is refused, so the close matches exactly what
+/// the author wrote.
 fn parse_item(item: &str) -> anyhow::Result<String> {
   if item == "(none)" {
     return Ok(item.to_string());
@@ -121,6 +122,9 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
        which the worker fetches before the run ends; each line must be one of: {ACCEPTED_FORMS}"
     );
   }
+  if item.contains("**") {
+    bail!(refused_line(item, "** recursive globs are not accepted; use explicit file paths or single-segment * globs"));
+  }
   if !Path::new(item).is_absolute() {
     bail!(refused_line(item, "it is not an absolute path"));
   }
@@ -131,7 +135,11 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
 /// Require a valid declaration when admitting a new task.
 pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
   let entries = parse(spec)?.with_context(section_format)?;
-  for entry in &entries {
+  validate_entries(&entries, repo)
+}
+
+fn validate_entries(entries: &[String], repo: Option<&str>) -> anyhow::Result<()> {
+  for entry in entries {
     refuse_directory(entry)?;
   }
   if repo.is_none() && entries.iter().any(|entry| entry.starts_with("ref:")) {
@@ -148,17 +156,18 @@ pub fn validate_for_task(
   repo: Option<&str>,
   task_type: TaskType,
   worktree_dir: &Path,
-) -> anyhow::Result<()> {
-  validate(spec, repo)?;
-  for entry in parse(spec)?.with_context(section_format)?.iter().filter(|entry| !entry.starts_with("ref:")) {
+) -> anyhow::Result<Vec<String>> {
+  let entries = parse(spec)?.with_context(section_format)?;
+  validate_entries(&entries, repo)?;
+  for entry in entries.iter().filter(|entry| !entry.starts_with("ref:")) {
     refuse_worktree_path(entry, worktree_dir)?;
   }
   if task_type == TaskType::Verify
-    && let Some(entry) = parse(spec)?.and_then(|entries| entries.into_iter().next())
+    && let Some(entry) = entries.first()
   {
-    bail!(read_only_refusal(&entry));
+    bail!(read_only_refusal(entry));
   }
-  Ok(())
+  Ok(entries)
 }
 
 fn read_only_refusal(entry: &str) -> anyhow::Error {
@@ -215,6 +224,10 @@ fn remote_host_prefix(entry: &str) -> Option<&str> {
   }
   bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')).then_some(host)
 }
+
+#[cfg(test)]
+#[path = "expected_outputs_tests.rs"]
+mod regression_tests;
 
 /// An Expected Outputs bullet that the close does not find.
 #[derive(Debug, PartialEq, Eq)]

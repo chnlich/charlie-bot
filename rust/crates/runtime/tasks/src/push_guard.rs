@@ -338,6 +338,7 @@ mod tests {
       },
       run,
       task: Some(task),
+      archived: false,
     }
   }
 

@@ -10,14 +10,15 @@ use charliebot_core::config::sessions_dir_in;
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_store::layout;
-use charliebot_store::metadata::{TaskSpec, read_session_metadata};
+use charliebot_store::metadata::{SessionStatus, TaskSpec, read_session_metadata};
 use charliebot_store::run_records::{self, RunRecord};
 
-/// The verified caller: the token's claims, the run record they name and the session's task.
+/// The verified caller: the token's claims, the run record they name, the session's task and its archive status.
 pub struct CallerIdentity {
   pub claims: RunTokenClaims,
   pub run: RunRecord,
   pub task: Option<TaskSpec>,
+  pub archived: bool,
 }
 
 /// Verify `token` with the home's access key, then read the run record and session metadata it names.
@@ -33,7 +34,7 @@ pub fn verify(home: &Path, token: &str) -> anyhow::Result<CallerIdentity> {
   let meta = read_session_metadata(&metadata_path)
     .map_err(|error| anyhow::anyhow!("{}: {error}", metadata_path.display()))?
     .ok_or_else(|| anyhow::anyhow!("{} has no session metadata", metadata_path.display()))?;
-  Ok(CallerIdentity { claims, run, task: meta.task })
+  Ok(CallerIdentity { claims, run, task: meta.task, archived: meta.status == SessionStatus::Archived })
 }
 
 #[cfg(test)]

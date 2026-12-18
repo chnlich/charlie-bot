@@ -271,7 +271,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   validate_task_spec_markdown(&task_spec, task_type)?;
   let home = charliebot_home_or_exit()?;
   let profile = profile_config(&home)?;
-  charliebot_tasks::expected_outputs::validate_for_task(
+  let expected_outputs = charliebot_tasks::expected_outputs::validate_for_task(
     &task_spec,
     cli.repo.as_deref(),
     task_type_kind,
@@ -332,6 +332,11 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     ))
   };
   let result: Value = client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])?;
+  if expected_outputs.is_empty() {
+    eprintln!("expected outputs: (none)");
+  } else {
+    eprintln!("expected outputs: {expected_outputs:?}");
+  }
   print_spawned(&result)
 }
 

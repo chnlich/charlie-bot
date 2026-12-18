@@ -41,7 +41,8 @@ fn test_main_posts_task_spec_file_to_delegate_endpoint() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
   sandbox.configure(stub.port, "");
-  sandbox.write("task_spec.md", SPEC);
+  let task_spec = SPEC.replace("## Expected Outputs\n- (none)", "## Expected Outputs\n- /synthetic/task-output.md");
+  sandbox.write("task_spec.md", &task_spec);
   let repo = sandbox.directory("repo");
   let spec = sandbox.root().join("task_spec.md");
 
@@ -65,13 +66,14 @@ fn test_main_posts_task_spec_file_to_delegate_endpoint() {
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
   assert_eq!(answer["session_id"], "w1");
   assert_eq!(answer["run_id"], "r1");
+  assert!(finished.stderr.contains("expected outputs: [\"/synthetic/task-output.md\"]"), "{}", finished.stderr);
   assert_eq!(stub.routes(), ["POST /api/internal/delegate"]);
   let sent = stub.sent();
   assert_eq!(sent[0].body["session_id"], "s1");
   assert_eq!(sent[0].body["task_type"], "implement");
   assert_eq!(sent[0].body["backend"], "codex-o3");
   assert_eq!(sent[0].body["base_branch"], "main");
-  assert_eq!(sent[0].body["description"], SPEC);
+  assert_eq!(sent[0].body["description"], task_spec);
 }
 
 #[test]

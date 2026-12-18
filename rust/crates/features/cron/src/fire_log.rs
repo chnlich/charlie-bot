@@ -21,6 +21,7 @@
 use std::time::{Duration, Instant};
 
 use charliebot_services::FeatureContext;
+use serde_json::Value;
 
 use crate::config::ScheduledTaskConfig;
 use crate::fire_timing::{FireDelay, TickTiming};
@@ -121,12 +122,12 @@ pub(crate) fn dispatched(
   due: &str,
   decided_at: &str,
   retry: bool,
-  decision: &serde_json::Value,
+  decision: &Value,
   delay: &FireDelay,
 ) -> anyhow::Result<()> {
   let launch = decision
     .get("launch")
-    .and_then(serde_json::Value::as_bool)
+    .and_then(Value::as_bool)
     .ok_or_else(|| anyhow::anyhow!("the dispatch decision of task {task} names no launch"))?;
   if launch {
     delivered(task, due, decided_at, retry, delay);
@@ -134,7 +135,7 @@ pub(crate) fn dispatched(
   }
   let reason = decision
     .get("reason")
-    .and_then(serde_json::Value::as_str)
+    .and_then(Value::as_str)
     .ok_or_else(|| anyhow::anyhow!("the dispatch decision of task {task} holds the input and names no reason"))?;
   deferred(task, due, decided_at, retry, reason, delay);
   Ok(())

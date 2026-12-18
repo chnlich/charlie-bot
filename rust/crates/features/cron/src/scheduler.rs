@@ -17,7 +17,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch::Receiver;
@@ -406,10 +406,10 @@ impl CronScheduler {
         Ok(value) => value.with_timezone(&timezone),
         Err(error) => {
           tracing::warn!(task = %task.name, value, error = %error, "scheduler_bad_last_run");
-          now - chrono::Duration::seconds(TICK_SECONDS)
+          now - Duration::seconds(TICK_SECONDS)
         }
       },
-      None => now - chrono::Duration::seconds(TICK_SECONDS),
+      None => now - Duration::seconds(TICK_SECONDS),
     };
     let due = CronExpression::parse(&task.cron)?.next_after(base)?;
     if due > now {

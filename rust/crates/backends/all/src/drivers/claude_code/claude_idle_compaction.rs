@@ -16,7 +16,7 @@ use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
 use tokio::sync::watch;
-use tokio::sync::watch::Receiver;
+use tokio::sync::watch::{Receiver, Sender};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
@@ -236,7 +236,7 @@ impl IdleCompaction {
     &self,
     session_id: &str,
     run_id: u64,
-    done: &watch::Sender<Option<Result<(), String>>>,
+    done: &Sender<Option<Result<(), String>>>,
   ) {
     {
       let mut state = self.state.lock().expect("idle compaction state mutex is not poisoned");

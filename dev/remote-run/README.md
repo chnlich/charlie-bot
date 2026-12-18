@@ -133,8 +133,9 @@ tree's last use again under the owner lock, and a tree used within 10 minutes is
 command that needs room (see "Build hosts"); a command without cargo starts none.
 
 `run.sh --dry-run` lists the directories the cleaning host would remove, each as `would-delete <tree>/<directory> <MiB>
-MiB`, and then the summary `make-room: <enough|short> free_kib=<KiB> removed=<n> in_use=<n> recent=<n>`, whose free space
-is the projected one. It removes nothing and writes no row to the log.
+MiB`, and then the summary `make-room: <enough|short> free_kib=<KiB> removed=<n> in_use=<n> recent=<n> cut=<0|1>`,
+whose free space is the projected one and whose `cut=1` means the budget ended the removals. It removes nothing and
+writes no row to the log.
 
 Every build runs under `nice -n 19` on every listed host, so other users' processes on a shared host get the CPU
 first. The nice level limits CPU only, not memory or disk.
@@ -195,8 +196,7 @@ cleaning host would remove (see "Cleaning"). Nothing is deleted. Set the retenti
 REMOTE_RUN_TREE_RETENTION_DAYS=45 dev/remote-run/run.sh --dry-run
 ```
 
-Run the sweep alone, as the hourly handler does. It prints how many trees it removed and kept, then the cleaning result
-(see "The hourly sweep"), and syncs nothing:
+Run the sweep alone, as the hourly handler does. It prints its result line (see "The hourly sweep") and syncs nothing:
 
 ```sh
 dev/remote-run/run.sh --sweep
@@ -213,7 +213,8 @@ age once it is clean, as before. A tree that has a run's own name but no owner r
 the runner cannot tell whose it is.
 
 Each build host's state layout, under its `$HOME` and the remote base: `trees/<tree name>` for the
-synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<local absolute path>`,
+synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<local absolute path>` (its modification
+time is the sweep's order key, see "The hourly sweep"),
 `tree-last-use/<tree name>` for the epoch second of the tree's last sync or run, `tree-owners.lock` for the lock
 that serializes every owner record and tree change, `tree-locks/<tree name>.lock` for activity in each tree
 (these small lock files remain after tree removal so a waiting process cannot acquire a different lock file for
@@ -271,12 +272,13 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    local root is gone the listing only tells whether such an entry exists, and no file is hashed.
    An uncheckable entry or a change to the listing before removal also keeps the tree. The sweep logs each kept tree and
    its reason. Git-ignored entries are not checked, so they go with the tree. A failed read of the closed roots stops
-   the run before any removal, dry runs included.
+   the run before any removal, dry runs included. A read that reaches its limit is cut short instead: no tree is removed
+   as closed in that run, and the sweep still applies its other rules and makes room (see "The hourly sweep").
    A tree's last use is the epoch second in its `tree-last-use` record. The sync writes that record at its claim,
    and a run writes it at its start and its end. A tree without the record takes its newest entry's modification
    time once, and a real sweep saves that time as the record, so later sweeps read the record and do not walk the
    tree. The sync reads every last-use record in one call and keeps a live-root tree whose record is younger than the
-   retention age without a build-host call; every other tree gets its own sweep call. A record whose tree is
+   retention age without a build-host call; every other tree goes to the host's one batch call. A record whose tree is
    missing is dropped. Before any removal, the sweep checks the tree's activity lock,
    then every live process whose cwd, executable, open fd or command line is inside or names the tree. A held lock
    or such a process keeps the tree. Dirty applies only to a tree that has `.git`. Runner trees are uploaded
@@ -284,9 +286,7 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    each tree for release tests that read history, and the dirty check reads that repository. It therefore reports
    changes that a run made after the last sync, and the next sync commits them. The sweep never stops a process. `--dry-run` runs the
    same checks and prints the same selection with each tree's allocated bytes, and it deletes no tree, record or
-   last-use file. `--sweep` runs the same checks and removals and then prints `sweep: removed N trees, kept M trees`. With the floor on, each
-host is swept first and then the first listed host runs its cleaning pass (see "Cleaning"); the line then ends with
-`, removed K build directories, free X GiB on <host>` when that host answered.
+   last-use file. `--sweep` runs the same checks and removals and then prints the result line (see "The hourly sweep").
 4. The pre-sync check and claim: before a sync replaces an owned tree, `remote-exec.pl` checks its activity lock and
    every live process whose cwd, executable, open fd or command line is inside or names the tree. A held lock or a
    matching process keeps the tree and fails the run; sync never stops a process. The claim then writes the tree's
@@ -378,17 +378,38 @@ repository.
 - A successful sweep records its summary and its time in the task's `handler_result` line, in the session the task
   is bound to. A failed sweep records the fire as failed and turns that session red. Its record carries the exit code
   and the last stderr lines, so a Tailscale login link (exit 86) or a failed check (exit 87) shows there.
-- A sweep that runs past 600 seconds is stopped: the handler kills run.sh's process group, which holds run.sh and the
-  ssh processes it started, and records the fire as failed with `exceeded 600 seconds, stopped run.sh`. The connectivity check
-  runs under `timeout` in a group of its own; that group ends at its own 60-second limit, at most 65 seconds later.
+- The sweep has a budget of 570 seconds: the handler's 600-second cap less a 30-second margin, passed to run.sh as
+  `REMOTE_RUN_SWEEP_BUDGET_SECS`. The closed task roots are read first, within 240 seconds
+  (`REMOTE_RUN_CLOSED_READ_LIMIT_SECS`) and never past the budget. The listing of the trees may use 40% of the time after
+  that read ends, and the batch of the trees 70% of it, both inside the budget. Each host's room then gets the time left
+  divided by the hosts still to do, this host included, so a slow host leaves each later host its part. The listing and
+  batch shares end at the same times for every host, so a host's trees may get less of them when an earlier host has
+  used its share; its room still gets its part of the time that is left. Each remote call still handles its first tree,
+  so a sweep always makes progress. A sweep that runs past the 600-second cap anyway is stopped: the handler kills run.sh's process
+  group, which holds run.sh and the ssh processes it started, and records the fire as failed with
+  `exceeded 600 seconds, stopped run.sh`. The connectivity check runs under `timeout` in a group of its own; that group
+  ends at its own 60-second limit, at most 65 seconds later.
+- A sweep makes a fixed number of remote calls on each host: the state read, the listing of the gone and closed trees,
+  the batch that decides the other trees, and the cleaning request. The number does not grow with the trees. The tree
+  work runs in one child process per tree on the build host, and a tree's removal finishes before the call stops.
 - The sweep covers every listed host. A host that does not answer is named and skipped, the other hosts are still swept,
   and the sweep then exits 86 or 87, so the fire is recorded as failed.
-- With the floor on, the sweep ends with a cleaning pass on the first listed host: it removes build directories least
-  recently used first, under the same checks as a run (see "Cleaning"), until the floor is free. Its result line then
-  ends with `, removed K build directories, free X GiB on <host>`. A host still short after cleaning is not a sweep
-  failure: the next command goes to another listed host with the floor free, or stops with exit 87 when none has it.
-- A tree that is due for removal waits for the next full hour, where a call used to remove it. The sweep runs only
-  while the server and its scheduler run: a stopped server records no sweep and turns no session red.
+- With the floor on, every sweep runs a cleaning request on each listed host after that host's tree part, also when the
+  tree part is cut short or fails for one tree. Only the first listed host removes build directories, least recently
+  used first, under the same checks as a run (see "Cleaning"), until the floor is free; the other hosts report their free
+  space. A host still short after cleaning is not a sweep failure: the next command goes to another listed host with the
+  floor free, or stops with exit 87 when none has it.
+- The result line is `sweep: removed N trees, kept M trees, not reached K trees, room: <room>, cut short: <yes|no>`,
+  with `, closed task roots read cut short` appended when the closed roots read reached its limit.
+  `removed` and `kept` count the trees the sweep decided, and `not reached` the trees the budget ended before. `room` is
+  `removed J build directories, free X GiB on <host>, floor reached` or `... floor not reached`, or `none` when no
+  cleaning request ran. `cut short` is `yes` when a tree was not reached, a room stopped at its share, or the closed
+  roots read was cut short; that read leaves every tree open, so no tree is removed as closed in that run.
+  The per-tree log lines name each removed and kept tree and its reason.
+- A tree the sweep does not reach is decided by the next sweep first. The sweep reads the owner records oldest first,
+  and each tree it reaches gets its owner record a new modification time, so a cut sweep leaves the trees it did not
+  reach at the front of the next one. A tree that is due for removal waits for the next hourly sweep. The sweep runs
+  only while the server and its scheduler run: a stopped server records no sweep and turns no session red.
 
 ## Exit codes
 

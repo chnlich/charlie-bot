@@ -113,6 +113,7 @@ source "$SCRIPT_DIR/browser.sh"
 source "$SCRIPT_DIR/build-hosts.sh"
 source "$SCRIPT_DIR/build-dirs.sh"
 source "$SCRIPT_DIR/closed-trees.sh"
+source "$SCRIPT_DIR/sweep-shares.sh"
 source "$SCRIPT_DIR/sweep.sh"
 source "$SCRIPT_DIR/module-checks.sh"
 source "$SCRIPT_DIR/base-commit.sh"
@@ -193,6 +194,21 @@ trap 'handle_signal 129' HUP
 
 base=$(remote_run_base_path)
 
+# REMOTE_RUN_SWEEP_BUDGET_SECS bounds a sweep from its start. Its listing and batch stop at their shares of the time
+# after the closed roots read, and each host's room gets its part of what is left (sweep.sh). The hourly handler sets it
+# below its own cap; a sweep from the shell or a command's sweep takes the default.
+REMOTE_RUN_SWEEP_BUDGET_SECS=${REMOTE_RUN_SWEEP_BUDGET_SECS-570}
+if [[ ! "$REMOTE_RUN_SWEEP_BUDGET_SECS" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'remote-run: REMOTE_RUN_SWEEP_BUDGET_SECS must be a positive whole number of seconds: %q\n' \
+    "$REMOTE_RUN_SWEEP_BUDGET_SECS" >&2
+  exit 2
+fi
+if [[ ! "$REMOTE_RUN_CLOSED_READ_LIMIT_SECS" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'remote-run: REMOTE_RUN_CLOSED_READ_LIMIT_SECS must be a positive whole number of seconds: %q\n' \
+    "$REMOTE_RUN_CLOSED_READ_LIMIT_SECS" >&2
+  exit 2
+fi
+
 # The sweep covers every listed build host. --dry-run and --sweep always sweep and then exit. A command's call sweeps
 # only when ENABLE_HOURLY_TREE_SWEEP is 0; then a host that does not answer does not stop the command, and a failed
 # sweep does. A command's call runs the cleaning pass on the hosts only when the command needs room there, so a command
@@ -201,22 +217,36 @@ sweep_make_room=1
 if (( dry_run == 0 && sweep_only == 0 )) && ! remote_run_command_needs_room "$@"; then
   sweep_make_room=0
 fi
+sweep_status=0
 if (( dry_run || sweep_only || hourly_tree_sweep == 0 )); then
-  remote_run_sweep_hosts "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name" "$sweep_make_room"
+  remote_run_sweep_hosts "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name" "$sweep_make_room" \
+    || sweep_status=$?
 fi
-# A dry run whose sweep skipped a host ends with that host's status, as --sweep does; otherwise it lists the build
+# A dry run whose sweep skipped a host, or failed, ends with that status, as --sweep does; otherwise it lists the build
 # directories that the first listed host would remove.
 if (( dry_run )); then
-  if (( ${#REMOTE_RUN_SKIPPED[@]} > 0 )); then
-    remote_run_exit_after_sweep
+  if (( ${#REMOTE_RUN_SKIPPED[@]} > 0 || sweep_status != 0 )); then
+    remote_run_exit_after_sweep "$sweep_status"
   fi
   remote_run_dry_run_listing
   exit 0
 fi
 if (( sweep_only )); then
-  printf 'sweep: removed %s trees, kept %s trees%s\n' "$REMOTE_RUN_SWEEP_REMOVED" "$REMOTE_RUN_SWEEP_KEPT" \
-    "${REMOTE_RUN_SWEEP_ROOM:+, $REMOTE_RUN_SWEEP_ROOM}"
-  remote_run_exit_after_sweep
+  sweep_cut_short=no
+  sweep_closed_clause=''
+  if (( REMOTE_RUN_SWEEP_UNDECIDED > 0 || REMOTE_RUN_SWEEP_ROOM_CUT == 1 || REMOTE_RUN_CLOSED_CUT == 1 )); then
+    sweep_cut_short=yes
+  fi
+  if (( REMOTE_RUN_CLOSED_CUT == 1 )); then
+    sweep_closed_clause=', closed task roots read cut short'
+  fi
+  printf 'sweep: removed %s trees, kept %s trees, not reached %s trees, room: %s, cut short: %s%s\n' \
+    "$REMOTE_RUN_SWEEP_REMOVED" "$REMOTE_RUN_SWEEP_KEPT" "$REMOTE_RUN_SWEEP_UNDECIDED" \
+    "${REMOTE_RUN_SWEEP_ROOM:-none}" "$sweep_cut_short" "$sweep_closed_clause"
+  remote_run_exit_after_sweep "$sweep_status"
+fi
+if (( sweep_status != 0 )); then
+  exit "$sweep_status"
 fi
 
 # The command goes to the build host that remote_run_select_host chooses; its name and free space go to stderr with the

@@ -64,7 +64,7 @@ my %PRCTL_SYSCALL = ('x86_64' => 157, 'aarch64' => 167);
 
 my $shutdown_signal;    # The number of the first signal received, once received.
 my $descendant_stop_failed = 0;
-my $base;               # The runner's state directory on this host, under $HOME.
+our $base;              # The runner's state directory on this host, under $HOME. remote-exec.sweep.pl reads it.
 
 sub fail {
   my ($code, $message) = @_;
@@ -392,8 +392,8 @@ sub tree_is_dirty {
 # The caller compares an immediate-removal candidate with its local root. Rebuild that listing's digest under the owner
 # lock before removal, so an entry added or changed between the two ssh calls keeps the tree. The caller's listing
 # hashes the regular files of a live root and lists every entry without a hash for a gone root; $hashed says which
-# one this is.
-sub tree_entry_listing_digest {
+# one this is. The entries are the listing lines of --sweep-list, whose last line is the completion line "C - ".
+sub tree_entry_listing {
   my ($tree, $hashed) = @_;
   fail(2, "cannot check the closed tree listing without a Git repository in $tree")
     unless -e "$tree/.git" || -l "$tree/.git";
@@ -427,7 +427,12 @@ sub tree_entry_listing_digest {
   }
   close $git or fail(2, "Git status failed in closed build host tree $tree: $!");
   push @entries, 'C - ';
-  return sha256_hex(join "\n", @entries);
+  return @entries;
+}
+
+sub tree_entry_listing_digest {
+  my ($tree, $hashed) = @_;
+  return sha256_hex(join "\n", tree_entry_listing($tree, $hashed));
 }
 
 # The mode-0700 base keeps another unprivileged uid out of a tree. Scan visible processes for references to it.
@@ -939,19 +944,30 @@ sub main {
     print "$outcome\n";
     return 0;
   }
-  if (@ARGV && $ARGV[0] eq '--sweep-tree') {
-    my $usage = 'usage: remote-exec --sweep-tree <caller host> <tree path> <live|closed|gone> '
-      . '<retention days> <dry-run 0|1> <tree listing sha256|->';
-    fail(2, $usage) unless @ARGV == 7;
-    shift @ARGV;
+  if (@ARGV && $ARGV[0] =~ /\A--sweep-(?:state|list|batch)\z/) {
+    my $mode = shift @ARGV;
+    fail(2, 'usage: remote-exec --sweep-state') if $mode eq '--sweep-state' && @ARGV;
+    fail(2, 'usage: remote-exec --sweep-list <caller host> <budget seconds> <dry-run 0|1>')
+      if $mode eq '--sweep-list' && @ARGV != 3;
+    fail(2, 'usage: remote-exec --sweep-batch <caller host> <budget seconds> <retention days> <dry-run 0|1>')
+      if $mode eq '--sweep-batch' && @ARGV != 4;
     install_signal_handlers();
     $base = resolve_base();
-    my $outcome = sweep_build_tree(@ARGV);
-    print "$outcome\n";
+    # The sweep code is the sibling file of this program's content digest: <name>.sweep.pl.
+    (my $sweep_module = abs_path($0)) =~ s/\.pl\z/.sweep.pl/;
+    do $sweep_module or fail(2, "cannot load the sweep module $sweep_module: " . ($@ || $!));
+    if ($mode eq '--sweep-state') {
+      sweep_state();
+    } elsif ($mode eq '--sweep-list') {
+      sweep_list(@ARGV);
+    } else {
+      sweep_batch(@ARGV);
+    }
     return 0;
   }
   if (@ARGV && $ARGV[0] eq '--make-room') {
-    fail(2, 'usage: remote-exec --make-room <caller> <floor KiB> <own tree or -> <mode>') unless @ARGV == 5;
+    fail(2, 'usage: remote-exec --make-room <caller> <floor KiB> <own tree or -> <mode> <budget seconds>')
+      unless @ARGV == 6;
     shift @ARGV;
     install_signal_handlers();
     $base = resolve_base();

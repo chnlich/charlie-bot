@@ -99,18 +99,28 @@ sub room_candidates {
 }
 
 # Makes room on this host. Prints each dry-run removal on stdout and each removal on stderr, then one summary line on
-# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N. Floor 0 is always enough.
+# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N cut=<0|1>. Floor 0 is always enough.
+# The budget is in seconds from the call. The first removal is always made, so a sweep whose trees used up their share
+# still makes room; once the budget ends after that removal, no further build directory is taken, and cut is 1.
 sub make_room {
-  my ($base_dir, $caller_host, $floor_kib, $own_arg, $mode) = @_;
+  my ($base_dir, $caller_host, $floor_kib, $own_arg, $mode, $budget_seconds) = @_;
   fail(2, "invalid caller host: $caller_host") unless $caller_host =~ /\A[A-Za-z0-9._-]+\z/;
   fail(2, 'the free-space floor must be a whole number of KiB: ' . $floor_kib) unless $floor_kib =~ /\A[0-9]+\z/;
   fail(2, "make-room mode must be delete, dry-run or read-only: $mode") unless $ROOM_MODES{$mode};
+  fail(2, "the make-room budget must be a whole number of seconds: $budget_seconds")
+    unless $budget_seconds =~ /\A[0-9]+\z/;
+  my $deadline = time() + $budget_seconds;
+  my $cut = 0;
   my $own_name = $own_arg eq '-' ? undef : $own_arg;
   my $free = room_free_kib($base_dir);
   my %count = (removed => 0, in_use => 0, recent => 0);
   my @candidates = $mode eq 'read-only' ? () : room_candidates($base_dir, $caller_host, $own_name);
   for my $candidate (@candidates) {
     last if $free >= $floor_kib;
+    if ($count{removed} && time() >= $deadline) {
+      $cut = 1;
+      last;
+    }
     my $lock = lock_tree_owners();
     my $name = $candidate->{name};
     my $owner_path = "$base_dir/tree-owners/$name";
@@ -138,6 +148,10 @@ sub make_room {
     }
     for my $target (@targets) {
       last if $free >= $floor_kib;
+      if ($count{removed} && time() >= $deadline) {
+        $cut = 1;
+        last;
+      }
       my $target_path = "$tree/$target";
       my (undef, $bytes) = tree_metrics($target_path);
       my $row = "$name/$target";
@@ -155,7 +169,8 @@ sub make_room {
   }
   my $outcome = $free >= $floor_kib ? 'enough' : 'short';
   room_log_row($base_dir, $outcome, $own_name // '-', undef, $free) unless $mode eq 'dry-run';
-  print "make-room: $outcome free_kib=$free removed=$count{removed} in_use=$count{in_use} recent=$count{recent}\n";
+  print "make-room: $outcome free_kib=$free removed=$count{removed} in_use=$count{in_use} "
+    . "recent=$count{recent} cut=$cut\n";
 }
 
 1;

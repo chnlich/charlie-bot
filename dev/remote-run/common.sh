@@ -266,10 +266,13 @@ remote_run_exit_step() {
   exit "$status"
 }
 
+# Runs $1 on REMOTE_RUN_HOST and captures its output in REMOTE_RUN_OUTPUT. The command's standard input is the file $2
+# when one is given, which carries a call's batch without an argument-length limit; otherwise it is empty.
 remote_run_capture() {
-  local remote_command=$1 output status
+  local remote_command=$1 input=${2-/dev/null} output status
   status=0
-  output=$("$REMOTE_RUN_SCRIPT_DIR/ssh-guard.pl" --server-alive 3 "$REMOTE_RUN_HOST" "$remote_command" </dev/null) || status=$?
+  output=$("$REMOTE_RUN_SCRIPT_DIR/ssh-guard.pl" --server-alive 3 "$REMOTE_RUN_HOST" "$remote_command" <"$input") \
+    || status=$?
   REMOTE_RUN_OUTPUT=$output
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
     printf '%s\n' "$output" >&2
@@ -380,15 +383,17 @@ remote_run_rsync_capture() {
   return "$status"
 }
 
-# The remote-exec.pl that runs the command is this checkout's copy, with its make-room module remote-exec.room.pl. Every
-# run syncs both to the remote base under names that carry one content hash of the pair, and the command runs that
-# program. A run from another checkout writes its copy under its own name. Concurrent runs therefore never swap each
-# other's copy, and a branch's runner change takes effect for that branch without a setup pass.
+# The remote-exec.pl that runs the command is this checkout's copy, with its make-room module remote-exec.room.pl
+# and its sweep module remote-exec.sweep.pl. Every run syncs the three to the remote base under names that carry one
+# content hash of the set, and the command runs that program. A run from another checkout writes its copy under its
+# own name. Concurrent runs therefore never swap each other's copy, and a branch's runner change takes effect for that
+# branch without a setup pass.
 remote_run_refresh_remote_exec() {
   local status digest file
-  digest=$(cat "$REMOTE_RUN_SCRIPT_DIR/remote-exec.pl" "$REMOTE_RUN_SCRIPT_DIR/remote-exec.room.pl" | sha256sum)
+  digest=$(cat "$REMOTE_RUN_SCRIPT_DIR/remote-exec.pl" "$REMOTE_RUN_SCRIPT_DIR/remote-exec.room.pl" \
+    "$REMOTE_RUN_SCRIPT_DIR/remote-exec.sweep.pl" | sha256sum)
   REMOTE_RUN_EXEC_NAME="remote-exec-${digest:0:16}.pl"
-  for file in remote-exec.pl remote-exec.room.pl; do
+  for file in remote-exec.pl remote-exec.room.pl remote-exec.sweep.pl; do
     if remote_run_rsync_capture --archive --checksum --rsh "$REMOTE_RUN_RSYNC_RSH" \
       "$REMOTE_RUN_SCRIPT_DIR/$file" \
       "$REMOTE_RUN_HOST:~/$REMOTE_RUN_REMOTE_BASE/remote-exec-${digest:0:16}${file#remote-exec}"; then
@@ -456,25 +461,6 @@ remote_run_owner_record_query() {
   else echo "tree owner record is not a regular file" >&2; exit 2; fi
 else printf "__NO_LOCAL_ROOT_RECORD__"; fi' \
     "$owner_path" "$owner_path" "$owner_path" "$owner_path" "$owner_path"
-}
-
-# The root state is live, closed or gone. live is the age rule. closed is a closed task's tree and gone is a tree whose
-# local root is gone: both take the immediate-removal rule, and the caller's listing digest of the tree's entries goes
-# with them. The listing hashes the files of a closed tree and lists the entries of a gone tree without a hash, and
-# remote-exec.pl rebuilds the digest the same way. A tree without a current record gets the age rule alone.
-remote_run_sweep_tree_command() {
-  local caller_host=$1 tree_path=$2 root_state=$3 retention_days=$4 dry_run=$5 listing_digest=$6
-  if [[ "$root_state" != live && "$listing_digest" != '-' && ! "$listing_digest" =~ ^[0-9a-f]{64}$ ]]; then
-    printf 'sweep: an immediate removal needs a SHA-256 tree listing digest\n' >&2
-    return 2
-  fi
-  if [[ "$root_state" == live && "$listing_digest" != '-' ]]; then
-    printf 'sweep: a live-root age check cannot carry an immediate-removal digest\n' >&2
-    return 2
-  fi
-  printf 'REMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --sweep-tree "%s" "%s" "%s" "%s" "%s" "%s"' \
-    "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME" \
-    "$caller_host" "$tree_path" "$root_state" "$retention_days" "$dry_run" "$listing_digest"
 }
 
 # The local root travels base64-encoded, so no path character reaches the remote shell's quoting.

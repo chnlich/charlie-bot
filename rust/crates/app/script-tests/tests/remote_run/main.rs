@@ -42,6 +42,8 @@ use charliebot_shell_harness::{self as harness, Env, Sandbox};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
+mod sweep_shares;
+
 const HOST: &str = "build-host";
 const PAGE_URL: &str = "https://charlie.example.test:18498/host-auth";
 const SCRIPTS: &str = "dev/remote-run";
@@ -84,8 +86,23 @@ log="${FAKE_SSH_LOG:?}"
 printf '%s\n' "$*" >>"$log"
 last="${*: -1}"
 case "$last" in
-  *--sweep-tree*)
-    # A tree that vanishes after the sweep listed it: the state a concurrent run's removal leaves.
+  *--sweep-state*)
+    [[ -n "${FAKE_BUILD_HOME:-}" ]] || exit 0
+    HOME="$FAKE_BUILD_HOME" eval "$last"
+    exit $?
+    ;;
+  *--sweep-list*)
+    # A local root that vanishes after the sweep's first pass: the listing call removes it.
+    if [[ -n "${FAKE_VANISH_ROOT_ON_LISTING:-}" ]]; then
+      rm -rf -- "$FAKE_VANISH_ROOT_ON_LISTING"
+    fi
+    [[ -n "${FAKE_BUILD_HOME:-}" ]] || exit 0
+    HOME="$FAKE_BUILD_HOME" eval "$last"
+    exit $?
+    ;;
+  *--sweep-batch*)
+    # A tree that vanishes after the sweep listed it, or that changes after its precheck: the state that a concurrent
+    # run's removal or write leaves before the batch decides the tree.
     if [[ -n "${FAKE_VANISH_TREE:-}" ]]; then
       rm -rf -- "$FAKE_VANISH_TREE"
     fi
@@ -93,7 +110,10 @@ case "$last" in
       printf 'written after the precheck\n' >"$FAKE_CHANGE_TREE/raced.txt"
     fi
     [[ -n "${FAKE_BUILD_HOME:-}" ]] || exit 0
-    HOME="$FAKE_BUILD_HOME" eval "$last"
+    # The batch reads its decisions on stdin: keep a copy for the tests, then pass it on.
+    input="$(cat)"
+    printf '%s\n' "$input" >>"${log}.batch-input"
+    printf '%s\n' "$input" | HOME="$FAKE_BUILD_HOME" eval "$last"
     exit $?
     ;;
   *--claim-tree*)
@@ -174,10 +194,6 @@ case "$last" in
     ;;
   *)
     if [[ -n "${FAKE_BUILD_HOME:-}" ]]; then
-      # A local root that vanishes after the sweep's first pass: the entry-listing call removes it.
-      if [[ -n "${FAKE_VANISH_ROOT_ON_LISTING:-}" && "$last" == *"bash -s --"* ]]; then
-        rm -rf -- "$FAKE_VANISH_ROOT_ON_LISTING"
-      fi
       if [[ -n "${FAKE_VANISH_OWNER:-}" && "$last" == *"tree-owners/$FAKE_VANISH_OWNER"* ]]; then
         rm -rf -- "$FAKE_BUILD_HOME/scripts/remote-run/trees/$FAKE_VANISH_OWNER" \
           "$FAKE_BUILD_HOME/scripts/remote-run/tree-owners/$FAKE_VANISH_OWNER"
@@ -244,9 +260,9 @@ fi
 source="${@: -2:1}"
 destination="${@: -1}"
 case "$source" in
-  */remote-exec.pl|*/remote-exec.room.pl)
-    # The sync copies the program and its make-room module to the host's probe home, which the make-room request runs in,
-    # and to the shared stand-in home when the test sets one.
+  */remote-exec.pl|*/remote-exec.room.pl|*/remote-exec.sweep.pl)
+    # The sync copies the program with its make-room and sweep modules to the host's probe home, which the make-room
+    # request runs in, and to the shared stand-in home when the test sets one.
     host="${destination%%:*}"
     probe_base="${FAKE_PROBE_ROOT:?}/$host/scripts/remote-run"
     install -D -m 755 "$source" "$probe_base/${destination##*/}"
@@ -487,13 +503,18 @@ fn only_read_only_calls_reach(log: &str, host: &str) {
   for line in log.lines().filter(|line| line.contains(host)) {
     let check = line.ends_with(&format!(" {host} true"));
     let sync = line.starts_with("rsync ") && line.contains("remote-exec");
-    let read_only = line.contains("--make-room") && line.ends_with("\"read-only\"");
+    let read_only = line.contains("--make-room") && line.contains(" \"read-only\"");
     assert!(check || sync || read_only, "a pinned refusal changed {host}: {line}");
   }
 }
 
 fn ssh_log(sandbox: &Sandbox) -> String {
   fs::read_to_string(sandbox.root().join("ssh.log")).unwrap_or_default()
+}
+
+/// The stdin that each batch sweep call received: one `name<TAB>root_state<TAB>digest` line per tree that it decides.
+fn batch_input(sandbox: &Sandbox) -> String {
+  fs::read_to_string(sandbox.root().join("ssh.log.batch-input")).unwrap_or_default()
 }
 
 /// Whether the ssh log has a remote exec other than a make-room request: a claim, a sweep or a command. A make-room
@@ -1604,7 +1625,7 @@ fn spawn_make_room(env: &Env) -> std::process::Child {
 fn spawn_make_room_in_mode(env: &Env, mode: &str) -> std::process::Child {
   let floor = (100 * GIB_KIB).to_string();
   let mut command = Command::new("perl");
-  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), "-", mode]);
+  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), "-", mode, "3600"]);
   command.env_clear();
   command.envs(env);
   command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2159,47 +2180,47 @@ fn the_dry_run_lists_a_root_target_and_removes_nothing() {
   assert!(!base.join("build-dirs.log").exists(), "a dry run wrote the build directory log");
 }
 
-/// The build host calls that a sweep of `trees` gone-root trees makes, other than the one call per removed tree. Each
-/// gone-root tree is removed, so the count shows how the reads of the sweep scale with the trees.
-fn sweep_read_calls(trees: usize) -> usize {
+/// The remote calls that a sweep makes while it keeps `trees` aged trees of a live local root. Each tree has an
+/// untracked file, so the sweep keeps it as dirty: no tree is removed, and the count shows how the calls scale with the
+/// kept trees.
+fn sweep_calls_with_kept_trees(trees: usize) -> usize {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
+  fs::create_dir_all(base.join("tree-last-use")).expect("the last-use directory");
   for index in 0..trees {
-    let name = format!("gone-tree-{index}");
-    let stale = base.join("trees").join(&name);
-    fs::create_dir_all(&stale).expect("the stale tree");
-    fs::write(stale.join("leftover.txt"), "stale\n").expect("the stale tree file");
-    make_git_repo(&stale);
-    let gone_owner = sandbox.root().join(format!("gone-owner-{index}/src"));
-    fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &gone_owner))
-      .expect("the stale owner record");
+    let name = format!("kept-tree-{index}");
+    let root = sandbox.dir(&format!("kept-owner-{index}"));
+    let tree = base.join("trees").join(&name);
+    fs::create_dir_all(&tree).expect("the kept tree");
+    fs::write(tree.join("tracked.txt"), "committed\n").expect("the tracked file");
+    make_git_repo(&tree);
+    fs::write(tree.join("untracked.txt"), "work in progress\n").expect("the untracked file");
+    fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &root))
+      .expect("the kept owner record");
+    fs::write(base.join("tree-last-use").join(&name), "0\n").expect("the aged last-use record");
   }
-  let run = run_with_fake_build_home(&sandbox, &project);
+  let mut env = fake_build_home_env(&sandbox);
+  env.insert("REMOTE_RUN_TREE_RETENTION_DAYS".to_string(), "1".to_string());
+  let run = run_runner(&env, &project, &["--sweep"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   for index in 0..trees {
-    assert!(
-      run.stderr.contains(&format!(
-        "sweep: removed build host tree gone-tree-{index} because its recorded local directory is gone"
-      )),
-      "{}",
-      run.describe()
-    );
+    assert!(base.join("trees").join(format!("kept-tree-{index}")).is_dir(), "{}", run.describe());
   }
-  ssh_log(&sandbox).lines().filter(|line| !line.contains("--sweep-tree")).count()
+  ssh_log(&sandbox).lines().count()
 }
 
 #[test]
 #[ignore = "integration"]
-fn the_sweep_reads_do_not_grow_with_the_number_of_trees() {
-  let two = sweep_read_calls(2);
-  let six = sweep_read_calls(6);
+fn the_sweep_calls_do_not_grow_with_the_number_of_kept_trees() {
+  let two = sweep_calls_with_kept_trees(2);
+  let six = sweep_calls_with_kept_trees(6);
   assert_eq!(
     two, six,
-    "the sweep's read calls grew with its trees: 2 trees made {two}, 6 trees made {six}"
+    "the sweep's remote calls grew with its kept trees: 2 trees made {two}, 6 trees made {six}"
   );
 }
 
@@ -3018,19 +3039,28 @@ fn sweep_tree(
     _ => None,
   }
   .unwrap_or_else(|| "-".to_string());
+  let name = tree.file_name().expect("the tree has a name").to_string_lossy().into_owned();
+  let base = tree.parent().unwrap().parent().unwrap();
+  let input = base.join("sweep-input");
+  fs::write(&input, format!("{name}\t{root_state}\t{listing_digest}\n"))
+    .expect("write the sweep batch input");
   let mut command = Command::new("perl");
   command
     .arg(remote_exec_pl())
-    .arg("--sweep-tree")
+    .arg("--sweep-batch")
     .arg("host-a")
-    .arg(tree)
-    .arg(root_state)
+    .arg("570")
     .arg(retention_days)
-    .arg(if dry_run { "1" } else { "0" })
-    .arg(listing_digest);
+    .arg(if dry_run { "1" } else { "0" });
   command.env_clear();
   command.envs(env);
-  harness::run(&mut command)
+  let stdin = fs::File::open(&input).expect("open the sweep batch input");
+  let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
+  // The batch names each tree's outcome on its own line, after the tree's name and a tab.
+  let prefix = format!("{name}\t");
+  let outcome = run.stdout.lines().find_map(|line| line.strip_prefix(&prefix));
+  let stdout = outcome.map_or_else(|| run.stdout.clone(), |outcome| format!("{outcome}\n"));
+  harness::Run { code: run.code, stdout, stderr: run.stderr }
 }
 
 fn check_tree_before_sync(env: &Env, tree: &Path, encoded_root: &str) -> harness::Run {
@@ -3372,7 +3402,8 @@ fn a_closed_task_tree_is_removed_at_the_next_sweep_even_when_it_is_young() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(
     run.stdout,
-    "sweep: removed 1 trees, kept 0 trees, removed 0 build directories, free 1024 GiB on build-host\n",
+    "sweep: removed 1 trees, kept 0 trees, not reached 0 trees, room: removed 0 build directories, free 1024 GiB on \
+     build-host, floor reached, cut short: no\n",
     "{}",
     run.describe()
   );
@@ -3457,7 +3488,7 @@ fn an_unset_hourly_switch_leaves_the_command_call_without_a_sweep() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!run.stderr.contains("sweep:"), "the call swept: {}", run.describe());
-  assert!(!ssh_log(&sandbox).contains("--sweep-tree"), "the call made a sweep call");
+  assert!(!ssh_log(&sandbox).contains("--sweep-"), "the call made a sweep call");
   assert!(
     tree.join("leftover.txt").exists(),
     "the call removed the closed task's tree: {}",
@@ -3665,11 +3696,12 @@ fn a_failed_read_of_the_closed_roots_stops_the_run_before_any_removal() {
   make_git_repo(&tree);
   let missing_roots = sandbox.root().join("no-closed-roots.txt");
 
-  let run = run_runner(&closed_roots_env(&sandbox, &missing_roots), &project, &["echo", "remote"]);
+  let run = run_runner(&closed_roots_env(&sandbox, &missing_roots), &project, &["--sweep"]);
 
   assert_ne!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.contains("cannot read the closed task roots"), "{}", run.describe());
-  assert!(!ssh_log(&sandbox).contains("--sweep-tree"), "the sweep ran: {}", ssh_log(&sandbox));
+  assert!(!ssh_log(&sandbox).contains("--sweep-"), "the sweep ran: {}", ssh_log(&sandbox));
+  assert!(!ssh_log(&sandbox).contains("--make-room"), "the room ran: {}", ssh_log(&sandbox));
   assert!(tree.join("leftover.txt").exists(), "the tree was removed: {}", run.describe());
 }
 
@@ -4289,14 +4321,16 @@ fn a_young_last_use_record_keeps_its_tree_without_a_build_host_sweep() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let log = ssh_log(&sandbox);
+  let batch = batch_input(&sandbox);
   assert!(
-    !log.lines().any(|line| line.contains("--sweep-tree") && line.contains("young-tree")),
-    "the young tree had a build host sweep call: {log}"
+    !batch.contains("young-tree"),
+    "the young tree was sent to the build host sweep: {batch}"
   );
   assert!(
-    log.lines().any(|line| line.contains("--sweep-tree") && line.contains("aged-tree")),
-    "the aged tree had no build host sweep call: {log}"
+    batch.contains("aged-tree\t"),
+    "the aged tree was not sent to the build host sweep: {batch}"
   );
+  assert!(log.contains("--sweep-batch"), "the sweep made no batch call: {log}");
   assert!(!base.join("trees/aged-tree").exists(), "the aged tree survived: {}", run.describe());
   assert!(base.join("trees/young-tree").is_dir(), "the young tree was removed: {}", run.describe());
 }
@@ -4493,6 +4527,68 @@ fn a_dangling_owner_record_entry_fails_the_sweep() {
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("odd-tree"), "{}", run.describe());
+}
+
+/// A sweep whose budget ends after its first tree still makes room, and its result line names the trees it did not
+/// reach and says the run was cut short. The budget of one second leaves no time for the tree part past its first tree.
+#[test]
+#[ignore = "integration"]
+fn a_sweep_cut_short_by_its_budget_still_makes_room() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  for index in 0..3 {
+    let name = format!("cut-tree-{index}");
+    let tree = base.join("trees").join(&name);
+    fs::create_dir_all(&tree).expect("the cut tree");
+    fs::write(tree.join("leftover.txt"), "stale\n").expect("the cut tree file");
+    make_git_repo(&tree);
+    let gone_owner = sandbox.root().join(format!("cut-owner-{index}"));
+    fs::write(base.join("tree-owners").join(&name), owner_record("host-a", &gone_owner))
+      .expect("the cut owner record");
+  }
+  let mut env = fake_build_home_env(&sandbox);
+  env.insert("REMOTE_RUN_SWEEP_BUDGET_SECS".to_string(), "1".to_string());
+
+  let run = run_runner(&env, &project, &["--sweep"]);
+
+  let output = format!("{}{}", run.stdout, run.stderr);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(output.contains("not reached 2 trees"), "{}", run.describe());
+  assert!(output.contains("cut short: yes"), "{}", run.describe());
+  assert!(
+    ssh_log(&sandbox).contains("--make-room"),
+    "the cut sweep made no room: {}",
+    ssh_log(&sandbox)
+  );
+}
+
+/// A sweep whose tree part fails for one tree still makes room, and the failure stays the run's result.
+#[test]
+#[ignore = "integration"]
+fn a_sweep_whose_tree_part_fails_still_makes_room() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  std::os::unix::fs::symlink(sandbox.root().join("nowhere"), base.join("tree-owners/odd-tree"))
+    .expect("the dangling owner record");
+  let env = fake_build_home_env(&sandbox);
+
+  let run = run_runner(&env, &project, &["--sweep"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("odd-tree"), "{}", run.describe());
+  assert!(
+    ssh_log(&sandbox).contains("--make-room"),
+    "the failed tree part made no room: {}",
+    ssh_log(&sandbox)
+  );
 }
 
 /// A symlink to a readable owner record is still an invalid record entry, even for a live tree and local root.

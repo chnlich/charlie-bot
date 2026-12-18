@@ -16,6 +16,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { checkExpectedTokens, servedAssetTokenOf, servedItemsOf } from './asset-token.mjs';
 import { NavigationWatch, openTab } from './browser-load.mjs';
 import { windowRequests } from './capture-requests.mjs';
 import { assertChatBlocksShown, PAGE_TIMINGS_SOURCE } from './code-block-transient.mjs';
@@ -98,6 +99,70 @@ test('the fetch list is the capture requests read in served order, each with its
     { path: '/api/sessions/status', type: 'XHR' },
     { path: '/static/app.js?v=3', type: 'Script' },
   ]);
+});
+
+// A capture's versioned paths carry the token of the build that recorded them. The expected list carries the served
+// tree's token instead, and a list that names another token is refused with that path named.
+const SERVED_TOKEN = '-0a28dc73d88e';
+const CAPTURE_TOKEN = '-ec001eada38c';
+const CRON_PATH = '/static/features/cron/cron.js';
+
+test('a list whose versioned paths carry the served token passes the check, and the check returns the list', () => {
+  const expected = ['/chat', `${CRON_PATH}?v=${SERVED_TOKEN}`, '/api/sessions/status?filter=all'];
+  assert.equal(checkExpectedTokens(expected, SERVED_TOKEN), expected);
+});
+
+test('a list that names a token the served tree does not serve is refused, and the error names that path', () => {
+  const stale = `${CRON_PATH}?v=${CAPTURE_TOKEN}`;
+  assert.throws(
+    () => checkExpectedTokens(['/chat', stale, `${CRON_PATH}?v=${SERVED_TOKEN}`], SERVED_TOKEN),
+    (error) => error.message.includes(stale),
+  );
+});
+
+test('unversioned static paths and the status path pass the check with their paths unchanged', () => {
+  const items = [
+    { path: '/chat', type: 'Document' },
+    { path: '/static/css/app.css', type: 'Stylesheet' },
+    { path: '/api/sessions/status?filter=all&ids=captured', type: 'XHR' },
+  ];
+  assert.deepEqual(servedItemsOf(items, SERVED_TOKEN), items);
+  assert.deepEqual(checkExpectedTokens(items.map((item) => item.path), SERVED_TOKEN), items.map((item) => item.path));
+});
+
+test('the served list replaces each capture token with the served token and keeps each item type', () => {
+  const items = [
+    { path: '/chat', type: 'Document' },
+    { path: `${CRON_PATH}?v=${CAPTURE_TOKEN}`, type: 'Script' },
+  ];
+  assert.deepEqual(servedItemsOf(items, SERVED_TOKEN), [
+    { path: '/chat', type: 'Document' },
+    { path: `${CRON_PATH}?v=${SERVED_TOKEN}`, type: 'Script' },
+  ]);
+});
+
+test('a static answer names the served token in X-Asset-Version, and one without the header is refused', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.headers.authorization !== 'Bearer synthetic-key') {
+      res.writeHead(401).end();
+      return;
+    }
+    const headers = req.url === '/static/unstamped.js' ? {} : { 'x-asset-version': SERVED_TOKEN };
+    res.writeHead(200, headers).end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const target = { host: '127.0.0.1', port: server.address().port };
+    const stamped = [{ path: '/chat', type: 'Document' }, { path: `${CRON_PATH}?v=${CAPTURE_TOKEN}`, type: 'Script' }];
+    assert.equal(await servedAssetTokenOf({ target, accessKey: 'synthetic-key' }, stamped), SERVED_TOKEN);
+    const unstamped = [{ path: '/chat', type: 'Document' }, { path: '/static/unstamped.js?v=1', type: 'Script' }];
+    await assert.rejects(
+      servedAssetTokenOf({ target, accessKey: 'synthetic-key' }, unstamped),
+      (error) => error.message.includes('/static/unstamped.js'),
+    );
+  } finally {
+    server.close();
+  }
 });
 
 test('a capture without requests is refused, whether the key is missing or the list is empty', () => {

@@ -47,6 +47,8 @@
 // netlog's pooled median when the navigation has fewer than MIN_CLOCK_PAIRS pairs. Each row carries `kit_revision`,
 // the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id
 // refuses before it reads a capture or starts a browser.
+// Each versioned static path of a fetch list carries the asset token that the serve names on its /static answers, and
+// the capture's own token is replaced by it. The list is checked before the page's first navigation (asset-token.mjs).
 // Each navigation the driver starts leaves one line in navigation-attempts.jsonl in the out dir, written once its
 // outcome is decided (navigation-records.mjs). The line holds the run (the index of its Chrome session in the page, a
 // retry included), the session's netlog file (its name carries the label, the page and the row), the navigation's index
@@ -62,6 +64,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
+import { checkExpectedTokens, servedAssetTokenOf, servedItemsOf } from './asset-token.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
 import { assertChatBlocksShown, withCodeBlockTransient } from './code-block-transient.mjs';
 import {
@@ -489,14 +492,16 @@ export async function keepingFinishedReps({ outDir, label, page, legsRead }, mea
 // Measures one page's samples of the kinds that `kinds` names. Each session's profile is fresh and removed after it.
 // With `preloadPair` the one kind is the repeat kind, measured as the two navigation-preload legs (preload-pair.mjs).
 async function measurePage({
-  page, label, outDir, link, binary, accessKey, items, samples, kinds, scratch, deltaRows, enableCodeBlockTransient,
-  preloadPair,
+  page, label, outDir, link, binary, accessKey, items, servedToken, samples, kinds, scratch, deltaRows,
+  enableCodeBlockTransient, preloadPair,
 }) {
   if (items[0].type !== 'Document') throw new Error(`the capture of ${page} does not start with its document`);
-  const { counted, background } = countedAndBackground(items);
+  // The counted paths and the expected paths both name the served token: a DevTools request of the page carries it.
+  const served = servedItemsOf(items, servedToken);
+  const { counted, background } = countedAndBackground(served);
   const counting = { origin: link.origin, documentPath: items[0].path, counted, background };
   const url = new URL(items[0].path, link.origin).href;
-  const expected = items.map((item) => item.path);
+  const expected = checkExpectedTokens(served.map((item) => item.path), servedToken);
   // The navigation attempts of each session, by its NetLog file, until writeAttempts writes them.
   const attemptsByFile = new Map();
   let sessionsStarted = 0;
@@ -697,9 +702,10 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
       for (const page of runPages) {
         const capture = JSON.parse(fs.readFileSync(path.join(outDir, `requests-${label}-${page}.json`), 'utf8'));
         const items = fetchListFromCapture(capture);
+        const servedToken = await servedAssetTokenOf({ target, accessKey }, items);
         const measured = await measurePage({
-          page, label, outDir, link, binary, accessKey, items, samples, kinds: runKinds, scratch, deltaRows,
-          enableCodeBlockTransient, preloadPair,
+          page, label, outDir, link, binary, accessKey, items, servedToken, samples, kinds: runKinds, scratch,
+          deltaRows, enableCodeBlockTransient, preloadPair,
         });
         results.pages[page] = measured;
         if (preloadPair) {

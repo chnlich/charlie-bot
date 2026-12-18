@@ -486,6 +486,7 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
      clipping, and a second tap collapses it. The selector beats Tailwind's `.truncate` utility, which the page loads
      after this file. */
   .session-backend.session-backend--full { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; }
+  .session-row .session-backend-label.session-backend--full { overflow: visible; }
   .session-backend--full > span { white-space: normal; overflow: visible; text-overflow: clip; }
 }
 .diff-modal-overlay {
@@ -540,11 +541,14 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 .session-row > .session-row-name { order: 1; }
 .session-row > button { order: 3; }
 /* The date, the model label and the listener note share the row's second line (renderSessionTimeLine and
-   renderSessionScheduleLine). The line never wraps, so every row stays 44 px. The note cuts first, then a pool label's
-   name; the member of a pool label stays whole until it alone does not fit. Each full text is the title attribute. */
-.session-row .session-backend-label { display: flex; min-width: 0; }
-.session-row .session-backend-pool { flex: 0 1000 auto; min-width: 0; }
-.session-row .session-backend-member { flex: 0 1 auto; min-width: 0; margin-left: 0.25em; }
+   renderSessionScheduleLine). The line never wraps, so every row stays 44 px. The note cuts first. A pool label is its
+   stub, the arrow and the member, or the member alone when the member already begins with the pool name. The stub and
+   the arrow keep their width; the member cuts at its end. Each full text is the title attribute. */
+.session-row .session-backend-label { display: flex; min-width: 0; overflow: hidden; }
+.session-row .session-backend-pool,
+.session-row .session-backend-arrow { flex: none; white-space: nowrap; }
+.session-row .session-backend-arrow { margin: 0 0.25em; }
+.session-row .session-backend-member { flex: 0 1 auto; min-width: 0; }
 .session-row .listener-note { flex: 0 1000 auto; min-width: 0; margin-top: 0; overflow: hidden; }
 /* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 44 px
    height, its top offset and its bottom edge. The title keeps the flexible space and ends in an ellipsis. */

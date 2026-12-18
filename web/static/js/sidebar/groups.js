@@ -397,9 +397,22 @@ function expandSessionGroup(key) {
   localStorage.setItem(SESSION_GROUP_COLLAPSED_STORAGE_KEY, JSON.stringify(collapsedState));
 }
 
+// The short form of a pool name for a row's line: its first word, with more words while the stub is under four
+// characters or ends in a separator. A name the stub reaches whole stays whole; a shorter stub ends in an ellipsis.
+function poolStub(poolName) {
+  const minChars = 4;
+  const words = poolName.split(' ');
+  let stub = words[0];
+  for (let i = 1; i < words.length && (stub.length < minChars || stub.endsWith('·')); i += 1) {
+    stub += ` ${words[i]}`;
+  }
+  return stub === poolName ? stub : `${stub}…`;
+}
+
 // Model label for a session row, from the one label function. A worker row carries the pool id in `pool` when its
-// backend is a pool, since its `backend` then holds the member its run uses. A pool row's label is "pool → member": the
-// pool name cuts first when the line is narrow, and the member stays whole (renderBackendLabel). The full label is the
+// backend is a pool, since its `backend` then holds the member its run uses. A pool row's label is "pool → member"
+// (with the model after the member). On the row's line it shows the member alone when the member already begins with
+// the pool name, and otherwise the pool's stub, the arrow and the member (renderBackendLabel). The full label is the
 // title. A single-option row shows the option without the backend-family prefix, because beside the date the 320px
 // sidebar leaves only ~67px. Returns null when the session carries no backend id.
 function sessionBackendLabel(session) {
@@ -408,30 +421,32 @@ function sessionBackendLabel(session) {
   const sessionBackend = session.pool || backendId;
   const pool = isPoolBackend(sessionBackend);
   const full = sessionModelLabel(sessionBackend, session.pool_member, session.native_model, 'full');
-  const display = pool ? full : sessionModelLabel(sessionBackend, null, null, 'compact');
-  if (!pool) return { full, display, pool };
-  // The pool label is the pool's own label, then the member text ("→ member · model"). The member label begins with
-  // the pool label, so the member text is what follows it.
+  if (!pool) return { full, display: sessionModelLabel(sessionBackend, null, null, 'compact'), pool };
   const poolName = sessionModelLabel(sessionBackend, null, null, 'full');
-  if (!full.startsWith(poolName)) throw new Error(`Pool label "${full}" does not begin with pool label "${poolName}"`);
-  return { full, display, pool, poolName, member: full.slice(poolName.length).trimStart() };
+  if (full === poolName) return { full, pool, poolStub: '', memberText: full };
+  const prefix = `${poolName} → `;
+  if (!full.startsWith(prefix)) throw new Error(`Pool label "${full}" does not begin with "${prefix}"`);
+  const memberText = full.slice(prefix.length);
+  if (memberText.startsWith(poolName)) return { full, pool, poolStub: '', memberText };
+  return { full, pool, poolStub: poolStub(poolName), memberText };
 }
 
-// A backend label as a row's line draws it. A pool label is two parts: the pool name, which cuts at its end first, and
-// the member text, which stays whole until the member alone does not fit. A single option draws its one text. The
-// title is the full label either way. extraClass adds the caller's colour.
+// A backend label as a row's line draws it. A pool label is its stub, the arrow and the member text, or the member text
+// alone when the member already begins with the pool name; the member cuts at its end. A single option draws its one
+// text. The title is the full label either way. extraClass adds the caller's colour.
 function renderBackendLabel(label, extraClass = '') {
   const title = ` title="${escapeHtmlAttr(label.full)}"`;
   if (!label.pool) {
     return `<span class="session-backend truncate min-w-0 ${extraClass}"${title}>${escapeHtml(label.display)}</span>`;
   }
-  const member = label.member
-    ? `<span class="session-backend-member truncate">${escapeHtml(label.member)}</span>`
+  const stub = label.poolStub
+    ? `<span class="session-backend-pool">${escapeHtml(label.poolStub)}</span>`
+      + '<span class="session-backend-arrow">→</span>'
     : '';
   return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>`
-    + `<span class="session-backend-pool truncate">${escapeHtml(label.poolName)}</span>`
-    + member
-    + `</span>`;
+    + stub
+    + `<span class="session-backend-member truncate">${escapeHtml(label.memberText)}</span>`
+    + '</span>';
 }
 
   Sidebar.groupsParts = {

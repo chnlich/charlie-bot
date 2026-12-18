@@ -247,7 +247,7 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
 }
 // The row's one line: the date, the model label, then the row's notes (the listener's note), which cut at their end
 // first. The line sits on slate-850, where slate-500 holds about 3.4:1; slate-400 is still quieter than the name and
-// holds about 6.3:1. The label is renderBackendLabel's: a pool's name cuts before its member.
+// holds about 6.3:1. The label is renderBackendLabel's: a pool shows its stub, and its member cuts at the end.
 function renderSessionTimeLine(s, timeIso, timeHtml, staticTime = false, notes = '') {
   const label = sessionBackendLabel(s);
   // A static row formats its time once at build. Without data-time it stays

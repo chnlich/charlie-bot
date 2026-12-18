@@ -145,9 +145,9 @@ test('a scheduled row puts its Next run and its backend label on one flex line',
   const html = boundPoolRow({});
   assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
   assert.match(html, /<span class="flex-shrink-0">Next: /);
-  // The pool name cuts at its end; the member text is its own span.
-  assert.match(html, /<span class="session-backend-pool truncate">Cheap<\/span>/);
-  assert.match(html, /<span class="session-backend-member truncate">/);
+  // The pool's stub, the arrow and the member text are their own spans; the member cuts at its end.
+  assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-arrow">→<\/span>/);
+  assert.match(html, /<span class="session-backend-member truncate">Codex GPT Luna · gpt-6-luna<\/span>/);
   assert.doesNotMatch(html, /class="block /);
 });
 

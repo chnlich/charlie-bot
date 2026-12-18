@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -44,6 +44,21 @@ pub type ExitedProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct EncodedInput {
   pub key: String,
   pub line: Vec<u8>,
+}
+
+/// An initial prompt encoded and logged in the input log, awaiting its write. `previous_len` is the log's length
+/// before the line, which a failed write rolls back to.
+pub struct StagedPrompt {
+  key: String,
+  previous_len: u64,
+  line: Vec<u8>,
+}
+
+impl StagedPrompt {
+  /// The bytes to write to the live stdin.
+  pub fn line(&self) -> &[u8] {
+    &self.line
+  }
 }
 
 /// A neutral signal of a codec's reading of the agent's output.
@@ -321,27 +336,68 @@ impl DeliveryState {
   }
 
   async fn write_prompt_line(&self, writer: &mut Writer, prompt: &str) -> anyhow::Result<()> {
+    let staged = self.stage_prompt(prompt)?;
+    match send(writer, staged.line()).await {
+      Ok(()) => Ok(()),
+      Err(error) => Err(self.fail_staged(&staged, error)),
+    }
+  }
+
+  /// Encodes the initial prompt and logs its input-log line, before its write. A crash after the write then leaves a
+  /// record of it.
+  pub fn stage_prompt(&self, prompt: &str) -> anyhow::Result<StagedPrompt> {
     let encoded =
       self.codec.lock().expect("mid-turn codec mutex is not poisoned").encode_prompt(prompt)?;
-    let previous_len = match self.log_write(&encoded.key, Vec::new()) {
-      Ok(previous_len) => previous_len,
+    match self.log_write(&encoded.key, Vec::new()) {
+      Ok(previous_len) => Ok(StagedPrompt { key: encoded.key, previous_len, line: encoded.line }),
       Err(error) => {
         self.write_failed(&encoded.key);
-        return Err(error);
-      }
-    };
-    match send(writer, &encoded.line).await {
-      Ok(()) => Ok(()),
-      Err(error) => {
-        let rollback = self.rollback_write(&encoded.key, previous_len);
-        self.write_failed(&encoded.key);
-        if let Err(rollback_error) = rollback {
-          return Err(anyhow::anyhow!(
-            "writing initial prompt failed: {error:#}; rolling back its input-log record failed: {rollback_error:#}"
-          ));
-        }
         Err(error)
       }
+    }
+  }
+
+  /// Gives up a staged prompt whose write never started, because its thread could not start. The error is the
+  /// thread's start error, with the rollback's failure added when the rollback fails too.
+  pub fn abandon_prompt(&self, staged: StagedPrompt, error: io::Error) -> io::Error {
+    io::Error::other(self.fail_staged(&staged, error.into()))
+  }
+
+  /// Records a staged prompt's write, made by a thread the spawn started, and opens the run to mid-turn input. `stdin`
+  /// is the writer that the thread handed back with its stdin left open.
+  pub async fn commit_prompt(
+    &self,
+    stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    exited: ExitedProbe,
+    staged: StagedPrompt,
+    written: io::Result<()>,
+  ) -> anyhow::Result<()> {
+    let mut writer = self.writer.lock().await;
+    if *self.initial_written.1.borrow() {
+      bail!("Run {} already wrote its initial prompt", self.run_id);
+    }
+    writer.exited = Some(exited);
+    writer.stdin = Some(stdin);
+    let result = match written {
+      Ok(()) => Ok(()),
+      Err(error) => Err(self.fail_staged(&staged, error.into())),
+    };
+    if let Err(error) = &result {
+      writer.write_error = Some(error.to_string());
+    }
+    self.initial_written.0.send_replace(true);
+    result
+  }
+
+  /// Settles a staged prompt whose write failed: its input-log line is rolled back and its record marked failed.
+  fn fail_staged(&self, staged: &StagedPrompt, error: anyhow::Error) -> anyhow::Error {
+    let rollback = self.rollback_write(&staged.key, staged.previous_len);
+    self.write_failed(&staged.key);
+    match rollback {
+      Ok(()) => error,
+      Err(rollback_error) => anyhow::anyhow!(
+        "writing initial prompt failed: {error:#}; rolling back its input-log record failed: {rollback_error:#}"
+      ),
     }
   }
 

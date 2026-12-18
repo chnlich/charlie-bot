@@ -10,6 +10,8 @@ use super::*;
 struct MidturnShell {
   script: String,
   state: Arc<DeliveryState>,
+  /// Whether the runner writes the initial prompt from its spawn's thread (`uses_thread_stdin_prompt`).
+  thread_prompt: bool,
 }
 
 impl AgentBackend for MidturnShell {
@@ -30,6 +32,9 @@ impl AgentBackend for MidturnShell {
   }
   fn midturn_state(&self) -> Option<Arc<DeliveryState>> {
     Some(Arc::clone(&self.state))
+  }
+  fn uses_thread_stdin_prompt(&self) -> bool {
+    self.thread_prompt
   }
   fn write_stdin_prompt(
     &self,
@@ -80,11 +85,11 @@ impl MidturnCodec for PromptCodec {
   }
 }
 
-/// Run 334e171b ended on `Broken pipe (os error 32)`: its child exited before the mid-turn initial prompt was
-/// written. The write's io kind must reach the run's caller, so a stopped run can be told from a crash.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_mid_turn_prompt_written_after_the_child_exits_keeps_its_broken_pipe_kind() {
+/// The io kind that a mid-turn run ends with when its child exits before the initial prompt is written.
+async fn broken_pipe_kind_of_a_closed_child(
+  thread_prompt: bool,
+  prompt: &str,
+) -> std::io::ErrorKind {
   let root = tempfile::tempdir().unwrap();
   let cwd = root.path().join("cwd");
   fs::create_dir(&cwd).unwrap();
@@ -103,10 +108,11 @@ async fn a_mid_turn_prompt_written_after_the_child_exits_keeps_its_broken_pipe_k
   let backend: Box<dyn AgentBackend> = Box::new(MidturnShell {
     script: "exit 0".to_string(),
     state: DeliveryState::new("midturn-run", Box::new(PromptCodec)),
+    thread_prompt,
   });
   let runner = AgentRunner::new("shell", backend, launch);
   let mut request = test_request(
-    "prompt".to_string(),
+    prompt.to_string(),
     cwd,
     Env::from([("PATH".to_string(), "/bin".to_string())]),
     root.path().join("cgroups"),
@@ -114,5 +120,83 @@ async fn a_mid_turn_prompt_written_after_the_child_exits_keeps_its_broken_pipe_k
   request.cgroup_config.memory_max_mb = 0;
   let error = runner.run(request).await.expect_err("the prompt write meets a closed pipe");
   let io_error = error.downcast_ref::<std::io::Error>().expect("the write error is an io error");
-  assert_eq!(io_error.kind(), std::io::ErrorKind::BrokenPipe);
+  io_error.kind()
+}
+
+/// Run 334e171b ended on `Broken pipe (os error 32)`: its child exited before the mid-turn initial prompt was
+/// written. The write's io kind must reach the run's caller, so a stopped run can be told from a crash.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_mid_turn_prompt_written_after_the_child_exits_keeps_its_broken_pipe_kind() {
+  assert_eq!(
+    broken_pipe_kind_of_a_closed_child(false, "prompt").await,
+    std::io::ErrorKind::BrokenPipe
+  );
+}
+
+/// The thread's write of a prompt past the pipe buffer is still pending when the child exits, so it meets a closed pipe
+/// whatever the thread's timing. The thread path keeps that kind too, so a stopped run is still told from a crash.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_thread_written_mid_turn_prompt_keeps_its_broken_pipe_kind() {
+  let prompt = "x".repeat(300_000);
+  assert_eq!(
+    broken_pipe_kind_of_a_closed_child(true, &prompt).await,
+    std::io::ErrorKind::BrokenPipe
+  );
+}
+
+/// A mid-turn run whose CLI reads its first input line from stdin, which stays open, for up to 3 s.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "integration"]
+async fn a_runtime_stall_at_spawn_does_not_cost_a_mid_turn_prompt_its_stdin() {
+  let root = tempfile::tempdir().unwrap();
+  let cwd = root.path().join("cwd");
+  fs::create_dir(&cwd).unwrap();
+  let out = root.path().join("prompt-read");
+  let prompt = "review this run";
+  let line_len = prompt.len() + 1;
+  let script = format!(
+    "timeout 3 head -c {line_len} > \"$OUT\"; if [ -s \"$OUT\" ]; then printf '%s\\n' '{{\"type\":\"result\"}}'; else exit 1; fi"
+  );
+  let backend: Box<dyn AgentBackend> = Box::new(MidturnShell {
+    script,
+    state: DeliveryState::new("midturn-run", Box::new(PromptCodec)),
+    thread_prompt: true,
+  });
+  let runner = AgentRunner::new(
+    "shell",
+    backend,
+    LaunchArgs {
+      instructions_content: None,
+      log_dir: Some(root.path().join("logs")),
+      extra_flags: Vec::new(),
+      buffer_limit: None,
+      instructions_file: None,
+      resume_session_id: None,
+      cgroup_session_id: None,
+      remote_launch: None,
+      backend_kwargs: serde_json::Map::new(),
+      manager_turn: false,
+    },
+  );
+  let mut request = test_request(
+    prompt.to_string(),
+    cwd,
+    Env::from([
+      ("PATH".to_string(), "/bin".to_string()),
+      ("OUT".to_string(), out.to_string_lossy().into_owned()),
+    ]),
+    root.path().join("cgroups"),
+  );
+  request.on_spawn = Some(Arc::new(|_| {
+    Box::pin(async {
+      // A blocking sleep holds the runtime's only worker, the way a stalled server does.
+      std::thread::sleep(Duration::from_secs(5));
+      Ok(())
+    })
+  }));
+  let outcome = runner.run(request).await.unwrap();
+  assert_eq!(outcome.exit_code, Some(0));
+  assert_eq!(fs::read(&out).unwrap(), format!("{prompt}\n").as_bytes());
 }

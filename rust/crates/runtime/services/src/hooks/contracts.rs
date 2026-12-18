@@ -380,6 +380,11 @@ pub trait AgentBackend: Send {
   fn input_is_fifo(&self) -> bool {
     false
   }
+  /// Whether the runner writes the run's first stdin payload itself, from a thread that its spawn starts, instead of
+  /// through `write_stdin_prompt`. A backend whose first write follows a handshake keeps the default.
+  fn uses_thread_stdin_prompt(&self) -> bool {
+    false
+  }
   /// The write of the run's first stdin payload, with its stdin left open for mid-turn writes. `exited` reports the
   /// child's exit and `cwd` is the directory the process runs in. The runner writes `stdin_prompt` and closes stdin
   /// when this returns `None`.

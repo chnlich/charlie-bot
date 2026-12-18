@@ -1331,3 +1331,100 @@ impl AgentBackend for ShellBackend {
     None
   }
 }
+
+/// A backend whose CLI takes its prompt on stdin, as the Claude CLI does, and runs `script` once it has read it.
+struct StdinPromptShell {
+  script: String,
+}
+
+impl AgentBackend for StdinPromptShell {
+  fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
+    None
+  }
+  fn prepare_transport(&mut self, _: &Path) -> anyhow::Result<()> {
+    Ok(())
+  }
+  fn build_command(&self, _: &str) -> anyhow::Result<Vec<String>> {
+    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), self.script.clone()])
+  }
+  fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
+    Ok(env)
+  }
+  fn stdin_prompt(&self, prompt: &str) -> Option<String> {
+    Some(prompt.to_string())
+  }
+  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
+    struct Identity;
+    impl charliebot_services::backend::Translate for Identity {
+      fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
+        Ok(vec![raw])
+      }
+    }
+    Box::new(Identity)
+  }
+  fn transport(&self) -> TransportKind {
+    TransportKind::RawLog
+  }
+}
+
+/// The Claude CLI's stdin wait: it reads `$OUT` from stdin for up to 3 s, and exits 1 when no prompt arrives in that time.
+const STDIN_WAIT_SCRIPT: &str = "timeout 3 cat > \"$OUT\"; if [ -s \"$OUT\" ]; then printf '%s\\n' '{\"type\":\"result\"}'; else printf '%s\\n' 'Warning: no stdin data received in 3s, proceeding without it.' >&2; exit 1; fi";
+
+/// Runs the stdin-waiting CLI with the async runtime blocked for 5 s right after its spawn. Returns the run's exit code
+/// and the bytes the CLI read.
+async fn run_stdin_waiting_cli_past_a_runtime_stall(prompt: &str) -> (Option<i32>, Vec<u8>) {
+  let root = tempfile::tempdir().unwrap();
+  let out = root.path().join("prompt-read");
+  let runner = AgentRunner::new(
+    "shell",
+    Box::new(StdinPromptShell { script: STDIN_WAIT_SCRIPT.to_string() }),
+    LaunchArgs {
+      log_dir: Some(root.path().join("logs")),
+      extra_flags: Vec::new(),
+      buffer_limit: None,
+      instructions_content: None,
+      instructions_file: None,
+      resume_session_id: None,
+      cgroup_session_id: None,
+      remote_launch: None,
+      backend_kwargs: serde_json::Map::new(),
+      manager_turn: false,
+    },
+  );
+  let mut request = test_request(
+    prompt.to_string(),
+    root.path().to_path_buf(),
+    Env::from([
+      ("PATH".to_string(), "/bin".to_string()),
+      ("OUT".to_string(), out.to_string_lossy().into_owned()),
+    ]),
+    root.path().join("cgroups"),
+  );
+  request.on_spawn = Some(Arc::new(|_| {
+    Box::pin(async {
+      // A blocking sleep holds the runtime's only worker, the way a stalled server does.
+      std::thread::sleep(Duration::from_secs(5));
+      Ok(())
+    })
+  }));
+  let outcome = runner.run(request).await.unwrap();
+  (outcome.exit_code, fs::read(&out).unwrap())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "integration"]
+async fn a_runtime_stall_at_spawn_does_not_cost_a_plain_prompt_its_stdin() {
+  let prompt = "review this run\n";
+  let (exit_code, read) = run_stdin_waiting_cli_past_a_runtime_stall(prompt).await;
+  assert_eq!(exit_code, Some(0));
+  assert_eq!(read, prompt.as_bytes());
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "integration"]
+async fn a_plain_prompt_larger_than_the_pipe_buffer_arrives_whole_past_a_runtime_stall() {
+  let prompt = format!("{}\n", "x".repeat(300_000));
+  let (exit_code, read) = run_stdin_waiting_cli_past_a_runtime_stall(&prompt).await;
+  assert_eq!(exit_code, Some(0));
+  assert_eq!(read, prompt.as_bytes());
+}

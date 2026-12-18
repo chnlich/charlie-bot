@@ -65,8 +65,27 @@ pub fn select_run_error<'a>(
   select_error_hint(&failure_messages(events), stderr_text)
 }
 
-/// The failure hint of a run: its last structured failure message, else the end of its stderr.
+/// The CLI's note that its stdin carried no prompt when its wait ended, so it ran without one.
+const NO_STDIN_NOTE: &str = "no stdin data received";
+
+/// The cause named in a run's error when its CLI ran without its stdin prompt.
+const NO_STDIN_CAUSE: &str = "the CLI read no prompt from stdin within its wait and ran without one: the server's \
+                              prompt write did not reach the pipe in time.";
+
+/// The failure hint of a run: its last structured failure message, else the end of its stderr. A run whose CLI ran
+/// without its stdin prompt names that cause before the hint.
 pub fn select_error_hint(error_messages: &[String], stderr_text: &str) -> Option<String> {
+  let hint = failure_hint(error_messages, stderr_text);
+  if !stderr_text.contains(NO_STDIN_NOTE) {
+    return hint;
+  }
+  Some(match hint {
+    Some(hint) => format!("{NO_STDIN_CAUSE} {hint}"),
+    None => NO_STDIN_CAUSE.to_string(),
+  })
+}
+
+fn failure_hint(error_messages: &[String], stderr_text: &str) -> Option<String> {
   if let Some(message) = last_failure_message(error_messages) {
     return Some(message);
   }
@@ -151,5 +170,22 @@ mod tests {
     );
     assert_eq!(select_error_hint(&[], "\u{1b}[31mhelp\u{1b}[0m"), Some("help".to_string()));
     assert_eq!(select_error_hint(&[], "\u{1b}[31m\u{1b}[0m"), None);
+  }
+
+  #[test]
+  fn a_cli_that_ran_without_its_stdin_prompt_names_that_cause_before_its_hint() {
+    let stdin_warning = "Warning: no stdin data received in 3s, proceeding without it.\n";
+    let marker_error = "Error: No deferred tool marker found in the resumed session.";
+    assert_eq!(
+      select_error_hint(&[], stdin_warning),
+      Some(format!(
+        "{NO_STDIN_CAUSE} Warning: no stdin data received in 3s, proceeding without it."
+      ))
+    );
+    assert_eq!(
+      select_error_hint(&[marker_error.to_string()], stdin_warning),
+      Some(format!("{NO_STDIN_CAUSE} {marker_error}"))
+    );
+    assert_eq!(select_error_hint(&[], "plain failure\n"), Some("plain failure".to_string()));
   }
 }

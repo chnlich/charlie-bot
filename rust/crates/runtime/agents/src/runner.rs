@@ -35,6 +35,7 @@ use crate::transport::cgroup::{SessionCgroup, SessionCgroupConfig};
 use crate::transport::final_stdout;
 use crate::transport::follow;
 use crate::transport::identity::{self, ProcessIdentity};
+use crate::transport::initial_stdin::InitialStdin;
 use crate::transport::kill;
 use crate::transport::rotation::rotate_stale_transport;
 use crate::transport::run_gate;
@@ -300,41 +301,41 @@ impl AgentRunner {
     }
     request.check_start()?;
     let gated = request.child_waits_for_spawn_callback;
-    let (mut spawned, gate) = spawn::spawn_raw_log(
+    let has_prompt = stdin_prompt.is_some();
+    // The first payload is written by a thread that the spawn starts (`initial_stdin`), so its arrival does not wait on
+    // the async runtime. A mid-turn backend that handshakes before its prompt keeps the write below, after the gate.
+    let on_thread = backend.uses_thread_stdin_prompt();
+    let (initial, midturn_prompt) = match stdin_prompt {
+      Some(prompt) if midturn_state.is_some() && !on_thread => (None, Some(prompt)),
+      Some(prompt) => (Some(InitialStdin::new(midturn_state.clone(), prompt)), None),
+      None => (None, None),
+    };
+    let (mut spawned, (gate, write)) = spawn::spawn_raw_log(
       &spec,
       &raw_path,
       &stderr_path,
       if input_fifo {
         RawStdin::Fifo(log_dir.join(charliebot_store::run_records::MIDTURN_INPUT_FIFO_NAME))
-      } else if stdin_prompt.is_some() {
+      } else if has_prompt {
         RawStdin::Piped
       } else {
         RawStdin::Null
       },
-      move |child| gated.then(|| SpawnGate::arm(child)),
+      move |child| {
+        let gate = gated.then(|| SpawnGate::arm(child));
+        let write = initial.map(|initial| initial.start(child)).transpose();
+        if let (Err(_), Some(pid)) = (&write, child.id()) {
+          kill::kill_process_group(pid, Signal::SIGKILL);
+        }
+        (gate, write)
+      },
     )
     .await?;
+    let write = write?;
     if gate.is_some() {
       wait_until_stopped_or_terminate(&mut spawned.child).await?;
     }
     let mut stdin_slot = spawned.child.stdin.take();
-    let midturn = midturn_state.is_some();
-    // The mid-turn writer runs after the spawn gate opens: a stopped child cannot drain its pipe.
-    let (plain_prompt, midturn_prompt) = match stdin_prompt {
-      Some(prompt) if midturn => (None, Some(prompt)),
-      Some(prompt) => (Some(prompt), None),
-      None => (None, None),
-    };
-    let mut stdin_task: Option<JoinHandle<std::io::Result<()>>> = match plain_prompt {
-      Some(prompt) => {
-        let mut stdin = stdin_slot.take().context("agent stdin was not piped")?;
-        Some(tokio::spawn(async move {
-          stdin.write_all(prompt.as_bytes()).await?;
-          stdin.shutdown().await
-        }))
-      }
-      None => None,
-    };
     let on_spawn = request.on_spawn.clone();
     let (mut spawned, identity) =
       spawn::pin_identity_and_on_spawn(spawned, move |identity| async move {
@@ -369,6 +370,24 @@ impl AgentRunner {
 
     let turn_stopped = Arc::new(AtomicBool::new(false));
     let stdin_failed = Arc::new(AtomicBool::new(false));
+    let midturn = midturn_state.is_some();
+    let mut stdin_task = write.map(|write| {
+      let exited: ExitedProbe = {
+        let exit = active.exit.clone();
+        Arc::new(move || exit.borrow().is_some())
+      };
+      let stdin_failed_task = Arc::clone(&stdin_failed);
+      tokio::spawn(async move {
+        let result = write.settle(exited).await;
+        if result.is_err() && midturn {
+          stdin_failed_task.store(true, Ordering::Release);
+          if input_fifo {
+            kill::kill_process_group(pid, Signal::SIGTERM);
+          }
+        }
+        result
+      })
+    });
     if let Some(prompt) = midturn_prompt {
       let stdin = stdin_slot.take().context("agent stdin was not piped")?;
       let exited: ExitedProbe = {

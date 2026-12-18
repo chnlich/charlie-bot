@@ -14,19 +14,20 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use charliebot_services::backend::{
   AgentBackend, CLAUDE_INSTRUCTIONS_FILE_NAME, CLAUDE_SESSION_ID_FIELD, ContextLimits, Env,
-  ExitedProbe, LaunchArgs, Translate, TransportKind,
+  LaunchArgs, Translate, TransportKind,
 };
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
 use serde_json::{Map, Value};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use charliebot_agents::cli_base::{CapturedEvents, SKIP_PERMISSIONS_FLAG};
 use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
-use charliebot_agents::transport::spawn::{ChildStdin, SpawnSetup, SpawnSpec, spawn_with_setup};
+use charliebot_agents::transport::spawn::{
+  ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
+};
 use charliebot_core::event_types;
 use charliebot_core::headers::AUTHORIZATION;
 use charliebot_core::int_text;
@@ -476,15 +477,15 @@ async fn run_one_shot_process(
     cgroup_session_id.map(str::to_string),
     cgroup_config.clone(),
   );
-  let mut child =
-    spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideTurnTree).await?.child;
+  let SpawnedChild { child, prompt: prompt_write, .. } = spawn_with_setup(
+    &spec,
+    None,
+    ChildStdin::Prompt(prompt.as_bytes().to_vec()),
+    SpawnSetup::ChildSideTurnTree,
+  )
+  .await?;
   let pid = child.id().context("claude CLI did not expose its process id")?;
-  let mut stdin = child.stdin.take().context("claude CLI stdin was not piped")?;
-  let prompt = prompt.as_bytes().to_vec();
-  let stdin_task = tokio::spawn(async move {
-    stdin.write_all(&prompt).await?;
-    stdin.shutdown().await
-  });
+  let prompt_write = prompt_write.context("the claude CLI spawn did not start its prompt write")?;
   let output_future = child.wait_with_output();
   tokio::pin!(output_future);
   let output = match timeout {
@@ -493,14 +494,13 @@ async fn run_one_shot_process(
       Err(error) => {
         kill_process_group(pid, Signal::SIGKILL);
         let _ = output_future.await;
-        stdin_task.abort();
-        let _ = stdin_task.await;
         return Err(error.into());
       }
     },
     None => output_future.await?,
   };
-  stdin_task.await.context("waiting for claude CLI stdin writer failed")??;
+  let (_, written) = prompt_write.finish().await;
+  written.context("writing the prompt to the claude CLI stdin failed")?;
   let exit_code = proc_status::code_of(output.status).expect("an exit status has a code or signal");
   if exit_code != 0 {
     let stderr = String::from_utf8(output.stderr)?;
@@ -591,16 +591,8 @@ impl AgentBackend for ClaudeCodeBackend {
     self.midturn_state.clone()
   }
 
-  fn write_stdin_prompt(
-    &self,
-    stdin: Box<dyn AsyncWrite + Send + Unpin>,
-    exited: ExitedProbe,
-    prompt: &str,
-    _cwd: &Path,
-  ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
-    let state = self.midturn_state.clone()?;
-    let prompt = prompt.to_string();
-    Some(Box::pin(async move { state.write_prompt(stdin, exited, &prompt).await }))
+  fn uses_thread_stdin_prompt(&self) -> bool {
+    true
   }
 
   fn on_event<'a>(&'a self, _event: &'a Value) -> Option<BoxFuture<'a, anyhow::Result<()>>> {
@@ -865,14 +857,8 @@ impl AgentBackend for AnthropicEndpointBackend {
     self.backend.midturn_state()
   }
 
-  fn write_stdin_prompt(
-    &self,
-    stdin: Box<dyn AsyncWrite + Send + Unpin>,
-    exited: ExitedProbe,
-    prompt: &str,
-    cwd: &Path,
-  ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
-    self.backend.write_stdin_prompt(stdin, exited, prompt, cwd)
+  fn uses_thread_stdin_prompt(&self) -> bool {
+    self.backend.uses_thread_stdin_prompt()
   }
 
   fn on_event<'a>(&'a self, event: &'a Value) -> Option<BoxFuture<'a, anyhow::Result<()>>> {

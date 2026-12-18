@@ -25,12 +25,14 @@ use charliebot_store::run_records::RunKind;
 use nix::sys::signal::Signal;
 use serde_json::{Map, Value, json};
 use time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill;
-use charliebot_agents::transport::spawn::{ChildStdin, SpawnSetup, SpawnSpec, spawn_with_setup};
+use charliebot_agents::transport::spawn::{
+  ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
+};
 use charliebot_core::proc_status;
 
 use super::{
@@ -516,18 +518,24 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
     session_cgroup_id.map(str::to_string),
     SessionCgroupConfig::from_config(cfg),
   );
-  let mut child =
-    match spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ChildSideCgroup).await {
-      Ok(spawned) => spawned.child,
-      Err(error) => {
-        let error = format!("could not start {program}: {error}");
-        return fail(emit, &error, log_session_id, account_label, model, failure_trigger).await;
-      }
-    };
+  let SpawnedChild { mut child, prompt, .. } = match spawn_with_setup(
+    &spec,
+    None,
+    ChildStdin::Prompt(COMPACT_PROMPT.to_vec()),
+    SpawnSetup::ChildSideCgroup,
+  )
+  .await
+  {
+    Ok(spawned) => spawned,
+    Err(error) => {
+      let error = format!("could not start {program}: {error}");
+      return fail(emit, &error, log_session_id, account_label, model, failure_trigger).await;
+    }
+  };
   let pid = child.id().expect("spawned compaction process has a pid");
-  let mut stdin = child.stdin.take().expect("compaction stdin is piped");
-  stdin.write_all(COMPACT_PROMPT).await?;
-  drop(stdin);
+  let prompt = prompt.expect("a prompt spawn returns its prompt write");
+  let (_, written) = prompt.finish().await;
+  written?;
   let mut stdout = child.stdout.take().expect("compaction stdout is piped");
   let mut stderr = child.stderr.take().expect("compaction stderr is piped");
   let stdout_reader = tokio::spawn(async move {

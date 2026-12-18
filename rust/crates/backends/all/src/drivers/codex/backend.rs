@@ -41,9 +41,10 @@ use charliebot_agents::one_shot::{assistant_text, frame_system_prompt};
 use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::kill::kill_process_group;
+use charliebot_agents::transport::pipe_writer::AgentPipeWriter;
 use charliebot_agents::transport::spawn::{
-  AgentChild, AgentPipeReader, AgentPipeWriter, ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild,
-  parse_backend_line, spawn_with_setup,
+  AgentChild, AgentPipeReader, ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, parse_backend_line,
+  spawn_with_setup,
 };
 
 /// The log event that reports writing the instructions file.
@@ -314,7 +315,7 @@ impl CodexBackend {
       self.cgroup_session_id.clone(),
       self.cgroup_config.clone(),
     );
-    let SpawnedChild { mut child, cgroup: _cgroup } =
+    let SpawnedChild { mut child, cgroup: _cgroup, .. } =
       spawn_with_setup(&spec, None, ChildStdin::Piped, SpawnSetup::ParentSideTurnTree)
         .await
         .context("spawning the codex one-shot")?;

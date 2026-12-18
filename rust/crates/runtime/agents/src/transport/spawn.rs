@@ -36,15 +36,15 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 use serde_json::Value;
 use tokio::io::unix::AsyncFd;
-use tokio::io::{
-  AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, Interest, ReadBuf,
-};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, Interest, ReadBuf};
 use tokio::sync::watch::{Receiver, Sender};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use super::cgroup::{self, SessionCgroup, SessionCgroupConfig};
 use super::identity::{self, ProcessIdentity};
+use super::pipe_writer::AgentPipeWriter;
+use super::prompt_write::{self, PromptWrite};
 
 mod child_retry;
 
@@ -112,12 +112,15 @@ pub enum RawStdin {
 }
 
 /// Stdin shape for a process with captured output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChildStdin {
   /// Connect `/dev/null` to stdin.
   Null,
   /// Keep stdin piped for a prompt writer.
   Piped,
+  /// Pipe stdin and write this payload to it on a thread that the spawn starts before the child exists. The caller
+  /// finishes the write through `SpawnedChild::prompt`.
+  Prompt(Vec<u8>),
 }
 
 /// Timing and scope of turn-tree setup for one child.
@@ -139,6 +142,8 @@ pub struct SpawnedChild {
   pub child: AgentChild,
   /// Cgroup state captured before spawn, when enabled.
   pub cgroup: Option<SessionCgroup>,
+  /// The payload write of a `ChildStdin::Prompt` spawn; `None` for every other stdin shape.
+  pub prompt: Option<PromptWrite>,
 }
 
 /// The raw log path and identity of each child that `spawn_raw_log` spawned in this crate's tests. A test whose launch
@@ -156,7 +161,7 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   raw_path: &Path,
   stderr_path: &Path,
   stdin: RawStdin,
-  claim: impl FnOnce(&AgentChild) -> C + Send + 'static,
+  claim: impl FnOnce(&mut AgentChild) -> C + Send + 'static,
 ) -> io::Result<(SpawnedChild, C)> {
   if let Some(parent) = raw_path.parent() {
     fs::create_dir_all(parent)?;
@@ -186,19 +191,19 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   let test_raw_path = raw_path.to_path_buf();
   let (child, claimed) = tokio::task::spawn_blocking(move || {
     let outcome = clone_vfork_exec(prepared)?;
-    let child = AgentChild::new(outcome, parent_io, None)?;
+    let mut child = AgentChild::new(outcome, parent_io, None)?;
     #[cfg(test)]
     TEST_RAW_LOG_CHILDREN.lock().expect("test raw-log child list is not poisoned").push((
       test_raw_path,
       identity::pin_process_identity(child.id().expect("spawned child has a process id")),
     ));
-    let claimed = claim(&child);
+    let claimed = claim(&mut child);
     io::Result::Ok((child, claimed))
   })
   .await
   .map_err(io::Error::other)??;
   apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
-  Ok((SpawnedChild { child, cgroup }, claimed))
+  Ok((SpawnedChild { child, cgroup, prompt: None }, claimed))
 }
 
 /// Spawn a one-shot child with `/dev/null` stdin, piped output, and optional parent-death signal.
@@ -227,7 +232,7 @@ pub async fn spawn_with_setup(
     child_side,
     cgroup,
     || spec.prepare_cgroup(),
-    |cgroup| spawn_once(spec, pdeathsig, stdin, setup, cgroup),
+    |cgroup| spawn_once(spec, pdeathsig, stdin.clone(), setup, cgroup),
   )
   .await
 }
@@ -240,14 +245,22 @@ async fn spawn_once(
   setup: SpawnSetup,
   mut cgroup: Option<SessionCgroup>,
 ) -> io::Result<SpawnedChild> {
-  let (child_fds, parent_io) = captured_io(stdin)?;
+  let (child_fds, mut parent_io) = captured_io(&stdin)?;
+  // The write starts before the spawn, so a stall of the runtime after the spawn cannot hold the payload back.
+  let prompt = match stdin {
+    ChildStdin::Prompt(payload) => {
+      let writer = parent_io.stdin.take().expect("a prompt spawn pipes its stdin");
+      Some(prompt_write::start(writer, payload, false)?)
+    }
+    ChildStdin::Null | ChildStdin::Piped => None,
+  };
   let prepared = PreparedSpawn::new(spec, pdeathsig, setup, cgroup.clone(), child_fds)?;
   let (outcome, status) = spawn_prepared(prepared).await?;
   let child = AgentChild::new(outcome, parent_io, status)?;
   if setup == SpawnSetup::ParentSideTurnTree {
     apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
-  Ok(SpawnedChild { child, cgroup })
+  Ok(SpawnedChild { child, cgroup, prompt })
 }
 
 /// Spawn a process in its own session without a parent-death signal and send its output to files.
@@ -285,7 +298,7 @@ pub async fn spawn_detached_files(
   if setup == SpawnSetup::ParentSideTurnTree {
     apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
-  Ok(SpawnedChild { child, cgroup })
+  Ok(SpawnedChild { child, cgroup, prompt: None })
 }
 
 async fn spawn_prepared(
@@ -677,63 +690,6 @@ impl AsyncRead for AgentPipeReader {
   }
 }
 
-/// A nonblocking pipe writer registered with Tokio's IO driver.
-pub struct AgentPipeWriter {
-  fd: Option<AsyncFd<OwnedFd>>,
-}
-
-impl AgentPipeWriter {
-  fn new(fd: OwnedFd) -> io::Result<Self> {
-    // SAFETY: `fd` owns a stable open descriptor for the entire AsyncFd lifetime.
-    Ok(Self { fd: Some(unsafe { AsyncFd::register_with_interest(fd, Interest::WRITABLE)? }) })
-  }
-}
-
-impl AsyncWrite for AgentPipeWriter {
-  fn poll_write(
-    self: Pin<&mut Self>,
-    context: &mut std::task::Context<'_>,
-    buffer: &[u8],
-  ) -> Poll<io::Result<usize>> {
-    let this = self.get_mut();
-    if buffer.is_empty() {
-      return Poll::Ready(Ok(0));
-    }
-    loop {
-      let Some(fd) = this.fd.as_ref() else {
-        return Poll::Ready(Err(io::Error::new(ErrorKind::BrokenPipe, "agent stdin is closed")));
-      };
-      let mut ready = std::task::ready!(fd.poll_write_ready(context))?;
-      match ready.try_io(|fd| {
-        // SAFETY: `fd` is the writer's open pipe, and `buffer` is readable for `buffer.len()` bytes.
-        let count =
-          unsafe { libc::write(fd.get_ref().as_raw_fd(), buffer.as_ptr().cast(), buffer.len()) };
-        if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
-      }) {
-        Ok(Ok(count)) => return Poll::Ready(Ok(count)),
-        Ok(Err(error)) if error.kind() == ErrorKind::Interrupted => continue,
-        Ok(Err(error)) => return Poll::Ready(Err(error)),
-        Err(_) => continue,
-      }
-    }
-  }
-
-  fn poll_flush(
-    self: Pin<&mut Self>,
-    _context: &mut std::task::Context<'_>,
-  ) -> Poll<io::Result<()>> {
-    Poll::Ready(Ok(()))
-  }
-
-  fn poll_shutdown(
-    self: Pin<&mut Self>,
-    _context: &mut std::task::Context<'_>,
-  ) -> Poll<io::Result<()>> {
-    self.get_mut().fd.take();
-    Poll::Ready(Ok(()))
-  }
-}
-
 async fn read_pipe_to_end(mut pipe: Option<AgentPipeReader>) -> io::Result<Vec<u8>> {
   let mut bytes = Vec::new();
   if let Some(pipe) = pipe.as_mut() {
@@ -742,10 +698,10 @@ async fn read_pipe_to_end(mut pipe: Option<AgentPipeReader>) -> io::Result<Vec<u
   Ok(bytes)
 }
 
-fn captured_io(stdin: ChildStdin) -> io::Result<(ChildFds, ParentIo)> {
+fn captured_io(stdin: &ChildStdin) -> io::Result<(ChildFds, ParentIo)> {
   let (child_stdin, parent_stdin) = match stdin {
     ChildStdin::Null => (devnull_fd()?, None),
-    ChildStdin::Piped => piped_stdin()?,
+    ChildStdin::Piped | ChildStdin::Prompt(_) => piped_stdin()?,
   };
   let (child_stdout, parent_stdout) = piped_reader()?;
   let (child_stderr, parent_stderr) = piped_reader()?;

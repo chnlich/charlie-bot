@@ -711,20 +711,20 @@ impl TaskExecutionAdapter {
       .with_context(|| format!("creating worktree root {}", worktree_root.display()))?;
     let worktree_path = worktree_root.join(git::git_worktree_dir_name(&branch_name));
     let resolution = git::resolve_base_branch(repo_path, &base_branch, remote_tip.as_deref()).await?;
+    let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     // The record names the landing base. The start point is the requested base, which the worktree is cut from and
-    // which the returned value keeps for the worker's prompt. A task branch start lands on its owner's base, which the
-    // owner's own preparation judged for publication, so only another landing base is judged here.
-    let landing_base =
-      work_branch::landing_base(&self.features.store, repo_path, meta.task_parent_id.as_deref(), &base_branch).await?;
+    // which the returned value keeps for the worker's prompt. Only a landing task resolves a landing base: a task
+    // branch start lands on its owner's base, which the owner's own preparation judged for publication, so only
+    // another landing base is judged here. A task that never lands keeps the requested base.
+    let landing_base = if delivery_mode::lands(task_type) {
+      work_branch::landing_base(&self.features.store, repo_path, meta.task_parent_id.as_deref(), &base_branch).await?
+    } else {
+      base_branch.clone()
+    };
     let landing_published = landing_base != base_branch || resolution.published;
     // Judged before the worktree exists: a landing base that origin lacks would fail the review's landing after the
     // whole work.
-    delivery_mode::require_published_base(
-      meta.task.as_ref().and_then(|task| task.task_type),
-      &landing_base,
-      landing_published,
-    )
-    .map_err(anyhow::Error::msg)?;
+    delivery_mode::require_published_base(task_type, &landing_base, landing_published).map_err(anyhow::Error::msg)?;
     git::git_add_worktree(repo_path, &resolution, &branch_name, &worktree_path).await?;
     let worktree_path =
       worktree_path.canonicalize().with_context(|| format!("resolving worktree {}", worktree_path.display()))?;

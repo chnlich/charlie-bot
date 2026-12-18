@@ -13,12 +13,15 @@
 //! With `branch`, `charliebot land` pushes the reviewed task branch to origin, records `approved-not-landed` with the
 //! commit, and writes nothing to the base. The task then completes with that commit verified on the published task
 //! branch, or on the base once a pull request merged it and deleted the branch. The section is part of the spec,
-//! so the worker, the reviewer and the server read one statement, and a later message cannot change it. `charliebot delegate` checks the section at dispatch (`validate`); the server reads it
-//! through `of_task`, which treats every spec that does not declare `branch` on a repo implement task as a landing.
-//! The work run's start checks that an implement task's landing base is a branch origin holds
-//! (`require_published_base`), because every landing fetches `origin/<landing base>` before it can publish or land
-//! anything. A task branch start is a start point only: its work lands on its owner's base
-//! (`work_branch::landing_base`), which the owner's own start judged, so only another base is judged.
+//! so the worker, the reviewer and the server read one statement, and a later message cannot change it.
+//! `charliebot delegate` checks the section at dispatch (`validate`); the server reads it through `of_task`, which
+//! treats every spec that does not declare `branch` on a repo implement task as a landing.
+//!
+//! `lands` is the one rule of which task types land. The work run's start resolves the landing base of a landing task
+//! (`work_branch::landing_base`) and checks that origin holds it (`require_published_base`), because every landing
+//! fetches `origin/<landing base>` before it can publish or land anything. A task branch start is a start point only:
+//! its work lands on its owner's base, which the owner's own start judged, so only another base is judged. A task that
+//! never lands starts from the requested base and resolves no owner.
 
 use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};
@@ -139,11 +142,19 @@ fn names_land_command(text: &str) -> bool {
   })
 }
 
-/// The start check of a work run: an implement task's landing base must be a branch that origin holds. Its review run's
+/// Whether a task of `task_type` lands its work on a base branch. Only an implement task does: its review run lands
+/// the reviewed work with `charliebot land`, or publishes its branch under `- branch`. A quick-edit task keeps its
+/// commit on its task branch with no review run, and a script-run, verify or cold-read task makes no landing. A task
+/// with no recorded type does not land either.
+pub fn lands(task_type: Option<TaskType>) -> bool {
+  task_type == Some(TaskType::Implement)
+}
+
+/// The start check of a work run: a landing task's landing base must be a branch that origin holds. Its review run's
 /// `charliebot land` fetches `origin/<base>` before it publishes or lands anything, so a base that only the local
 /// repository holds cannot be delivered, whatever the work does. A task that never lands has no fetch to fail.
 pub fn require_published_base(task_type: Option<TaskType>, base: &str, published: bool) -> Result<(), String> {
-  if task_type == Some(TaskType::Implement) && !published {
+  if lands(task_type) && !published {
     return Err(format!(
       "base branch {base} is not a branch of origin: an implement task's review run lands on origin/{base}, and origin \
        has no such branch to fetch. Publish {base} to origin, or start the task from a branch origin holds"
@@ -266,6 +277,12 @@ mod tests {
     // A task that never lands starts on any base it can check out.
     assert_eq!(require_published_base(Some(TaskType::QuickEdit), base, false), Ok(()));
     assert_eq!(require_published_base(None, base, false), Ok(()));
+    // The same rule decides which tasks resolve a landing base at the start.
+    assert!(lands(Some(TaskType::Implement)));
+    for task_type in [None, Some(TaskType::QuickEdit), Some(TaskType::ScriptRun)] {
+      assert!(!lands(task_type), "{task_type:?} never lands");
+    }
+    assert!(!lands(Some(TaskType::Verify)) && !lands(Some(TaskType::ColdRead)));
   }
 
   #[test]

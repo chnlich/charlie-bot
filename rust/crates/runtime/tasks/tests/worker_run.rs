@@ -419,16 +419,19 @@ async fn seed_task_owner(
   Ok(owner.id)
 }
 
-/// A continuation under `manager` whose task starts from `base`, with one work run that launches and ends. Returns the
-/// run's terminal outcome and its record.
+/// A continuation of `task_type` under `manager` whose task starts from `base`, with one work run that launches and
+/// ends. `keep_worktree` keeps the worktree after the task completes, so a test can read a task that completes at its
+/// run's end. Returns the run's terminal outcome and its record.
 async fn run_continuation(
   stack: &Stack,
   manager: &str,
   repo: &Path,
   base: &str,
+  task_type: TaskType,
+  keep_worktree: bool,
 ) -> anyhow::Result<(RunOutcomeKind, RunRecord)> {
   let goal = "## Goal\n\ncontinue the task branch\n";
-  let mut task = implement_task(repo, goal);
+  let mut task = TaskSpec { task_type: Some(task_type), keep_worktree, ..implement_task(repo, goal) };
   task.base_branch = Some(base.to_string());
   let worker = stack.node("w", Some(manager), TaskProfile::Worker, Some(task)).await?;
   let run = RunRecord { base_branch: None, ..work_run(&worker.id, "run-work", Some(repo)) };
@@ -455,11 +458,31 @@ async fn a_continuation_lands_on_the_base_of_the_task_that_owns_its_branch() -> 
   seed_task_owner(&stack, &manager.id, &repo, TASK_BRANCH, "origin/release").await?;
   let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH).await?;
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::Implement, false).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
   assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
   assert_eq!(work.base_branch.as_deref(), Some("origin/release"), "the landing base is the owner's base, not main");
+  Ok(())
+}
+
+/// A script-run continuation never lands, so it starts from its task branch without an owner record: its worktree is
+/// cut from the branch, and its record keeps the requested base, which no owner resolved.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_script_run_continuation_of_a_branch_with_no_owner_record_starts_from_it() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let scripts = Scripts::new(vec![result_script("implemented")]);
+  let stack = scripted_stack(&scripts).await?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let task_tip = push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
+
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::ScriptRun, true).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
+  let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
+  assert_eq!(synthetic_git(Path::new(&worktree), &["rev-parse", "HEAD"])?, task_tip, "the work starts at the task tip");
+  assert_eq!(work.base_branch.as_deref(), Some(TASK_BRANCH), "a task that never lands keeps the requested base");
   Ok(())
 }
 
@@ -480,7 +503,7 @@ async fn a_continuation_of_a_continuation_lands_on_the_base_of_the_root_task() -
   std::fs::create_dir_all(&middle)?;
   let middle_tip = push_task_branch(&middle, &origin, MIDDLE_BRANCH, "middle-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, MIDDLE_BRANCH).await?;
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, MIDDLE_BRANCH, TaskType::Implement, false).await?;
   assert_eq!(outcome, RunOutcomeKind::Success, "{}", end_facts(&stack, &work)?);
   let worktree = work.worktree_path.clone().expect("a repository work Run has a worktree");
   assert_eq!(
@@ -504,7 +527,7 @@ async fn a_continuation_of_a_branch_with_no_owner_record_is_refused() -> anyhow:
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   push_task_branch(dir.path(), &origin, TASK_BRANCH, "task-extra.txt")?;
 
-  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH).await?;
+  let (outcome, work) = run_continuation(&stack, &manager.id, &repo, TASK_BRANCH, TaskType::Implement, false).await?;
   assert_eq!(outcome, RunOutcomeKind::Failed, "{}", end_facts(&stack, &work)?);
   assert!(work.worktree_path.is_none(), "no worktree is prepared: {work:?}");
   let error = error_text(&stack, &work.session_id, "run-work")?;

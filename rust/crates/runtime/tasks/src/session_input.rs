@@ -28,11 +28,12 @@ use crate::caller_identity::{self, CallerIdentity};
 /// `file` is a path, not `-` — callers skip stdin before calling.
 pub fn check(file: &str, session_id: &str, home: &Path) -> Result<PathBuf, String> {
   let resolved = paths::realpath(Path::new(file));
-  let token = std::env::var(RUN_TOKEN_ENV).unwrap_or_default();
-  let caller = if token.is_empty() {
-    None
-  } else {
-    Some(caller_identity::verify(home, &token).map_err(|error| format!("{error:#}"))?)
+  let caller = match std::env::var_os(RUN_TOKEN_ENV) {
+    None => None,
+    Some(token) => {
+      let token = token.into_string().map_err(|_| format!("{RUN_TOKEN_ENV} is not valid UTF-8"))?;
+      Some(caller_identity::verify(home, &token).map_err(|error| format!("{error:#}"))?)
+    }
   };
   let bound = caller.as_ref().map_or(session_id, |caller| caller.claims.session_id.as_str());
   let session_dir = sessions_dir_in(home).join(bound);
@@ -54,13 +55,13 @@ pub fn check(file: &str, session_id: &str, home: &Path) -> Result<PathBuf, Strin
 /// The freshness rule: an existing file's mtime is not before the run's `started_at`. A file that does not exist yet
 /// fails later, in the read itself; only an existing file's mtime is checked.
 fn fresh(resolved: &Path, file: &str, caller: &CallerIdentity) -> Result<(), String> {
-  let Some(started) = caller.run.started_at else {
-    return Ok(());
-  };
+  let started = caller
+    .run
+    .started_at
+    .ok_or_else(|| format!("the current run has no started_at timestamp; refusing --file {file}"))?;
   let started_at = SystemTime::from(started.into_inner());
-  let Ok(mtime) = std::fs::metadata(resolved).and_then(|metadata| metadata.modified()) else {
-    return Ok(());
-  };
+  let metadata = std::fs::metadata(resolved).map_err(|error| format!("cannot read --file {file} metadata: {error}"))?;
+  let mtime = metadata.modified().map_err(|error| format!("cannot read --file {file} modification time: {error}"))?;
   if mtime < started_at {
     return Err(format!(
       "{file} predates the current run (modified {}, run started {}): --file takes a file this run wrote",
@@ -159,6 +160,19 @@ mod tests {
   }
 
   #[test]
+  fn a_tmpfs_file_outside_the_session_directory_is_refused() {
+    let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let tmp = tempfile::Builder::new().prefix("session-input-").tempdir_in("/tmp").unwrap();
+    let file = tmp.path().join("reply.txt");
+    std::fs::write(&file, "text").unwrap();
+    let _env = TokenEnv::set(None);
+
+    let error = check(file.to_str().unwrap(), SESSION, home.path()).unwrap_err();
+
+    assert!(error.contains("outside the session directory"), "{error}");
+  }
+
+  #[test]
   fn a_missing_session_directory_does_not_bound_the_file() {
     let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
     let _env = TokenEnv::set(None);
@@ -179,7 +193,8 @@ mod tests {
 
   #[test]
   fn a_file_the_run_wrote_passes() {
-    let (home, session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let started_at = UtcDateTime::now().to_str();
+    let (home, session_dir) = fixture(&started_at);
     let _env = TokenEnv::set(Some(&token_for(SESSION)));
     let file = session_dir.join("reply.txt");
     std::fs::write(&file, "text").unwrap();

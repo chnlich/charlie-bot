@@ -32,10 +32,30 @@ use std::sync::Arc;
 
 /// The run of the node other than `run` that follows it: a retry registers after its attempt
 /// ends and starts after it, and a retry that a crash left registered has not started. The run
-/// listing sorts unstarted runs first, so the listing's order cannot name the successor.
+/// listing sorts unstarted runs first, so the listing's order cannot name the successor. A run
+/// that never started and ended after `run` ended is a successor refused before its process
+/// launched: it follows `run`, and its own end carries the outcome. One that ended before `run`
+/// ended is an earlier attempt, so it follows nothing; that record is logged, and a queued run
+/// that has not ended still follows.
 pub(super) fn follower_of<'a>(run: &RunRecord, runs: &'a [RunRecord]) -> Option<&'a RunRecord> {
   runs.iter().find(|other| {
-    other.id != run.id && other.started_at.is_none_or(|started| run.started_at.is_some_and(|own| started > own))
+    other.id != run.id
+      && match other.started_at {
+        Some(started) => run.started_at.is_some_and(|own| started > own),
+        None => match other.ended_at {
+          None => true,
+          Some(ended) if run.ended_at.is_some_and(|run_ended| ended > run_ended) => true,
+          Some(_) => {
+            tracing::warn!(
+              target: "charliebot_tasks",
+              session_id = %other.session_id,
+              run_id = %other.id,
+              "follower_skips_unstarted_ended_run"
+            );
+            false
+          }
+        },
+      }
   })
 }
 

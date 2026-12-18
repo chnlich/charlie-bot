@@ -537,20 +537,33 @@ impl TaskExecutionAdapter {
 
   /// Whether the parent received a blocked report from this worker at or after `run` started. A report that an earlier
   /// run delivered describes that run, so it does not keep `run` from continuing the review that came before it.
+  /// A record without its time is not later than the run: a run without a start time has no start that a report can
+  /// be at or after, and a report without a timestamp is not counted. Each such record is logged once per check.
   pub(super) fn blocked_report_since_run(&self, meta: &SessionMetadata, run: &RunRecord) -> StoreResult<bool> {
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
-    let started_at = run.started_at.ok_or_else(|| StoreError::invalid(format!("run {} has no start time", run.id)))?;
+    let session_id = meta.id.as_str();
+    let Some(started_at) = run.started_at else {
+      tracing::warn!(target: "charliebot_tasks", session_id, run_id = %run.id, "blocked_report_check_run_without_start");
+      return Ok(false);
+    };
     for event in self.features.store.load_all_facts_view_sync(parent_id)?.iter() {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::CHILD_REPORT)
-        || event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) != Some(meta.id.as_str())
+        || event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str) != Some(session_id)
         || event.get("outcome").and_then(CompactValue::as_str) != Some("blocked")
       {
         continue;
       }
-      let timestamp = event
-        .get("timestamp")
-        .and_then(CompactValue::as_str)
-        .ok_or_else(|| StoreError::invalid(format!("child report to {parent_id} has no timestamp")))?;
+      let Some(timestamp) = event.get("timestamp").and_then(CompactValue::as_str) else {
+        let event_id = event.get("id").and_then(CompactValue::as_str).unwrap_or_default();
+        tracing::warn!(
+          target: "charliebot_tasks",
+          parent = parent_id,
+          session_id,
+          event_id,
+          "blocked_report_without_timestamp_not_counted"
+        );
+        continue;
+      };
       let delivered_at = UtcDateTime::parse(timestamp)
         .map_err(|error| StoreError::invalid(format!("child report timestamp {timestamp:?}: {error}")))?;
       if delivered_at >= started_at {

@@ -13,9 +13,10 @@ use serde_json::Value;
 use crate::land_queue::is_landing_wake;
 
 /// The note that a work run whose input holds a landing wake reads before its input.
-pub(crate) const WORK_RESULT_NOTE: &str = "This input carries the landing result of the task's approved head. This \
-run is a fix round: change the code only where the result requires it, commit each kept change, and end the run. Do \
-not call `charliebot land` or `charliebot land queue`; the review run that the server starts lands the head.";
+pub(crate) const WORK_RESULT_NOTE: &str = "This input names the landing command that finished for the task's approved \
+head; it does not carry the landing's result. This run is a fix round: change the code only where the landing requires \
+it, commit each kept change, and end the run. Do not call `charliebot land` or `charliebot land queue`; the review run \
+that the server starts lands the head.";
 
 /// `content`, the prompt of a run of `kind` whose input is `events`, with the work-run note in front of it when the run
 /// is a work run and `events` holds a landing wake. Any other run gets `content` unchanged.

@@ -4,8 +4,8 @@
 // A search list paints its first screen's rows at once and appends the rest in later tasks. Building, parsing and
 // laying out 122 title rows held the main thread for about 0.6 s under load before the first row showed
 // (reports/search_demo_v2/timing.md). Every paint of the list and every note that replaces it cancels the rows still to
-// come (cancelSearchRowsPaint, called by renderSessionList and renderSearchNote), so a superseded search never appends
-// its rows under a newer list or a newer note.
+// come (cancelSearchRowsPaint, called by renderSessionList, renderSearchNote and the archived view's reset), so a
+// superseded search never appends its rows under a newer list, a newer note or the archived view.
 
 // Rows that paint before the first task yields. A screen holds 12 to 15 rows once the compact rows land, so 16 covers
 // the first screen at either row height.

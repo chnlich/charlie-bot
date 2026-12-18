@@ -276,6 +276,8 @@ function resetArchivedList() {
   archivedState.refreshPending = false;
   const nav = document.getElementById('session-list');
   if (!nav) return;
+  // The reset replaces the list, so rows an earlier search still has to append are dropped (search-rows.js).
+  cancelSearchRowsPaint();
   nav.innerHTML = '';
   archivedState.pillsEl = document.createElement('div');
   archivedState.pillsEl.className = 'flex flex-wrap gap-1 px-2 py-1';

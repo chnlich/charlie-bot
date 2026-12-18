@@ -442,3 +442,16 @@ test('a search note drops the rows an earlier search has not appended yet', () =
 
   assert.deepEqual(rowIds(nav.innerHTML), [], 'no row of the superseded search appends under the new note');
 });
+
+test('an archived view that resets the list drops the rows an earlier search has not appended yet', () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  deferredFetches(context);
+  const queued = queueTimers(context);
+  const older = Array.from({length: 40}, (_, i) => makeSessionMeta(`older-${i}`));
+
+  context.renderSessionList(older, 'search');
+  context.Sidebar.loadArchivedView();
+  runQueuedTimers(queued);
+
+  assert.deepEqual(rowIds(nav.innerHTML), [], 'no row of the superseded search appends under the archived view');
+});

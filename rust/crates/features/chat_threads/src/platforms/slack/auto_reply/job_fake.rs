@@ -96,12 +96,23 @@ pub struct FakeCluster {
 }
 
 impl FakeCluster {
+  /// A cluster whose root sits under TMPDIR, the one directory a test may write: the round's write
+  /// boundary refuses /tmp itself.
   pub fn new() -> FakeCluster {
-    // Every level of a log path, from `/` down, must let other users enter it. The root sits under
-    // /tmp, which they can all enter, instead of under TMPDIR, whose ancestors a build host may
-    // close.
+    let root = tempfile::Builder::new().prefix("job-cluster").tempdir().expect("a scratch cluster");
+    FakeCluster::with_root(root)
+  }
+
+  /// A cluster whose root sits in /tmp, where every user can enter each level. A log path's levels
+  /// from `/` down must let other users enter them, so a case that expects a log every user can
+  /// read needs this root: TMPDIR's ancestors may not let other users in.
+  pub fn in_shared_tmp() -> FakeCluster {
     let root =
       tempfile::Builder::new().prefix("job-cluster").tempdir_in("/tmp").expect("a scratch cluster");
+    FakeCluster::with_root(root)
+  }
+
+  fn with_root(root: TempDir) -> FakeCluster {
     set_mode(root.path(), 0o755);
     let bin = root.path().join("bin");
     fs::create_dir(&bin).expect("a bin directory");

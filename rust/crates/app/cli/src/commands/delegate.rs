@@ -594,6 +594,9 @@ fn fence_run(line: &str) -> Option<(char, usize, usize)> {
     return None;
   }
   let len = rest.chars().take_while(|&character| character == marker).count();
+  if marker == '`' && rest[len..].contains('`') {
+    return None;
+  }
   (len >= 3).then_some((marker, len, indent))
 }
 
@@ -899,6 +902,13 @@ mod tests {
   fn backticks_inside_a_fence_do_not_count() {
     let spec = coded_spec("```\n`unclosed` and ``` inside\n```\nAfter `ok`.");
     validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("fence content is literal");
+  }
+
+  #[test]
+  fn a_backtick_in_backtick_fence_info_does_not_hide_an_unmatched_span() {
+    let spec = coded_spec("```x` is not a fence.\n\nAn unmatched ` span follows.");
+    let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
+    assert!(error.body["error"].as_str().unwrap().contains("inline code span"), "{error:?}");
   }
 
   #[test]

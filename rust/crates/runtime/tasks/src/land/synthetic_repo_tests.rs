@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use charliebot_core::github_rest;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_shell_harness::write_executable;
 use charliebot_store::{layout, run_records};
@@ -144,7 +145,7 @@ fn landing_ctx(worktree: &Path, branch: &str) -> TaskLanding {
     repo: "synthetic/synthetic".to_string(),
     origin_on_github: true,
     charliebot_repo: Some("synthetic/charlie-bot".to_string()),
-    status_api: status_post::API_BASE.to_string(),
+    status_api: github_rest::API_BASE.to_string(),
     worktree: worktree.to_path_buf(),
     repo_path: worktree.to_path_buf(),
     base_branch: "main".to_string(),

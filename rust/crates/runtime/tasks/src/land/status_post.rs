@@ -15,8 +15,6 @@ use serde_json::json;
 
 use super::write_credential::{TokenCommands, write_token};
 
-/// The GitHub REST API base that the status write posts to.
-pub(super) const API_BASE: &str = "https://api.github.com/";
 /// The commit status context that the screenshot check writes.
 pub const SCREENSHOTS_CONTEXT: &str = "charliebot/screenshots";
 

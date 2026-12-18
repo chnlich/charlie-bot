@@ -2,7 +2,8 @@
 # Runs live_sessions_record against a stub charliebot on PATH, so no live server is read. The stub serves a fixture
 # tree in pages of two rows and fails one continuation page as each case says. Each case checks the record it writes,
 # or the failure it names, and the calls the walk made: the record lists each session the tree lists, and the walk makes
-# no `screenshots` call.
+# no `screenshots` call. The walk runs on the parallel path and, in one case, on the serial path (IMPROVE_LAUNCH_PARALLEL=0),
+# which must give the same output.
 #
 #   dev/improve/live-sessions.test.sh
 set -euo pipefail
@@ -91,13 +92,15 @@ ROOT_PAGE='session tree --include-archived --limit 500'
 case_name=
 exit_status=0
 
-# Runs the walk and the record in a fresh shell under the launcher's `set -euo pipefail`, with the stub failing the
-# continuation page of $1 as $2 says. The shell's status is in exit_status, its stderr in $TMP_ROOT/stderr, and the
-# record in $TMP_ROOT/record.tsv when one is written.
-walk_fixture() {  # walk_fixture <fail root> <fail mode>
+# Runs the walk and the record in a fresh shell under the launcher's `set -euo pipefail`, with IMPROVE_LAUNCH_PARALLEL set
+# to $1 (1 for the parallel walk, 0 for the serial one) and the stub failing the continuation page of $2 as $3 says. The
+# shell's status is in exit_status, its stderr in $TMP_ROOT/stderr, and the record in $TMP_ROOT/record.tsv when one is
+# written.
+walk_fixture() {  # walk_fixture <switch value> <fail root> <fail mode>
   rm -f -- "$STUB_LOG" "$STUB_DIR/failed" "$TMP_ROOT/record.tsv"
   exit_status=0
-  FAIL_ROOT=$1 FAIL_MODE=$2 bash -c 'set -euo pipefail; source "$1"; live_sessions_record "$2"' _ "$MODULE" \
+  IMPROVE_LAUNCH_PARALLEL=$1 FAIL_ROOT=$2 FAIL_MODE=$3 \
+    bash -c 'set -euo pipefail; source "$1"; live_sessions_record "$2"' _ "$MODULE" \
     "$TMP_ROOT/record.tsv" 2>"$TMP_ROOT/stderr" || exit_status=$?
 }
 
@@ -118,7 +121,7 @@ calls_of() {
 check_repaginate_once_restarts_and_writes_record() {
   local want records
   case_name=repaginate-once
-  walk_fixture A once
+  walk_fixture 1 A once
   (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
   want=$'A\tSession A\nB\tSession B\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
   records=$(tail -n +2 -- "$TMP_ROOT/record.tsv")
@@ -136,7 +139,7 @@ $records"
 # error and the attempt count, and writes no record.
 check_repaginate_on_every_walk_fails_after_the_bound() {
   case_name=repaginate-always
-  walk_fixture A always
+  walk_fixture 1 A always
   (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
   [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
   if ! grep -qF -- "task tree changed during pagination; refresh and re-paginate" "$TMP_ROOT/stderr"; then
@@ -153,7 +156,7 @@ check_repaginate_on_every_walk_fails_after_the_bound() {
 check_other_error_fails_without_restart() {
   local walk_status=0
   case_name=other-error
-  walk_fixture A other
+  walk_fixture 1 A other
   (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
   [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
   if ! grep -qF -- "charliebot session tree failed; no record was written" "$TMP_ROOT/stderr"; then
@@ -172,6 +175,20 @@ check_other_error_fails_without_restart() {
   ' _ "$MODULE" 2>"$TMP_ROOT/walk.stderr" || walk_status=$?
   (( walk_status == 1 )) || fail_case "the other error returned walk status $walk_status, want 1"
   printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
+}
+
+# The serial walk writes the parallel walk's record of the fixture tree, so the switch changes no output. The failure
+# paths are checked on the parallel walk above, and the failed parallel worker is checked in launch-parallel.test.sh.
+check_serial_walk_matches_parallel_walk() {
+  case_name=serial-walk-matches-parallel-walk
+  walk_fixture 1 none none
+  (( exit_status == 0 )) || fail_case "the parallel walk exited $exit_status, want 0"
+  tail -n +2 -- "$TMP_ROOT/record.tsv" >"$TMP_ROOT/record.parallel"
+  walk_fixture 0 none none
+  (( exit_status == 0 )) || fail_case "the serial walk exited $exit_status, want 0"
+  cmp -s -- "$TMP_ROOT/record.parallel" <(tail -n +2 -- "$TMP_ROOT/record.tsv") \
+    || fail_case "the serial walk's record differs from the parallel walk's"
+  printf 'ok %s: the serial walk writes the same record\n' "$case_name"
 }
 
 # live_session_view_lines selects each View line, marked or not, with its leading and trailing space shed as the
@@ -230,6 +247,7 @@ check_logging_only_confirmation_exempts_the_view_lines() {
 check_repaginate_once_restarts_and_writes_record
 check_repaginate_on_every_walk_fails_after_the_bound
 check_other_error_fails_without_restart
+check_serial_walk_matches_parallel_walk
 check_view_lines_select_each_view_line
 check_protected_path_without_a_page_is_no_web_change
 check_logging_only_confirmation_exempts_the_view_lines

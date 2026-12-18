@@ -66,6 +66,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/github-repo.sh"
 # The task owners of each worktree: the lookup that resolves a candidate worktree to its owning task, and the runner's
 # clone scan calls it through this file.
 source "$(dirname "${BASH_SOURCE[0]}")/inflight-owners.sh"
+# The parallel path of the list's reads, behind IMPROVE_LAUNCH_PARALLEL (launch-parallel.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
 
 # The window, in days, of two rules: a worktree that no task names keeps its claim through a commit ahead of
 # origin/main or a changed path within it, and a draft pull request whose last update is older than it claims no file.
@@ -538,6 +540,7 @@ worktree_has_live_claimant() {
 }
 
 list_open_pull_requests() {
+  if launch_parallel_on; then parallel_list_open_pull_requests; return; fi
   local pull_requests number head is_draft updated_at cutoff epoch files
   pull_requests=$(gh pr list --repo "$gh_repository" --state open --limit 200 \
     --json number,headRefName,isDraft,updatedAt \
@@ -659,6 +662,7 @@ branch_landed_by_merge() {
 # The first pass resolves each live branch's merge base, and their common ancestor bounds the one
 # shared read of main's patch ids; the second pass classifies each branch's paths against it.
 list_worktree_branches() {
+  if launch_parallel_on; then parallel_list_worktree_branches; return; fi
   local -a worktrees=() branches=()
   local -a live_worktrees=() live_branches=() live_bases=()
   local worktree= branch= line index merge_base oldest_base

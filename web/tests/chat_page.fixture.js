@@ -2,7 +2,8 @@
 // The session's chat page in a headless Chrome, served beside a sending page on the same origin, for the tests of a
 // tab closed right after Send (comment_post_leave.integration.test.js, artifact_picks.integration.test.js). The page
 // is web/templates/index.html's header and chat column, its constants rendered for one session, and each script the
-// page loads in document order (indexScriptPaths), served from web/static/js or web/templates/js.
+// page loads in document order (indexScriptPaths). A name with a template copy is inlined from web/templates/js, as the
+// page's include inlines it, and every static path is served from web/static, as the app's static route serves it.
 //
 // The history is a store the sending fixture appends to: a POST the server takes becomes a user message that carries
 // its request_id, as the server's bootstrap carries it. The page reads the store when it is served, so a chat tab
@@ -53,6 +54,9 @@ function constantsScript(store) {
   bootstrap.messages = store.messages;
   bootstrap.event_count = store.messages.length;
   bootstrap.plan_registry = store.planRegistry;
+  // The pending triggers the bootstrap carries. A store that leaves the field undefined ships no key, as a page without
+  // the field does.
+  if (store.bootstrapTriggers !== undefined) bootstrap.pending_triggers = store.bootstrapTriggers;
   // The artifacts page part carries the seed that renderSessionView sets. This page carries no
   // artifacts scripts unless a suite adds them (row_shift_first_paint does), so the seed is a no-op
   // here, and the part's own definition replaces it.
@@ -94,7 +98,7 @@ function chatPageHtml(store) {
     '</header>'));
   const column = renderJinja(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',
     '<!-- end tab content wrapper -->'));
-  const scripts = pageScriptNames().map((name) => `<script src="/static/js/${name}"></script>`).join('\n');
+  const scripts = pageScriptNames().map(pageScriptTag).join('\n');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -125,19 +129,21 @@ function pageScriptNames() {
   return ['icons.js', ...indexScriptPaths().flatMap((name) => [...(LOADER_PREREQUISITES[name] || []), name])];
 }
 
-// The file a page script or static path names, under web/static or web/, or null when none is there. A script name
-// resolves as the page's includes do: templates/js first (the page's own copy of a module), then static/js. A name that
-// leaves its root names no file.
+// The file a static path names under web/static, or null when none is there. A path that leaves web/static names no
+// file. The app serves only web/static below /static/, so a loader's download of its module reaches the module.
 function staticFile(pathname) {
-  const roots = pathname.startsWith('/static/js/')
-    ? [path.join(WEB_DIR, 'templates', 'js'), path.join(WEB_DIR, 'static', 'js')]
-    : pathname.startsWith('/static/') ? [path.join(WEB_DIR, 'static')] : [];
-  const prefix = pathname.startsWith('/static/js/') ? '/static/js/' : '/static/';
-  for (const root of roots) {
-    const file = path.normalize(path.join(root, pathname.slice(prefix.length)));
-    if (file.startsWith(root + path.sep) && fs.existsSync(file)) return file;
-  }
-  return null;
+  const root = path.join(WEB_DIR, 'static');
+  if (!pathname.startsWith('/static/')) return null;
+  const file = path.normalize(path.join(root, pathname.slice('/static/'.length)));
+  return file.startsWith(root + path.sep) && fs.existsSync(file) ? file : null;
+}
+
+// The tag of one page script. A name with a template copy is the page's own include: the template engine inlines the
+// template, as the page does, and the static copy stays at its URL for the loader's download.
+function pageScriptTag(name) {
+  const template = path.join(WEB_DIR, 'templates', 'js', name);
+  if (fs.existsSync(template)) return `<script>${fs.readFileSync(template, 'utf8')}</script>`;
+  return `<script src="/static/js/${name}"></script>`;
 }
 
 // Answers a GET for the chat page of the store's session, or for one of its files. Returns false when the request is

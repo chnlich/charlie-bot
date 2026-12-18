@@ -9,10 +9,13 @@
 // name.
 //
 // The page asks for the tray on every session open, but only the session's
-// pending count tells whether there is anything to show. The first status poll
-// carries that count, and the first nonzero count starts the download. The open
-// session, the bell's expand request and the poll's handoff are kept here, and
-// the module replays them when it runs.
+// pending count tells whether there is anything to show. A session open that
+// carries a pending trigger reserves the slot and starts the download itself,
+// since a delta poll omits a session's row when it has not moved, so the poll may
+// never hand that count over. A session open without one waits for the status
+// poll, whose first nonzero count starts the download. The open session, the
+// bell's expand request and the poll's handoff are kept here, and the module
+// replays them when it runs.
 (function() {
   const Chat = globalThis.Chat;
   const SOURCE = '/static/js/chat/triggers-tray.js';
@@ -24,8 +27,18 @@
   let openedSession = null;
   let expandSession = null;
 
+  // The slot's reservation before the module runs: a shown slot holds the
+  // collapsed card's height (styles.css, .tray-reserved), and the module's
+  // renderTray ends the reservation with its first draw.
+  function setTrayReserved(reserved) {
+    const tray = document.getElementById('pending-triggers-tray');
+    tray.classList.toggle('tray-reserved', reserved);
+    tray.classList.toggle('hidden', !reserved);
+  }
+
   // A failed download drops the memo, so the next nonzero count or bell click
-  // retries. The page keeps its message view, and the tray section stays empty.
+  // retries. The page keeps its message view, the tray section stays empty and
+  // the reservation ends.
   function load() {
     if (loading === null) {
       loading = loadPageStyles('chat-triggers-tray', ['/static/css/triggers-tray.css'])
@@ -45,25 +58,35 @@
         expandSession = null;
       }, (error) => {
         loading = null;
+        setTrayReserved(false);
         console.error('the pending triggers tray did not load: ' + error.message);
       });
     }
     return loading;
   }
 
-  // The session open: the tray asks for nothing until the status poll reports a
-  // pending trigger. A bell's expand intent stays until the module consumes it,
-  // as the module's own expand flag outlives the session open it starts.
-  function renderPendingTriggersTray(sessionId) {
+  // The session open: a session whose records carry a pending trigger reserves
+  // the collapsed card's height now and starts the download, so the list keeps
+  // its place until the module draws the tray. Without such records the tray
+  // asks for nothing until the status poll reports a pending trigger. An offline
+  // page reserves nothing and starts nothing. A bell's expand
+  // intent stays until the module consumes it, as the module's own expand flag
+  // outlives the session open it starts.
+  function renderPendingTriggersTray(sessionId, records) {
     openedSession = sessionId;
+    const reserve = !!sessionId && Array.isArray(records) && records.length > 0 && !pageIsOffline();
+    setTrayReserved(reserve);
+    if (reserve) load();
   }
 
   // The status poll's handoff: the tray follows the open session only, and a
   // nonzero pending count is its first need, so that count starts the download.
-  // The module's own definition replaces this one when it runs.
+  // A zero count ends a reservation. The module's own definition replaces this
+  // one when it runs.
   function setSessionPendingTriggerTrayStatus(sid, status) {
     if (sid !== openedSession) return;
     if ((Number(status && status.pending_trigger_count) || 0) > 0) load();
+    else setTrayReserved(false);
   }
 
   // The bell: on the open session the tray expands in place and the answer is

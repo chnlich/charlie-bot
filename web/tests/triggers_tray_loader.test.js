@@ -1,7 +1,8 @@
 'use strict';
 // Pending triggers tray loader (templates/js/chat/triggers-tray.js): the document carries this loader in the
-// module's place. The page opens the tray on every session, but only a nonzero pending count in the status
-// poll starts the download, so a session with no pending trigger never asks for the module. The open session,
+// module's place. The page opens the tray on every session, but only a pending trigger starts the download: one
+// on the session's first screen, or a nonzero count in the status poll. A session with none never asks for the
+// module. The open session,
 // the poll's handoff and the bell's expand request are replayed when the module lands. A failed download is
 // reported and the next count or click retries.
 const fs = require('node:fs');
@@ -14,15 +15,26 @@ const ROOT = path.join(__dirname, '..');
 const readLoader = () => fs.readFileSync(path.join(ROOT, 'templates/js/chat/triggers-tray.js'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function loadPage() {
+function loadPage({offline = false} = {}) {
   const downloadCalls = [];
   const styleCalls = [];
   const replayed = [];
   const errors = [];
   let resolveLoad = null;
   let rejectLoad = null;
+  // The page's tray slot: the loader reserves it, and the module ends the reservation.
+  const slot = {
+    classes: new Set(['hidden']),
+    classList: {
+      toggle(name, on) {
+        if (on) slot.classes.add(name);
+        else slot.classes.delete(name);
+      },
+    },
+  };
   const context = {
     SESSION_ID: 'sess-1',
+    document: {getElementById: (id) => (id === 'pending-triggers-tray' ? slot : null)},
     loadPageStyles(key, paths) {
       styleCalls.push({key, paths});
       return Promise.resolve();
@@ -35,6 +47,7 @@ function loadPage() {
       });
     },
     console: {error: (message) => errors.push(message)},
+    pageIsOffline: () => offline,
   };
   context.Chat = {
     wire(globals) {
@@ -58,7 +71,7 @@ function loadPage() {
     context.Chat.expandPendingTriggersTray = context.expandPendingTriggersTray;
   };
   return {
-    context, downloadCalls, styleCalls, replayed, errors, land,
+    context, downloadCalls, styleCalls, replayed, errors, land, slot,
     resolveLoad: () => resolveLoad(),
     rejectLoad: (error) => rejectLoad(error),
   };
@@ -145,4 +158,39 @@ test('a failed download is reported and the next count retries', async () => {
   rig.context.setSessionPendingTriggerTrayStatus('sess-1', status(2));
   await flush();
   assert.equal(rig.downloadCalls.length, 2, 'the next nonzero count retries the download');
+});
+
+test('a first screen with triggers holds the slot until a zero count or a failed download ends the hold', async () => {
+  const rig = loadPage();
+  rig.context.renderPendingTriggersTray('sess-1');
+  assert.ok(rig.slot.classes.has('hidden') && !rig.slot.classes.has('tray-reserved'));
+  rig.context.renderPendingTriggersTray('sess-1', [{id: 't1'}]);
+  assert.ok(!rig.slot.classes.has('hidden') && rig.slot.classes.has('tray-reserved'));
+  rig.context.setSessionPendingTriggerTrayStatus('sess-1', status(0));
+  assert.ok(rig.slot.classes.has('hidden') && !rig.slot.classes.has('tray-reserved'));
+  rig.context.renderPendingTriggersTray('sess-1', [{id: 't1'}]);
+  rig.context.setSessionPendingTriggerTrayStatus('sess-1', status(1));
+  await flush();
+  rig.rejectLoad(new Error('network down'));
+  await flush();
+  assert.ok(rig.slot.classes.has('hidden') && !rig.slot.classes.has('tray-reserved'));
+  assert.match(rig.errors[0], /did not load/);
+});
+
+test('a switched-to session with triggers starts its download without a status handoff', async () => {
+  const rig = loadPage();
+  rig.context.renderPendingTriggersTray('sess-1', [{id: 't1'}]);
+  await flush();
+  assert.equal(rig.downloadCalls.length, 1, 'the reserved slot is filled without a status handoff');
+  rig.land();
+  rig.resolveLoad();
+  await flush();
+  assert.deepEqual(Array.from(rig.replayed), [{call: 'render', sessionId: 'sess-1'}]);
+});
+
+test('an offline first screen with triggers reserves no slot, since no status poll can end the hold', () => {
+  const rig = loadPage({offline: true});
+  rig.context.renderPendingTriggersTray('sess-1', [{id: 't1'}]);
+  assert.ok(rig.slot.classes.has('hidden') && !rig.slot.classes.has('tray-reserved'));
+  assert.equal(rig.downloadCalls.length, 0);
 });

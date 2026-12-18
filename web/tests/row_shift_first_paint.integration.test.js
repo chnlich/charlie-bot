@@ -140,12 +140,16 @@ const ARTIFACT_PAGE_SCRIPTS = fs.readFileSync(
     path.join(WEB_DIR, 'features', 'artifacts', 'templates', 'artifacts', 'page_scripts.html'), 'utf8')
     .replace(/\{#[\s\S]*?-#\}/g, '')
     .replace(/\{% include '([^']+)' %\}/g, (_, name) => includeTemplate(name));
-// The document carries the file-links loader inline. The module the artifact cards load is served at its own URL.
+// The page's file-links script is the module at its own URL (ownStaticFile), as the fixture served it before it inlined
+// the template copy. The document also carries the file-links loader inline, at the end.
 const FILE_LINKS_LOADER = fs.readFileSync(path.join(WEB_DIR, 'templates', 'js', 'chat', 'file-links.js'), 'utf8');
+const FILE_LINKS_INLINE = `<script>${FILE_LINKS_LOADER}</script>`;
 
 function withArtifactScripts(html) {
   if (!html.includes('</body>')) throw new Error('the chat page has no </body>');
-  return html.replace('</body>', `<script>${FILE_LINKS_LOADER}</script>\n${ARTIFACT_PAGE_SCRIPTS}\n</body>`);
+  if (!html.includes(FILE_LINKS_INLINE)) throw new Error('the chat page does not carry the file-links loader');
+  return html.replace(FILE_LINKS_INLINE, '<script src="/static/js/chat/file-links.js"></script>')
+    .replace('</body>', `${FILE_LINKS_INLINE}\n${ARTIFACT_PAGE_SCRIPTS}\n</body>`);
 }
 
 // The file a request for a feature's static asset names: /static/features/<feature>/<file> is

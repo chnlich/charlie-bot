@@ -169,9 +169,20 @@
       + '</div>';
   }
 
+  // The loader reserves the slot's height for a first screen's trigger until the
+  // first draw. A path that draws nothing ends the reservation here, and the slot
+  // is hidden again when it holds no tray.
+  function endReservation() {
+    const tray = trayElement();
+    if (!tray) return;
+    tray.classList.remove('tray-reserved');
+    if (!tray.childElementCount) tray.classList.add('hidden');
+  }
+
   function renderTray() {
     const tray = trayElement();
     if (!tray) return;
+    tray.classList.remove('tray-reserved');
     if (pageIsOffline()) {
       tray.classList.remove('hidden');
       tray.innerHTML = offlinePanelMark();
@@ -202,7 +213,10 @@
   }
 
   async function fetchAndRenderTray(sessionId) {
-    if (pageIsOffline()) return;
+    if (pageIsOffline()) {
+      endReservation();
+      return;
+    }
     const gen = ++trayFetchGen;
     try {
       const res = await fetch('/api/sessions/' + sessionId + '/pending-triggers',
@@ -215,6 +229,7 @@
       trayKnownStatus = statusFromTriggers(records);
     } catch (err) {
       console.error('pending-triggers fetch failed:', err);
+      endReservation();
       return;
     }
     renderTray();

@@ -786,3 +786,11 @@ body { overscroll-behavior: none; }
   outline-offset: 3px;
   box-shadow: 0 0 0 5px rgba(255, 196, 0, 0.18);
 }
+
+/* The pending-triggers slot's reservation on a first screen that carries a trigger (chat/triggers-tray.js loader,
+   ended by the module's renderTray). The heights are the collapsed card with the slot's pt-3: one line from sm up
+   (38 px card), and two lines below sm, where the message takes a row of its own (62 px card). */
+#pending-triggers-tray.tray-reserved { min-height: 50px; }
+@media (max-width: 639.98px) {
+  #pending-triggers-tray.tray-reserved { min-height: 74px; }
+}

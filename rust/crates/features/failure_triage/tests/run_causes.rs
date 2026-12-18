@@ -46,6 +46,7 @@ impl RunMaterial {
       self.result_error.as_deref(),
       &self.stderr,
       self.terminal_reason.as_deref(),
+      None,
     )
   }
 
@@ -115,7 +116,7 @@ fn the_compile_progress_naming_the_failure_crate_is_no_reason() {
     .filter(|line| !line.contains("client_loop"))
     .collect::<Vec<_>>()
     .join("\n");
-  let cause = extract_run_cause(&[progress.as_str()], None, "", None);
+  let cause = extract_run_cause(&[progress.as_str()], None, "", None, None);
   assert!(
     matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
     "{cause:?}"
@@ -126,7 +127,7 @@ fn the_compile_progress_naming_the_failure_crate_is_no_reason() {
 fn the_git_fetch_line_is_no_reason_of_a_stderr_only_run() {
   // The 2e250fa1 stderr alone: a fetch line leads the Compiling lines and a Finished line ends them.
   let run = fixture("2e250fa1");
-  let cause = extract_run_cause(&[], None, &run.stderr, None);
+  let cause = extract_run_cause(&[], None, &run.stderr, None, None);
   assert!(
     matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
     "{cause:?}"
@@ -147,7 +148,7 @@ fn each_ssh_transport_message_names_its_interruption() {
     "Connection to 192.0.2.10 closed by remote host.",
   ] {
     let text = format!("   Compiling charliebot-cli v0.1.0 (/home/synthetic/cli)\n{line}");
-    assert_eq!(reason(extract_run_cause(&[text.as_str()], None, "", None)), line);
+    assert_eq!(reason(extract_run_cause(&[text.as_str()], None, "", None, None)), line);
   }
 }
 
@@ -160,7 +161,7 @@ fn a_termination_signal_names_the_signal_not_the_build_before_it() {
     "Running as unit: improve-decoupling.scope; invocation ID: 0\n",
     "improve boundary: write-only Landlock ABI 8, 20 writable paths, decoupling",
   );
-  let cause = extract_run_cause(&[], None, stderr, None);
+  let cause = extract_run_cause(&[], None, stderr, None, None);
   assert_eq!(
     run_signature("work", Some(143), "claude-code-improve-host3", &cause),
     "run:work:143:Terminated"
@@ -170,5 +171,50 @@ fn a_termination_signal_names_the_signal_not_the_build_before_it() {
 #[test]
 fn the_last_error_line_is_the_reason_even_when_it_directly_follows_another() {
   let text = "the run failed\nexception raised here";
-  assert_eq!(reason(extract_run_cause(&[text], None, "", None)), "exception raised here");
+  assert_eq!(reason(extract_run_cause(&[text], None, "", None, None)), "exception raised here");
+}
+
+#[test]
+fn a_progress_line_and_a_status_digit_inside_a_task_id_name_no_cause() {
+  // The skipped-draft line of run 9f8f55d0 alone: its task id holds 1794922401, a 401 inside an identifier.
+  let progress = "inflight-files: skipped draft pull request #4799 on branch \
+    charliebot/task-1794922401-7fcdd60a (last updated 2026-11-17T13:34:20Z): its files make no claim";
+  let cause = extract_run_cause(&[], None, progress, None, None);
+  assert!(
+    matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
+    "{cause:?}"
+  );
+  // The run's own line that carries the same id names no status code either.
+  let own = "warning: charliebot/task-1794922401-7fcdd60a was not pruned";
+  let cause = extract_run_cause(&[], None, own, None, None);
+  assert!(
+    matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
+    "{cause:?}"
+  );
+  // A status code that stands as a token still names its line.
+  assert_eq!(
+    reason(extract_run_cause(&[], None, "request failed with status 401", None, None)),
+    "request failed with status 401"
+  );
+}
+
+#[test]
+fn a_status_code_token_names_the_block_from_its_own_line() {
+  let text = "the stream ended early\n503 upstream unavailable";
+  assert_eq!(reason(extract_run_cause(&[text], None, "", None, None)), "503 upstream unavailable");
+}
+
+#[test]
+fn the_round_end_exit_names_the_run_after_its_progress_lines() {
+  let stderr = concat!(
+    "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
+    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "improve runner: the previous round still runs, so the direction clone keeps its checkout: /home/synthetic/x\n",
+    "improve launch: exited 5 during the round end\n",
+  );
+  assert_eq!(
+    reason(extract_run_cause(&[], None, stderr, None, None)),
+    "improve launch: exited 5 during the round end"
+  );
 }

@@ -41,9 +41,9 @@ use jiff::civil::DateTime;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::record_cause::{record_error_cause, record_named_cause};
 use crate::signature::{
-  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, record_error_cause,
-  redact, run_signature,
+  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, redact, run_signature,
 };
 
 /// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
@@ -318,14 +318,17 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       let events = read_named_events(record.event_log.as_deref())?;
       let stderr = read_tail(&run_dir.join(STDERR_LOG_NAME), STDERR_TAIL_BYTES)?;
       let error_refs: Vec<&str> = events.errors.iter().map(String::as_str).collect();
+      let record_named = record.error.as_deref().and_then(record_named_cause);
+      let record_cause = record.error.as_deref().and_then(record_error_cause);
       let cause = run_cause(
         extract_run_cause(
           &error_refs,
           events.result_error.as_deref(),
           &stderr,
           events.terminal_reason.as_deref(),
+          record_named.as_ref(),
         ),
-        record.error.as_deref(),
+        record_cause,
       );
       let signature = run_signature(&record.kind, record.exit_code, &record.backend, &cause);
       let (cause_line, no_cause, anchor) = match &cause {
@@ -345,11 +348,12 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
   Ok(())
 }
 
-/// The cause of one run. Its events and stderr name the cause first. A run they leave with no cause takes the cause its
-/// run record's `error` field names, so a record that holds only that text is no longer no-cause.
-fn run_cause(cause: ExtractedCause, record_error: Option<&str>) -> ExtractedCause {
+/// The cause of one run. Its events name the cause first, and its record's `error` field ranks ahead of its stderr
+/// tail inside `extract_run_cause`. A run still left with no cause takes the cause its record's `error` names, so a
+/// record that holds only that text is no longer no-cause.
+fn run_cause(cause: ExtractedCause, record_cause: Option<ExtractedCause>) -> ExtractedCause {
   match cause {
-    ExtractedCause::NoCause { .. } => record_error.and_then(record_error_cause).unwrap_or(cause),
+    ExtractedCause::NoCause { .. } => record_cause.unwrap_or(cause),
     cause => cause,
   }
 }

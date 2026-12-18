@@ -1,22 +1,24 @@
 //! The cause lines of one run: cleaning, the ordered cause patterns, normalization, the no-cause shapes and the
 //! signature keys.
 //!
-//! A run's error material comes from four sources, tried in this order. The first is the error text of the newest
-//! `result` event in the run's event log, when that event reports an error. Then come the `error` events of that log
-//! (newest first), the end of its `agent.stderr.log`, and last the `terminal_reason` of its `result` event. A backend
-//! notice line, the `[<backend>:<kind>] {json}` shape, is no cause, so extraction drops it from every text.
+//! A run's error material comes from five sources. The first is the error text of the newest `result` event in the
+//! run's event log, when that event reports an error. Then come the `error` events of that log (newest first), the end
+//! of its `agent.stderr.log`, the `terminal_reason` of its `result` event, and the `error` field of its run record. A
+//! backend notice line, the `[<backend>:<kind>] {json}` shape, is no cause, so extraction drops it from every text.
 //!
-//! Extraction picks the first cause the ordered `PATTERNS` list in this file finds across those texts. A hit names its
-//! own line, the last such line for a class word, or the block from that line to the end of the text. A stream (the
+//! Extraction picks the first cause the ordered `PATTERNS` list in this file finds across the event texts. A hit names
+//! its own line, the last such line for a class word, or the block from that line to the end of the text. A stream (the
 //! stderr tail, or an `error` event of several lines) names a cause only through a hit, so the progress lines before an
-//! error never become the reason; a stream with no hit takes the `NoErrorLine` shape. A one-line error text names its
-//! own cause. A record whose only material is notice lines, or that fits one of the closed no-cause shapes, has no
-//! cause to judge.
+//! error never become the reason. A one-line `error` field of the run record ranks ahead of the stderr tail's hit
+//! (`record_cause`). A stream with no hit takes the `NoErrorLine` shape. A one-line error text names its own cause. A
+//! record whose only material is notice lines, or that fits one of the closed no-cause shapes, has no cause to judge.
 
 use std::sync::{LazyLock, OnceLock};
 
 use charliebot_core::credentials::API_KEY_FIELD;
 use regex::{Regex, RegexSet};
+
+use crate::progress::without_progress_lines;
 
 /// The longest normalized cause line a signature carries, in characters.
 pub const MAX_CAUSE_CHARS: usize = 240;
@@ -152,7 +154,7 @@ fn is_backend_notice(line: &str) -> bool {
 /// The cause material of one error text: its lines without backend notices, and of those the ERROR-level lines when any
 /// line carries a log level. A log dump with no ERROR line has no cause material, so extraction continues to an older
 /// error event. Text made only of notice lines has none either.
-fn cause_material(text: &str) -> Option<String> {
+pub(crate) fn cause_material(text: &str) -> Option<String> {
   let lines: Vec<&str> = text.lines().filter(|line| !is_backend_notice(line)).collect();
   if lines.is_empty() {
     return None;
@@ -174,6 +176,12 @@ fn cause_material(text: &str) -> Option<String> {
     return Some(lines.join("\n"));
   }
   if errors.is_empty() { None } else { Some(errors.join("\n")) }
+}
+
+/// The material a verbatim cause names: the cause material without CharlieBot's progress lines, which name no failure.
+/// `None` when the material is progress lines alone.
+pub(crate) fn verbatim_material(material: &str) -> Option<String> {
+  cause_material(&without_progress_lines(material))
 }
 
 /// What part of the cause material a pattern's hit names. The shape follows what the hit alone says about the failure:
@@ -201,7 +209,7 @@ struct CausePattern {
   shape: MatchShape,
 }
 
-const PATTERNS: [CausePattern; 21] = [
+const PATTERNS: [CausePattern; 22] = [
   CausePattern {
     expression: r"the previous round still runs: unit \S+sc?ope exists",
     shape: MatchShape::Fragment,
@@ -218,7 +226,7 @@ const PATTERNS: [CausePattern; 21] = [
   CausePattern { expression: "session memory limit reached", shape: MatchShape::Fragment },
   CausePattern { expression: r"RateLimitError:.*", shape: MatchShape::WholeText },
   CausePattern {
-    expression: r"(?i)(service may be temporarily overloaded|overloaded_error|502|503)",
+    expression: r"(?i)(service may be temporarily overloaded|overloaded_error|(?:(?m:^)|[^\w\n-])50[23](?:[^\w-]|$))",
     shape: MatchShape::WholeText,
   },
   // A model route's policy refusal sits on the line that opens "Failed to authenticate". Its key is the refusal
@@ -228,7 +236,7 @@ const PATTERNS: [CausePattern; 21] = [
     shape: MatchShape::Fragment,
   },
   CausePattern {
-    expression: r"(?i)(Failed to authenticate|oauth_org_not_allowed|invalid x-api-key|401|Unauthorized|authentication_error)",
+    expression: r"(?i)(Failed to authenticate|oauth_org_not_allowed|invalid x-api-key|(?:^|[^\w-])401(?:[^\w-]|$)|Unauthorized|authentication_error)",
     shape: MatchShape::WholeLine,
   },
   CausePattern {
@@ -276,6 +284,11 @@ const PATTERNS: [CausePattern; 21] = [
   CausePattern {
     expression: r"(?i)(^|[^\w-])(error|failed|failure|exception|panicked)([^\w-]|$)",
     shape: MatchShape::WholeLine,
+  },
+  // The launch's round-end exit. It is a fragment, so the progress lines of the same launch do not hide it.
+  CausePattern {
+    expression: r"(?m)^improve launch: exited \d+ during .*",
+    shape: MatchShape::Fragment,
   },
 ];
 
@@ -489,13 +502,13 @@ fn has_number_with_unit(text: &str) -> bool {
 }
 
 /// The redacted example text a row keeps for a cause or a no-cause shape.
-fn anchor(text: &str) -> String {
+pub(crate) fn anchor(text: &str) -> String {
   redact(text).chars().take(MAX_ANCHOR_CHARS).collect()
 }
 
 /// Whether the text holds only banner lines. The banner reaches a log or an event colored, so the escapes come off
 /// before the lines are read.
-fn banner_only(text: &str) -> bool {
+pub(crate) fn banner_only(text: &str) -> bool {
   let plain = if text.contains('\u{1b}') {
     ANSI.replace_all(text, "").into_owned()
   } else {
@@ -531,8 +544,10 @@ fn has_http_status(text: &str) -> bool {
 }
 
 /// The first cause the ordered pattern list finds in `text`. Request ids are masked first: a hex id can hold the digits
-/// of a status pattern, and a per-request value names no cause.
-fn match_cause(text: &str) -> Option<String> {
+/// of a status pattern, and a per-request value names no cause. A class-word pattern reads the text without its
+/// progress lines, so no progress line names a failure. A fragment pattern reads every line, since it names the failure
+/// itself.
+pub(crate) fn match_cause(text: &str) -> Option<String> {
   let masked;
   let text = if contains_uuid_candidate(text) {
     masked = UUID.replace_all(text, "<uuid>").into_owned();
@@ -540,10 +555,16 @@ fn match_cause(text: &str) -> Option<String> {
   } else {
     text
   };
+  let class_owned = without_progress_lines(text);
+  let class_text: &str = &class_owned;
   let folded = text.to_ascii_lowercase();
-  let indexed_patterns = PATTERNS.iter().enumerate();
-  for (index, pattern) in indexed_patterns {
-    if !pattern_may_match(index, text, &folded) {
+  let class_folded = class_text.to_ascii_lowercase();
+  for (index, pattern) in PATTERNS.iter().enumerate() {
+    let (haystack, haystack_folded) = match pattern.shape {
+      MatchShape::Fragment => (text, folded.as_str()),
+      MatchShape::WholeLine | MatchShape::WholeText => (class_text, class_folded.as_str()),
+    };
+    if !pattern_may_match(index, haystack, haystack_folded) {
       continue;
     }
     let expression = PATTERN_REGEXES[index].get_or_init(|| {
@@ -551,16 +572,16 @@ fn match_cause(text: &str) -> Option<String> {
     });
     let cause = match pattern.shape {
       // A class word names the last line that carries it: the failure is printed after the lines before it.
-      MatchShape::WholeLine => text
+      MatchShape::WholeLine => haystack
         .lines()
         .rev()
         .find(|line| expression.is_match(line))
         .map(|line| line.trim().to_string()),
-      MatchShape::WholeText => expression.find(text).map(|found| {
-        let line_start = text[..found.start()].rfind('\n').map_or(0, |index| index + 1);
-        text[line_start..].to_string()
+      MatchShape::WholeText => expression.find(haystack).map(|found| {
+        let line_start = haystack[..found.start()].rfind('\n').map_or(0, |index| index + 1);
+        haystack[line_start..].to_string()
       }),
-      MatchShape::Fragment => expression.find(text).map(|found| found.as_str().to_string()),
+      MatchShape::Fragment => expression.find(haystack).map(|found| found.as_str().to_string()),
     };
     if cause.is_some() {
       return cause;
@@ -621,21 +642,23 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
     ]),
     19 => text.contains("Error: ") || text.contains("Exception: "),
     20 => contains_any(&["error", "failed", "failure", "exception", "panicked"]),
+    21 => text.contains("improve launch: exited "),
     _ => unreachable!("every cause pattern has a prefilter"),
   }
 }
 
 /// The cause of one run, from the error text its newest result event reports, its error-event contents in file order,
-/// its stderr tail and its terminal reason. The result text is the first candidate, then the error events newest first,
-/// then the stderr tail: the first pattern hit in them names the cause. Without a hit, the result text names the cause
-/// whatever its lines are, else a one-line newest error event does, then a terminal reason that carries an HTTP status.
-/// A stream with no hit takes the `NoErrorLine` shape. Backend notice lines name no cause: a record whose only material
-/// is notices takes a no-cause shape.
+/// its stderr tail and its terminal reason. A pattern hit in the result text or error events names the cause, then
+/// `record`, the cause of a one-line record error, ranks ahead of the stderr tail's hit. Without a hit, the result
+/// text names the cause whatever its lines are, else a one-line newest error event does, then a terminal reason with an
+/// HTTP status. A stream with no hit takes the `NoErrorLine` shape. Backend notices name no cause, so a record of only
+/// notices takes a no-cause shape.
 pub fn extract_run_cause(
   error_texts: &[&str],
   result_error: Option<&str>,
   stderr: &str,
   terminal_reason: Option<&str>,
+  record: Option<&ExtractedCause>,
 ) -> ExtractedCause {
   let error_cleaned: Vec<String> =
     error_texts.iter().map(|text| clean(text)).filter(|text| !text.is_empty()).collect();
@@ -654,7 +677,8 @@ pub fn extract_run_cause(
   if !stderr_material.is_empty()
     && let Some(line) = match_cause(&stderr_material)
   {
-    return ExtractedCause::Cause { line, anchor: anchor(&stderr_material) };
+    let cause = ExtractedCause::Cause { line, anchor: anchor(&stderr_material) };
+    return record.cloned().unwrap_or(cause);
   }
   let mut parts: Vec<&str> = error_texts.to_vec();
   parts.extend(result_error);
@@ -667,12 +691,16 @@ pub fn extract_run_cause(
     };
   }
   // The result's error text is a report of its own, so it names the cause whatever its lines are.
-  if let Some(text) = result_material.as_ref() {
-    return ExtractedCause::Cause { line: text.clone(), anchor: anchor(text) };
+  if let Some(line) = result_material.as_deref().and_then(verbatim_material) {
+    return ExtractedCause::Cause { anchor: anchor(&line), line };
   }
   // A one-line error event is its own message.
-  if let Some(text) = error_materials.last().filter(|text| !text.contains('\n')) {
-    return ExtractedCause::Cause { line: text.clone(), anchor: anchor(text) };
+  if let Some(line) = error_materials
+    .last()
+    .filter(|text| !text.contains('\n'))
+    .and_then(|text| verbatim_material(text))
+  {
+    return ExtractedCause::Cause { anchor: anchor(&line), line };
   }
   if let Some(reason) = terminal_reason
     && has_http_status(reason)
@@ -706,19 +734,6 @@ pub fn extract_run_cause(
   ExtractedCause::NoCause { shape: NoCauseShape::ExitCodeOnly, anchor: String::new() }
 }
 
-/// The cause a run record's own `error` field names. The field is the run's report of its failure, so its text names
-/// the cause whatever its lines are, as a result event's error text does. A blank field, a field of backend notices
-/// and a field of the LiteLLM banner name no cause, so they yield `None`.
-pub fn record_error_cause(error: &str) -> Option<ExtractedCause> {
-  let cleaned = clean(error);
-  if banner_only(&cleaned) {
-    return None;
-  }
-  let material = cause_material(&cleaned)?;
-  let line = match_cause(&material).unwrap_or_else(|| material.clone());
-  Some(ExtractedCause::Cause { line, anchor: anchor(&material) })
-}
-
 /// The exit-code text of a signature: the number, or `null` when the record finished without one.
 pub fn exit_text(exit_code: Option<i32>) -> String {
   match exit_code {
@@ -747,345 +762,5 @@ pub fn log_signature(event: &str, message: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn unicode_case_folding_keeps_redaction_and_cause_matching() {
-    assert_eq!(redact("api_Key=abcdefgh toKen=abcdefgh"), "api_Key=<redacted> toKen=<redacted>");
-    assert_eq!(normalize("ſession_id=private"), "session_id=<session>");
-    assert_eq!(match_cause("trace\nKILLED by signal"), Some("KILLED by signal".to_string()));
-    assert_eq!(clean("docſ/providers"), "");
-  }
-
-  fn cause(line: &str) -> ExtractedCause {
-    ExtractedCause::Cause { line: line.to_string(), anchor: line.to_string() }
-  }
-
-  /// A backend notice in the shape the agent stderr log carries.
-  const SYNTHETIC_NOTICE: &str =
-    r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
-
-  #[test]
-  fn a_cause_line_beside_a_backend_notice_still_names_the_cause() {
-    let text = format!("{SYNTHETIC_NOTICE}\nAssertionError: expected two");
-    let extracted = extract_run_cause(&[], None, &text, None);
-    assert_eq!(extracted, cause("AssertionError: expected two"));
-  }
-
-  #[test]
-  fn the_two_improve_ux_exit_five_texts_share_one_signature_and_keep_a_cause() {
-    let text = "improve runner: the previous round still runs: unit improve-ux.scope exists";
-    let first = extract_run_cause(&[text], None, "", None);
-    let second = extract_run_cause(&[text], None, "", None);
-    assert_eq!(first, second);
-    assert_eq!(
-      run_signature("work", Some(5), "synthetic-backend", &first),
-      "run:work:5:the previous round still runs: unit improve-ux.scope exists"
-    );
-    assert!(matches!(first, ExtractedCause::Cause { .. }));
-  }
-
-  #[test]
-  fn a_log_dump_with_no_error_line_yields_to_the_older_error_line() {
-    let info = "timestamp=2026-10-18T09:05:08.980Z level=INFO run=568bf1ce message=stream providerID=opencode \
-                modelID=deepseek-v4.1-flash-free session.id=ses_eb1cc31f3ffez6qkkXU1c8k14m small=false";
-    let failure = "OpenCode backend failed: OpenCode SSE stream carried no session progress";
-    let cause = extract_run_cause(&[failure, info], None, "", None);
-    assert_eq!(
-      cause,
-      ExtractedCause::Cause { line: failure.to_string(), anchor: failure.to_string() }
-    );
-    assert_eq!(
-      run_signature("review", Some(-15), "synthetic-backend", &cause),
-      format!("run:review:-15:{failure}")
-    );
-  }
-
-  #[test]
-  fn a_missing_yaml_frontmatter_skill_load_error_keeps_its_own_signature() {
-    let cause = extract_run_cause(
-      &[],
-      None,
-      "Reading additional input from stdin...\n\
-       2026-10-19T06:09:24.154864Z ERROR codex_core::session::session: failed to load skill \
-       /home/synthetic/.charliebot/skills/zhihu-colony-article/SKILL.md: missing YAML frontmatter delimited by ---",
-      None,
-    );
-    assert_eq!(
-      run_signature("work", Some(1), "synthetic-backend", &cause),
-      "run:work:1:failed to load skill <path>: missing YAML frontmatter"
-    );
-  }
-
-  #[test]
-  fn the_no_cause_shapes_are_closed_and_distinct() {
-    let empty = extract_run_cause(&["\u{1b}[0m   "], None, "", None);
-    assert_eq!(
-      empty,
-      ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() }
-    );
-    let whitespace = extract_run_cause(&["   \n\t"], None, "", None);
-    assert_eq!(
-      whitespace,
-      ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() }
-    );
-    let whitespace_stderr = extract_run_cause(&[], None, "  \n ", None);
-    assert_eq!(
-      whitespace_stderr,
-      ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() }
-    );
-
-    let banner =
-      extract_run_cause(&["Provider List: https://docs.litellm.ai/docs/providers"], None, "", None);
-    assert_eq!(
-      banner,
-      ExtractedCause::NoCause {
-        shape: NoCauseShape::BannerOnly,
-        anchor: "Provider List: https://docs.litellm.ai/docs/providers".to_string(),
-      }
-    );
-
-    let terminal = extract_run_cause(&[], None, "", Some("api_error"));
-    assert_eq!(
-      terminal,
-      ExtractedCause::NoCause {
-        shape: NoCauseShape::TerminalReason,
-        anchor: "terminal_reason=api_error".to_string()
-      }
-    );
-
-    let exit = extract_run_cause(&[], None, "", None);
-    assert_eq!(
-      exit,
-      ExtractedCause::NoCause { shape: NoCauseShape::ExitCodeOnly, anchor: String::new() }
-    );
-
-    let notice = extract_run_cause(&[SYNTHETIC_NOTICE], None, "", None);
-    assert_eq!(
-      notice,
-      ExtractedCause::NoCause {
-        shape: NoCauseShape::BackendNotice,
-        anchor: SYNTHETIC_NOTICE.to_string()
-      }
-    );
-
-    let progress = extract_run_cause(
-      &[],
-      None,
-      "   Compiling charliebot-cli v0.1.0 (/home/synthetic/cli)\n    Finished `release` profile [optimized] target(s) in 1m",
-      None,
-    );
-
-    for (cause, shape) in [
-      (empty, NoCauseShape::EmptyText),
-      (banner, NoCauseShape::BannerOnly),
-      (terminal, NoCauseShape::TerminalReason),
-      (exit, NoCauseShape::ExitCodeOnly),
-      (notice, NoCauseShape::BackendNotice),
-      (progress, NoCauseShape::NoErrorLine),
-    ] {
-      assert!(matches!(cause, ExtractedCause::NoCause { shape: found, .. } if found == shape));
-      assert_eq!(
-        run_signature("work", Some(1), "synthetic-backend", &cause),
-        "run:work:1:no-cause:synthetic-backend"
-      );
-    }
-  }
-
-  #[test]
-  fn a_record_error_that_is_only_a_banner_a_notice_or_blank_names_no_cause() {
-    assert_eq!(record_error_cause("Provider List: https://docs.litellm.ai/docs/providers"), None);
-    assert_eq!(record_error_cause(SYNTHETIC_NOTICE), None);
-    assert_eq!(record_error_cause(" \n "), None);
-    let cause = record_error_cause(
-      "pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted",
-    );
-    assert!(matches!(cause, Some(ExtractedCause::Cause { .. })), "{cause:?}");
-  }
-
-  #[test]
-  fn the_colored_three_line_litellm_banner_is_no_cause() {
-    let banner = "\u{1b}[1;31mProvider List: https://docs.litellm.ai/docs/providers\u{1b}[0m\n\
-                  \u{1b}[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new\u{1b}[0m\n\
-                  \u{1b}[1;31mLiteLLM.Info: If you need to debug this error, use `litellm._turn_on_debug()'.\u{1b}[0m";
-    let cause = extract_run_cause(&[banner], None, "", None);
-    assert_eq!(
-      cause,
-      ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, anchor: anchor(banner.trim()) }
-    );
-  }
-
-  #[test]
-  fn a_cut_short_banner_line_is_no_cause() {
-    let text = "lm.ai/docs/providers\n\u{1b}[1;31mProvider List: https://docs.litellm.ai/docs/providers\u{1b}[0m";
-    let cause = extract_run_cause(&[text], None, "", None);
-    assert!(
-      matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, .. }),
-      "{cause:?}"
-    );
-  }
-
-  #[test]
-  fn a_single_error_word_takes_its_whole_line() {
-    let cause = extract_run_cause(
-      &["starting\nError: No deferred tool marker found in the transcript\nrest"],
-      None,
-      "",
-      None,
-    );
-    let ExtractedCause::Cause { line, .. } = cause else { panic!("{cause:?}") };
-    assert_eq!(line, "Error: No deferred tool marker found in the transcript");
-  }
-
-  #[test]
-  fn a_word_at_the_end_of_a_single_line_text_takes_that_line() {
-    let extracted = extract_run_cause(&["the run failed"], None, "", None);
-    let ExtractedCause::Cause { line, .. } = extracted else { panic!("{extracted:?}") };
-    assert_eq!(line, "the run failed");
-  }
-
-  #[test]
-  fn a_word_that_merely_contains_oom_is_not_an_oom_kill() {
-    let extracted = extract_run_cause(&["the room is out of scope"], None, "", None);
-    assert_eq!(extracted, cause("the room is out of scope"));
-  }
-
-  #[test]
-  fn other_text_is_a_cause_and_a_terminal_reason_with_a_status_is_not_no_cause() {
-    let other = extract_run_cause(&["something unexpected happened"], None, "", None);
-    assert_eq!(other, cause("something unexpected happened"));
-    let status = extract_run_cause(&[], None, "", Some("api_error status=503"));
-    assert!(matches!(status, ExtractedCause::Cause { .. }));
-  }
-
-  #[test]
-  fn a_request_id_that_holds_a_status_digit_run_names_no_cause() {
-    let text = "upstream call failed for request 0a401b2c-3d4e-4f50-8a61-7b8c9d0e1f2a";
-    let cause = extract_run_cause(&[text], None, "", None);
-    assert_eq!(
-      run_signature("work", Some(1), "synthetic-backend", &cause),
-      "run:work:1:upstream call failed for request <uuid>"
-    );
-  }
-
-  /// A synthetic result error in the shape a LiteLLM-routed backend reports. The request id is its only per-request
-  /// value.
-  fn payment_error(request_id: &str) -> String {
-    format!(
-      "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance (request_id: {request_id})\n\n\
-       LiteLLM: model group 'deepseek-flash' failed with the error above. No fallback was attempted."
-    )
-  }
-
-  #[test]
-  fn result_errors_that_differ_only_in_request_id_share_one_signature() {
-    // The first id's hex digits hold `401`, which must not read as an auth failure.
-    let first = payment_error("0a401b2c-3d4e-4f50-8a61-7b8c9d0e1f2a");
-    let second = payment_error("9c7d6e5f-4a3b-4c2d-8e1f-0a9b8c7d6e5f");
-    let first = run_signature(
-      "work",
-      Some(1),
-      "synthetic-backend",
-      &extract_run_cause(&[], Some(&first), "", None),
-    );
-    let second = run_signature(
-      "work",
-      Some(1),
-      "synthetic-backend",
-      &extract_run_cause(&[], Some(&second), "", None),
-    );
-    assert_eq!(first, second);
-    assert_eq!(
-      first,
-      "run:work:1:API Error: <n> litellm.BadRequestError: OpenAIException - Insufficient Balance \
-       (request_id: <uuid>) LiteLLM: model group 'deepseek-flash' failed with the error above. \
-       No fallback was attempted."
-    );
-  }
-
-  /// A result error whose class word is the auth pattern's `401`. The message after the status names the failure.
-  const TAGS_CONFIGURATION_RESULT: &str = "Failed to authenticate. API Error: 401 Not allowed to access model due to \
-    tags configuration. Passed model=deepseek-flash and tags=['deepseek']";
-
-  #[test]
-  fn an_auth_class_word_keys_the_line_that_names_the_failure() {
-    let extracted = extract_run_cause(&[], Some(TAGS_CONFIGURATION_RESULT), "", None);
-    assert_eq!(
-      run_signature("manager_turn", Some(1), "synthetic-backend", &extracted),
-      "run:manager_turn:1:Failed to authenticate. API Error: <n> Not allowed to access model due to tags \
-       configuration. Passed model=deepseek-flash and tags=['deepseek']"
-    );
-  }
-
-  #[test]
-  fn a_vertex_policy_refusal_keys_on_its_sentence_not_on_the_login_line() {
-    // A manager turn's result text, as the Vertex route's policy refusal carried it (2026-11-12).
-    let refusal = r#"Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_ai_betaException BadRequestError - b'{\n  "error": {\n    "code": 403,\n    "message": "Request rejected in accordance with our terms of use and policies.",\n    "status": "PERMISSION_DENIED"\n  }\n}\n'"#;
-    let extracted = extract_run_cause(&[], Some(refusal), "", None);
-    assert_eq!(
-      run_signature("manager_turn", Some(1), "synthetic-backend", &extracted),
-      "run:manager_turn:1:Request rejected in accordance with our terms of use and policies."
-    );
-  }
-
-  /// The signature of one result error, for a run of the synthetic backend.
-  fn result_signature(result: &str) -> String {
-    run_signature(
-      "work",
-      Some(1),
-      "synthetic-backend",
-      &extract_run_cause(&[], Some(result), "", None),
-    )
-  }
-
-  #[test]
-  fn auth_failures_with_other_messages_get_other_signatures() {
-    let expired =
-      result_signature("Failed to authenticate. API Error: 401 OAuth token has expired");
-    assert_eq!(
-      expired,
-      "run:work:1:Failed to authenticate. API Error: <n> OAuth token has expired"
-    );
-    assert_ne!(expired, result_signature(TAGS_CONFIGURATION_RESULT));
-  }
-
-  #[test]
-  fn auth_failures_that_differ_only_in_request_id_share_one_signature() {
-    let first = result_signature(
-      "Failed to authenticate. API Error: 401 Not allowed (request_id: 0a401b2c-3d4e-4f50-8a61-7b8c9d0e1f2a)",
-    );
-    let second = result_signature(
-      "Failed to authenticate. API Error: 401 Not allowed (request_id: 9c7d6e5f-4a3b-4c2d-8e1f-0a9b8c7d6e5f)",
-    );
-    assert_eq!(first, second);
-  }
-
-  #[test]
-  fn timeouts_with_other_messages_get_other_signatures() {
-    let gateway =
-      extract_run_cause(&["Request timed out after 30 s waiting for the gateway"], None, "", None);
-    let stream =
-      extract_run_cause(&["Connection timed out while reading the model stream"], None, "", None);
-    assert_ne!(
-      run_signature("work", Some(1), "synthetic-backend", &gateway),
-      run_signature("work", Some(1), "synthetic-backend", &stream)
-    );
-  }
-
-  #[test]
-  fn normalization_removes_ids_numbers_timestamps_and_paths() {
-    let text = "run 023536a4-48d6-5183-b9f9-8b588ffa0e43 failed at 2026-11-01T20:19:51.151464Z after 12 s in \
-                /home/synthetic/.charliebot/sessions/023536a4-48d6-5183-b9f9-8b588ffa0e43/data";
-    assert_eq!(normalize(text), "run <uuid> failed at <ts> after <n>s in <path>");
-    assert_eq!(normalize("sessions/023536a4-48d6-5183-b9f9-8b588ffa0e43/data"), "<session>/data");
-  }
-
-  #[test]
-  fn secrets_do_not_reach_a_signature_or_an_anchor() {
-    let text = "api_key=abcdefgh12345678 Authorization: Bearer abcdefgh12345 sk-abcdefgh12345";
-    let redacted = redact(text);
-    assert!(!redacted.contains("abcdefgh"));
-    assert!(redacted.contains("<redacted>"));
-  }
-}
+#[path = "signature_tests.rs"]
+mod tests;

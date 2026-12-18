@@ -11,6 +11,8 @@ mod collect;
 mod entry;
 mod judge;
 mod lessons;
+mod progress;
+mod record_cause;
 mod ripgrep;
 mod scan;
 mod signature;

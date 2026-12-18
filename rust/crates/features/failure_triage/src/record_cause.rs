@@ -1,0 +1,41 @@
+//! The cause a run record's own `error` field names. A one-line error ranks ahead of the stderr tail, and a several-line
+//! error names a cause only when no event and no stderr line does.
+
+use crate::signature::{
+  ExtractedCause, anchor, banner_only, cause_material, clean, match_cause, verbatim_material,
+};
+
+/// The cause a run record's `error` field names by itself, for ranking ahead of the stderr tail. A one-line error is the
+/// run's own message, so it names its cause as a one-line error event does, verbatim, and a progress line in it names
+/// nothing. A several-line error can hold the launch's progress lines, which match cause words too, so it names no
+/// cause here, and the events and the stderr tail decide. A blank field, a field of backend notices and a field of the
+/// LiteLLM banner name no cause, so they yield `None`.
+pub fn record_named_cause(error: &str) -> Option<ExtractedCause> {
+  let material = cause_material(&clean(error))?;
+  if material.contains('\n') {
+    return None;
+  }
+  let line = verbatim_material(&material)?;
+  Some(ExtractedCause::Cause { anchor: anchor(&line), line })
+}
+
+/// The cause a run record's `error` field names when no event and no stderr line does. The field is the run's report of
+/// its failure, so its text names the cause whatever its lines are: the first pattern hit names it, and without a hit the
+/// material without its progress lines is the cause. A blank field, a field of backend notices and a field of the
+/// LiteLLM banner name no cause, so they yield `None`.
+///
+/// The two record rules stay separate functions. The ranked rule names a one-line message verbatim and skips a
+/// several-line one, while this rule names the matched fragment of any text, so one body would need a mode to pick
+/// between the two.
+pub fn record_error_cause(error: &str) -> Option<ExtractedCause> {
+  let cleaned = clean(error);
+  if banner_only(&cleaned) {
+    return None;
+  }
+  let material = cause_material(&cleaned)?;
+  let line = match match_cause(&material) {
+    Some(line) => line,
+    None => verbatim_material(&material)?,
+  };
+  Some(ExtractedCause::Cause { line, anchor: anchor(&material) })
+}

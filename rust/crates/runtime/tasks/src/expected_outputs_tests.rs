@@ -44,7 +44,7 @@ fn previously_refused_expected_output_forms_remain_refused() {
   for (item, is_worktree_path) in cases {
     let spec = format!("## Expected Outputs\n- {item}");
     let error = if is_worktree_path {
-      validate_for_task(&spec, None, TaskType::Implement, &worktree)
+      validate_for_task(&spec, None, TaskType::Implement, &worktree, &[])
         .expect_err("worktree outputs are refused")
         .to_string()
     } else {
@@ -57,8 +57,13 @@ fn previously_refused_expected_output_forms_remain_refused() {
 #[test]
 fn task_validation_returns_the_parsed_entries() {
   let worktree = tempfile::tempdir().expect("a temporary directory is available");
-  let entries =
-    validate_for_task("## Expected Outputs\n- /synthetic/output/report.md", None, TaskType::Implement, worktree.path())
-      .expect("the absolute output path is accepted");
+  let entries = validate_for_task(
+    "## Expected Outputs\n- /synthetic/output/report.md",
+    None,
+    TaskType::Implement,
+    worktree.path(),
+    &[],
+  )
+  .expect("the absolute output path is accepted");
   assert_eq!(entries, vec!["/synthetic/output/report.md".to_string()]);
 }

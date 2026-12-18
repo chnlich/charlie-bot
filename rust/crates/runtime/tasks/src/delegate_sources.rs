@@ -103,8 +103,9 @@ fn location_dir(path: &Path) -> &Path {
 }
 
 /// Refuse a spec whose `## Source Files` names a file inside a local copy of `repo`: a copy with the same common Git
-/// directory, or the same origin. A spec without that section names no source.
-pub fn check_source_files(spec: &str, repo: &Path) -> Result<(), SourceCheckError> {
+/// directory, or the same origin. A spec without that section names no source. A source under a tmpfs root outside
+/// `allowed` is refused too: the file would not survive to the run that reads it.
+pub fn check_source_files(spec: &str, repo: &Path, allowed: &[&Path]) -> Result<(), SourceCheckError> {
   let lines: Vec<_> = spec.lines().collect();
   let Some(start) = lines.iter().position(|line| is_heading(line, "Source Files")) else {
     return Ok(());
@@ -116,6 +117,12 @@ pub fn check_source_files(spec: &str, repo: &Path) -> Result<(), SourceCheckErro
     let path = PathBuf::from(format!("/{}", path.trim()));
     let resolved =
       path.canonicalize().map_err(|error| SourceCheckError::Failed(format!("resolve {}: {error}", path.display())))?;
+    if paths::tmpfs_outside(&resolved, allowed) {
+      return Err(SourceCheckError::Refused(format!(
+        "task spec source {} is under a tmpfs root outside the allowed directories; name a durable path",
+        path.display()
+      )));
+    }
     let directory = if resolved.is_dir() { resolved.as_path() } else { resolved.parent().expect("absolute file path") };
     let Some(source) = repository(directory)? else { continue };
     let target =

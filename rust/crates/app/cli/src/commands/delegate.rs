@@ -267,15 +267,22 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
+  let home = charliebot_home_or_exit()?;
+  if charliebot_core::paths::tmpfs_outside(Path::new(task_spec_file), &[home.as_path()]) {
+    return Err(CliExit::usage(format!(
+      "--task-spec-file {task_spec_file} is under a tmpfs root outside the profile home; write the spec inside the \
+       session directory or the profile home"
+    )));
+  }
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
-  let home = charliebot_home_or_exit()?;
   let profile = profile_config(&home)?;
   let expected_outputs = charliebot_tasks::expected_outputs::validate_for_task(
     &task_spec,
     cli.repo.as_deref(),
     task_type_kind,
     Path::new(&profile.paths.worktree_dir),
+    &[home.as_path()],
   )
   .map_err(|error| CliExit::usage(error.to_string()))?;
   charliebot_tasks::delivery_mode::validate(
@@ -286,7 +293,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   )
   .map_err(CliExit::usage)?;
   if let Some(repo) = &cli.repo {
-    delegate_sources::check_source_files(&task_spec, Path::new(repo)).map_err(source_check_exit)?;
+    delegate_sources::check_source_files(&task_spec, Path::new(repo), &[home.as_path(), Path::new(repo)])
+      .map_err(source_check_exit)?;
   } else if task_type_kind == StoreTaskType::Implement {
     delegate_sources::check_repo_less_implement(&task_spec, &profile.paths.workspace_dirs)
       .map_err(source_check_exit)?;
@@ -490,7 +498,97 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
   if !saw_source_entry {
     return Err(CliExit::usage("task spec Source Files section must list source files or - (none)"));
   }
+  lint_task_spec_code(content)?;
   Ok(())
+}
+
+/// Refuse a spec whose fenced code blocks or inline code spans do not balance. An unclosed fence swallows the rest of
+/// the document for the worker that reads it, and an unmatched backtick run breaks the span it opened. The check reads
+/// the markdown the way the spec's reader does: a fence is a line of at least three backticks or tildes under four
+/// spaces of indent, a closing fence repeats the marker at least as long with nothing after it, an inline span opens
+/// and closes on a backtick run of the same length, and a blank line or a fence ends a paragraph's spans.
+fn lint_task_spec_code(content: &str) -> Result<(), CliExit> {
+  let mut fence: Option<(char, usize, usize)> = None;
+  let mut span: Option<(usize, usize)> = None;
+  for (index, line) in content.lines().enumerate() {
+    let line_no = index + 1;
+    if let Some((marker, len, indent)) = fence_run(line) {
+      match fence {
+        None => {
+          if let Some((_, opened)) = span {
+            return Err(code_span_error(opened));
+          }
+          fence = Some((marker, len, line_no));
+        }
+        Some((open_marker, open_len, _))
+          if marker == open_marker && len >= open_len && line[indent + len..].trim().is_empty() =>
+        {
+          fence = None;
+        }
+        _ => {}
+      }
+      continue;
+    }
+    if fence.is_some() {
+      continue;
+    }
+    if line.trim().is_empty() {
+      if let Some((_, opened)) = span {
+        return Err(code_span_error(opened));
+      }
+      continue;
+    }
+    if line.starts_with("    ") || line.starts_with('\t') {
+      continue;
+    }
+    let mut chars = line.chars().peekable();
+    while let Some(character) = chars.next() {
+      match character {
+        '\\' => {
+          chars.next();
+        }
+        '`' => {
+          let mut len = 1;
+          while chars.peek() == Some(&'`') {
+            chars.next();
+            len += 1;
+          }
+          match span {
+            None => span = Some((len, line_no)),
+            Some((open, _)) if open == len => span = None,
+            _ => {}
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  if let Some((_, _, opened)) = fence {
+    return Err(CliExit::usage(format!("task spec code fence opened at line {opened} is never closed")));
+  }
+  if let Some((_, opened)) = span {
+    return Err(code_span_error(opened));
+  }
+  Ok(())
+}
+
+/// The fence a line opens or closes: its marker character, run length and indent, when the line is a fence line.
+fn fence_run(line: &str) -> Option<(char, usize, usize)> {
+  let indent = line.len() - line.trim_start_matches(' ').len();
+  if indent > 3 || line.as_bytes().get(indent) == Some(&b'\t') {
+    return None;
+  }
+  let rest = &line[indent..];
+  let marker = rest.chars().next()?;
+  if marker != '`' && marker != '~' {
+    return None;
+  }
+  let len = rest.chars().take_while(|&character| character == marker).count();
+  (len >= 3).then_some((marker, len, indent))
+}
+
+fn code_span_error(opened: usize) -> CliExit {
+  CliExit::usage(format!("task spec inline code span opened at line {opened} is never closed"))
 }
 
 /// One `- 「quote」 (session <id>, <kind>)` line of the Requester Words section.
@@ -731,6 +829,47 @@ mod tests {
     validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("- (none) stays legal off verify");
   }
 
+  fn coded_spec(body: &str) -> String {
+    SOURCE_FILES_SPEC
+      .replace("## Source Files\n", "## Source Files\n\n- (none)\n")
+      .replace("## Goal\n\nCheck the plan.\n", &format!("## Goal\n\nCheck the plan.\n\n{body}\n"))
+  }
+
+  #[test]
+  fn balanced_code_blocks_and_spans_pass() {
+    let spec = coded_spec(
+      "Run `cargo test` and `` `literal` `` spans.\n\n```rust\nfn main() { `not a span` }\n```\n\n~~~text\ntildues ~ inside\n~~~",
+    );
+    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("balanced markdown passes");
+  }
+
+  #[test]
+  fn an_unclosed_fence_is_refused() {
+    let spec = coded_spec("Before.\n\n```\nfn main() {}\n## still inside the fence");
+    let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
+    assert!(error.body["error"].as_str().unwrap().contains("code fence opened at line"), "{error:?}");
+  }
+
+  #[test]
+  fn an_unclosed_inline_span_is_refused() {
+    let spec = coded_spec("Use `cargo test now.\n\n## Next");
+    let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
+    assert!(error.body["error"].as_str().unwrap().contains("inline code span opened at line"), "{error:?}");
+  }
+
+  #[test]
+  fn a_mismatched_backtick_run_is_refused() {
+    let spec = coded_spec("Open `` and close ` — the runs differ.");
+    let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
+    assert!(error.body["error"].as_str().unwrap().contains("inline code span"), "{error:?}");
+  }
+
+  #[test]
+  fn backticks_inside_a_fence_do_not_count() {
+    let spec = coded_spec("```\n`unclosed` and ``` inside\n```\nAfter `ok`.");
+    validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).expect("fence content is literal");
+  }
+
   #[test]
   #[ignore = "integration"]
   fn source_files_reject_local_repository_copies_only() {
@@ -780,20 +919,20 @@ mod tests {
       let source = path.join("src/code.rs");
       let task = spec(&source);
       validate_task_spec_markdown(&task, StoreTaskType::Implement.as_str()).unwrap();
-      let message = delegate_sources::check_source_files(&task, &repo).unwrap_err().to_string();
+      let message = delegate_sources::check_source_files(&task, &repo, &[tmp.path()]).unwrap_err().to_string();
       assert!(message.contains(copy.to_str().unwrap()), "{message}");
       assert!(message.contains("src/code.rs"), "{message}");
     }
     let host_file = tmp.path().join("LESSONS.md");
     fs::write(&host_file, "reference").unwrap();
-    delegate_sources::check_source_files(&spec(&host_file), &repo).unwrap();
+    delegate_sources::check_source_files(&spec(&host_file), &repo, &[tmp.path()]).unwrap();
     let body_path = SOURCE_FILES_SPEC
       .replace("## Source Files\n", "## Source Files\n- (none)\n")
       .replace("## Required Behavior\n", &format!("## Required Behavior\n- {}\n", clone.join("src/code.rs").display()));
-    delegate_sources::check_source_files(&body_path, &repo).unwrap();
+    delegate_sources::check_source_files(&body_path, &repo, &[tmp.path()]).unwrap();
     validate_task_spec_markdown(&spec(&clone.join("src/code.rs")), StoreTaskType::Implement.as_str()).unwrap();
     git(&clone, &["remote", "remove", "origin"]);
-    delegate_sources::check_source_files(&spec(&clone.join("src/code.rs")), &repo).unwrap();
+    delegate_sources::check_source_files(&spec(&clone.join("src/code.rs")), &repo, &[tmp.path()]).unwrap();
   }
 
   #[test]

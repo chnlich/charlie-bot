@@ -100,8 +100,9 @@ function parseScenarioRepetitions(text, scenarios) {
 // targets, which take turns until their bootstrap reaches the live view's size. The last index is the row whose status
 // churns, which the background load keeps idle in size.
 const STUB_BACKEND_ID = 'charlie-code-release-trial';
-// The switch of the worker record (worker-records.mjs). At 1, scenario 1's rep holds the workerTransfers and
-// workerLifecycle lists. At 0, the rep has neither, and the browser sends no ServiceWorker command.
+// The switch of the worker record (worker-records.mjs). At 1, scenario 1's rep and the stream scenario's rep hold the
+// workerTransfers, workerRequestSummary and workerLifecycle lists. At 0, neither rep holds them, and the browser sends
+// no ServiceWorker command.
 const ENABLE_WORKER_TRANSFER_RECORD = 0;
 const SEED_TIMEOUT_MS = 120000;
 const FIRST_SIZED_INDEX = 6;

@@ -313,7 +313,7 @@ not redacted. The network logs written before this change keep their token value
 
 ## Worker transfer record (`--enable-worker-transfer-record 1`)
 
-With `--enable-worker-transfer-record 1`, scenario 1's rep holds three lists beside its other keys. `workerTransfers`
+With `--enable-worker-transfer-record 1`, scenario 1's rep and the stream rep hold three lists beside their other keys. `workerTransfers`
 has one row per request the page's service worker sent since it attached: `startMs` and `endMs` in milliseconds from the
 window's start (`endMs` is null while the transfer is open at the window's end), `bytes`, `status`, `route` (the route
 template of the request, written as the byte keys write it), `urlKey` and `path`. `urlKey` is the SHA-256 of the
@@ -331,8 +331,8 @@ or `worker-restart`. No row or entry holds a URL, an id, a body, a credential or
 `ENABLE_WORKER_TRANSFER_RECORD` and defaults to 0. `run.sh` takes the bare flag `--enable-worker-transfer-record`
 (default off) and passes `1` to `bench.mjs`, so a run through the lock turns it on. At 0 the rep has none of these
 keys, no `ServiceWorker` command is sent, and the measured window makes no extra
-call. At 1 scenario 1's link alone sends the `ServiceWorker.enable` command, on its visible tab's page session (the
-first tab the link opens), and the warm capture on that tab; the other scenarios run as they do at 0. Stored traces
+call. At 1 scenario 1's link and the stream link each send the `ServiceWorker.enable` command, on its visible tab's page
+session (the first tab the link opens), and the warm capture on that tab; the other scenarios run as they do at 0. Stored traces
 keep each URL whole, except that the value of every `token` query parameter is written `REDACTED`
 (`token=REDACTED`), so the access key in a socket URL never reaches a stored trace. That redaction is the one change
 the switch's 0 setting makes to the rep.

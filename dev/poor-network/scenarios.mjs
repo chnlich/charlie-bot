@@ -815,11 +815,29 @@ export async function resetBlackoutRep(ctx) {
   });
 }
 
+// The worker lists of the stream load, read at its end. A load whose record holds no transfer row fails the run: the
+// per-URL bytes are the record's whole content, so an empty record would read as zero bytes.
+function streamWorkerFields(tab, loadStartAt) {
+  const fields = workerRecordFields(tab.recordContext(), loadStartAt);
+  if (fields.workerTransfers.length === 0) {
+    throw new Error('the stream load wrote no worker transfer rows; its per-URL bytes are absent');
+  }
+  return fields;
+}
+
 // Scenario 6: the socket bytes of one reply of about 8 KB. The reply's text bytes are the reply's own text and the
-// displayed turn-end notice text that arrived in the same window (turn-end-notice.mjs).
-export async function longStreamRep(ctx, repetition) {
+// displayed turn-end notice text that arrived in the same window (turn-end-notice.mjs). With the worker record on
+// (ctx.enableWorkerTransferRecord), the load runs with the warm capture and the worker switch that scenario 1 uses, and
+// the rep holds the worker lists of the whole load, from its navigation to the reply's end. `launch` is withLink's
+// launcher, passed through.
+export async function longStreamRep(ctx, repetition, { launch = launchChrome } = {}) {
   const { sessions } = ctx;
+  const workerRecord = ctx.enableWorkerTransferRecord;
+  const initScript = workerRecord ? workerWarmInit(PAGE_REPORT_BINDING) : null;
+  const workerOptions = workerRecord ? { reportBinding: true, enableWorkerTransferRecord: true } : {};
   return withLink(ctx, 'stream', ['visible'], async ({ tabs, tab }) => {
+    // The load's start, on the window clock that the worker lists are relative to (withBackground's loadStartAt).
+    const loadStartAt = Date.now();
     await tabs.navigate(tab, `/?session=${sessions.open.id}`);
     await tab.ready();
     await tabs.show(tab);
@@ -837,14 +855,17 @@ export async function longStreamRep(ctx, repetition) {
     const frames = tab.framesBetween(sentAt, finished.at);
     const socketBytes = frames.reduce((sum, frame) => sum + frame.bytes, 0);
     const noticeBytes = displayedNoticeBytes(frames, repetition);
+    // The last await is above, so the worker lists and the frames above are read at the same instant.
+    const workerFields = workerRecord ? streamWorkerFields(tab, loadStartAt) : {};
     return {
       socketBytes,
       replyTextBytes: ctx.replyBytes + noticeBytes,
       frameBreakdown: tab.frameBreakdown(sentAt, finished.at),
       frameTexts: frameTextRecords(frames),
       frameRouteSummary: frameRouteSummaryOf(tab, frames, tab.recordContext()),
+      ...workerFields,
     };
-  });
+  }, initScript, { ...workerOptions, launch });
 }
 
 // Scenario 7: one tool-heavy turn. Twenty Bash call and result pairs, one call every 5 s, stream the draft's tool

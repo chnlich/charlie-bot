@@ -35,7 +35,7 @@ import { redactTokenText } from './netlog-redact.mjs';
 import { hostInterference } from './open.mjs';
 import { accessKeyFiles, assertNoAccessKeyFiles } from './secret-scan.mjs';
 import { TASK_TREE_LOAD } from './profile.mjs';
-import { measureWindow, traceInWindow, withBackground, withLink } from './scenarios.mjs';
+import { longStreamRep, measureWindow, traceInWindow, withBackground, withLink } from './scenarios.mjs';
 import { NETWORK_CHANGED_ERROR, PAGE_REPORT_BINDING, Tab, Tabs } from './tabs.mjs';
 import {
   INSTALL_INITIATOR,
@@ -1575,4 +1575,142 @@ test('A2: at flag 1 the window holds the three worker lists: nine transfer field
   for (const forbidden of [UUID, SYNTHETIC_ACCESS_KEY, 'token=', 'Bearer', 'postData', 'body', 'callFrames', 'http']) {
     assert.equal(recordText.includes(forbidden), false, `the worker lists hold ${forbidden}`);
   }
+});
+
+// The stream rep's five keys, which it returns with the worker record off.
+const STREAM_KEYS = ['socketBytes', 'replyTextBytes', 'frameBreakdown', 'frameTexts', 'frameRouteSummary'];
+const STREAM_REPLY_BYTES = 40;
+// The worker's fetches of one load: two fetches of one exact URL, from the install and from the warm.
+const STREAM_WORKER_REQUESTS = [
+  {
+    requestId: 'shell-install',
+    url: `${ORIGIN}/static/js/app.js?v=1`,
+    bytes: 300,
+    stack: ['installFetch', 'storeOnDemandFiles'],
+  },
+  { requestId: 'shell-warm', url: `${ORIGIN}/static/js/app.js?v=1`, bytes: 300, stack: ['installFetch', 'warmShell'] },
+];
+
+// The fake Chrome that longStreamRep's link runs on, with the stream load's events. The page's socket opens with its
+// navigation and finishes its catch-up then, and the worker's fetches are sent in the navigation too. The send's click
+// delivers the reply's draft and its master_done. `workerRequests` are {requestId, url, bytes, stack}, where `stack`
+// names the frames of the fetch, innermost first.
+function streamChrome(workerRequests) {
+  const sent = [];
+  let listener = null;
+  let pages = 0;
+  const browser = {
+    version: 'fake',
+    send: async (method, params) => {
+      sent.push({ target: 'browser', method, params });
+      return method === 'Target.attachToTarget' ? { sessionId: WORKER_SESSION } : {};
+    },
+    sendTo: async (sessionId, method, params) => {
+      sent.push({ target: sessionId, method, params });
+      return {};
+    },
+    onMessage: (registered) => {
+      listener = registered;
+    },
+    newPage: async () => {
+      pages += 1;
+      const sessionId = `page-${pages}`;
+      // The worker attaches before the page's first command, so the fetches of the load reach the worker record.
+      listener(serviceWorkerTargetCreated());
+      await settle();
+      const onPage = (message) => listener({ ...message, sessionId });
+      const onWorker = (message) => listener({ ...message, sessionId: WORKER_SESSION });
+      const socketFrame = (text) => ({
+        method: 'Network.webSocketFrameReceived',
+        params: { requestId: 'ws', response: { payloadData: text } },
+      });
+      return {
+        targetId: sessionId,
+        sessionId,
+        send: async (method, params) => {
+          sent.push({ target: sessionId, method, params });
+          if (method === 'Page.navigate') {
+            onPage({
+              method: 'Network.webSocketCreated',
+              params: { requestId: 'ws', url: `${ORIGIN}/ws/sessions/open-session` },
+            });
+            onPage(socketFrame('{"type":"catchup_complete"}'));
+            for (const { requestId, url, bytes, stack } of workerRequests) {
+              onWorker({
+                method: 'Network.requestWillBeSent',
+                params: {
+                  requestId,
+                  request: { url, method: 'GET' },
+                  type: 'Fetch',
+                  initiator: { type: 'script', stack: stackOf(...stack) },
+                },
+              });
+              onWorker({ method: 'Network.responseReceived', params: { requestId, response: { status: 200 } } });
+              onWorker({ method: 'Network.loadingFinished', params: { requestId, encodedDataLength: bytes } });
+            }
+          }
+          return {};
+        },
+        evaluate: async (expression) => {
+          if (!expression.includes('send-btn')) {
+            return pageAnswer(expression);
+          }
+          // The send's click: the time it reports is the time of the reply's first frame. The turn-end notice comes
+          // before master_done, as the page's count requires (turn-end-notice.mjs).
+          const at = Date.now();
+          onPage(socketFrame('{"type":"draft","text":"reply"}'));
+          const notice = { type: 'message', message: { role: 'agent_message', content: 'Turn ended.' } };
+          onPage(socketFrame(JSON.stringify(notice)));
+          onPage(socketFrame('{"type":"master_done"}'));
+          return at;
+        },
+      };
+    },
+    activate: async () => {},
+    close: async () => {},
+  };
+  return { sent, launch: async () => browser };
+}
+
+// One stream rep on the fake Chrome, with the commands the browser received.
+async function streamRepOn(t, enableWorkerTransferRecord, workerRequests = STREAM_WORKER_REQUESTS) {
+  const runDir = mkdtempSync(path.join(os.tmpdir(), 'stream-rep-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const chrome = streamChrome(workerRequests);
+  const context = { ...linkContext(runDir, enableWorkerTransferRecord), replyBytes: STREAM_REPLY_BYTES };
+  const rep = await longStreamRep(context, 0, { launch: chrome.launch });
+  return { rep, sent: chrome.sent };
+}
+
+test('the stream rep with the worker record off keeps its five keys and sends no worker command', async (t) => {
+  const { rep, sent } = await streamRepOn(t, false);
+  assert.deepEqual(Object.keys(rep), STREAM_KEYS);
+  assert.equal(sent.some(({ method }) => method.startsWith('ServiceWorker.')), false);
+  assert.equal(sent.some(({ method }) => method === 'Runtime.addBinding'), false);
+  assert.equal(sent.some(isWarmScript), false);
+});
+
+test('the stream rep with the worker record on holds the worker lists, with urlKey and bytes per row', async (t) => {
+  const { rep, sent } = await streamRepOn(t, true);
+  assert.deepEqual(Object.keys(rep), [...STREAM_KEYS, 'workerTransfers', 'workerRequestSummary', 'workerLifecycle']);
+  // The switch reaches the load as scenario 1's does: the worker enable, the report binding and the warm script, all on
+  // the visible tab's page session.
+  const targetsOf = (predicate) => sent.filter(predicate).map(({ target }) => target);
+  assert.deepEqual(targetsOf(({ method }) => method === 'ServiceWorker.enable'), ['page-1']);
+  assert.deepEqual(targetsOf(({ method }) => method === 'Runtime.addBinding'), ['page-1']);
+  assert.deepEqual(targetsOf(isWarmScript), ['page-1']);
+  assert.deepEqual(rep.workerTransfers.map(({ path }) => path), ['install', 'warm']);
+  assert.deepEqual(rep.workerTransfers.map(({ bytes }) => bytes), [300, 300]);
+  for (const row of rep.workerTransfers) {
+    assert.deepEqual(Object.keys(row), [
+      'startMs', 'endMs', 'bytes', 'status', 'route', 'urlKey', 'path', 'initiatorFunction', 'tab',
+    ]);
+    assert.match(row.urlKey, /^[0-9a-f]{64}$/);
+  }
+  // Both fetches are of one exact URL, so their rows repeat one key.
+  assert.equal(rep.workerTransfers[0].urlKey, rep.workerTransfers[1].urlKey);
+});
+
+test('a stream load whose worker record holds no transfer row fails the rep', async (t) => {
+  await assert.rejects(streamRepOn(t, true, []), /wrote no worker transfer rows/);
 });

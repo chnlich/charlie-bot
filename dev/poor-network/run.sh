@@ -36,7 +36,7 @@
 # --scenario-repetitions NAME=N,...  gives the named scenarios their own repetition count; the rest take --repetitions.
 # --foryou-shots  after the after side's measurement, writes the For-you screenshots (switch, retry and offline reopen at
 #                the three CSS sizes) into <run dir>/foryou-shots; needs the foryou scenario.
-# --enable-worker-transfer-record  adds scenario 1's workerTransfers and workerLifecycle lists to the rep (default off).
+# --enable-worker-transfer-record  adds workerTransfers and workerLifecycle to scenario 1 and stream rep (default off).
 # --seed-home DIR  the view home that the run copies as its seed (default: the shared home
 #                  ~/improve/mock-home/<version>-view-<sessions>). A run with a pinned home names it here, so a
 #                  rebuild of the shared home cannot change the run's seed; each side still checks the copy's

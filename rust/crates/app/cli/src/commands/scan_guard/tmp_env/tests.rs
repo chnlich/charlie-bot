@@ -1,6 +1,8 @@
 //! The tmpfs environment guard's cases: each refused shape names its tmpfs path, and each allowed shape passes. Paths
 //! and names are synthetic.
 
+use charliebot_core::paths::XDG_CACHE_HOME_ENV;
+
 use super::refusal;
 
 const CWD: &str = "/home/user/worktree";
@@ -25,9 +27,14 @@ fn allowed_in(command: &str, cwd: &str) {
 
 #[test]
 fn a_cache_or_environment_variable_under_a_tmpfs_root_is_refused() {
-  for name in
-    ["UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "PIP_CACHE_DIR", "XDG_CACHE_HOME", "PYTHONPYCACHEPREFIX"]
-  {
+  for name in [
+    "UV_CACHE_DIR",
+    "UV_PROJECT_ENVIRONMENT",
+    "VIRTUAL_ENV",
+    "PIP_CACHE_DIR",
+    XDG_CACHE_HOME_ENV,
+    "PYTHONPYCACHEPREFIX",
+  ] {
     let reason = refused(&format!("{name}=/tmp/synthetic-cache uv sync"));
     assert!(reason.contains("/tmp/synthetic-cache"), "{name}: {reason}");
   }

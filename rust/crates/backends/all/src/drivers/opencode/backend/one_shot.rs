@@ -71,10 +71,8 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
     protocol::XDG_STATE_HOME_VAR.to_string(),
     root.path().join(home::OPENCODE_XDG_STATE_DIR_NAME).display().to_string(),
   );
-  env.insert(
-    protocol::XDG_CACHE_HOME_VAR.to_string(),
-    root.path().join("cache").display().to_string(),
-  );
+  env
+    .insert(paths::XDG_CACHE_HOME_ENV.to_string(), root.path().join("cache").display().to_string());
   let mut config = json!({"permission": {"*": "deny"}});
   config.as_object_mut().expect("the one-shot config is a JSON object").extend(one_shot_context);
   env.insert(protocol::CONFIG_CONTENT_VAR.to_string(), config.to_string());

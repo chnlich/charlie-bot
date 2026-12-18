@@ -761,7 +761,7 @@ fn server_env_drops_the_run_identity_and_points_xdg_at_the_store() {
   assert!(!result.contains_key("CHARLIEBOT_SESSION_ID"));
   assert_eq!(result[paths::XDG_DATA_HOME_ENV], harness.host.data_dir().display().to_string());
   assert_eq!(result[protocol::XDG_STATE_HOME_VAR], harness.host.state_dir().display().to_string());
-  assert_eq!(result[protocol::XDG_CACHE_HOME_VAR], harness.host.cache_dir().display().to_string());
+  assert_eq!(result[paths::XDG_CACHE_HOME_ENV], harness.host.cache_dir().display().to_string());
   assert_eq!(result["OPENCODE_SERVER_PASSWORD"], "pw");
   assert_eq!(result.get("OPENCODE_DISABLE_FFF").map(String::as_str), Some("1"));
   assert_eq!(result["NO_PROXY"], "internal.test");

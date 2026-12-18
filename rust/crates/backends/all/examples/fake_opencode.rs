@@ -391,7 +391,7 @@ fn run_once(settings: &Settings) {
     "prompt_file_text": prompt_file_text,
     "xdg_data_home": data_home,
     "xdg_state_home": std::env::var("XDG_STATE_HOME").ok(),
-    "xdg_cache_home": std::env::var("XDG_CACHE_HOME").ok(),
+    "xdg_cache_home": std::env::var(charliebot_core::paths::XDG_CACHE_HOME_ENV).ok(),
     "config": std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
   }));
   let mut stdout = io::stdout().lock();

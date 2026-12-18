@@ -29,6 +29,10 @@ pub const HOME_ENV: &str = "HOME";
 /// store, and the OpenCode backend sets it on each OpenCode process it starts.
 pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
 
+/// The environment variable that names a process's XDG cache directory. The OpenCode backend sets it on each OpenCode
+/// process it starts, and the scan guard refuses a cache directory under a tmpfs root that it names.
+pub const XDG_CACHE_HOME_ENV: &str = "XDG_CACHE_HOME";
+
 /// The `HOME` variable as a path, or `None` when it is unset. Each caller decides what a missing `HOME` means.
 pub fn process_home() -> Option<OsString> {
   std::env::var_os(HOME_ENV)

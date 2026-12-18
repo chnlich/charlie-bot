@@ -9,7 +9,7 @@
 
 use std::ops::ControlFlow;
 
-use charliebot_core::paths::VENV_DIR_NAME;
+use charliebot_core::paths::{VENV_DIR_NAME, XDG_CACHE_HOME_ENV};
 
 #[cfg(test)]
 mod tests;
@@ -22,8 +22,14 @@ use crate::commands::shell_lexer::{self, Command, SUBSTITUTION};
 const TMPFS_ROOTS: &[&str] = &["/tmp", "/dev/shm", "/run/shm"];
 
 /// The variables whose value names an environment or cache directory. `TMPDIR` is not one: it is temporary space.
-const CACHE_ENV_NAMES: &[&str] =
-  &["UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "PIP_CACHE_DIR", "XDG_CACHE_HOME", "PYTHONPYCACHEPREFIX"];
+const CACHE_ENV_NAMES: &[&str] = &[
+  "UV_CACHE_DIR",
+  "UV_PROJECT_ENVIRONMENT",
+  "VIRTUAL_ENV",
+  "PIP_CACHE_DIR",
+  XDG_CACHE_HOME_ENV,
+  "PYTHONPYCACHEPREFIX",
+];
 
 /// The `uv` options whose value is a cache or install directory.
 const UV_DIR_OPTIONS: &[&str] = &["--cache-dir", "--target"];

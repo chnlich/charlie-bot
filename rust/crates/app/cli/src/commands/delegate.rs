@@ -268,12 +268,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let home = charliebot_home_or_exit()?;
-  if charliebot_core::paths::tmpfs_outside(Path::new(task_spec_file), &[home.as_path()]) {
-    return Err(CliExit::usage(format!(
-      "--task-spec-file {task_spec_file} is under a tmpfs root outside the profile home; write the spec inside the \
-       session directory or the profile home"
-    )));
-  }
+  check_task_spec_file_path(Path::new(task_spec_file), &home)?;
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
   let profile = profile_config(&home)?;
@@ -292,10 +287,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
-  if let Some(repo) = &cli.repo {
-    delegate_sources::check_source_files(&task_spec, Path::new(repo), &[home.as_path(), Path::new(repo)])
-      .map_err(source_check_exit)?;
-  } else if task_type_kind == StoreTaskType::Implement {
+  delegate_sources::check_source_files(&task_spec, cli.repo.as_deref().map(Path::new), &[home.as_path()])
+    .map_err(source_check_exit)?;
+  if cli.repo.is_none() && task_type_kind == StoreTaskType::Implement {
     delegate_sources::check_repo_less_implement(&task_spec, &profile.paths.workspace_dirs)
       .map_err(source_check_exit)?;
   }
@@ -502,6 +496,17 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
   Ok(())
 }
 
+fn check_task_spec_file_path(path: &Path, home: &Path) -> Result<(), CliExit> {
+  if charliebot_core::paths::tmpfs_outside(path, &[home]) {
+    return Err(CliExit::usage(format!(
+      "--task-spec-file {} is under a tmpfs root outside the profile home; write the spec inside the session \
+       directory or the profile home",
+      path.display()
+    )));
+  }
+  Ok(())
+}
+
 /// Refuse a spec whose fenced code blocks or inline code spans do not balance. An unclosed fence swallows the rest of
 /// the document for the worker that reads it, and an unmatched backtick run breaks the span it opened. The check reads
 /// the markdown the way the spec's reader does: a fence is a line of at least three backticks or tildes under four
@@ -512,6 +517,11 @@ fn lint_task_spec_code(content: &str) -> Result<(), CliExit> {
   let mut span: Option<(usize, usize)> = None;
   for (index, line) in content.lines().enumerate() {
     let line_no = index + 1;
+    if let Some((_, opened)) = span
+      && is_next_heading(&line)
+    {
+      return Err(code_span_error(opened));
+    }
     if let Some((marker, len, indent)) = fence_run(line) {
       match fence {
         None => {
@@ -723,6 +733,20 @@ mod tests {
   }
 
   #[test]
+  fn a_task_spec_file_outside_the_profile_home_on_tmpfs_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::Builder::new().prefix("task-spec-").tempdir_in("/tmp").unwrap();
+    let inside_path = home.path().join("sessions/s1/task.md");
+    let outside_path = outside.path().join("task.md");
+
+    check_task_spec_file_path(&inside_path, home.path()).unwrap();
+    let error = check_task_spec_file_path(&outside_path, home.path()).unwrap_err();
+
+    assert_eq!(error.code, 2);
+    assert!(error.body["error"].as_str().unwrap().contains("tmpfs root outside the profile home"));
+  }
+
+  #[test]
   fn the_context_work_flag_is_unknown() {
     let args = ["--context-work", "0"].map(OsString::from);
     let (known, unknown) = partition_arguments(&args);
@@ -858,6 +882,13 @@ mod tests {
   }
 
   #[test]
+  fn an_inline_span_does_not_close_in_the_next_section() {
+    let spec = coded_spec("Use `cargo test\n## Another section\n`.");
+    let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
+    assert!(error.body["error"].as_str().unwrap().contains("inline code span opened at line"), "{error:?}");
+  }
+
+  #[test]
   fn a_mismatched_backtick_run_is_refused() {
     let spec = coded_spec("Open `` and close ` — the runs differ.");
     let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
@@ -919,20 +950,20 @@ mod tests {
       let source = path.join("src/code.rs");
       let task = spec(&source);
       validate_task_spec_markdown(&task, StoreTaskType::Implement.as_str()).unwrap();
-      let message = delegate_sources::check_source_files(&task, &repo, &[tmp.path()]).unwrap_err().to_string();
+      let message = delegate_sources::check_source_files(&task, Some(&repo), &[tmp.path()]).unwrap_err().to_string();
       assert!(message.contains(copy.to_str().unwrap()), "{message}");
       assert!(message.contains("src/code.rs"), "{message}");
     }
     let host_file = tmp.path().join("LESSONS.md");
     fs::write(&host_file, "reference").unwrap();
-    delegate_sources::check_source_files(&spec(&host_file), &repo, &[tmp.path()]).unwrap();
+    delegate_sources::check_source_files(&spec(&host_file), Some(&repo), &[tmp.path()]).unwrap();
     let body_path = SOURCE_FILES_SPEC
       .replace("## Source Files\n", "## Source Files\n- (none)\n")
       .replace("## Required Behavior\n", &format!("## Required Behavior\n- {}\n", clone.join("src/code.rs").display()));
-    delegate_sources::check_source_files(&body_path, &repo, &[tmp.path()]).unwrap();
+    delegate_sources::check_source_files(&body_path, Some(&repo), &[tmp.path()]).unwrap();
     validate_task_spec_markdown(&spec(&clone.join("src/code.rs")), StoreTaskType::Implement.as_str()).unwrap();
     git(&clone, &["remote", "remove", "origin"]);
-    delegate_sources::check_source_files(&spec(&clone.join("src/code.rs")), &repo, &[tmp.path()]).unwrap();
+    delegate_sources::check_source_files(&spec(&clone.join("src/code.rs")), Some(&repo), &[tmp.path()]).unwrap();
   }
 
   #[test]

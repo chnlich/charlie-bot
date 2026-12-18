@@ -12,9 +12,12 @@ const TIME_LABEL_DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 
 const TIME_LABEL_DATE_WITH_YEAR = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const TIME_LABEL_CLOCK = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
 
+// An instant that does not parse prints nothing, as an absent one does: Intl throws on an invalid Date, and a throw
+// here would stop the paint of every row that names a time.
 function formatTimeLabel(isoStr) {
   if (!isoStr) return '';
   const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
   const dateFormat = d.getFullYear() !== new Date().getFullYear() ? TIME_LABEL_DATE_WITH_YEAR : TIME_LABEL_DATE;
   return dateFormat.format(d) + ', ' + TIME_LABEL_CLOCK.format(d);
 }

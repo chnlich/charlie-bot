@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use charliebot_core::git::{REMOTE_NAME, strip_remote_ref};
+use charliebot_core::github_rest;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
@@ -18,7 +19,6 @@ use time::format_description::well_known::Rfc3339;
 
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::junit::JobFailures;
-use super::status_post;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue;
@@ -73,7 +73,7 @@ pub(crate) struct TaskLanding {
   /// The CharlieBot repository, `owner/name`, whose checkout `CHARLIEBOT_REPO_ROOT` names: the repository whose
   /// `charliebot/screenshots` status the gh gate reads. `None` where the origin is not GitHub or the variable is unset.
   pub(crate) charliebot_repo: Option<String>,
-  /// The GitHub REST API that the status write posts to: `status_post::API_BASE`, or a test's stand-in.
+  /// The GitHub REST API that the status write posts to: `github_rest::API_BASE`, or a test's stand-in.
   pub(crate) status_api: String,
   pub(crate) worktree: PathBuf,
   pub(crate) repo_path: PathBuf,
@@ -96,7 +96,7 @@ impl TaskLanding {
       repo: repo.to_string(),
       origin_on_github: true,
       charliebot_repo: None,
-      status_api: status_post::API_BASE.to_string(),
+      status_api: github_rest::API_BASE.to_string(),
       worktree: worktree.to_path_buf(),
       repo_path: worktree.to_path_buf(),
       base_branch: base_branch.to_string(),
@@ -207,7 +207,7 @@ impl TaskLanding {
       origin_on_github,
       // Only a GitHub origin has a status route that reads the CharlieBot repository, so only it reads the checkout.
       charliebot_repo: if origin_on_github { charliebot_repo().await? } else { None },
-      status_api: status_post::API_BASE.to_string(),
+      status_api: github_rest::API_BASE.to_string(),
       worktree: PathBuf::from(worktree),
       repo_path: PathBuf::from(repo_path),
       base_branch: base_branch.to_string(),

@@ -109,6 +109,8 @@ pub(crate) mod delivery;
 mod expectation;
 mod failure_key;
 mod final_review;
+#[cfg(test)]
+mod final_review_tests;
 mod github_retry;
 mod head_gate;
 mod history;

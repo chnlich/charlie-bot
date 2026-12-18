@@ -16,14 +16,15 @@ pub const STATE_APPROVED_NOT_LANDED: &str = "approved-not-landed";
 pub const STATE_WAITING: &str = "waiting";
 /// A rebase at landing conflicted, and the landing wrote nothing. `error` names the conflicting paths and the base
 /// commit; the task's review run resolves them as a fix round of the chain. At the chain's last fix round the same state
-/// is the chain's final step (`final_step_taken`): the review run resolves the paths, and the head then takes one final
-/// review.
+/// is the chain's final step (`final_step_taken`): the review run changes only those paths, and the resolved head then
+/// takes one final review. A resolution that changes another path is refused.
 pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
 /// The task branch's head has a change that the review run's first review did not read. Nothing is landed or delivered,
 /// and the server queues a new independent review of `sha`; `error` names that head and the reviewed one.
 pub const STATE_REVIEW_NEEDED: &str = "review-needed";
-/// The head that a chain's last review moved past the last fix round with its own repair of a blocking defect. The
-/// server queues one final review of `sha`, which makes no commit; a head that moves after that review is refused.
+/// The head that a chain's last review moved past the last fix round, with its own repair of a blocking defect, or the
+/// head that a rebase conflict's final resolution leaves changed only at the conflicting paths. The server queues one
+/// final review of `sha`, which makes no commit; a head that moves after that review is refused.
 pub const STATE_FINAL_REVIEW_NEEDED: &str = "final-review-needed";
 pub const STATE_CI_FAILED: &str = "ci-failed";
 pub const STATE_CI_NOT_STARTED: &str = "ci-not-started";

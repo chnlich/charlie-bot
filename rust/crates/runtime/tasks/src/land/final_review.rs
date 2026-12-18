@@ -47,9 +47,11 @@ pub(super) async fn resolves_only_conflicts(
 ) -> anyhow::Result<bool> {
   let merge = merge_check::reviewed_onto_head_base(worktree, reviewed, head, base_ref).await?;
   let tree = merge_check::head_tree(worktree, head).await?;
+  // `--no-renames` lists the old name of a renamed path as well as the new one. With rename detection, a rename from a
+  // path outside the conflicts onto a conflicted name would show only that name, and the check would pass.
   let (listed, differing, err) = git::git_stdout(
     worktree,
-    &["diff", "--name-only", merge.tree.as_str(), tree.as_str()],
+    &["diff", "--name-only", "--no-renames", merge.tree.as_str(), tree.as_str()],
     GIT_READ_TIMEOUT,
     "git diff",
   )

@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -170,7 +170,7 @@ impl CliRenewal {
 }
 
 /// The claude output that the run wrote, read from its start. Bounded, so a run that prints a lot cannot exhaust memory.
-fn read_output(output: &mut fs::File) -> anyhow::Result<String> {
+fn read_output(output: &mut File) -> anyhow::Result<String> {
   const OUTPUT_LIMIT: u64 = 64 * 1024;
   output.seek(SeekFrom::Start(0)).context("rewinding the claude output")?;
   let mut bytes = Vec::new();

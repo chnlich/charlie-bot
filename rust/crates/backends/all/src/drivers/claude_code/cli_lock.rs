@@ -7,8 +7,8 @@
 //! removes them, then checks what it moved, so a lock that a live process took in between is put back.
 
 use std::ffi::CString;
-use std::fs;
-use std::io;
+use std::fs::{self, Metadata};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,7 @@ struct Identity {
 }
 
 impl Identity {
-  fn of(meta: &fs::Metadata) -> anyhow::Result<Self> {
+  fn of(meta: &Metadata) -> anyhow::Result<Self> {
     Ok(Self {
       ino: meta.ino(),
       modified: meta.modified().context("reading the lock directory's time")?,
@@ -82,7 +82,7 @@ impl CliLock {
     }
     match fs::create_dir(&dir) {
       Ok(()) => {}
-      Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+      Err(error) if error.kind() == ErrorKind::AlreadyExists => {
         return Ok(Take::Refused(LOCK_HELD.to_string()));
       }
       Err(error) => return Err(error).with_context(|| format!("locking {}", dir.display())),
@@ -100,7 +100,7 @@ impl CliLock {
 impl Drop for CliLock {
   fn drop(&mut self) {
     let released = match fs::remove_file(&self.owner) {
-      Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
       result => result,
     }
     .and_then(|()| fs::remove_dir(&self.dir));
@@ -120,7 +120,7 @@ fn reclaim_if_stale(dir: &Path, owner: &Path) -> anyhow::Result<Option<String>> 
   let _serial = RECLAIM.lock().unwrap_or_else(PoisonError::into_inner);
   let meta = match fs::metadata(dir) {
     Ok(meta) => meta,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
   };
   let expected = read_owner(owner)?;
@@ -134,7 +134,7 @@ fn reclaim_if_stale(dir: &Path, owner: &Path) -> anyhow::Result<Option<String>> 
 
 /// The cause that keeps a held lock in place. `None` when the lock is stale: its owner is provably dead, or it has no
 /// owner and is as old as the CLI's stale threshold.
-fn keeps_lock(meta: &fs::Metadata, owner: Option<&str>) -> anyhow::Result<Option<String>> {
+fn keeps_lock(meta: &Metadata, owner: Option<&str>) -> anyhow::Result<Option<String>> {
   let Some(text) = owner else {
     let age = SystemTime::now().duration_since(meta.modified()?).unwrap_or_default();
     return Ok((age < CLI_STALE_AFTER).then(|| LOCK_HELD.to_string()));
@@ -164,7 +164,7 @@ fn move_aside(
   match move_no_replace(dir, &moved_dir) {
     Ok(()) => {}
     // The lock was released after it was judged, so the next take creates a new one.
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
     Err(error) => return Err(error).with_context(|| format!("moving {}", dir.display())),
   }
   let moved =
@@ -187,7 +187,7 @@ fn move_aside(
       }
     }
     // The owner record is gone already, so nothing else names the directory.
-    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+    Err(error) if error.kind() == ErrorKind::NotFound => true,
     Err(error) => return Err(error).with_context(|| format!("moving {}", owner.display())),
   };
   // The directory judged dead is empty, as the CLI and this process leave it, so its removal is the last step.
@@ -228,13 +228,13 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 
 fn path_cstring(path: &Path) -> io::Result<CString> {
   CString::new(path.as_os_str().as_bytes())
-    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+    .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))
 }
 
 fn read_owner(owner: &Path) -> anyhow::Result<Option<String>> {
   match fs::read_to_string(owner) {
     Ok(text) => Ok(Some(text)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading {}", owner.display())),
   }
 }
@@ -275,7 +275,7 @@ fn pid_namespace() -> anyhow::Result<String> {
 fn stat_fields(pid: u32) -> anyhow::Result<Option<StatFields>> {
   let text = match proc_identity::read_stat_text(pid) {
     Ok(text) => text,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| format!("reading the stat of process {pid}")),
   };
   let fields = proc_identity::parse_stat_fields(&text)

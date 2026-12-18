@@ -19,7 +19,7 @@ function deferredFetches(context) {
   const pending = [];
   context.fetch = (url, options) => new Promise((resolve, reject) => {
     const signal = options?.signal;
-    pending.push({url, signal, resolve, reject});
+    pending.push({url, signal, cache: options?.cache, resolve, reject});
     signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   });
   return pending;
@@ -389,6 +389,7 @@ test('a title row keeps its marks and title position when the full answer replac
   await answer(pending, 0, [makeSessionMeta('w', {has_waiting_items: true}), makeSessionMeta('p')], 'title-state-a');
   const titleWaiting = rowMarkup(nav.innerHTML, 'w');
   const titlePlain = rowMarkup(nav.innerHTML, 'p');
+  assert.equal(pending[0].cache, 'no-store', 'the title request bypasses the HTTP cache, so no 304 keeps its state');
 
   const full = [makeSessionMeta('w', {has_waiting_items: true}), makeSessionMeta('p'), makeSessionMeta('b')];
   await answer(pending, 1, full);

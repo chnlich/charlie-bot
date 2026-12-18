@@ -529,15 +529,18 @@ const TITLE_STATE_HEADER = 'x-search-title-state';
 // One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer. A full
 // answer that follows a title phase passes that phase's `titleState`. The request carries `signal`, so a newer
 // query's abort ends it. The answer resolves to its payload and the title state its response names.
+// A title phase bypasses the HTTP cache: its state rides in a header, and a 304 revalidation of a stored response keeps
+// the stored header, so a repeat query would name a state that may have aged out of the server's table.
 function fetchSearchAnswer(text, phase, signal, titleState = null) {
   globalThis.sidebarSearchCounters.fetch += 1;
   const phaseParam = phase ? '&phase=' + phase : '';
   const stateParam = titleState ? '&title_state=' + encodeURIComponent(titleState) : '';
-  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam + stateParam, {signal})
+  const cache = phase === 'titles' ? 'no-store' : 'default';
+  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam + stateParam, {signal, cache})
     .then(async (res) => {
       if (!res.ok) throw new Error('search answer failed with status ' + res.status);
-      const titleState = phase === 'titles' ? res.headers.get(TITLE_STATE_HEADER) : null;
-      return {payload: await res.json(), titleState};
+      const state = phase === 'titles' ? res.headers.get(TITLE_STATE_HEADER) : null;
+      return {payload: await res.json(), titleState: state};
     });
 }
 

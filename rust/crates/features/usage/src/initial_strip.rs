@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ext_usage::{Panel, panel};
 use crate::quota_line;
-use crate::quota_line::{Change, Kind, Quota};
+use crate::quota_line::Quota;
 
 /// The window length the folded pool reading takes its 5-hour use from.
 const FIVE_HOUR_WINDOW_MINUTES: f64 = 300.0;
@@ -337,8 +337,8 @@ fn pool_html(html: &mut String, pool: &Pool<'_>) -> Result<(), String> {
 }
 
 /// `_appendQuotaBar`: the Claude logins' overall quota left as one bar, or "no data" when no login is readable. The fill
-/// runs from the left to the quota left, the lighter share after it is what the next reset adds, and the next change's
-/// clock time stands at the right end. The statement carries the full reading for the hover text and the accessible name.
+/// runs from the left to the quota left, and the earliest reset's clock time stands at the right end. The statement
+/// carries the full reading for the hover text and the accessible name.
 fn quota_html(html: &mut String, quota: &Quota) -> Result<(), String> {
   let statement = quota_statement(quota)?;
   let statement = escape(&statement, EscapeContext::QuotedAttribute);
@@ -355,47 +355,34 @@ fn quota_html(html: &mut String, quota: &Quota) -> Result<(), String> {
   html.push_str(&format!(
     r#"<span class="quota-fill quota-{tone}" style="width:{percent}%"></span>"#
   ));
-  if let Some(next) = quota.next.as_ref().filter(|next| next.kind == Kind::Reset) {
-    let share = next.add.clamp(0, 100 - percent);
-    html.push_str(&format!(
-      r#"<span class="quota-add" style="left:{percent}%;width:{share}%"></span>"#
-    ));
-  }
   html.push_str(&format!(r#"<span class="quota-pct">{percent}%</span>"#));
   if let Some(next) = &quota.next {
-    html.push_str(&format!(r#"<span class="quota-at">{}</span>"#, next_clock_text(next)?));
+    html.push_str(&format!(r#"<span class="quota-at">{}</span>"#, clock_text(next.at_ms)?));
   }
   html.push_str("</span>");
   Ok(())
 }
 
-/// The bar's statement in English, as `ext_usage.js` writes it: the percent left, the next change with its clock time,
-/// and the logins without a reading.
+/// The bar's statement in English, as `ext_usage.js` writes it: the percent left, the earliest reset with its clock time
+/// and the login or logins that reset then, and the logins without a reading. The statement ends with a period.
 fn quota_statement(quota: &Quota) -> Result<String, String> {
   let mut statement = match quota.percent {
-    Some(percent) => format!("Claude {percent}% left"),
-    None => "Claude no data".to_string(),
+    Some(percent) => format!("{percent}% left"),
+    None => "no data".to_string(),
   };
   if let Some(next) = &quota.next {
-    let tail = match next.kind {
-      Kind::Reset => format!("+{}% ({})", next.add, next.who.join(", ")),
-      Kind::Limit => format!("{} runs out", next.who.join(", ")),
-    };
-    statement.push_str(&format!(" until {}, then {tail}", next_clock_text(next)?));
+    let verb = if next.who.len() > 1 { "reset" } else { "resets" };
+    statement.push_str(&format!(
+      " until {}, when {} {verb}",
+      clock_text(next.at_ms)?,
+      next.who.join(", ")
+    ));
   }
   if !quota.unread.is_empty() {
     statement.push_str(&format!("; {} unread", quota.unread.join(", ")));
   }
+  statement.push('.');
   Ok(statement)
-}
-
-/// The next change's clock time in the instance zone: a limit hit is a forecast, so it carries "≈".
-fn next_clock_text(next: &Change) -> Result<String, String> {
-  let clock = clock_text(next.at_ms)?;
-  Ok(match next.kind {
-    Kind::Reset => clock,
-    Kind::Limit => format!("≈{clock}"),
-  })
 }
 
 /// The HH:MM of an epoch-millisecond instant in the instance zone, the zone the server's first paint shows.
@@ -642,16 +629,15 @@ mod tests {
     assert_eq!(visible(&summary), "Claude65%16:30");
     assert!(summary.contains(r#"data-summary-account="claude:pool""#));
     assert!(summary.contains(
-      r#"aria-label="Claude 65% left until 16:30, then +35% (north, south)" title="Claude 65% left until 16:30, then +35% (north, south)""#
+      r#"aria-label="65% left until 16:30, when north, south reset." title="65% left until 16:30, when north, south reset.""#
     ));
     assert!(summary.contains(r#"class="quota-fill quota-ok" style="width:65%""#));
-    assert!(summary.contains(r#"class="quota-add" style="left:65%;width:35%""#));
   }
 
   #[test]
-  fn a_login_whose_two_windows_reset_together_is_named_once_with_its_joint_gain() {
+  fn a_login_whose_two_windows_reset_together_is_named_once() {
     instance_zone::install("America/Los_Angeles");
-    // 5-hour used 50 and 7-day used 95 leave 45 left; both resets at 00:30 UTC make the login 100: +55.
+    // 5-hour used 50 and 7-day used 95 leave 45 left; both resets at 00:30 UTC make the login 100.
     let summary = render_summary(json!({
       "claude:north": claude("north", json!([
         window(300, 50.0, Some("2026-12-17T00:30:00Z")),
@@ -660,7 +646,41 @@ mod tests {
     }));
 
     assert_eq!(visible(&summary), "Claude45%16:30");
-    assert!(summary.contains(r#"title="Claude 45% left until 16:30, then +55% (north)""#));
+    assert!(summary.contains(r#"title="45% left until 16:30, when north resets.""#));
+  }
+
+  #[test]
+  fn a_run_out_forecast_before_every_reset_shows_the_earliest_reset_without_a_mark() {
+    instance_zone::install("America/Los_Angeles");
+    // ext-4 has 74 of its 5-hour window used, so 26 is left. At the pace of that use it would run out near 16:40, before
+    // its 19:00 reset. The bar names the reset, and no run-out or "≈" mark.
+    let providers = json!({
+      "claude:ext-4": claude("ext-4", json!([
+        window(300, 74.0, Some("2026-12-18T03:00:00Z")),
+        window(10_080, 0.0, Some("2026-12-24T00:00:00Z")),
+      ])),
+    });
+    let now = UtcDateTime::parse("2026-12-17T23:56:00Z").unwrap();
+    let summary = render(providers.as_object().unwrap(), now).unwrap().expect("providers").summary;
+
+    assert_eq!(visible(&summary), "Claude26%19:00");
+    assert!(summary.contains(r#"title="26% left until 19:00, when ext-4 resets.""#));
+    assert!(!summary.contains('≈'));
+  }
+
+  #[test]
+  fn a_claude_group_with_no_known_reset_shows_the_percent_alone() {
+    instance_zone::install("America/Los_Angeles");
+    let summary = render_summary(json!({
+      "claude:delta": claude("delta", json!([
+        window(300, 30.0, None),
+        window(10_080, 10.0, None),
+      ])),
+    }));
+
+    assert_eq!(visible(&summary), "Claude70%");
+    assert!(summary.contains(r#"title="70% left.""#));
+    assert!(!summary.contains("quota-at"));
   }
 
   #[test]
@@ -671,7 +691,47 @@ mod tests {
     }));
 
     assert_eq!(visible(&summary), "Claudeno data");
-    assert!(summary.contains(r#"title="Claude no data; north, south unread""#));
+    assert!(summary.contains(r#"title="no data; north, south unread.""#));
+  }
+
+  /// The quota-bar cases that the client paints too (`web/tests/quota_bar_parity.json`). Each case gives the providers,
+  /// the `quota` the server computes for them, and the bar's percent, clock and hover: the first paint and the client
+  /// must draw the same bar from the same data.
+  const QUOTA_BAR_PARITY: &str = include_str!("../../../../../web/tests/quota_bar_parity.json");
+
+  #[test]
+  fn the_first_paint_draws_each_shared_quota_bar_case() {
+    instance_zone::install("America/Los_Angeles");
+    let fixture: Value = serde_json::from_str(QUOTA_BAR_PARITY).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+      let name = case["name"].as_str().unwrap();
+      let now = UtcDateTime::parse(case["now"].as_str().unwrap()).unwrap();
+      let providers = case["providers"].as_object().unwrap();
+      let quota = quota_line::read(providers, now).unwrap().expect("a Claude login");
+      assert_eq!(quota.to_json(), case["quota"], "{name}: the quota the server sends");
+
+      let strip = render(providers, now).unwrap().expect("the providers render");
+      let bar = &case["bar"];
+      let pct = bar["pct"].as_str().unwrap();
+      let hover = bar["hover"].as_str().unwrap();
+      assert!(
+        strip.summary.contains(&format!(r#"<span class="quota-pct">{pct}</span>"#)),
+        "{name}: percent"
+      );
+      assert!(
+        strip.summary.contains(&format!(r#"aria-label="{hover}" title="{hover}""#)),
+        "{name}: hover"
+      );
+      match bar["clock"].as_str() {
+        Some(clock) => assert!(
+          strip.summary.contains(&format!(r#"<span class="quota-at">{clock}</span>"#)),
+          "{name}: clock"
+        ),
+        None => assert!(!strip.summary.contains("quota-at"), "{name}: no clock"),
+      }
+    }
   }
 
   #[test]

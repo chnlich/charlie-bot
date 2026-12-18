@@ -169,7 +169,7 @@ function _quotaFixture(overrides = {}) {
   return {
     percent: 62,
     tone: 'ok',
-    next: { at_ms: Date.now() + 2 * HOUR, kind: 'reset', add: 20, who: ['alpha', 'beta'] },
+    next: { at_ms: Date.now() + 2 * HOUR, who: ['alpha', 'beta'] },
     unread: [],
     ...overrides,
   };

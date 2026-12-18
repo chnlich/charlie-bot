@@ -1,0 +1,117 @@
+{
+  "_comment": "Quota-bar cases that both the first paint (rust/crates/features/usage/src/initial_strip.rs) and the client (web/features/usage/static/ext_usage.js) must draw from the same data. Each case gives the providers, the quota the server computes for them at `now`, and the bar's percent, clock (null when no reset is known) and hover text. The clock is in America/Los_Angeles.",
+  "cases": [
+    {
+      "name": "a run-out forecast before the reset: the bar names the reset and no run-out",
+      "now": "2026-12-17T23:56:00Z",
+      "providers": {
+        "claude:ext-4": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "ext-4",
+          "windows": [
+            {"window_minutes": 300, "utilization": 74.0, "resets_at": "2026-12-18T03:00:00Z"},
+            {"window_minutes": 10080, "utilization": 0.0, "resets_at": "2026-12-24T00:00:00Z"}
+          ]
+        }
+      },
+      "quota": {
+        "percent": 26,
+        "tone": "warn",
+        "next": {"at_ms": 1797562800000, "who": ["ext-4"]},
+        "unread": []
+      },
+      "bar": {"pct": "26%", "clock": "19:00", "hover": "26% left until 19:00, when ext-4 resets."}
+    },
+    {
+      "name": "no known reset: the bar shows the percent alone",
+      "now": "2026-12-17T23:56:00Z",
+      "providers": {
+        "claude:delta": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "delta",
+          "windows": [
+            {"window_minutes": 300, "utilization": 30.0, "resets_at": null},
+            {"window_minutes": 10080, "utilization": 10.0, "resets_at": null}
+          ]
+        }
+      },
+      "quota": {
+        "percent": 70,
+        "tone": "ok",
+        "next": null,
+        "unread": []
+      },
+      "bar": {"pct": "70%", "clock": null, "hover": "70% left."}
+    },
+    {
+      "name": "the earliest reset of any login, with a login that has no reading yet",
+      "now": "2026-12-17T23:56:00Z",
+      "providers": {
+        "claude:ext-3": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "ext-3",
+          "windows": [
+            {"window_minutes": 300, "utilization": 60.0, "resets_at": "2026-12-18T02:00:00Z"},
+            {"window_minutes": 10080, "utilization": 20.0, "resets_at": "2026-12-24T00:00:00Z"}
+          ]
+        },
+        "claude:ext-4": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "ext-4",
+          "windows": [
+            {"window_minutes": 300, "utilization": 74.0, "resets_at": "2026-12-18T03:00:00Z"},
+            {"window_minutes": 10080, "utilization": 0.0, "resets_at": "2026-12-24T00:00:00Z"}
+          ]
+        },
+        "claude:gamma": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "gamma",
+          "pending": true
+        }
+      },
+      "quota": {
+        "percent": 33,
+        "tone": "warn",
+        "next": {"at_ms": 1797559200000, "who": ["ext-3"]},
+        "unread": ["gamma"]
+      },
+      "bar": {"pct": "33%", "clock": "18:00", "hover": "33% left until 18:00, when ext-3 resets; gamma unread."}
+    },
+    {
+      "name": "two logins reset at the same moment: both are named",
+      "now": "2026-12-17T23:56:00Z",
+      "providers": {
+        "claude:ext-3": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "ext-3",
+          "windows": [
+            {"window_minutes": 300, "utilization": 60.0, "resets_at": "2026-12-18T03:00:00Z"},
+            {"window_minutes": 10080, "utilization": 20.0, "resets_at": "2026-12-24T00:00:00Z"}
+          ]
+        },
+        "claude:ext-4": {
+          "provider": "claude",
+          "provider_label": "Claude",
+          "account": "ext-4",
+          "windows": [
+            {"window_minutes": 300, "utilization": 74.0, "resets_at": "2026-12-18T03:00:00Z"},
+            {"window_minutes": 10080, "utilization": 0.0, "resets_at": "2026-12-24T00:00:00Z"}
+          ]
+        }
+      },
+      "quota": {
+        "percent": 33,
+        "tone": "warn",
+        "next": {"at_ms": 1797562800000, "who": ["ext-3", "ext-4"]},
+        "unread": []
+      },
+      "bar": {"pct": "33%", "clock": "19:00", "hover": "33% left until 19:00, when ext-3, ext-4 reset."}
+    }
+  ]
+}

@@ -129,8 +129,8 @@ body:has(#concurrency-panel:not([hidden])) #ext-usage-toggle { display: none; }
   font-weight: 500;
 }
 /* The Claude quota bar in the collapsed summary: one bar whose fill is the overall quota left, in the server's tone (more
-   than 50 normal, more than 10 warning, else critical). The lighter share after the fill is what the next reset adds.
-   The percent and the next change's time sit on the bar's two ends, so the bar keeps its width at every value. */
+   than 50 normal, more than 10 warning, else critical). The percent and the earliest reset's time sit on the bar's two
+   ends, so the bar keeps its width at every value. */
 .quota-bar {
   position: relative;
   display: inline-flex;
@@ -151,5 +151,4 @@ body:has(#concurrency-panel:not([hidden])) #ext-usage-toggle { display: none; }
 .quota-fill.quota-ok { background: #047857; }
 .quota-fill.quota-warn { background: #b45309; }
 .quota-fill.quota-critical { background: #b91c1c; }
-.quota-add { position: absolute; top: 0; bottom: 0; background: rgba(52, 211, 153, 0.35); }
 .quota-pct, .quota-at { position: relative; padding: 0 6px; white-space: nowrap; }

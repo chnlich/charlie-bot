@@ -305,7 +305,7 @@ test('summary folds the Claude logins into the quota bar and each other multi-ac
   const claudeSeg = _walk(summary, _byAttr('data-summary-account', 'claude:pool'));
   assert.ok(claudeSeg.children.find((c) => c.classList.contains('provider-pill')), 'claude:pool carries its provider pill');
   assert.match(_field(claudeSeg, 'summary-quota').title,
-      /^Claude 62% left until \d\d:\d\d, then \+20% \(alpha, beta\); broken unread$/,
+      /^62% left until \d\d:\d\d, when alpha, beta reset; broken unread\.$/,
       'claude:pool: the bar states the server quota and names the unread login');
 
   const codexSeg = _walk(summary, _byAttr('data-summary-account', 'codex:pool'));

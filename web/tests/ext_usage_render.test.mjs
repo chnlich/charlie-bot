@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import {
   makeStorage,
   makeThrowingStorage,
@@ -247,7 +250,7 @@ test('renderExtUsage merges the collapsed summary into one segment per provider'
 
   const [claude, devin, codex, opencode] = segments;
   assert.match(_field(claude, 'summary-quota').title,
-      /^Claude 62% left until \d\d:\d\d, then \+20% \(alpha, beta\)$/,
+      /^62% left until \d\d:\d\d, when alpha, beta reset\.$/,
       'the Claude logins fold into the quota bar, which states the server\'s overall reading');
   assert.equal(_field(claude, 'summary-count'), null, 'the quota bar stands for every Claude login, with no \u00d7N');
   assert.equal(_field(devin, 'summary-count'), null, 'a single-account segment carries no count');
@@ -286,7 +289,7 @@ test('renderExtUsage keeps payload order on ties and for providers without a per
   assert.deepEqual(segments.map((c) => c.getAttribute('data-summary-account')),
       ['claude:pool', 'devin:main', 'codex:b'],
       'equal percentages keep payload order; the no-percentage provider follows them');
-  assert.match(_field(segments[0], 'summary-quota').title, /^Claude 50% left until /,
+  assert.match(_field(segments[0], 'summary-quota').title, /^50% left until /,
       'the quota bar at 50% left ties with Devin and keeps its payload place');
   assert.equal(_field(segments[2], 'summary-pct').textContent, 'no cap');
   assert.equal(_field(segments[2], 'summary-count').textContent, '\u00d72',
@@ -441,7 +444,7 @@ test('renderExtUsage expires a claude window only on the server annotation', () 
     providers: { 'claude:main': stalePayload([staleWindow({ expired: true })]) },
     quota: _quotaFixture({ percent: 30, tone: 'warn', next: null }),
   });
-  assert.match(_field(strip.children[0], 'summary-quota').title, /^Claude 30% left$/);
+  assert.match(_field(strip.children[0], 'summary-quota').title, /^30% left\.$/);
 });
 
 test('renderExtUsage shows reading age and spend only on rows that carry them', () => {
@@ -853,31 +856,30 @@ function _hhmm(iso) {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
-test('the Claude quota bar paints the server quota: fill, tone, reset share, clock and the unread logins', () => {
+test('the Claude quota bar paints the server quota: fill, tone, percent, earliest reset clock and the unread logins', () => {
   const { context, strip } = loadExtUsageScript();
   context.renderExtUsage({
     providers: { 'claude:ext-4': _claudePayload({ account: 'ext-4' }) },
     quota: _quotaFixture({
       percent: 34,
       tone: 'warn',
-      next: { at_ms: Date.now() + HOUR, kind: 'reset', add: 25, who: ['ext-4', 'ext-3'] },
+      next: { at_ms: Date.now() + HOUR, who: ['ext-4', 'ext-3'] },
       unread: ['ext-7'],
     }),
   });
 
   const bar = _field(strip.children[0], 'summary-quota');
   assert.equal(bar.getAttribute('aria-label'), bar.title, 'the hover text and the accessible label carry one statement');
-  assert.match(bar.title, /^Claude 34% left until \d\d:\d\d, then \+25% \(ext-4, ext-3\); ext-7 unread$/);
+  assert.match(bar.title, /^34% left until \d\d:\d\d, when ext-4, ext-3 reset; ext-7 unread\.$/);
   const part = (cls) => bar.children.find((c) => c.classList.contains(cls));
   assert.ok(part('quota-fill').classList.contains('quota-warn'), 'more than 10 and at most 50 left is the warn tone');
   assert.equal(part('quota-fill').style.width, '34%');
-  assert.equal(part('quota-add').style.left, '34%', 'the reset share starts where the fill ends');
-  assert.equal(part('quota-add').style.width, '25%');
   assert.equal(part('quota-pct').textContent, '34%');
-  assert.match(part('quota-at').textContent, /^\d\d:\d\d$/, 'a reset is a sure time, with no \u2248');
+  assert.match(part('quota-at').textContent, /^\d\d:\d\d$/, 'the earliest reset is a sure time, with no \u2248');
+  assert.equal(part('quota-add'), undefined, 'the bar draws no reset share');
 });
 
-test('the quota bar paints 0% with its reset share, and 100% with no next change', () => {
+test('the quota bar paints 0% with its reset clock, and 100% with no known reset', () => {
   const { context, strip } = loadExtUsageScript();
   const part = (bar, cls) => bar.children.find((c) => c.classList.contains(cls));
 
@@ -886,24 +888,23 @@ test('the quota bar paints 0% with its reset share, and 100% with no next change
     quota: _quotaFixture({
       percent: 0,
       tone: 'critical',
-      next: { at_ms: Date.now() + HOUR, kind: 'reset', add: 100, who: ['ext-1'] },
+      next: { at_ms: Date.now() + HOUR, who: ['ext-1'] },
     }),
   });
   let bar = _field(strip.children[0], 'summary-quota');
   assert.ok(part(bar, 'quota-fill').classList.contains('quota-critical'), 'at most 10 left is the critical tone');
   assert.equal(part(bar, 'quota-fill').style.width, '0%');
-  assert.equal(part(bar, 'quota-add').style.left, '0%');
-  assert.equal(part(bar, 'quota-add').style.width, '100%');
   assert.equal(part(bar, 'quota-pct').textContent, '0%');
+  assert.match(part(bar, 'quota-at').textContent, /^\d\d:\d\d$/);
+  assert.match(bar.title, /^0% left until \d\d:\d\d, when ext-1 resets\.$/);
 
   context.renderExtUsage({
     providers: { 'claude:ext-1': _claudePayload({ account: 'ext-1' }) },
     quota: _quotaFixture({ percent: 100, tone: 'ok', next: null }),
   });
   bar = _field(strip.children[0], 'summary-quota');
-  assert.equal(bar.title, 'Claude 100% left', 'no next change: the statement names only the percent');
-  assert.equal(part(bar, 'quota-add'), undefined, 'no reset share without a next change');
-  assert.equal(part(bar, 'quota-at'), undefined, 'no clock without a next change');
+  assert.equal(bar.title, '100% left.', 'no known reset: the statement names only the percent');
+  assert.equal(part(bar, 'quota-at'), undefined, 'no clock without a known reset');
 });
 
 test('a Claude group with no readable login shows no data and names the unread logins', () => {
@@ -918,14 +919,61 @@ test('a Claude group with no readable login shows no data and names the unread l
 
   const none = _field(strip.children[0], 'summary-pct');
   assert.equal(none.textContent, 'no data', 'no bar without a reading');
-  assert.equal(none.title, 'Claude no data; ext-1, ext-2 unread');
+  assert.equal(none.title, 'no data; ext-1, ext-2 unread.');
   assert.equal(_field(strip.children[0], 'summary-quota'), null);
 });
 
-test('the quota line asks the server again once its next change has passed', () => {
+// The shared quota-bar cases (web/tests/quota_bar_parity.json). The first paint reads the same file, so the client and
+// the server draw each case's percent, clock and hover from one set of data.
+const QUOTA_BAR_CASES = JSON.parse(fs.readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), 'quota_bar_parity.json'), 'utf8')).cases;
+
+// Runs `body` in the Pacific zone that the fixture's clock times are written in, then restores the zone.
+function _inPacificZone(body) {
+  const saved = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    body();
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+}
+
+const _quotaPart = (bar, cls) => bar.children.find((c) => c.classList.contains(cls)) || null;
+
+test('the client paints each shared quota-bar case with the percent, clock and hover the first paint gives', () => {
+  _inPacificZone(() => {
+    const { context, strip } = loadExtUsageScript();
+    for (const kase of QUOTA_BAR_CASES) {
+      context.renderExtUsage({ providers: kase.providers, quota: kase.quota });
+      const bar = _field(strip.children[0], 'summary-quota');
+      assert.equal(_quotaPart(bar, 'quota-pct').textContent, kase.bar.pct, `${kase.name}: percent`);
+      const at = _quotaPart(bar, 'quota-at');
+      assert.equal(at === null ? null : at.textContent, kase.bar.clock, `${kase.name}: clock`);
+      assert.equal(bar.title, kase.bar.hover, `${kase.name}: hover`);
+      assert.equal(bar.getAttribute('aria-label'), kase.bar.hover, `${kase.name}: label`);
+    }
+  });
+});
+
+test('a login that runs out before its reset leaves the bar the percent left and the earliest reset, no forecast', () => {
+  _inPacificZone(() => {
+    const { context, strip } = loadExtUsageScript();
+    const reported = QUOTA_BAR_CASES.find((kase) => kase.name.startsWith('a run-out forecast'));
+    context.renderExtUsage({ providers: reported.providers, quota: reported.quota });
+    const bar = _field(strip.children[0], 'summary-quota');
+    assert.equal(_quotaPart(bar, 'quota-pct').textContent, '26%', 'the overall percent left now');
+    assert.equal(_quotaPart(bar, 'quota-at').textContent, '19:00', 'the earliest reset, as an exact time');
+    assert.ok(!bar.title.includes('\u2248'), 'the hover carries no forecast mark');
+    assert.match(bar.title, /when ext-4 resets\.$/, 'the hover names the login that resets');
+  });
+});
+
+test('the quota line asks the server again once its earliest reset has passed', () => {
   const { context, fetched } = loadExtUsageScript();
   const providers = { 'claude:main': _claudePayload() };
-  const next = (atMs) => ({ at_ms: atMs, kind: 'reset', add: 5, who: ['main'] });
+  const next = (atMs) => ({ at_ms: atMs, who: ['main'] });
 
   context.renderExtUsage({ providers, quota: _quotaFixture({ next: next(Date.now() + HOUR) }) });
   context._refreshResetTimers();

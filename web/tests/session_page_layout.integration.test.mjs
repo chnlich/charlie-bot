@@ -64,7 +64,7 @@ const USAGE = {
   },
   quota: _quotaFixture({
     percent: 58,
-    next: {at_ms: Date.now() + 2 * HOUR, kind: 'reset', add: 42, who: ['main']},
+    next: {at_ms: Date.now() + 2 * HOUR, who: ['main']},
   }),
 };
 
@@ -121,11 +121,11 @@ const CROWDED_USAGE = {
       fetched_at: iso(-60 * 1000),
     },
   },
-  // Both logins' overall reading: 45% left. team-b's 5 h window runs out at ≈1 h 24 m, before its reset at 2 h.
+  // Both logins' overall reading: 45% left, until team-b's reset at 2 h.
   quota: _quotaFixture({
     percent: 45,
     tone: 'warn',
-    next: {at_ms: Date.now() + Math.round(32 / (68 / 3) * HOUR), kind: 'limit', add: 0, who: ['team-b']},
+    next: {at_ms: Date.now() + 2 * HOUR, who: ['team-b']},
   }),
 };
 // The readings CROWDED_USAGE shows: five percentages across its two accounts.
@@ -778,14 +778,13 @@ for (const size of STATUS_WINDOWS) {
 
 // The server-rendered usage strip paints at first paint with its inline stylesheet and summary, so the Status tab
 // keeps its y coordinate from first paint through hydration and a load-window click hits Status rather than the strip.
-// The summary is the Claude quota bar that the server paints for USAGE's quota: 58% left, and the reset at the clock
-// time shown adds 42. Its hover text is left out, as the layout does not depend on it.
+// The summary is the Claude quota bar that the server paints for USAGE's quota: 58% left, and the earliest reset at the
+// clock time shown. Its hover text is left out, as the layout does not depend on it.
 const SSR_NEXT_RESET = new Date(Date.now() + 2 * HOUR);
 const SSR_CLOCK = SSR_NEXT_RESET.toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'});
 const SSR_SUMMARY = '<div class="flex items-center gap-1.5" data-field="summary">'
   + '<span class="quota-bar" data-field="summary-quota">'
   + '<span class="quota-fill quota-ok" style="width:58%"></span>'
-  + '<span class="quota-add" style="left:58%;width:42%"></span>'
   + '<span class="quota-pct">58%</span>'
   + `<span class="quota-at">${SSR_CLOCK}</span></span></div>`;
 

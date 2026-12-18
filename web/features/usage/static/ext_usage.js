@@ -646,28 +646,22 @@ function _appendPoolReading(seg, pool) {
   seg.appendChild(label);
 }
 
-// The next change's clock time in the browser's zone. A limit hit is a forecast, so it carries "≈".
-function _quotaClock(next) {
-  return (next.kind === 'limit' ? '≈' : '') + _formatLocalHM(next.at_ms);
-}
-
 // The bar's statement in English, the words its hover text and label carry. The server's first paint writes the same.
+// The earliest reset's clock time is in the browser's zone.
 function _quotaStatement(quota) {
-  let statement = quota.percent === null ? 'Claude no data' : 'Claude ' + quota.percent + '% left';
+  let statement = quota.percent === null ? 'no data' : quota.percent + '% left';
   if (quota.next) {
     const next = quota.next;
-    const tail = next.kind === 'reset'
-      ? '+' + next.add + '% (' + next.who.join(', ') + ')'
-      : next.who.join(', ') + ' runs out';
-    statement += ' until ' + _quotaClock(next) + ', then ' + tail;
+    const verb = next.who.length > 1 ? 'reset' : 'resets';
+    statement += ' until ' + _formatLocalHM(next.at_ms) + ', when ' + next.who.join(', ') + ' ' + verb;
   }
   if (quota.unread.length > 0) statement += '; ' + quota.unread.join(', ') + ' unread';
-  return statement;
+  return statement + '.';
 }
 
-// The Claude quota bar: the overall percent left on the fill's left end, the next change's clock time on its right end,
-// and the lighter share that a reset adds after the fill. The bar paints the server's quota value and computes nothing.
-// Without a reading the segment shows "no data" in place of the bar.
+// The Claude quota bar: the overall percent left on the fill's left end, and the earliest reset's clock time on its
+// right end. The bar paints the server's quota value and computes nothing. Without a reading the segment shows
+// "no data" in place of the bar.
 function _appendQuotaBar(seg, quota) {
   const statement = _quotaStatement(quota);
   if (quota.percent === null) {
@@ -686,18 +680,12 @@ function _appendQuotaBar(seg, quota) {
   const fill = _el('span', 'quota-fill quota-' + quota.tone);
   fill.style.width = quota.percent + '%';
   bar.appendChild(fill);
-  if (quota.next && quota.next.kind === 'reset') {
-    const add = _el('span', 'quota-add');
-    add.style.left = quota.percent + '%';
-    add.style.width = Math.min(Math.max(quota.next.add, 0), 100 - quota.percent) + '%';
-    bar.appendChild(add);
-  }
   const pct = _el('span', 'quota-pct');
   pct.textContent = quota.percent + '%';
   bar.appendChild(pct);
   if (quota.next) {
     const at = _el('span', 'quota-at');
-    at.textContent = _quotaClock(quota.next);
+    at.textContent = _formatLocalHM(quota.next.at_ms);
     bar.appendChild(at);
   }
   seg.appendChild(bar);
@@ -792,7 +780,7 @@ function renderExtUsage(data) {
 registerWsMessageHandler('ext_usage', renderExtUsage, {advancesCursor: true, sidebar: true});
 
 // The 60s repaint recomputes each countdown and reading age from the clock. An
-// expiry change arrives with the server's next emit. The quota line's next change
+// expiry change arrives with the server's next emit. The quota line's next reset
 // does not wait for an emit: once its moment has passed, the strip fetches the
 // reading that follows it.
 function _refreshResetTimers() {

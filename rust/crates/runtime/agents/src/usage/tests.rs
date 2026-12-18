@@ -167,6 +167,80 @@ fn anthropic_compatible_usage_uses_the_option_context_window() {
   assert_eq!(usage["context_compact_at"], 376_600);
 }
 
+/// A gateway run's raw stream, as the gateway returns it: every `assistant` event reads zero, and each request's real
+/// usage arrives only in its `message_delta` stream event. The second request's prompt is 2439 + 8717 tokens.
+const GATEWAY_STREAM: &str = concat!(
+  r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","model":"gemini-4-neon","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}},"api_message_id":"msg_1","parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-1"}"#,
+  "\n",
+  r#"{"type":"assistant","message":{"id":"msg_1","model":"gemini-4-neon","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"echo probe-ok"}}],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-2"}"#,
+  "\n",
+  r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":11065,"output_tokens":70}},"api_message_id":"msg_1","parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-3"}"#,
+  "\n",
+  r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"probe-ok"}]},"parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-4"}"#,
+  "\n",
+  r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_sub","model":"gemini-4-neon","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}},"api_message_id":"msg_sub","parent_tool_use_id":"toolu_agent","session_id":"session-1","uuid":"uuid-5"}"#,
+  "\n",
+  r#"{"type":"assistant","message":{"id":"msg_sub","model":"gemini-4-neon","role":"assistant","content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"parent_tool_use_id":"toolu_agent","session_id":"session-1","uuid":"uuid-6"}"#,
+  "\n",
+  r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":500,"output_tokens":3}},"api_message_id":"msg_sub","parent_tool_use_id":"toolu_agent","session_id":"session-1","uuid":"uuid-7"}"#,
+  "\n",
+  r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_2","model":"gemini-4-neon","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}},"api_message_id":"msg_2","parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-8"}"#,
+  "\n",
+  r#"{"type":"assistant","message":{"id":"msg_2","model":"gemini-4-neon","role":"assistant","content":[{"type":"text","text":"DONE"}],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-9"}"#,
+  "\n",
+  r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":2439,"output_tokens":10,"cache_read_input_tokens":8717}},"api_message_id":"msg_2","parent_tool_use_id":null,"session_id":"session-1","uuid":"uuid-10"}"#,
+  "\n",
+  r#"{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":13504,"cache_creation_input_tokens":0,"cache_read_input_tokens":8717,"output_tokens":80},"modelUsage":{"gemini-4-neon":{"contextWindow":409600}}}"#,
+);
+
+#[test]
+fn gateway_request_usage_gives_the_header_a_context_number() {
+  use charliebot_services::backend::{AgentBackend, LaunchArgs};
+
+  let mut registry = RuntimeHooks::new();
+  registry.install_package("backends.anthropic_compatible", register_anthropic_compatible).unwrap();
+  let home = tempfile::tempdir().unwrap();
+  std::fs::write(
+      home.path().join("config.yaml"),
+      "backends:\n  options:\n    - id: gateway\n      label: Gateway\n      type: cc-anthropic-compatible\n      model: gemini-4-neon\n      api_base: https://api.synthetic.example\n      context_window: 409600\n",
+    )
+    .unwrap();
+  let config = registry.load_config(home.path()).unwrap();
+  let option = &config.backends.options[0];
+  let backend = claude_code::AnthropicEndpointBackend::new(
+    "https://api.synthetic.example".to_string(),
+    "synthetic-token".to_string(),
+    "gemini-4-neon".to_string(),
+    Some(409_600),
+    None,
+    false,
+    None,
+    8123,
+    LaunchArgs {
+      cgroup_session_id: Some("worker-session".to_string()),
+      backend_kwargs: serde_json::json!({"run_id": "worker-run"}).as_object().unwrap().clone(),
+      ..Default::default()
+    },
+    charliebot_core::cgroup::SessionCgroupConfig::disabled(),
+  )
+  .unwrap();
+  assert!(backend.build_command("").unwrap().contains(&"--include-partial-messages".to_string()));
+
+  let mut translator = backend.translator();
+  let mut events = Vec::new();
+  for line in GATEWAY_STREAM.lines() {
+    events.extend(translator.translate(serde_json::from_str(line).unwrap()).unwrap());
+  }
+  let shape: Vec<&str> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
+  assert_eq!(shape, ["assistant", "user", "assistant", "assistant", "result"]);
+
+  let usage =
+    fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap();
+
+  assert_eq!(usage["context_tokens"], 11_156);
+  assert_eq!(usage["context_full"], 409_600);
+}
+
 #[test]
 fn claude_tier_ignores_subagent_and_synthetic_assistant_events() {
   let events = vec![

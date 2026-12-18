@@ -463,6 +463,7 @@ fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<
     let prompt = text(&case["prompt"]);
     let mut argv = backend.build_command(prompt).unwrap();
     take_debug_record(&mut argv, &fx.transport);
+    take_partial_messages_flag(&mut argv, text(&case["backend_type"]));
     let rust = json!({
       "id": case["id"],
       "argv": argv,
@@ -491,6 +492,22 @@ fn take_debug_record(argv: &mut Vec<String>, run_dir: &Path) {
     "the debug record filter"
   );
   argv.drain(index..index + 3);
+}
+
+/// Remove the partial-message flag from a gateway launch's argv. The Python package does not pass it, so the recorded
+/// reference has none, and the flag is a Rust-side addition that makes Claude Code write each request's usage. On a
+/// `cc-anthropic-compatible` launch it must be the last argument; any other launch keeps it out of its argv, so a
+/// launch that lacks the flag or carries it elsewhere fails the test.
+fn take_partial_messages_flag(argv: &mut Vec<String>, backend_type: &str) {
+  if backend_type != "cc-anthropic-compatible" {
+    return;
+  }
+  assert_eq!(
+    argv.last().map(String::as_str),
+    Some("--include-partial-messages"),
+    "the partial-message flag ends the gateway launch's argv"
+  );
+  argv.pop();
 }
 
 fn check_translate(fx: &Fixture, streams: &[Value], python: &Value, failures: &mut Vec<String>) {

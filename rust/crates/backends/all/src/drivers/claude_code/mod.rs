@@ -25,6 +25,7 @@ mod cli_reason;
 mod entry;
 pub mod event_types;
 pub mod factory;
+mod gateway_usage;
 pub mod login_dirs;
 pub mod master_cc_relay;
 pub mod midturn_delivery;

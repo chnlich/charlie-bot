@@ -40,6 +40,7 @@ use charliebot_core::web_search::{MCP_PATH, MCP_SERVER_NAME, TOOL_NAME};
 
 use super::claude_debug_log;
 use super::claude_launch;
+use super::gateway_usage::{INCLUDE_PARTIAL_MESSAGES_FLAG, RequestUsageTranslate};
 use super::login_dirs;
 use super::midturn_delivery::ClaudeMidturnCodec;
 use super::options;
@@ -816,6 +817,7 @@ impl AgentBackend for AnthropicEndpointBackend {
     let mut command = self.backend.build_command(prompt)?;
     disallow_tool(&mut command, TOOL_NAME);
     command.extend([MCP_CONFIG_FLAG.to_string(), web_search_mcp_config(self.server_port)]);
+    command.push(INCLUDE_PARTIAL_MESSAGES_FLAG.to_string());
     Ok(command)
   }
 
@@ -878,7 +880,7 @@ impl AgentBackend for AnthropicEndpointBackend {
   }
 
   fn translator(&self) -> Box<dyn Translate> {
-    self.backend.translator()
+    Box::new(RequestUsageTranslate::new(self.backend.translator()))
   }
 
   fn transport(&self) -> TransportKind {

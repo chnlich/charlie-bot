@@ -419,8 +419,9 @@ impl UsageFold {
       ReadingKind::Claude => self.resolve_claude(registry, run_kind, backend_option)?,
       ReadingKind::Snapshot => self.resolve_snapshot(registry, run_kind)?,
       ReadingKind::Resolved => self.resolve_reading(),
-      // The gateway-routed backends report zero usage on every assistant message, so their runs leave no reading.
-      // Only the option's own declared window can say how full the context is then; the tokens stay unknown.
+      // No request of the run reported prompt tokens. The gateway-routed backends fill each assistant event's usage
+      // from the request's stream events before the fold sees it, so only a gateway that reports no usage leaves
+      // this reading. Only the option's own declared window can say how full the context is then.
       ReadingKind::Unset => {
         let (context_full, compact_at) = declared_window(registry, run_kind, backend_option);
         usage_value(None, context_full, compact_at, "")

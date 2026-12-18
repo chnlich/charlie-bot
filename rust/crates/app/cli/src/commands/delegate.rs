@@ -548,13 +548,13 @@ fn lint_task_spec_code(content: &str) -> Result<(), CliExit> {
       }
       continue;
     }
-    if line.starts_with("    ") || line.starts_with('\t') {
+    if span.is_none() && (line.starts_with("    ") || line.starts_with('\t')) {
       continue;
     }
     let mut chars = line.chars().peekable();
     while let Some(character) = chars.next() {
       match character {
-        '\\' => {
+        '\\' if span.is_none() => {
           chars.next();
         }
         '`' => {
@@ -669,6 +669,10 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
     failures.join("\n")
   )))
 }
+
+#[cfg(test)]
+#[path = "delegate_code_tests.rs"]
+mod code_tests;
 
 #[cfg(test)]
 mod tests {

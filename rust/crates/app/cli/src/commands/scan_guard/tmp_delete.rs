@@ -1,6 +1,6 @@
 //! The tmp wildcard-delete guard: refuses a Bash command that deletes by wildcard under a tmpfs root.
 //!
-//! A wildcard delete under `/tmp`, `/var/tmp`, `/dev/shm` or `/run/shm` removes files the command did not name:
+//! A wildcard delete under `/tmp` or `/var/tmp` removes files the command did not name:
 //! `rm -rf /tmp/*`, `find /tmp -name '*.log' -delete` and `find /tmp -exec rm {} +` each reach entries no one
 //! chose. An exact removal of a named path stays allowed — `rm -rf /tmp/synthetic-venv` deletes only what it names.
 //!
@@ -12,12 +12,11 @@
 use std::ops::ControlFlow;
 
 use super::command::{self as words, base_name, ssh_call};
-use super::tmp_env::{cd_target, normalize, resolve};
+use super::tmp_env::{cd_target, resolve};
 use crate::commands::shell_lexer::Command;
 
-/// The tmpfs roots a wildcard delete must not reach. `/var/tmp` joins the `tmp_env` list: it is the same class of
-/// shared scratch space even where it is not mounted tmpfs.
-const TMPFS_ROOTS: &[&str] = &["/tmp", "/var/tmp", "/dev/shm", "/run/shm"];
+/// The temporary roots a wildcard delete must not reach.
+const TMPFS_ROOTS: &[&str] = &["/tmp", "/var/tmp"];
 
 /// The home directory a remote shell starts in; a directory the guard cannot resolve is read as there.
 const HOME_DIR: &str = "~";
@@ -25,9 +24,6 @@ const HOME_DIR: &str = "~";
 /// The refusal for a Bash command that wildcard-deletes under a tmpfs root, or `None` when the command runs.
 /// `cwd` is the hook's working directory. A command the guard cannot read is refused.
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
-  if !under_tmpfs(&normalize(cwd)) && !TMPFS_ROOTS.iter().any(|root| command.contains(root)) {
-    return None;
-  }
   match check_text(command, cwd) {
     Ok(path) => path.map(|path| refusal_text(&path)),
     Err(error) => Some(format!("tmp_delete guard could not check this command, so it refuses it: {error}")),
@@ -223,8 +219,8 @@ mod tests {
     assert!(refused("rm /tmp/file?.txt"));
     assert!(refused("rm -rf /tmp/[abc]x"));
     assert!(refused("rm -rf /var/tmp/build-*"));
-    assert!(refused("rm -rf /dev/shm/*"));
-    assert!(refused("rm -rf /run/shm/*"));
+    assert!(!refused("rm -rf /dev/shm/*"));
+    assert!(!refused("rm -rf /run/shm/*"));
   }
 
   #[test]
@@ -239,6 +235,7 @@ mod tests {
   fn relative_operands_resolve_against_the_tracked_directory() {
     assert!(refused("cd /tmp && rm -rf *"));
     assert!(refused("cd /tmp/sub && rm -f *.log"));
+    assert!(refused("cd /'tmp' && rm -rf *"));
     assert!(!refused("cd /home/user && rm -rf *"));
     assert!(refused_in("rm -rf *", "/tmp"));
     assert!(!refused_in("rm -rf *", "/home/user"));

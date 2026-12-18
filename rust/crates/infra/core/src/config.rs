@@ -1022,7 +1022,7 @@ pub struct BrowserLoginConfig {
   /// keyboard-interactive answers from `/dev/tty` on that terminal rather than on the server's own terminal.
   #[serde(default)]
   pub use_pty: bool,
-  /// A regex. Its first match in the login output writes one newline to the terminal. Requires `use_pty`.
+  /// A regex. Its first match in the login output writes one Enter (`\r`) to the terminal. Requires `use_pty`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub enter_after_pattern: Option<String>,
   /// A regex whose first capture group is the user code. The code is appended to the approval link as the

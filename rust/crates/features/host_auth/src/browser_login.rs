@@ -42,10 +42,12 @@ use crate::readback_sandbox::{self, Readback, Report};
 use crate::readback_watch::{self, CONCURRENT_WAIT_PREFIX};
 use crate::terminal_controls::strip_control_sequences;
 use crate::timestamps::{self, isoformat};
-use pty::{OutputSource, PtyMaster, spawn_pty, text_of};
+use pty::{ENTER, OutputSource, PtyMaster, spawn_pty, text_of};
 use time::OffsetDateTime;
 
 mod pty;
+#[cfg(test)]
+mod raw_terminal_tests;
 #[cfg(test)]
 mod signed_in_tests;
 mod without_link;
@@ -311,7 +313,7 @@ pub fn live_attempt(name: &str) -> Option<LiveAttempt> {
 ///
 /// A login with `use_pty` runs its command under a pseudo-terminal in a new session, so a keyboard-interactive prompt
 /// reaches that terminal rather than the server's. Such a login may name an `enter_after_pattern`, which writes one
-/// newline to the terminal on its first match. It may also name a `user_code_pattern`, whose first capture group is
+/// Enter to the terminal on its first match. It may also name a `user_code_pattern`, whose first capture group is
 /// appended to the approval link as `user_code=`.
 pub async fn start_login(
   login: &BrowserLoginConfig,
@@ -388,9 +390,10 @@ async fn await_link(link: &mut Receiver<LinkState>) -> Result<StartAnswer, Start
   }
 }
 
-/// `give_input`: write one value and its newline to the login that waits for it, then drop the sink. A login with an
-/// `input_prompt` keeps that sink open while it waits for approval: its stdin pipe, or its terminal when `use_pty` is
-/// set. The value is written once. A second value finds no sink and is refused.
+/// `give_input`: write one value and the line end its sink reads to the login that waits for it, then drop the sink. A
+/// login with an `input_prompt` keeps that sink open while it waits for approval: its stdin pipe, which reads `\n`, or
+/// its terminal when `use_pty` is set, which reads Enter. The value is written once. A second value finds no sink and is
+/// refused.
 pub async fn give_input(name: &str, value: String) -> Result<(), InputRefused> {
   let core = {
     let live = LIVE.lock().expect("the live-attempt map lock is never poisoned");
@@ -406,10 +409,15 @@ pub async fn give_input(name: &str, value: String) -> Result<(), InputRefused> {
     sink
   };
   let mut bytes = value.into_bytes();
-  bytes.push(b'\n');
   let written = match sink {
-    InputSink::Pipe(mut stdin) => stdin.write_all(&bytes).await,
-    InputSink::Terminal(master) => master.write_terminal(&bytes).await,
+    InputSink::Pipe(mut stdin) => {
+      bytes.push(b'\n');
+      stdin.write_all(&bytes).await
+    }
+    InputSink::Terminal(master) => {
+      bytes.push(ENTER);
+      master.write_terminal(&bytes).await
+    }
   };
   written.map_err(InputRefused::Write)
 }
@@ -921,7 +929,7 @@ fn spawn_login(login: &BrowserLoginConfig) -> io::Result<(Child, LoginReader, Op
 struct LoginReader {
   source: OutputSource,
   enter_after: Option<Regex>,
-  /// The written newline is the only one this attempt sends, however often the pattern matches.
+  /// The written Enter is the only one this attempt sends, however often the pattern matches.
   entered: bool,
   /// Bytes read but not yet returned as a line.
   pending: Vec<u8>,
@@ -988,14 +996,14 @@ impl LoginReader {
     Ok(true)
   }
 
-  /// One newline written to the terminal when the output first matches the enter pattern.
+  /// One Enter written to the terminal when the output first matches the enter pattern.
   async fn answer_enter_prompt(&mut self) -> io::Result<()> {
     let Some(pattern) = &self.enter_after else { return Ok(()) };
     if self.entered || !pattern.is_match(&String::from_utf8_lossy(&self.seen)) {
       return Ok(());
     }
     self.entered = true;
-    self.source.write_terminal(b"\n").await
+    self.source.write_terminal(&[ENTER]).await
   }
 
   /// The bytes seen so far, decoded, so a pattern can match a prompt that never ends its line.
@@ -1111,9 +1119,9 @@ mod tests {
   use crate::rows;
   use crate::state_file;
 
-  const LINK: &str = "https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21";
+  pub(super) const LINK: &str = "https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21";
   /// The stub body that prints the approval link, in the shape the AWS CLI prints it.
-  const PRINT_LINK: &str =
+  pub(super) const PRINT_LINK: &str =
     "printf '%s\\n' 'https://device.sso.us-east-1.amazonaws.com/?user_code=7f3c9d21'";
   const SSH_CONFIG: &str = "Host host1\n  HostName host1.example.internal\n";
   /// The tests share the module's records and the global stop, so they hold one lock for their whole run.

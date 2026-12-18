@@ -12,6 +12,10 @@ use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, Interest, ReadBuf};
 use tokio::process::{Child, ChildStdout, Command};
 
+/// The byte a terminal sends for Enter. A reader in raw mode ends its line on it. A canonical-mode reader gets the
+/// line too, because the terminal's ICRNL maps the `\r` to `\n` on input.
+pub(super) const ENTER: u8 = b'\r';
+
 /// The login child's output: a pipe for a login without `use_pty`, or the master side of its pseudo-terminal.
 pub(super) enum OutputSource {
   Pipe(ChildStdout),

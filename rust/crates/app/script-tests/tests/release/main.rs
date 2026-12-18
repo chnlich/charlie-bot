@@ -95,6 +95,50 @@ fn test_preflight_refuses_a_commit_that_is_not_on_origin_main() {
 
 #[test]
 #[ignore = "integration"]
+fn test_preflight_refuses_when_the_checkout_is_behind_origin_main() {
+  let world = World::new();
+  // A newer commit that origin/main names while the checkout stays on the older one.
+  git(&world.env, &world.repo, &["commit", "-q", "--allow-empty", "-m", "a newer main"]);
+  let newer = git(&world.env, &world.repo, &["rev-parse", "HEAD"]);
+  git(&world.env, &world.repo, &["reset", "--hard", "-q", &world.on_main]);
+  git(&world.env, &world.repo, &["update-ref", "refs/remotes/origin/main", &newer]);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("is not origin/main"), "{}", run.describe());
+  assert!(run.stderr.contains(&world.on_main), "{}", run.describe());
+  assert!(run.stderr.contains(&newer), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_preflight_refetches_origin_when_a_remote_is_configured() {
+  let world = World::new();
+  let origin = world.repo.display().to_string();
+  git(&world.env, &world.repo, &["remote", "add", "origin", &origin]);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_preflight_refuses_when_the_origin_fetch_fails() {
+  let world = World::new();
+  let missing = world.sandbox.root().join("missing-origin.git");
+  git(&world.env, &world.repo, &["remote", "add", "origin", &missing.display().to_string()]);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("git fetch origin failed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_preflight_refuses_a_commit_whose_release_exists() {
   let world = World::new();
   let existing = world.releases.join(&world.on_main);

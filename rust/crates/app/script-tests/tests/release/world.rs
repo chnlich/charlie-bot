@@ -174,6 +174,8 @@ impl World {
     git(&env, &repo, &["update-ref", "refs/remotes/origin/main", &on_main]);
     git(&env, &repo, &["commit", "-q", "--allow-empty", "-m", "a commit off origin/main"]);
     let off_main = git(&env, &repo, &["rev-parse", "HEAD"]);
+    // The checkout sits on origin/main, as a release run requires; the off-main commit stays in the object store.
+    git(&env, &repo, &["reset", "--hard", "-q", &on_main]);
 
     install_artifacts(&artifact);
     let gh = sandbox.bin().join("gh");

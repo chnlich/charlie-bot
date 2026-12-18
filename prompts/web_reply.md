@@ -39,13 +39,18 @@ Web replies show in the For-you view; the session status is the Status Block of 
 - Mark each factual sentence of a reply as verified, inference, not checked, or still being checked. A verified
   sentence carries its source anchor: a link to the page it rests on, or a short note of what was read and when. For a
   current state this turn did not read, that note names when and where it was read. Any other factual sentence carries
-  one label: `推测` (guess), naming what would decide it; `没有核对` (not checked); or `还在查` (still being checked),
-  naming what is checked. A plan, recommendation or question needs no mark. Keep each mark short, since a reply stays
-  under 500 characters. When one linked page is the source of every sentence, one anchor to that page covers the reply.
+  one label, in the reply's language: `推测` (guess), naming what would decide it; `没有核对` (not checked); or `还在查`
+  (still being checked), naming what is checked. An English reply writes `guess`, naming what would decide it;
+  `not checked`; or `still checking <what>`. A plan, recommendation or question needs no mark. Keep each mark short,
+  since a reply stays under 500 characters. When one linked page is the source of every sentence, one anchor to that
+  page covers the reply.
 
-  Example, one Chinese reply with its marks:
-  控制台的登录凭据已过期（2026-12-18 10:05 在控制台的登录页读到）。直连数据库是否也失败，还在查。
+  Examples, one reply in each language, show the form only; `<...>` marks a value to fill in:
+  控制台的登录凭据已过期（<YYYY-MM-DD HH:MM> 在控制台的登录页读到）。直连数据库是否也失败，还在查。
   推测是凭据轮换引起的，要看控制台的审计记录才能确定。另一个环境的状态没有核对。要我现在重新登录吗？
+  The console login credential expired (read on the console login page at <YYYY-MM-DD HH:MM>). Still checking whether
+  direct database access also fails. Guess: credential rotation caused it; the console audit log would decide that.
+  The other environment's state: not checked. Should I log in again now?
 - Write the session status in the chat's language.
 - When an investigation stops at an open cause, say so and continue the investigation; when the cause is a bug, fix it.
   Wait for the cause to recur only with a trigger or alert on it.

@@ -84,8 +84,8 @@ it does.
 
 - Anchor on measured values, derive the rest from them, label the derived ones, and recompute anything a figure shows.
 - Mark inference as inference, and keep verified, refuted, and open visible. A reply's marks follow the Form section of
-  `prompts/web_reply.md`. Treat a repeated question as a missing answer, and read the source for it. Correct a
-  superseded claim in place, in one sentence.
+  `prompts/web_reply.md`, and its labels follow the reply's language. Treat a repeated question as a missing answer, and
+  read the source for it. Correct a superseded claim in place, in one sentence.
 - Use real data or N/A for each value, keep column names stable, and state whether each measured result is good or bad.
 - Name the branch and revision for version-specific code, and the branch and commit in a merge or push report.
 - Name the clickable link of each delivered artifact in the reply, with its key content.

@@ -22,7 +22,7 @@ use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::path_error;
 use crate::task_tree::{PatchTask, read_tree_input};
 use crate::task_tree_state::{TASK_ANCESTOR_HOP_LIMIT, TreeIndex, TreeIndexInput, revision_of, structural_line};
-use crate::{Store, StoreError, StoreResult};
+use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 /// One dirty session's values read from disk: what a merge applies to the cached index.
 struct SessionRefresh {
@@ -34,6 +34,18 @@ struct SessionRefresh {
 }
 
 impl Store {
+  /// Build the index from disk, then take the control lock.
+  ///
+  /// An archive decides on the index under the lock. The build walks every session of the home, and every session's
+  /// writes share the lock, so the walk runs before the wait for the lock. A change after the walk marks its session,
+  /// and the holder's first read of the index merges the marks.
+  #[track_caller]
+  pub fn control_lock_after_tree_rebuild(&self) -> StoreResult<impl Future<Output = ControlGuard> + Send + use<>> {
+    self.invalidate_tree_index();
+    self.tree_index()?;
+    Ok(self.control_lock())
+  }
+
   /// Mark one session's cached entry stale. A reader patches it in before the index is returned.
   ///
   /// With the switch off, the whole cached index is cleared, as before the patch.

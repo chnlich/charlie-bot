@@ -57,6 +57,7 @@ pub mod served_tree;
 pub mod session_memo;
 pub mod slot;
 pub mod ssh;
+pub mod step_laps;
 pub mod str_methods;
 pub mod subagent;
 pub mod systemd;

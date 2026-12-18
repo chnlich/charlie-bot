@@ -52,12 +52,12 @@ use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::run_token::{RUN_TOKEN_ENV, RunTokenClaims, sign_run_token};
+use charliebot_core::step_laps::{lap, lap_with};
 use charliebot_core::text_repr;
 use charliebot_services::backend::Env;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{SequenceExecutor, SequenceLaunchSettlement};
 use charliebot_store::ChatEvent;
-use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
@@ -185,9 +185,12 @@ impl TaskExecutionAdapter {
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
     // manager's after its handoff is assembled. The epoch primes the live aggregator the announce after the lock feeds.
     let member_epoch = self.features.store.prime_aggregator(session_id).await?;
+    lap("prime");
     let run_id;
     {
+      let lock_holder = self.features.store.control_lock_holder();
       let guard = self.features.store.control_lock().await;
+      lap_with("lock", lock_holder);
       let mut meta = self.features.store.load_task_meta(session_id).await?;
       let state = self.features.store.node_state(session_id)?;
       if state.task_state()? != "open" {
@@ -534,8 +537,8 @@ impl TaskExecutionAdapter {
         let finished: anyhow::Result<bool> = async {
           // The finish recorder claims only the inputs the live Run delivered, as its persisted events name them, so a
           // queued message the live Run never took stays pending for the next turn.
-          let delivered =
-            crate::midturn_delivery::delivered_input_ids(&features.store.load_all_facts(&session_id)?, &run_id);
+          let delivered = features.store.run_turn_facts_sync(&session_id, &run_id, &[event_types::INPUT_DELIVERED])?;
+          let delivered = crate::midturn_delivery::delivered_input_ids(&delivered, &run_id);
           crate::midturn_delivery::claim_finish_inputs(
             dispatch.as_ref(),
             &meta,
@@ -569,13 +572,9 @@ impl TaskExecutionAdapter {
             .await?;
 
           let guard = features.store.control_lock().await;
-          let facts = features.store.load_all_facts(&session_id)?;
           if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
-            let master_done_recorded = facts.iter().any(|event| {
-              event.get("type").and_then(CompactValue::as_str) == Some(event_types::MASTER_DONE)
-                && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id.as_str())
-            });
-            if !master_done_recorded {
+            let recorded = features.store.run_turn_facts_sync(&session_id, &run_id, &[event_types::MASTER_DONE])?;
+            if recorded.is_empty() {
               persist_done(session_id.clone(), done_event).await?;
             }
             tracing::info!(
@@ -587,7 +586,7 @@ impl TaskExecutionAdapter {
             drop(guard);
             return Ok(true);
           }
-          let stop_requested = run_records::stop_requested_in_events(&facts, &run_id, None);
+          let stop_requested = features.store.run_stop_requested(&session_id, &run_id)?;
           let kind = if stop_requested {
             RunOutcomeKind::Interrupted
           } else if exit_code == 0 {

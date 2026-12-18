@@ -766,9 +766,9 @@ pub async fn post_reply_to_thread(
     let epoch = features.store.prime_aggregator(session_id).await?;
     let event = {
       let _guard = features.store.control_lock().await;
-      let events = features.store.load_all_facts_view_sync(session_id)?;
+      let stored = features.store.stored_event_sync(session_id, event_id)?;
       if let Some(existing) = charliebot_store::control_events::replay_request_event(
-        events.iter(),
+        stored.iter(),
         event_id,
         request_id,
         platform.reply_event_type,
@@ -868,10 +868,10 @@ async fn persist_request_event(
   let epoch = features.store.prime_aggregator(session_id).await?;
   let event = {
     let _guard = features.store.control_lock().await;
-    let events = features.store.load_all_facts_view_sync(session_id)?;
+    let stored = features.store.stored_event_sync(session_id, &event_id)?;
     let request_fields = Value::Object(fields.clone());
     if let Some(existing) = charliebot_store::control_events::replay_request_event(
-      events.iter(),
+      stored.iter(),
       &event_id,
       request_id,
       event_type,

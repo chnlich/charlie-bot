@@ -27,7 +27,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::control_events::{self, ACTOR_SYSTEM};
-use crate::event_types::{ChatEvent, SharedChatEvent};
+use crate::event_types::ChatEvent;
 use crate::held_run_lists::RunListHold;
 pub use crate::metadata::MetadataReadError;
 use crate::metadata::UtcDateTime;
@@ -988,15 +988,7 @@ impl Store {
       // The outcome is the last fact's and the payload is the first fact's. An empty `ended_at` is the half-written end
       // record: the caller's `ended_at`
       // and `exit_code` fill it, and values already written stay.
-      let events = self.load_all_facts_shared_sync(session_id)?;
-      let input_event_ids = events
-        .iter()
-        .find(|event| {
-          event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
-            && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-        })
-        .map(|event| event_input_ids(event))
-        .unwrap_or_default();
+      let input_event_ids = self.first_finish_input_ids(session_id, run_id)?;
       let mut changed = run.input_event_ids != input_event_ids;
       run.input_event_ids = input_event_ids;
       let newly_ended = run.ended_at.is_none();
@@ -1019,8 +1011,7 @@ impl Store {
       return Ok(run);
     }
 
-    let events = self.load_all_facts_shared_sync(session_id)?;
-    let input_event_ids = self.finish_payload(&run, &events, &outcome.input_event_ids, run_facts)?;
+    let input_event_ids = self.finish_payload(&run, &outcome.input_event_ids, run_facts)?;
     let mut outcome = outcome;
     if run_facts.stop_requested(run_id, None) {
       outcome.outcome = RunOutcomeKind::Interrupted;
@@ -1058,13 +1049,9 @@ impl Store {
       .map_err(|error| StoreError::new(format!("keeping the conclusion of run {run_id}: {error:#}")))
   }
 
-  fn finish_payload(
-    &self,
-    run: &RunRecord,
-    events: &[SharedChatEvent],
-    supplied: &[String],
-    run_facts: &RunFacts,
-  ) -> StoreResult<Vec<String>> {
+  /// The input ids that a run's terminal fact acknowledges: its registered batch, or the `supplied` ids when it has
+  /// none. Supplied ids must be events of the session that no other run acknowledged or claimed.
+  fn finish_payload(&self, run: &RunRecord, supplied: &[String], run_facts: &RunFacts) -> StoreResult<Vec<String>> {
     if !run.input_event_ids.is_empty() {
       if !supplied.is_empty() && supplied != run.input_event_ids {
         return Err(StoreError::new(format!(
@@ -1074,9 +1061,16 @@ impl Store {
       }
       return Ok(run.input_event_ids.clone());
     }
-    let known =
-      events.iter().filter_map(|event| event.get("id").and_then(CompactValue::as_str)).collect::<HashSet<_>>();
-    let unknown = supplied.iter().filter(|event_id| !known.contains(event_id.as_str())).cloned().collect::<Vec<_>>();
+    // Most turns supply no ids, and the checks below read the history.
+    if supplied.is_empty() {
+      return Ok(Vec::new());
+    }
+    let mut unknown = Vec::new();
+    for event_id in supplied {
+      if self.stored_event_sync(&run.session_id, event_id)?.is_none() {
+        unknown.push(event_id);
+      }
+    }
     if !unknown.is_empty() {
       return Err(StoreError::new(format!(
         "run {} acknowledges unknown input id(s) {:?}: not events of session {} and not its registered batch",
@@ -1084,14 +1078,10 @@ impl Store {
       )));
     }
     let mut foreign = HashSet::new();
-    for event in events {
-      let event = event.as_ref();
-      if event.get("type").and_then(CompactValue::as_str) != Some(event_types::RUN_FINISHED) {
-        continue;
-      }
+    for event in self.chat_facts_of_types_sync(&run.session_id, &[event_types::RUN_FINISHED])? {
       if event.get(event_types::RUN_ID).and_then(CompactValue::as_str).is_none_or(|other_run_id| other_run_id != run.id)
       {
-        foreign.extend(event_input_ids(event));
+        foreign.extend(event_input_ids(&event));
       }
     }
     for other in self.list_run_records_sync(&run.session_id)? {
@@ -1332,7 +1322,7 @@ fn finish_facts<'a, T: AsRef<ChatEvent>>(
   })
 }
 
-fn event_input_ids(event: &ChatEvent) -> Vec<String> {
+pub(crate) fn event_input_ids(event: &ChatEvent) -> Vec<String> {
   event
     .get(event_types::INPUT_EVENT_IDS)
     .and_then(CompactValue::as_array)

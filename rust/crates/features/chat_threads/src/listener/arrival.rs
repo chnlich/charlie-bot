@@ -12,7 +12,7 @@ use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::{ChatEvent, CompactValue, control_events};
+use charliebot_store::{ChatEvent, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::ListenerPlace;
@@ -360,12 +360,7 @@ pub async fn land(
       let role = sender_role(features, platform, message)?;
       let event = arrival_event(adapter.as_ref(), origin, target, message, sender, role, mention);
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-      let held = features
-        .store
-        .load_all_facts_view_sync(&target.session_id)?
-        .iter()
-        .any(|held| held.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()));
-      if held {
+      if features.store.stored_event_sync(&target.session_id, &event_id)?.is_some() {
         None
       } else {
         Some(features.store.append_chat_event(&target.session_id, event).await?)

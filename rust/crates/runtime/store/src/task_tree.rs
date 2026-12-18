@@ -168,7 +168,9 @@ impl NodeState {
   /// asks it, so a settled run never walks the history.
   fn withheld_reason(&self, run_id: &str) -> bool {
     match (self.facts.task.as_ref(), self.malformed_task_events.as_deref()) {
-      (Ok(task), None) => has_withheld_reason(task.events_by_id.values().map(|event| event.as_ref()), run_id),
+      (Ok(task), None) => {
+        has_withheld_reason(task.events_by_id.events_naming(run_id).iter().map(|event| event.as_ref()), run_id)
+      }
       (Err(_), Some(events)) => has_withheld_reason(events.iter().map(|event| event.as_ref()), run_id),
       (Err(_), None) => unreachable!("an invalid task fold retains the source events for Run display-state reads"),
       (Ok(_), Some(_)) => unreachable!("valid task facts do not retain a fallback event view"),
@@ -571,24 +573,15 @@ impl Store {
     if let Some(cached) = cached.as_ref().filter(|cached| cached.covered == live.len()) {
       return Ok(Some(Arc::clone(&cached.facts)));
     }
-    let mut facts = if let Some(cached) = &cached {
+    let (covered, mut facts) = if let Some(cached) = &cached {
       if cached.covered > live.len() {
         return Err(StoreError::new("run facts memo covers more events than the current history"));
       }
-      cached.facts.as_ref().clone()
+      (cached.covered, cached.facts.as_ref().clone())
     } else {
-      let mut facts = RunFacts::default();
-      if archived > 0 {
-        let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)? else {
-          return Ok(None);
-        };
-        if !observe_run_facts(&mut facts, &archive, should_stop)? {
-          return Ok(None);
-        }
-      }
-      facts
+      let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else { return Ok(None) };
+      (start.covered, start.runs)
     };
-    let covered = cached.as_ref().map_or(0, |cached| cached.covered);
     if !observe_run_facts(&mut facts, &live[covered..], should_stop)? {
       return Ok(None);
     }
@@ -671,25 +664,18 @@ impl Store {
         entry
       }
       _ => {
-        let mut facts = NodeFacts::default();
-        let mut runs = RunFacts::default();
-        if archived > 0 {
-          let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)? else {
-            return Ok(None);
-          };
-          if !fold_node_facts_from(session_id, &mut facts, &archive, 0, should_stop, Some(&mut runs))? {
-            return Ok(None);
-          }
-          self.history_work.folded_events.fetch_add(archive.len() as u64, Ordering::Relaxed);
+        let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else { return Ok(None) };
+        if start.covered == 0 {
+          self.history_work.full_folds.fetch_add(1, Ordering::Relaxed);
+          self.history_work.folded_events.fetch_add(archived as u64, Ordering::Relaxed);
         }
-        folded_runs = Some(runs);
-        self.history_work.full_folds.fetch_add(1, Ordering::Relaxed);
+        folded_runs = Some(start.runs);
         CachedNodeFacts {
-          key: NodeFactsKey::Cached { generation, covered: 0 },
+          key: NodeFactsKey::Cached { generation, covered: start.covered },
           list_identity: Arc::clone(&list_identity),
           archived,
-          covered: 0,
-          facts: Arc::new(facts),
+          covered: start.covered,
+          facts: Arc::new(start.facts),
         }
       }
     };
@@ -731,19 +717,13 @@ impl Store {
           return Ok(None);
         }
       } else {
-        let mut facts = RunFacts::default();
-        if archived > 0 {
-          let Some(archive) = self.load_archive_range_until(session_id, 0, archived, should_stop)? else {
-            return Ok(None);
-          };
-          if !observe_run_facts(&mut facts, &archive, should_stop)? {
-            return Ok(None);
-          }
-        }
-        if !observe_run_facts(&mut facts, live.as_slice(), should_stop)? {
+        let Some(mut start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else {
+          return Ok(None);
+        };
+        if !observe_run_facts(&mut start.runs, &live[start.covered..], should_stop)? {
           return Ok(None);
         }
-        runs = Some((live.len(), facts));
+        runs = Some((live.len(), start.runs));
       }
       if let Some((covered, facts)) = runs {
         self.run_facts_memo.lock().expect("run facts memo mutex is not poisoned").insert(CachedRunFacts {
@@ -3179,7 +3159,7 @@ fn imported_pending_input_ids(event: &ChatEvent) -> StoreResult<Vec<&str>> {
 
 /// Fold `events`, which start at absolute history position `offset`, into the node's facts. A task fold error stays:
 /// the rejected fact remains in the history for as long as the memo covers it.
-fn fold_node_facts_from(
+pub(crate) fn fold_node_facts_from(
   session_id: &str,
   facts: &mut NodeFacts,
   events: &[SharedChatEvent],

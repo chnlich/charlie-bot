@@ -579,8 +579,7 @@ impl TaskCompletion {
       return Err(StoreError::forbidden("only a manager can archive another task"));
     }
     let inside_subtree = {
-      let _guard = self.store().control_lock().await;
-      self.store().invalidate_tree_index();
+      let _guard = self.store().control_lock_after_tree_rebuild()?.await;
       self.store().task_below_caller(&claims.session_id, session_id)?
     };
     if !inside_subtree && !non_child {
@@ -630,8 +629,7 @@ impl TaskCompletion {
     let ttl_minutes = session_archive::ttl_minutes_for(&self.features, *authority == ArchiveAuthority::Ttl)?;
     let store = self.store();
     let (mut subtree, mut parent_id) = {
-      let _guard = store.control_lock().await;
-      store.invalidate_tree_index();
+      let _guard = store.control_lock_after_tree_rebuild()?.await;
       let meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
         return Ok(Vec::new());
@@ -663,9 +661,8 @@ impl TaskCompletion {
     let mut report = ChatEvent::Null;
     let mut report_created = false;
     {
-      let guard = store.control_lock().await;
+      let guard = store.control_lock_after_tree_rebuild()?.await;
       session_archive::checkpoint_locked(session_archive::point::ARCHIVE_IN_COMMIT, session_id, &guard).await;
-      store.invalidate_tree_index();
       let target_meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
         return Ok(Vec::new());
@@ -1547,24 +1544,18 @@ impl TaskCompletion {
     let mut announcements = Vec::new();
     let root_first = chain.into_iter().rev();
     for node_id in root_first {
-      let history = self.store().load_all_facts_view_sync(&node_id)?;
+      // The newest lifecycle fact says whether this request already reopened the node; the newest close is the one that
+      // the reopen answers. The walk stops at that close, so it does not read the archives of a long history.
       let mut latest_lifecycle = None;
-      let mut last_close = None;
-      let newest_first = history.iter().rev();
-      for event in newest_first {
-        let event_type = event.get("type").and_then(CompactValue::as_str);
-        if latest_lifecycle.is_none()
-          && matches!(event_type, Some(event_types::TASK_CLOSED | event_types::TASK_REOPENED))
-        {
-          latest_lifecycle = Some(event);
-        }
-        if last_close.is_none() && event_type == Some(event_types::TASK_CLOSED) {
-          last_close = Some(event);
-        }
-        if latest_lifecycle.is_some() && last_close.is_some() {
-          break;
-        }
-      }
+      let last_close = self.store().newest_chat_fact_sync(
+        &node_id,
+        &[event_types::TASK_CLOSED, event_types::TASK_REOPENED],
+        |event| {
+          let closed = event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED);
+          latest_lifecycle.get_or_insert_with(|| event.clone());
+          closed.then_some(event)
+        },
+      )?;
       if latest_lifecycle.is_some_and(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_REOPENED)
           && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
@@ -1572,7 +1563,7 @@ impl TaskCompletion {
         restored.push(node_id);
         continue;
       }
-      let close_id = last_close.and_then(|event| event.get("id")).and_then(CompactValue::as_str);
+      let close_id = last_close.as_ref().and_then(|event| event.get("id")).and_then(CompactValue::as_str);
       let event_scope = close_id.map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
       let event = control_events::build_control_event(
         event_types::TASK_REOPENED,
@@ -1678,19 +1669,18 @@ impl TaskCompletion {
 
   fn replay_input_ack(&self, session_id: &str, request_id: &str) -> StoreResult<Option<Value>> {
     let event_id = control_events::stable_input_ack_event_id(session_id, request_id);
-    for event in self.store().load_all_facts(session_id)? {
-      if event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_INPUT_ACKNOWLEDGED)
-        && event.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str())
-      {
-        return Ok(Some(json!({
-          "session_id": session_id,
-          "acknowledged_event_id": event_id,
-          (event_types::INPUT_IDS): event.get(event_types::INPUT_IDS).map(CompactValue::to_value).unwrap_or(Value::Null),
-          "already_acknowledged": [],
-        })));
-      }
-    }
-    Ok(None)
+    let stored = self
+      .store()
+      .stored_event_sync(session_id, &event_id)?
+      .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_INPUT_ACKNOWLEDGED));
+    Ok(stored.map(|event| {
+      json!({
+        "session_id": session_id,
+        "acknowledged_event_id": event_id,
+        (event_types::INPUT_IDS): event.get(event_types::INPUT_IDS).map(CompactValue::to_value).unwrap_or(Value::Null),
+        "already_acknowledged": [],
+      })
+    }))
   }
 
   /// Close an ended sequence's worker child and report the sequence outcome.

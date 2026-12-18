@@ -1,4 +1,5 @@
-//! The checked append that feeds a session's live aggregator, and the catch-up that publishes a built aggregator.
+//! The appends that feed a session's live aggregator without waiting for a cold build, and the catch-up that publishes a
+//! built aggregator.
 //!
 //! A build reads the log, feeds the events it read, and then publishes its aggregator under the session's event lock
 //! after it feeds the events appended since its read. An append holds the same lock from its write to its announce. So
@@ -6,12 +7,15 @@
 
 use std::sync::Arc;
 
+use charliebot_core::event_types;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::aggregator::MessageAggregator;
+use crate::aggregator_hold;
 use crate::event_types::ChatEvent;
 use crate::history_version::ChatHistoryVersion;
+use crate::lock::lock;
 use crate::{Store, StoreError, StoreResult};
 
 /// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator.
@@ -41,7 +45,40 @@ where
   Ok(Some(event))
 }
 
-/// Build the session's aggregator in the background. The build is not awaited: the caller's reply is already appended.
+/// Announce `event`, which the caller appended under the control lock. `live_epoch` is the answer that
+/// [`Store::live_aggregator_epoch`] gave before the append.
+///
+/// With a live aggregator, the aggregator feeds the event. Without one, the caller does not wait for a cold build,
+/// which reads the whole live log: the event's own frames go to the session's subscribers, and a build starts in the
+/// background. The build reads the event from the log, so a subscriber can receive its message twice, and the page
+/// keeps the first one of each message id.
+pub async fn announce_without_cold_build(
+  store: &Arc<Store>,
+  session_id: &str,
+  event: &ChatEvent,
+  live_epoch: Option<u64>,
+) -> StoreResult<()> {
+  if let Some(epoch) = live_epoch {
+    return store.announce_appended_event(session_id, event, epoch).await;
+  }
+  let _event_guard = store.event_lock(session_id).await;
+  let mut event = event.clone();
+  store.stamp_event_index(session_id, &mut event)?;
+  if let Some(aggregator) = store.live_aggregator(session_id)
+    && !store.build_fed(session_id, &event).await?
+  {
+    return store.feed_and_broadcast(session_id, &event, &aggregator).await;
+  }
+  let index = event[event_types::EVENT_INDEX].as_u64().expect("the event is stamped with its index") as usize;
+  let deltas = store.new_message_aggregator(0, true).feed_at_absolute(&event, index)?;
+  store.broadcast_deltas(session_id, &event.to_value(), index, deltas).await?;
+  if store.live_aggregator(session_id).is_none() && !aggregator_hold::builds_held() {
+    spawn_build(Arc::clone(store), session_id);
+  }
+  Ok(())
+}
+
+/// Build the session's aggregator in the background. The build is not awaited: the caller's event is already appended.
 fn spawn_build(store: Arc<Store>, session_id: &str) {
   let session_id = session_id.to_string();
   tokio::spawn(async move {
@@ -52,6 +89,22 @@ fn spawn_build(store: Arc<Store>, session_id: &str) {
 }
 
 impl Store {
+  /// The epoch of the session's live aggregator, or `None` without one. A caller reads it before an append, for
+  /// [`announce_without_cold_build`].
+  pub fn live_aggregator_epoch(&self, session_id: &str) -> Option<u64> {
+    let epoch = self.epoch(session_id);
+    self.live_aggregator(session_id).map(|_| epoch)
+  }
+
+  /// Whether the build that published the session's live aggregator fed `event`: the event's place in the live log is
+  /// below the events that the build had fed at its publish. The caller holds the event lock.
+  async fn build_fed(&self, session_id: &str, event: &ChatEvent) -> StoreResult<bool> {
+    let events = self.load_chat_events_shared_async(session_id).await?;
+    let position = events.iter().rposition(|stored| stored.get("id") == event.get("id"));
+    let fed = lock(&self.session_events.build_fed_events, "build fed events mutex").get(session_id).copied();
+    Ok(position.zip(fed).is_some_and(|(position, fed)| position < fed))
+  }
+
   /// Feed the log's events from position `loaded` on into `aggregator`, then publish it as the session's live aggregator.
   ///
   /// Returns `None` when the epoch moved during the build, so the caller starts the build again.
@@ -78,6 +131,7 @@ impl Store {
       self.broadcast_deltas(session_id, &event, index, deltas).await?;
     }
     let aggregator = Arc::new(Mutex::new(aggregator));
+    lock(&self.session_events.build_fed_events, "build fed events mutex").insert(session_id.to_string(), events.len());
     self
       .session_events
       .aggregators
@@ -96,9 +150,10 @@ mod tests {
 
   use serde_json::json;
 
-  use super::append_and_announce_if_history_unchanged;
+  use super::{announce_without_cold_build, append_and_announce_if_history_unchanged};
   use crate::hooks::{EventRenderer, RuntimeEventHooks};
   use crate::store::test_support::make_test_store_with_runtime;
+  use crate::streaming::session_channel;
   use crate::{Store, StoreResult};
 
   /// Renderers for two test event types. A `gate_event` holds the first aggregator feed that reaches it until the test
@@ -212,5 +267,38 @@ mod tests {
 
     append_counted(&gated.store).await;
     assert_eq!(gated.counted.load(Ordering::SeqCst), 2, "the live feed takes the append after the publish once");
+  }
+
+  /// A send to a session without an aggregator is announced while the cold build still reads the log, and its message
+  /// reaches the subscriber.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn an_announce_without_an_aggregator_does_not_wait_for_the_cold_build() {
+    let gated = gated_store().await;
+    let store = &gated.store;
+    let mut subscriber = store.subscribe(&session_channel("cold"));
+    assert_eq!(store.live_aggregator_epoch("cold"), None);
+    let event = store.append_chat_event("cold", json!({"type": "user", "content": "sent words"})).await.unwrap();
+
+    announce_without_cold_build(store, "cold", &event, None).await.unwrap();
+    gated.reached.recv_timeout(Duration::from_secs(10)).expect("the announce starts the cold build");
+    assert!(store.live_aggregator("cold").is_none(), "the build is held, so the announce did not wait for it");
+    let frame = subscriber.recv().await.unwrap();
+    assert!(frame.contains("sent words"), "{frame}");
+    gated.release.send(()).unwrap();
+  }
+
+  /// A build can read a send's event from the log between its append and its announce. The announce tells that event
+  /// from one that the build did not read, so it feeds the aggregator each event once.
+  #[tokio::test]
+  async fn a_published_build_names_the_events_it_fed() {
+    let gated = gated_store().await;
+    let store = &gated.store;
+    gated.release.send(()).unwrap();
+    let append = async || store.append_chat_event("cold", json!({"type": "counted_event"})).await.unwrap();
+    let read_by_build = append().await;
+    store.prime_aggregator("cold").await.unwrap();
+    let after_build = append().await;
+    assert!(store.build_fed("cold", &read_by_build).await.unwrap());
+    assert!(!store.build_fed("cold", &after_build).await.unwrap());
   }
 }

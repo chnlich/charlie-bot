@@ -11,6 +11,7 @@ use crate::aggregator::MessageAggregator;
 use crate::aggregator_hold;
 use crate::chat_event_type::UnnamedPass;
 use crate::event_types::ChatEvent;
+use crate::lock::lock;
 use crate::projection::MessageProjection;
 use crate::streaming::{self, SocketHandle, Subscription};
 use crate::{Store, StoreError, StoreResult};
@@ -42,6 +43,13 @@ impl Store {
       self.get_or_init_aggregator(session_id).await?;
     }
     Ok(self.epoch(session_id))
+  }
+
+  /// Load the session's live events into the event cache before a caller takes the control lock. With a cold cache,
+  /// the node-state read under that lock parses the archive checkpoint again on every send.
+  pub async fn prime_event_cache(&self, session_id: &str) -> StoreResult<()> {
+    self.load_chat_events_shared_async(session_id).await?;
+    Ok(())
   }
 
   /// Announce an event that was appended before this call.
@@ -175,6 +183,7 @@ impl Store {
   pub fn drop_session_runtime_state(&self, session_id: &str) {
     self.clear_chat_events_cache(session_id);
     self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").remove(session_id);
+    lock(&self.session_events.build_fed_events, "build fed events mutex").remove(session_id);
     self.session_events.init_locks.lock().expect("aggregator lock map mutex is not poisoned").remove(session_id);
     self.session_events.event_locks.lock().expect("event lock map mutex is not poisoned").remove(session_id);
     let mut epochs = self.session_events.epochs.lock().expect("aggregator epoch mutex is not poisoned");

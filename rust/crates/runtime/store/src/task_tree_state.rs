@@ -159,6 +159,27 @@ impl PrefixIndex {
     None
   }
 
+  /// The indexed events whose stored line contains `text`, in history order. Only the matching lines are parsed.
+  fn events_containing(&self, text: &str) -> Vec<SharedChatEvent> {
+    let lines = &self.bytes[self.lines_start..self.lines_end];
+    let finder = memchr::memmem::Finder::new(text);
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = finder.find(&lines[from..]).map(|at| from + at) {
+      let start = memchr::memrchr(b'\n', &lines[..at]).map_or(0, |newline| newline + 1);
+      let end = memchr::memchr(b'\n', &lines[at..]).map_or(lines.len(), |newline| at + newline);
+      if let Some(event) = (self.decode)(&lines[start..end], &ParseKeys::default())
+        && let Some(id) = event.get("id").and_then(CompactValue::as_str)
+        // The index holds the first event of each id, so a later line that repeats the id is not an indexed event.
+        && self.find_with_offset(id).is_some_and(|(offset, _)| offset == start)
+      {
+        found.push(Arc::new(event));
+      }
+      from = end;
+    }
+    found
+  }
+
   /// The byte offset of one table entry's line in the checkpoint's ordered lines.
   fn line_offset(&self, entry: usize) -> usize {
     let at = self.table_start + entry * ENTRY_BYTES;
@@ -236,6 +257,16 @@ impl EventIdIndex {
       return Some(found);
     }
     self.tail_event(id).map(|(_, event)| Arc::clone(event))
+  }
+
+  /// The indexed events that can hold the string `text`, in history order: every event with it, and possibly others.
+  /// A checkpoint's prefix parses only the lines that contain it. A text that JSON would write escaped takes every event.
+  pub(crate) fn events_naming(&self, text: &str) -> Vec<SharedChatEvent> {
+    let written_raw = text.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\' | b'/'));
+    match self.prefix.as_ref().filter(|_| written_raw && !text.is_empty()) {
+      Some(prefix) => prefix.events_containing(text).into_iter().chain(self.ordered.iter().cloned()).collect(),
+      None => self.values().cloned().collect(),
+    }
   }
 
   pub fn iter(&self) -> impl Iterator<Item = (&str, &SharedChatEvent)> {

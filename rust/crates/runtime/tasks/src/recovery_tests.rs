@@ -1219,6 +1219,7 @@ async fn node_pass_history_work(
     node_state_folded_events: after.node_state_folded_events - before.node_state_folded_events,
     run_event_bytes_read: after.run_event_bytes_read - before.run_event_bytes_read,
     stored_events_parsed: after.stored_events_parsed - before.stored_events_parsed,
+    checkpoint_parses: after.checkpoint_parses - before.checkpoint_parses,
   }
 }
 

@@ -194,6 +194,8 @@ pub struct HistoryWork {
   /// Stored events parsed by a bounded walk of a session's history: `stored_walk` parses each line that names its
   /// needle, and the id lookup (`chat_events_by_ids_sync`) counts each event it returns for a requested id.
   pub stored_events_parsed: u64,
+  /// Fact checkpoint files parsed for a node-state or run-facts read.
+  pub checkpoint_parses: u64,
 }
 
 #[derive(Default)]
@@ -208,6 +210,7 @@ pub(crate) struct HistoryWorkCounters {
   pub(crate) node_state_folded_events: AtomicU64,
   pub(crate) run_event_bytes_read: AtomicU64,
   pub(crate) stored_events_parsed: AtomicU64,
+  pub(crate) checkpoint_parses: AtomicU64,
 }
 
 /// The sessions directory's entry names at the root signature that produced them (`_dir_names_memo`).
@@ -231,6 +234,8 @@ const PROJECTION_LRU_LIMIT: usize = 64;
 /// Per-session aggregator and message-projection state.
 pub(crate) struct SessionEventState {
   pub(crate) aggregators: StdMutex<HashMap<String, Arc<Mutex<MessageAggregator>>>>,
+  /// The live events that each session's last aggregator build had fed when it published.
+  pub(crate) build_fed_events: StdMutex<HashMap<String, usize>>,
   pub(crate) init_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) event_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) epochs: StdMutex<HashMap<String, u64>>,
@@ -241,6 +246,7 @@ impl Default for SessionEventState {
   fn default() -> Self {
     Self {
       aggregators: StdMutex::new(HashMap::new()),
+      build_fed_events: StdMutex::new(HashMap::new()),
       init_locks: StdMutex::new(HashMap::new()),
       event_locks: StdMutex::new(HashMap::new()),
       epochs: StdMutex::new(HashMap::new()),
@@ -1362,9 +1368,16 @@ impl Store {
     Ok(Some(meta))
   }
 
-  /// Acquire the process-wide, non-reentrant task-tree control lock.
-  pub async fn control_lock(&self) -> ControlGuard {
-    self.control.lock().await
+  /// Acquire the process-wide, non-reentrant task-tree control lock. Every session shares it, so a holder that reads a
+  /// long history holds every session's writes for that read.
+  #[track_caller]
+  pub fn control_lock(&self) -> impl Future<Output = ControlGuard> + Send + use<> {
+    self.control.lock()
+  }
+
+  /// The source position that holds the control lock now, which a caller about to wait for the lock logs.
+  pub fn control_lock_holder(&self) -> Option<String> {
+    self.control.holder()
   }
 
   /// Check that `guard` proves ownership of this store's control lock.

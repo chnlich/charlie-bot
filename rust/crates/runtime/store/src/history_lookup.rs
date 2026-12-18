@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
+use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::event_state::TYPE_HEAD_PROOF_BYTES;
 use crate::event_types::{ChatEvent, FileIdentity};
@@ -41,6 +42,44 @@ impl Store {
     let facts = self.node_facts(session_id)?;
     let task = facts.task()?;
     Ok(task.events_by_id.events_in_history_order(&wanted).into_iter().map(|event| event.as_ref().clone()).collect())
+  }
+
+  /// The first event with `event_id` in the session's archived and live history, through the task facts' event-id
+  /// index.
+  ///
+  /// A writer asks this under the control lock to find the event that an earlier try of its request stored. Every
+  /// session shares that lock, so the answer must not read the archives. Only a match whose content the index does not
+  /// keep, and a history whose task facts do not fold, scan the files.
+  pub fn stored_event_sync(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>> {
+    let facts = self.node_facts(session_id)?;
+    match facts.task() {
+      Ok(task) => match task.events_by_id.find_event(event_id) {
+        None => Ok(None),
+        Some(event) if is_id_and_type(&event) => self.find_event_by_id(session_id, event_id),
+        Some(event) => Ok(Some(event.as_ref().clone())),
+      },
+      Err(error) => {
+        tracing::warn!(
+          target: STORE_LOG_TARGET,
+          session_id,
+          %error,
+          "event id lookup scans the stored events because task facts could not be folded"
+        );
+        self.find_event_by_id(session_id, event_id)
+      }
+    }
+  }
+
+  /// Visit the session's events of the given types, newest first, and return the first value that `visit` returns. The
+  /// walk reads back from the end of the live log, so a recent fact costs only the bytes after it.
+  pub fn newest_chat_fact_sync<T>(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    visit: impl FnMut(ChatEvent) -> Option<T>,
+  ) -> StoreResult<Option<T>> {
+    let live_end = FileIdentity::read(&self.chat_events_path(session_id))?.map_or(0, |identity| identity.size());
+    Ok(self.visit_chat_facts_from_end(session_id, types, live_end, visit)?.0)
   }
 
   /// The live-log and archive metadata that name this history snapshot.
@@ -366,6 +405,12 @@ fn chronological(scan: FileMatches) -> Vec<(usize, ChatEvent)> {
   let mut matches = scan.matches;
   matches.sort_by_key(|(line, _)| *line);
   matches
+}
+
+/// Whether the event holds only `id` and `type`, the form in which the index keeps a chat-content event
+/// (`fact_scan`).
+fn is_id_and_type(event: &ChatEvent) -> bool {
+  matches!(event, ChatEvent::Object(entries) if entries.len() == 2) && event.get("type").is_some()
 }
 
 fn event_id(event: &ChatEvent) -> Option<&str> {

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::{CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
+use super::{ArchiveAuthority, CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
@@ -213,8 +213,32 @@ async fn an_archive_close_check_reads_no_log_when_the_log_grows() {
   assert_eq!(after.event_history_views - before.event_history_views, 0, "the close check builds no history view");
 }
 
+/// The index build walks every session of the home, and a send to any session waits for the control lock. So an archive
+/// builds its index while another task still holds the lock.
 #[tokio::test]
-async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies() {
+async fn an_archive_builds_the_tree_index_before_it_takes_the_control_lock() {
+  let home = tempfile::tempdir().unwrap();
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let store = &tasks.features.store;
+  let task = test_fixtures::manager_session(&tasks.features, "archive-index", "fable", None, "claude-archive").await;
+  let completion = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&tasks.features)).0;
+  let held = store.control_lock().await;
+  let builds = store.task_tree_index_build_count();
+
+  let mut archive =
+    Box::pin(completion.archive_subtree(&task.id, Some("archive"), "done", &[], &[], &ArchiveAuthority::Operator));
+  assert!(futures_util::poll!(archive.as_mut()).is_pending(), "the archive waits for the lock");
+  assert_eq!(store.task_tree_index_build_count() - builds, 1, "the index is built during the wait");
+
+  drop(held);
+  assert_eq!(archive.await.unwrap(), std::slice::from_ref(&task.id));
+}
+
+#[tokio::test]
+async fn restore_chain_loads_no_history_of_a_closed_node() {
   let home = tempfile::tempdir().unwrap();
   let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
     &home.path().join("home"),
@@ -270,9 +294,8 @@ async fn restore_chain_loads_each_closed_node_history_once_without_owned_copies(
 
   let after = features.store.history_work();
   assert_eq!(restored, [parent.id.clone(), child.id.clone()]);
-  assert_eq!(after.file_reads - before.file_reads, 2, "one history read for each node in the closed chain");
-  assert_eq!(after.event_history_views - before.event_history_views, 2);
-  assert_eq!(after.owned_event_clones - before.owned_event_clones, 0, "the restore scan borrows the shared history");
+  assert_eq!(after.event_history_views - before.event_history_views, 0, "the restore reads back to the newest close");
+  assert_eq!(after.owned_event_clones - before.owned_event_clones, 0);
 }
 
 #[tokio::test]

@@ -4,11 +4,15 @@
 //! names a sender. A message sent `no_wake` is queued through `dispatch::deferred_delivery` and starts no turn. A
 //! message from a running manager reopens an archived manager below it (`dispatch::archived_relay`); a `no_wake` message
 //! reopens nothing.
+//!
+//! The log line of a message names the milliseconds of each step (`charliebot_core::step_laps`). The step `lock` is the
+//! wait for the control lock that every session shares, with the source position that held the lock when the wait began.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use charliebot_core::event_types;
+use charliebot_core::step_laps::{lap, time_steps};
 use charliebot_store::StoreResult;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,13 +51,15 @@ pub async fn queue_no_wake(
   let (target, content) = (&request.target_session_id, &request.content);
   deferred_delivery::mark_deferred(&mut fields)?;
   let admit_started = Instant::now();
-  dispatch.admit_session_message(target, content, sender_id, fields).await?;
+  let (admitted, admit_steps) = time_steps(dispatch.admit_session_message(target, content, sender_id, fields)).await;
+  admitted?;
   tracing::info!(
     target: "charliebot_tasks",
     session = %sender_id,
     target_session = %target,
     content_chars = content.chars().count(),
     admit_ms = elapsed_ms(admit_started),
+    %admit_steps,
     "session_message_queued_no_wake"
   );
   Ok(json!({ "status": "queued" }))
@@ -73,18 +79,28 @@ pub async fn deliver(
     }
     let target = &request.target_session_id;
     let admit_started = Instant::now();
-    dispatch.admit_session_message(target, &request.content, &sender_id, fields).await?;
+    let (admitted, admit_steps) =
+      time_steps(dispatch.admit_session_message(target, &request.content, &sender_id, fields)).await;
+    admitted?;
     let admit_ms = elapsed_ms(admit_started);
     session_archive::checkpoint(point::SESSION_MESSAGE_ADMITTED, target).await;
     let dispatch_started = Instant::now();
-    dispatch.dispatch_pending(target).await?;
+    let (dispatched, dispatch_steps) = time_steps(async {
+      let dispatched = dispatch.dispatch_pending(target).await;
+      lap("remaining");
+      dispatched
+    })
+    .await;
+    dispatched?;
     tracing::info!(
       target: "charliebot_tasks",
       session = %sender_id,
       target_session = %target,
       content_chars = request.content.chars().count(),
       admit_ms,
+      %admit_steps,
       dispatch_ms = elapsed_ms(dispatch_started),
+      %dispatch_steps,
       "session_message_dispatched"
     );
     Ok(json!({ "status": "accepted" }))

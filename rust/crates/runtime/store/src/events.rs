@@ -149,7 +149,8 @@ impl Store {
     Ok(Some((cached.generation, Arc::clone(&cached.identity), events)))
   }
 
-  /// The cached live events, or the log file's identity while the cache is cold. A cold cache stays cold.
+  /// The cached live events, or the log file's identity while the cache is cold. This read does not fill the cache, so
+  /// a cold cache stays cold after it.
   ///
   /// The identity is read under the session lock that every append holds, so it names a file that holds every event
   /// appended before the read.
@@ -220,6 +221,7 @@ impl Store {
       node_state_folded_events: self.history_work.node_state_folded_events.load(Ordering::Relaxed),
       run_event_bytes_read: self.history_work.run_event_bytes_read.load(Ordering::Relaxed),
       stored_events_parsed: self.history_work.stored_events_parsed.load(Ordering::Relaxed),
+      checkpoint_parses: self.history_work.checkpoint_parses.load(Ordering::Relaxed),
     }
   }
 

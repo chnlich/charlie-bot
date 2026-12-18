@@ -4,18 +4,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use charliebot_core::event_types;
+use charliebot_core::step_laps::{lap, lap_with};
 use charliebot_core::text_repr::{field_text, is_truthy, truthy_field_text};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{SequenceCompletion, SequenceDispatch};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER, REPORT_TO_FIELD};
+use charliebot_store::live_append;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text};
 use charliebot_store::session_fork::CloseReportRedelivery;
 use charliebot_store::{
-  ChatEvent, ControlGuard, NodeFacts, SharedChatEvent, Store, StoreError, StoreHookFuture, StoreResult,
-  StructuralBlockers,
+  ChatEvent, ControlGuard, SharedChatEvent, Store, StoreError, StoreHookFuture, StoreResult, StructuralBlockers,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -25,6 +26,8 @@ use crate::offer_deferral::DeferredOffers;
 use crate::turn_merge;
 
 mod admission;
+#[cfg(test)]
+mod admit_cost_tests;
 mod archived_relay;
 mod closed_ancestor;
 pub mod deferred_delivery;
@@ -164,23 +167,28 @@ impl Dispatcher {
       fields.uploaded_files.as_deref(),
     )?;
 
-    let epoch = self.store.prime_aggregator(session_id).await?;
+    // The event cache loads before the lock. Under the lock, a cold cache sends the node-state read to the checkpoint.
+    self.store.prime_event_cache(session_id).await?;
+    let live_epoch = self.store.live_aggregator_epoch(session_id);
     crate::session_archive::checkpoint(crate::session_archive::point::INPUT_BEFORE_ADMISSION, session_id).await;
     let mut restore_announcements = Vec::new();
     let event = {
+      let lock_holder = self.store.control_lock_holder();
       let guard = self.store.control_lock().await;
+      lap_with("lock", lock_holder);
       let meta = self.store.load_task_meta(session_id).await?;
       let state = self.store.node_state(session_id)?;
       let task_state = state.task_state()?;
       let reopen = self.reopen_for_input(session_id, task_state, event_type, relay_from, &fields.extra_fields).await?;
       self.authorize_agent_message(&meta, event_type, fields.from_session.as_deref())?;
+      lap("state");
       let mut event_id = fields.input_id.clone();
       if let Some(request_id) = fields.request_id.as_deref() {
         let stable_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
-        let events = self.store.load_all_facts_view_sync(session_id)?;
+        let stored = self.store.stored_event_sync(session_id, &stable_id)?;
         let extra_fields = Value::Object(fields.extra_fields.clone());
         if let Some(existing) = charliebot_store::control_events::replay_request_event(
-          events.iter(),
+          stored.iter(),
           &stable_id,
           request_id,
           event_type,
@@ -190,14 +198,12 @@ impl Dispatcher {
           return Ok(existing.into());
         }
         event_id = Some(stable_id);
-      } else if let Some(input_id) = fields.input_id.as_deref() {
-        let events = self.store.load_all_facts_view_sync(session_id)?;
-        if let Some(existing) =
-          events.iter().find(|event| event.get("id").and_then(CompactValue::as_str) == Some(input_id))
-        {
-          return Ok(existing.clone());
-        }
+      } else if let Some(input_id) = fields.input_id.as_deref()
+        && let Some(existing) = self.store.stored_event_sync(session_id, input_id)?
+      {
+        return Ok(existing);
       }
+      lap("replay");
       // A user message reopens an archived chain (`restore_chain_locked`). A worker that finished on its own (completed
       // or cancelled) is not reopened: it is refused after the replay lookups, so a retry of an admitted message still
       // returns its event, and before the restore, so no input is queued.
@@ -240,6 +246,7 @@ impl Dispatcher {
         let (_restored, announcements) =
           self.sequence_completion.restore_chain_locked(&guard, session_id, request_id, reopen_actor, reason).await?;
         restore_announcements = announcements;
+        lap("reopen");
       }
       // A real user message is the one input that reorders the sidebar. It lifts only the node it was sent to, to
       // the event's time, and never backward. Rows order by updated_at, so that node moves to the front of its
@@ -251,11 +258,13 @@ impl Dispatcher {
       }
       self.store.append_control_fact(&guard, session_id, event).await?
     };
+    lap("append");
     on_admitted();
     for (node_id, reopened, reopen_epoch) in restore_announcements {
       self.store.announce_appended_event(&node_id, &reopened, reopen_epoch).await?;
     }
-    self.store.announce_appended_event(session_id, &event, epoch).await?;
+    live_append::announce_without_cold_build(&self.store, session_id, &event, live_epoch).await?;
+    lap("announce");
     Ok(event)
   }
 
@@ -473,6 +482,7 @@ impl Dispatcher {
       }
       queued
     };
+    lap("inputs");
     let executor = self.executor.read().expect("dispatcher executor lock is not poisoned").clone();
     if let Some(run) = queued.first() {
       let Some(executor) = executor else {
@@ -741,7 +751,7 @@ impl Dispatcher {
       source_event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string);
     let report_id =
       charliebot_store::control_events::stable_child_report_id(child_session_id, &source_event_id, recipient);
-    if let Some(existing) = self.delivered_report_history(recipient)?.get(&self.store, &report_id)? {
+    if let Some(existing) = self.store.stored_event_sync(recipient, &report_id)? {
       return Ok((existing, false));
     }
     let report = charliebot_store::control_events::build_control_event(
@@ -838,31 +848,9 @@ impl Dispatcher {
     )
   }
 
-  /// One recipient's answer to whether its history holds one report event id.
-  ///
-  /// The folded id index covers the same archived and live events as the history view, and the node's fold is shared
-  /// with the rest of the boot pass. A checked id therefore costs a hash lookup instead of a walk over the recipient's
-  /// whole history. If task facts cannot be folded, the check scans the recipient's log and parses only the matching lines.
-  fn delivered_report_history(&self, recipient: &str) -> StoreResult<DeliveredReportHistory> {
-    let facts = self.store.node_facts(recipient)?;
-    match facts.task() {
-      Ok(_) => Ok(DeliveredReportHistory::Indexed(facts)),
-      Err(error) => {
-        tracing::warn!(
-          target: "charliebot_tasks",
-          recipient,
-          %error,
-          "child report id lookup uses stored events because task facts could not be folded"
-        );
-        Ok(DeliveredReportHistory::Stored(recipient.to_string()))
-      }
-    }
-  }
-
   fn undelivered_close_recipients(&self, session_id: &str) -> StoreResult<Vec<(SharedChatEvent, String)>> {
     let close_events = self.store.node_facts(session_id)?.task()?.close_events.clone();
     let mut undelivered = Vec::new();
-    let mut recipient_events: HashMap<String, DeliveredReportHistory> = HashMap::new();
     for close in close_events {
       let close_value = close.to_value();
       let recipient = close_value.get(REPORT_TO_FIELD);
@@ -873,40 +861,11 @@ impl Dispatcher {
       let source_event_id = field_text(close_value.get("id"));
       let report_id =
         charliebot_store::control_events::stable_child_report_id(session_id, &source_event_id, &recipient);
-      if !recipient_events.contains_key(&recipient) {
-        let history = self.delivered_report_history(&recipient)?;
-        recipient_events.insert(recipient.clone(), history);
-      }
-      let history = recipient_events.get(&recipient).expect("recipient history is inserted before it is read");
-      if !history.contains(&self.store, &report_id)? {
+      if self.store.stored_event_sync(&recipient, &report_id)?.is_none() {
         undelivered.push((close, recipient));
       }
     }
     Ok(undelivered)
-  }
-}
-
-/// A recipient's history as the delivered-report check reads it.
-enum DeliveredReportHistory {
-  Indexed(Arc<NodeFacts>),
-  Stored(String),
-}
-
-impl DeliveredReportHistory {
-  fn get(&self, store: &Store, event_id: &str) -> StoreResult<Option<ChatEvent>> {
-    match self {
-      DeliveredReportHistory::Indexed(facts) => {
-        Ok(facts.task()?.events_by_id.find_event(event_id).map(|event| event.as_ref().clone()))
-      }
-      DeliveredReportHistory::Stored(session_id) => store.find_event_by_id(session_id, event_id),
-    }
-  }
-
-  fn contains(&self, store: &Store, event_id: &str) -> StoreResult<bool> {
-    match self {
-      DeliveredReportHistory::Indexed(facts) => Ok(facts.task()?.events_by_id.contains_key(event_id)),
-      DeliveredReportHistory::Stored(session_id) => Ok(store.find_event_by_id(session_id, event_id)?.is_some()),
-    }
   }
 }
 
@@ -1301,7 +1260,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn input_replay_search_uses_shared_history_without_owned_copy() {
+  async fn input_replay_search_reads_the_event_index_and_no_history() {
     let (_home, features) = features().await;
     let meta =
       test_fixtures::manager_session(&features, "input-replay-count", "fable", None, "claude-input-replay").await;
@@ -1322,7 +1281,7 @@ mod tests {
     let after = features.store.history_work();
     assert_eq!(replay, existing);
     assert_eq!(after.owned_event_clones - before.owned_event_clones, 0);
-    assert_eq!(after.event_history_views - before.event_history_views, 1);
+    assert_eq!(after.event_history_views - before.event_history_views, 0);
   }
 
   #[tokio::test]

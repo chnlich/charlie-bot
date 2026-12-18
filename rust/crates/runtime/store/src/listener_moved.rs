@@ -11,12 +11,10 @@
 //! The caller holds the store's control guard for the whole transfer, so a message that arrives during a move lands in
 //! one session only.
 
-use std::collections::HashSet;
-
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
-use crate::{ChatEvent, CompactValue, ControlGuard, Store, StoreError, StoreResult};
+use crate::{ChatEvent, ControlGuard, Store, StoreError, StoreResult};
 
 /// The place a release leaves the old session: its platform and key, the label and scope the page shows, why it left
 /// (one of the `event_types::LISTENER_*` kinds that name a departure), and the session that took it with that session's
@@ -61,14 +59,9 @@ pub async fn release_waiting_inputs(
   let mut appended = Vec::with_capacity(inputs.len() + 1);
   appended.push(store.append_chat_event(from_session, record).await?);
   if let Some((to, _)) = place.to {
-    let held: HashSet<String> = store
-      .load_all_facts_view_sync(to)?
-      .iter()
-      .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))
-      .collect();
     for input in inputs {
       let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
-      if held.contains(id) {
+      if store.stored_event_sync(to, id)?.is_some() {
         continue;
       }
       appended.push(store.append_chat_event(to, input.clone()).await?);

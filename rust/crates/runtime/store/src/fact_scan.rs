@@ -262,24 +262,7 @@ impl Store {
     archive_marks: Vec<ArchiveMark>,
     refresh_tail_bytes: Option<u64>,
   ) -> StoreResult<Option<ScannedLiveFacts>> {
-    let checkpoint_path = self.fact_checkpoint_path(session_id);
-    let bytes = match fsutil::read_or_map_file(&checkpoint_path) {
-      Ok(Some(bytes)) => Arc::new(bytes),
-      Ok(None) => return Ok(None),
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-      Err(error) => {
-        tracing::warn!(
-          target: STORE_LOG_TARGET,
-          path = %checkpoint_path.display(),
-          error = %error,
-          "fact_checkpoint_unreadable"
-        );
-        return Ok(None);
-      }
-    };
-    let Some(parsed) = FactCheckpoint::parse(&bytes, checkpoint_line) else {
-      return Ok(None);
-    };
+    let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
     let started = Instant::now();
     let mapped = read_log(path)?;
     let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
@@ -291,7 +274,7 @@ impl Store {
     let offset = parsed.checkpoint.offset as usize;
     let tail: Vec<SharedChatEvent> =
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
-    let checkpoint_bytes = bytes.len() as u64;
+    let checkpoint_bytes = parsed.prefix.bytes.len() as u64;
     log_large_scan(path, identity.size(), (file.len() - offset) as u64, checkpoint_bytes, started);
     if !FileIdentity::keeps_prefix_of(FileIdentity::read(path)?, Some(identity))
       || self.read_archive_offset(session_id)? != archived
@@ -484,6 +467,28 @@ impl Store {
     });
   }
 
+  /// The session's checkpoint file, parsed. `None` when it is absent, unreadable or not a checkpoint of this version.
+  /// The caller checks that it covers the history ([`FactCheckpoint::covers`]).
+  pub(crate) fn open_checkpoint(&self, session_id: &str) -> Option<ParsedCheckpoint> {
+    let path = self.fact_checkpoint_path(session_id);
+    match fsutil::read_or_map_file(&path) {
+      Ok(bytes) => {
+        self.history_work.checkpoint_parses.fetch_add(1, Ordering::Relaxed);
+        FactCheckpoint::parse(&Arc::new(bytes?), checkpoint_line)
+      }
+      Err(error) if error.kind() == ErrorKind::NotFound => None,
+      Err(error) => {
+        tracing::warn!(
+          target: STORE_LOG_TARGET,
+          path = %path.display(),
+          error = %error,
+          "fact_checkpoint_unreadable"
+        );
+        None
+      }
+    }
+  }
+
   /// A node's facts from its checkpoint, for a reader whose event cache is cold: the checkpoint's facts folded with the
   /// bytes past its offset, up to the log prefix that `identity` names, with no whole-log load. `None` when no
   /// checkpoint covers that prefix, which leaves the caller's fold to load the log. The folded facts are memoized under
@@ -496,24 +501,7 @@ impl Store {
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<NodeFacts>>> {
     let path = self.chat_events_path(session_id);
-    let checkpoint_path = self.fact_checkpoint_path(session_id);
-    let bytes = match fsutil::read_or_map_file(&checkpoint_path) {
-      Ok(Some(bytes)) => Arc::new(bytes),
-      Ok(None) => return Ok(None),
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-      Err(error) => {
-        tracing::warn!(
-          target: STORE_LOG_TARGET,
-          path = %checkpoint_path.display(),
-          error = %error,
-          "fact_checkpoint_unreadable"
-        );
-        return Ok(None);
-      }
-    };
-    let Some(parsed) = FactCheckpoint::parse(&bytes, checkpoint_line) else {
-      return Ok(None);
-    };
+    let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
     let marks = self.archive_marks(session_id)?;
     let mapped = read_log(&path)?;
     let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
@@ -576,7 +564,7 @@ impl Store {
 }
 
 /// The bytes of one event log, read whole when small and mapped otherwise.
-fn read_log(path: &Path) -> StoreResult<Option<FileBytes>> {
+pub(crate) fn read_log(path: &Path) -> StoreResult<Option<FileBytes>> {
   match fsutil::read_or_map_file(path) {
     Ok(bytes) => Ok(bytes),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use charliebot_core::event_types::{TURN_HOOKS, WEB_STATUS};
 use charliebot_services::FeatureContext;
+use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
@@ -157,7 +158,8 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
   if held || steps.timed_async("pending_triggers", pending_trigger_count(features, &input.session_id)).await? > 0 {
     return Ok(true);
   }
-  subtree_holds_wake(features, &input.session_id, &scheduled, &listened, steps).await
+  let held_runs = steps.timed("held_runs", || features.hooks.held_runs()?.held_run_reasons())?;
+  subtree_holds_wake(features, &input.session_id, &scheduled, &listened, &held_runs, steps).await
 }
 
 /// The sessions that a bound scheduled task names at `now`, and whether the checked session holds a next fire: it is one
@@ -327,12 +329,15 @@ async fn subtree_holds_wake(
   parent_id: &str,
   scheduled: &HashSet<String>,
   listened: &HashSet<String>,
+  held: &[HeldRunReason],
   steps: &StepTimes,
 ) -> anyhow::Result<bool> {
   let mut open = Vec::new();
   let mut cursor: Option<String> = None;
   loop {
-    let page = steps.timed_async("subtree_page", subtree_page(features, parent_id, cursor.take())).await?;
+    let value = steps.timed_async("subtree_page", subtree_page(features, held, parent_id, cursor.take())).await?;
+    let page: TreePage =
+      serde_json::from_value(value).with_context(|| format!("the session tree page of {parent_id} does not parse"))?;
     let open_rows = page.items.into_iter().filter(|row| row.task_state == OPEN);
     for row in open_rows {
       if row.work_state == RUNNING {
@@ -357,7 +362,7 @@ async fn subtree_holds_wake(
   }
   for row in &open {
     if row.open_descendant_count > 0
-      && Box::pin(subtree_holds_wake(features, &row.id, scheduled, listened, steps)).await?
+      && Box::pin(subtree_holds_wake(features, &row.id, scheduled, listened, held, steps)).await?
     {
       return Ok(true);
     }
@@ -366,16 +371,18 @@ async fn subtree_holds_wake(
 }
 
 /// One page of the children of `parent_id`, from `cursor` on, read from the session tree as the server's tree route
-/// reads it.
+/// reads it, with the held runs `held` that the route shows. The page is returned as the route's JSON.
 async fn subtree_page(
   features: &Arc<FeatureContext>,
+  held: &[HeldRunReason],
   parent_id: &str,
   cursor: Option<String>,
-) -> anyhow::Result<TreePage> {
+) -> anyhow::Result<Value> {
   let read = Arc::clone(features);
   let parent = parent_id.to_string();
+  let held = held.to_vec();
   let bytes = tokio::task::spawn_blocking(move || {
-    tree_page(&read.store, Some(parent.as_str()), false, TREE_PAGE_LIMIT, cursor.as_deref())
+    tree_page(&read.store, &held, Some(parent.as_str()), false, TREE_PAGE_LIMIT, cursor.as_deref())
   })
   .await
   .context("join the session tree read")?
@@ -621,13 +628,34 @@ mod tests {
       .await
       .expect("the child reparents");
 
-    let page = tree_page(&home.features.store, Some(&new_parent), true, 100, None).expect("the tree page reads");
+    let page = tree_page(&home.features.store, &[], Some(&new_parent), true, 100, None).expect("the tree page reads");
     let page: Value = serde_json::from_slice(&page).expect("the tree page is JSON");
     assert!(
       page["items"].as_array().unwrap().iter().any(|row| row["id"] == child),
       "the new parent's page includes the moved child"
     );
     assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn the_subtree_page_of_a_parent_with_a_held_child_carries_the_childs_held_reason() {
+    let home = Home::new();
+    let parent = home.manager("held-parent", None).await;
+    let child = home.worker(&parent, "held-child").await;
+    let reason = HeldRunReason {
+      session_id: child.clone(),
+      run_id: "run-1".to_string(),
+      held_reason: "waits for its turn: 0 held runs ahead; checked every 5 minutes".to_string(),
+    };
+    let page =
+      subtree_page(&home.features, std::slice::from_ref(&reason), &parent, None).await.expect("the subtree page reads");
+    let row = page["items"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["id"] == child)
+      .expect("the held child is a row of its parent's page");
+    assert_eq!(row["held_reason"], reason.held_reason);
   }
 
   #[tokio::test]
@@ -736,7 +764,7 @@ mod tests {
       let steps = StepTimes::default();
       let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
         .expect("the direct subtree answers");
-      let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &steps)
+      let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &[], &steps)
         .await
         .expect("the tree-page subtree answers");
       assert_eq!(direct, legacy, "{wake}: the direct and tree-page inclusion rules differ");
@@ -763,7 +791,7 @@ mod tests {
     let steps = StepTimes::default();
     let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
       .expect("the direct subtree answers");
-    let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &steps)
+    let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &[], &steps)
       .await
       .expect("the tree-page subtree answers");
     assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");

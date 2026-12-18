@@ -1774,8 +1774,8 @@ async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_
   // starts are counted.
   settle_held_queue(&stack, &held).await?;
 
-  // A run leaves the held queue when the pass starts it. The pass stops at the first run the headroom refuses, so the
-  // runs that left are the oldest ones.
+  // A run leaves the held queue when the pass starts it. The pass holds back every standard run behind the first one
+  // the headroom refuses, so the runs that left are the oldest ones.
   let left = started_by_pass(&stack, &held);
   let started = left.iter().filter(|left| **left).count();
   assert!(
@@ -1923,7 +1923,11 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   let reports = waiting_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1, "{reports:?}");
   let summary = reports[0]["summary"].as_str().unwrap_or_default();
-  assert!(summary.contains("disk free") && summary.contains("below 1000000000 GiB"), "{summary}");
+  assert!(
+    summary.starts_with("run has waited 30 minutes in the held queue: low disk: ")
+      && summary.ends_with("a start needs 1000000000.5 GiB; 0 held runs ahead; checked every 5 minutes"),
+    "{summary}"
+  );
   assert!(withheld_reason(&stack, &worker.id)?.is_none(), "the wait report writes no withheld fact");
   assert_eq!(stack.store().run_display_state(&worker.id, &run_id)?, RunDisplayState::Queued);
 
@@ -1951,6 +1955,77 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   assert_eq!(builds_of_run(&stack, &scripts, &worker.id, &run_id), 1, "the run starts once after its report");
   settle_node(&stack, &manager.id).await?;
   process_guard.track_all()?;
+  Ok(())
+}
+
+/// A read of the held queue names each held run's cause, the held runs ahead of it in pass order and the pass interval. A
+/// wait report after thirty minutes carries the same text for each run. Once the pass starts the runs, the read lists
+/// none of them, and a run that never held is not listed either.
+#[tokio::test]
+#[ignore = "integration"]
+async fn held_run_reads_name_the_cause_and_the_runs_ahead_in_pass_order() -> anyhow::Result<()> {
+  const HELD: usize = 3;
+  let mut entries = (0..HELD).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
+  entries.push(result_script("work fresh"));
+  entries.extend((0..8).map(|_| result_script("report consumed")));
+  let scripts = Scripts::new(entries);
+  let stack = Stack::start_with_min_free_disk_gib(
+    vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
+    vec![BACKEND_ID.to_string()],
+    LOW_FLOOR_GIB,
+  )
+  .await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let held = hold_worker_runs(&stack, &manager.id, HELD).await?;
+
+  let reasons = stack.adapter.held_run_reasons()?;
+  let read: Vec<(String, String)> =
+    reasons.iter().map(|reason| (reason.session_id.clone(), reason.run_id.clone())).collect();
+  assert_eq!(read, held, "the read lists the held runs in the order the pass starts them");
+  let needed = LOW_FLOOR_GIB as f64 + START_RESERVE_GIB;
+  for (ahead, reason) in reasons.iter().enumerate() {
+    let ahead_text = if ahead == 1 { "1 held run ahead".to_string() } else { format!("{ahead} held runs ahead") };
+    assert!(reason.held_reason.starts_with("low disk: "), "{}", reason.held_reason);
+    assert!(reason.held_reason.contains(" GiB free on "), "{}", reason.held_reason);
+    assert!(
+      reason.held_reason.ends_with(&format!(", a start needs {needed:.1} GiB; {ahead_text}; checked every 5 minutes")),
+      "{}",
+      reason.held_reason
+    );
+  }
+
+  let claimed = held_since(&stack, &held[0].0, &held[0].1)?;
+  stack.adapter.start_held_runs(minutes_after(claimed, 31)).await?;
+  let summaries = waiting_reports(&stack, &manager.id)?
+    .iter()
+    .map(|report| report["summary"].as_str().unwrap_or_default().to_string())
+    .collect::<Vec<_>>();
+  assert_eq!(summaries.len(), HELD, "each held run gets one wait report: {summaries:?}");
+  for reason in &reasons {
+    assert!(
+      summaries.iter().any(|summary| summary.ends_with(&reason.held_reason)),
+      "no wait report names {}: {summaries:?}",
+      reason.held_reason
+    );
+  }
+
+  stack.set_min_free_disk_gib(0)?;
+  stack.adapter.start_held_runs(UtcDateTime::now()).await?;
+  process_guard.track_all()?;
+  settle_held_queue(&stack, &held).await?;
+  for (worker_id, run_id) in &held {
+    assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Success);
+  }
+  assert!(stack.adapter.held_run_reasons()?.is_empty(), "a run the pass started carries no held reason");
+
+  let fresh = stack.node("fresh", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  stack.dispatch.admit_input(&fresh.id, event_types::USER, "Start the task.", "user", json!({})).await?;
+  let fresh_run = launched_run_id(&stack.dispatch.dispatch_pending(&fresh.id).await?)?;
+  assert_eq!(stack.wait_terminal(&fresh.id, &fresh_run).await?, RunOutcomeKind::Success);
+  process_guard.track_all()?;
+  assert!(stack.adapter.held_run_reasons()?.is_empty(), "a run that never held carries no held reason");
   Ok(())
 }
 

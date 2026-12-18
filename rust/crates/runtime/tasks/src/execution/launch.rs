@@ -3,6 +3,7 @@
 
 use super::disk::*;
 use super::failover::*;
+use super::held_reason::shortfall_text;
 use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
 use super::launch_types::LaunchSettlement;
@@ -114,7 +115,10 @@ impl TaskExecutionAdapter {
         run_id,
         worker_run,
         || self.ended_sequence_stop(&cfg, &run),
-        || disk_headroom_withhold_reason(&cfg, &self.free_disk, 0, repo_less_script),
+        || {
+          disk_headroom_shortfall(&cfg, &self.free_disk, 0, repo_less_script)
+            .map(|shortfall| shortfall.map(|s| shortfall_text(&s)))
+        },
       );
     }
     // A new worker run queues behind the held runs that wait: they start first, oldest first, and this run waits when

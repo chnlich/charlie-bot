@@ -13,6 +13,7 @@ use super::contracts::{
 use crate::account_usage::AccountProvider;
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
+use crate::held_run_hooks::HeldRunsReader;
 use crate::host_row::{Finding, HostLoginRow, RowState};
 use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
@@ -163,6 +164,8 @@ pub struct RuntimeHooks {
   pub(crate) fork_assertions: HookTable<ForkAssertionsFn>,
   /// The one memory-entry reader, which `app/wiring` registers for the on-demand context engine.
   pub(crate) memory_entries: HookTable<Arc<dyn MemoryEntriesReader>>,
+  /// The one held-run reader, which `runtime/tasks` registers for the pending-wake check.
+  pub(crate) held_runs: HookTable<Arc<dyn HeldRunsReader>>,
   /// The one set of taste hooks, which `features/taste` registers.
   pub(crate) taste_hooks: HookTable<Arc<dyn TasteHooks>>,
   /// The one page-forks reader, which `features/artifacts` registers.

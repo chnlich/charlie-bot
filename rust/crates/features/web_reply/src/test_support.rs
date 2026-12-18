@@ -16,6 +16,7 @@ use charliebot_core::config::{
   BackendOption, CREDENTIALS_FILENAME, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
 };
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_services::held_run_hooks::{HeldRunReason, HeldRunsReader};
 use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::hooks::{HostRowReaders, SudoRequestReaders};
@@ -120,6 +121,19 @@ impl MemoryEntriesReader for NoMemoryEntries {
 
 fn register_memory_entries(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.register_memory_entries(Arc::new(NoMemoryEntries))
+}
+
+/// The held-run reader of this harness: it holds no run, so no tree page shows a held reason.
+struct NoHeldRuns;
+
+impl HeldRunsReader for NoHeldRuns {
+  fn held_run_reasons(&self) -> anyhow::Result<Vec<HeldRunReason>> {
+    Ok(Vec::new())
+  }
+}
+
+fn register_held_runs(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.register_held_runs(Arc::new(NoHeldRuns))
 }
 
 /// The page of each home that its waiting items link: a waiting page in the artifacts directory.
@@ -427,6 +441,7 @@ impl Home {
     registry
       .install_package("tests.memory_entries", register_memory_entries)
       .expect("the memory entries reader registers");
+    registry.install_package("tests.held_runs", register_held_runs).expect("the held run reader registers");
     registry.install_package("tests.page_genre", register_page_genre).expect("the page genre reader registers");
     if matches!(packages, PackageSet::Full) {
       registry.install_package("tests.origins", register_origins).expect("the origin slots register");

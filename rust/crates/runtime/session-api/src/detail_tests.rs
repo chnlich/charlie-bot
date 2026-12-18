@@ -1825,23 +1825,53 @@ async fn runs_of_a_cold_session_without_a_checkpoint_answer_what_a_warm_read_ans
   .unwrap();
   features.store.clear_chat_events_cache(&meta.id);
 
-  let page = |features: &Arc<FeatureContext>, id: &str| {
+  let page = |handles: &Arc<Handles>, id: &str| {
     let request = Request::builder()
       .uri(format!("/api/sessions/{id}/runs?order=asc&limit=500"))
       .body(Body::empty())
       .unwrap();
-    session_runs(State(Arc::clone(features)), AxumPath(id.to_string()), request)
+    session_runs(State(SessionRouteState(Arc::clone(handles))), AxumPath(id.to_string()), request)
   };
   let reads = features.store.history_work().file_reads;
-  let (cold_status, cold) = crate::test_support::answer(page(&features, &meta.id).await).await;
+  let (cold_status, cold) = crate::test_support::answer(page(&handles, &meta.id).await).await;
   assert_eq!(features.store.history_work().file_reads, reads, "the cold read loads no history");
   features.store.load_chat_events_shared_sync(&meta.id).unwrap();
-  let (warm_status, warm) = crate::test_support::answer(page(&features, &meta.id).await).await;
+  let (warm_status, warm) = crate::test_support::answer(page(&handles, &meta.id).await).await;
 
   assert_eq!(cold_status, StatusCode::OK);
   assert_eq!((cold_status, &cold), (warm_status, &warm), "the cold page equals the warm page");
   assert_eq!(cold["items"][0]["id"], "run-1");
   assert_eq!(cold["items"][0]["state"], "success");
+  assert!(
+    cold["items"][0].get("held_reason").is_none(),
+    "a run that was never held carries no held_reason"
+  );
+}
+
+/// A run carries its held reason only when the held list names that run in that session, so a run that is not in the
+/// list, a run of another session with the same id, and every run under an empty list carry none.
+#[test]
+fn only_a_run_the_held_list_names_carries_its_held_reason() {
+  let reason =
+    "low disk: 9.6 GiB free, a start needs 10.5 GiB; 0 held runs ahead; checked every 5 minutes";
+  let held = vec![charliebot_services::held_run_hooks::HeldRunReason {
+    session_id: "task-1".to_string(),
+    run_id: "run-1".to_string(),
+    held_reason: reason.to_string(),
+  }];
+
+  assert_eq!(held_reason_of(&held, "task-1", "run-1"), Some(reason));
+  assert_eq!(
+    held_reason_of(&held, "task-1", "run-2"),
+    None,
+    "a run the list does not name is not held"
+  );
+  assert_eq!(
+    held_reason_of(&held, "task-2", "run-1"),
+    None,
+    "the same run id in another session is not held"
+  );
+  assert_eq!(held_reason_of(&[], "task-1", "run-1"), None, "an empty list names no held run");
 }
 
 /// The /runs page carries `review_start_sha` on a review run whose record holds one, and omits the key on a record
@@ -1871,7 +1901,7 @@ async fn the_runs_page_carries_the_review_start_sha_only_when_the_record_holds_o
     .body(Body::empty())
     .unwrap();
   let (status, body) = crate::test_support::answer(
-    session_runs(State(features), AxumPath(meta.id.clone()), request).await,
+    session_runs(State(SessionRouteState(handles)), AxumPath(meta.id.clone()), request).await,
   )
   .await;
 

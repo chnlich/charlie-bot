@@ -27,6 +27,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::paging;
 use charliebot_core::text_repr;
+use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
@@ -732,11 +733,25 @@ fn read_at(file: &mut File, start: u64, length: u64) -> StoreResult<Vec<u8>> {
   Ok(buffer)
 }
 
+/// The reason a run waits in the held queue, or none for a run that is not held. The reason says why the run waits and
+/// how many held runs are ahead of it, so a run that the list does not name carries no such field.
+fn held_reason_of<'a>(
+  held: &'a [HeldRunReason],
+  session_id: &str,
+  run_id: &str,
+) -> Option<&'a str> {
+  held
+    .iter()
+    .find(|held_run| held_run.session_id == session_id && held_run.run_id == run_id)
+    .map(|held_run| held_run.held_reason.as_str())
+}
+
 async fn session_runs(
-  State(features): State<Arc<FeatureContext>>,
+  State(SessionRouteState(handles)): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
   request: Request<Body>,
 ) -> Response {
+  let features = &handles.features;
   let query = Query::new(&request);
   let limit = match query.parse_int(LIMIT, Some(100), Some(1), Some(500)) {
     Ok(limit) => limit as usize,
@@ -769,6 +784,10 @@ async fn session_runs(
     Ok(node) => node,
     Err(error) => return store_error(error),
   };
+  let held = match handles.tasks.adapter.held_run_reasons() {
+    Ok(held) => held,
+    Err(error) => return store_error(error),
+  };
   let mut boot = HostBoot::default();
   let mut items = Vec::with_capacity(page.items.len());
   for run in page.items {
@@ -786,6 +805,9 @@ async fn session_runs(
       event_types::STOP_REQUESTED.to_string(),
       Value::Bool(node.runs.stop_requested(&run.id, None)),
     );
+    if let Some(reason) = held_reason_of(&held, &meta.id, &run.id) {
+      object.insert("held_reason".to_string(), Value::String(reason.to_string()));
+    }
     items.push(row);
   }
   responses::fast_json(

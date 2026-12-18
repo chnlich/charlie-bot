@@ -959,7 +959,7 @@ fn status_row_payload(
 }
 
 async fn session_tree(
-  State(features): State<Arc<FeatureContext>>,
+  State(SessionRouteState(handles)): State<SessionRouteState>,
   request: Request<Body>,
 ) -> Response {
   let query = Query::new(&request);
@@ -975,8 +975,10 @@ async fn session_tree(
   let parent_id = parent_id.map(str::to_string);
   let cursor = query.get(api::SESSION_TREE_CURSOR_QUERY).map(str::to_string);
   let page = blocking_store(move || {
+    let held = handles.tasks.adapter.held_run_reasons()?;
     tree::tree_page(
-      &features.store,
+      &handles.features.store,
+      &held,
       parent_id.as_deref(),
       include_archived,
       limit,

@@ -1,9 +1,10 @@
 //! The tasks package's contributions: the task routes, the delegation and ssh GPU guard config, the recovery and
-//! let-go steps over the task objects, the worktree removal hook, the session archive metadata, the TTL scanner and the
-//! worker's turn-end outputs check.
+//! let-go steps over the task objects, the worktree removal hook, the session archive metadata, the TTL scanner, the
+//! held-run reader and the worker's turn-end outputs check.
 
 use std::sync::Arc;
 
+use charliebot_services::held_run_hooks::{HeldRunReason, HeldRunsReader};
 use charliebot_services::{HookError, Late, RuntimeHooks};
 
 use crate::archive_scanner::SessionArchiveScanner;
@@ -12,14 +13,24 @@ use crate::idle_compaction_startup::IdleCompactionStartupService;
 use crate::task_runtime::TaskRuntime;
 use crate::{delegate_origin, git, memo_size, recovery, routes, session_archive, ssh_gpu_guard};
 
+/// The held-run reader over the task runtime: each held run's `held_reason`, read at the call.
+struct HeldRuns(Late<TaskRuntime>);
+
+impl HeldRunsReader for HeldRuns {
+  fn held_run_reasons(&self) -> anyhow::Result<Vec<HeldRunReason>> {
+    Ok(self.0.get().adapter.held_run_reasons()?)
+  }
+}
+
 /// Register the task routes, the config sections, the recovery and let-go steps, the worktree removal hook, the session
-/// archive metadata, the TTL scanner and the idle compaction startup arm. Each contribution reads the task objects the
-/// server built.
+/// archive metadata, the TTL scanner, the idle compaction startup arm and the held-run reader. Each contribution reads
+/// the task objects the server built.
 pub fn register(hooks: &mut RuntimeHooks, runtime: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_runtime = runtime.clone();
   hooks.router_patterns(move |_| routes::routes(&router_runtime.get()), routes::ROUTE_PATTERNS)?;
   hooks.config_section(delegate_origin::section())?;
   hooks.config_section(ssh_gpu_guard::section())?;
+  hooks.register_held_runs(Arc::new(HeldRuns(runtime.clone())))?;
   let recovery_runtime = runtime.clone();
   hooks.recovery_step(
     "task_recovery",

@@ -105,6 +105,7 @@ impl RuntimeHooks {
       handler_sessions: HookTable::new("handler sessions reader"),
       fork_assertions: HookTable::new("fork assertions"),
       memory_entries: HookTable::new("memory entries reader"),
+      held_runs: HookTable::new("held run reader"),
       taste_hooks: HookTable::new("taste hooks"),
       page_forks: HookTable::new("page forks reader"),
       page_genre: HookTable::new("page genre reader"),

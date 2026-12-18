@@ -1,10 +1,12 @@
 //! Revision-bound task-tree pages used by the session listing route.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_core::text_repr;
+use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{Store, StoreError, StoreResult, TaskTreeRow};
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,9 @@ struct SessionRow<'a> {
   open_descendant_count: usize,
   running_descendant_count: usize,
   has_unread: bool,
+  /// Present on a task with a held run: why its first held run waits, and the held runs it waits behind.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  held_reason: Option<&'a str>,
 }
 
 /// One page rendered straight from the snapshot and the row values, without a JSON value tree in between.
@@ -56,9 +61,11 @@ struct TreePageBody {
 
 static TREE_PAGE_BODY: Mutex<Option<TreePageBody>> = Mutex::new(None);
 
-/// One revision-bound keyset page from the task tree.
+/// One revision-bound keyset page from the task tree. `held` lists the held runs in queue order, as the caller read them:
+/// a task with a held run carries the `held_reason` of its first held run.
 pub fn tree_page(
   store: &Store,
+  held: &[HeldRunReason],
   parent_id: Option<&str>,
   include_archived: bool,
   limit: usize,
@@ -88,19 +95,23 @@ pub fn tree_page(
     after.as_ref().map(|(time, id)| (*time, id.as_str())),
     limit,
   )?;
-  if let Some(cached) =
-    TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned").as_ref()
+  // A held run's reason depends on the free disk space, which no history revision records. A page with a held run is
+  // therefore rendered on each read, and only a page without one is memoized.
+  if held.is_empty()
+    && let Some(cached) =
+      TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned").as_ref()
     && Arc::ptr_eq(&cached.rows, &page.rows)
     && cached.revision == revision
   {
     return Ok(cached.body.clone());
   }
+  let held_reasons = first_held_reasons(held);
   let mut last = None;
   let mut items = Vec::with_capacity(page.rows.len());
   for row in page.rows.iter() {
     let meta = index.meta(&row.session_id)?;
     last = Some((meta.created_at, meta.id.clone()));
-    items.push(session_row(meta, row));
+    items.push(session_row(meta, row, held_reasons.get(meta.id.as_str()).copied()));
   }
   let next_cursor = if page.has_more {
     last.map(|(created_at, id)| encode_cursor(&revision, created_at, &id))
@@ -109,12 +120,28 @@ pub fn tree_page(
   };
   let body = serde_json::to_vec(&TreePage { items, next_cursor })
     .expect("a task-tree page serializes into a buffer");
-  *TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned") =
-    Some(TreePageBody { rows: Arc::clone(&page.rows), revision, body: body.clone() });
+  if held.is_empty() {
+    *TREE_PAGE_BODY.lock().expect("tree page body mutex is not poisoned") =
+      Some(TreePageBody { rows: Arc::clone(&page.rows), revision, body: body.clone() });
+  }
   Ok(body)
 }
 
-fn session_row<'a>(meta: &'a SessionMetadata, row: &'a TaskTreeRow) -> SessionRow<'a> {
+/// The `held_reason` of each session's first held run. `held` is in queue order, so that run is the one that waited
+/// longest among the session's held runs.
+fn first_held_reasons(held: &[HeldRunReason]) -> HashMap<&str, &str> {
+  let mut reasons = HashMap::new();
+  for run in held {
+    reasons.entry(run.session_id.as_str()).or_insert(run.held_reason.as_str());
+  }
+  reasons
+}
+
+fn session_row<'a>(
+  meta: &'a SessionMetadata,
+  row: &'a TaskTreeRow,
+  held_reason: Option<&'a str>,
+) -> SessionRow<'a> {
   SessionRow {
     id: &meta.id,
     name: &meta.name,
@@ -127,6 +154,7 @@ fn session_row<'a>(meta: &'a SessionMetadata, row: &'a TaskTreeRow) -> SessionRo
     open_descendant_count: row.open_descendant_count,
     running_descendant_count: row.running_descendant_count,
     has_unread: meta.has_unread,
+    held_reason,
   }
 }
 
@@ -161,7 +189,7 @@ mod tests {
     let root = create_node(&features.store, "tree-body-root", None, TaskProfile::Manager).await;
     let child =
       create_node(&features.store, "tree-body-child", Some(&root.id), TaskProfile::Manager).await;
-    let body = || tree_page(&features.store, Some(&root.id), true, 100, None).unwrap();
+    let body = || tree_page(&features.store, &[], Some(&root.id), true, 100, None).unwrap();
 
     let first = body();
     assert_eq!(rendered_page(&first)["items"][0]["task_state"], "open");
@@ -183,7 +211,7 @@ mod tests {
     let root = create_node(&features.store, "tree-unread-root", None, TaskProfile::Manager).await;
     let child =
       create_node(&features.store, "tree-unread-child", Some(&root.id), TaskProfile::Manager).await;
-    let body = || tree_page(&features.store, Some(&root.id), true, 100, None).unwrap();
+    let body = || tree_page(&features.store, &[], Some(&root.id), true, 100, None).unwrap();
 
     assert_eq!(rendered_page(&body())["items"][0]["has_unread"], false);
     features.store.mark_unread(&child.id).await.unwrap();
@@ -201,6 +229,72 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_task_with_a_held_run_carries_its_first_held_reason_and_an_idle_task_carries_none() {
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
+    let root = create_node(&features.store, "tree-held-root", None, TaskProfile::Manager).await;
+    let held =
+      create_node(&features.store, "tree-held-child", Some(&root.id), TaskProfile::Manager).await;
+    let idle =
+      create_node(&features.store, "tree-idle-child", Some(&root.id), TaskProfile::Manager).await;
+    let reasons = [
+      HeldRunReason {
+        session_id: held.id.clone(),
+        run_id: "run-first".to_string(),
+        held_reason: "first held reason".to_string(),
+      },
+      HeldRunReason {
+        session_id: held.id.clone(),
+        run_id: "run-second".to_string(),
+        held_reason: "second held reason".to_string(),
+      },
+    ];
+
+    let page = rendered_page(
+      &tree_page(&features.store, &reasons, Some(&root.id), true, 100, None).unwrap(),
+    );
+    let row = |id: &str| {
+      page["items"]
+        .as_array()
+        .expect("a page carries items")
+        .iter()
+        .find(|row| row["id"].as_str() == Some(id))
+        .cloned()
+    };
+    assert_eq!(row(&held.id).expect("the held task is listed")["held_reason"], "first held reason");
+    assert!(
+      row(&idle.id).expect("the idle task is listed").get("held_reason").is_none(),
+      "a task without a held run carries no held_reason"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_held_reason_is_read_on_each_page_and_the_memo_serves_only_a_page_without_one() {
+    let (_home, handles) = feature_context();
+    let features = Arc::clone(&handles.features);
+    let root = create_node(&features.store, "tree-memo-root", None, TaskProfile::Manager).await;
+    let child =
+      create_node(&features.store, "tree-memo-child", Some(&root.id), TaskProfile::Manager).await;
+    let body = |held: &[HeldRunReason]| {
+      rendered_page(&tree_page(&features.store, held, Some(&root.id), true, 100, None).unwrap())
+    };
+    let reasons = [HeldRunReason {
+      session_id: child.id.clone(),
+      run_id: "run-1".to_string(),
+      held_reason:
+        "low disk: 9.6 GiB free, a start needs 10.5 GiB; 0 held runs ahead; checked every 5 minutes"
+          .to_string(),
+    }];
+
+    assert!(body(&[])["items"][0].get("held_reason").is_none());
+    assert_eq!(body(&reasons)["items"][0]["held_reason"], reasons[0].held_reason.as_str());
+    assert!(
+      body(&[])["items"][0].get("held_reason").is_none(),
+      "a page without held runs does not keep the reason of an earlier read"
+    );
+  }
+
+  #[tokio::test]
   async fn a_tree_page_builds_one_revision_index_and_visits_each_row_descendant_once() {
     let (_home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
@@ -214,14 +308,14 @@ mod tests {
     let index_builds_before = features.store.task_tree_index_build_count();
     let tail_reads_before = features.store.task_state_tail_read_count();
     let activity_calls_before = features.store.task_tree_activity_call_count();
-    tree_page(&features.store, Some(&root.id), true, 20, None).unwrap();
+    tree_page(&features.store, &[], Some(&root.id), true, 20, None).unwrap();
 
     assert_eq!(features.store.task_tree_index_build_count() - index_builds_before, 1);
     assert!(features.store.task_state_tail_read_count() - tail_reads_before <= 4);
     assert_eq!(features.store.task_tree_activity_call_count() - activity_calls_before, 3);
     let after_first_page = features.store.task_tree_index_build_count();
     let after_first_tail_reads = features.store.task_state_tail_read_count();
-    tree_page(&features.store, Some(&root.id), true, 20, None).unwrap();
+    tree_page(&features.store, &[], Some(&root.id), true, 20, None).unwrap();
     assert_eq!(features.store.task_tree_index_build_count(), after_first_page);
     assert_eq!(features.store.task_state_tail_read_count(), after_first_tail_reads);
   }
@@ -242,11 +336,12 @@ mod tests {
     }
     features.store.invalidate_tree_index();
 
-    let all = tree_page(&features.store, Some(&root.id), true, 100, None).unwrap();
+    let all = tree_page(&features.store, &[], Some(&root.id), true, 100, None).unwrap();
     let expected = page_ids(&rendered_page(&all));
 
     let activity_calls_before = features.store.task_tree_activity_call_count();
-    let first = rendered_page(&tree_page(&features.store, Some(&root.id), true, 2, None).unwrap());
+    let first =
+      rendered_page(&tree_page(&features.store, &[], Some(&root.id), true, 2, None).unwrap());
     assert_eq!(
       features.store.task_tree_activity_call_count() - activity_calls_before,
       3,
@@ -255,8 +350,9 @@ mod tests {
     assert_eq!(page_ids(&first), expected[..2]);
     let cursor = first["next_cursor"].as_str().expect("a further row follows the page").to_string();
 
-    let second =
-      rendered_page(&tree_page(&features.store, Some(&root.id), true, 100, Some(&cursor)).unwrap());
+    let second = rendered_page(
+      &tree_page(&features.store, &[], Some(&root.id), true, 100, Some(&cursor)).unwrap(),
+    );
     assert_eq!(page_ids(&second), expected[2..]);
     assert!(second["next_cursor"].is_null());
   }
@@ -295,8 +391,8 @@ mod tests {
     }
     let cached_before = features.store.events_cache_totals();
 
-    tree_page(&features.store, Some(&root.id), true, 20, None).unwrap();
-    tree_page(&features.store, None, true, 20, None).unwrap();
+    tree_page(&features.store, &[], Some(&root.id), true, 20, None).unwrap();
+    tree_page(&features.store, &[], None, true, 20, None).unwrap();
 
     assert_eq!(
       features.store.events_cache_totals(),

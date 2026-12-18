@@ -15,6 +15,8 @@ pub mod caller_identity;
 pub mod child_env;
 pub mod colleague_gate;
 pub mod draft;
+pub mod held_run_hooks;
+mod held_run_slots;
 pub mod hooks;
 pub mod host_row;
 mod host_row_ledger;

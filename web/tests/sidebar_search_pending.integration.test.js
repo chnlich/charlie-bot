@@ -13,11 +13,14 @@ const { buildSidebarIndicatorContext, makeSessionMeta } = require('./session_con
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-// A fetch whose responses the test resolves, one per search in call order.
+// A fetch whose responses the test resolves, one per search in call order. Its signal aborts the request as fetch
+// does: the request rejects with an AbortError.
 function deferredFetches(context) {
   const pending = [];
-  context.fetch = (url) => new Promise((resolve, reject) => {
-    pending.push({url, resolve, reject});
+  context.fetch = (url, options) => new Promise((resolve, reject) => {
+    const signal = options?.signal;
+    pending.push({url, signal, resolve, reject});
+    signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   });
   return pending;
 }
@@ -55,6 +58,23 @@ test('a superseded query response does not replace the newer query rows', async 
 
   await answer(pending, 0, [makeSessionMeta('old')]);
   assert.deepEqual(rowIds(nav.innerHTML), ['new'], 'the older response arrived late and is ignored');
+});
+
+test('a newer query aborts the older query requests still in flight', async () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+
+  context.handleSidebarSearch('old');
+  context.handleSidebarSearch('new');
+  assert.equal(pending[0].signal.aborted, true, 'the older title request is aborted');
+  assert.equal(pending[1].signal.aborted, false, 'the newer title request stays live');
+
+  await answer(pending, 1, [makeSessionMeta('new')]);
+  assert.equal(pending.length, 3, 'the newer query starts its full answer');
+  context.handleSidebarSearch('newer');
+  assert.equal(pending[2].signal.aborted, true, 'the superseded full answer is aborted');
+  assert.equal(pending[3].signal.aborted, false, 'the newest title request stays live');
+  assert.deepEqual(rowIds(nav.innerHTML), [], 'the newer text shows its note, not the superseded rows');
 });
 
 test('a failed search leaves a note rather than the previous rows', async () => {

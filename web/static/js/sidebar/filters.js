@@ -433,6 +433,9 @@ let searchInFlightGeneration = null;
 // Whether a broadcast refresh arrived while the current query's request was in
 // flight. The request's end sends one more request for the newest text.
 let searchRefreshPending = false;
+// Aborts the search requests on the wire when a newer query starts. A superseded full answer then releases its
+// connection, so the newer query's title request is not queued behind it.
+let searchAbort = new AbortController();
 
 // The search field's clear control (index.html, wired below): the reader's way back to the pills and
 // the current filter's rows. The empty field hides the control itself, so this only empties the box
@@ -473,6 +476,8 @@ function handleSidebarSearch(query, fromBroadcast = false) {
   clearTimeout(searchDebounceTimer);
   const pills = document.querySelector('.filter-pill')?.parentElement;
   ++searchGeneration;
+  searchAbort.abort();
+  searchAbort = new AbortController();
   // A new query supersedes a refresh that was due for the old one.
   searchRefreshPending = false;
   searchQueryText = text;
@@ -517,11 +522,13 @@ function requestSearchRows() {
 const SEARCH_BODY_LOADING = 'Searching message text…';
 const SEARCH_BODY_FAILED = 'Message search failed; try again.';
 
-// One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer.
-function fetchSearchAnswer(text, phase) {
+// One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer. The
+// request carries `signal`, so a newer query's abort ends it.
+function fetchSearchAnswer(text, phase, signal) {
   globalThis.sidebarSearchCounters.fetch += 1;
   const phaseParam = phase ? '&phase=' + phase : '';
-  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam).then(res => res.json());
+  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam, {signal})
+    .then(res => res.json());
 }
 
 // Paints a search answer's rows, with the loading line under them while the message-text matches load. An answer
@@ -541,11 +548,12 @@ function paintSearchAnswer(payload, rows, bodyPending) {
 async function sendSearchRequest() {
   const text = searchQueryText;
   const generation = searchGeneration;
+  const signal = searchAbort.signal;
   searchInFlightGeneration = generation;
   try {
     if (searchPending) {
       const titleSeq = factSeqAtRequest();
-      const titles = await fetchSearchAnswer(text, 'titles');
+      const titles = await fetchSearchAnswer(text, 'titles', signal);
       if (generation !== searchGeneration) {
         globalThis.sidebarSearchCounters.discard += 1;
         return;
@@ -558,7 +566,7 @@ async function sendSearchRequest() {
     // The full answer starts now, after every broadcast so far, so it already reads the state those broadcasts report.
     searchRefreshPending = false;
     const fullSeq = factSeqAtRequest();
-    const payload = await fetchSearchAnswer(text, null);
+    const payload = await fetchSearchAnswer(text, null, signal);
     if (generation !== searchGeneration) {
       globalThis.sidebarSearchCounters.discard += 1;
       return;

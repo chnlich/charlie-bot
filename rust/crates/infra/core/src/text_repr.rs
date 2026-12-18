@@ -10,6 +10,7 @@ use serde_json::ser::Formatter as JsonFormatter;
 use serde_json::{Serializer, Value};
 use sha2::{Digest, Sha256};
 use std::io;
+use std::io::Write;
 
 /// One JSON rendering option set.
 #[derive(Debug, Clone, Copy)]
@@ -612,11 +613,7 @@ struct StyleFormatter {
 
 impl StyleFormatter {
   /// Before a member: the item separator between members, then the newline and indent of an indented style.
-  fn member_prefix<W: ?Sized + io::Write>(
-    &mut self,
-    writer: &mut W,
-    first: bool,
-  ) -> io::Result<()> {
+  fn member_prefix<W: ?Sized + Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
     if !first {
       writer.write_all(self.style.item_separator.as_bytes())?;
     }
@@ -628,7 +625,7 @@ impl StyleFormatter {
   }
 
   /// Before a closing bracket: the container's own newline and indent, which an empty container skips.
-  fn closing_prefix<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+  fn closing_prefix<W: ?Sized + Write>(&mut self, writer: &mut W) -> io::Result<()> {
     self.current_indent -= 1;
     if self.has_value
       && let Some(indent) = self.style.indent
@@ -643,7 +640,7 @@ impl StyleFormatter {
 impl JsonFormatter for StyleFormatter {
   fn write_f64<W>(&mut self, writer: &mut W, value: f64) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     let text = match self.floats {
       FloatForm::Python => float_repr(value),
@@ -654,7 +651,7 @@ impl JsonFormatter for StyleFormatter {
 
   fn begin_array<W>(&mut self, writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.current_indent += 1;
     self.has_value = false;
@@ -663,7 +660,7 @@ impl JsonFormatter for StyleFormatter {
 
   fn end_array<W>(&mut self, writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.closing_prefix(writer)?;
     writer.write_all(b"]")
@@ -671,14 +668,14 @@ impl JsonFormatter for StyleFormatter {
 
   fn begin_array_value<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.member_prefix(writer, first)
   }
 
   fn end_array_value<W>(&mut self, _writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.has_value = true;
     Ok(())
@@ -686,7 +683,7 @@ impl JsonFormatter for StyleFormatter {
 
   fn begin_object<W>(&mut self, writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.current_indent += 1;
     self.has_value = false;
@@ -695,7 +692,7 @@ impl JsonFormatter for StyleFormatter {
 
   fn end_object<W>(&mut self, writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.closing_prefix(writer)?;
     writer.write_all(b"}")
@@ -703,21 +700,21 @@ impl JsonFormatter for StyleFormatter {
 
   fn begin_object_key<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.member_prefix(writer, first)
   }
 
   fn begin_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     writer.write_all(self.style.key_separator.as_bytes())
   }
 
   fn end_object_value<W>(&mut self, _writer: &mut W) -> io::Result<()>
   where
-    W: ?Sized + io::Write,
+    W: ?Sized + Write,
   {
     self.has_value = true;
     Ok(())

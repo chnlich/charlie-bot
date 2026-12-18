@@ -2244,6 +2244,26 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::github_rest::API_BASE`, and append the request path to it.",
   },
+  OwnerRow {
+    name: "application/vnd.github+json",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::ACCEPT_JSON`, the Accept media type of a GitHub REST JSON call.",
+  },
+  OwnerRow {
+    name: "application/vnd.github.raw+json",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::ACCEPT_RAW`, the Accept media type of a file's raw body.",
+  },
+  OwnerRow {
+    name: "X-GitHub-Api-Version",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::API_VERSION_HEADER`, and send `API_VERSION` with it.",
+  },
+  OwnerRow {
+    name: "2022-11-28",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::API_VERSION`, the REST API version that every call requests.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

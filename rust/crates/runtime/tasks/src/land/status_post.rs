@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_core::github_rest;
 use reqwest::header;
 use serde_json::json;
 
@@ -61,9 +62,9 @@ async fn post_success(api_base: &str, token: &str, repo: &str, sha: &str) -> any
   let response = http
     .post(format!("{api_base}repos/{repo}/statuses/{sha}"))
     .bearer_auth(token)
-    .header(header::ACCEPT, "application/vnd.github+json")
+    .header(header::ACCEPT, github_rest::ACCEPT_JSON)
     .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header("X-GitHub-Api-Version", "2022-11-28")
+    .header(github_rest::API_VERSION_HEADER, github_rest::API_VERSION)
     .header(header::USER_AGENT, "charliebot")
     .body(serde_json::to_vec(&payload)?)
     .send()

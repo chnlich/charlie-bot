@@ -9,6 +9,7 @@
 use super::model::*;
 use super::support::*;
 use crate::land::{LandingRecord, is_moved_head_state, read_landing_record};
+use crate::later_run::{EndSource, end_report_held};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_store::ControlGuard;
@@ -27,6 +28,7 @@ impl TaskExecutionAdapter {
     session_id: &str,
     work_run: &RunRecord,
     run: &RunRecord,
+    source: EndSource,
   ) -> anyhow::Result<bool> {
     let store = &self.features.store;
     let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
@@ -51,17 +53,21 @@ impl TaskExecutionAdapter {
         }
       }
       drop(guard);
-      self.report_head_reviews(session_id, work_run, run, &record.sha, &reading).await?;
+      self.report_head_reviews(session_id, work_run, run, &record.sha, &reading, source).await?;
       return Ok(true);
     }
     match self.spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha)).await? {
       ReviewSpawnOutcome::Pending(_) => Ok(true),
       ReviewSpawnOutcome::NoReviewer(reason) => {
-        let summary = format!(
-          "the head {} moved to a change that its review did not read, and no reviewer backend is selectable; {reason}",
-          record.sha
-        );
-        self.report_failure_to_parent_with_decider(session_id, work_run, "blocked", Some(&summary), Some(run)).await?;
+        if !end_report_held(store, session_id, run, source).await? {
+          let summary = format!(
+            "the head {} moved to a change that its review did not read, and no reviewer backend is selectable; {reason}",
+            record.sha
+          );
+          self
+            .report_failure_to_parent_with_decider(session_id, work_run, "blocked", Some(&summary), Some(run))
+            .await?;
+        }
         Ok(true)
       }
       ReviewSpawnOutcome::NotEligible => {
@@ -82,6 +88,7 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     head: &str,
     reading: &[RunRecord],
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let verdict = match self.head_verdict(session_id, reading).await? {
       Some(verdict) => verdict,
@@ -93,7 +100,7 @@ impl TaskExecutionAdapter {
     let base = work_run.base_branch.as_deref().unwrap_or("the requested base");
     let head_line =
       format!("head {head}: the reviews of this head ended without landing work run {} on {base}", work_run.id);
-    self.report_blocked_review(session_id, run, work_run, &head_line, &verdict).await
+    self.report_blocked_review(session_id, run, work_run, &head_line, &verdict, source).await
   }
 
   /// The verdict that the reviews of one head state, read from each review's events log. One review's verdict goes as

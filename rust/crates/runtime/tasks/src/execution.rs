@@ -333,14 +333,22 @@ impl TaskExecutionAdapter {
         .await
         .map_err(|error| StoreError::new(format!("{error:#}")))?;
       if single_model_worker {
-        // The parent learns the model and its recovery time from the same report a run's failure sends.
+        // The parent learns the model and its recovery time from the same report a run's failure sends. The refusal
+        // is a recovered end, so a later run of the task that is live or waiting sends that report instead.
+        let meta = self.features.store.load_task_meta(session_id).await?;
         let run = self
           .features
           .store
           .read_run_sync(session_id, &run_id)?
           .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(&run_id, session_id)))?;
         self
-          .report_failure_to_parent(session_id, &run, RunOutcomeKind::Failed.as_str(), Some(&message))
+          .report_ended_run_to_parent(
+            &meta,
+            &run,
+            RunOutcomeKind::Failed.as_str(),
+            Some(&message),
+            EndSource::Recovered,
+          )
           .await
           .map_err(|error| StoreError::new(format!("{error:#}")))?;
       }

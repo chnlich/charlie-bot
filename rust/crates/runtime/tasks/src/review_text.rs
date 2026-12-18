@@ -121,9 +121,11 @@ and name the state and check in `error`. \
 When `error` says that main's runs have not finished, end the run blocked with that `error`: the owner lands again once \
   they finish. On `rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote \
   nothing; `error` names the conflicting paths and base commit. Step 9 allows resolving it as a fix round \
-  of this task while one is left, and with none left as the chain's final step: fetch, rebase the task branch onto the base \
-  branch's `origin` ref, resolve each named path and change no other path, check the resolved change against the review \
-  checklist, commit, and land again. The landing then gives the resolved head one final review, which makes no commit. \
+  of this task while one is left, and with none left as the chain's final step: fetch, make the resolution, check the \
+  resolved change against the review checklist, and land again. The resolution is the task branch \
+  rebased onto the base branch's `origin` ref with each named path resolved, or one commit on that \
+  rebased branch that changes only the named paths; no other path changes. The landing then gives \
+  the resolved head one final review, which makes no commit. \
   On `landing-error` whose `error` names a GitHub server failure (a 5xx answer, GraphQL's \
 `Something went wrong while executing your query`, a dropped connection, or a timeout), the approved head holds no change \
 this review must make: run `charliebot land` again and act on its state; a call that finds the commit on main \

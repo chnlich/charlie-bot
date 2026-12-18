@@ -6374,6 +6374,7 @@ const SESSION_CONFLICT_BASE: &str = "00000000-0000-4000-8000-000000000058";
 const SESSION_FINAL_STEP: &str = "00000000-0000-4000-8000-000000000069";
 const SESSION_FINAL_STEP_REPEAT: &str = "00000000-0000-4000-8000-000000000074";
 const SESSION_FINAL_STEP_EXTRA: &str = "00000000-0000-4000-8000-000000000075";
+const SESSION_FINAL_APPROVED: &str = "00000000-0000-4000-8000-000000000078";
 
 /// A queued task whose one commit also rewrites `tracked.txt`, the file that `move_origin_main` moves on origin, so the
 /// task and main conflict on it once main moves.
@@ -6531,6 +6532,59 @@ async fn a_rebase_conflict_with_no_fix_round_left_takes_one_final_review_and_lan
 
   // The final review's landing writes the waiting record for the head it reviewed, and the queued command lands it. The
   // record is written as `fix_round_record` writes a fix round's, since a gated landing's draft PR lookup needs a GitHub.
+  let waiting = LandingRecord { final_step_taken: review.final_step_taken, ..fix_round_record(&review, &fix) };
+  write_landing_record(&ctx.session_dir, &waiting).expect("the waiting record is written");
+  remote.script(&fix, vec![synthetic_runs(&[])]);
+  let landed = land_scripted(&home, &ctx, &fix, &remote).await;
+  assert_eq!(landed.state, STATE_LANDED, "the final review lands the resolved head: {landed:?}");
+  assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
+}
+
+/// The chain of landing 4203389a once its review resolves the conflict. The first attempt's review
+/// started at `first`, the approved head is one commit above it, and main moved past the base the
+/// conflict was on, then moved again. The resolution rebases the approved head onto the newer main
+/// and changes only the conflicting path, so the head takes the chain's final review. The review's
+/// start is the first attempt's sha, so the check reads the approved head's change.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resolution_of_an_approved_head_reviewed_from_its_first_attempt_takes_the_final_review() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  // `task_clone` already commits `task.txt`, the first attempt's start; the approved head adds `tracked.txt` on top.
+  let (home, work, approved) = queued_task_changed(root.path(), SESSION_FINAL_APPROVED, |work| {
+    commit(work, "tracked.txt", "task side\n");
+  })
+  .await;
+  let first = git_async(&work, &["rev-parse", "HEAD~1"]).await.expect("the first attempt's head reads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_FINAL_APPROVED, &test_config(&home)).await.expect("the task session loads");
+  let spent = LandingRecord {
+    state: STATE_REVIEW_NEEDED.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS,
+    approved_sha: Some(approved.clone()),
+    ..queue_record(706, &approved)
+  };
+  write_landing_record(&ctx.session_dir, &spent).expect("the record is written");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  move_origin_main(root.path(), "mover-again", "other.txt", "other\n");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let options = LandOptions { review: review_guard(&first), ..squash_options() };
+
+  let stepped =
+    land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the final step is recorded");
+  assert_eq!(stepped.state, STATE_REBASE_CONFLICT, "{stepped:?}");
+  assert!(stepped.final_step_taken, "{stepped:?}");
+  let base = main_tip(&work).await;
+
+  let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
+  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
+  let review = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the review is recorded");
+  assert_eq!(review.state, STATE_FINAL_REVIEW_NEEDED, "{review:?}");
+  assert_eq!(review.sha, fix, "the final review reads the resolved head");
+  assert_eq!(review.fix_rounds, MAX_FIX_ROUNDS, "{review:?}");
+  assert!(review.final_step_taken, "{review:?}");
+  assert_eq!(main_tip(&work).await, base, "the resolution alone moves nothing on main");
+
   let waiting = LandingRecord { final_step_taken: review.final_step_taken, ..fix_round_record(&review, &fix) };
   write_landing_record(&ctx.session_dir, &waiting).expect("the waiting record is written");
   remote.script(&fix, vec![synthetic_runs(&[])]);

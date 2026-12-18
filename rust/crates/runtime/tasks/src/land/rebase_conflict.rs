@@ -1,7 +1,9 @@
 //! A rebase that conflicts at landing. The landing reads the conflicting paths and the base commit before it aborts the
 //! rebase, and records them in the landing record's `error`. The task's review run resolves them as a fix round of the
-//! chain. At the chain's last fix round the same resolution is the chain's final step: the review run changes only those
-//! paths, and the head then takes one final review (`final_review`). A conflict after that step ends `landing-error`.
+//! chain. At the chain's last fix round the same resolution is the chain's final step: the review
+//! run makes the resolution (the task branch rebased onto the base branch, with only those paths
+//! changed), and the head then takes one final review (`final_review`). A conflict after that step
+//! ends `landing-error`.
 
 use std::path::Path;
 
@@ -66,9 +68,12 @@ impl Conflict {
       return Outcome { state: STATE_LANDING_ERROR, cause, final_step_taken };
     }
     let cause = format!(
-      "the rebase onto {} conflicts on {paths}; the chain's {MAX_FIX_ROUNDS} fix rounds are used up, so these paths are \
-       resolved as the chain's final step: change only them, commit, and land again. The landing then gives the head one \
-       final review, which makes no commit",
+      "the rebase onto {} conflicts on {paths}; the chain's {MAX_FIX_ROUNDS} fix rounds are used up, \
+       so these paths are resolved as the chain's final step. The resolution is the task branch \
+       rebased onto the base branch's origin ref, with these paths resolved, or one commit on that \
+       rebased branch that changes only these paths; no other path may change. Make the resolution \
+       and land again. The landing then gives the resolved head one final review, which makes no \
+       commit",
       self.base
     );
     Outcome { state: STATE_REBASE_CONFLICT, cause, final_step_taken: true }

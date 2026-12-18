@@ -13,7 +13,8 @@
 //! review of that head (`execution::review_spawn`). A head that the chain's last review moved past the last fix round,
 //! by its own repair, gets one final review instead: the record is `final-review-needed` (`final_review`), and the server
 //! queues that review of the head, which makes no commit. A resolution of a rebase conflict that took the chain's final
-//! step gets that same review, once it changes only the conflicting paths.
+//! step gets that same review, once it is the conflicted change rebased onto the base branch with only the conflicting
+//! paths changed.
 
 use std::path::Path;
 
@@ -59,8 +60,10 @@ pub(crate) async fn check_review_head(
   }
   let last_review_move = if final_review::is_final_candidate(prev, &review.sha) {
     final_review::moved_only_by_review(&ctx.worktree, review, head, base_ref).await?
-  } else if final_review::is_final_conflict(prev) {
-    final_review::resolves_only_conflicts(&ctx.worktree, &review.sha, head, base_ref).await?
+  } else if let Some(conflict) = prev.filter(|record| final_review::is_final_conflict(record)) {
+    // The resolution answers the conflict of the head the record holds, not the review's start: a review of a chain's
+    // first attempt starts at an earlier sha than the head that conflicted.
+    final_review::resolves_only_conflicts(&ctx.worktree, &conflict.sha, head, base_ref).await?
   } else {
     false
   };

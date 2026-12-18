@@ -5,9 +5,10 @@
 //! move that the reviewing run made takes it: a head whose change is not the reviewed change plus the commits the review
 //! made is refused, and so is a commit that another run made.
 //!
-//! A rebase conflict at the last fix round takes the same step: the reviewing run resolves the conflicting paths, and the
-//! head takes the final review. The resolution is accepted only when the head differs from the reviewed change's clean
-//! merge at those paths alone (`resolves_only_conflicts`). A conflict after that step ends blocked.
+//! A rebase conflict at the last fix round takes the same step: the reviewing run makes the resolution, which is the
+//! conflicted head rebased onto the base branch with only the conflicting paths changed, and the head takes the final
+//! review. The resolution is accepted only when the head differs from that rebase at those paths alone
+//! (`resolves_only_conflicts`). A conflict after that step ends blocked.
 
 use std::path::Path;
 
@@ -32,22 +33,23 @@ pub(super) fn is_final_candidate(prev: Option<&LandingRecord>, reviewed: &str) -
   })
 }
 
-/// Whether `prev` is a rebase conflict that took the chain's final step: its resolution is the one move that takes the
-/// final review.
-pub(super) fn is_final_conflict(prev: Option<&LandingRecord>) -> bool {
-  prev.is_some_and(|record| record.state == STATE_REBASE_CONFLICT && record.final_step_taken)
+/// Whether `record` is a rebase conflict that took the chain's final step: its resolution is the
+/// one move that takes the final review.
+pub(super) fn is_final_conflict(record: &LandingRecord) -> bool {
+  record.state == STATE_REBASE_CONFLICT && record.final_step_taken
 }
 
-/// Whether `head` differs from the clean merge of `reviewed` onto its base at the conflicting paths alone. Every path
-/// that differs must be one that the merge conflicts on, so the head holds the rebase and the resolution of those paths
-/// and no other change.
+/// Whether `head` is the resolution of the rebase conflict that `conflicted` met: `head` differs from the rebase of
+/// `conflicted` onto the base branch's tip at the conflicting paths alone. Every path that differs must be one that the
+/// rebase conflicts on, so the head holds the rebase and the resolution of those paths and no other change. A head that
+/// is not rebased onto the current tip differs at the paths that the base moved, and fails.
 pub(super) async fn resolves_only_conflicts(
   worktree: &Path,
-  reviewed: &str,
+  conflicted: &str,
   head: &str,
   base_ref: &str,
 ) -> anyhow::Result<bool> {
-  let merge = merge_check::reviewed_onto_head_base(worktree, reviewed, head, base_ref).await?;
+  let merge = merge_check::reviewed_onto_base(worktree, conflicted, base_ref).await?;
   let tree = merge_check::head_tree(worktree, head).await?;
   // `--no-renames` lists the old name of a renamed path as well as the new one. With rename detection, a rename from a
   // path outside the conflicts onto a conflicted name would show only that name, and the check would pass.

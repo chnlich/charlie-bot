@@ -1,7 +1,8 @@
 //! The merge that a review's landing checks a moved head against. `git merge-tree` merges the reviewed change onto the
 //! head's base, and writes the tree of that merge in the object store: a path that the merge conflicts on keeps its
 //! conflicted content there, and the merge names those paths. Both checks read the merge: a clean rebase must equal it
-//! (`review_rebase`), and a conflict resolution must differ from it only at the named paths (`final_review`).
+//! (`review_rebase`), and a conflict resolution must differ from the rebase onto the base only at the conflicting paths
+//! (`final_review`).
 
 use std::path::Path;
 
@@ -23,9 +24,22 @@ pub(super) async fn reviewed_onto_head_base(
   head: &str,
   base_ref: &str,
 ) -> anyhow::Result<Merge> {
-  let reviewed_base = history::merge_base(worktree, reviewed, base_ref).await?;
   let head_base = history::merge_base(worktree, head, base_ref).await?;
-  merge_commits(worktree, &reviewed_base, &head_base, reviewed).await
+  reviewed_onto(worktree, reviewed, &head_base, base_ref).await
+}
+
+/// Merges `reviewed` onto the tip of `base_ref`: the rebase of `reviewed` onto the base branch as it is now.
+pub(super) async fn reviewed_onto_base(worktree: &Path, reviewed: &str, base_ref: &str) -> anyhow::Result<Merge> {
+  let base_tip = git::git_rev_parse(worktree, base_ref)
+    .await
+    .ok_or_else(|| anyhow::anyhow!("{base_ref} does not resolve in {}", worktree.display()))?;
+  reviewed_onto(worktree, reviewed, &base_tip, base_ref).await
+}
+
+/// Merges `reviewed`, over its own merge base with `base_ref`, onto the commit `onto`.
+async fn reviewed_onto(worktree: &Path, reviewed: &str, onto: &str, base_ref: &str) -> anyhow::Result<Merge> {
+  let reviewed_base = history::merge_base(worktree, reviewed, base_ref).await?;
+  merge_commits(worktree, &reviewed_base, onto, reviewed).await
 }
 
 /// Merges `theirs` into `ours` over `merge_base`. The merge runs in the object store, so the worktree and its index stay

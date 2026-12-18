@@ -40,15 +40,20 @@ fn commit_dated(repo: &Path, file: &str, stamp: i64) {
   commit_content_dated(repo, file, &format!("{file}\n"), stamp);
 }
 
-/// A repository whose `task` branch holds the reviewed commit `reviewed.txt` (dated 200) and whose
-/// `main` gains `main.txt` (dated 300). Returns the reviewed commit, with `task` checked out.
-fn reviewed_repo(repo: &Path) -> String {
+/// A repository on `main` with an identity of its own: the landing's git commit (`commit-tree`) takes its identity from
+/// the repository.
+fn init_repo(repo: &Path) {
   git_in(repo, &["init", "-q", "-b", "main"]);
-  // The landing's own git commit (`commit-tree`) takes its identity from the repository.
   let identity = "[user]\n\tname = synthetic\n\temail = synthetic@example.invalid\n";
   let mut config =
     fs::OpenOptions::new().append(true).open(repo.join(".git/config")).expect("the repository config opens");
   config.write_all(identity.as_bytes()).expect("the identity is written");
+}
+
+/// A repository whose `task` branch holds the reviewed commit `reviewed.txt` (dated 200) and whose
+/// `main` gains `main.txt` (dated 300). Returns the reviewed commit, with `task` checked out.
+fn reviewed_repo(repo: &Path) -> String {
+  init_repo(repo);
   commit_dated(repo, "base.txt", 100);
   git_in(repo, &["checkout", "-q", "-b", "task"]);
   commit_dated(repo, "reviewed.txt", 200);
@@ -165,4 +170,57 @@ async fn a_head_that_renames_an_outside_path_onto_a_conflicted_name_fails_the_ch
 
   let resolves = resolves_only_conflicts(repo, "reviewed", "task", "main").await.unwrap();
   assert!(!resolves, "a head that renames extra.txt onto the conflicted name other.txt changes extra.txt");
+}
+
+/// A repository whose `task` branch changes `tracked.txt` from the base, and whose `main` changes
+/// `tracked.txt` too and then adds `main.txt`. The rebase of the task onto main conflicts on
+/// `tracked.txt` alone. Returns the task's commit and the base, with `main` checked out.
+fn conflicting_task_and_base(repo: &Path) -> (String, String) {
+  init_repo(repo);
+  commit_content_dated(repo, "tracked.txt", "base\n", 100);
+  let base = git_in(repo, &["rev-parse", "HEAD"]);
+  git_in(repo, &["checkout", "-q", "-b", "task"]);
+  commit_content_dated(repo, "tracked.txt", "task side\n", 200);
+  let conflicted = git_in(repo, &["rev-parse", "HEAD"]);
+  git_in(repo, &["checkout", "-q", "main"]);
+  commit_content_dated(repo, "tracked.txt", "main side\n", 300);
+  commit_dated(repo, "main.txt", 301);
+  (conflicted, base)
+}
+
+/// The resolution of a conflict is the conflicted change rebased onto main with the conflicting path
+/// resolved. It passes when that path is the only one that differs from the rebase, and fails once
+/// another path changes too.
+#[tokio::test]
+async fn a_resolution_of_the_conflicting_path_on_the_moved_main_passes_and_another_change_fails() {
+  let root = tempfile::tempdir().unwrap();
+  let repo = root.path();
+  let (conflicted, _) = conflicting_task_and_base(repo);
+  git_in(repo, &["checkout", "-q", "-b", "resolved", "main"]);
+  commit_content_dated(repo, "tracked.txt", "resolved\n", 400);
+  assert!(
+    resolves_only_conflicts(repo, &conflicted, "resolved", "main").await.unwrap(),
+    "the resolution changes the conflicting path only"
+  );
+
+  commit_dated(repo, "extra.txt", 401);
+  assert!(
+    !resolves_only_conflicts(repo, &conflicted, "resolved", "main").await.unwrap(),
+    "a change at another path is not the resolution"
+  );
+}
+
+/// A head that resolves the conflicting path but was never rebased onto main lacks main's `main.txt`, which the rebase
+/// holds, so it is not the resolution.
+#[tokio::test]
+async fn a_resolution_on_the_base_that_main_has_moved_past_fails() {
+  let root = tempfile::tempdir().unwrap();
+  let repo = root.path();
+  let (conflicted, base) = conflicting_task_and_base(repo);
+  git_in(repo, &["checkout", "-q", "-b", "unrebased", base.as_str()]);
+  commit_content_dated(repo, "tracked.txt", "resolved\n", 400);
+  assert!(
+    !resolves_only_conflicts(repo, &conflicted, "unrebased", "main").await.unwrap(),
+    "a head that is not rebased onto main is not the resolution"
+  );
 }

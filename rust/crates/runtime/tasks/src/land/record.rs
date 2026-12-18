@@ -16,8 +16,9 @@ pub const STATE_APPROVED_NOT_LANDED: &str = "approved-not-landed";
 pub const STATE_WAITING: &str = "waiting";
 /// A rebase at landing conflicted, and the landing wrote nothing. `error` names the conflicting paths and the base
 /// commit; the task's review run resolves them as a fix round of the chain. At the chain's last fix round the same state
-/// is the chain's final step (`final_step_taken`): the review run changes only those paths, and the resolved head then
-/// takes one final review. A resolution that changes another path is refused.
+/// is the chain's final step (`final_step_taken`): the review run makes the resolution, which is the
+/// task branch rebased onto the base branch with only those paths changed, and the resolved head
+/// then takes one final review. A resolution that changes another path is refused.
 pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
 /// The task branch's head has a change that the review run's first review did not read. Nothing is landed or delivered,
 /// and the server queues a new independent review of `sha`; `error` names that head and the reviewed one.

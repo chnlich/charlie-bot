@@ -93,6 +93,7 @@ mod run_error;
 pub mod run_support;
 pub mod session_anchors;
 pub mod session_archive;
+pub mod session_input;
 pub mod session_relay;
 pub mod session_turn;
 pub mod spawner_backends;

@@ -16,13 +16,17 @@ pub fn read_text_mode(path: &Path) -> Result<String, CliExit> {
 /// A required text file, a usage error on a missing or empty one. The text carries text-mode line
 /// endings (see [`read_text_mode`]).
 pub fn read_required_text_file(flag_name: &str, file_path: &str) -> Result<String, CliExit> {
-  let path = Path::new(file_path);
+  read_required_text_path(flag_name, Path::new(file_path))
+}
+
+/// [`read_required_text_file`] on an already-resolved path.
+pub fn read_required_text_path(flag_name: &str, path: &Path) -> Result<String, CliExit> {
   if !path.is_file() {
-    return Err(CliExit::usage(format!("{flag_name} not found: {file_path}")));
+    return Err(CliExit::usage(format!("{flag_name} not found: {}", path.display())));
   }
   let content = read_text_mode(path)?;
   if content.trim().is_empty() {
-    return Err(CliExit::usage(format!("{flag_name} is empty: {file_path}")));
+    return Err(CliExit::usage(format!("{flag_name} is empty: {}", path.display())));
   }
   Ok(content)
 }

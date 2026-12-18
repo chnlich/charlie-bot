@@ -451,7 +451,7 @@ pub fn handback_reason(unmet: &[Unmet]) -> String {
 pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
   let checked = check_expected_outputs(store, meta, run).await;
-  let conclusion = crate::review::read_run_conclusion(&run_dir)?;
+  let conclusion = charliebot_store::run_conclusion::read_run_conclusion(&run_dir)?;
   let mut notes = Vec::new();
   let mut blockers = match checked {
     Ok(check) => {

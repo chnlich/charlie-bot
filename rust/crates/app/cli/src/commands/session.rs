@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::commands::session_conclusion_backfill;
 use crate::commands::session_dialog;
 use crate::commands::session_pending_triggers::{self, PendingTriggersArgs};
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
@@ -99,6 +100,8 @@ enum SessionCommand {
   Dialog(DialogArgs),
   /// Print a child session's conclusion text
   Conclusion(ConclusionArgs),
+  /// Keep the conclusion of each ended run that has none kept yet, from its report, findings or events log
+  ConclusionBackfill,
   /// Print one session's pending triggers as JSON, earliest deadline first: what a child waits on, and until when
   PendingTriggers(PendingTriggersArgs),
 }
@@ -256,13 +259,13 @@ struct DialogArgs {
 }
 
 #[derive(Args)]
-struct ConclusionArgs {
+pub(super) struct ConclusionArgs {
   /// Child session id
   #[arg(long)]
-  session: String,
+  pub(super) session: String,
   /// Run id (optional; default is the newest ended run with a conclusion)
   #[arg(long)]
-  run: Option<String>,
+  pub(super) run: Option<String>,
 }
 
 /// Parse the session arguments and run one verb. Parser errors print and exit on their own: help
@@ -293,6 +296,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     SessionCommand::Send(args) => send(&args),
     SessionCommand::Dialog(args) => dialog(&args),
     SessionCommand::Conclusion(args) => conclusion(&args),
+    SessionCommand::ConclusionBackfill => session_conclusion_backfill::run(),
     SessionCommand::PendingTriggers(args) => session_pending_triggers::run(&args),
   }
 }
@@ -579,7 +583,7 @@ fn conclusion(args: &ConclusionArgs) -> Result<(), CliExit> {
   Ok(())
 }
 
-fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<String, CliExit> {
+pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<String, CliExit> {
   let session_dir = config::sessions_dir_in(home).join(&args.session);
   if !session_dir.is_dir() {
     return Err(CliExit::usage(format!("session {} does not exist", args.session)));
@@ -632,7 +636,7 @@ fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<String, CliE
 }
 
 fn extract_run_conclusion(run_dir: &Path) -> Result<Option<String>, CliExit> {
-  charliebot_tasks::review::read_run_conclusion(run_dir).map_err(|error| CliExit::error(format!("{error:#}")))
+  charliebot_store::run_conclusion::read_run_conclusion(run_dir).map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn print_conclusion(text: &str) {
@@ -989,5 +993,14 @@ mod tests {
 
     let res = conclusion_in_home(home.path(), &ConclusionArgs { session: child_id.to_string(), run: None }).unwrap();
     assert_eq!(res, "Task completed successfully");
+  }
+
+  #[test]
+  fn the_conclusion_backfill_verb_parses_to_the_backfill_dispatch() {
+    let matches = SessionCli::command()
+      .try_get_matches_from(["charliebot session", "conclusion-backfill"])
+      .expect("the verb parses without arguments");
+    let cli = SessionCli::from_arg_matches(&matches).expect("the verb's arguments are valid");
+    assert!(matches!(cli.command, SessionCommand::ConclusionBackfill));
   }
 }

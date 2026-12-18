@@ -12,8 +12,9 @@ use charliebot_core::event_types::{
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, value_str};
 use charliebot_services::sequence::SequenceTree;
+use charliebot_store::run_event_scan::NewestFirstEvents;
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{NewestFirstEvents, RUN_EVENTS_NAME};
+use charliebot_store::run_records::RUN_EVENTS_NAME;
 use regex::Regex;
 use serde_json::Value;
 
@@ -286,8 +287,9 @@ fn event_text(event: &Value) -> String {
   parts.join("\n")
 }
 
-/// The iteration log's candidate events, newest first. The walk is `charliebot_store::run_records::NewestFirstEvents`,
-/// which skips a line unparsed when its first bytes prove a type these judgments do not read.
+/// The iteration log's candidate events, newest first. The walk is
+/// `charliebot_store::run_event_scan::NewestFirstEvents`, which skips a line unparsed when its first bytes prove a type
+/// these judgments do not read.
 pub fn newest_first_event_iter(events_path: &Path) -> anyhow::Result<impl Iterator<Item = Value>> {
   newest_first_judgment_inputs(events_path, &CANDIDATE_TYPES)
 }

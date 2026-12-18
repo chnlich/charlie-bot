@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
-use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CODEX_HOME_DIR_NAME};
+use charliebot_core::home::{
+  CHARLIE_CODE_HOME_DIR_NAME, CLAUDE_CONFIG_DIR_NAME, CODEX_HOME_DIR_NAME,
+};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -21,9 +23,6 @@ use super::roots::expanded;
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys, references, resume_guard};
 use crate::config::{ClassConfig, ClassName};
-
-/// The charlie-code home directory under a host home. Its `sessions` directory holds the transcripts.
-const CHARLIE_CODE_HOME_DIR_NAME: &str = ".charlie-code";
 
 /// The three layouts a transcript root may hold, told apart by the root's own path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

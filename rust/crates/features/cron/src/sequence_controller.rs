@@ -931,7 +931,7 @@ fn step_prompt(
 
 fn run_result_text(tree: &dyn SequenceTree, session_id: &str, run_id: &str) -> anyhow::Result<String> {
   let path = tree.run_dir(session_id, run_id).join(run_records::RUN_EVENTS_NAME);
-  Ok(charliebot_tasks::review::read_worker_summary_file(&path)?.unwrap_or_default())
+  Ok(charliebot_store::run_conclusion::read_worker_summary_file(&path)?.unwrap_or_default())
 }
 
 /// The bound task file under the cron directory, read for the checkout the server serves.

@@ -36,7 +36,7 @@ shutdown and re-attachment into server lifespan.
 - `spawner_backends::resolve_requested_subagent_backend_model`, `SubagentRole`, `BackendResolutionValueError`
 - `spawner_backends::select_verify_backend`
 - `review` module
-- `review::worker_summary_from_events_log`
+- `charliebot_store::run_conclusion::worker_summary_from_events_log` (moved from `review`)
 - `review::worker_error_from_events_log`
 - `review::extract_review_context`
 - `review::select_reviewer_backend`

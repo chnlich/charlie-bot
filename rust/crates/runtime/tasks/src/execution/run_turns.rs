@@ -260,6 +260,19 @@ impl TaskExecutionAdapter {
       self.build_work_context(cfg, meta, run, task_type).await?
     };
     let mut prompt = context;
+    if continuation.as_ref().is_some_and(|continuation| continuation.snapshot_missing) {
+      self
+        .features
+        .store
+        .append_chat_event(
+          session_id,
+          json!({
+            "type": event_types::RESUME_CONTEXT_DROPPED,
+            "reason": event_types::RESUME_REASON_PROMPT_SNAPSHOT_MISSING
+          }),
+        )
+        .await?;
+    }
     let reset = continuation
       .as_ref()
       .and_then(|continuation| continuation.reset_reason.as_deref().map(|reason| (&continuation.previous, reason)));
@@ -610,9 +623,13 @@ impl TaskExecutionAdapter {
       // An improve iteration's continuation resumes the conversation its stopped iteration left.
       return Ok(None);
     }
+    // A previous run whose prompt snapshot is gone cannot show that its prompt matches this run's, so this run starts
+    // fresh from the session's chat.
+    let snapshot_missing = previous.prompt_snapshot_ref.as_deref().is_some_and(|path| !Path::new(path).is_file());
     let prior_hash = previous
       .prompt_snapshot_ref
       .as_deref()
+      .filter(|_| !snapshot_missing)
       .map(|path| -> anyhow::Result<String> {
         let text = fs::read_to_string(path).with_context(|| format!("reading prompt snapshot {path}"))?;
         let snapshot: Value = serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
@@ -635,6 +652,7 @@ impl TaskExecutionAdapter {
       false,
     );
     let reset_reason = match previous.native_session_id.as_deref().filter(|_| matched) {
+      _ if snapshot_missing => Some(session_anchors::PROMPT_SNAPSHOT_MISSING_RESET_REASON.to_string()),
       None => Some(unresumed_reason(&previous, option)),
       // A reopened worker's conversation is a transcript that may have left this host, which the resume cannot read.
       Some(id) if reopened && !self.native_conversation_held(option, id)? => {
@@ -643,7 +661,7 @@ impl TaskExecutionAdapter {
       Some(_) => None,
     };
     let native_id = if reset_reason.is_none() { previous.native_session_id.clone() } else { None };
-    Ok(Some(RunContinuation { previous, native_id, reset_reason }))
+    Ok(Some(RunContinuation { previous, native_id, reset_reason, snapshot_missing }))
   }
 
   /// Whether the backend of *option* still holds the native conversation *native_id* on this host.

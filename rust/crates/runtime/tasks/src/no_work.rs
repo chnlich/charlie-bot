@@ -12,7 +12,7 @@ use charliebot_agents::foreground::REFUSAL_MARKER;
 use charliebot_core::event_types::{
   IS_ERROR, MESSAGE_CONTENT_POINTER, SHELL_TOOL, TOOL_NAME, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
 };
-use charliebot_store::run_records::visit_events_from_end;
+use charliebot_store::run_event_scan::visit_events_from_end;
 use serde_json::Value;
 
 /// The top-level line types that carry tool calls: a Claude wrapped message, and the canonical events of the other

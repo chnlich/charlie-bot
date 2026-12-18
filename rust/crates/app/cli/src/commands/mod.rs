@@ -31,6 +31,9 @@ pub mod router;
 pub mod scan_guard;
 pub mod screenshots;
 pub mod session;
+pub mod session_conclusion_backfill;
+#[cfg(test)]
+mod session_conclusion_tests;
 pub mod session_dialog;
 pub mod session_pending_triggers;
 pub mod session_readback;

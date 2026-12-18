@@ -882,13 +882,13 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "report.md",
-    owner: "runtime/tasks",
-    hint: "Use `charliebot_tasks::review::REPORT_FILE_NAME`.",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_conclusion::REPORT_FILE_NAME`.",
   },
   OwnerRow {
     name: "findings.md",
-    owner: "runtime/tasks",
-    hint: "Use `charliebot_tasks::review::FINDINGS_FILE_NAME`.",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_conclusion::FINDINGS_FILE_NAME`.",
   },
   OwnerRow {
     name: "retry_of_run_id",
@@ -2585,9 +2585,10 @@ const FORMAT_TABLE: &[FormatRow] = &[
     kind: "run event log",
     owner: "runtime/store",
     names: &["RUN_EVENTS_NAME"],
-    hint: "Encode a line with `charliebot_store::run_records::event_line`, decode a line with `parse_event_line` or \
-           `decode_event_line`, read the log with `read_event_values` or `read_event_lines_lossy`, and read it \
-           newest first with `visit_events_from_end` or `NewestFirstEvents`.",
+    hint: "Encode a line with `charliebot_store::run_records::event_line`, decode a line with `decode_event_line`, read \
+           the log with `read_event_values` or `read_event_lines_lossy`, decode a line under the skip contract with \
+           `charliebot_store::run_event_scan::parse_event_line`, and read the log newest first with \
+           `charliebot_store::run_event_scan::visit_events_from_end` or `NewestFirstEvents`.",
   },
   FormatRow {
     kind: "trigger file",

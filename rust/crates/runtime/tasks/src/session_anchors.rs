@@ -35,6 +35,10 @@ pub const INSTRUCTIONS_RESET_REASON: &str = "this task's managed instructions or
 pub const CONVERSATION_MISSING_RESET_REASON: &str = "the previous run's native conversation is not on this host, so \
                                                      this run starts a fresh native conversation";
 
+/// The reset reason when the previous run's prompt snapshot is gone, so its prompt cannot be checked against this run's.
+pub const PROMPT_SNAPSHOT_MISSING_RESET_REASON: &str = "the previous run's prompt snapshot is not on this host, so this \
+                                                        run starts a fresh native conversation from the session's chat";
+
 /// The manager note of a turn that continues its native conversation under changed managed instructions. `changed`
 /// and `removed` name the blocks (`prompts::snapshot_change`); the note names none when both are empty.
 pub fn manager_instructions_changed_note(changed: &[String], removed: &[String]) -> String {

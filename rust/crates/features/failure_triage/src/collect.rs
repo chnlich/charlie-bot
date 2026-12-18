@@ -29,8 +29,8 @@ use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout::{chat_events_path, runs_dir};
 use charliebot_store::metadata::EXIT_CODE_FIELD;
+use charliebot_store::run_event_scan::NewestFirstEvents;
 use charliebot_store::run_logs;
-use charliebot_store::run_records::NewestFirstEvents;
 use charliebot_store::run_records::{
   self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME,
   RunOutcomeKind, STDERR_LOG_NAME, stop_requested_in_events,

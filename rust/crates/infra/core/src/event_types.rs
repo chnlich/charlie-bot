@@ -150,7 +150,10 @@ pub const COLD_READ_CHECK: &str = "cold_read_check";
 pub const CONTEXT_COMPACTED: &str = "context_compacted";
 pub const CONTEXT_COMPACT_FAILED: &str = "context_compact_failed";
 pub const RESUME_CONTEXT_DROPPED: &str = "resume_context_dropped";
+/// A resume dropped because no session anchor was found. Chat logs written before the snapshot reason keep it.
 pub const RESUME_REASON_ANCHOR_MISSING: &str = "anchor_missing";
+/// A worker's resume dropped because the previous run's prompt snapshot is gone, so the run starts from the chat.
+pub const RESUME_REASON_PROMPT_SNAPSHOT_MISSING: &str = "prompt_snapshot_missing";
 pub const RESUME_REASON_TRANSCRIPT_MISSING: &str = "transcript_missing";
 pub const COMPACT_BOUNDARY: &str = "compact_boundary";
 pub const COMMAND_PROGRESS: &str = "command_progress";

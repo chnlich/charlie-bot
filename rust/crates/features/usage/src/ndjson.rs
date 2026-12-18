@@ -2,8 +2,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use anyhow::Context;
+use charliebot_store::run_event_scan::parse_event_line;
 use charliebot_store::run_logs;
-use charliebot_store::run_records::parse_event_line;
 use memchr::memmem::Finder;
 use serde_json::Value;
 

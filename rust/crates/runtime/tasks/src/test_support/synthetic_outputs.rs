@@ -3,7 +3,7 @@
 use charliebot_store::{Store, run_records};
 use serde_json::json;
 
-use crate::review::REPORT_FILE_NAME;
+use charliebot_store::run_conclusion::REPORT_FILE_NAME;
 
 /// A task-spec text whose fixture declares no output files.
 pub fn task_spec_markdown(goal: &str) -> String {

@@ -36,12 +36,12 @@ $CHARLIEBOT_HOME/
 └── sessions/<session_id>/
     ├── metadata.json
     └── data/
-        ├── runs/<run_id>/          # metadata.json, task_spec.md, events.jsonl, agent logs
+        ├── runs/<run_id>/          # metadata.json, task_spec.md, events.jsonl, agent logs, conclusion.md
         ├── master_runs/            # Manager turns
         └── chat_events.jsonl       # Full session events
 ```
 
-The session and run layout is defined in `rust/crates/runtime/store/src/layout.rs`. A run directory holds the CLI's raw stream (`agent.raw.ndjson`), its stderr (`agent.stderr.log`), and the translated events (`events.jsonl`). The file names are constants in `rust/crates/runtime/store/src/run_records.rs` and `rust/crates/runtime/store/src/run_logs.rs`. The `run_log_compaction` cron handler replaces the logs with `.zst` files once the run's end is at least 24 hours old.
+The session and run layout is defined in `rust/crates/runtime/store/src/layout.rs`. A run directory holds the CLI's raw stream (`agent.raw.ndjson`), its stderr (`agent.stderr.log`), and the translated events (`events.jsonl`). When the run ends it keeps `conclusion.md`, the text `charliebot session conclusion` prints for the run (empty when it has none), so the conclusion stays readable after the events log is deleted. The file names are constants in `rust/crates/runtime/store/src/run_logs.rs` and `rust/crates/runtime/store/src/run_conclusion.rs`. The `run_log_compaction` cron handler replaces the logs with `.zst` files once the run's end is at least 24 hours old.
 
 ### 3.2 Worktrees
 

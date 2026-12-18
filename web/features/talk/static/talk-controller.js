@@ -14,6 +14,8 @@ const TALK_READ_QUIET_MS = 1500;
 const TALK_READ_START_MS = 15000;
 // The tool the model calls to propose a text to the chief.
 const TALK_SEND_TOOL = 'send_to_chief';
+// The close code the gateway sends when its pod moves. The page reconnects without a notice.
+const TALK_RESTART_CODE = 1012;
 const TALK_CONTEXT_LINES = 8;
 const TALK_CONTEXT_CHARS = 2000;
 
@@ -23,7 +25,8 @@ function talkFormat(template, args) {
 }
 
 // Builds a controller. `deps`: table (the server's words and sentences for the language), fetchFn, openSocket(url), mic,
-// playback, cue(kind), ui, wakeLock, now(), sleep(ms), random(), report(error). `ui` takes showState(text, key),
+// playback, cue(kind), ui, wakeLock, now(), sleep(ms), random(), report(error), relayUrl(path) (the socket URL of the
+// server's relay, for a session that has no token). `ui` takes showState(text, key),
 // addLine(role, text), showNotice(text), hideNotice(). The screen text is TALK_SCREEN (talk-text.js), English in every language.
 function createTalkController(deps) {
   const text = TALK_SCREEN;
@@ -364,15 +367,23 @@ function createTalkController(deps) {
     }
   }
 
-  function onClose(record) {
+  // The gateway's restart close reconnects without a notice: the next speech opens a connection that carries the talk so
+  // far, and a reading it cut is read again later. The check comes before `conn` is cleared, since closeConnection
+  // acts only on the current connection.
+  function onClose(record, code) {
     if (record !== conn) return;
+    if (code === TALK_RESTART_CODE) {
+      if (record.item) cutReading(record);
+      else closeConnection(record);
+      return;
+    }
     conn = null;
     notify('connectionDropped', {unsent: unsentSentence(dropProposal())}, 'notice');
     showState('offline', {reason: text.reason.offline});
   }
 
-  // Opens one live session: the server's token, then the socket with the token in its URL. A reply makes the session
-  // read it first.
+  // Opens one live session. A session with a token connects to the live service with the token in its URL; a session
+  // without one connects to the server's relay, which holds the key. A reply makes the session read it first.
   async function openConnection(item) {
     const record = {id: null, socket: null, ready: false, item, sources: new Map(), lastOutputAt: -Infinity,
       heardOutput: false, readyAt: 0};
@@ -396,12 +407,15 @@ function createTalkController(deps) {
     }
     if (conn !== record) return;
     record.id = session.id;
-    const socket = deps.openSocket(`${session.url}?auth_token=${encodeURIComponent(session.token)}`);
+    const target = session.token === undefined
+      ? deps.relayUrl(session.url)
+      : `${session.url}?auth_token=${encodeURIComponent(session.token)}`;
+    const socket = deps.openSocket(target);
     socket.binaryType = 'arraybuffer';
     record.socket = socket;
     socket.onopen = () => socket.send(talkConnectFrame(session.id));
     socket.onmessage = (event) => onFrame(record, event.data);
-    socket.onclose = () => onClose(record);
+    socket.onclose = (event) => onClose(record, event.code);
   }
 
   // A stored message the server has not taken is put to the person again on each listening connection, until a yes

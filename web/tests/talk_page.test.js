@@ -913,3 +913,82 @@ test('a reply whose read mark fails is named, and the next poll marks its sessio
   assert.deepEqual(h.server.reads, ['marked'], 'the next poll marks the session read');
   assert.equal(h.ui.notice, null, 'the notice goes once the mark is stored');
 });
+
+test('the relay URL follows the page origin and carries the access key only when one is stored', () => {
+  const h = build();
+  assert.equal(h.context.talkRelayUrl('https://app.test', '/ws/talk/relay', 'a b&c'),
+    'wss://app.test/ws/talk/relay?token=a%20b%26c');
+  assert.equal(h.context.talkRelayUrl('http://127.0.0.1:8080', '/ws/talk/relay', null),
+    'ws://127.0.0.1:8080/ws/talk/relay');
+});
+
+test('on the relay path the page connects to the relay with the access key and no token', async () => {
+  const h = build();
+  h.server.relayMode = true;
+  await started(h);
+  assert.equal(h.sockets[0].url, 'wss://app.test/ws/talk/relay?token=access-key');
+  assert.deepEqual(h.sockets[0].sent[0], {event_type: 'interaction.connect', id: 'live-1'});
+  assert.equal(h.ui.states.at(-1), 'listening');
+});
+
+test('on the relay path the page streams silence while it waits for the model to reply', async () => {
+  const h = build();
+  h.server.relayMode = true;
+  await started(h);
+  const before = h.sockets[0].sent.length;
+  await quietFor(h, 3000);
+  const frames = h.sockets[0].sent.slice(before).filter((frame) => frame.event_type === 'input.audio.append');
+  assert.ok(frames.length >= 25, `${frames.length} audio frames in 3 s of waiting`);
+  assert.ok(frames.every((frame) => Buffer.from(frame.data, 'base64').every((byte) => byte === 0)),
+    'every frame is silence while no reply comes');
+});
+
+test('a restart close (1012) while listening reconnects with no notice, and the next connection carries the talk so far', async () => {
+  const h = build();
+  await started(h);
+  utterance(h.sockets[0], 'the first thing I said', 'u1');
+  await settle();
+  const notices = h.ui.notices.length;
+  const reports = h.reports.length;
+  h.sockets[0].close(1012);
+  await settle();
+  assert.equal(h.ui.notices.length, notices, 'the user hears no notice');
+  assert.equal(h.reports.length, reports, 'no error is reported');
+  assert.equal(h.controller.state().connected, false);
+  // The first chunk only sets the noise floor, so a quiet chunk comes before the speech.
+  h.mic.feed(false);
+  h.mic.feed(true);
+  await settle();
+  const reopened = h.sockets.at(-1);
+  reopened.open();
+  reopened.emit({event_type: 'interaction.connected', id: 'live-2'});
+  await settle();
+  assert.equal(h.server.liveCreated.length, 2, 'the next speech opens one new session');
+  assert.ok(h.server.liveCreated[1].context.includes('the first thing I said'),
+    'the new session carries the talk so far');
+});
+
+test('a restart close (1012) during a reading reads the reply again, with no notice', async () => {
+  const h = build();
+  await started(h, [{id: 'speed', name: 'Speed check', task_state: 'open', has_unread: true, parent: null}]);
+  h.server.events.set('speed', [{event_index: 6, role: 'web_reply', content: 'First.'}]);
+  await quietFor(h, 1000);
+  const reading = h.sockets.at(-1);
+  const notices = h.ui.notices.length;
+  reading.close(1012);
+  await settle();
+  assert.equal(h.ui.notices.length, notices, 'the user hears no notice');
+  assert.equal(h.controller.state().queued, 1, 'the cut reply waits for its second reading');
+  await quietFor(h, 3000);
+  const again = h.server.liveCreated.filter((body) => body.text === 'Speed check: First.');
+  assert.equal(again.length, 2, 'the reply is read again, from its beginning');
+  assert.deepEqual(h.server.reads, [], 'the reply is not marked read before it is spoken');
+});
+
+test('any other close keeps the connection-dropped notice', async () => {
+  const h = build();
+  await started(h);
+  h.sockets[0].close(1006);
+  await settle();
+  assert.ok(h.ui.notice.includes(noticeText(h, 'connectionDropped')), 'the page says the connection dropped');
+});

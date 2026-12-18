@@ -31,6 +31,13 @@ function talkCreateSession(fetchFn, text, context) {
   });
 }
 
+// The socket the page opens on the relay path: the server's own socket at `path`, behind the access key that the page's
+// other sockets carry as their `token` query. `origin` is the page's origin, `key` the stored access key or null.
+function talkRelayUrl(origin, path, key) {
+  const socket = origin.replace(/^http/, 'ws') + path;
+  return key ? `${socket}?token=${encodeURIComponent(key)}` : socket;
+}
+
 // One page of the task tree under `parent` (null for the roots). Pass the previous page's `next_cursor` to continue.
 function talkTreePage(fetchFn, parent, cursor) {
   const params = new URLSearchParams({limit: '500'});

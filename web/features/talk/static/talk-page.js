@@ -3,6 +3,8 @@
 // the home card (`?from=home`) with the microphone already allowed and the parked test confirmed starts by itself.
 const TALK_CHIEF_KEY = 'charliebot-talk-chief';
 const TALK_PARKED_KEY = 'charliebot-talk-parked-confirmed';
+// The browser storage name of the access key, as config.js names it. The talk page does not load config.js.
+const TALK_ACCESS_KEY_NAME = 'charliebot_access_key';
 // The page's timer checks the poll and the reading start at this interval, so
 // a due poll or a queued reply waits at most this long for the next check.
 const TALK_TICK_MS = 250;
@@ -125,6 +127,7 @@ const TALK_TICK_MS = 250;
       table: window.TALK_TABLE,
       fetchFn: (path, init) => fetch(path, init),
       openSocket: (url) => new WebSocket(url),
+      relayUrl: (path) => talkRelayUrl(location.origin, path, localStorage.getItem(TALK_ACCESS_KEY_NAME)),
       mic: talkMic(navigator.mediaDevices, () => new AudioContext()),
       playback: talkPlayback(context),
       cue,

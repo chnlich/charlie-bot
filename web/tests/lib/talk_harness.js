@@ -80,6 +80,8 @@ function fakeServer() {
     readFailure: null,
     chatReply: async () => json({}),
     beforeRead: null,
+    // When set, a session has no token and its socket is the server's relay, as on a host with `voice.talk.use_relay`.
+    relayMode: false,
   };
   function treePage(url) {
     const parent = url.searchParams.get('parent_id');
@@ -134,6 +136,7 @@ function fakeServer() {
       if (server.voiceFailure) return json({error: 'upstream failed'}, server.voiceFailure);
       const n = server.liveCreated.length + 1;
       server.liveCreated.push(JSON.parse(init.body));
+      if (server.relayMode) return json({id: `live-${n}`, url: '/ws/talk/relay'});
       return json({id: `live-${n}`, token: `token-${n}`, url: 'wss://live.test/interactions/live'});
     }
     const chat = url.pathname.match(/^\/api\/chat\/([^/]+)\/message$/);
@@ -162,10 +165,11 @@ function fakeSocket(url) {
     send(frame) {
       this.sent.push(JSON.parse(frame));
     },
-    close() {
+    // The close the socket ends with; a close the test names carries its code, as the browser's close event does.
+    close(code = 1000) {
       if (this.closed) return;
       this.closed = true;
-      if (this.onclose) this.onclose();
+      if (this.onclose) this.onclose({code});
     },
     open() {
       this.onopen();
@@ -264,6 +268,8 @@ function build({storeItems = {}} = {}) {
       sockets.push(socket);
       return socket;
     },
+    // The page's own helper, so the test runs the URL it builds for the relay.
+    relayUrl: (path) => context.talkRelayUrl('https://app.test', path, 'access-key'),
     mic,
     playback,
     cue: (kind) => cues.push(kind),

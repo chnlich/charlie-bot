@@ -1,13 +1,19 @@
 //! The talk page's server half. `voice.talk` names the live model, its endpoint and the credential that holds its key.
-//! `POST /api/voice/talk` opens one live session for the page and answers with the session's id, a token that works for
-//! that one session, and the socket URL. The page connects to the socket itself, so the key never reaches the browser.
+//! `POST /api/voice/talk` opens one live session for the page and answers with the session's id and its socket URL. On
+//! the token path the answer also holds a token that works for that one session, and the page connects to the live
+//! service with it. On the relay path (`voice.talk.use_relay`) the page connects to `/ws/talk/relay`, which holds the
+//! key. Either way the key never reaches the browser.
 
 pub(crate) mod block;
 mod languages;
 mod live;
+mod live_create;
+mod live_relay;
+mod live_shared;
 mod route;
 mod settings;
 
+pub(crate) use live_relay::{RELAY_PATH, handler as relay_handler};
 pub(crate) use route::create_session;
 pub use settings::talk_configured;
 pub(crate) use settings::{check_talk_credential, talk_table_global};

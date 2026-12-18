@@ -1,7 +1,8 @@
 //! The live voice session the talk page connects to. This module writes the instruction the session runs on, declares its
-//! one tool, and makes the two calls that open it: the create, then a token for the page. The token expires 30 minutes
-//! after the mint. The key travels only in the request header. Every error text leaves through [`scrub`], so no response
-//! or log holds the key.
+//! one tool, and makes the calls that open it: the create, then, on the token path, a token for the page. The token
+//! expires 30 minutes after the mint. On the relay path the session is created on a live socket instead (see
+//! `live_create`), and the page connects to the server's relay, which holds the key; no token is minted. The key travels
+//! only in the request header. Every error text leaves through [`scrub`], so no response or log holds the key.
 
 use std::time::{Duration, SystemTime};
 
@@ -15,20 +16,22 @@ use serde_json::{Value, json};
 
 use super::block::TalkSettings;
 use super::languages::TalkTexts;
+use super::live_create::create_on_socket;
+use super::live_relay::RELAY_PATH;
+use super::live_shared::{TOKEN_LIFETIME, live_url, scrub};
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const KEY_HEADER: &str = "x-goog-api-key";
-const LIVE_PATH: &str = "/interactions/live";
-/// How long the page's token works. The mint request names the instant it expires at.
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// The one tool the session has: the page sends the confirmed text to the chief through it.
 pub(crate) const SEND_TOOL: &str = "send_to_chief";
 
-/// The session the page connects with. The page sends the token on the socket URL and never the key.
+/// The session the page connects with. On the token path the page sends the token on the socket URL; on the relay path
+/// there is no token. The page never receives the key.
 #[derive(Debug, Serialize)]
 pub(crate) struct OpenedSession {
   pub(crate) id: String,
-  pub(crate) token: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) token: Option<String>,
   pub(crate) url: String,
 }
 
@@ -73,15 +76,15 @@ fn mint_body() -> Value {
   json!({"expire_time": iso_from_system_time(expires_at)})
 }
 
-/// Opens one session: creates it with `instruction`, then mints the token the page connects with. Each call builds its
-/// own HTTP client, with the process's proxy and trust roots. Failures come back as text with the key removed.
+/// Opens one session: creates it with `instruction`. On the token path the create is a REST call, and the call then
+/// mints the token the page connects with. On the relay path the create runs on a live socket with the key, and the page
+/// connects to the relay, which opens its own live socket with the key. The token path builds its own HTTP client, with
+/// the process's proxy and trust roots. Failures come back as text with the key removed.
 pub(crate) async fn open(
   settings: &TalkSettings,
   key: &str,
   instruction: &str,
 ) -> Result<OpenedSession, String> {
-  let client = http_client::client(&Settings::from_env())
-    .map_err(|error| format!("cannot build the HTTP client: {error}"))?;
   let base = settings.endpoint.trim_end_matches('/');
   let body = json!({
     "model": settings.model,
@@ -89,6 +92,12 @@ pub(crate) async fn open(
     "system_instruction": instruction,
     "tools": tools(),
   });
+  if settings.use_relay {
+    let id = create_on_socket(&live_url(base), key, &body, REQUEST_TIMEOUT).await?;
+    return Ok(OpenedSession { id, token: None, url: RELAY_PATH.to_string() });
+  }
+  let client = http_client::client(&Settings::from_env())
+    .map_err(|error| format!("cannot build the HTTP client: {error}"))?;
   let created = post_json(&client, &format!("{base}/interactions"), key, &body).await?;
   let id = created["id"]
     .as_str()
@@ -100,17 +109,7 @@ pub(crate) async fn open(
     .as_str()
     .ok_or_else(|| "the voice service's token answer holds no auth_token".to_string())?
     .to_string();
-  Ok(OpenedSession { id, token, url: live_url(base) })
-}
-
-/// The socket URL of an https API base: the same host and path with `wss`, and the live path after it.
-pub(crate) fn live_url(base: &str) -> String {
-  format!("{}{LIVE_PATH}", base.replacen("https://", "wss://", 1))
-}
-
-/// The text with the key replaced, so no error the page or the log receives holds the key.
-pub(crate) fn scrub(text: &str, key: &str) -> String {
-  text.replace(key, "***")
+  Ok(OpenedSession { id, token: Some(token), url: live_url(base) })
 }
 
 async fn post_json(client: &Client, url: &str, key: &str, body: &Value) -> Result<Value, String> {
@@ -196,6 +195,7 @@ mod tests {
         section: "gemini".to_string(),
         field: "api_key".to_string(),
       },
+      use_relay: false,
     }
   }
 
@@ -260,7 +260,7 @@ mod tests {
     let opened =
       open(&settings(endpoint), KEY, "synthetic instruction").await.expect("the session opens");
     assert_eq!(opened.id, "synthetic-interaction");
-    assert_eq!(opened.token, "synthetic-token");
+    assert_eq!(opened.token.as_deref(), Some("synthetic-token"));
     assert!(opened.url.ends_with("/v1beta/interactions/live"), "{}", opened.url);
     let requests = handle.join().expect("the fake service finished");
     assert!(requests[0].starts_with("POST /v1beta/interactions "), "{}", requests[0]);
@@ -270,6 +270,18 @@ mod tests {
     );
     assert!(requests[1].contains("expire_time"), "{}", requests[1]);
     assert!(!format!("{opened:?}").contains(KEY));
+  }
+
+  #[test]
+  fn the_relay_answer_holds_no_token_field() {
+    let opened = OpenedSession {
+      id: "synthetic-interaction".to_string(),
+      token: None,
+      url: RELAY_PATH.to_string(),
+    };
+    let answer = serde_json::to_value(&opened).expect("the session serializes");
+    assert!(answer.get("token").is_none(), "{answer}");
+    assert_eq!(answer["url"], RELAY_PATH);
   }
 
   #[tokio::test]

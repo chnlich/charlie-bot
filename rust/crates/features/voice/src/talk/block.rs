@@ -17,6 +17,9 @@ pub(crate) struct TalkSettings {
   pub(crate) endpoint: String,
   /// The `section.field` credential that holds the key: the `voice.talk.credential` key.
   pub(crate) credential: CredentialRef,
+  /// Whether the page's socket goes through the server's relay, which holds the key: the `voice.talk.use_relay` key.
+  /// Off, the page connects to the live service with a token the server minted.
+  pub(crate) use_relay: bool,
 }
 
 /// The block as the file writes it. [`TalkSettings::try_from`] checks it into [`TalkSettings`].
@@ -29,6 +32,9 @@ pub(crate) struct RawTalkSettings {
   endpoint: Option<String>,
   /// The `voice.talk.credential` key.
   credential: Option<String>,
+  /// The `voice.talk.use_relay` key. Absent, the page connects with a token.
+  #[serde(default)]
+  use_relay: bool,
 }
 
 impl TryFrom<RawTalkSettings> for TalkSettings {
@@ -50,10 +56,30 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
         text_repr::str_repr(&credential)
       )
     })?;
-    Ok(Self { model, endpoint, credential })
+    Ok(Self { model, endpoint, credential, use_relay: raw.use_relay })
   }
 }
 
 fn required(field: &str, value: Option<String>) -> Result<String, String> {
   value.ok_or_else(|| format!("voice.talk.{field} is not set in config.yaml"))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn raw(extra: &str) -> RawTalkSettings {
+    let text = format!(
+      "model: synthetic-live\nendpoint: https://gateway.test/v1beta\ncredential: section.field\n{extra}"
+    );
+    serde_yaml::from_str(&text).expect("the block parses")
+  }
+
+  #[test]
+  fn the_relay_switch_is_off_when_the_block_leaves_it_out() {
+    let settings = TalkSettings::try_from(raw("")).expect("the block is whole");
+    assert!(!settings.use_relay);
+    let settings = TalkSettings::try_from(raw("use_relay: true\n")).expect("the block is whole");
+    assert!(settings.use_relay);
+  }
 }

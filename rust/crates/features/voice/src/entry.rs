@@ -15,6 +15,7 @@ const TALK_HOME_CARD_URL: &str = "/talk?from=home";
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.websocket("/ws/voice/*", relay::handler)?;
+  registry.websocket(talk::RELAY_PATH, talk::relay_handler)?;
   registry.turn_contribution("voice", Arc::new(VoiceTurnContribution))?;
   registry.template_global_stable("voice_backends", config::voice_backends)?;
   registry.template_global_stable("voice_default_backend", config::voice_default_backend)?;

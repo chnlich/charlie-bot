@@ -1,7 +1,7 @@
 //! `POST /api/voice/talk`: opens one live voice session for the talk page. The body holds the two optional strings the
 //! session is given: `text`, the reply it reads first (the page puts the session's name first), and `context`, the recent
-//! talk. The answer holds the session's id, its token and its socket URL. An unconfigured block answers 400 with the key
-//! named, as the other voice routes do.
+//! talk. The answer holds the session's id and its socket URL, and on the token path its token. An unconfigured block
+//! answers 400 with the key named, as the other voice routes do.
 
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use serde_json::json;
 
 use super::languages;
 use super::live::{self, OpenedSession};
+use super::live_shared::{scrub, talk_key};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 
 #[derive(Deserialize)]
@@ -51,16 +52,10 @@ async fn open(
   let Some(talk) = &settings.talk else {
     return Err((StatusCode::BAD_REQUEST, "voice.talk is not set in config.yaml".to_string()));
   };
-  let credentials = features
-    .credentials
-    .get()
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-  let key = credentials
-    .require(&talk.credential.section, &talk.credential.field)
-    .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+  let key = talk_key(features, talk)?;
   let instruction =
     live::instruction(languages::texts(&settings.languages), &request.text, &request.context);
   live::open(talk, &key, &instruction)
     .await
-    .map_err(|message| (StatusCode::BAD_GATEWAY, live::scrub(&message, &key)))
+    .map_err(|message| (StatusCode::BAD_GATEWAY, scrub(&message, &key)))
 }

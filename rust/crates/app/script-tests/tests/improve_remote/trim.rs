@@ -330,8 +330,8 @@ fn a_round_whose_projected_free_space_stays_below_the_floor_removes_no_cache() {
   );
 }
 
-/// Below the floor, the round takes the largest idle cache first, and inside it the incremental data before the whole
-/// directory. The removal stops at the first reading at or above the floor, so the smaller idle caches stay.
+/// Below the trim goal, the round takes the largest idle cache first, and inside it the incremental data before the
+/// whole directory. The removal stops at the first reading at or above the goal, so the smaller idle caches stay.
 #[test]
 #[ignore = "integration"]
 fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incremental_data_before_its_directory()
@@ -342,18 +342,31 @@ fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incrementa
   let middle = write_target_cache(&world, "ux");
   let smallest = write_target_cache(&world, "perf");
   let floor = trim_floor_mib();
+  // The trim goal of the script, read the way the floor is read. The largest cache's whole directory brings the free
+  // space to the goal, so the removal stops there.
+  let goal = {
+    let output = std::process::Command::new("bash")
+      .arg("-c")
+      .arg("source \"$1\" && printf '%s' \"$TARGET_TRIM_GOAL_MIB\"")
+      .arg("bash")
+      .arg(harness::repo_root().join("dev/improve/target-cache.sh"))
+      .output()
+      .expect("bash reads the trim goal");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout)
+      .expect("the goal is text")
+      .parse::<u64>()
+      .expect("the goal is a whole number of MiB")
+  };
   // Readings: the start, the floor step's start, after the own incremental data, after the own target, after the
-  // largest cache's incremental data (still below), after its whole directory (above the floor).
+  // largest cache's incremental data (still below the goal), after its whole directory (at the goal).
   let below = floor - floor / 4;
   let run = run_trim_with(
     &world,
     "20261127T090000Z-1-416",
     &[
       ("FAKE_DU_BY_NAME", "decoupling=139000,ux=40000,perf=1500".to_string()),
-      (
-        "FAKE_DF_MIB",
-        format!("{below},{below},{below},{below},{},{}", floor - floor / 8, floor + floor / 2),
-      ),
+      ("FAKE_DF_MIB", format!("{below},{below},{below},{below},{},{goal}", floor - floor / 8)),
     ],
   );
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -372,12 +385,12 @@ fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incrementa
   assert!(!largest.exists(), "{}", run.describe());
   assert!(
     !text.contains("of ux"),
-    "the middle cache was trimmed after the floor was met: {}",
+    "the middle cache was trimmed after the goal was met: {}",
     run.describe()
   );
   assert!(
     !text.contains("of perf"),
-    "the smallest cache was trimmed after the floor was met: {}",
+    "the smallest cache was trimmed after the goal was met: {}",
     run.describe()
   );
   assert!(middle.join("debug/deps/libcached.rlib").is_file(), "{}", run.describe());

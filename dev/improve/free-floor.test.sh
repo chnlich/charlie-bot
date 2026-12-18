@@ -4,7 +4,8 @@
 # script) and the usage-ledger copy of scripts/release/trial-seed-ledger.sh. A df stub on PATH reports the free space, so
 # no case depends on the host's disk. Below the floor a copy exits with the retry status and writes nothing; at or above
 # it the copy proceeds. The whole serve trial, which the side's floor reaches through trial-side.sh, runs in the release
-# suite (rust/crates/app/script-tests/tests/release).
+# suite (rust/crates/app/script-tests/tests/release). The round-start trim of target-cache.sh runs last: its df and du
+# stubs model the caches on the filesystem, so each removal raises the free space that the trim reads back.
 #
 #   dev/improve/free-floor.test.sh
 set -uo pipefail
@@ -266,6 +267,120 @@ run_or_build
 expect "an outside-round build copy above the floor exits 0" 0 "$rc"
 expect_present "an outside-round build copy above the floor installs the server binary" \
   "$OR_ROOT/build/$OR_COMMIT/charliebot-server"
+
+echo '== target-cache.sh round-start trim'
+
+# The model's filesystem: df reports FS_MODEL/free less the caches that still exist, and du reports each cache's size
+# from FS_MODEL/size.<name>. Any other df or du call runs the real command.
+TRIM_BIN="$ROOT/trim-bin"
+TRIM_MODEL="$ROOT/trim-model"
+TRIM_HOME="$ROOT/trim-home"
+TRIM_CLONE="$ROOT/trim-clone"
+mkdir -p -- "$TRIM_BIN"
+cat >"$TRIM_BIN/df" <<'STUB'
+#!/bin/sh
+if [ "$1" = -P ] && [ "$2" = -k ] && [ "$3" = -- ]; then
+  used=0
+  for size in "$FS_MODEL"/size.*; do
+    name=${size##*/size.}
+    if [ -d "$4/$name" ]; then
+      read -r mib <"$size"
+      used=$((used + mib))
+    fi
+  done
+  read -r free <"$FS_MODEL/free"
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+  printf 'stub 1 0 %s 0%% %s\n' $(((free - used) * 1024)) "$4"
+  exit 0
+fi
+exec /usr/bin/df "$@"
+STUB
+cat >"$TRIM_BIN/du" <<'STUB'
+#!/bin/sh
+name=${3##*/}
+if [ "$1" = -sm ] && [ "$2" = -- ] && [ -f "$FS_MODEL/size.$name" ]; then
+  read -r mib <"$FS_MODEL/size.$name"
+  printf '%s\t%s\n' "$mib" "$3"
+  exit 0
+fi
+exec /usr/bin/du "$@"
+STUB
+# Every scope of these cases is inactive; a live round is named by the driver's round_is_live instead.
+cat >"$TRIM_BIN/systemctl" <<'STUB'
+#!/bin/sh
+printf 'inactive\n'
+STUB
+chmod 755 -- "$TRIM_BIN/df" "$TRIM_BIN/du" "$TRIM_BIN/systemctl"
+
+# set_trim_caches <free MiB> <name:MiB>...: models the filesystem with each named cache as a directory of the cache
+# root, holding one file. The free space before the caches is the given free space plus their sizes, so the df stub
+# reports the given free space while every named cache exists.
+set_trim_caches() {
+  local free=$1 entry name size total=0
+  rm -rf -- "$TRIM_MODEL" "$TRIM_HOME" "$TRIM_CLONE"
+  mkdir -p -- "$TRIM_MODEL" "$TRIM_HOME/.cache/improve-target" "$TRIM_CLONE"
+  for entry in "${@:2}"; do
+    name=${entry%%:*}
+    size=${entry#*:}
+    mkdir -p -- "$TRIM_HOME/.cache/improve-target/$name/debug/incremental"
+    printf 'object\n' >"$TRIM_HOME/.cache/improve-target/$name/debug/incremental/session.o"
+    printf '%s\n' "$size" >"$TRIM_MODEL/size.$name"
+    total=$((total + size))
+  done
+  printf '%s\n' $((free + total)) >"$TRIM_MODEL/free"
+}
+
+# run_trim <live direction>: runs the trim of a round of code_style in the model. The named direction has a live round,
+# and an empty name has none. Sets rc.
+run_trim() {
+  rc=0
+  FS_MODEL="$TRIM_MODEL" PATH="$TRIM_BIN:$PATH" LIVE_DIRECTION="$1" bash -c '
+    source "$1"
+    STDERR_PREFIX="improve runner:"
+    fail() { local code=$1; shift; printf "%s %s\n" "$STDERR_PREFIX" "$*" >&2; exit "$code"; }
+    round_is_live() { [[ $1 == "$LIVE_DIRECTION" ]]; }
+    trim_target_cache "$2" code_style "$3"
+  ' _ "$TEST_DIR/target-cache.sh" "$TRIM_HOME" "$TRIM_CLONE" 2>"$ROOT/stderr" || rc=$?
+}
+
+# Between the stop floor and the trim goal, the trim removes idle listed caches and the round proceeds. Below the stop
+# floor, a trim that cannot reach it removes no cache and the round stops.
+MID=$(((FLOOR + TARGET_TRIM_GOAL_MIB) / 2))
+CACHES="$TRIM_HOME/.cache/improve-target"
+
+# The idle perf cache alone lifts the free space above the trim goal, so the trim removes it and stops there: the ux cache,
+# the unlisted entry and the round's own cache stay.
+set_trim_caches "$MID" code_style:1000 perf:"$FLOOR" ux:500 scratch:500
+run_trim ''
+expect "an idle listed cache between the floors lets the round proceed" 0 "$rc"
+expect_absent "the trim removes the idle perf cache between the floors" "$CACHES/perf"
+expect_present "the trim keeps an idle cache once the free space reaches the trim goal" \
+  "$CACHES/ux/debug/incremental/session.o"
+expect_present "the trim keeps an unlisted cache between the floors" "$CACHES/scratch/debug/incremental/session.o"
+expect_present "the trim keeps the round's own cache between the floors" \
+  "$CACHES/code_style/debug/incremental/session.o"
+expect_in_stderr "the trim logs the removal of the idle perf cache" \
+  "improve runner: target floor: removed the target directory of perf:"
+expect_in_stderr "the trim re-reads the free space after its removals" \
+  "free space after the trim: free=$((MID + FLOOR))MiB floor=${FLOOR}MiB"
+
+set_trim_caches "$MID" code_style:1000 perf:"$FLOOR"
+run_trim perf
+expect "a live round's cache between the floors lets the round proceed" 0 "$rc"
+expect_present "the trim keeps the live perf cache between the floors" "$CACHES/perf/debug/incremental/session.o"
+expect_in_stderr "the trim names the kept live cache" \
+  "improve runner: target floor: keeps the cache of perf: its round runs"
+
+# The free space is 2000 MiB below the stop floor. The own cache and the idle perf cache project 1500 MiB back, so the
+# projection stays below the stop floor: the round stops before any removal.
+set_trim_caches $((FLOOR - 2000)) code_style:1000 perf:500
+run_trim ''
+expect "a round whose trim cannot reach the stop floor stops" 1 "$rc"
+expect_present "the stop removes no idle cache" "$CACHES/perf/debug/incremental/session.o"
+expect_present "the stop removes no own cache" "$CACHES/code_style/debug/incremental/session.o"
+expect_in_stderr "the stop removes no cache" "removes no cache"
+expect_in_stderr "the stop names the projection and the stop floor" \
+  "projected free space is $((FLOOR - 500))MiB, below the floor of ${FLOOR}MiB"
 
 if (( failures > 0 )); then
   printf 'free-floor tests: %s failed\n' "$failures" >&2

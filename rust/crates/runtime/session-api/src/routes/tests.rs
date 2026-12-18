@@ -10,6 +10,7 @@ use charliebot_compat::compression::{gzip_memoized_body, zstd_dynamic_body};
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
+use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 
 use super::*;
 
@@ -857,4 +858,76 @@ async fn a_title_search_answers_while_chat_file_reads_are_parked() {
   .expect("the title phase waited on a chat file read");
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   assert!(String::from_utf8_lossy(&body).contains("\"zqx-titled\""));
+}
+
+/// A search answer's body, parsed.
+async fn search_answer(features: &Arc<charliebot_services::FeatureContext>, uri: &str) -> Value {
+  let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+  let response = session_search(State(Arc::clone(features)), request).await;
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  serde_json::from_slice(&body).unwrap()
+}
+
+/// Each row of a search answer's column body, keyed by the row's name: the row's cell in every column.
+fn search_rows_by_name(body: &Value) -> std::collections::BTreeMap<String, Value> {
+  let columns = body.as_object().expect("the search answer is a column object");
+  let names = body["name"].as_array().expect("the name column is an array");
+  names
+    .iter()
+    .enumerate()
+    .map(|(row, name)| {
+      let cells = columns
+        .iter()
+        .filter(|(field, _)| !field.starts_with('$'))
+        .map(|(field, column)| (field.clone(), column[row].clone()))
+        .collect();
+      (name.as_str().expect("a name cell is a string").to_string(), Value::Object(cells))
+    })
+    .collect()
+}
+
+/// A title row carries the same cells, its status marks included, in the title phase and in the full answer. The
+/// active row has a pending trigger and no stored probe: the full answer's probe would mark it, so the title row must
+/// not gain that mark when the full answer arrives. The archived row has no waiting history.
+#[tokio::test]
+async fn a_title_row_has_the_same_marks_in_both_search_answers() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let active = crate::test_support::create_node(
+    &features.store,
+    "zqx-marks-active",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  let trigger = PendingTrigger {
+    id: "zqx-marks-trigger".to_string(),
+    session_id: active.id.clone(),
+    fire_at: UtcDateTime::parse("2026-12-18T12:00:00Z").unwrap(),
+    message: "zqx wake".to_string(),
+    created_at: UtcDateTime::parse("2026-12-18T09:00:00Z").unwrap(),
+    status: TriggerStatus::Pending,
+    fired_at: None,
+    watch_targets: Vec::new(),
+    fire_reason: None,
+    renewed_at: Vec::new(),
+  };
+  charliebot_store::trigger_files::write_trigger(&features.store.session_dir(&active.id), &trigger)
+    .unwrap();
+  let archived = crate::test_support::create_node(
+    &features.store,
+    "zqx-marks-archived",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  features.store.archive_session(&archived.id).await.unwrap();
+
+  let titles =
+    search_rows_by_name(&search_answer(&features, "/api/sessions/search?q=zqx&phase=titles").await);
+  assert_eq!(titles.len(), 2, "the title phase answers both zqx rows");
+  let full = search_rows_by_name(&search_answer(&features, "/api/sessions/search?q=zqx").await);
+  for (name, cells) in &titles {
+    assert_eq!(full.get(name), Some(cells), "{name} carries the same cells in both answers");
+  }
 }

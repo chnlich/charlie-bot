@@ -23,6 +23,7 @@ use charliebot_store::{Store, StoreResult};
 use lru::LruCache;
 use memchr::memmem::Finder;
 
+mod group;
 mod title;
 pub(crate) use title::search_titles;
 
@@ -231,6 +232,8 @@ pub(crate) struct SearchMatch {
   /// The matched rows: the title matches newest first, then the body matches newest first, capped at
   /// [`SEARCH_RESULT_LIMIT`].
   rows: Vec<Arc<SessionMetadata>>,
+  /// How many leading `rows` are title matches.
+  title_count: usize,
   /// The response body rendered from `rows`, with the derived-state generation it holds for.
   body: Mutex<Option<SearchBody>>,
   /// When `signatures` last held. A repeat query inside [`SEARCH_SWEEP_INTERVAL`] answers from this match without
@@ -274,6 +277,14 @@ pub(crate) struct SearchAnswer {
   /// The memoized result whose signature check held, or the one this pass just stored. `None` when a read failure kept
   /// this pass out of the memo, and for a blank query, which lists sessions instead of searching them.
   pub source: Option<Arc<SearchMatch>>,
+  /// How many leading `rows` are title rows. A blank query's rows all count as titles, as the title phase lists them.
+  pub title_count: usize,
+}
+
+impl SearchAnswer {
+  fn of_match(cached: Arc<SearchMatch>) -> Self {
+    Self { rows: cached.rows.clone(), title_count: cached.title_count, source: Some(cached) }
+  }
 }
 
 /// The work every fresh query of one corpus shares: each session's lowercase name, and each active session's chat
@@ -544,10 +555,9 @@ fn search_sessions_with_limit(
   result_limit: usize,
 ) -> StoreResult<SearchAnswer> {
   if query.trim().is_empty() {
-    return Ok(SearchAnswer {
-      rows: store.list_sessions(Some(SessionStatus::Active), None, None)?.rows,
-      source: None,
-    });
+    let rows = store.list_sessions(Some(SessionStatus::Active), None, None)?.rows;
+    let title_count = rows.len();
+    return Ok(SearchAnswer { rows, source: None, title_count });
   }
 
   let needle = query.to_lowercase();
@@ -565,7 +575,7 @@ fn search_sessions_with_limit(
     && Arc::ptr_eq(&cached.corpus, &all)
   {
     if cached.verification_holds(sweep_interval) {
-      return Ok(SearchAnswer { rows: cached.rows.clone(), source: Some(cached) });
+      return Ok(SearchAnswer::of_match(cached));
     }
     #[cfg(test)]
     {
@@ -578,7 +588,7 @@ fn search_sessions_with_limit(
         .collect();
     if cached.signatures == signatures {
       cached.mark_verified();
-      return Ok(SearchAnswer { rows: cached.rows.clone(), source: Some(cached) });
+      return Ok(SearchAnswer::of_match(cached));
     }
   }
 
@@ -587,18 +597,13 @@ fn search_sessions_with_limit(
     &sessions_dir,
     store,
   );
-  let mut names = Vec::new();
+  // The title rows take their slots first, from the same group the title phase answers; the body rows fill the rest.
+  let title_rows = group::title_group(&all, &work.lowered_names, &needle, result_limit);
   let mut name_hits = vec![false; all.len()];
-  let indexed_all = all.iter().enumerate();
-  for (row, meta) in indexed_all {
-    if work.lowered_names[row].contains(&needle) {
-      name_hits[row] = true;
-      names.push(meta);
-    }
+  for row in &title_rows {
+    name_hits[*row] = true;
   }
-  names.sort_by_key(|left| Reverse(left.updated_at));
-  names.truncate(result_limit);
-  // The title rows take their slots first; the body rows fill the rest, newest first.
+  let mut names: Vec<&Arc<SessionMetadata>> = title_rows.iter().map(|row| &all[*row]).collect();
   let body_limit = result_limit - names.len();
   let title_count = names.len();
 
@@ -875,13 +880,14 @@ fn search_sessions_with_limit(
         watched,
         signatures: watched_signatures,
         rows: rows.clone(),
+        title_count,
         body: Mutex::new(None),
         verified_at: Mutex::new(Instant::now()),
       },
     );
-    return Ok(SearchAnswer { rows, source: Some(source) });
+    return Ok(SearchAnswer { rows, source: Some(source), title_count });
   }
-  Ok(SearchAnswer { rows: names.into_iter().map(Arc::clone).collect(), source: None })
+  Ok(SearchAnswer { rows: names.into_iter().map(Arc::clone).collect(), source: None, title_count })
 }
 
 /// The signatures of the selected paths, in the selection's order.

@@ -12,7 +12,7 @@ use super::compressed::search_response;
 use crate::listing;
 use crate::route_support::{blocking_store, store_error};
 use crate::search;
-use crate::sidebar::{self, SidebarFields};
+use crate::sidebar::{self, SEARCH_ROW_FIELDS};
 
 /// The title rows of `query`: the same rows, order and fields as the first part of the full answer. The request moves
 /// in so the handler's future holds no borrow of it across the await, which a non-`Sync` body would refuse.
@@ -25,12 +25,7 @@ pub(super) async fn title_search(
   let registry = Arc::clone(&features.hooks);
   let (rows, derived, sequence_fields) = match blocking_store(move || {
     let rows = search::search_titles(&store, &query)?;
-    let derived = sidebar::snapshot_sidebar_state(
-      &store,
-      &registry,
-      &rows,
-      SidebarFields { running: true, trigger: true, plan: true, waiting: true },
-    )?;
+    let derived = sidebar::snapshot_sidebar_state(&store, &registry, &rows, SEARCH_ROW_FIELDS)?;
     let sequence_fields = store.sequence_listing_fields(&rows)?;
     Ok((rows, derived, sequence_fields))
   })

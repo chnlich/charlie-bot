@@ -1,14 +1,15 @@
 //! The title phase of a sidebar search: the sessions whose name holds the query, answered from memory.
 //!
 //! The full answer lists these same rows first and then sweeps the chat files for the body matches. This phase
-//! reads no chat file, so the route can answer it while a sweep is still running or blocked.
+//! reads no chat file, so the route can answer it while a sweep is still running or blocked. Both answers take
+//! their title rows from [`title_group`], so the rows, their order and their cap are one definition.
 
-use std::cmp::Reverse;
 use std::sync::{Arc, Mutex};
 
 use charliebot_store::metadata::{SessionMetadata, SessionStatus};
 use charliebot_store::{Store, StoreResult};
 
+use super::group::title_group;
 use super::{SEARCH_MEMOS, SEARCH_RESULT_LIMIT, SearchMemos};
 
 /// The title rows of `query`, newest first, capped as the full answer caps its title group. A blank query lists the
@@ -33,13 +34,10 @@ fn search_titles_with_memos(
     &sessions_dir,
     store,
   );
-  let mut names: Vec<&Arc<SessionMetadata>> = all
-    .iter()
-    .enumerate()
-    .filter(|(row, _)| work.lowered_names[*row].contains(&needle))
-    .map(|(_, meta)| meta)
-    .collect();
-  names.sort_by_key(|meta| Reverse(meta.updated_at));
-  names.truncate(SEARCH_RESULT_LIMIT);
-  Ok(names.into_iter().map(Arc::clone).collect())
+  Ok(
+    title_group(&all, &work.lowered_names, &needle, SEARCH_RESULT_LIMIT)
+      .into_iter()
+      .map(|row| Arc::clone(&all[row]))
+      .collect(),
+  )
 }

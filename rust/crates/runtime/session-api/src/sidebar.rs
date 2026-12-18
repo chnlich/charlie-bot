@@ -204,9 +204,14 @@ pub(crate) fn resolve_sidebar_state(
   Ok(derived)
 }
 
+/// The sidebar fields every search answer puts on its rows.
+pub(crate) const SEARCH_ROW_FIELDS: SidebarFields =
+  SidebarFields { running: true, trigger: true, plan: true, waiting: true };
+
 /// The derived fields of `sessions` from the stored probe snapshots and the trigger files, with no probe and no sweep,
 /// so a caller reads no session's history. A row that no probe has stored gets no active fields, and an archived row
-/// gets no waiting flag; a full answer, which probes the rows, sets both.
+/// gets no waiting flag. The title phase answers with this state alone, and a full answer takes its title rows from
+/// it too, so a title row carries the same marks in both answers.
 pub(crate) fn snapshot_sidebar_state(
   store: &Store,
   registry: &RuntimeHooks,
@@ -226,6 +231,21 @@ pub(crate) fn snapshot_sidebar_state(
       (meta.id.clone(), Arc::new(entry))
     })
     .collect();
+  Ok(Arc::new(derived))
+}
+
+/// The derived fields of a full answer's rows. The title rows, the first `title_count`, take the stored state the
+/// title phase reads; the body rows, which only the full answer holds, take the probed state.
+pub(crate) fn search_answer_state(
+  store: &Arc<Store>,
+  registry: &Arc<RuntimeHooks>,
+  rows: &[Arc<SessionMetadata>],
+  title_count: usize,
+) -> StoreResult<Arc<DerivedSidebarMap>> {
+  let (titles, bodies) = rows.split_at(title_count);
+  let mut derived = (*snapshot_sidebar_state(store, registry, titles, SEARCH_ROW_FIELDS)?).clone();
+  let probed = resolve_sidebar_state(store, registry, bodies, SEARCH_ROW_FIELDS, false)?;
+  derived.extend(probed.iter().map(|(id, entry)| (id.clone(), Arc::clone(entry))));
   Ok(Arc::new(derived))
 }
 

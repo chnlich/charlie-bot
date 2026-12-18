@@ -1045,13 +1045,8 @@ async fn session_search(
   }
   let (answer, derived, sequence_fields) = match blocking_store(move || {
     let answer = search::search_sessions(&store, &q)?;
-    let derived = sidebar::resolve_sidebar_state(
-      &store,
-      &registry,
-      &answer.rows,
-      SidebarFields { running: true, trigger: true, plan: true, waiting: true },
-      false,
-    )?;
+    let derived =
+      sidebar::search_answer_state(&store, &registry, &answer.rows, answer.title_count)?;
     let sequence_fields = store.sequence_listing_fields(&answer.rows)?;
     Ok((answer, derived, sequence_fields))
   })

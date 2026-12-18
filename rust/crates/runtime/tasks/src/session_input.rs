@@ -1,0 +1,211 @@
+//! The `--file` check of the session-scoped commands (`web reply`, `web status set`, `session send`): the file must be
+//! a fresh, session-local input, not a stale scratch file.
+//!
+//! Two rules apply when they can:
+//!
+//! - containment: when the bounding session's directory exists on disk, the resolved path lies inside it, so the file
+//!   is one that session's own runs could have written. Inside a run the bound session is the verified caller's own —
+//!   a `web reply --session` may name another session, but the file still comes from this run's session; without a
+//!   run token the bound session is the one the command names;
+//! - freshness: when `CHARLIEBOT_RUN_TOKEN` verifies, the file's mtime is not before the run's `started_at`, so a file
+//!   an earlier run left behind is refused. A run token that does not verify is an error: an unidentified caller is
+//!   never let through.
+//!
+//! `started_at` keeps microsecond precision and truncates downward, so a file written after the run began always
+//! passes. A caller with no token — an operator at a shell — gets the containment rule alone.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use charliebot_core::config::sessions_dir_in;
+use charliebot_core::paths;
+use charliebot_core::run_token::RUN_TOKEN_ENV;
+use charliebot_core::utc_datetime::UtcDateTime;
+
+use crate::caller_identity::{self, CallerIdentity};
+
+/// Check `file` for the command acting on `session_id` under profile home `home`; returns the resolved path to read.
+/// `file` is a path, not `-` — callers skip stdin before calling.
+pub fn check(file: &str, session_id: &str, home: &Path) -> Result<PathBuf, String> {
+  let resolved = paths::realpath(Path::new(file));
+  let token = std::env::var(RUN_TOKEN_ENV).unwrap_or_default();
+  let caller = if token.is_empty() {
+    None
+  } else {
+    Some(caller_identity::verify(home, &token).map_err(|error| format!("{error:#}"))?)
+  };
+  let bound = caller.as_ref().map_or(session_id, |caller| caller.claims.session_id.as_str());
+  let session_dir = sessions_dir_in(home).join(bound);
+  if session_dir.is_dir() {
+    let dir = paths::realpath(&session_dir);
+    if !resolved.starts_with(&dir) {
+      return Err(format!(
+        "{file} is outside the session directory {}: --file takes a file inside the session's own directory",
+        dir.display()
+      ));
+    }
+  }
+  let Some(caller) = caller else {
+    return Ok(resolved);
+  };
+  fresh(&resolved, file, &caller).map(|()| resolved)
+}
+
+/// The freshness rule: an existing file's mtime is not before the run's `started_at`. A file that does not exist yet
+/// fails later, in the read itself; only an existing file's mtime is checked.
+fn fresh(resolved: &Path, file: &str, caller: &CallerIdentity) -> Result<(), String> {
+  let Some(started) = caller.run.started_at else {
+    return Ok(());
+  };
+  let started_at = SystemTime::from(started.into_inner());
+  let Ok(mtime) = std::fs::metadata(resolved).and_then(|metadata| metadata.modified()) else {
+    return Ok(());
+  };
+  if mtime < started_at {
+    return Err(format!(
+      "{file} predates the current run (modified {}, run started {}): --file takes a file this run wrote",
+      stamp(mtime),
+      stamp(started_at)
+    ));
+  }
+  Ok(())
+}
+
+fn stamp(time: SystemTime) -> String {
+  UtcDateTime::from(time::OffsetDateTime::from(time)).to_str()
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::{Mutex, MutexGuard};
+
+  use serde_json::json;
+
+  use super::*;
+  use charliebot_core::run_token::{self, RunTokenClaims};
+
+  static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+  /// Holds the env lock and restores `CHARLIEBOT_RUN_TOKEN` on drop, so the token tests never race.
+  struct TokenEnv {
+    _lock: MutexGuard<'static, ()>,
+    previous: Option<String>,
+  }
+
+  impl TokenEnv {
+    fn set(token: Option<&str>) -> Self {
+      let lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+      let previous = std::env::var(RUN_TOKEN_ENV).ok();
+      unsafe {
+        match token {
+          Some(value) => std::env::set_var(RUN_TOKEN_ENV, value),
+          None => std::env::remove_var(RUN_TOKEN_ENV),
+        }
+      }
+      Self { _lock: lock, previous }
+    }
+  }
+
+  impl Drop for TokenEnv {
+    fn drop(&mut self) {
+      unsafe {
+        match &self.previous {
+          Some(value) => std::env::set_var(RUN_TOKEN_ENV, value),
+          None => std::env::remove_var(RUN_TOKEN_ENV),
+        }
+      }
+    }
+  }
+
+  const SESSION: &str = "synthetic-session";
+  const RUN: &str = "synthetic-run";
+
+  /// A home whose `synthetic-session` has session metadata and one run record started at `started_at`.
+  fn fixture(started_at: &str) -> (tempfile::TempDir, PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let session_dir = home.path().join("sessions").join(SESSION);
+    let run_dir = session_dir.join("data").join("runs").join(RUN);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n").unwrap();
+    std::fs::write(session_dir.join("metadata.json"), json!({"name": "synthetic", "profile": "worker"}).to_string())
+      .unwrap();
+    std::fs::write(
+      run_dir.join("metadata.json"),
+      json!({"id": RUN, "session_id": SESSION, "started_at": started_at}).to_string(),
+    )
+    .unwrap();
+    (home, session_dir)
+  }
+
+  fn token_for(session_id: &str) -> String {
+    run_token::sign_run_token(
+      &RunTokenClaims { session_id: session_id.to_string(), run_id: RUN.to_string(), agent: "worker".to_string() },
+      "synthetic-key",
+    )
+    .unwrap()
+  }
+
+  #[test]
+  fn a_file_outside_the_session_directory_is_refused() {
+    let (home, session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let _env = TokenEnv::set(None);
+    let outside = home.path().join("elsewhere.txt");
+    std::fs::write(&outside, "text").unwrap();
+    let inside = session_dir.join("reply.txt");
+    std::fs::write(&inside, "text").unwrap();
+    let error = check(outside.to_str().unwrap(), SESSION, home.path()).unwrap_err();
+    assert!(error.contains("outside the session directory"), "{error}");
+    assert!(check(inside.to_str().unwrap(), SESSION, home.path()).is_ok());
+  }
+
+  #[test]
+  fn a_missing_session_directory_does_not_bound_the_file() {
+    let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let _env = TokenEnv::set(None);
+    let anywhere = home.path().join("elsewhere.txt");
+    std::fs::write(&anywhere, "text").unwrap();
+    assert!(check(anywhere.to_str().unwrap(), "no-such-session", home.path()).is_ok());
+  }
+
+  #[test]
+  fn a_file_older_than_the_run_is_refused() {
+    let (home, session_dir) = fixture("2999-01-01T00:00:00.000000Z");
+    let _env = TokenEnv::set(Some(&token_for(SESSION)));
+    let file = session_dir.join("reply.txt");
+    std::fs::write(&file, "text").unwrap();
+    let error = check(file.to_str().unwrap(), SESSION, home.path()).unwrap_err();
+    assert!(error.contains("predates the current run"), "{error}");
+  }
+
+  #[test]
+  fn a_file_the_run_wrote_passes() {
+    let (home, session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let _env = TokenEnv::set(Some(&token_for(SESSION)));
+    let file = session_dir.join("reply.txt");
+    std::fs::write(&file, "text").unwrap();
+    assert!(check(file.to_str().unwrap(), SESSION, home.path()).is_ok());
+  }
+
+  #[test]
+  fn the_callers_session_bounds_the_file_not_the_named_one() {
+    let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let other_dir = home.path().join("sessions").join("other-session");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let file = other_dir.join("reply.txt");
+    std::fs::write(&file, "text").unwrap();
+    let _env = TokenEnv::set(Some(&token_for(SESSION)));
+    // The command names `other-session`, whose directory holds the file, but the verified caller's session is
+    // `synthetic-session`: the file is outside the bound directory either way the command names it.
+    let error = check(file.to_str().unwrap(), "other-session", home.path()).unwrap_err();
+    assert!(error.contains("outside the session directory"), "{error}");
+    assert!(check(file.to_str().unwrap(), SESSION, home.path()).is_err());
+  }
+
+  #[test]
+  fn a_token_that_does_not_verify_is_an_error() {
+    let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
+    let _env = TokenEnv::set(Some("not-a-token"));
+    let error = check("anywhere.txt", SESSION, home.path()).unwrap_err();
+    assert!(error.contains("does not verify"), "{error}");
+  }
+}

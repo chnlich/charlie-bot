@@ -17,7 +17,12 @@ function renderWithSyntheticBackends(session) {
 }
 
 function modelSpan(html) {
-  return html.match(/<span class="session-backend([^"]*)" title="([^"]*)">([^<]*)<\/span>/);
+  // The model label as [markup, classes, title, text]. A pool label's pool name and member text are two spans, and its
+  // text reads with a space between them.
+  const match = html.match(/<span class="session-backend([^"]*)" title="([^"]*)">((?:<span class="[^"]*">[^<]*<\/span>)+|[^<]*)<\/span>/);
+  if (!match) return null;
+  const parts = [...match[3].matchAll(/<span class="[^"]*">([^<]*)<\/span>/g)].map((part) => part[1]);
+  return [match[0], match[1], match[2], parts.length ? parts.filter(Boolean).join(' ') : match[3]];
 }
 
 // The date line is the wrapper that holds the .session-time span. Every row's date line is one flex row, so the model
@@ -37,7 +42,8 @@ test('a pool-session row shows its whole label beside the date, cut at its end',
   });
   const model = modelSpan(html);
   assert.ok(model, 'row is missing a .session-backend span');
-  assert.match(model[1], /\btruncate\b/);
+  // The pool name is the part that cuts; the member text is its own span beside it.
+  assert.match(html, /<span class="session-backend-pool truncate">/);
   assert.doesNotMatch(model[1], /\bblock\b/);
   assert.match(dateLineClass(html), /\bflex\b/);
   assert.ok(html.indexOf('session-time') < html.indexOf('session-backend'));
@@ -54,7 +60,8 @@ test('a pool worker row with a pool field shows its whole label beside the date,
   });
   const model = modelSpan(html);
   assert.ok(model, 'row is missing a .session-backend span');
-  assert.match(model[1], /\btruncate\b/);
+  // The pool name is the part that cuts; the member text is its own span beside it.
+  assert.match(html, /<span class="session-backend-pool truncate">/);
   assert.doesNotMatch(model[1], /\bblock\b/);
   assert.match(dateLineClass(html), /\bflex\b/);
   assert.equal(model[2], model[3]);

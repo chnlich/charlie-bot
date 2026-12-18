@@ -165,7 +165,7 @@ function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
 const MEASURE_ROWS = `(() => {
   const rect = (el) => el.getBoundingClientRect();
   const shown = (el) => getComputedStyle(el).display !== 'none' && rect(el).width > 0;
-  const isLeadKeep = (el) => el.matches('[data-tree-toggle], [data-tree-child-count], span.w-3.h-3');
+  const isLeadKeep = (el) => el.matches('[data-tree-toggle], [data-tree-child-count], svg.cb-icon');
   return [...document.querySelectorAll('#session-list .session-row')]
     .filter((row) => row.getClientRects().length > 0)
     .map((row) => {
@@ -247,15 +247,20 @@ for (const width of SIDEBAR_WIDTHS) {
       }
     });
 
-  test(`every search result without a status mark starts its title at one x at a ${width} px sidebar`,
+  test(`a search result with no status mark and no lead glyph starts its title at one x at a ${width} px sidebar`,
     {timeout: 120000}, async () => {
       const rows = await measureRows(width, searchRows(), 'search');
       assert.equal(rows.length, searchRows().length, 'every search result paints');
-      const bare = rows.filter((row) => row.marks.length === 0);
-      assert.equal(bare.length, 2, 'the worker leaf and the plain session paint without marks');
+      const bare = rows.filter((row) => row.marks.length === 0 && row.leadKeepRight.length === 0);
+      assert.ok(bare.length >= 1, 'the plain session paints with neither a mark nor a lead glyph');
       const xs = new Set(bare.map((row) => Math.round(row.titleX)));
       assert.equal(xs.size, 1,
         `search title x differs by bare row: ${bare.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
+      // The worker leaf's glyph leads its title, so its title starts after the bare title.
+      for (const row of rows.filter((r) => r.marks.length === 0 && r.leadKeepRight.length > 0)) {
+        assert.ok(row.titleX > bare[0].titleX,
+          `${row.id}: its title starts at ${row.titleX}, not after its glyph past ${bare[0].titleX}`);
+      }
     });
 
   test(`the tree marker and count stay left of every title at a ${width} px sidebar`, {timeout: 120000}, async () => {

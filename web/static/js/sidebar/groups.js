@@ -136,17 +136,18 @@ function registerSessionRowTitleBadge(render) {
   sessionRowTitleBadges.push(render);
 }
 
-// A row line: render(s) returns the HTML of the row's line, or null to keep
-// the time line. The first registered line that is not null wins.
+// A row line: render(s, notes) returns the HTML of the row's line, or null to keep
+// the time line. notes is the row's note HTML, which the line draws inside itself, after its own text. The first
+// registered line that is not null wins.
 function registerSessionRowLine(render) {
   if (typeof render !== 'function') throw new Error('Invalid session row line registration');
   if (sessionRowLines.includes(render)) throw new Error('Duplicate session row line');
   sessionRowLines.push(render);
 }
 
-// A row note: render(s, filter) returns the HTML of one more line under the row's line, or ''. The notes follow the
-// line in registration order, and the time line stays. A row keeps every note that answers. The filter is the sidebar
-// view the row paints in.
+// A row note: render(s, filter) returns the HTML of one note on the row's line, or ''. The notes follow the date and the
+// model label on that line, in registration order, so a row keeps one height. A row keeps every note that answers.
+// The filter is the sidebar view the row paints in.
 function registerSessionRowNote(render) {
   if (typeof render !== 'function') throw new Error('Invalid session row note registration');
   if (sessionRowNotes.includes(render)) throw new Error('Duplicate session row note');
@@ -397,10 +398,10 @@ function expandSessionGroup(key) {
 }
 
 // Model label for a session row, from the one label function. A worker row carries the pool id in `pool` when its
-// backend is a pool, since its `backend` then holds the member its run uses. A pool row shows its whole label ("pool ->
-// member"), which the row's one date line cuts at its end when the sidebar is narrow; the full label is the title. A
-// single-option row shows the option without the backend-family prefix, because beside the date the 320px sidebar
-// leaves only ~67px. Returns null when the session carries no backend id.
+// backend is a pool, since its `backend` then holds the member its run uses. A pool row's label is "pool → member": the
+// pool name cuts first when the line is narrow, and the member stays whole (renderBackendLabel). The full label is the
+// title. A single-option row shows the option without the backend-family prefix, because beside the date the 320px
+// sidebar leaves only ~67px. Returns null when the session carries no backend id.
 function sessionBackendLabel(session) {
   const backendId = (session && session.backend) || '';
   if (!backendId) return null;
@@ -408,7 +409,29 @@ function sessionBackendLabel(session) {
   const pool = isPoolBackend(sessionBackend);
   const full = sessionModelLabel(sessionBackend, session.pool_member, session.native_model, 'full');
   const display = pool ? full : sessionModelLabel(sessionBackend, null, null, 'compact');
-  return { full, display, pool };
+  if (!pool) return { full, display, pool };
+  // The pool label is the pool's own label, then the member text ("→ member · model"). The member label begins with
+  // the pool label, so the member text is what follows it.
+  const poolName = sessionModelLabel(sessionBackend, null, null, 'full');
+  if (!full.startsWith(poolName)) throw new Error(`Pool label "${full}" does not begin with pool label "${poolName}"`);
+  return { full, display, pool, poolName, member: full.slice(poolName.length).trimStart() };
+}
+
+// A backend label as a row's line draws it. A pool label is two parts: the pool name, which cuts at its end first, and
+// the member text, which stays whole until the member alone does not fit. A single option draws its one text. The
+// title is the full label either way. extraClass adds the caller's colour.
+function renderBackendLabel(label, extraClass = '') {
+  const title = ` title="${escapeHtmlAttr(label.full)}"`;
+  if (!label.pool) {
+    return `<span class="session-backend truncate min-w-0 ${extraClass}"${title}>${escapeHtml(label.display)}</span>`;
+  }
+  const member = label.member
+    ? `<span class="session-backend-member truncate">${escapeHtml(label.member)}</span>`
+    : '';
+  return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>`
+    + `<span class="session-backend-pool truncate">${escapeHtml(label.poolName)}</span>`
+    + member
+    + `</span>`;
 }
 
   Sidebar.groupsParts = {
@@ -416,7 +439,7 @@ function sessionBackendLabel(session) {
     updateGroupLimitDom, groupPreviewLimit, renderEmptyNote, groupSessionsBySortedKeys, loadGroupCollapsedState,
     SESSION_GROUP_COLLAPSED_STORAGE_KEY, loadGroupLimitState, groupPreviewLimitExemptions,
     GROUP_SESSION_PREVIEW_MIN, groupLimitItemOptions, expandChevron,
-    SESSION_GROUP_CHEVRON_CLASS, sessionBackendLabel, sessionRowActiveClass, renderStarButton,
+    SESSION_GROUP_CHEVRON_CLASS, sessionBackendLabel, renderBackendLabel, sessionRowActiveClass, renderStarButton,
     renderRowActionButton, renderSettingsButton, renderArchiveButton, renderNewChildButton, sessionRowBadges,
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,

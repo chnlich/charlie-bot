@@ -486,6 +486,7 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
      clipping, and a second tap collapses it. The selector beats Tailwind's `.truncate` utility, which the page loads
      after this file. */
   .session-backend.session-backend--full { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; }
+  .session-backend--full > span { white-space: normal; overflow: visible; text-overflow: clip; }
 }
 .diff-modal-overlay {
   position: fixed; inset: 0; background: rgba(0,0,0,0.6);
@@ -516,14 +517,15 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
    from the row's padding edge right-to-left in reverse DOM order.
    nth-last-of-type keeps non-button trailing spans out of the count. */
 .session-row { position: relative; }
-/* The lead holds the tree marker, the child count or a worker's icon, on the title line, in a 30 px slot that every row
-   shares, whether or not it shows a mark. A row with none keeps the slot empty, so every row without status marks
-   starts its title at one x, in a tree level and in the flat search paint alike. A row with status marks starts its
-   title after them. */
+/* The lead holds the tree chevron, the child count or a worker's icon, on the title line. A row with no lead content
+   takes no room there (T1867: no reserved space on a row without an icon). A row that shows a status mark keeps the
+   30 px slot, so its marks start where they always have. */
 .session-row > .session-lead {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
-  flex-shrink: 0; min-width: 30px; height: 20px; align-self: flex-start;
+  flex-shrink: 0; height: 20px; align-self: flex-start;
 }
+.session-row > .session-lead:not(:has(> *)) { display: none; }
+.session-row:has(.session-marks > :not(.hidden)) > .session-lead { min-width: 30px; }
 /* The status marks (activity, unread, bell, plan, registered badges, waiting) sit right before the name on the title
    line, in render order, so each icon stands beside the name it belongs to. They never shrink or wrap: the title text
    (the name with its active tag and title badges) takes the rest of the line and the name truncates first. A row with
@@ -535,8 +537,13 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 /* The name follows the row's leading marks, and the row's action buttons come last. */
 .session-row > .session-row-name { order: 1; }
 .session-row > button { order: 3; }
-/* The date and the model label share the row's second line (renderSessionTimeLine, groups-render.js). The line never
-   wraps, so every row stays 44 px: the label cuts at its end, and its full text is the title attribute. */
+/* The date, the model label and the listener note share the row's second line (renderSessionTimeLine and
+   renderSessionScheduleLine). The line never wraps, so every row stays 44 px. The note cuts first, then a pool label's
+   name; the member of a pool label stays whole until it alone does not fit. Each full text is the title attribute. */
+.session-row .session-backend-label { display: flex; min-width: 0; }
+.session-row .session-backend-pool { flex: 0 1000 auto; min-width: 0; }
+.session-row .session-backend-member { flex: 0 1 auto; min-width: 0; margin-left: 0.25em; }
+.session-row .listener-note { flex: 0 1000 auto; min-width: 0; margin-top: 0; overflow: hidden; }
 /* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 44 px
    height, its top offset and its bottom edge. The title keeps the flexible space and ends in an ellipsis. */
 .session-row .session-name { font-weight: 500; }

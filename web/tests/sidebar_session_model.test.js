@@ -16,8 +16,13 @@ function sessionTimeInnerHtml(html) {
   return html.slice(start, end + '</span>'.length);
 }
 
+// The model label: the `.session-backend` span, as [markup, classes, title, text]. A pool label holds its pool name and
+// its member text as two spans, and its text reads with a space between them.
 function modelSpan(html) {
-  return html.match(/<span class="session-backend([^"]*)" title="([^"]*)">([^<]*)<\/span>/);
+  const match = html.match(/<span class="session-backend([^"]*)" title="([^"]*)">((?:<span class="[^"]*">[^<]*<\/span>)+|[^<]*)<\/span>/);
+  if (!match) return null;
+  const parts = [...match[3].matchAll(/<span class="[^"]*">([^<]*)<\/span>/g)].map((part) => part[1]);
+  return [match[0], match[1], match[2], parts.length ? parts.filter(Boolean).join(' ') : match[3]];
 }
 
 test('row shows the backend label without its family prefix, next to the time', () => {
@@ -89,6 +94,26 @@ test('a bound node row shows its cron lines in place of the time line, in every 
      schedule_enabled: true, schedule_next_run: '2026-07-30T09:00:00Z'}, 'starred')), null);
 });
 
+test('a bound row whose last scheduled run failed shows the failed icon on its title line, before the name', () => {
+  const bound = (slot, extra = {}) => loadGroupsWithCron().Sidebar.renderSessionItem(
+    {id: 's1', name: 'nightly demo', updated_at: '2026-07-29T17:12:00Z', backend: 'claude-opus-5',
+     schedule_task: 'nightly', schedule_cron: '0 9 * * *', schedule_timezone: 'PT',
+     schedule_enabled: true, schedule_next_run: '2026-07-30T09:00:00Z', ...extra,
+     task_schedule_slots: {nightly: slot}},
+    'all'
+  );
+  const failed = bound({last_run_status: 'failed', last_scheduled_run: '2026-07-29T16:00:00Z'});
+  const iconAt = failed.indexOf('title="Last scheduled run failed"');
+  const nameAt = failed.indexOf('class="truncate flex-1 min-w-0 session-name"');
+  const lineAt = failed.indexOf('text-xs text-blue-300');
+  assert.ok(iconAt !== -1 && iconAt < nameAt, 'the failed icon sits before the name on the title line');
+  assert.ok(nameAt < lineAt, 'the schedule line stays below the title line');
+  assert.match(failed, /class="cb-icon flex-shrink-0 text-red-400"[^>]*title="Last scheduled run failed"/);
+  assert.match(bound({last_run_status: 'failed'}, {schedule_allow_failure: true}),
+    /class="cb-icon flex-shrink-0 text-amber-400"[^>]*title="Last scheduled run failed \(review needed\)"/);
+  assert.equal(bound({last_run_status: 'success'}).includes('Last scheduled run failed'), false);
+});
+
 // The scheduled-task view: the bound node's schedule lines name the member and
 // model the session's records carry — `backend_from_pool: false` gates nothing.
 // The fixture mirrors the speedup-h2-wake records: backend cheap, pool_member and
@@ -120,8 +145,9 @@ test('a scheduled row puts its Next run and its backend label on one flex line',
   const html = boundPoolRow({});
   assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
   assert.match(html, /<span class="flex-shrink-0">Next: /);
-  const model = modelSpan(html);
-  assert.match(model[1], /\btruncate\b/);
+  // The pool name cuts at its end; the member text is its own span.
+  assert.match(html, /<span class="session-backend-pool truncate">Cheap<\/span>/);
+  assert.match(html, /<span class="session-backend-member truncate">/);
   assert.doesNotMatch(html, /class="block /);
 });
 

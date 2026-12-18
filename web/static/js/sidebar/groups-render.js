@@ -5,7 +5,7 @@
     updateGroupLimitDom, groupPreviewLimit, renderEmptyNote, groupSessionsBySortedKeys, loadGroupCollapsedState,
     SESSION_GROUP_COLLAPSED_STORAGE_KEY, loadGroupLimitState, groupPreviewLimitExemptions,
     GROUP_SESSION_PREVIEW_MIN, groupLimitItemOptions, expandChevron,
-    SESSION_GROUP_CHEVRON_CLASS, sessionBackendLabel, sessionRowActiveClass, renderStarButton,
+    SESSION_GROUP_CHEVRON_CLASS, sessionBackendLabel, renderBackendLabel, sessionRowActiveClass, renderStarButton,
     renderRowActionButton, renderSettingsButton, renderArchiveButton, renderNewChildButton, sessionRowBadges,
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
@@ -245,23 +245,20 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
   if (typeof Sidebar.refreshTreeIndicators === 'function') Sidebar.refreshTreeIndicators();
   updateRelativeTimes();
 }
-function renderSessionTimeLine(s, timeIso, timeHtml, staticTime = false) {
+// The row's one line: the date, the model label, then the row's notes (the listener's note), which cut at their end
+// first. The line sits on slate-850, where slate-500 holds about 3.4:1; slate-400 is still quieter than the name and
+// holds about 6.3:1. The label is renderBackendLabel's: a pool's name cuts before its member.
+function renderSessionTimeLine(s, timeIso, timeHtml, staticTime = false, notes = '') {
   const label = sessionBackendLabel(s);
   // A static row formats its time once at build. Without data-time it stays
   // outside updateRelativeTimes's [data-time] sweep, so a long archived list
   // never joins the periodic full-table refresh.
   const timeAttr = staticTime ? '' : ` data-time="${timeIso}"`;
-  // The line sits on slate-850, where slate-500 holds about 3.4:1.
-  // slate-400 is still quieter than the name and holds about 6.3:1.
-  // The date and the model label share this one line, for every row. The label takes the width the date leaves and
-  // ends in an ellipsis; its full text, "pool -> member" included, is in the title attribute (the one label function,
-  // sessionBackendLabel, supplies both texts).
-  const model = label
-    ? `<span class="session-backend truncate min-w-0" title="${escapeHtmlAttr(label.full)}">${escapeHtml(label.display)}</span>`
-    : '';
+  const model = label ? renderBackendLabel(label) : '';
   return `<span class="flex items-center gap-1.5 text-xs text-slate-400">`
     + `<span class="session-time flex-shrink-0"${timeAttr}>${timeHtml}</span>`
     + model
+    + notes
     + `</span>`;
 }
 
@@ -340,13 +337,6 @@ function treeChevron(sessionId, expanded, title) {
       'text-slate-500 transition-transform cursor-pointer flex-shrink-0 tree-chevron',
       `data-tree-toggle="${sessionId}" role="button" aria-expanded="${expanded ? 'true' : 'false'}" title="${title}"`
       + ' onclick="event.preventDefault(); event.stopPropagation(); toggleTreeNode(this.dataset.treeToggle)"');
-}
-
-// The lead marker on a tree row with no child tasks: the chevron's 12px slot,
-// inert. No button, no pointer cursor and no click handler, so a tap here
-// reaches the row's own link like any other part of the row.
-function renderTreeLeadSlot() {
-  return '<span class="w-3 h-3 flex-shrink-0" aria-hidden="true"></span>';
 }
 
 // The count includes direct children whose profile is not 'worker'. Worker
@@ -478,16 +468,13 @@ function renderSessionItem(s, filter, options = {}) {
       ]),
       ...(s.status === 'archived' ? [] : [renderWaitingMarks(s)]),
   ].join('\n    ');
-  // Every tree row leads with one 12px marker so a level's markers line up
-  // in one column. A row with child tasks draws the chevron that expands
-  // them. A row without any draws an inert slot of the same size. Its
-  // leading edge still opens the session instead of hitting an expander
-  // with nothing to show. A worker row draws the worker glyph
-  // instead, never a chevron. A flat row (the search results) draws neither.
-  // The Archived tab paints through this tree, so its rows lead with the same
-  // marker. The status marks sit right before the name on the title line
-  // (styles.css), so a row with marks starts its name after them; a row
-  // without marks starts its name at the lead slot's end.
+  // A tree row with child tasks leads with the chevron that expands them;
+  // a row without child tasks leads with nothing, so its title starts at its
+  // tree level's edge. A worker row draws the worker glyph instead, never a
+  // chevron. A flat row (the search results) draws neither. The Archived tab
+  // paints through this tree, so its rows lead the same way. The lead holds
+  // no slot of its own: styles.css reserves 30 px only for a row that shows
+  // a status mark, and the mark sits right before the name on the title line.
   // The count beside the chevron uses direct children whose profile is not
   // 'worker'. Worker leaves still nest, and the chevron title still counts
   // every child task. Only the all and threads paints draw the count.
@@ -498,15 +485,14 @@ function renderSessionItem(s, filter, options = {}) {
   const lead = [
       isWorker
           ? (isArchivedRow ? renderWorkerDeliveredIcon() : renderWorkerLeafIcon())
-          : (treeRow
-              ? (options.treeChildCount > 0 ? renderTreeChevron(s.id, options.treeChildCount) : renderTreeLeadSlot())
-              : ''),
+          : (treeRow && options.treeChildCount > 0 ? renderTreeChevron(s.id, options.treeChildCount) : ''),
       showChildCount ? renderTreeChildCount(s.id, options.treeNonWorkerChildCount) : '',
   ].join('\n    ');
-  // The first registered row line that answers replaces the time line. The row notes follow it.
-  const line = (sessionRowLines.reduce((found, render) => found ?? render(s), null)
-      ?? renderSessionTimeLine(s, timeIso, timeHtml, !!options.staticTime))
-      + sessionRowNotes.map(render => render(s, filter)).join('');
+  // The row's notes sit on its line, after the date and the label. The first registered row line that answers replaces
+  // the time line and draws the notes itself.
+  const notes = sessionRowNotes.map(render => render(s, filter)).join('');
+  const line = sessionRowLines.reduce((found, render) => found ?? render(s, notes), null)
+      ?? renderSessionTimeLine(s, timeIso, timeHtml, !!options.staticTime, notes);
   // A context row dims and carries the active tag on its name line. The tag
   // stays beside the name span, not inside it, so a long name truncates before
   // the tag does, and the time line keeps the column's full width.
@@ -650,6 +636,7 @@ const GLOBALS = {
 const SIDEBAR_ONLY = {
   sessionMenuItemSources,
   sessionBackendLabel,
+  renderBackendLabel,
   groupMenuItems,
   filterPillClass,
   starButtonOnclick,

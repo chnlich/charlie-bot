@@ -1,11 +1,11 @@
 //! Slack's message times: `secs.micros` with six digits after the point, held as microseconds so that order and offsets
 //! are exact.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use chrono::{NaiveDate, TimeZone};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Serialize, Serializer};
 
@@ -58,9 +58,9 @@ impl SlackTs {
     Ok(self.utc_instant()?.format("%Y-%m-%dT%H:%M:%SZ").to_string())
   }
 
-  fn utc_instant(self) -> Result<chrono::DateTime<chrono::Utc>> {
+  fn utc_instant(self) -> Result<DateTime<Utc>> {
     let secs = self.0.div_euclid(MICROS_PER_SEC);
-    chrono::Utc
+    Utc
       .timestamp_opt(secs, 0)
       .single()
       .with_context(|| format!("Slack ts {self} is out of the calendar range"))
@@ -92,8 +92,8 @@ impl FromStr for SlackTs {
   }
 }
 
-impl fmt::Display for SlackTs {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for SlackTs {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     write!(f, "{}.{:06}", self.0.div_euclid(MICROS_PER_SEC), self.0.rem_euclid(MICROS_PER_SEC))
   }
 }

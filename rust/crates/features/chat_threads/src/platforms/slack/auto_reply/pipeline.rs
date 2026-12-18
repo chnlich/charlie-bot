@@ -4,6 +4,7 @@
 //! finds that a message has no answer in them. A source reaches the writer only through the filters in `sources`.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -664,7 +665,7 @@ fn conversation(burst: &Burst) -> Result<Material> {
 fn read_preferences(home: &Path) -> Result<Option<String>> {
   match std::fs::read_to_string(home.join(SLACK_AUTO_REPLY_FILE_NAME)) {
     Ok(note) => Ok(Some(note)),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).context("read the operator's auto-reply preferences"),
   }
 }

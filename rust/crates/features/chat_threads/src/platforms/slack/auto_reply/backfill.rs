@@ -3,7 +3,7 @@
 //! error line in its place, and the run goes on to the next burst.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -86,8 +86,8 @@ pub struct BackfillSummary {
   pub already_decided: usize,
 }
 
-impl fmt::Display for BackfillSummary {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for BackfillSummary {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     let triggers = self.written + self.errors + self.bot_posts + self.already_decided;
     write!(
       f,

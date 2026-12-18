@@ -24,7 +24,8 @@
 # sync; a short first listed host is cleaned as for a run that needs room.
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
 # when no listed host can take the build and one asked for a Tailscale login, and also when a login link stops the sync,
-# the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise.
+# the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise. A pinned run's
+# 87 names each other listed host that can take it (remote_run_refuse in build-hosts.sh).
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone, and --pick-host with at most
@@ -49,8 +50,9 @@ last is tried first, then the listed hosts in order. A command without cargo nee
 its tree was used last, else to the first listed host that answers, with no room check, even when that host is below
 the floor.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
-leaves the sweep to the hourly handler. ENABLE_BUILD_HOST_FAILOVER=0 limits the command to the first listed host, or to
-REMOTE_RUN_BUILD_HOST when that names a listed host.
+leaves the sweep to the hourly handler. The pin is REMOTE_RUN_BUILD_HOST=<listed host> with ENABLE_BUILD_HOST_FAILOVER=0:
+the command then goes to that host alone, and a refusal there names the other listed host that can take it. Without
+the failover switch off, REMOTE_RUN_BUILD_HOST alone only chooses the host that removes build directories.
 The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer
 than the retention age. Immediate removal keeps a tree with an untracked or uncommitted file that exists nowhere
 else in its local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless
@@ -67,7 +69,7 @@ Exit codes: the command's own code, unchanged once a build host has answered, 25
 copy-back of its changes fails (a login link that stops the copy-back gives 86 instead); 2 for this script's own
 refusal: an argument, configuration or module check, or a sync check; 86 when no listed build host can take the build
 and one asked for a Tailscale login link, or when a login link stops the sync, the command or the copy-back after the
-host was chosen; 87 when none can take it otherwise.
+host was chosen; 87 when none can take it otherwise, and a pinned run's 87 names the other listed host that can.
 EOF
 }
 

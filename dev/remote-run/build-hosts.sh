@@ -113,6 +113,50 @@ remote_run_report_skipped() {
   fi
 }
 
+# Ends a run that no listed host can take, with the reason $1, whether it needs room ($2, 1 or 0) and the executable file
+# it needs ($3, empty for none). With failover on, the stop names every skipped host. A pinned run (failover off) never
+# moves to another host itself: moving one run of a base/head pair would split the pair. So each other listed host is
+# checked the way a run checks it, read-only, and each that can take the run is named with the variable that pins to it;
+# the run then exits 87 without the end-the-run text. A login on the pinned host ends the run with 86 and no other host
+# is checked. With no other host able to take the run, the stop names the skipped hosts.
+remote_run_refuse() {
+  local reason=$1 needs_room=$2 executable=$3 host status detail named=0 floor=$REMOTE_RUN_MIN_FREE_GIB
+  if (( REMOTE_RUN_FAILOVER || REMOTE_RUN_SKIP_STATUS == REMOTE_RUN_TAILSCALE_STATUS )); then
+    remote_run_report_skipped "$reason"
+    exit "$REMOTE_RUN_SKIP_STATUS"
+  fi
+  for host in "${REMOTE_RUN_HOSTS[@]}"; do
+    if [[ "$host" == "$REMOTE_RUN_FIRST_HOST" ]]; then
+      continue
+    fi
+    REMOTE_RUN_HOST=$host
+    status=0
+    remote_run_check_host || status=$?
+    if (( status != 0 )); then
+      remote_run_skip_host "$host" "$status"
+      continue
+    fi
+    if [[ -n "$executable" ]] && ! remote_run_executable_step "$executable"; then
+      continue
+    fi
+    detail=''
+    if (( needs_room && floor > 0 )); then
+      if ! remote_run_room_step "$host" "$floor"; then
+        continue
+      fi
+      detail=" (free $(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 )) GiB, floor $floor GiB)"
+    fi
+    printf 'remote-run: rerun on build host %s: set REMOTE_RUN_BUILD_HOST=%s and ENABLE_BUILD_HOST_FAILOVER=0%s. For a base/head timing pair, run base and head both with these values, so the pair stays on one host.\n' \
+      "$host" "$host" "$detail" >&2
+    named=1
+  done
+  if (( named )); then
+    exit 87
+  fi
+  remote_run_report_skipped "$reason"
+  exit "$REMOTE_RUN_SKIP_STATUS"
+}
+
 # The hosts a run or a sweep may use, in order, into REMOTE_RUN_CANDIDATES: every listed host, or the first host alone
 # (REMOTE_RUN_FIRST_HOST) with failover off, so a pinned bench run does not sweep or check the other hosts either.
 remote_run_candidate_hosts() {
@@ -210,12 +254,15 @@ remote_run_executable_step() {
 # hosts are tried in order, the host where its tree was used last first, else the first listed host. The first listed
 # host removes build directories to make room; the other hosts only report their free space. The first host with the
 # floor free takes the run. When no host answers, or none has the room, the run stops with 86 when a host asked for a
-# login and 87 otherwise.
+# login and 87 otherwise; a pinned run's 87 names each other listed host that can take it (remote_run_refuse).
 remote_run_select_host() {
-  local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB
+  local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB needs_room=0
   local -a answered=() last_uses=() order=()
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
+  if remote_run_command_needs_room "$@"; then
+    needs_room=1
+  fi
   remote_run_candidate_hosts
   if (( floor == 0 )); then
     command=true
@@ -238,11 +285,11 @@ remote_run_select_host() {
   done
   if (( ${#answered[@]} == 0 )); then
     if (( REMOTE_RUN_FAILOVER )); then
-      remote_run_report_skipped 'no listed build host answered'
+      reason='no listed build host answered'
     else
-      remote_run_report_skipped 'the build host did not answer, and ENABLE_BUILD_HOST_FAILOVER=0 keeps the run on it'
+      reason='the build host did not answer, and ENABLE_BUILD_HOST_FAILOVER=0 keeps the run on it'
     fi
-    exit "$REMOTE_RUN_SKIP_STATUS"
+    remote_run_refuse "$reason" "$needs_room" ''
   fi
   if (( floor == 0 )); then
     REMOTE_RUN_HOST=${answered[0]}
@@ -283,8 +330,7 @@ remote_run_select_host() {
       return 0
     fi
   done
-  remote_run_report_skipped 'no listed build host can take this build'
-  exit "$REMOTE_RUN_SKIP_STATUS"
+  remote_run_refuse 'no listed build host can take this build' "$needs_room" ''
 }
 
 # Chooses the build host that a gate run pins, for run.sh --pick-host, into REMOTE_RUN_HOST: the first host of
@@ -294,7 +340,8 @@ remote_run_select_host() {
 # run, the pick does not prefer the host where a tree was used last: the listed order is the rule. The candidates follow
 # ENABLE_BUILD_HOST_FAILOVER, as a run's do. A host named by REMOTE_RUN_BUILD_HOST wins without a check. With
 # remote_run.min_free_gib at 0 the first answering host that has the file is taken, as a run takes it. When no host
-# qualifies, the stop names each skipped host with its reason.
+# qualifies, the stop names each skipped host with its reason, and a pinned pick (failover off) also names each other
+# listed host that qualifies, for the rerun (remote_run_refuse).
 remote_run_pick_host() {
   local host status floor=$REMOTE_RUN_MIN_FREE_GIB executable=${1-} answered_any=0
   if [[ -n "${REMOTE_RUN_BUILD_HOST:-}" ]]; then
@@ -327,11 +374,10 @@ remote_run_pick_host() {
     fi
   done
   if (( answered_any )); then
-    remote_run_report_skipped 'no listed build host can take this build'
+    remote_run_refuse 'no listed build host can take this build' 1 "$executable"
   else
-    remote_run_report_skipped 'no listed build host answered'
+    remote_run_refuse 'no listed build host answered' 1 "$executable"
   fi
-  exit "$REMOTE_RUN_SKIP_STATUS"
 }
 
 # Ends a sweep run: exits 0 when every listed host was swept, and otherwise prints the skipped hosts and exits with

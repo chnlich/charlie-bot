@@ -461,6 +461,34 @@ fn host_auth_page_is_not_printed(run: &harness::Run) {
   assert!(!run.stderr.contains("/host-auth"), "{}", run.describe());
 }
 
+fn stop_text_is_not_printed(run: &harness::Run) {
+  assert!(!run.stderr.contains("Do not retry the command"), "{}", run.describe());
+}
+
+/// A refusal of a pinned run names `host` for the rerun: one line that sets the pin to it and keeps failover off.
+fn rerun_names_host(run: &harness::Run, host: &str) {
+  let pin = format!("REMOTE_RUN_BUILD_HOST={host}");
+  assert!(
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains(&pin) && line.contains("ENABLE_BUILD_HOST_FAILOVER=0")),
+    "the refusal does not name {host} for the rerun: {}",
+    run.describe()
+  );
+}
+
+/// Asserts that the calls naming `host` in the ssh log only read it: its connectivity check, the remote-exec sync that a
+/// make-room request follows, or a make-room request in read-only mode. A pinned refusal probes the other listed host so.
+fn only_read_only_calls_reach(log: &str, host: &str) {
+  for line in log.lines().filter(|line| line.contains(host)) {
+    let check = line.ends_with(&format!(" {host} true"));
+    let sync = line.starts_with("rsync ") && line.contains("remote-exec");
+    let read_only = line.contains("--make-room") && line.ends_with("\"read-only\"");
+    assert!(check || sync || read_only, "a pinned refusal changed {host}: {line}");
+  }
+}
+
 fn ssh_log(sandbox: &Sandbox) -> String {
   fs::read_to_string(sandbox.root().join("ssh.log")).unwrap_or_default()
 }
@@ -1301,9 +1329,9 @@ fn pinned_host3_with_room_builds_on_host3_alone() {
   assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
 }
 
-/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 still short after cleaning: the run stops with 87 and host0 is
-/// never called.
-fn pinned_host3_short_after_cleaning_gives_87_and_never_reaches_host0() {
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 still short after cleaning: the run stops with 87, names host0
+/// for the rerun without the end-the-run text, and runs no command. host0 is only read, by a read-only room probe.
+fn pinned_host3_short_after_cleaning_gives_87_and_names_host0_for_the_rerun() {
   let sandbox = Sandbox::new();
   let project = project(&sandbox);
   let mut env = build_env(&sandbox, TWO_HOSTS);
@@ -1318,10 +1346,11 @@ fn pinned_host3_short_after_cleaning_gives_87_and_never_reaches_host0() {
     "{}",
     run.describe()
   );
-  stop_text_is_printed(&run);
+  rerun_names_host(&run, "build-b");
+  stop_text_is_not_printed(&run);
   host_auth_page_is_not_printed(&run);
   assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
-  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
+  only_read_only_calls_reach(&ssh_log(&sandbox), "build-b");
   assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
 }
 
@@ -1346,9 +1375,9 @@ fn pinned_host3_login_gives_86_and_never_reaches_host0() {
   assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
 }
 
-/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 failing its check: the run stops with 87 and host0 is never
-/// called.
-fn pinned_host3_unreachable_gives_87_and_never_reaches_host0() {
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0 and host3 failing its check: the run stops with 87, names host0 for the
+/// rerun without the end-the-run text, and runs no command. host0 is only read, by its check and a read-only room probe.
+fn pinned_host3_unreachable_gives_87_and_names_host0_for_the_rerun() {
   let sandbox = Sandbox::new();
   let project = project(&sandbox);
   let mut env = build_env(&sandbox, TWO_HOSTS);
@@ -1361,9 +1390,32 @@ fn pinned_host3_unreachable_gives_87_and_never_reaches_host0() {
     "{}",
     run.describe()
   );
+  rerun_names_host(&run, "build-b");
+  stop_text_is_not_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  only_read_only_calls_reach(&ssh_log(&sandbox), "build-b");
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// Plan 4.2, with ENABLE_BUILD_HOST_FAILOVER=0, host3 short after cleaning and host0 short too: no host can take the run,
+/// so the run stops with 87 and the end-the-run text, and names no host for a rerun.
+fn pinned_host3_and_host0_short_gives_87_with_the_stop_text_and_no_rerun() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  short_host_with_one_removable_build(&sandbox, "build-a");
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains("skipped build host build-b: free 45 GiB < floor 100 GiB"),
+    "{}",
+    run.describe()
+  );
   stop_text_is_printed(&run);
   host_auth_page_is_not_printed(&run);
-  assert!(!ssh_log(&sandbox).contains("build-b"), "the pinned run reached host0");
+  assert!(!run.stderr.contains("REMOTE_RUN_BUILD_HOST="), "a rerun was named: {}", run.describe());
   assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
 }
 
@@ -1381,9 +1433,54 @@ fn the_outcome_table_rows_without_a_test_give_their_stated_result() {
   host0_short_and_host3_unreachable_gives_87();
   host0_short_and_host3_short_after_cleaning_gives_87();
   pinned_host3_with_room_builds_on_host3_alone();
-  pinned_host3_short_after_cleaning_gives_87_and_never_reaches_host0();
+  pinned_host3_short_after_cleaning_gives_87_and_names_host0_for_the_rerun();
   pinned_host3_login_gives_86_and_never_reaches_host0();
-  pinned_host3_unreachable_gives_87_and_never_reaches_host0();
+  pinned_host3_unreachable_gives_87_and_names_host0_for_the_rerun();
+  pinned_host3_and_host0_short_gives_87_with_the_stop_text_and_no_rerun();
+}
+
+/// A pin to host0 (REMOTE_RUN_BUILD_HOST, failover off) with host0 short after cleaning: the refusal names host3, the
+/// other listed host, for the rerun, and host3 is only read.
+#[test]
+#[ignore = "integration"]
+fn a_refusal_of_a_host0_pin_names_host3_for_the_rerun() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-b".to_string());
+  short_host_with_one_removable_build(&sandbox, "build-b");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  rerun_names_host(&run, "build-a");
+  stop_text_is_not_printed(&run);
+  only_read_only_calls_reach(&ssh_log(&sandbox), "build-a");
+  assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
+}
+
+/// The rerun that a refusal names: the pin to build-b with build-b roomy, while build-a is short. The run builds on build-b
+/// and never reaches build-a, so a timing pair run on the named host stays on it.
+#[test]
+#[ignore = "integration"]
+fn the_rerun_that_a_refusal_names_builds_on_the_pinned_host_alone() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-b".to_string());
+  set_shown_free(&sandbox, "build-a", LOW_KIB, 0);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  assert!(
+    log.lines().any(|line| line.contains("build-b") && line.contains(" exec ")),
+    "the build never ran on build-b: {log}"
+  );
+  assert!(
+    !log.lines().any(|line| line.contains("build-a")),
+    "the pinned rerun reached build-a: {log}"
+  );
 }
 
 #[test]
@@ -5315,9 +5412,10 @@ fn pick_host_names_each_short_host_with_its_free_space_and_exits_87() {
   );
 }
 
+/// A pick with failover off and host3 short names host0 for the rerun, and only reads host0: the pick takes no room there.
 #[test]
 #[ignore = "integration"]
-fn pick_host_with_failover_off_checks_only_the_first_host() {
+fn pick_host_with_failover_off_names_the_other_host_for_the_rerun() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);
   sandbox.stub("rsync", FAKE_RSYNC);
@@ -5328,8 +5426,10 @@ fn pick_host_with_failover_off_checks_only_the_first_host() {
   set_free_kib(&sandbox, "build-a", LOW_KIB);
   let run = run_runner(&env, &project, &["--pick-host"]);
   assert_eq!(run.code, 87, "{}", run.describe());
-  assert!(!run.stderr.contains("build-b"), "{}", run.describe());
-  assert!(!ssh_log(&sandbox).contains("build-b"), "the pick asked build-b: {}", ssh_log(&sandbox));
+  assert_eq!(run.stdout, "", "{}", run.describe());
+  rerun_names_host(&run, "build-b");
+  stop_text_is_not_printed(&run);
+  only_read_only_calls_reach(&ssh_log(&sandbox), "build-b");
 }
 
 #[test]

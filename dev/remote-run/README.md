@@ -62,6 +62,15 @@ host that has no remote base yet is measured at its nearest existing directory. 
 | Any other host | Short | the cleaning host | the cleaning host cleans to the floor, and the run goes there |
 | Every host | Short, not answering, or waiting for a login | none left | the run stops: 86 when a host waits for a login, otherwise 87 |
 
+A run goes to one host alone only when it is pinned: `REMOTE_RUN_BUILD_HOST=<listed alias>` with `ENABLE_BUILD_HOST_FAILOVER=0`,
+both together. `REMOTE_RUN_BUILD_HOST` alone only makes that host the cleaning host; with failover on, the run still goes to
+the host the table above picks. A pinned host is the cleaning host, so it is cleaned to the floor, and the run goes there or
+is refused, and the table's rows do not apply. A refused pinned run does not move itself, because moving one run of a
+base/head timing pair would split the pair. It checks each other listed host the way a run checks a host, read-only, with no
+removal there. Each such host that has the floor is named on its own line with the pin to set,
+`REMOTE_RUN_BUILD_HOST=<alias> ENABLE_BUILD_HOST_FAILOVER=0`, and the run exits 87 without the stop text; the caller reruns the
+command on that host. When no other listed host has the floor, the run stops with the stop text.
+
 `run.sh --pick-host [PATH]` prints one host by the same room rule, for a caller that must pin every later step to one host
 (the gate `dev/opening-coldread/run.sh` does). It tries the listed hosts in their listed order, not the order of
 `tree-last-use`: the first host that answers, has the executable file PATH when one is given, and has the floor free after
@@ -81,12 +90,14 @@ on the cleaning host, or `..., build directories are not removed on this host` o
 is named with its reason: a failed connectivity check, or a Tailscale approval that is required. When no listed host
 answers or has the floor free, the run stops and prints each host's reason on one line. It exits 86 if a host asked for a
 login and 87 otherwise, and prints the stop text `remote-run: End this run and report the blocker to the user. Do not
-retry the command.`; the 86 stop also prints the `/host-auth` page.
+retry the command.`; the 86 stop also prints the `/host-auth` page. A pinned run that names another host for its rerun
+exits 87 without this stop text.
 
 `remote_run.min_free_gib` is an integer in GiB. The repository default is 100; each host sets its own value in its
 `config.yaml`. `0` turns the room steps off: every run then takes the first host that answers, with no probe, no cleaning
-and no room check. With `ENABLE_BUILD_HOST_FAILOVER=0`, only the first listed host is checked, so the run stays on it
-whatever its free space.
+and no room check. With `ENABLE_BUILD_HOST_FAILOVER=0`, the run stays on the first listed host, or on the host that
+`REMOTE_RUN_BUILD_HOST` names, whatever its free space. The other listed hosts are checked only to name a rerun when that
+run is refused (see "Build hosts").
 
 ## Cleaning
 
@@ -149,8 +160,8 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | Value | Where it comes from | Meaning |
 |---|---|---|
 | `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
-| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on the first listed host, which the perf benches need (see "Benches"). Any other value stops every run with exit 2. |
-| `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host: the host that a run without failover uses, and the one that removes build directories. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` takes the host of its runs from `run.sh --pick-host ~/.local/bin/claude`, which prints this name when it is set, and otherwise the first listed host that answers, has that claude file and has the floor free (see "Build hosts"); the gate then exports this name for its later steps. |
+| `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on its pinned host, the first listed host or the one `REMOTE_RUN_BUILD_HOST` names: the perf benches need it (see "Benches"), and a pin needs it too (see "Build hosts"). Any other value stops every run with exit 2. |
+| `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host: the cleaning host that removes build directories. With `ENABLE_BUILD_HOST_FAILOVER=0` as well, it is the host the run goes to (the pin, see "Build hosts"); alone it does not pin. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` takes the host of its runs from `run.sh --pick-host ~/.local/bin/claude`, which prints this name when it is set, and otherwise the first listed host that answers, has that claude file and has the floor free (see "Build hosts"); the gate then exports this name for its later steps. |
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
 | `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there. The cleaning host (the first listed) removes build directories to reach it (see "Cleaning"). `0` turns the room steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
@@ -321,6 +332,23 @@ refuse a run without it. `dev/opening-coldread/run.sh` picks its host with `--pi
 command. The improve rounds run their checks on the improve host itself, without the runner, so this
 list does not reach them (`dev/improve/landing.md`, Step 4).
 
+### Timing pairs
+
+A base and a head timing run must measure on one host, so the pair picks one host that passes its floor, and both runs
+go there. Pick it with `run.sh --pick-host`, which prints the first listed host that answers and has the floor free after
+its cleaning, and pin only the pair's runs:
+
+```sh
+host=$(dev/remote-run/run.sh --pick-host)
+REMOTE_RUN_BUILD_HOST=$host ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh <base command>
+REMOTE_RUN_BUILD_HOST=$host ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh <head command>
+```
+
+Do not turn failover off for the whole task: the task's other runs keep moving to a host that has room. If a pinned run
+of the pair is refused, its output names the other listed host that passes its floor. Rerun both the base and the head
+there with the same pin, so the pair stays on one host (see "Build hosts"). The poor-network and remote-wake benches keep
+their own rule: they run on the first listed host only, with its bench lock.
+
 ## The hourly sweep
 
 By default a command's call does not sweep. The sweep runs hourly instead, as the CharlieBot scheduled task
@@ -352,7 +380,7 @@ repository.
 | rsync's own status | An upload (step 5) or a copy-back (step 8) fails with no Tailscale login link. The failure is printed with rsync's output. An upload exits with rsync's status. A copy-back exits with it when the command succeeded; otherwise the command's code comes back. |
 | 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. It also replaces the command's code, whatever that code was, when a process the command left behind outlives the stop wait. |
 | 86 | No listed build host answered or had room, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. A login link that stops a step after the host was chosen (the sync, the command, or the copy-back), or the program sync that the host choice makes, also exits 86, with the same stop text and `/host-auth` page. |
-| 87 | No listed build host answered or had room, and none showed a login link: each failed its check, ran past its 60-second limit, or had no room after cleaning. The runner tells the agent to end the run and report the blocker without retrying; it prints no `/host-auth` URL and names each host and its failure. |
+| 87 | No listed build host answered or had room, and none showed a login link: each failed its check, ran past its 60-second limit, or had no room after cleaning. It names each host and its failure, and prints no `/host-auth` URL. With failover on, or when no other listed host passes its floor, the runner tells the agent to end the run and report the blocker without retrying. A pinned run that names another listed host with the floor instead prints the pin to rerun there, and exits 87 without the stop text (see "Build hosts"). |
 
 ## Refused toolchains
 

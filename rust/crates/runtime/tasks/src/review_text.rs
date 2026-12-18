@@ -105,7 +105,8 @@ write the missing change; make no commit, no push and no landing. {}.",
 
 const COMMIT_STEP: &str = "10. Confirm every change you keep is committed and restore tool-generated files with `git restore <path>`; untracked files stay in place. Leave the task branch where it is: `charliebot land` rebases it onto the base branch by itself.";
 
-const LAND_STEP: &str = "11. This step is the review's delivery, not a skill. On a base other than the repository's default \
+const LAND_STEP: &str = "11. This step is the review's delivery, not a skill. After a clean verdict, call `charliebot land` at once: \
+the call waits for and judges main's runs itself. On a base other than the repository's default \
 branch, `charliebot land` opens no PR and moves only that base. So a spec line that rules out opening or merging a PR \
 does not stop this step. When a spec item forbids the landing itself, end the run blocked and name that item. Never \
 push the base branch with `git` by hand. `charliebot land` takes a gated PR's title and body from the branch's single \
@@ -390,5 +391,17 @@ mod tests {
     assert!(step.contains("opens no PR"), "the step says a non-default base opens no PR: {step}");
     assert!(step.contains("blocked"), "the step sends a forbidden landing to a blocked report: {step}");
     assert!(step.contains("by hand"), "the step forbids a hand push of the base: {step}");
+  }
+
+  #[test]
+  fn landing_step_calls_land_at_once_after_a_clean_verdict() {
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land);
+    let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
+    assert!(
+      step.contains(
+        "After a clean verdict, call `charliebot land` at once: the call waits for and judges main's runs itself."
+      ),
+      "the delivery step lands at once and leaves the wait on main's runs to the call: {step}"
+    );
   }
 }

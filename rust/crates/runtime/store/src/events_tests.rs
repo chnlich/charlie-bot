@@ -530,6 +530,7 @@ fn tail_read_stops_at_one_window_for_short_lines_and_at_the_lines_it_needs_for_l
 
 mod parity {
   use super::*;
+  use crate::read_memos::{clock_ns, pinned_clock};
   use crate::{StoreHooks, StoreResult};
   use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
   use serde_json::json;
@@ -925,8 +926,13 @@ mod parity {
   }
 
   /// A store append lands in its own clock tick, so the count memo keeps no entry for the signature it makes. The next
-  /// count reads the log again and still returns the right total. The old carry-forward recorded that unsettled
-  /// signature, which a same-size rewrite in the same tick could then hide.
+  /// count reads the log again and still returns the right total: a memo entry is kept only for a settled signature,
+  /// and an unsettled one could hide a same-size rewrite in the same tick.
+  ///
+  /// The clock is pinned to its reading from before the append's write, so the stat after the write falls in the
+  /// write's own tick whatever the thread's load. Without the pin, a thread that stalls for a settled window between
+  /// the write and the stat keeps the carried count, which is still the right total (see
+  /// `an_append_records_the_line_index_checkpoint_its_line_opens`).
   #[tokio::test]
   async fn event_count_after_a_store_append_in_its_tick_reads_the_log_again() {
     let home = tempfile::tempdir().unwrap();
@@ -942,7 +948,9 @@ mod parity {
     let counted = store.event_read_caches.lock().unwrap().count_bytes_read;
     assert_eq!(counted, body.len(), "the first count reads the whole log");
 
+    pinned_clock::pin(clock_ns());
     store.append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"})).await.unwrap();
+    pinned_clock::unpin();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 6);
     assert!(

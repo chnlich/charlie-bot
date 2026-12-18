@@ -109,8 +109,10 @@ impl Store {
   }
 
   /// Record the count this append makes while the memo still names the file version it grew. The record is kept only for
-  /// a settled signature (see `StatSignatureMemo::record_settled`). The stat follows the append in its own clock tick,
-  /// so the memo keeps no entry and the next count reads the log.
+  /// a settled signature (see `StatSignatureMemo::record_settled`). The clock is read after the write, so the append's
+  /// own signature is settled only when the thread stalls for a settled window between the write and that read, as a
+  /// loaded host can. Normally the stat lands in the append's own tick, the memo keeps no entry, and the next count
+  /// reads the log.
   pub(crate) fn record_appended_line_count(
     &self,
     path: &Path,

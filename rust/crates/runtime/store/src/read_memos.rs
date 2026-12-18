@@ -39,8 +39,40 @@ impl FileSignature {
 /// The wall clock in nanoseconds since the epoch, on the scale of [`FileSignature::mtime_ns`]. A caller reads it before
 /// its stat, so the reading is never later than the stat it bounds.
 pub(crate) fn clock_ns() -> i128 {
+  #[cfg(test)]
+  {
+    if let Some(pinned) = pinned_clock::get() {
+      return pinned;
+    }
+  }
   let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).expect("the wall clock is after the epoch");
   timefmt::file_time_ns(since_epoch.as_secs() as i64, i64::from(since_epoch.subsec_nanos()))
+}
+
+/// A test's pinned clock. While a thread holds a pin, its [`clock_ns`] returns the pinned reading, so a test picks the
+/// clock tick that a stat after a write falls in. Without the pin, the outcome would depend on how long the thread
+/// runs between the write and the stat.
+#[cfg(test)]
+pub(crate) mod pinned_clock {
+  use std::cell::Cell;
+
+  thread_local! {
+    static PINNED_NS: Cell<Option<i128>> = const { Cell::new(None) };
+  }
+
+  /// Pins this thread's clock reading to `ns` until [`unpin`].
+  pub(crate) fn pin(ns: i128) {
+    PINNED_NS.with(|pinned| pinned.set(Some(ns)));
+  }
+
+  /// Returns this thread's clock to the wall clock.
+  pub(crate) fn unpin() {
+    PINNED_NS.with(|pinned| pinned.set(None));
+  }
+
+  pub(super) fn get() -> Option<i128> {
+    PINNED_NS.with(Cell::get)
+  }
 }
 
 pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(Metadata, FileSignature)>> {

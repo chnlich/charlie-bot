@@ -20,6 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use serde_yaml::{Mapping, Value};
 
+mod server_port;
+use server_port::SERVER_PORT_KEY;
+pub use server_port::update_server_port;
+
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
 pub use crate::instance_zone::TIMEZONE_KEY;
 use crate::instance_zone::{self, LOCAL_ZONE};
@@ -109,7 +113,6 @@ pub const BACKENDS_KEY: &str = "backends";
 pub const UI_KEY: &str = "ui";
 pub const TELEGRAM_KEY: &str = "telegram";
 pub const GITHUB_KEY: &str = "github";
-const SERVER_PORT_KEY: &str = "server.port";
 
 /// The top-level names `CharlieBotConfig` declares as fields.
 pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
@@ -1379,40 +1382,6 @@ pub fn read_yaml_document(path: &Path) -> Result<Value, ConfigError> {
     Err(error) => return Err(ConfigError(format!("{path_text}: {error}"))),
   };
   serde_yaml::from_str(&text).map_err(|error| ConfigError(format!("{path_text}: {error}")))
-}
-
-/// Replace the existing `server.port` line before a release helper starts the server.
-pub fn update_server_port(path: &Path, port: u16) -> Result<(), ConfigError> {
-  let path_text = path.display().to_string();
-  let contents =
-    std::fs::read_to_string(path).map_err(|error| ConfigError(format!("{path_text}: {error}")))?;
-  let mut in_server = false;
-  let mut replaced_port = false;
-  let mut rendered = String::with_capacity(contents.len());
-  for line in contents.split_inclusive('\n') {
-    let content = line.strip_suffix('\n').unwrap_or(line);
-    if !content.trim().is_empty() && !content.starts_with(' ') && !content.starts_with('\t') {
-      in_server = content == "server:";
-    }
-    if in_server && content.starts_with("  port: ") {
-      if replaced_port {
-        return Err(ConfigError(format!(
-          "{path_text}: {SERVER_PORT_KEY} is declared more than once"
-        )));
-      }
-      rendered.push_str(&format!("  port: {port}"));
-      if line.ends_with('\n') {
-        rendered.push('\n');
-      }
-      replaced_port = true;
-    } else {
-      rendered.push_str(line);
-    }
-  }
-  if !replaced_port {
-    return Err(ConfigError(format!("{path_text}: {SERVER_PORT_KEY} is missing")));
-  }
-  std::fs::write(path, rendered).map_err(|error| ConfigError(format!("{path_text}: {error}")))
 }
 
 pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Mapping, ConfigError> {

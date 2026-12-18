@@ -57,6 +57,11 @@ pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<String, CliExit>
   let output_arg = PathBuf::from(&args.output);
   let output = resolve_path(&output_arg).map_err(|error| CliExit::error(error.to_string()))?;
   let home = charliebot_home_or_exit()?;
+  for path in [&fragment, &output] {
+    if charliebot_core::paths::tmpfs_outside(path, &[home.as_path()]) {
+      return Err(CliExit::usage(format!("{} is under a tmpfs root outside the profile home", path.display())));
+    }
+  }
   let repo_root = RepoRoot::new(std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV))
     .map_err(|error| CliExit::error(error.to_string()))?;
   let vendor = home.join("vendor").join("katex").join("katex.min.js");

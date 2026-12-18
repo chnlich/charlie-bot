@@ -1,8 +1,9 @@
 //! The `slack:` section: the operator allow-list for Slack summons. The `slack` section of `credentials.yaml` has the same
 //! name, and its readers are here too.
 
-use charliebot_core::config::{ConfigError, ConfigSection, SectionModel};
+use charliebot_core::config::{CharlieBotConfig, ConfigError, ConfigSection, SectionModel};
 use charliebot_core::credentials::{CredentialValue, Credentials};
+use charliebot_core::reply_to::Place;
 use serde::{Deserialize, Serialize};
 
 const LEGACY_KEYS: &[(&str, &str)] = &[
@@ -15,7 +16,7 @@ const LEGACY_KEYS: &[(&str, &str)] = &[
 /// The Slack user ids of the operators: a mention or thread message from a listed id may start or continue a session, and
 /// the operator's presence in a channel or thread decides whether the bot replies there. Unknown keys fail the load, so a
 /// retired key (`colleague_user_ids`) must leave the config before the server reads it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SlackConfig {
   /// Set this to the Slack user ids of the operators. A mention or thread message from a listed id may start or
@@ -31,6 +32,30 @@ pub(crate) struct SlackConfig {
   /// material reaches a reply, and no ssh process starts. Each alias is a plain ssh host alias, with no user or port.
   #[serde(default)]
   pub auto_reply_job_hosts: Vec<String>,
+  /// The places where an automatic reply is sent without a click. A place not listed keeps its reply as a draft for the
+  /// operator. Empty means every reply stays a draft.
+  #[serde(default = "default_auto_send_places")]
+  pub auto_send_places: Vec<Place>,
+}
+
+impl Default for SlackConfig {
+  fn default() -> Self {
+    Self {
+      allowed_user_ids: Vec::new(),
+      auto_reply_orgs: Vec::new(),
+      auto_reply_job_hosts: Vec::new(),
+      auto_send_places: default_auto_send_places(),
+    }
+  }
+}
+
+fn default_auto_send_places() -> Vec<Place> {
+  vec![Place::PublicChannel]
+}
+
+/// The places whose drafts the program may send by itself, read from the config as it is now.
+pub fn auto_send_places(cfg: &CharlieBotConfig) -> Vec<Place> {
+  cfg.section::<SlackConfig>(NAME).auto_send_places.clone()
 }
 
 /// The name of the registered `slack:` config section, and of the `slack` section of `credentials.yaml`.
@@ -69,6 +94,7 @@ pub(crate) fn section() -> ConfigSection {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::reply_to::Place;
   use serde_json::{Value, json};
 
   use super::SlackConfig;
@@ -82,5 +108,16 @@ mod tests {
     let error = load(json!({"allowed_user_ids": ["U_OPERATOR"], "colleague_user_ids": ["U_PEER"]}))
       .expect_err("the retired colleague key is refused");
     assert!(error.to_string().contains("colleague_user_ids"), "{error}");
+  }
+
+  #[test]
+  fn an_unset_auto_send_list_sends_only_public_channels_and_an_empty_one_sends_nothing() {
+    assert_eq!(SlackConfig::default().auto_send_places, vec![Place::PublicChannel]);
+    assert_eq!(
+      load(json!({})).expect("an empty section loads").auto_send_places,
+      vec![Place::PublicChannel]
+    );
+    let empty = load(json!({"auto_send_places": []})).expect("an empty list loads");
+    assert!(empty.auto_send_places.is_empty());
   }
 }

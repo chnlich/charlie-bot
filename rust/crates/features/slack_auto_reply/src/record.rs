@@ -25,6 +25,8 @@ pub enum NeedsKind {
   Sensitive,
   /// The message came from outside, so the AI sent no reply.
   External,
+  /// No reply could be written for the message within an hour, so the operator answers it.
+  Undecided,
 }
 
 /// The state of a message on the list.
@@ -84,6 +86,7 @@ enum SkipReason {
   Sensitive,
   External,
   NoReply,
+  Undecided,
 }
 
 fn skip_reason(name: &str) -> anyhow::Result<SkipReason> {
@@ -91,6 +94,7 @@ fn skip_reason(name: &str) -> anyhow::Result<SkipReason> {
     "sensitive" => Ok(SkipReason::Sensitive),
     "external" => Ok(SkipReason::External),
     "no_reply" => Ok(SkipReason::NoReply),
+    "undecided" => Ok(SkipReason::Undecided),
     other => bail!("auto_reply_skipped names an unknown reason: {other}"),
   }
 }
@@ -196,6 +200,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
         let state = match reason {
           SkipReason::Sensitive => State::NeedsOperator(NeedsKind::Sensitive),
           SkipReason::External => State::NeedsOperator(NeedsKind::External),
+          SkipReason::Undecided => State::NeedsOperator(NeedsKind::Undecided),
           SkipReason::NoReply => State::NoReply,
         };
         Message {
@@ -250,6 +255,7 @@ mod tests {
       skipped("1000.3", "external"),
       skipped("1000.4", "sensitive"),
       skipped("1000.5", "no_reply"),
+      skipped("1000.8", "undecided"),
       registered("d3", reply_to("1000.6", "answer"), "[AI auto reply] two"),
       registered("d4", reply_to("1000.7", "needs_operator"), "[AI auto reply] held two"),
       sent("d4"),
@@ -264,6 +270,7 @@ mod tests {
         ("1000.2".to_string(), State::NeedsOperator(NeedsKind::NeedsOperator)),
         ("1000.4".to_string(), State::NeedsOperator(NeedsKind::Sensitive)),
         ("1000.3".to_string(), State::NeedsOperator(NeedsKind::External)),
+        ("1000.8".to_string(), State::NeedsOperator(NeedsKind::Undecided)),
         ("1000.6".to_string(), State::DraftToSend),
         ("1000.1".to_string(), State::Answered),
         ("1000.5".to_string(), State::NoReply),
@@ -312,7 +319,7 @@ mod tests {
     let channel_reply = |ts: &str| {
       json!({
         "channel": "C1", "ts": ts, "asker": "Colleague", "text": "a question",
-        "place": "public_channel", "kind": "answer", "sources": [],
+        "place": "public_channel", "kind": "answer", "sources": [], "covered": [ts],
       })
     };
     let events = vec![

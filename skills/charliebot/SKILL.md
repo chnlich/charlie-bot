@@ -298,6 +298,16 @@ Keep `--message` a short label (capped at `MAX_TRIGGER_MESSAGE_CHARS`). The wake
 - **Run now**: `POST /api/cron/tasks/{name}/run` runs a scheduled task once now. The server refuses a run of a `steps` task whose round is still in flight (409) and a run whose bound session is archived, before it checks the backend. An agent's run of a task with no binding answers 409 when that task's auto-bind session is archived, because a `session send` from the agent never reopens that root session. A run of a `prompt_file` or `steps` task then checks the backend as a fire does: a backend that names no current option or pool id records `failed` and returns the session id with no thread id. Otherwise, a run of a `prompt_file` task queues its input behind the current turn and has no busy check, and a run of a `steps` task writes no chat event. A `handler` task starts whatever the bound session's backend names.
 - **Stop a worker child**: `charliebot session cancel <worker id> --reason <text>` stops the worker's runs and ends the delegation, cancels every pending trigger that the worker registered, and stops every process left in the worker's session cgroup on this host. It does not stop processes on a remote host, except a `--cmd` command whose end the cancel reaches; a step that could not finish is listed in the answer's `failures`, and the command then exits 1.
 
+- **Slack auto-reply handler**: a task file whose `handler` is `slack_auto_reply` runs the Slack auto-reply's cron handler (`HANDLER` in `platforms/slack/auto_reply/handler`) on each fire, and binds the session that receives its records. Use `cron: "* * * * *"`, and set no `mode`, because `mode: master` refuses a `handler` task at load. The task's `enabled` is the master switch: a run with no enabled task bound to the handler searches nothing, decides nothing and sends nothing, and the repository ships no enabled task. The places that go out without a click come from `slack.auto_send_places` in `config.yaml` (default `[public_channel]`), read on each run; the task file names no places. Turn the feature on by setting `enabled: true` in the task file the host keeps, after the operator has approved it. An example task file, disabled, at `$CHARLIEBOT_HOME/config.d/cron.d/slack-auto-reply.yaml`:
+
+  ```yaml
+  cron: "* * * * *"
+  timezone: UTC
+  handler: slack_auto_reply
+  session_id: <the session that receives the records>
+  enabled: false
+  ```
+
 ## Improve Loop Control
 
 `charliebot improve stop` marks the session's running improve loop stopped; the session comes from `CHARLIEBOT_SESSION_ID`. A successful stop prints `stopped` and exits 0. With no running loop, the command prints a message and exits 1. The current iteration finishes, and the next `charliebot improve start` in the same session starts a new loop.

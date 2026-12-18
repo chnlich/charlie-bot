@@ -30,12 +30,21 @@ pub fn reply_root(message: &Value) -> Result<Option<SlackTs>> {
   Ok(root.filter(|root| *root != own))
 }
 
-/// The reference to a search match in `channel`. A search match carries no `thread_ts`: a thread reply's permalink names
-/// its thread in a `thread_ts` query value, which gives the parent's time. A permalink without that value is top-level.
+/// The reference to a search match in `channel`. A search match carries no `thread_ts`, so the match needs its permalink:
+/// a thread reply's permalink names its thread in a `thread_ts` query value. A match with no permalink is an error.
 pub fn search_reference(channel: &str, hit: &Value) -> Result<MessageRef> {
   let own = ts(hit)?;
-  let permalink =
-    hit.get("permalink").and_then(Value::as_str).context("Slack search match has no permalink")?;
+  hit.get("permalink").and_then(Value::as_str).context("Slack search match has no permalink")?;
+  Ok(MessageRef { channel: channel.to_string(), ts: own, thread_ts: permalink_thread(hit)? })
+}
+
+/// The thread a search match replies in, read from its permalink. None for a top-level match, and also for a match
+/// with no permalink: a caller that must place the match needs `search_reference`, which refuses it.
+pub fn permalink_thread(hit: &Value) -> Result<Option<SlackTs>> {
+  let own = ts(hit)?;
+  let Some(permalink) = hit.get("permalink").and_then(Value::as_str) else {
+    return Ok(None);
+  };
   let url = Url::parse(permalink).context("Slack search match permalink is not a URL")?;
   let root = url
     .query_pairs()
@@ -43,7 +52,7 @@ pub fn search_reference(channel: &str, hit: &Value) -> Result<MessageRef> {
     .map(|(_, value)| value.parse::<SlackTs>())
     .transpose()?
     .filter(|root| *root != own);
-  Ok(MessageRef { channel: channel.to_string(), ts: own, thread_ts: root })
+  Ok(root)
 }
 
 /// The user who sent the message.

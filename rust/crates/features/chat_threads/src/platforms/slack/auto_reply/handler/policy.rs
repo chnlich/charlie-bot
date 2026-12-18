@@ -1,0 +1,19 @@
+//! The cron handler's name and its time windows, in seconds.
+
+/// The cron handler's name: the name a cron task file gives in its handler field.
+pub const HANDLER: &str = "slack_auto_reply";
+/// A burst is due this many seconds after its last message.
+pub(super) const DUE_AFTER_SECS: i64 = 600;
+/// The interim sentence is posted when the answer is not ready this many seconds after the burst's last message.
+pub(super) const INTERIM_AFTER_SECS: i64 = 900;
+/// A decided burst goes out by itself up to this many seconds after its last message; later it is only a draft.
+pub(super) const SEND_WITHIN_SECS: i64 = 3600;
+/// After this many seconds without a decision, the burst gets one row that says no reply could be written.
+pub(super) const NO_REPLY_ROW_AFTER_SECS: i64 = 3600;
+/// A burst whose last message is older than this many seconds is ignored.
+pub(super) const IGNORE_AFTER_SECS: i64 = 24 * 3600;
+/// The searches reach this far back. A burst is decided only while it is at most a day old, so an older trigger is
+/// never needed; the hour of margin covers a burst whose first message is older than its last one by a day.
+pub(super) const SEARCH_BACK_SECS: i64 = 25 * 3600;
+/// The automatic replies allowed in one conversation on one operator day.
+pub(super) const AUTOMATIC_PER_DAY: usize = 3;

@@ -28,6 +28,7 @@ pub fn is_untyped_session_marker<E: EventFields>(event: &E) -> bool {
 pub(crate) enum ChatEventType {
   AutoReplySkipped,
   AutoReplySeen,
+  AutoReplyHeld,
   DiscordReply,
   SlackReply,
   ColdReadCheck,
@@ -142,6 +143,7 @@ impl ChatEventType {
       Some(event_types::DRAFT_SENT) => Self::DraftSent,
       Some(event_types::AUTO_REPLY_SKIPPED) => Self::AutoReplySkipped,
       Some(event_types::AUTO_REPLY_SEEN) => Self::AutoReplySeen,
+      Some(event_types::AUTO_REPLY_HELD) => Self::AutoReplyHeld,
       Some(event_types::DISCORD_ACK) => Self::DiscordAck,
       Some(event_types::WEB_STATUS_CONFIRMED) => Self::WebStatusConfirmed,
       Some(event_types::ASSISTANT) => Self::Assistant,
@@ -271,6 +273,7 @@ impl ChatEventType {
       | Self::DraftFailed
       | Self::AutoReplySkipped
       | Self::AutoReplySeen
+      | Self::AutoReplyHeld
       | Self::DraftRegistered
       | Self::DraftSent
       | Self::DiscordAck

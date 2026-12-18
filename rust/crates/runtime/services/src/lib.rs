@@ -9,6 +9,7 @@
 mod account_provider_registration;
 pub mod account_usage;
 pub mod acp_usage;
+pub mod auto_reply;
 pub mod backend;
 pub mod caller;
 pub mod caller_identity;
@@ -60,7 +61,7 @@ pub mod websocket;
 pub mod worktree_removal;
 
 pub use hooks::FeatureContext;
-pub use hooks::{HookError, RuntimeHooks, registration_step};
+pub use hooks::{AutoReplyStatus, DraftOps, HookError, RuntimeHooks, registration_step};
 pub use late::Late;
 pub use runtime_services::RuntimeServices;
 pub use startup_stop::StartupStop;

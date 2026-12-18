@@ -1,0 +1,66 @@
+//! The one registration path of a draft: validation, then one `draft_registered` event in the session log.
+//!
+//! The register route and the program's automatic drafts both run through [`register_draft`], so a draft from either
+//! origin passes the same cold-read check and the same target validation.
+
+use charliebot_core::event_types;
+use charliebot_core::reply_to;
+use charliebot_core::text_repr::sha256_hex;
+use charliebot_services::FeatureContext;
+use charliebot_services::draft::NewDraft;
+use charliebot_store::control_events::ACTOR_FIELD;
+use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::cold_read_advice;
+use serde_json::json;
+
+use crate::error::DraftError;
+use crate::log;
+use crate::send::platform;
+
+/// Validates the draft and appends its `draft_registered` event. Returns the new draft id.
+pub async fn register_draft(
+  features: &FeatureContext,
+  draft: NewDraft,
+) -> Result<String, DraftError> {
+  let findings = features
+    .unglossed_findings(&[draft.body.as_str()])
+    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  if let Some(reason) = cold_read_advice::refusal_of(&findings) {
+    return Err(DraftError::Invalid(reason));
+  }
+  let reply_to = reply_to::event_value(draft.reply_to).map_err(DraftError::Invalid)?;
+  match features.store.get_session(&draft.session_id).await {
+    Ok(Some(_)) => {}
+    Ok(None) => return Err(DraftError::SessionMissing),
+    Err(error) => return Err(DraftError::Internal(error.to_string())),
+  }
+  let platform = platform(features, &draft.platform)?;
+  let target = platform.validate_target(&draft.target).map_err(DraftError::Invalid)?;
+  if draft.body.trim().is_empty() {
+    return Err(DraftError::Invalid("draft body is empty".to_string()));
+  }
+  let target_label = platform.target_label(&target);
+  let sha256 = sha256_hex(&draft.body);
+  let created_at = UtcDateTime::now().to_isoformat_text();
+  let draft_id = uuid::Uuid::new_v4().to_string();
+  let event = json!({
+    "type": event_types::DRAFT_REGISTERED,
+    "id": draft_id.clone(),
+    ACTOR_FIELD: draft.actor,
+    log::DRAFT_ID: draft_id.clone(),
+    log::PLATFORM: draft.platform,
+    log::TARGET: target,
+    log::TARGET_LABEL: target_label,
+    log::BODY: draft.body,
+    log::REPLACES: draft.replaces,
+    log::REPLY_TO: reply_to,
+    log::SHA256: sha256,
+    log::CREATED_AT: created_at,
+  });
+  features
+    .store
+    .persist_and_broadcast(&draft.session_id, event)
+    .await
+    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  Ok(draft_id)
+}

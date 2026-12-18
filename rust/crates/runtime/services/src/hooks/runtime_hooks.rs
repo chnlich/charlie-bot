@@ -11,8 +11,9 @@ use super::contracts::{
   TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
+use crate::auto_reply::AutomaticState;
 use crate::child_env::Env;
-use crate::draft::DraftPlatformFactory;
+use crate::draft::{DraftPlatform, DraftPlatformFactory, NewDraft, Origin, SendOutcome};
 use crate::held_run_hooks::HeldRunsReader;
 use crate::host_row::{Finding, HostLoginRow, RowState};
 use crate::lost_turn::LostTurn;
@@ -82,6 +83,38 @@ pub trait ColleagueGate: Send + Sync {
     session_id: &'a str,
     run_id: &'a str,
   ) -> BoxFuture<'a, bool>;
+}
+
+/// The drafts service: the operations that other features call through the registry. `features/drafts` registers it.
+pub trait DraftOps: Send + Sync {
+  /// Validates the draft and appends its `draft_registered` event. Returns the new draft id.
+  fn register<'a>(
+    &'a self,
+    features: &'a FeatureContext,
+    draft: NewDraft,
+  ) -> BoxFuture<'a, anyhow::Result<String>>;
+
+  /// Sends one registered draft under its lock, after the check that `origin` requires.
+  fn send<'a>(
+    &'a self,
+    features: &'a Arc<FeatureContext>,
+    session_id: &'a str,
+    draft_id: &'a str,
+    origin: Origin<'a>,
+  ) -> BoxFuture<'a, anyhow::Result<SendOutcome>>;
+
+  /// The platform that sends the drafts of one name, built from the feature context.
+  fn platform(
+    &self,
+    features: &FeatureContext,
+    name: &str,
+  ) -> anyhow::Result<Arc<dyn DraftPlatform>>;
+}
+
+/// The reader of the Slack auto-reply's automatic-send state. `features/chat_threads` registers it; the list page reads
+/// it on each load, so the header follows the cron task file and the config as they are now.
+pub trait AutoReplyStatus: Send + Sync {
+  fn automatic(&self, features: &FeatureContext, session: &str) -> anyhow::Result<AutomaticState>;
 }
 
 /// The hooks the static wiring fills at startup. The server shares it read-only (`Arc<RuntimeHooks>`).
@@ -160,6 +193,11 @@ pub struct RuntimeHooks {
   /// The one reader of the sessions that enabled scheduled tasks bind to a named handler, which `features/cron`
   /// registers and each handler's feature reads for its own sessions.
   pub(crate) handler_sessions: HookTable<HandlerSessionsFn>,
+  /// The one drafts service, which `features/drafts` registers and the features that draft call through.
+  pub(crate) draft_ops: HookTable<Arc<dyn DraftOps>>,
+  /// The one reader of the Slack auto-reply's automatic-send state, which `features/chat_threads` registers and the
+  /// list page reads for its header.
+  pub(crate) auto_reply_status: HookTable<Arc<dyn AutoReplyStatus>>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
   pub(crate) fork_assertions: HookTable<ForkAssertionsFn>,
   /// The one memory-entry reader, which `app/wiring` registers for the on-demand context engine.
@@ -798,11 +836,16 @@ pub type StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), Str
 
 /// A scheduled handler (`scheduled_handlers.register_handler`): a cron task with `handler: <name>` awaits it with the
 /// task's `handler_args` (an empty map when the task sets none). The `Ok` string is the fire's summary; an empty summary
-/// posts nothing to the task's bound session, and an `Err` posts its message there as a failure.
-pub type ScheduledHandlerFn = fn(
-  Arc<FeatureContext>,
-  serde_json::Map<String, serde_json::Value>,
-) -> BoxFuture<'static, anyhow::Result<String>>;
+/// posts nothing to the task's bound session, and an `Err` posts its message there as a failure. A handler may capture
+/// the runtime it reads through a `Late`, as the cron rounds do.
+pub type ScheduledHandlerFn = Arc<
+  dyn Fn(
+      Arc<FeatureContext>,
+      serde_json::Map<String, serde_json::Value>,
+    ) -> BoxFuture<'static, anyhow::Result<String>>
+    + Send
+    + Sync,
+>;
 
 /// A zero-argument callable a template calls at render (`page_render.register_template_global`). The function sees
 /// the live config and credentials through the feature context. An `Err` fails the render with its message.

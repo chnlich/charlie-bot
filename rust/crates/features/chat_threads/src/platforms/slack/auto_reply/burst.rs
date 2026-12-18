@@ -34,6 +34,21 @@ impl Display for ReachesWindowStart {
 
 impl std::error::Error for ReachesWindowStart {}
 
+/// A read's message is not in the conversation the read holds: it was deleted, or the read does not hold it. A read
+/// fails with it; the send check reads its draft's message this way and treats the message as gone.
+#[derive(Debug)]
+pub struct MessageGone {
+  pub ts: SlackTs,
+}
+
+impl Display for MessageGone {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    write!(f, "message {} is not in its read window", self.ts)
+  }
+}
+
+impl std::error::Error for MessageGone {}
+
 /// The index of the first message of the burst that holds `times[hit]`. `times` is the asker's messages in order.
 pub fn burst_start(times: &[SlackTs], hit: usize) -> usize {
   let mut start = hit;

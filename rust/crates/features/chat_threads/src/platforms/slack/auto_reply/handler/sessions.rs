@@ -1,0 +1,22 @@
+//! The sessions that the enabled cron tasks bind to the handler, read from the task files as they are now.
+
+use anyhow::{Result, bail};
+use charliebot_services::FeatureContext;
+
+use super::policy::HANDLER;
+
+/// The one session the enabled cron tasks bind to the handler. None when no task is enabled.
+pub(super) fn bound_session(features: &FeatureContext) -> Result<Option<String>> {
+  let sessions = handler_sessions(features)?;
+  match sessions.as_slice() {
+    [] => Ok(None),
+    [session] => Ok(Some(session.clone())),
+    _ => bail!("{} sessions are bound to the {HANDLER} handler; it serves one", sessions.len()),
+  }
+}
+
+/// The sessions that enabled cron tasks bind to the handler, read from the task files as they are now.
+pub(super) fn handler_sessions(features: &FeatureContext) -> Result<Vec<String>> {
+  let reader = features.hooks.handler_sessions_reader()?;
+  reader(features, HANDLER)
+}

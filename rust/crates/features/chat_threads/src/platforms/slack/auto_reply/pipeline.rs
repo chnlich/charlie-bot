@@ -86,10 +86,9 @@ pub struct Pipeline<'a> {
 /// backfill rule in `job_source`.
 #[derive(Clone, Copy, Debug)]
 pub enum Timing {
-  // The live handler makes the live decision. It lands in its own task, so nothing on this branch
-  // constructs this variant.
-  #[allow(dead_code)]
+  /// The cron handler's decision, made on the burst as it stands now.
   Live,
+  /// The backfill's decision, made as the job stood at the burst's last message.
   Backfill,
 }
 
@@ -113,7 +112,22 @@ impl<'a> Pipeline<'a> {
   /// The pipeline of the process host: the operator's user token, the GitHub token when `slack.auto_reply_orgs` names an
   /// org, the operator's name from `ui.user_name`, and the preference note from the profile home.
   pub async fn open(host: &'a CliHost) -> Result<Pipeline<'a>> {
-    let cfg = &host.cfg;
+    Self::open_with(
+      &host.cfg,
+      Arc::clone(&host.registry),
+      &host.base_env.values,
+      Arc::clone(&host.pool),
+    )
+    .await
+  }
+
+  /// A pipeline over the process's config, hooks, base environment and backend pool: the parts `open` reads from a host.
+  pub async fn open_with(
+    cfg: &'a CharlieBotConfig,
+    registry: Arc<RuntimeHooks>,
+    base_env: &'a Env,
+    pool: Arc<BackendPool>,
+  ) -> Result<Pipeline<'a>> {
     let slack_cfg = cfg.section::<SlackConfig>(NAME);
     let orgs = slack_cfg.auto_reply_orgs.clone();
     let github_token = if orgs.is_empty() {
@@ -125,9 +139,9 @@ impl<'a> Pipeline<'a> {
       Some(host_token(command).await?)
     };
     let reads = Reads {
-      slack_api: host.registry.api_base_override(NAME).unwrap_or(API_BASE).to_string(),
+      slack_api: registry.api_base_override(NAME).unwrap_or(API_BASE).to_string(),
       slack_token: token(&cfg.charliebot_home, TokenKind::User)?,
-      github_api: host.registry.api_base_override("github").unwrap_or(GITHUB_API_BASE).to_string(),
+      github_api: registry.api_base_override("github").unwrap_or(GITHUB_API_BASE).to_string(),
       github_token,
       orgs,
       job_hosts: slack_cfg.auto_reply_job_hosts.clone(),
@@ -139,12 +153,7 @@ impl<'a> Pipeline<'a> {
       .clone()
       .context("ui.user_name is unset; the auto-reply names the operator in its fixed replies")?;
     let preferences = read_preferences(&cfg.charliebot_home)?;
-    let backends = Backends {
-      cfg,
-      registry: Arc::clone(&host.registry),
-      base_env: &host.base_env.values,
-      pool: Arc::clone(&host.pool),
-    };
+    let backends = Backends { cfg, registry, base_env, pool };
     Self::connect(backends, reads, operator_name, preferences).await
   }
 

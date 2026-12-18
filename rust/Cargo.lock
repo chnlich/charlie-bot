@@ -562,6 +562,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
+ "charliebot-drafts",
  "charliebot-services",
  "charliebot-session-api",
  "charliebot-store",

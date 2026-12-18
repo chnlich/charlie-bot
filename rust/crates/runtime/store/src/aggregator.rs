@@ -1007,6 +1007,7 @@ fn render_builtin<E: EventFields>(
     | ChatEventType::DraftSent
     | ChatEventType::AutoReplySkipped
     | ChatEventType::AutoReplySeen
+    | ChatEventType::AutoReplyHeld
     | ChatEventType::DiscordAck
     | ChatEventType::WebStatusConfirmed
     | ChatEventType::Assistant
@@ -1250,6 +1251,7 @@ pub fn run_tool_call_count<E: EventFields>(events: &[&E]) -> usize {
       | ChatEventType::DraftSent
       | ChatEventType::AutoReplySkipped
       | ChatEventType::AutoReplySeen
+      | ChatEventType::AutoReplyHeld
       | ChatEventType::DiscordAck
       | ChatEventType::WebStatusConfirmed
       | ChatEventType::System
@@ -1373,6 +1375,7 @@ pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
       | ChatEventType::DraftSent
       | ChatEventType::AutoReplySkipped
       | ChatEventType::AutoReplySeen
+      | ChatEventType::AutoReplyHeld
       | ChatEventType::DiscordAck
       | ChatEventType::WebStatusConfirmed
       | ChatEventType::System
@@ -1527,6 +1530,7 @@ pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>
       | ChatEventType::DraftSent
       | ChatEventType::AutoReplySkipped
       | ChatEventType::AutoReplySeen
+      | ChatEventType::AutoReplyHeld
       | ChatEventType::DiscordAck
       | ChatEventType::WebStatusConfirmed
       | ChatEventType::System

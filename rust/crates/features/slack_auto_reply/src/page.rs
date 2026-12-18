@@ -1,9 +1,11 @@
-//! The list page's template context: the derived messages in their groups, each row's data and actions, and the rule
-//! list. The page reads the log through [`crate::derive`] and the rule file, and no other store.
+//! The list page's template context: the derived messages in their groups, each row's data and actions, the rule list,
+//! and the header's automatic-reply state. The page reads the log through [`crate::derive`], the rule file and the
+//! state it is given, and no other store.
 
 use anyhow::Context;
 use charliebot_cli_common::draft::REGISTER_PATH;
 use charliebot_core::reply_to::Place;
+use charliebot_services::auto_reply::AutomaticState;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
@@ -12,10 +14,13 @@ use crate::paths;
 use crate::{Message, NeedsKind, State};
 
 /// The template context of the list page of `session_id`. `messages` are in list order, and each group keeps that order.
+/// `automatic` is the header's state: whether the session's automatic replies are on, and the places that send by
+/// themselves.
 pub fn context(
   session_id: &str,
   messages: &[Message],
   rules: &[String],
+  automatic: &AutomaticState,
   zone: &TimeZone,
 ) -> anyhow::Result<Value> {
   let mut needs = Vec::new();
@@ -42,6 +47,10 @@ pub fn context(
     },
     "groups": {"needs": needs, "drafts": drafts, "answered": answered, "no_reply": no_reply},
     "rules": rules.iter().map(|rule| json!({"text": rule})).collect::<Vec<Value>>(),
+    "automatic": {
+      "on": automatic.enabled,
+      "places": automatic.places.iter().map(|place| place_plural(*place)).collect::<Vec<_>>(),
+    },
   }))
 }
 
@@ -86,6 +95,7 @@ fn tag(state: State) -> Option<(&'static str, &'static str)> {
     State::NeedsOperator(NeedsKind::NeedsOperator) => Some(("Only you can decide", "amb")),
     State::NeedsOperator(NeedsKind::Sensitive) => Some(("Sensitive, not answered", "red")),
     State::NeedsOperator(NeedsKind::External) => Some(("From outside, not answered", "red")),
+    State::NeedsOperator(NeedsKind::Undecided) => Some(("No reply could be written", "red")),
     State::DraftToSend => Some(("Waiting for your click", "amb")),
     State::Answered => Some(("Answered", "grn")),
     State::NoReply => None,
@@ -98,6 +108,16 @@ fn place_label(place: Place) -> &'static str {
     Place::PrivateChannel => "private channel",
     Place::GroupDm => "group message",
     Place::Dm => "direct message",
+  }
+}
+
+/// A place's name in the header, where the switch says the drafts that go out by themselves land.
+fn place_plural(place: Place) -> &'static str {
+  match place {
+    Place::PublicChannel => "public channels",
+    Place::PrivateChannel => "private channels",
+    Place::GroupDm => "group messages",
+    Place::Dm => "direct messages",
   }
 }
 
@@ -116,6 +136,10 @@ fn slack_link(channel: &str, ts: &str) -> String {
 mod tests {
   use super::*;
   use crate::{Draft, MessageKey};
+
+  fn automatic_off() -> AutomaticState {
+    AutomaticState { enabled: false, places: Vec::new() }
+  }
 
   fn message(ts: &str, state: State, handled: bool) -> Message {
     Message {
@@ -149,7 +173,7 @@ mod tests {
       message("090.1", State::Answered, false),
       message("080.1", State::NoReply, false),
     ];
-    let context = context("s1", &messages, &[], &TimeZone::UTC).expect("context");
+    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
     let groups = &context["groups"];
     assert_eq!(ids(&groups["needs"]), vec!["300.1", "200.1"]);
     assert_eq!(ids(&groups["drafts"]), vec!["100.1"]);
@@ -160,7 +184,7 @@ mod tests {
   #[test]
   fn a_handled_message_keeps_its_group_and_says_so() {
     let messages = vec![message("300.1", State::NeedsOperator(NeedsKind::NeedsOperator), true)];
-    let context = context("s1", &messages, &[], &TimeZone::UTC).expect("context");
+    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
     let row = &context["groups"]["needs"][0];
     assert_eq!(row["handled"], json!(true));
     assert_eq!(row["tag"]["label"], json!("Only you can decide"));
@@ -176,7 +200,8 @@ mod tests {
       sent: false,
       thread: None,
     });
-    let context = context("s1", &[draft_message], &[], &TimeZone::UTC).expect("context");
+    let context =
+      context("s1", &[draft_message], &[], &automatic_off(), &TimeZone::UTC).expect("context");
     let row = &context["groups"]["drafts"][0];
     assert_eq!(row["send"], json!(true));
     assert_eq!(row["draft"]["send_path"], json!("/api/sessions/s1/drafts/d1/send"));
@@ -198,8 +223,19 @@ mod tests {
     let mut reply = message("100.5", State::DraftToSend, false);
     reply.place = Place::PublicChannel;
     reply.draft = draft_in(Some("100.0"));
-    let context = context("s1", &[reply], &[], &TimeZone::UTC).expect("context");
+    let context = context("s1", &[reply], &[], &automatic_off(), &TimeZone::UTC).expect("context");
     assert_eq!(context["groups"]["drafts"][0]["target_thread"], json!("100.0"));
+  }
+
+  #[test]
+  fn the_header_carries_the_switch_and_the_places_that_send_by_themselves() {
+    let on = AutomaticState { enabled: true, places: vec![Place::PublicChannel, Place::Dm] };
+    let page = context("s1", &[], &[], &on, &TimeZone::UTC).expect("context");
+    assert_eq!(page["automatic"]["on"], json!(true));
+    assert_eq!(page["automatic"]["places"].as_array().map(Vec::len), Some(2));
+    let off = context("s1", &[], &[], &automatic_off(), &TimeZone::UTC).expect("context");
+    assert_eq!(off["automatic"]["on"], json!(false));
+    assert_eq!(off["automatic"]["places"], json!([]));
   }
 
   #[test]
@@ -209,7 +245,8 @@ mod tests {
     top.draft = draft_in(None);
     let mut without_draft = message("200.5", State::NeedsOperator(NeedsKind::NeedsOperator), false);
     without_draft.place = Place::PrivateChannel;
-    let context = context("s1", &[top, without_draft], &[], &TimeZone::UTC).expect("context");
+    let context =
+      context("s1", &[top, without_draft], &[], &automatic_off(), &TimeZone::UTC).expect("context");
     assert_eq!(context["groups"]["drafts"][0]["target_thread"], json!("100.5"));
     assert_eq!(context["groups"]["needs"][0]["target_thread"], json!("200.5"));
   }
@@ -217,7 +254,7 @@ mod tests {
   #[test]
   fn a_dm_correction_keeps_its_target() {
     let dm = message("300.5", State::NeedsOperator(NeedsKind::NeedsOperator), false);
-    let context = context("s1", &[dm], &[], &TimeZone::UTC).expect("context");
+    let context = context("s1", &[dm], &[], &automatic_off(), &TimeZone::UTC).expect("context");
     assert_eq!(context["groups"]["needs"][0]["target_thread"], Value::Null);
   }
 }

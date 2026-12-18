@@ -26,6 +26,7 @@ use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::RunKind;
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -543,9 +544,15 @@ impl RuntimeHooks {
   pub fn scheduled_handler(
     &mut self,
     name: &'static str,
-    handler: ScheduledHandlerFn,
+    handler: impl Fn(
+      Arc<FeatureContext>,
+      Map<String, Value>,
+    ) -> BoxFuture<'static, anyhow::Result<String>>
+    + Send
+    + Sync
+    + 'static,
   ) -> Result<(), HookError> {
-    self.scheduled_handlers.insert(name, handler)
+    self.scheduled_handlers.insert(name, Arc::new(handler))
   }
 
   /// The routers in registration order.
@@ -575,7 +582,7 @@ impl RuntimeHooks {
 
   /// The scheduled handler registered under `name`, or `None` when no package registered it.
   pub fn scheduled_handler_named(&self, name: &str) -> Option<ScheduledHandlerFn> {
-    self.scheduled_handlers.get(name).copied()
+    self.scheduled_handlers.get(name).cloned()
   }
 }
 

@@ -122,6 +122,7 @@ impl UsageFold {
         Some(
           event_types::AGENT_MESSAGE
           | event_types::ASSISTANT_ERROR
+          | event_types::AUTO_REPLY_HELD
           | event_types::AUTO_REPLY_SEEN
           | event_types::AUTO_REPLY_SKIPPED
           | event_types::BACKEND_OVERLAY_INACTIVE

@@ -25,21 +25,14 @@ pub const BODY: &str = charliebot_cli_common::draft::BODY;
 pub const REPLACES: &str = charliebot_cli_common::draft::REPLACES;
 pub const REPLY_TO: &str = charliebot_cli_common::draft::REPLY_TO;
 
-/// One registered draft, in the form the send path hands to its platform.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RegisteredDraft {
-  pub draft_id: String,
-  pub platform: String,
-  pub target: Value,
-  pub body: String,
-  pub sha256: String,
-}
+pub use charliebot_services::draft::RegisteredDraft;
 
 /// What the log says about one draft id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sendability {
-  /// No `draft_sent` and no replacing draft: the send route may send it.
-  Sendable(RegisteredDraft),
+  /// No `draft_sent` and no replacing draft: the send route may send it. Boxed, so that the variant is no larger than
+  /// the others: a draft carries its reply, and `large_enum_variant` refuses the difference under `-D warnings`.
+  Sendable(Box<RegisteredDraft>),
   /// A `draft_sent` for this draft is already logged.
   AlreadySent,
   /// A later registered draft names this one in `replaces`.
@@ -70,7 +63,7 @@ pub fn sendability<'a>(events: impl Iterator<Item = &'a ChatEvent>, draft_id: &s
     None => Sendability::Missing,
     Some(_) if sent => Sendability::AlreadySent,
     Some(_) if replaced => Sendability::Replaced,
-    Some(draft) => Sendability::Sendable(draft),
+    Some(draft) => Sendability::Sendable(Box::new(draft)),
   }
 }
 
@@ -87,6 +80,7 @@ fn registered_draft(event: &ChatEvent) -> RegisteredDraft {
     target: event.get(TARGET).map(CompactValue::to_value).unwrap_or(Value::Null),
     body: text(event, BODY).to_string(),
     sha256: text(event, SHA256).to_string(),
+    reply_to: event.get(REPLY_TO).map(CompactValue::to_value).filter(|value| !value.is_null()),
   }
 }
 
@@ -118,13 +112,14 @@ mod tests {
     let events = [registered("d1", None)];
     assert_eq!(
       sendability(events.iter(), "d1"),
-      Sendability::Sendable(RegisteredDraft {
+      Sendability::Sendable(Box::new(RegisteredDraft {
         draft_id: "d1".to_string(),
         platform: "synthetic".to_string(),
         target: json!({"channel": "C1"}),
         body: "the body".to_string(),
         sha256: "abc".to_string(),
-      })
+        reply_to: None,
+      }))
     );
   }
 

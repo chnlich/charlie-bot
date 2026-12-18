@@ -308,7 +308,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
     ChatEventType::DraftRegistered => true,
     ChatEventType::DraftSent => true,
     ChatEventType::AutoReplySkipped => false,
-    ChatEventType::AutoReplySeen => false,
+    ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => false,
     ChatEventType::DiscordAck => true,
     ChatEventType::WebStatusConfirmed => false,
     ChatEventType::Assistant => false,

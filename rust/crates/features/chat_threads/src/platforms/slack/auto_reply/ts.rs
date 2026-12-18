@@ -48,6 +48,11 @@ impl SlackTs {
     Ok(self.utc_instant()?.date_naive())
   }
 
+  /// The calendar day in `tz` that holds `self`.
+  pub fn local_date(self, tz: Tz) -> Result<NaiveDate> {
+    Ok(self.utc_instant()?.with_timezone(&tz).date_naive())
+  }
+
   /// The UTC instant of `self` to the second, as RFC 3339.
   pub fn rfc3339(self) -> Result<String> {
     Ok(self.utc_instant()?.format("%Y-%m-%dT%H:%M:%SZ").to_string())

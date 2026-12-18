@@ -35,12 +35,12 @@ pub struct SlackDraftSender {
 
 impl SlackDraftSender {
   /// The sender built from the live Slack user token, over a fresh HTTP client.
-  pub fn from_context(context: &DraftContext) -> anyhow::Result<Self> {
+  pub fn from_context(context: &DraftContext, api_base: &str) -> anyhow::Result<Self> {
     let credentials = context.credentials.get()?;
     let token =
       crate::platforms::slack::config::require_credential(&credentials, TokenKind::User.key())?;
     let http = http_client::client(&Settings::from_env())?;
-    Ok(Self::with_client(http, API_BASE.to_string(), token, REQUEST_TIMEOUT))
+    Ok(Self::with_client(http, api_base.to_string(), token, REQUEST_TIMEOUT))
   }
 
   /// The sender built over an injected client and base URL.
@@ -160,8 +160,13 @@ impl DraftPlatform for SlackDraftPlatform {
 
 /// The factory the Slack package registers under the platform name `slack`.
 pub fn platform_factory() -> DraftPlatformFactory {
-  Arc::new(|context: &DraftContext| {
-    let sender = SlackDraftSender::from_context(context)?;
+  platform_factory_over(API_BASE.to_string())
+}
+
+/// The factory whose sender posts to `api_base`: production uses [`API_BASE`], and the auto-reply tests name a fake.
+pub(crate) fn platform_factory_over(api_base: String) -> DraftPlatformFactory {
+  Arc::new(move |context: &DraftContext| {
+    let sender = SlackDraftSender::from_context(context, &api_base)?;
     Ok(Arc::new(SlackDraftPlatform { sender }) as Arc<dyn DraftPlatform>)
   })
 }

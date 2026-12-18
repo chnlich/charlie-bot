@@ -1,5 +1,6 @@
-//! The Slack auto-reply: the reply pipeline that answers a message sent to the operator from sources colleagues can
-//! open, and the backfill that records its decisions for past messages. Nothing here sends to Slack.
+//! The Slack auto-reply: the reply pipeline that decides a message sent to the operator from sources colleagues can
+//! open, the backfill that records those decisions for past messages, and the cron handler that records the decisions
+//! of new messages and sends their drafts through the one send path. The pipeline and the backfill never send to Slack.
 
 pub mod audience;
 pub mod backfill;
@@ -12,6 +13,7 @@ pub mod decision;
 pub mod fixed_text;
 pub mod found_files;
 pub mod github;
+pub mod handler;
 pub mod job_access;
 pub mod job_ids;
 pub mod job_parse;

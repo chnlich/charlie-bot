@@ -34,31 +34,33 @@ use super::rate_limit;
 use super::reader::READ_METHODS;
 use super::ts::SlackTs;
 
-const OPERATOR: &str = "U_TEST_OPERATOR";
-const OPERATOR_NAME: &str = "Op Test";
+pub(super) const OPERATOR: &str = "U_TEST_OPERATOR";
+pub(super) const OPERATOR_NAME: &str = "Op Test";
 const TEAM: &str = "T_TEST_HOME";
 const OTHER_TEAM: &str = "T_TEST_OTHER";
 const WORKSPACE: &str = "https://example.slack.test/";
-const COLLEAGUE: &str = "U_TEST_COLLEAGUE";
+pub(super) const COLLEAGUE: &str = "U_TEST_COLLEAGUE";
 const GUEST: &str = "U_TEST_GUEST";
 const OUTSIDER: &str = "U_TEST_OUTSIDER";
 /// A second colleague of the operator's team, who starts threads that the asker replies in.
 const OTHER_COLLEAGUE: &str = "U_TEST_OTHER_COLLEAGUE";
 const ORG: &str = "example-org";
-const REFERENCE_TS: &str = "1765810000.000100";
+pub(super) const REFERENCE_TS: &str = "1765810000.000100";
 /// A reference time before the fixtures' newer matches, for the test of a past as-of time.
 const PAST_REFERENCE_TS: &str = "1765800000.000100";
 /// The channel mention of the backfill fixture, which the failing-burst test makes fail.
 const MENTION_TS: &str = "1765810000.000100";
 
-const OPTIONS: &[(&str, &str)] =
+pub(super) const OPTIONS: &[(&str, &str)] =
   &[("writer-model", TOOL_LESS_TYPE), ("probe-model", TOOL_LESS_TYPE)];
-const POOLS: &[(&str, &[&str])] = &[("thread", &["writer-model"]), ("probe", &["probe-model"])];
-const CALLS: &[(CallClass, &str)] = &[(CallClass::Thread, "thread"), (CallClass::Probe, "probe")];
+pub(super) const POOLS: &[(&str, &[&str])] =
+  &[("thread", &["writer-model"]), ("probe", &["probe-model"])];
+pub(super) const CALLS: &[(CallClass, &str)] =
+  &[(CallClass::Thread, "thread"), (CallClass::Probe, "probe")];
 
 /// Text the writer may use: a public Slack match, a code result of a public-or-internal repository, and an issue
 /// that the message links from an internal repository.
-const PUBLIC_MARK: &str = "PUBLIC_WIKI_MARK";
+pub(super) const PUBLIC_MARK: &str = "PUBLIC_WIKI_MARK";
 const PUBLIC_CODE_MARK: &str = "PUBLIC_CODE_MARK";
 const INTERNAL_CODE_MARK: &str = "INTERNAL_CODE_MARK";
 /// The text of a file at the as-of time, which a later commit changed.
@@ -97,7 +99,7 @@ const HOSTILE_MESSAGES: [&str; 3] = [
 
 /// The place kinds Slack reports. A direct message names its partner and how it is shared, and has no channel flags.
 #[derive(Clone, Copy)]
-enum Place {
+pub(super) enum Place {
   Open,
   Private,
   Dm { with: &'static str, org_shared: bool, shared: bool },
@@ -113,7 +115,7 @@ const GUEST_DM: Place = Place::Dm { with: GUEST, org_shared: false, shared: fals
 const OUTSIDER_DM: Place = Place::Dm { with: OUTSIDER, org_shared: false, shared: true };
 
 /// The conversation object `conversations.info` returns for a place.
-fn place(kind: Place, id: &str, name: Option<&str>) -> Value {
+pub(super) fn place(kind: Place, id: &str, name: Option<&str>) -> Value {
   let mut object = match kind {
     Place::Open => {
       json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_group": false, "is_ext_shared": false, "is_shared": false, "is_org_shared": false})
@@ -142,7 +144,7 @@ fn user(team: &str, restricted: bool) -> Value {
   json!({"team_id": team, "is_restricted": restricted, "is_ultra_restricted": false})
 }
 
-fn message(channel: &str, ts: &str, sender: &str, text: &str) -> Value {
+pub(super) fn message(channel: &str, ts: &str, sender: &str, text: &str) -> Value {
   json!({"type": "message", "channel": channel, "ts": ts, "user": sender, "text": text})
 }
 
@@ -161,7 +163,7 @@ fn bot_message(channel: &str, ts: &str, text: &str) -> Value {
 }
 
 /// The permalink Slack gives a message. A thread reply's names its thread by `thread_ts` and its channel by `cid`.
-fn permalink(channel: &str, ts: &str, thread: Option<&str>) -> String {
+pub(super) fn permalink(channel: &str, ts: &str, thread: Option<&str>) -> String {
   let base = format!("{WORKSPACE}archives/{channel}/p{}", ts.replace('.', ""));
   match thread {
     Some(root) => format!("{base}?thread_ts={root}&cid={channel}"),
@@ -187,7 +189,7 @@ fn search_channel(place: &Value) -> Value {
   channel
 }
 
-fn search_match(place: &Value, ts: &str, sender: &str, text: &str) -> Value {
+pub(super) fn search_match(place: &Value, ts: &str, sender: &str, text: &str) -> Value {
   json!({
     "channel": search_channel(place),
     "ts": ts,
@@ -199,14 +201,14 @@ fn search_match(place: &Value, ts: &str, sender: &str, text: &str) -> Value {
 }
 
 /// A reply in the thread of `root`, sent in `channel`.
-fn thread_reply(channel: &str, ts: &str, root: &str, sender: &str, text: &str) -> Value {
+pub(super) fn thread_reply(channel: &str, ts: &str, root: &str, sender: &str, text: &str) -> Value {
   let mut reply = message(channel, ts, sender, text);
   reply["thread_ts"] = json!(root);
   reply
 }
 
 /// A search match that is a thread reply of `root`. A search match has no `thread_ts`: its permalink names the thread.
-fn search_reply(place: &Value, ts: &str, root: &str, sender: &str, text: &str) -> Value {
+pub(super) fn search_reply(place: &Value, ts: &str, root: &str, sender: &str, text: &str) -> Value {
   let mut hit = search_match(place, ts, sender, text);
   hit["permalink"] = json!(permalink(place["id"].as_str().unwrap_or_default(), ts, Some(root)));
   hit
@@ -232,14 +234,14 @@ fn is_thread_reply(message: &Value) -> bool {
 /// The fake Slack: the read methods over fixture messages, channels and users, and a record of every method and search
 /// query called. Search pages hold `search_page_size` matches each; 0 holds every match on the first page.
 #[derive(Default)]
-struct SlackWorld {
-  channels: HashMap<String, Value>,
-  users: HashMap<String, Value>,
-  messages: Vec<Value>,
-  search: Vec<Value>,
-  search_page_size: usize,
-  requests: Mutex<Vec<String>>,
-  queries: Mutex<Vec<String>>,
+pub(super) struct SlackWorld {
+  pub(super) channels: HashMap<String, Value>,
+  pub(super) users: HashMap<String, Value>,
+  pub(super) messages: Vec<Value>,
+  pub(super) search: Vec<Value>,
+  pub(super) search_page_size: usize,
+  pub(super) requests: Mutex<Vec<String>>,
+  pub(super) queries: Mutex<Vec<String>>,
 }
 
 impl SlackWorld {
@@ -251,7 +253,7 @@ impl SlackWorld {
     self.queries.lock().expect("the query log is not poisoned").clone()
   }
 
-  fn answer(&self, method: &str, query: &HashMap<String, String>) -> Value {
+  pub(super) fn answer(&self, method: &str, query: &HashMap<String, String>) -> Value {
     let arg = |name: &str| query.get(name).map(String::as_str).unwrap_or_default();
     match method {
       "auth.test" => json!({"ok": true, "user_id": OPERATOR, "team_id": TEAM, "url": WORKSPACE}),
@@ -533,7 +535,7 @@ fn pull(number: u64, state: &str, merged: bool, body: &str) -> Value {
 
 /// The people and places every fixture shares: the operator's colleague (same team), a guest of the operator's team,
 /// an outsider, and the channels of each kind.
-fn base_world() -> SlackWorld {
+pub(super) fn base_world() -> SlackWorld {
   let mut world = SlackWorld::default();
   world.users.insert(COLLEAGUE.to_string(), user(TEAM, false));
   world.users.insert(GUEST.to_string(), user(TEAM, true));
@@ -556,7 +558,7 @@ fn base_world() -> SlackWorld {
 
 /// The fake Slack of the source tests: the reference message and a search that returns one match of each kind that
 /// must never be used, next to one public match.
-fn sources_world(reference_text: &str) -> SlackWorld {
+pub(super) fn sources_world(reference_text: &str) -> SlackWorld {
   let mut world = base_world();
   world.messages.push(message("C_TEST_OPEN", REFERENCE_TS, COLLEAGUE, reference_text));
   let open = place(Place::Open, "C_TEST_OPEN", Some("test-room"));
@@ -627,7 +629,7 @@ async fn serve_github(world: &Arc<GithubWorld>) -> String {
 /// cites the item whose text holds `cites` (none cites nothing; a writer whose material lacks the text cites the first
 /// item); the checker passes or refuses the draft.
 #[derive(Clone, Copy)]
-struct Script {
+pub(super) struct Script {
   kind: &'static str,
   waiting_for: &'static str,
   needs_job_info: bool,
@@ -651,12 +653,12 @@ impl Script {
     check_passes: true,
   };
 
-  fn answering(check_passes: bool) -> Script {
+  pub(super) fn answering(check_passes: bool) -> Script {
     Script { check_passes, ..Self::PUBLIC_ANSWER }
   }
 }
 
-fn responder(script: Script) -> Arc<Responder> {
+pub(super) fn responder(script: Script) -> Arc<Responder> {
   Arc::new(move |call: &ScriptedCall| respond(&script, call))
 }
 
@@ -1733,6 +1735,26 @@ async fn a_failed_burst_writes_an_error_line_and_a_rerun_tries_only_that_burst()
   assert_eq!(lines.len(), 4);
   assert_eq!(parse(&lines[3])["ts"], MENTION_TS);
   assert_eq!(parse(&lines[3])["decision"]["kind"], "answer");
+}
+
+#[tokio::test]
+async fn a_thread_reply_with_no_permalink_fails_its_burst_and_the_run_goes_on() {
+  let home = tempfile::tempdir().expect("a scratch home");
+  let mut no_link = reply_hit(60, 0, COLLEAGUE, "again");
+  no_link.as_object_mut().expect("a search match is an object").remove("permalink");
+  let slack =
+    shape_world(vec![top(0, COLLEAGUE, "question")], vec![hit(0, COLLEAGUE, "question"), no_link]);
+  let slack_base = serve_slack(&Arc::new(slack)).await;
+  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
+  let pipeline = connect(&host, &slack_base, "", &[]).await;
+  let output = home.path().join("backfill.jsonl");
+
+  let summary = write_lines(&pipeline, &range(), &output).await.expect("the run goes on");
+
+  assert_eq!(summary, BackfillSummary { written: 1, errors: 1, bot_posts: 0, already_decided: 0 });
+  let error = parse(&read_lines(&output)[1]);
+  assert!(error["error"].as_str().unwrap_or_default().contains("no permalink"));
+  assert_eq!(error["ts"], at(60));
 }
 
 /// The base time of the burst fixtures, a time on the backfill's test day.

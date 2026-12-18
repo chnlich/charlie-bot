@@ -1,7 +1,7 @@
 //! The Slack platform: the Socket Mode summon listener, thread reply routes, driver, session fields, and turn hooks.
 
 mod api;
-pub(crate) mod auto_reply;
+pub mod auto_reply;
 pub mod cli;
 mod colleague;
 pub(crate) mod config;

@@ -2586,7 +2586,7 @@ pub(crate) fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
     ChatEventType::DraftRegistered => None,
     ChatEventType::DraftSent => None,
     ChatEventType::AutoReplySkipped => None,
-    ChatEventType::AutoReplySeen => None,
+    ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => None,
     ChatEventType::DiscordAck => None,
     ChatEventType::WebStatusConfirmed => None,
     ChatEventType::Assistant => None,
@@ -2842,7 +2842,7 @@ fn fold_task_facts_from(
       ChatEventType::DraftRegistered => {}
       ChatEventType::DraftSent => {}
       ChatEventType::AutoReplySkipped => {}
-      ChatEventType::AutoReplySeen => {}
+      ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => {}
       ChatEventType::DiscordAck => {}
       ChatEventType::WebStatusConfirmed => {}
       ChatEventType::Assistant => {}
@@ -2946,7 +2946,7 @@ fn fold_task_facts_from(
       ChatEventType::DraftRegistered => {}
       ChatEventType::DraftSent => {}
       ChatEventType::AutoReplySkipped => {}
-      ChatEventType::AutoReplySeen => {}
+      ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => {}
       ChatEventType::DiscordAck => {}
       ChatEventType::WebStatusConfirmed => {}
       ChatEventType::Assistant => {}
@@ -3279,7 +3279,7 @@ fn admits_input(event: &ChatEvent) -> bool {
     ChatEventType::DraftFailed => false,
     ChatEventType::DraftRegistered => false,
     ChatEventType::AutoReplySkipped => false,
-    ChatEventType::AutoReplySeen => false,
+    ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => false,
     ChatEventType::DraftSent => true,
     ChatEventType::DiscordAck => false,
     ChatEventType::WebStatusConfirmed => false,

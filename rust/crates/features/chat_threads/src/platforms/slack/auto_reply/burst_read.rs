@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use super::burst::{
-  BURST_GAP_SECS, MAX_TRACE_WINDOW_SECS, ReachesWindowStart, TRACE_WINDOW_SECS, burst_end,
-  burst_start, check_window_start,
+  BURST_GAP_SECS, MAX_TRACE_WINDOW_SECS, MessageGone, ReachesWindowStart, TRACE_WINDOW_SECS,
+  burst_end, burst_start, check_window_start,
 };
 use super::message::{self, MessageRef};
 use super::reader::SlackReader;
@@ -312,13 +312,13 @@ fn keyed(messages: Vec<Value>) -> Result<Vec<(SlackTs, Value)>> {
   Ok(keyed)
 }
 
-/// The message sent at `ts` among `messages`. A message the read does not hold is an error, never a default.
+/// The message sent at `ts` among `messages`. A message the read does not hold is `MessageGone`, never a default.
 fn find(messages: &[(SlackTs, Value)], ts: SlackTs) -> Result<&Value> {
   messages
     .iter()
     .find(|(held, _)| *held == ts)
     .map(|(_, message)| message)
-    .with_context(|| format!("message {ts} is not in its read window"))
+    .ok_or_else(|| anyhow::Error::new(MessageGone { ts }))
 }
 
 fn asker_of(message: &Value) -> Result<&str> {

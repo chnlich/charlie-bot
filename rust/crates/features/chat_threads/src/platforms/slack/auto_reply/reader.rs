@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
-use reqwest::{Client, Url};
+use reqwest::header::{HeaderMap, RETRY_AFTER};
+use reqwest::{Client, Response, StatusCode, Url};
 use serde_json::Value;
 
 use super::ts::SlackTs;
@@ -194,8 +195,25 @@ impl SlackReader {
       &format!("{}{method}", self.api_base),
       query.iter().map(|(name, value)| (*name, value.as_str())),
     )?;
-    let response = self.http.get(url).bearer_auth(&self.token).timeout(READ_TIMEOUT).send().await?;
+    let mut response = self.send_get(url.clone()).await?;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+      // Slack names the wait in Retry-After. The read waits it out once; a second 429 fails the read, and so does a wait
+      // longer than MAX_RETRY_AFTER: the run ends, and the next run reads the burst again.
+      let wait = checked_wait(method, retry_after(response.headers(), method)?)?;
+      tracing::warn!(
+        event = "slack_read_rate_limited",
+        method,
+        wait_secs = wait.as_secs(),
+        "Slack answered 429; the read waits and runs again"
+      );
+      tokio::time::sleep(wait).await;
+      response = self.send_get(url).await?;
+    }
     checked_payload(response, method).await
+  }
+
+  async fn send_get(&self, url: Url) -> Result<Response> {
+    Ok(self.http.get(url).bearer_auth(&self.token).timeout(READ_TIMEOUT).send().await?)
   }
 }
 
@@ -207,10 +225,61 @@ fn text_field(payload: &Value, method: &str, field: &str) -> Result<String> {
     .with_context(|| format!("{method} response has no string {field}"))
 }
 
+/// The longest wait a 429 read takes. A longer Retry-After fails the read at once.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// The wait a 429 read takes: the Retry-After it names, when that is at most `MAX_RETRY_AFTER`.
+fn checked_wait(method: &str, wait: Duration) -> Result<Duration> {
+  if wait > MAX_RETRY_AFTER {
+    bail!(
+      "{method} answered 429 with Retry-After {} seconds; the read does not wait that long",
+      wait.as_secs()
+    );
+  }
+  Ok(wait)
+}
+
+/// The wait that a 429 names in its `Retry-After` header: a whole number of seconds, as Slack sends it.
+fn retry_after(headers: &HeaderMap, method: &str) -> Result<Duration> {
+  let value = headers
+    .get(RETRY_AFTER)
+    .with_context(|| format!("{method} answered 429 without Retry-After"))?
+    .to_str()
+    .with_context(|| format!("{method} sent a Retry-After that is not text"))?;
+  let seconds: u64 = value
+    .trim()
+    .parse()
+    .with_context(|| format!("{method} sent Retry-After {value:?}, not a number of seconds"))?;
+  Ok(Duration::from_secs(seconds))
+}
+
 #[cfg(test)]
 mod tests {
-  use super::{READ_METHODS, SlackReader};
+  use std::time::Duration;
+
+  use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+  use super::{READ_METHODS, SlackReader, checked_wait, retry_after};
   use crate::platforms::slack::slack_client::{CHAT_POST_MESSAGE, REACTIONS_ADD};
+
+  #[test]
+  fn a_429_waits_out_a_retry_after_of_a_minute_or_less_and_fails_a_longer_one() {
+    let method = "conversations.replies";
+    assert_eq!(checked_wait(method, Duration::from_secs(5)).unwrap(), Duration::from_secs(5));
+    assert_eq!(checked_wait(method, Duration::from_secs(60)).unwrap(), Duration::from_secs(60));
+    let error = checked_wait(method, Duration::from_secs(600)).unwrap_err();
+    assert!(format!("{error:#}").contains("600"), "{error:#}");
+  }
+
+  #[test]
+  fn retry_after_is_the_seconds_a_429_names_and_nothing_else() {
+    let mut headers = HeaderMap::new();
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("7"));
+    assert_eq!(retry_after(&headers, "conversations.replies").unwrap(), Duration::from_secs(7));
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"));
+    assert!(retry_after(&headers, "conversations.replies").is_err());
+    assert!(retry_after(&HeaderMap::new(), "conversations.replies").is_err());
+  }
 
   #[tokio::test]
   async fn a_write_method_is_refused_before_any_request() {

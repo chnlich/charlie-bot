@@ -36,6 +36,9 @@ pub struct ReplyTo {
   pub place: Place,
   pub kind: Kind,
   pub sources: Vec<String>,
+  /// The Slack times of the messages the draft's decision covered: the asker's messages in the burst, as Slack's
+  /// timestamps. A later trigger that one of them names is decided by this draft, so it is read no more.
+  pub covered: Vec<String>,
 }
 
 impl ReplyTo {
@@ -49,6 +52,14 @@ impl ReplyTo {
     }
     if self.ts.parse::<f64>().is_err() {
       return Err(format!("reply_to.ts is not a Slack timestamp: {}", self.ts));
+    }
+    if self.covered.is_empty() {
+      return Err("reply_to.covered is empty".to_string());
+    }
+    for ts in &self.covered {
+      if ts.parse::<f64>().is_err() {
+        return Err(format!("reply_to.covered entry is not a Slack timestamp: {ts}"));
+      }
     }
     for source in &self.sources {
       if !(source.starts_with("https://") || source.starts_with("http://")) {
@@ -78,7 +89,7 @@ mod tests {
   fn a_reply_to_with_a_non_http_source_is_refused() {
     let value = json!({
       "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "dm",
-      "kind": "answer", "sources": ["file:///etc/passwd"],
+      "kind": "answer", "sources": ["file:///etc/passwd"], "covered": ["1.2"],
     });
     let reply_to: ReplyTo = serde_json::from_value(value).unwrap();
     let error = reply_to.validate().unwrap_err();
@@ -89,7 +100,7 @@ mod tests {
   fn a_reply_to_with_a_non_numeric_ts_is_refused() {
     let value = json!({
       "channel": "C1", "ts": "yesterday", "asker": "Colleague A", "text": "hi", "place": "dm",
-      "kind": "answer", "sources": [],
+      "kind": "answer", "sources": [], "covered": ["1.2"],
     });
     let reply_to: ReplyTo = serde_json::from_value(value).unwrap();
     let error = reply_to.validate().unwrap_err();
@@ -100,7 +111,7 @@ mod tests {
   fn an_unknown_place_is_refused_by_the_schema() {
     let value = json!({
       "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "moon",
-      "kind": "answer", "sources": [],
+      "kind": "answer", "sources": [], "covered": ["1.2"],
     });
     assert!(serde_json::from_value::<ReplyTo>(value).is_err());
   }

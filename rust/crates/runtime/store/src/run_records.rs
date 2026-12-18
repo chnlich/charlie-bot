@@ -283,7 +283,7 @@ impl RunFacts {
       ChatEventType::DraftRegistered => {}
       ChatEventType::DraftSent => {}
       ChatEventType::AutoReplySkipped => {}
-      ChatEventType::AutoReplySeen => {}
+      ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => {}
       ChatEventType::DiscordAck => {}
       ChatEventType::WebStatusConfirmed => {}
       ChatEventType::Assistant => {}

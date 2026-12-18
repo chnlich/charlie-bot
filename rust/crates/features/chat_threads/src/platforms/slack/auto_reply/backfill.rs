@@ -57,9 +57,15 @@ impl Range {
     })
   }
 
+  /// The range of the messages from `start` up to `end`, with the UTC days of the two times as its days. The search pads
+  /// those days by a day on each side, and the exact times apply to each message.
+  pub fn between(start: SlackTs, end: SlackTs) -> Result<Range> {
+    Ok(Range { first_day: start.utc_date()?, last_day: end.utc_date()?, start, end })
+  }
+
   /// The date bounds of the search, padded by a day on each side because search dates are coarse. The exact range is
   /// applied to each message's time.
-  fn search_dates(&self) -> Result<String> {
+  pub(super) fn search_dates(&self) -> Result<String> {
     let before_first = self.first_day.pred_opt().context("the range starts before the calendar")?;
     let after_last = self
       .last_day
@@ -195,7 +201,7 @@ async fn decide_trigger(
 /// The messages sent to the operator in the range: `to:me` matches and messages that mention the operator, from someone
 /// other than the operator, in time order and each once. A bot's post can be among them: the search match does not say
 /// it is a bot's, so `decide_trigger` decides that from the read.
-async fn trigger_messages(pipeline: &Pipeline<'_>, range: &Range) -> Result<Vec<Value>> {
+pub(crate) async fn trigger_messages(pipeline: &Pipeline<'_>, range: &Range) -> Result<Vec<Value>> {
   let dates = range.search_dates()?;
   let queries = [format!("to:me {dates}"), format!("<@{}> {dates}", pipeline.operator_id())];
   let mut found: BTreeMap<(SlackTs, String), Value> = BTreeMap::new();
@@ -299,16 +305,20 @@ fn append(file: &mut File, record: &impl Serialize) -> Result<()> {
   Ok(())
 }
 
-/// The error line of a burst that failed, placed by the message that the run found it from.
+/// The error line of a burst that failed, placed by the message that the run found it from. The line names the thread
+/// only when the match's permalink does; a match without one still gets its line, with the error that says why.
 fn error_line(trigger: &Value, error: String) -> Result<ErrorLine> {
   let channel = channel_id(trigger)?;
-  let reference = message::search_reference(&channel, trigger)?;
   Ok(ErrorLine {
-    place: Place { channel_id: channel, channel_name: None, thread_ts: reference.thread_ts },
+    place: Place {
+      channel_id: channel,
+      channel_name: None,
+      thread_ts: message::permalink_thread(trigger)?,
+    },
     asker: message::user(trigger)
       .context("a message sent to the operator names no user")?
       .to_string(),
-    ts: reference.ts,
+    ts: message::ts(trigger)?,
     error,
   })
 }

@@ -1,8 +1,9 @@
 //! The two draft routes: the internal one the CLI registers through and the route that sends a registered draft.
 //!
-//! Registration validates the platform target and appends `draft_registered`. A send derives sendability from the log
-//! under the draft's lock. Operators may send any registered draft; agent runs may send only bodies starting with the
-//! shared auto-reply prefix. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
+//! Each route reads the request and the caller, calls the shared registration or send path, and maps its error to a
+//! status. Registration validates the platform target and appends `draft_registered`. A send derives sendability from
+//! the log under the draft's lock. Operators may send any registered draft; agent runs may send only bodies starting
+//! with the shared auto-reply prefix. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
 
 use std::sync::Arc;
 
@@ -11,29 +12,27 @@ use axum::body::Body;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::draft::{AI_AUTO_REPLY_PREFIX, REGISTER_PATH, SEND_PATH};
+use charliebot_cli_common::draft::{REGISTER_PATH, SEND_PATH};
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_compat::session_links::session_page_path;
-use charliebot_core::event_types;
-use charliebot_core::text_repr::sha256_hex;
+use charliebot_core::reply_to::ReplyTo;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
-use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
-use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
-use charliebot_tasks::cold_read_advice;
-use charliebot_tasks::detached_run;
+use charliebot_store::SESSION_NOT_FOUND_DETAIL;
+use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_USER};
 use charliebot_tasks::dispatch::Dispatcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::lock;
-use crate::log::{self, Sendability};
-use charliebot_core::reply_to::{self, ReplyTo};
+use crate::error::DraftError;
+use crate::log;
+use charliebot_services::draft::{NewDraft, Origin, SendOutcome};
+
+use crate::registration::register_draft;
+use crate::send::send_draft;
 
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
 pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, SEND_PATH];
@@ -92,75 +91,23 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
     Ok(model) => model,
     Err(response) => return *response,
   };
-  let session_id = model.session_id;
-  let platform_name = model.platform;
-  let text = model.body;
-  let findings = match features.unglossed_findings(&[text.as_str()]) {
-    Ok(findings) => findings,
-    Err(error) => return internal(error.to_string()),
+  let session_id = model.session_id.clone();
+  let draft = NewDraft {
+    session_id: model.session_id,
+    platform: model.platform,
+    target: Value::Object(model.target),
+    body: model.body,
+    replaces: model.replaces.filter(|value| !value.is_empty()),
+    reply_to: model.reply_to,
+    actor: actor(&caller),
   };
-  if let Some(reason) = cold_read_advice::refusal_of(&findings) {
-    return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &reason);
+  match register_draft(&features, draft).await {
+    Ok(draft_id) => responses::json(
+      StatusCode::OK,
+      &json!({(log::DRAFT_ID): draft_id, "card": format!("{}#draft-{draft_id}", session_page_path(&session_id))}),
+    ),
+    Err(error) => error_response(error),
   }
-  let replaces = model.replaces.filter(|value| !value.is_empty());
-  let reply_to = match reply_to::event_value(model.reply_to) {
-    Ok(value) => value,
-    Err(detail) => {
-      return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail);
-    }
-  };
-  let requested_target = Value::Object(model.target);
-  match features.store.get_session(&session_id).await {
-    Ok(Some(_)) => {}
-    Ok(None) => {
-      return responses::http_exception_with_detail(
-        StatusCode::NOT_FOUND,
-        SESSION_NOT_FOUND_DETAIL,
-      );
-    }
-    Err(error) => return internal(error.to_string()),
-  }
-  let platform = match platform(&features, &platform_name) {
-    Ok(platform) => platform,
-    Err(response) => return *response,
-  };
-  let target = match platform.validate_target(&requested_target) {
-    Ok(target) => target,
-    Err(detail) => {
-      return responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail);
-    }
-  };
-  if text.trim().is_empty() {
-    return responses::http_exception_with_detail(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      "draft body is empty",
-    );
-  }
-  let target_label = platform.target_label(&target);
-  let sha256 = sha256_hex(&text);
-  let created_at = UtcDateTime::now().to_isoformat_text();
-  let draft_id = uuid::Uuid::new_v4().to_string();
-  let event = json!({
-    "type": event_types::DRAFT_REGISTERED,
-    "id": draft_id.clone(),
-    ACTOR_FIELD: actor(&caller),
-    log::DRAFT_ID: draft_id,
-    log::PLATFORM: platform_name,
-    log::TARGET: target,
-    log::TARGET_LABEL: target_label,
-    log::BODY: text,
-    log::REPLACES: replaces,
-    log::REPLY_TO: reply_to,
-    log::SHA256: sha256,
-    log::CREATED_AT: created_at,
-  });
-  if let Err(error) = features.store.persist_and_broadcast(&session_id, event).await {
-    return internal(error.to_string());
-  }
-  responses::json(
-    StatusCode::OK,
-    &json!({(log::DRAFT_ID): draft_id, "card": format!("{}#draft-{draft_id}", session_page_path(&session_id))}),
-  )
 }
 
 async fn send(
@@ -172,154 +119,49 @@ async fn send(
   let (parts, _stream) = request.into_parts();
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => {
-      return responses::http_exception_with_detail(
-        StatusCode::NOT_FOUND,
-        SESSION_NOT_FOUND_DETAIL,
-      );
-    }
-    Err(error) => return internal(error.to_string()),
+    Ok(None) => return error_response(DraftError::SessionMissing),
+    Err(error) => return error_response(DraftError::Internal(error.to_string())),
   }
   let caller = match caller::resolve_caller(&parts.headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let _guard = lock::acquire(&session_id, &draft_id).await;
-  let events = match features.store.load_all_facts_view_sync(&session_id) {
-    Ok(events) => events,
-    Err(error) => return internal(error.to_string()),
-  };
-  let draft = match log::sendability(events.iter(), &draft_id) {
-    Sendability::Sendable(draft) => draft,
-    Sendability::Missing => {
-      return responses::http_exception_with_detail(
-        StatusCode::NOT_FOUND,
-        &format!("draft {draft_id} is not registered in session {session_id}"),
-      );
+  match send_draft(&features, &dispatch, &session_id, &draft_id, Origin::Caller(&caller)).await {
+    Ok(SendOutcome::Sent(sent)) => {
+      responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url}))
     }
-    Sendability::AlreadySent => {
-      return responses::http_exception_with_detail(
-        StatusCode::CONFLICT,
-        &format!("draft {draft_id} was already sent"),
-      );
+    Ok(SendOutcome::Held(reason)) => {
+      error_response(DraftError::Internal(format!("a caller's send was held: {reason}")))
     }
-    Sendability::Replaced => {
-      return responses::http_exception_with_detail(
-        StatusCode::CONFLICT,
-        &format!("draft {draft_id} was replaced by a later draft"),
-      );
-    }
-  };
-  if !caller.is_operator() && !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
-    return responses::http_exception_with_detail(
-      StatusCode::FORBIDDEN,
-      &format!("an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}"),
-    );
-  }
-  let platform = match platform(&features, &draft.platform) {
-    Ok(platform) => platform,
-    Err(response) => return *response,
-  };
-  match platform.send(&draft.target, &draft.body).await {
-    Ok(sent) => {
-      let answer = json!({(log::SENDER): sent.sender, (log::URL): sent.url});
-      // The sent event and its wake run to their end, and the draft lock stays held until they do: a caller that
-      // leaves must not free the draft for a second send before its sent event is stored.
-      let record = {
-        let features = Arc::clone(&features);
-        let dispatch = Arc::clone(&dispatch);
-        let session_id = session_id.clone();
-        let draft = draft.clone();
-        let caller = caller.clone();
-        let held = _guard;
-        async move {
-          let _held = held;
-          Ok::<_, StoreError>(
-            record_sent(&features, &dispatch, &session_id, &draft, &sent, &caller).await,
-          )
-        }
-      };
-      match detached_run::run_to_end(record).await {
-        Ok(Ok(())) => responses::json(StatusCode::OK, &answer),
-        Ok(Err(response)) => *response,
-        Err(error) => internal(error.to_string()),
-      }
-    }
-    Err(failure) => {
-      if let Err(error) = record_failed(&features, &session_id, &draft_id, &failure).await {
-        return internal(error.to_string());
-      }
-      responses::json(
-        StatusCode::BAD_GATEWAY,
-        &json!({"detail": failure.detail, (log::OUTCOME): failure.outcome.as_str()}),
-      )
-    }
+    Err(error) => error_response(error),
   }
 }
 
-/// Appends the `draft_sent` event and wakes the session after an operator send. An agent command prints its own
-/// readback, so its send does not start another turn.
-async fn record_sent(
-  features: &FeatureContext,
-  dispatch: &Dispatcher,
-  session_id: &str,
-  draft: &log::RegisteredDraft,
-  sent: &DraftSent,
-  caller: &CallerIdentity,
-) -> Result<(), Box<Response>> {
-  let event = json!({
-    "type": event_types::DRAFT_SENT,
-    "content": format!("Draft {} sent by {}: {}", draft.draft_id, sent.sender, sent.url),
-    ACTOR_FIELD: ACTOR_SYSTEM,
-    log::DRAFT_ID: draft.draft_id,
-    log::SHA256: draft.sha256,
-    log::SENDER: sent.sender,
-    log::URL: sent.url,
-    log::SENT_AT: UtcDateTime::now().to_isoformat_text(),
-  });
-  features
-    .store
-    .persist_and_broadcast(session_id, event)
-    .await
-    .map_err(|error| Box::new(internal(error.to_string())))?;
-  if caller.is_operator()
-    && let Err(error) = dispatch.dispatch_pending(session_id).await
-  {
-    tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
+/// The HTTP response of a draft error.
+fn error_response(error: DraftError) -> Response {
+  match error {
+    DraftError::SessionMissing => {
+      responses::http_exception_with_detail(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL)
+    }
+    DraftError::NotRegistered(detail) => {
+      responses::http_exception_with_detail(StatusCode::NOT_FOUND, &detail)
+    }
+    DraftError::AlreadySent(detail) | DraftError::Replaced(detail) => {
+      responses::http_exception_with_detail(StatusCode::CONFLICT, &detail)
+    }
+    DraftError::NotPermitted(detail) => {
+      responses::http_exception_with_detail(StatusCode::FORBIDDEN, &detail)
+    }
+    DraftError::Invalid(detail) => {
+      responses::http_exception_with_detail(StatusCode::UNPROCESSABLE_ENTITY, &detail)
+    }
+    DraftError::Failed(failure) => responses::json(
+      StatusCode::BAD_GATEWAY,
+      &json!({"detail": failure.detail, (log::OUTCOME): failure.outcome.as_str()}),
+    ),
+    DraftError::Check(error) => internal(format!("{error:#}")),
+    DraftError::Internal(detail) => internal(detail),
   }
-  Ok(())
-}
-
-async fn record_failed(
-  features: &FeatureContext,
-  session_id: &str,
-  draft_id: &str,
-  failure: &DraftSendFailure,
-) -> charliebot_store::StoreResult<()> {
-  let event = json!({
-    "type": event_types::DRAFT_FAILED,
-    ACTOR_FIELD: ACTOR_SYSTEM,
-    log::DRAFT_ID: draft_id,
-    log::ERROR: failure.detail,
-    log::OUTCOME: failure.outcome.as_str(),
-  });
-  features.store.persist_and_broadcast(session_id, event).await?;
-  Ok(())
-}
-
-fn platform(
-  features: &FeatureContext,
-  name: &str,
-) -> Result<Arc<dyn DraftPlatform>, Box<Response>> {
-  let Some(factory) = features.hooks.draft_platform_factory(name) else {
-    return Err(Box::new(responses::http_exception_with_detail(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      &format!("no draft platform is registered as {name}"),
-    )));
-  };
-  let context = DraftContext::new(Arc::clone(&features.config), Arc::clone(&features.credentials));
-  factory(&context)
-    .map_err(|error| Box::new(internal(format!("building the {name} draft platform: {error:#}"))))
 }
 
 fn actor(caller: &CallerIdentity) -> &'static str {
@@ -336,7 +178,10 @@ mod tests {
 
   use axum::body::{Body, to_bytes};
   use axum::http::{Request as HttpRequest, StatusCode, header};
+  use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
+  use charliebot_core::event_types;
   use charliebot_core::run_token::{self, RunTokenClaims};
+  use charliebot_core::text_repr::sha256_hex;
   use charliebot_services::route_claims::RouteClaims;
   use charliebot_store::run_records::{RunKind, RunRecord};
   use tower::ServiceExt;
@@ -492,6 +337,7 @@ mod tests {
     let reply_to = json!({
       "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "Can we have 8 GPUs?",
       "place": "dm", "kind": "answer", "sources": ["https://example.test/gpu-plan"],
+      "covered": ["1700000000.000100"],
     });
 
     let (status, _) = answer(
@@ -516,6 +362,7 @@ mod tests {
     let reply_to = json!({
       "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "hi",
       "place": "dm", "kind": "answer", "sources": ["javascript:alert(1)"],
+      "covered": ["1700000000.000100"],
     });
 
     let (status, value) = answer(

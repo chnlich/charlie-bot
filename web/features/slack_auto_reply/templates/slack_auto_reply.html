@@ -10,6 +10,7 @@
   [hidden] { display:none !important }
   .list { max-width:860px; margin:0 auto }
   h1 { font-size:18px; margin:0 }
+  .top { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px }
   h2 { font-size:13px; font-weight:600; color:var(--mut); margin:22px 0 2px }
   .mut { color:var(--mut); font-size:12.5px }
   .row { background:var(--panel); border:1px solid var(--bd); border-radius:8px; padding:11px 13px; margin:8px 0;
@@ -39,7 +40,8 @@
   data-rules-path="{{ paths.rules }}" data-remove-path="{{ paths.remove }}"
   data-send-template="{{ paths.send_template }}">
 <main class="list">
-  <h1>Slack replies</h1>
+  <div class="top"><h1>Slack replies</h1>
+    <span class="mut">{% if automatic.on %}On · {% if automatic.places %}sends by itself in {{ automatic.places|join(', ') }}{% else %}no reply goes out by itself{% endif %}{% else %}Off · no automatic replies{% endif %}</span></div>
   <p id="status" role="alert" hidden></p>
 
   {% macro row(item, group) %}

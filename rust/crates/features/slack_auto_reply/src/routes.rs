@@ -116,7 +116,13 @@ fn render(
   let rules = rules::read(&rules::default_path().map_err(failure)?).map_err(failure)?;
   let zone = charliebot_core::instance_zone::zone()
     .map_err(|error| Failure::new("RuntimeError", format!("{error:?}")))?;
-  let mut context = page::context(session_id, &messages, &rules, &zone).map_err(failure)?;
+  let automatic = features
+    .hooks
+    .auto_reply_status()
+    .and_then(|status| status.automatic(features, session_id))
+    .map_err(failure)?;
+  let mut context =
+    page::context(session_id, &messages, &rules, &automatic, &zone).map_err(failure)?;
   let templating = &features.services.templating;
   let asset_version = templating
     .static_asset_version()
@@ -318,8 +324,9 @@ mod tests {
   use charliebot_core::config::CONFIG_FILENAME;
   use charliebot_core::home::CHARLIEBOT_HOME_ENV;
   use charliebot_core::instance_zone;
+  use charliebot_services::auto_reply::AutomaticState;
   use charliebot_services::backend::Env;
-  use charliebot_services::{RuntimeHooks, test_home};
+  use charliebot_services::{AutoReplyStatus, RuntimeHooks, test_home};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{CreateTask, TaskCaller};
   use http::Method;
@@ -334,12 +341,22 @@ mod tests {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate lies under the repo")
   }
 
+  /// The header's state with the switch off: the route tests read the page, not a cron task file.
+  struct SwitchOff;
+
+  impl AutoReplyStatus for SwitchOff {
+    fn automatic(&self, _: &FeatureContext, _: &str) -> anyhow::Result<AutomaticState> {
+      Ok(AutomaticState { enabled: false, places: Vec::new() })
+    }
+  }
+
   /// The features over the synthetic home at `home`, with the checkout's page templates.
   fn features_at_home(home: &Path) -> Arc<FeatureContext> {
     fs::write(home.join(CONFIG_FILENAME), "backends:\n  options: []\n")
       .expect("the config is written");
     let mut registry = RuntimeHooks::new();
     registry.add_page_package("features.slack_auto_reply").expect("the page package lists once");
+    registry.register_auto_reply_status(Arc::new(SwitchOff)).expect("the status registers once");
     test_home::features_at(home, repo_root(), Env::new(), Arc::new(registry))
   }
 

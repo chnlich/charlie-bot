@@ -46,7 +46,8 @@ pub fn register_all() -> Result<Wired, HookError> {
     charliebot_agents::backend_pool::register,
   )?;
   package(hooks_ref, "features.chat_threads", |hooks| {
-    charliebot_chat_threads::register(hooks, &late.handles)
+    charliebot_chat_threads::register(hooks, &late.handles)?;
+    charliebot_chat_threads::platforms::slack::auto_reply::handler::register(hooks, &late.tasks)
   })?;
   package(hooks_ref, "features.code_server", charliebot_code_server::register)?;
   package(hooks_ref, "features.cron", |hooks| charliebot_cron::register(hooks, &late.tasks))?;

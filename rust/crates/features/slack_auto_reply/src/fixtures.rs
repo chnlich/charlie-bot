@@ -21,7 +21,7 @@ pub(crate) fn registered_to(draft_id: &str, reply_to: Value, body: &str, target:
 pub(crate) fn reply_to(ts: &str, kind: &str) -> Value {
   json!({
     "channel": "D1", "ts": ts, "asker": "Colleague", "text": "a question",
-    "place": "dm", "kind": kind, "sources": ["https://example.test/doc"],
+    "place": "dm", "kind": kind, "sources": ["https://example.test/doc"], "covered": [ts],
   })
 }
 

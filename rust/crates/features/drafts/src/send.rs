@@ -1,0 +1,356 @@
+//! The one send path of a registered draft: the sendability check under the draft's lock, the check of a send that the
+//! program starts, the platform send, and the record of its outcome.
+//!
+//! The send route and the program's automatic send both run through [`send_draft`]. A caller's send checks that the
+//! caller may send the body. An automatic send checks, through the [`AutomaticSendCheck`] the program passes in, that
+//! the draft still belongs out. Only a send that the program starts can carry that check.
+
+use std::sync::Arc;
+
+use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
+use charliebot_core::event_types;
+use charliebot_core::reply_to::ReplyTo;
+use charliebot_services::FeatureContext;
+use charliebot_services::draft::{
+  DraftContext, DraftPlatform, DraftSent, Origin, SendOutcome, Verdict,
+};
+use charliebot_store::StoreError;
+use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
+use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::detached_run;
+use charliebot_tasks::dispatch::Dispatcher;
+use serde_json::json;
+use tokio::sync::OwnedMutexGuard;
+
+use crate::error::DraftError;
+use crate::lock;
+use crate::log::{self, RegisteredDraft, Sendability};
+
+/// Sends one registered draft under its lock, after the check that `origin` requires.
+pub async fn send_draft(
+  features: &Arc<FeatureContext>,
+  dispatch: &Arc<Dispatcher>,
+  session_id: &str,
+  draft_id: &str,
+  origin: Origin<'_>,
+) -> Result<SendOutcome, DraftError> {
+  let guard = lock::acquire(session_id, draft_id).await;
+  let events = features
+    .store
+    .load_all_facts_view_sync(session_id)
+    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  let draft = match log::sendability(events.iter(), draft_id) {
+    Sendability::Sendable(draft) => *draft,
+    Sendability::Missing => {
+      return Err(DraftError::NotRegistered(format!(
+        "draft {draft_id} is not registered in session {session_id}"
+      )));
+    }
+    Sendability::AlreadySent => {
+      return Err(DraftError::AlreadySent(format!("draft {draft_id} was already sent")));
+    }
+    Sendability::Replaced => {
+      return Err(DraftError::Replaced(format!("draft {draft_id} was replaced by a later draft")));
+    }
+  };
+  let (verdict, wake) = match origin {
+    Origin::Caller(caller) => {
+      if !caller.is_operator() && !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
+        return Err(DraftError::NotPermitted(format!(
+          "an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}"
+        )));
+      }
+      (Verdict::Send, caller.is_operator())
+    }
+    Origin::Automatic(check) => {
+      let reply_to = automatic_reply_to(&draft)?;
+      let verdict = check.check(&draft, &reply_to).await.map_err(DraftError::Check)?;
+      (verdict, false)
+    }
+  };
+  let sent = match verdict {
+    Verdict::Hold(reason) => return Ok(SendOutcome::Held(reason)),
+    Verdict::AlreadyPosted(sent) => sent,
+    Verdict::Send => {
+      let platform = platform(features, &draft.platform)?;
+      match platform.send(&draft.target, &draft.body).await {
+        Ok(sent) => sent,
+        Err(failure) => {
+          let event = json!({
+            "type": event_types::DRAFT_FAILED,
+            ACTOR_FIELD: ACTOR_SYSTEM,
+            log::DRAFT_ID: draft_id,
+            log::ERROR: failure.detail,
+            log::OUTCOME: failure.outcome.as_str(),
+          });
+          features
+            .store
+            .persist_and_broadcast(session_id, event)
+            .await
+            .map_err(|error| DraftError::Internal(error.to_string()))?;
+          return Err(DraftError::Failed(failure));
+        }
+      }
+    }
+  };
+  record_sent(features, dispatch, session_id, &draft, &sent, wake, guard).await?;
+  Ok(SendOutcome::Sent(sent))
+}
+
+/// The `reply_to` of a draft that the program sends by itself. A draft without one is not an automatic send.
+fn automatic_reply_to(draft: &RegisteredDraft) -> Result<ReplyTo, DraftError> {
+  let Some(value) = draft.reply_to.clone() else {
+    return Err(DraftError::Internal(format!(
+      "draft {} has no reply_to, so the program may not send it automatically",
+      draft.draft_id
+    )));
+  };
+  serde_json::from_value(value).map_err(|error| {
+    DraftError::Internal(format!("draft {} has an unreadable reply_to: {error}", draft.draft_id))
+  })
+}
+
+/// Appends `draft_sent` for a sent draft. The record and its wake run to their end, and the draft lock stays held until
+/// they do: a caller that leaves must not free the draft for a second send before its sent event is stored.
+async fn record_sent(
+  features: &Arc<FeatureContext>,
+  dispatch: &Arc<Dispatcher>,
+  session_id: &str,
+  draft: &RegisteredDraft,
+  sent: &DraftSent,
+  wake: bool,
+  guard: OwnedMutexGuard<()>,
+) -> Result<(), DraftError> {
+  let features = Arc::clone(features);
+  let dispatch = Arc::clone(dispatch);
+  let session_id = session_id.to_string();
+  let draft = draft.clone();
+  let sent = sent.clone();
+  let work = async move {
+    let _held = guard;
+    Ok::<_, StoreError>(append_sent(&features, &dispatch, &session_id, &draft, &sent, wake).await)
+  };
+  match detached_run::run_to_end(work).await {
+    Ok(result) => result,
+    Err(error) => Err(DraftError::Internal(error.to_string())),
+  }
+}
+
+async fn append_sent(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  session_id: &str,
+  draft: &RegisteredDraft,
+  sent: &DraftSent,
+  wake: bool,
+) -> Result<(), DraftError> {
+  let event = json!({
+    "type": event_types::DRAFT_SENT,
+    "content": format!("Draft {} sent by {}: {}", draft.draft_id, sent.sender, sent.url),
+    ACTOR_FIELD: ACTOR_SYSTEM,
+    log::DRAFT_ID: draft.draft_id,
+    log::SHA256: draft.sha256,
+    log::SENDER: sent.sender,
+    log::URL: sent.url,
+    log::SENT_AT: UtcDateTime::now().to_isoformat_text(),
+  });
+  features
+    .store
+    .persist_and_broadcast(session_id, event)
+    .await
+    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  if wake && let Err(error) = dispatch.dispatch_pending(session_id).await {
+    tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
+  }
+  Ok(())
+}
+
+/// The platform that sends the drafts of one name, built from the feature context.
+pub fn platform(
+  features: &FeatureContext,
+  name: &str,
+) -> Result<Arc<dyn DraftPlatform>, DraftError> {
+  let Some(factory) = features.hooks.draft_platform_factory(name) else {
+    return Err(DraftError::Invalid(format!("no draft platform is registered as {name}")));
+  };
+  let context = DraftContext::new(Arc::clone(&features.config), Arc::clone(&features.credentials));
+  factory(&context)
+    .map_err(|error| DraftError::Internal(format!("building the {name} draft platform: {error:#}")))
+}
+
+#[cfg(test)]
+mod tests {
+  use charliebot_core::reply_to::{Kind, Place};
+  use serde_json::Value;
+
+  use super::*;
+  use crate::registration::register_draft;
+  use crate::test_support::{self, Reply, SyntheticPlatform};
+  use charliebot_services::draft::{AutomaticSendCheck, NewDraft};
+  use futures_util::future::BoxFuture;
+
+  /// A check that gives the same verdict for every draft.
+  struct Fixed(Verdict);
+
+  impl AutomaticSendCheck for Fixed {
+    fn check<'a>(
+      &'a self,
+      _draft: &'a RegisteredDraft,
+      _reply_to: &'a ReplyTo,
+    ) -> BoxFuture<'a, anyhow::Result<Verdict>> {
+      let verdict = self.0.clone();
+      Box::pin(async move { Ok(verdict) })
+    }
+  }
+
+  fn reply_to() -> ReplyTo {
+    ReplyTo {
+      channel: "C1".to_string(),
+      ts: "1700000000.000100".to_string(),
+      asker: "the asker".to_string(),
+      text: "a question".to_string(),
+      place: Place::PublicChannel,
+      kind: Kind::Answer,
+      sources: vec!["https://example.com/message".to_string()],
+      covered: vec!["1700000000.000100".to_string()],
+    }
+  }
+
+  async fn register(features: &FeatureContext, session_id: &str, reply: Option<ReplyTo>) -> String {
+    register_draft(
+      features,
+      NewDraft {
+        session_id: session_id.to_string(),
+        platform: "synthetic".to_string(),
+        target: json!({"channel": "C1"}),
+        body: "the reply".to_string(),
+        replaces: None,
+        reply_to: reply,
+        actor: ACTOR_SYSTEM,
+      },
+    )
+    .await
+    .expect("the draft registers")
+  }
+
+  fn logged(features: &FeatureContext, session_id: &str) -> Vec<Value> {
+    features
+      .store
+      .load_chat_events_sync(session_id)
+      .unwrap()
+      .iter()
+      .map(|event| event.to_value())
+      .collect()
+  }
+
+  fn count(events: &[Value], kind: &str) -> usize {
+    events.iter().filter(|event| event["type"] == kind).count()
+  }
+
+  #[tokio::test]
+  async fn an_automatic_send_posts_the_draft_once_and_logs_it_sent() {
+    let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-send").await;
+    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let check = Fixed(Verdict::Send);
+
+    let outcome =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
+        .await
+        .expect("the automatic send goes out");
+
+    assert!(matches!(outcome, SendOutcome::Sent(_)));
+    assert_eq!(platform.calls().len(), 1, "the platform posts the draft once");
+    assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 1);
+    let again =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check)).await;
+    assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not sent again");
+    assert_eq!(platform.calls().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_held_automatic_send_posts_and_logs_nothing() {
+    let platform = SyntheticPlatform::scripted(Vec::new());
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-hold").await;
+    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let before = logged(&features, &session).len();
+    let check = Fixed(Verdict::Hold("the operator answered".to_string()));
+
+    let outcome =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
+        .await
+        .expect("the held send is not an error");
+
+    assert!(matches!(outcome, SendOutcome::Held(reason) if reason == "the operator answered"));
+    assert!(platform.calls().is_empty(), "a held draft is not posted");
+    assert_eq!(logged(&features, &session).len(), before, "a held draft writes no event");
+  }
+
+  #[tokio::test]
+  async fn a_post_that_slack_already_holds_is_recorded_without_a_second_post() {
+    let platform = SyntheticPlatform::scripted(Vec::new());
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-posted").await;
+    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let posted = DraftSent {
+      sender: "the operator".to_string(),
+      url: "https://example.com/posted".to_string(),
+    };
+    let check = Fixed(Verdict::AlreadyPosted(posted.clone()));
+
+    let outcome =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
+        .await
+        .expect("the recorded send goes through");
+
+    assert!(matches!(outcome, SendOutcome::Sent(ref sent) if *sent == posted));
+    assert!(platform.calls().is_empty(), "the message is already in Slack, so nothing is posted");
+    let events = logged(&features, &session);
+    let sent = events.iter().find(|event| event["type"] == event_types::DRAFT_SENT).unwrap();
+    assert_eq!(sent["url"], "https://example.com/posted");
+  }
+
+  #[tokio::test]
+  async fn an_automatic_send_of_a_draft_without_reply_to_is_refused_before_the_check() {
+    let platform = SyntheticPlatform::scripted(Vec::new());
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-no-reply").await;
+    let draft_id = register(&features, &session, None).await;
+    let check = Fixed(Verdict::Send);
+
+    let error =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
+        .await
+        .expect_err("only a reply may be sent by the program");
+
+    assert!(matches!(error, DraftError::Internal(ref detail) if detail.contains("no reply_to")));
+    assert!(platform.calls().is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_failed_automatic_post_logs_the_failure_and_leaves_the_draft_sendable() {
+    let platform = SyntheticPlatform::scripted(vec![
+      Reply::rejected("the platform refused the post"),
+      Reply::sent(),
+    ]);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-failed").await;
+    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let check = Fixed(Verdict::Send);
+
+    let failed =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check)).await;
+
+    assert!(matches!(failed, Err(DraftError::Failed(_))));
+    let events = logged(&features, &session);
+    assert_eq!(count(&events, event_types::DRAFT_FAILED), 1);
+    assert_eq!(count(&events, event_types::DRAFT_SENT), 0);
+    let retried =
+      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
+        .await
+        .expect("the draft is still sendable after a failed post");
+    assert!(matches!(retried, SendOutcome::Sent(_)));
+  }
+}

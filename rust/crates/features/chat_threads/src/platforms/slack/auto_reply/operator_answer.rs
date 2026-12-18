@@ -14,12 +14,28 @@ use super::ts::SlackTs;
 /// How long after a burst's last message its operator's first answer is looked for, in seconds.
 const ANSWER_WINDOW_SECS: i64 = 7 * 24 * 3600;
 
-/// The operator's first answer to `burst`: its time and text.
+/// The operator's first answer to `burst`: its time and text. An automatic reply is not an answer.
 pub async fn first_answer(
   slack: &SlackReader,
   operator: &str,
   burst: &Burst,
 ) -> Result<Option<(SlackTs, String)>> {
+  let mut answers = Vec::new();
+  for (ts, text) in operator_posts_after(slack, operator, burst).await? {
+    if !fixed_text::is_ai_reply(&text) {
+      answers.push((ts, text));
+    }
+  }
+  Ok(answers.into_iter().min_by_key(|(ts, _)| *ts))
+}
+
+/// Every message of the operator that `burst` can hold an answer in, after its last message and within a week: its
+/// time and text, automatic replies included. The order is the order of Slack's replies.
+pub async fn operator_posts_after(
+  slack: &SlackReader,
+  operator: &str,
+  burst: &Burst,
+) -> Result<Vec<(SlackTs, String)>> {
   let after = burst.last.ts;
   let until = after.plus_secs(ANSWER_WINDOW_SECS);
   let mut replies: Vec<Value> = Vec::new();
@@ -34,17 +50,13 @@ pub async fn first_answer(
     }
     BurstPlace::Thread(root) => replies.extend(slack.thread(&burst.channel, root).await?),
   }
-  let mut answers: Vec<(SlackTs, String)> = Vec::new();
+  let mut posts = Vec::new();
   for message in &replies {
     let ts = message::ts(message)?;
     if ts <= after || ts > until || message::user(message) != Some(operator) {
       continue;
     }
-    let text = message::text(message)?;
-    if fixed_text::is_ai_reply(text) {
-      continue;
-    }
-    answers.push((ts, text.to_string()));
+    posts.push((ts, message::text(message)?.to_string()));
   }
-  Ok(answers.into_iter().min_by_key(|(ts, _)| *ts))
+  Ok(posts)
 }

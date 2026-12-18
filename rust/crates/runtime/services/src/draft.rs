@@ -2,15 +2,20 @@
 //! from the operator's own account.
 //!
 //! The drafts package owns the card, the approval endpoint, the send lock and the three session events. It reaches a
-//! platform only through this trait, so a new platform adds only its own module and its own registry entry.
+//! platform only through [`DraftPlatform`], so a new platform adds only its own module and its own registry entry. A
+//! feature that drafts reaches the package only through the `DraftOps` service that the hooks registry holds, so no
+//! feature group depends on the drafts package.
 
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::reply_to::ReplyTo;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+
+use crate::caller_identity::CallerIdentity;
 
 /// The live inputs a platform sender reads when it is built: the host config and the credentials as they are now.
 pub struct DraftContext {
@@ -101,3 +106,64 @@ pub trait DraftPlatform: Send + Sync {
 /// The constructor of one platform's [`DraftPlatform`] from the live [`DraftContext`].
 pub type DraftPlatformFactory =
   Arc<dyn Fn(&DraftContext) -> anyhow::Result<Arc<dyn DraftPlatform>> + Send + Sync>;
+
+/// One registered draft, in the form the send path hands to its platform. `reply_to` is the reply the draft answers,
+/// stored as the event holds it; a draft without one holds `None`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegisteredDraft {
+  pub draft_id: String,
+  pub platform: String,
+  pub target: Value,
+  pub body: String,
+  pub sha256: String,
+  pub reply_to: Option<Value>,
+}
+
+/// One draft to register. `target` is the platform's target object as requested, and `actor` names who registers it.
+pub struct NewDraft {
+  pub session_id: String,
+  pub platform: String,
+  pub target: Value,
+  pub body: String,
+  pub replaces: Option<String>,
+  pub reply_to: Option<ReplyTo>,
+  pub actor: &'static str,
+}
+
+/// Who asks for a send, and so what the send path checks before the platform send.
+pub enum Origin<'a> {
+  /// An operator or an agent asks through the send route. An agent may send only a body that starts with the shared
+  /// auto-reply prefix.
+  Caller(&'a CallerIdentity),
+  /// The program starts the send of a draft that has a `reply_to`. The check decides whether the draft goes out.
+  Automatic(&'a dyn AutomaticSendCheck),
+}
+
+/// The program's check before it sends a draft by itself. Its error ends the send with nothing posted or logged.
+pub trait AutomaticSendCheck: Sync {
+  fn check<'a>(
+    &'a self,
+    draft: &'a RegisteredDraft,
+    reply_to: &'a ReplyTo,
+  ) -> BoxFuture<'a, anyhow::Result<Verdict>>;
+}
+
+/// The check's decision on a draft that is about to be sent.
+#[derive(Debug, Clone)]
+pub enum Verdict {
+  /// The draft goes out now.
+  Send,
+  /// The platform already holds a message equal to the draft: it is recorded as sent, and nothing is posted.
+  AlreadyPosted(DraftSent),
+  /// The draft stays for the operator. The reason is for the process log.
+  Hold(String),
+}
+
+/// What a send did with the draft.
+#[derive(Debug)]
+pub enum SendOutcome {
+  /// `draft_sent` is logged for the draft: it went out now, or the platform already held it.
+  Sent(DraftSent),
+  /// The automatic check held the draft. Nothing was posted and nothing was logged.
+  Held(String),
+}

@@ -6,11 +6,12 @@
 //! phases plus the bootstrap's Resource Timing, and a `render_error` phase also carries the error's
 //! stack. `send` carries one message send's click-to-response and click-to-echo waits. `socket`
 //! carries a disconnect episode and one record per subscription's catch-up. `page_load` carries the
-//! document's Navigation Timing with the open case, the first chat render and catch-up, and the
-//! page's render-blocking and same-origin resource timings. `traffic` carries one tab's per-minute
-//! received bytes by endpoint. `version_mismatch` carries the versions of a page and its peer that
-//! disagree. `page_lifecycle` carries one visibility change, freeze, resume or back/forward restore
-//! of a page, with its tab, its bound session and its build.
+//! document's Navigation Timing with the open case, the first chat render and catch-up, the page's
+//! render-blocking and same-origin resource timings, and the build the page loaded with.
+//! `traffic` carries one tab's per-minute received bytes by endpoint. `version_mismatch` carries
+//! the versions of a page and its peer that disagree. `page_lifecycle` carries one visibility
+//! change, freeze, resume or back/forward restore of a page, with its tab, its bound session and
+//! its build.
 
 use std::sync::Arc;
 
@@ -239,11 +240,13 @@ mod tests {
         "was_discarded": false,
         "tab_id": "tab-test-1",
         "page_version": "v1",
+        "loaded_version": "v2",
         "peer_version": "v2",
         "script_path": "/static/js/usage.js",
         "newest_message_ms": 1200,
         "current_ms": 1900,
         "return_ms": 1500,
+        "since_navigation_ms": 35000,
         "open_case": "A",
         "content_source": "network",
         "offline_shell": false,
@@ -808,9 +811,11 @@ mod tests {
     assert_eq!(field(&event, "cause"), "bootstrap_failure");
     assert_eq!(field(&event, "tab_id"), "tab-test-1");
     assert_eq!(field(&event, "page_version"), "v1");
+    assert_eq!(field(&event, "loaded_version"), "v2");
     assert_eq!(field(&event, "newest_message_ms"), "1200");
     assert_eq!(field(&event, "current_ms"), "1900");
     assert_eq!(field(&event, "return_ms"), "1500");
+    assert_eq!(field(&event, "since_navigation_ms"), "35000");
     assert_eq!(field(&event, "open_case"), "A");
     assert_eq!(field(&event, "content_source"), "network");
     assert_eq!(field(&event, "offline_shell"), "false");
@@ -818,6 +823,20 @@ mod tests {
     assert!(field(&event, "same_origin").contains("page.example"));
     assert_eq!(field(&event, "client_ts"), "2026-02-13T10:00:00Z");
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
+  }
+
+  // A page built before the build and time fields sends neither. Its record still validates and
+  // logs both as null.
+  #[tokio::test]
+  async fn a_page_load_from_a_page_built_before_the_build_and_time_fields_logs_them_null() {
+    let mut page_load = base_body(EventKind::PageLoad);
+    let fields = page_load.as_object_mut().unwrap();
+    fields.remove("loaded_version");
+    fields.remove("since_navigation_ms");
+    let event = logged_event(page_load).await;
+    assert_eq!(field(&event, "loaded_version"), "null");
+    assert_eq!(field(&event, "since_navigation_ms"), "null");
+    assert_eq!(field(&event, "page_version"), "v1");
   }
 
   #[tokio::test]

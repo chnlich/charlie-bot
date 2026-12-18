@@ -526,6 +526,22 @@ test('a reload-context load names its navigation type, discard state, tab and th
   assert.match(post.tab_id, /^tab-/, 'the tab names itself with its temporary id');
 });
 
+test('an update reload names the build it loaded and the build it left, and the ms since navigation start', () => {
+  const h = buildClientEventsHarness({PAGE_ASSET_VERSION: 'build-new'});
+  h.context.recordPageLoadCause({
+    cause: 'user_update', page_version: 'build-old', peer_version: 'build-new', script_path: null,
+  });
+  h.timers.splice(0);
+  h.setNavigation({responseEnd: 300, domContentLoadedEventEnd: 310, transferSize: 0, type: 'reload'});
+  h.advance(4200);
+  h.dispatch('load');
+  h.fireTimers();
+  const post = h.posts.find((entry) => entry.kind === 'page_load');
+  assert.equal(post.page_version, 'build-old', 'page_version keeps the build the navigation left');
+  assert.equal(post.loaded_version, 'build-new', 'loaded_version is the build this page holds');
+  assert.equal(post.since_navigation_ms, 4200);
+});
+
 test('a load whose browser reports neither a type nor a discard state reports both as null, never as a value', () => {
   const h = buildClientEventsHarness();
   h.setNavigation({responseEnd: 300, domContentLoadedEventEnd: 310, transferSize: 0});

@@ -73,7 +73,10 @@ pub struct SameOrigin {
 /// The page-load body holds the document's Navigation Timing, once per page load. It carries the
 /// cause the navigating path announced, the open case, and the timings of the first chat render
 /// and the first catch-up. Beside those sit the page's render-blocking and same-origin resource
-/// timings. The open case and the content source are null on a page without a session.
+/// timings. `loaded_version` is the build the loaded page holds, and `page_version` the build the
+/// navigating path left. `since_navigation_ms` is the time the record was made. The open case and
+/// the content source are null on a page without a session; a page built before the version and
+/// time fields sends none of them, and its record logs null.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageLoadBody {
@@ -93,6 +96,8 @@ pub struct PageLoadBody {
   #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_VERSION_CHARS, _>")]
   page_version: Option<String>,
   #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_VERSION_CHARS, _>")]
+  loaded_version: Option<String>,
+  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_VERSION_CHARS, _>")]
   peer_version: Option<String>,
   #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_SCRIPT_PATH_CHARS, _>")]
   script_path: Option<String>,
@@ -102,6 +107,8 @@ pub struct PageLoadBody {
   current_ms: Option<i64>,
   #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
   return_ms: Option<i64>,
+  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
+  since_navigation_ms: Option<i64>,
   #[serde(default, deserialize_with = "OpenCase::nullable")]
   open_case: Option<String>,
   #[serde(default, deserialize_with = "ContentSource::nullable")]
@@ -148,11 +155,13 @@ pub(crate) fn log_page_load(body: &PageLoadBody, forwarded_for: &str) {
     was_discarded = %LogValue::of_bool(body.was_discarded),
     tab_id = %body.tab_id,
     page_version = %LogValue::of(body.page_version.as_deref()),
+    loaded_version = %LogValue::of(body.loaded_version.as_deref()),
     peer_version = %LogValue::of(body.peer_version.as_deref()),
     script_path = %LogValue::of(body.script_path.as_deref()),
     newest_message_ms = %LogValue::of_int(body.newest_message_ms),
     current_ms = %LogValue::of_int(body.current_ms),
     return_ms = %LogValue::of_int(body.return_ms),
+    since_navigation_ms = %LogValue::of_int(body.since_navigation_ms),
     open_case = %LogValue::of(body.open_case.as_deref()),
     content_source = %LogValue::of(body.content_source.as_deref()),
     offline_shell = %LogValue::Bool(body.offline_shell),

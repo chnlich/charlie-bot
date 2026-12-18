@@ -286,6 +286,9 @@
   // in the tab state, the open case, the newest message's time and the
   // catch-up's time (both ms from navigation start), and the page's render-blocking
   // files from another origin beside the same-origin timings of the same load.
+  // The build the loaded page holds is loaded_version. page_version is the build the
+  // navigating path left, so a reload can differ from it. since_navigation_ms is the
+  // ms from navigation start when the report is made.
   // The longest the report waits past the load event for the first catch-up.
   const PAGE_LOAD_CATCHUP_WAIT_MS = 60000;
   // The most rows each of the report's two resource lists carries; the server's model allows this many.
@@ -421,11 +424,13 @@
       was_discarded: typeof document.wasDiscarded === 'boolean' ? document.wasDiscarded : null,
       tab_id: pageTabId(),
       page_version: loadCause.page_version,
+      loaded_version: PAGE_ASSET_VERSION,
       peer_version: loadCause.peer_version,
       script_path: loadCause.script_path,
       newest_message_ms: roundOrNull(newestMessageMs),
       current_ms: roundOrNull(catchupMs),
       return_ms: returnMs,
+      since_navigation_ms: Math.round(performance.now()),
       open_case: OpenedSessions.openCase(),
       content_source: openContentSource(),
       offline_shell: offlineShellPresent(),

@@ -15,6 +15,7 @@ use crate::rebuild::rebuild_run_records;
 use crate::run_fields::{backend_verdict, thread_row_model};
 use crate::run_split::mark_keep_whole;
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
+use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
   NativeCacheRead, RecordKind, UsageOps, UsageRecord, UsageSource, UsageSourceImpl, file_signature,
 };
@@ -35,6 +36,10 @@ thread_local! {
   // The ledger a CLI stand-in reads on each source read, to see what the running capture has committed.
   static PROBE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
   static PROBED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+  // A file a sweep deletes once: after the stand-in's listing, or just before the stand-in reads
+  // that file.
+  static SWEPT_AFTER_LISTING: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+  static SWEPT_BEFORE_READ: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 /// A source whose one log is the plain text file `cli/external.log`, read as a single call.
@@ -120,13 +125,15 @@ impl UsageSourceImpl for CliStub {
     let mut paths =
       entries.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
     paths.sort();
-    Ok(
-      paths
-        .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
-        .map(|path| (path, self.account.to_string()))
-        .collect(),
-    )
+    let listed: Vec<(PathBuf, String)> = paths
+      .into_iter()
+      .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+      .map(|path| (path, self.account.to_string()))
+      .collect();
+    if let Some(swept) = SWEPT_AFTER_LISTING.with(|swept| swept.borrow_mut().take()) {
+      fs::remove_file(&swept)?;
+    }
+    Ok(listed)
   }
 
   fn read(
@@ -145,7 +152,19 @@ impl UsageSourceImpl for CliStub {
       )?;
       PROBED.with(|probed| probed.borrow_mut().push(if has_committed_files { 1 } else { 0 }));
     }
-    let items: Vec<Value> = serde_json::from_slice(&fs::read(path)?)?;
+    if SWEPT_BEFORE_READ.with(|swept| swept.borrow().as_deref() == Some(path)) {
+      SWEPT_BEFORE_READ.with(|swept| swept.borrow_mut().take());
+      fs::remove_file(path)?;
+    }
+    // As the Claude reader does, a listed file that is gone at its read fails with `LogVanished`.
+    let bytes = match fs::read(path) {
+      Ok(bytes) => bytes,
+      Err(error) if error.kind() == ErrorKind::NotFound => {
+        return Err(LogVanished { path: path.to_path_buf() }.into());
+      }
+      Err(error) => return Err(error.into()),
+    };
+    let items: Vec<Value> = serde_json::from_slice(&bytes)?;
     if items.iter().any(|item| item["fail"] == true) {
       bail!("{} is a failing fixture", path.display());
     }
@@ -2183,6 +2202,45 @@ fn a_capture_commits_once_and_a_failed_one_keeps_its_finished_files() {
   assert_eq!(reader.last_capture_at(HOST).unwrap(), stamped); // the failed capture left the stamp alone
   let rows = page_rows(&mut reader);
   assert_eq!(row(&rows, "Claude Code", NAME).calls, 2); // ... but the Claude file it finished is durable
+}
+
+/// A capture of two Claude logs, `a` and `b`, where a sweep deletes `b` at the point `hook` names.
+/// The deleted log adds no rows, the other log's rows land, and the capture finishes with its
+/// stamp.
+fn capture_past_a_swept_log(hook: &'static std::thread::LocalKey<RefCell<Option<PathBuf>>>) {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  cli_file(
+    &home,
+    "claude",
+    "a",
+    &[call("a1", NAME, "2024-01-01T00:00:00Z", [100, 20, 40, 30], &["a"])],
+  );
+  let swept = cli_file(
+    &home,
+    "claude",
+    "b",
+    &[call("b1", NAME, "2024-01-02T00:00:00Z", [1, 0, 0, 1], &["b"])],
+  );
+  hook.with(|armed| *armed.borrow_mut() = Some(swept));
+  let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
+  let counts =
+    capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).unwrap();
+  assert_eq!(count_of(&counts, "Claude Code"), 1);
+  let rows = page_rows(&mut ledger);
+  assert_eq!(row(&rows, "Claude Code", NAME).calls, 1);
+  assert!(ledger.last_capture_at(HOST).unwrap().is_some());
+}
+
+#[test]
+fn a_log_swept_after_its_listing_adds_nothing_and_the_capture_finishes() {
+  capture_past_a_swept_log(&SWEPT_AFTER_LISTING);
+}
+
+#[test]
+fn a_log_swept_between_its_stat_and_its_read_adds_nothing_and_the_capture_finishes() {
+  capture_past_a_swept_log(&SWEPT_BEFORE_READ);
 }
 
 // The malformed record shapes: each builds the charlie-bot logs that carry them and asserts the rows the ledger

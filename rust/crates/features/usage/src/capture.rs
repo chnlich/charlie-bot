@@ -14,6 +14,7 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
+use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
   CODEX_TURN_COMPLETED, NativeCacheRead, NativeInput, NativeScope, RecordKind, UsageSource,
   UsageSourceImpl, file_signature,
@@ -244,22 +245,43 @@ fn capture_source(
   {
     let path_text =
       paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
-    let metadata = fs::metadata(&path).with_context(|| format!("statting {}", path.display()))?;
+    let metadata = match fs::metadata(&path) {
+      Ok(metadata) => metadata,
+      Err(error) if error.kind() == ErrorKind::NotFound => {
+        log_vanished(&path);
+        continue;
+      }
+      Err(error) => return Err(error).with_context(|| format!("statting {}", path.display())),
+    };
     let previous = captured.get(path_text);
     let stat_signature = file_signature(&metadata);
     if previous == Some(&stat_signature) {
       continue;
     }
     let (signature, records) =
-      implementation
-        .read(&path, &account, previous.map(String::as_str))
-        .with_context(|| format!("reading {} usage log {}", source.name, path.display()))?;
+      match implementation.read(&path, &account, previous.map(String::as_str)) {
+        Ok(read) => read,
+        Err(error) if error.downcast_ref::<LogVanished>().is_some() => {
+          log_vanished(&path);
+          continue;
+        }
+        Err(error) => {
+          return Err(error)
+            .with_context(|| format!("reading {} usage log {}", source.name, path.display()));
+        }
+      };
     if previous == Some(&signature) && records.is_empty() {
       continue;
     }
     written += ledger.record_file(host, path_text, &signature, &records)?;
   }
   Ok(written)
+}
+
+/// The event for a listed log that a disk sweep deleted before the capture reached it. The
+/// capture skips the log and keeps the rows it recorded for it earlier.
+fn log_vanished(path: &Path) {
+  tracing::info!(path = %path.display(), "usage_log_vanished");
 }
 
 fn charliebot_logs(

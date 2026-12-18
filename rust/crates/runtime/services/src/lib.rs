@@ -26,6 +26,7 @@ mod inlined_markup;
 pub mod late;
 pub mod lifespan;
 pub mod listener;
+pub mod log_vanished;
 pub mod lost_turn;
 pub mod member_failure;
 pub mod memory_hooks;

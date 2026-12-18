@@ -14,7 +14,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,12 +27,14 @@ use charliebot_core::event_types::{
 use charliebot_core::gemini_implicit_cache::implicit_cache_split;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::text_repr::{is_truthy, value_str};
+use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
   CLAUDE_CODE_SOURCE, QuotaAccount, RecordKind, SourceSweep, SweepScope, UsageOps, UsageRecord,
   UsageSourceImpl, cache_write_1h_split, file_signature, timestamp_of,
 };
 use memchr::memmem;
 use serde_json::{Map, Value};
+use walkdir::WalkDir;
 
 use super::claude_accounts::ClaudeAccountState;
 use super::login_dirs::{ClaudeHost, PROJECTS_DIR_NAME};
@@ -82,6 +84,8 @@ impl UsageSourceImpl for ClaudeLogs {
     Ok(logs)
   }
 
+  /// A transcript that a disk sweep deleted after the listing fails with [`LogVanished`]. This
+  /// reader is the only one that returns it.
   fn read(
     &self,
     path: &Path,
@@ -125,13 +129,31 @@ fn labeled_login_dirs(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
   labeled
 }
 
-/// Every `.jsonl` file under `root`. A directory is not a transcript, and a symlinked directory is not entered
-/// (`ndjson.iter_jsonl_files`).
+/// Every `.jsonl` file under `root`. A directory is not a transcript, and a symlinked directory is
+/// not entered (`ndjson.iter_jsonl_files`). A sidecar directory that a sweep removes after the
+/// listing is skipped; a missing `root` fails.
 fn walk_jsonl(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  usage_io::walk_files(root, |entry| {
+  jsonl_files(WalkDir::new(root).follow_links(false))
+    .with_context(|| format!("listing {}", root.display()))
+}
+
+/// The `.jsonl` files of `walk`, in walk order.
+fn jsonl_files(walk: WalkDir) -> Result<Vec<PathBuf>, walkdir::Error> {
+  usage_io::walk_files_tolerating_vanished(walk, |entry| {
     !entry.path().is_dir() && entry.file_name().to_string_lossy().ends_with(".jsonl")
   })
-  .with_context(|| format!("listing {}", root.display()))
+}
+
+/// The stat or open of a listed transcript. NotFound means a disk sweep deleted the transcript
+/// after the listing, so the read fails with `LogVanished`; any other error keeps its context.
+fn listed<T>(path: &Path, step: &str, result: io::Result<T>) -> anyhow::Result<T> {
+  match result {
+    Ok(value) => Ok(value),
+    Err(error) if error.kind() == ErrorKind::NotFound => {
+      Err(LogVanished { path: path.to_path_buf() }.into())
+    }
+    Err(error) => Err(error).with_context(|| format!("{step} {}", path.display())),
+  }
 }
 
 /// One transcript's records and its `<mtime_ns>:<size>` signature, taken before the read.
@@ -139,11 +161,10 @@ fn walk_jsonl(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
 /// The file streams line by line. Only complete lines parse: a trailing fragment without its newline waits for a
 /// later read. A marker line that does not parse is skipped. One that parses to a non-object fails the read.
 pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Vec<UsageRecord>)> {
-  let metadata = fs::metadata(path).with_context(|| format!("statting {}", path.display()))?;
+  let metadata = listed(path, "statting", fs::metadata(path))?;
   let signature = file_signature(&metadata);
   let session = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-  let mut reader =
-    BufReader::new(File::open(path).with_context(|| format!("opening {}", path.display()))?);
+  let mut reader = BufReader::new(listed(path, "opening", File::open(path))?);
   let mut seen = HashSet::new();
   let mut records = Vec::new();
   let mut raw = Vec::new();
@@ -251,6 +272,7 @@ fn usage_count(usage: &Map<String, Value>, key: &str) -> anyhow::Result<i64> {
 #[cfg(test)]
 mod tests {
   use std::io::Write;
+  use std::sync::atomic::{AtomicBool, Ordering};
 
   use super::*;
 
@@ -382,6 +404,71 @@ mod tests {
     let path = root.path().join("bad.jsonl");
     fs::write(&path, "[\"usage\"]\n").unwrap();
     assert!(read_transcript(&path, "work (default)").is_err());
+  }
+
+  #[test]
+  fn a_transcript_deleted_after_its_listing_is_vanished_and_the_others_read() {
+    let root = tempfile::tempdir().unwrap();
+    let projects = root.path().join("projects");
+    let gone = projects.join("rel/gone/gone.jsonl");
+    let kept = projects.join("rel/kept/kept.jsonl");
+    write_lines(&gone, &[message_line("g1", "claude-opus-5-5", "2024-01-01T00:00:00Z", 100, 30)]);
+    write_lines(&kept, &[message_line("k1", "claude-opus-5-5", "2024-01-02T00:00:00Z", 7, 3)]);
+    assert_eq!(walk_jsonl(&projects).unwrap().len(), 2);
+    fs::remove_file(&gone).unwrap();
+
+    let error = read_transcript(&gone, "work (default)").unwrap_err();
+    assert!(error.downcast_ref::<LogVanished>().is_some(), "{error:#}");
+    let (_, records) = read_transcript(&kept, "work (default)").unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+      (records[0].record_id.as_str(), records[0].in_fresh, records[0].output),
+      ("claude:k1", 7, 3)
+    );
+  }
+
+  #[test]
+  fn a_read_that_fails_for_another_reason_is_not_vanished() {
+    // A directory opens, and its read fails with EISDIR: an IO error that is not NotFound.
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("projects/as-dir.jsonl");
+    fs::create_dir_all(&path).unwrap();
+    let error = read_transcript(&path, "work (default)").unwrap_err();
+    assert!(error.downcast_ref::<LogVanished>().is_none(), "{error:#}");
+    let io_kind =
+      error.chain().find_map(|cause| cause.downcast_ref::<io::Error>()).map(io::Error::kind);
+    assert_eq!(io_kind, Some(ErrorKind::IsADirectory));
+  }
+
+  #[test]
+  fn a_sidecar_directory_a_sweep_removes_after_the_listing_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let projects = root.path().join("projects");
+    let kept = projects.join("rel/s1.jsonl");
+    let sidecar = projects.join("rel/s1");
+    write_lines(&kept, &[message_line("k1", "claude-opus-5-5", "2024-01-02T00:00:00Z", 7, 3)]);
+    write_lines(
+      &sidecar.join("subagents/agent.jsonl"),
+      &[message_line("a1", "claude-opus-5-5", "2024-01-03T00:00:00Z", 5, 1)],
+    );
+    // `sort_by` reads a directory's children before it yields any of them. Its comparator therefore
+    // runs after the listing of `rel` and before the walk descends into the sidecar. It removes the
+    // sidecar there.
+    let swept = AtomicBool::new(false);
+    let walk = WalkDir::new(&projects).follow_links(false).sort_by(move |_, _| {
+      if !swept.swap(true, Ordering::SeqCst) {
+        fs::remove_dir_all(&sidecar).unwrap();
+      }
+      std::cmp::Ordering::Equal
+    });
+    assert_eq!(jsonl_files(walk).unwrap(), vec![kept]);
+  }
+
+  #[test]
+  fn a_listing_root_that_is_missing_still_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let error = walk_jsonl(&root.path().join("projects")).unwrap_err();
+    assert!(format!("{error:#}").starts_with("listing "), "{error:#}");
   }
 
   #[test]

@@ -27,8 +27,10 @@ use charliebot_services::listener::ListenerPlatform;
 use charliebot_services::sequence::{
   QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
 };
+use charliebot_services::sidebar::SidebarContribution;
 use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::sidebar_state::HAS_WAITING_ITEMS;
 use charliebot_store::{CreateTask, RunRecord, Store, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_triggers::triggers::TriggerManager;
@@ -183,6 +185,25 @@ fn register_test_plan_answer(
     read: read_test_plan_answer,
     files: &["plans.json"],
   })
+}
+
+/// The file whose presence marks a test session's row as waiting: the source the marker contribution's probe reads.
+pub(crate) const WAITING_MARKER: &str = "waiting.marker";
+
+/// A waiting contribution for the search tests. A row whose session directory holds `WAITING_MARKER` is waiting, so a
+/// test sets a row's state with one file write, and the probe reads that file as the production contribution reads
+/// the session's status and history.
+struct MarkerWaiting;
+
+impl SidebarContribution for MarkerWaiting {
+  fn watched_files(&self) -> &'static [&'static str] {
+    &[WAITING_MARKER]
+  }
+
+  fn row_flags(&self, store: &Store, session_id: &str) -> Vec<(&'static str, bool)> {
+    let waiting = store.session_dir(session_id).join(WAITING_MARKER).exists();
+    vec![(HAS_WAITING_ITEMS, waiting)]
+  }
 }
 
 /// The plan answer the production wiring registers: the artifacts feature's reader of the session's registry, the
@@ -419,6 +440,9 @@ fn feature_context_with(
     .install_package("session_api_test", register_test_backend)
     .expect("register synthetic backend");
   hooks.install_package("session_api_test.plans", plan_answer).expect("register the plan answer");
+  hooks
+    .sidebar_contribution("session_api_test.waiting", Arc::new(MarkerWaiting))
+    .expect("register the marker waiting source");
   if auto_backend {
     hooks
       .install_package("session_api_test.model_pool", charliebot_agents::model_pool::register)

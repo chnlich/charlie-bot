@@ -862,10 +862,20 @@ async fn a_title_search_answers_while_chat_file_reads_are_parked() {
 
 /// A search answer's body, parsed.
 async fn search_answer(features: &Arc<charliebot_services::FeatureContext>, uri: &str) -> Value {
+  search_answer_with_state(features, uri).await.0
+}
+
+/// A search answer's body, parsed, and the title state its response names, when it names one.
+async fn search_answer_with_state(
+  features: &Arc<charliebot_services::FeatureContext>,
+  uri: &str,
+) -> (Value, Option<String>) {
   let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
   let response = session_search(State(Arc::clone(features)), request).await;
+  let state =
+    response.headers().get("x-search-title-state").map(|value| value.to_str().unwrap().to_string());
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-  serde_json::from_slice(&body).unwrap()
+  (serde_json::from_slice(&body).unwrap(), state)
 }
 
 /// Each row of a search answer's column body, keyed by the row's name: the row's cell in every column.
@@ -888,7 +898,9 @@ fn search_rows_by_name(body: &Value) -> std::collections::BTreeMap<String, Value
 
 /// A title row carries the same cells, its status marks included, in the title phase and in the full answer. The
 /// active row has a pending trigger and no stored probe: the full answer's probe would mark it, so the title row must
-/// not gain that mark when the full answer arrives. The archived row has no waiting history.
+/// not gain that mark when the full answer arrives. The archived row has no waiting history. The waiting row's flag
+/// comes from the waiting source a probe reads, and a probe stores that flag between the two requests, as the sweep or
+/// a poll does; the full answer still shows the cells its title phase showed.
 #[tokio::test]
 async fn a_title_row_has_the_same_marks_in_both_search_answers() {
   let (_home, handles) = crate::test_support::feature_context();
@@ -922,11 +934,53 @@ async fn a_title_row_has_the_same_marks_in_both_search_answers() {
   )
   .await;
   features.store.archive_session(&archived.id).await.unwrap();
+  let waiting = crate::test_support::create_node(
+    &features.store,
+    "zqx-marks-waiting",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  std::fs::write(
+    features.store.session_dir(&waiting.id).join(crate::test_support::WAITING_MARKER),
+    "",
+  )
+  .unwrap();
 
-  let titles =
+  let (title_body, state) =
+    search_answer_with_state(&features, "/api/sessions/search?q=zqx&phase=titles").await;
+  let titles = search_rows_by_name(&title_body);
+  assert_eq!(titles.len(), 3, "the title phase answers the three zqx rows");
+  assert_eq!(
+    titles["zqx-marks-waiting"]["has_waiting_items"],
+    json!(false),
+    "no probe has read the row yet"
+  );
+  // A probe stores the waiting row's state after the title phase read it, as the sweep or a poll does.
+  let rows: Vec<Arc<SessionMetadata>> =
+    features.store.load_session_metas(None).unwrap().into_iter().map(Arc::new).collect();
+  crate::sidebar::resolve_sidebar_state(
+    &features.store,
+    &features.hooks,
+    &rows,
+    crate::sidebar::SEARCH_ROW_FIELDS,
+    true,
+  )
+  .unwrap();
+  let probed =
     search_rows_by_name(&search_answer(&features, "/api/sessions/search?q=zqx&phase=titles").await);
-  assert_eq!(titles.len(), 2, "the title phase answers both zqx rows");
-  let full = search_rows_by_name(&search_answer(&features, "/api/sessions/search?q=zqx").await);
+  assert_eq!(
+    probed["zqx-marks-waiting"]["has_waiting_items"],
+    json!(true),
+    "the probe stores the waiting state"
+  );
+
+  // The full request names the title state the title phase named.
+  let full_uri = match &state {
+    Some(state) => format!("/api/sessions/search?q=zqx&title_state={state}"),
+    None => "/api/sessions/search?q=zqx".to_string(),
+  };
+  let full = search_rows_by_name(&search_answer(&features, &full_uri).await);
   for (name, cells) in &titles {
     assert_eq!(full.get(name), Some(cells), "{name} carries the same cells in both answers");
   }

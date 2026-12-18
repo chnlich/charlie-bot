@@ -41,6 +41,7 @@ use crate::{search, sidebar, status_delta, tree, write_routes};
 
 mod compressed;
 mod title_search;
+mod title_state;
 
 use compressed::{search_response, tree_response};
 
@@ -1025,6 +1026,16 @@ async fn session_search(
       );
     }
   }
+  // A full answer that names its title phase's state takes its title rows from that state, so the caches below, which
+  // hold rows as they stood when rendered, do not answer it.
+  let title_phase = match title_state::named_by(query.get("title_state")) {
+    Ok(phase) => phase,
+    Err(detail) => {
+      return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({"detail": detail}));
+    }
+  };
+  let echoed = title_phase.is_some();
+  let phase = title_phase.unwrap_or_default();
   let store = Arc::clone(&features.store);
   let registry = Arc::clone(&features.hooks);
   // Read the generation before the rows, so a state change during this request leaves the body this request keeps
@@ -1033,7 +1044,8 @@ async fn session_search(
   // A repeat query whose listing memo and file check still hold answers on this thread. The corpus and the body
   // are in memory, and the checks that answer it read no file. A fresh query, or one whose check has lapsed, takes
   // the blocking path below, which reads the files the answer depends on.
-  if let Some(corpus) = features.store.cached_session_metas_snapshot()
+  if !echoed
+    && let Some(corpus) = features.store.cached_session_metas_snapshot()
     && let Some((rows, body)) = search::repeat_answer(&q, &corpus, generation)
   {
     // The body resolved its sidebar fields when it was rendered, but the read still counts. The periodic self-heal
@@ -1046,7 +1058,7 @@ async fn session_search(
   let (answer, derived, sequence_fields) = match blocking_store(move || {
     let answer = search::search_sessions(&store, &q)?;
     let derived =
-      sidebar::search_answer_state(&store, &registry, &answer.rows, answer.title_count)?;
+      sidebar::search_answer_state(&store, &registry, &answer.rows, answer.title_count, &phase)?;
     let sequence_fields = store.sequence_listing_fields(&answer.rows)?;
     Ok((answer, derived, sequence_fields))
   })
@@ -1057,7 +1069,8 @@ async fn session_search(
   };
   // A repeat query holds the rows and their file signatures. While the derived state still sits at the generation the
   // body was rendered under, that body is the body a rebuild would render.
-  if let Some(source) = &answer.source
+  if !echoed
+    && let Some(source) = &answer.source
     && let Some(body) = source.body(generation)
   {
     return search_response(&request, (*body).clone());
@@ -1067,7 +1080,7 @@ async fn session_search(
       Ok(text) => text.into_bytes(),
       Err(error) => return store_error(error),
     };
-  if let Some(source) = &answer.source {
+  if !echoed && let Some(source) = &answer.source {
     source.remember_body(generation, Arc::new(body.clone()));
   }
   search_response(&request, body)

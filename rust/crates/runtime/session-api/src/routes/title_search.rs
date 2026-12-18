@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{HeaderValue, Request};
 use axum::response::Response;
 use charliebot_services::FeatureContext;
 
 use super::compressed::search_response;
+use super::title_state;
 use crate::listing;
 use crate::route_support::{blocking_store, store_error};
 use crate::search;
@@ -34,8 +35,15 @@ pub(super) async fn title_search(
     Ok(result) => result,
     Err(error) => return store_error(error),
   };
+  // The state is kept under a token the full answer names back, so both answers paint their title rows alike.
+  let token = title_state::remember(Arc::clone(&derived));
   match listing::search_columns_text(&features.store, &rows, &derived, &sequence_fields) {
-    Ok(text) => search_response(&request, text.into_bytes()),
+    Ok(text) => {
+      let mut response = search_response(&request, text.into_bytes());
+      let value = HeaderValue::from_str(&token.to_string()).expect("a token is a decimal number");
+      response.headers_mut().insert(title_state::TITLE_STATE_HEADER, value);
+      response
+    }
     Err(error) => store_error(error),
   }
 }

@@ -556,8 +556,7 @@ fn search_sessions_with_limit(
 ) -> StoreResult<SearchAnswer> {
   if query.trim().is_empty() {
     let rows = store.list_sessions(Some(SessionStatus::Active), None, None)?.rows;
-    let title_count = rows.len();
-    return Ok(SearchAnswer { rows, source: None, title_count });
+    return Ok(SearchAnswer { title_count: rows.len(), rows, source: None });
   }
 
   let needle = query.to_lowercase();

@@ -263,7 +263,7 @@ test('broadcasts during the full answer discard nothing and send one trailing re
   assert.equal(pending.length, 3, 'the trailing answer consumes the pending refresh instead of sending another');
 });
 
-test('a broadcast during the title request costs no request beyond the full answer', async () => {
+test('a broadcast during the title request sends a trailing request without the title state', async () => {
   const {context} = buildSidebarIndicatorContext([]);
   const pending = deferredFetches(context);
   context.handleSidebarSearch('debug');
@@ -271,10 +271,12 @@ test('a broadcast during the title request costs no request beyond the full answ
   assert.equal(pending.length, 1, 'no request goes out while the title request is in flight');
 
   await answer(pending, 0, [makeSessionMeta('a')]);
-  assert.equal(pending.length, 2, 'the full answer that follows reads the state the broadcast reports');
+  assert.equal(pending.length, 2, 'the full answer that follows the title matches goes out');
+  assert.match(pending[1].url, /[?&]title_state=/, 'the full answer keeps the title rows at the title phase state');
 
   await answer(pending, 1, [makeSessionMeta('a')]);
-  assert.equal(pending.length, 2, 'the broadcast asked for no trailing request');
+  assert.equal(pending.length, 3, 'the broadcast left a refresh due, and it goes out after the full answer');
+  assert.doesNotMatch(pending[2].url, /title_state=/, 'the refresh takes the state the broadcast reports');
 });
 
 test('a burst of broadcasts across a trailing window adds at most one request each', async () => {

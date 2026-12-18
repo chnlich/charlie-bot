@@ -576,8 +576,8 @@ async function sendSearchRequest() {
       searchBodyPending = true;
       paintSearchAnswer(titles.payload, listingRows(titles.payload, titleSeq), true);
     }
-    // The full answer starts now, after every broadcast so far, so it already reads the state those broadcasts report.
-    searchRefreshPending = false;
+    // The full answer keeps the title rows at the title phase's state. A broadcast that came during the title request
+    // stays due: the request's end sends it without a title state, so it reads the state that broadcast reports.
     const fullSeq = factSeqAtRequest();
     const answer = await fetchSearchAnswer(text, null, signal, titleState);
     if (generation !== searchGeneration) {

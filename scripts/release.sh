@@ -135,8 +135,19 @@ gh auth status > /dev/null 2>&1 || refuse "gh is not authenticated"
 REPO_SLUG="$(cd "$REPO_ROOT" && gh repo view --json nameWithOwner --jq .nameWithOwner 2> /dev/null)" \
   || refuse "gh is not authenticated for this repository"
 
+git -C "$REPO_ROOT" remote get-url origin > /dev/null 2>&1 \
+  || refuse "origin remote is not configured in $REPO_ROOT"
+git -C "$REPO_ROOT" fetch --quiet origin \
+  || refuse "git fetch origin failed in $REPO_ROOT; origin/main may be stale"
 git -C "$REPO_ROOT" rev-parse --verify --quiet origin/main > /dev/null \
   || refuse "origin/main is not in $REPO_ROOT; fetch origin first"
+# The checkout itself must sit on origin/main: a release run from a stale or detached checkout would install a tree
+# that is not the commit it names.
+HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)" || refuse "cannot resolve HEAD in $REPO_ROOT"
+ORIGIN_MAIN_SHA="$(git -C "$REPO_ROOT" rev-parse origin/main)" \
+  || refuse "cannot resolve origin/main in $REPO_ROOT"
+[ "$HEAD_SHA" = "$ORIGIN_MAIN_SHA" ] \
+  || refuse "the checkout HEAD ($HEAD_SHA) is not origin/main ($ORIGIN_MAIN_SHA); check out origin/main and rerun"
 git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null \
   || refuse "$COMMIT is not on origin/main"
 [ ! -e "$RELEASES_DIR/$COMMIT" ] && [ ! -L "$RELEASES_DIR/$COMMIT" ] \

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::repo_root::RepoRoot;
@@ -29,7 +29,7 @@ use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_reread;
 use charliebot_tasks::routes as task_routes;
 use charliebot_tasks::{cold_read_shorthand, reader_vocabulary};
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use super::kept_read::{self, ProbeResult};
@@ -115,11 +115,31 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         std::process::exit(output.exit);
       }
     },
-    ArtifactCommand::Wrap(wrap_args) => {
-      print!("{}", super::wrap::run(&wrap_args, args)?);
-      flush_stdout()
+    ArtifactCommand::Wrap(wrap_args) => run_wrap(&matches, &wrap_args, args),
+  }
+}
+
+/// The `artifact wrap` verb's dispatch: the fragment it reads and the page it writes are durable files, so neither
+/// may sit on shared tmpfs scratch outside the profile home. Then the fragment is assembled and the written path
+/// printed.
+fn run_wrap(matches: &ArgMatches, args: &super::wrap::WrapArgs, argv: &[OsString]) -> Result<(), CliExit> {
+  let home = charliebot_home_or_exit()?;
+  refuse_wrap_tmpfs(matches, home.as_path())?;
+  print!("{}", super::wrap::run(args, argv)?);
+  flush_stdout()
+}
+
+/// The tmpfs refusal of `artifact wrap`: `fragment` and `output` are the wrap subcommand's two path arguments.
+fn refuse_wrap_tmpfs(matches: &ArgMatches, home: &Path) -> Result<(), CliExit> {
+  let (_, wrap) = matches.subcommand().expect("the artifact command parsed a subcommand");
+  for name in ["fragment", "output"] {
+    let arg = wrap.get_one::<String>(name).expect("artifact wrap parsed its paths");
+    let path = Path::new(arg);
+    if paths::tmpfs_outside(path, &[home]) {
+      return Err(CliExit::usage(format!("{} is under a tmpfs root outside the profile home", path.display())));
     }
   }
+  Ok(())
 }
 
 fn flush_stdout() -> Result<(), CliExit> {
@@ -159,6 +179,9 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   }
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let inputs = CheckInputs::from_process(host)?;
+  if charliebot_core::paths::tmpfs_outside(Path::new(&args.file), &[inputs.home.as_path()]) {
+    return Err(CliExit::usage(format!("artifact {} is under a tmpfs root outside the profile home", args.file)));
+  }
   close_renderer_after(check_with_host(args, &artifact, host, &inputs))
 }
 
@@ -566,6 +589,37 @@ mod tests {
       )),
       startup_stop: charliebot_services::StartupStop::default(),
     }
+  }
+
+  #[test]
+  fn test_wrap_refuses_a_tmpfs_fragment_or_output_outside_the_profile_home() {
+    let wrap_matches = |fragment: &str, output: &str| {
+      with_infer_long_args(ArtifactCli::command())
+        .try_get_matches_from([
+          OsString::from("charliebot artifact"),
+          OsString::from("wrap"),
+          OsString::from(fragment),
+          OsString::from("--genre"),
+          OsString::from("plan"),
+          OsString::from("--output"),
+          OsString::from(output),
+        ])
+        .unwrap()
+    };
+    let home = Path::new("/home/someone/.charliebot");
+    for (fragment, output) in [
+      ("/tmp/fragment.html", "/home/someone/.charliebot/page.html"),
+      ("/home/someone/.charliebot/fragment.html", "/tmp/page.html"),
+      ("/tmp/fragment.html", "/tmp/page.html"),
+    ] {
+      let exit = refuse_wrap_tmpfs(&wrap_matches(fragment, output), home).unwrap_err();
+      assert_eq!(exit.code, 2, "{fragment} {output}");
+      assert!(exit.body["error"].as_str().unwrap().contains("tmpfs"), "{exit:?}");
+    }
+    let allowed = wrap_matches("/tmp/charliebot-home/fragment.html", "/tmp/charliebot-home/page.html");
+    refuse_wrap_tmpfs(&allowed, Path::new("/tmp/charliebot-home")).unwrap();
+    let durable = wrap_matches("/home/someone/.charliebot/fragment.html", "/home/someone/.charliebot/page.html");
+    refuse_wrap_tmpfs(&durable, home).unwrap();
   }
 
   #[test]

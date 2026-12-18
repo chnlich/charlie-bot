@@ -3,18 +3,23 @@
 // web/templates/index.html in a headless Chrome (chat_page.fixture.js). Its status poll and its pending-triggers list
 // are served here, so the tray appears on the page's own schedule.
 //
-// Each case records the last row's top in every painted frame that shows the list. The first paint is the first such
-// frame. The stable screen is the last frame, taken once the tray has rendered, or once the status poll has answered
-// for a session with no trigger. The shift is the difference between the two tops.
+// Each case records the list in every painted frame that shows it: the rows' tops and bottoms, the list's top and
+// bottom, whether the list is at its bottom, and whether the tray is shown. The first paint is the first frame with
+// rows. The stable screen is the last frame, taken once the tray has rendered, or once the status poll has answered
+// for a session with no trigger. The shift is the difference between the last row's tops at the first paint and at the
+// stable screen.
 //
 // Cases, at each size in SIZES:
 //  - (a) the first-screen path: the bootstrap carries the trigger the status poll names. The shift must stay within
-//    SLACK_PX. This case must pass.
+//    SLACK_PX. This case guards the first screen.
 //  - no trigger anywhere: the shift must stay within SLACK_PX. This case guards the look of a session without triggers.
 //  - (b) the status-poll path: the bootstrap carries no trigger (an empty list, or no key) while the status poll names
-//    one, so the trigger appears after the paint. A known limit: no first-paint state can hold the row before the poll
-//    answers. The case is a node:test todo with its reason, so its measured shift is reported and it does not fail the
-//    run.
+//    one, so the tray appears after the paint with the list at its bottom. The shift must stay within SLACK_PX. Each
+//    case is measured MEASUREMENTS times per size, and the largest shift counts.
+//  - (c) the status-poll path with the reader scrolled up: the list is not at its bottom when the tray appears, so no
+//    row moves. Each row shown in both the frame before the tray and the frame that shows the tray must keep its top.
+//  - (d) the status-poll path with the reader at the top (scrollTop 0): the topmost row must stay whole inside the list
+//    in every frame that shows the tray. The tray sits above the list, so the rows move down with the list.
 //
 // The page's socket is not served here. The open's catch-up waits for the socket's replay, and the status poll waits
 // for the catch-up, so the test ends the replay after the first paint (as the socket does) and then runs the poll once
@@ -37,9 +42,9 @@ const SIZES = [
   {name: '411x830 touch', width: 411, height: 830, touch: true},
 ];
 const SLACK_PX = 2;
-// The reason the status-poll path is a todo. Its shifts are the measured ones the case prints.
-const STATUS_POLL_KNOWN_LIMIT = 'known limit: shift 50 px at 954x730 and 1920x955, 74 px at 411x830; the live session '
-  + 'that first showed the move still shows the defect; root cause unconfirmed.';
+// Each status-poll case is opened this many times per size; the largest shift counts.
+const MEASUREMENTS = 2;
+const SCROLL_UP_PX = 300;
 const ROW_COUNT = 12;
 const FRAMES_AFTER_TRAY = 5;
 const WAIT_MS = 30000;
@@ -59,8 +64,10 @@ function trigger(sessionId) {
 // `serverTriggers` is what the list and the status poll hold.
 function storeFor(name, bootstrapTriggers, serverTriggers) {
   const store = createChatStore(`tray-first-paint-${name}`);
+  // A row is identified by its message id, as the server's messages carry it: the rows' tops are compared by it.
   for (let i = 0; i < ROW_COUNT; i += 1) {
     acceptChatPost(store, {content: `Row ${i}: ${FILLER}`.repeat(2), request_id: `${name}-${i}`});
+    store.messages[store.messages.length - 1].id = `${name}-${i}`;
   }
   store.bootstrapTriggers = bootstrapTriggers;
   store.serverTriggers = serverTriggers;
@@ -76,6 +83,8 @@ const CASES = {
   statusOnlyAbsent: storeFor('status-only-absent', undefined, [trigger('tray-first-paint-status-only-absent')]),
 };
 const STORES = new Map(Object.values(CASES).map((store) => [store.sessionId, store]));
+const POLL_CASES = [['an empty bootstrap list', CASES.statusOnlyEmpty],
+  ['no bootstrap key', CASES.statusOnlyAbsent]];
 
 // The status row the poll answers for a session, in the shape the sidebar reads.
 function statusRow(store) {
@@ -121,8 +130,8 @@ function answer(req, res) {
   res.end();
 }
 
-// Installed before the page's scripts run. Samples each frame that shows the list, with the rows' tops and whether
-// the tray is shown, until the test stops it.
+// Installed before the page's scripts run. Samples each frame that shows the list, with the rows' tops, whether the
+// list is at its bottom and whether the tray is shown, until the test stops it.
 function recordFirstPaint() {
   window.paintFrames = [];
   window.paintSamplingStopped = false;
@@ -132,10 +141,16 @@ function recordFirstPaint() {
     if (messages !== null && document.getElementById('input-area') !== null) {
       const rows = Array.from(messages.querySelectorAll('[data-message-role]'))
         .filter((el) => el.getClientRects().length > 0)
-        .map((el) => ({id: el.getAttribute('data-message-id'), top: el.getBoundingClientRect().top}));
+        .map((el) => {
+          const box = el.getBoundingClientRect();
+          return {id: el.getAttribute('data-message-id'), top: box.top, bottom: box.bottom};
+        });
       const tray = document.getElementById('pending-triggers-tray');
       const trayShown = tray !== null && !tray.classList.contains('hidden') && tray.childElementCount > 0;
-      window.paintFrames.push({rows, trayShown});
+      const atBottom = messages.scrollTop + messages.clientHeight >= messages.scrollHeight - 1;
+      const listBox = messages.getBoundingClientRect();
+      window.paintFrames.push({rows, trayShown, atBottom, scrollTop: messages.scrollTop,
+        listTop: listBox.top, listBottom: listBox.bottom});
     }
     if (!window.paintSamplingStopped) afterPaint(frame);
   };
@@ -164,8 +179,10 @@ after(async () => {
   if (profileDir !== null) fs.rmSync(profileDir, {recursive: true, force: true});
 });
 
-// Opens the store's chat page at one size, samples it until the stable screen, and returns the frames.
-async function openFirstPaint(store, size) {
+// Opens the store's chat page at one size, samples it until the stable screen, and returns the frames. With
+// `scrolledUp`, the reader scrolls the list away from its bottom before the status poll names the trigger; with
+// `atTop`, the reader scrolls the list to its top instead.
+async function openFirstPaint(store, size, {scrolledUp = false, atTop = false} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -177,11 +194,19 @@ async function openFirstPaint(store, size) {
       {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.touch});
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: size.touch, maxTouchPoints: size.touch ? 5 : 1});
     await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${recordFirstPaint.toString()})();`});
+    store.statusAnswers = 0;
     await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(store.sessionId)}`});
     await until(() => page.evaluate('window.paintFrames.some((f) => f.rows.length > 0)'),
       'the first row to paint', WAIT_MS);
     await page.evaluate("document.dispatchEvent(new CustomEvent('charliebot:client-socket-catchup',"
       + ` {detail: {eventTotal: ${store.messages.length}}}))`);
+    if (scrolledUp || atTop) {
+      const target = atTop ? '0' : `list.scrollHeight - list.clientHeight - ${SCROLL_UP_PX}`;
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+      await page.evaluate("(() => { const list = document.getElementById('messages');"
+        + ` list.scrollTop = ${target}; })()`);
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+    }
     await page.evaluate('globalThis.pollSessionStatus()');
     await until(() => store.statusAnswers >= 1, 'the status poll to answer', WAIT_MS);
     if (store.serverTriggers.length > 0) {
@@ -197,6 +222,13 @@ async function openFirstPaint(store, size) {
   }
 }
 
+// The frame before the tray shows: the list as the tray found it.
+function referenceFrame(frames) {
+  const trayFrame = frames.findIndex((f) => f.trayShown);
+  assert.ok(trayFrame > 0, 'the tray showed after a frame of the list');
+  return frames[trayFrame - 1];
+}
+
 // The last row's top in the first paint and at the stable screen. The row is the list's last row at the stable screen.
 function lastRowShift(frames) {
   const first = frames.find((f) => f.rows.length > 0);
@@ -208,6 +240,31 @@ function lastRowShift(frames) {
   const stableTop = stableRow ? stableRow.top : null;
   return {firstTop, stableTop, shift: firstTop === null ? null : Math.abs(firstTop - stableTop),
     trayFrame: frames.findIndex((f) => f.trayShown), frames: frames.length};
+}
+
+// The largest move of any row shown in both the reference frame and the frame, and the rows compared.
+function largestRowMove(reference, frame) {
+  const tops = new Map(frame.rows.map((r) => [r.id, r.top]));
+  let moved = 0;
+  let compared = 0;
+  for (const row of reference.rows) {
+    if (!tops.has(row.id)) continue;
+    compared += 1;
+    moved = Math.max(moved, Math.abs(row.top - tops.get(row.id)));
+  }
+  return {moved, compared};
+}
+
+// The rows that move when the tray appears: the frame that first shows the tray against the frame before it.
+function rowsMovedWhileTrayShows(frames) {
+  const trayFrame = frames.findIndex((f) => f.trayShown);
+  const reference = referenceFrame(frames);
+  const atTray = largestRowMove(reference, frames[trayFrame]);
+  const atStable = largestRowMove(reference, frames[frames.length - 1]);
+  return {moved: atTray.moved, compared: atTray.compared, movedByStable: atStable.moved,
+    referenceAtBottom: reference.atBottom, scrollTopBefore: reference.scrollTop,
+    scrollTopAtTray: frames[trayFrame].scrollTop, scrollTopStable: frames[frames.length - 1].scrollTop,
+    trayFrame, frames: frames.length};
 }
 
 function reportLine(name, size, result) {
@@ -233,16 +290,59 @@ for (const size of SIZES) {
     assert.ok(result.shift <= SLACK_PX, `the last row moved more than ${SLACK_PX} px: ${result.shift} px`);
   });
 
-  for (const [name, store] of [['an empty bootstrap list', CASES.statusOnlyEmpty],
-    ['no bootstrap key', CASES.statusOnlyAbsent]]) {
+  for (const [name, store] of POLL_CASES) {
     test(`status-poll path: a first paint with ${name} and a trigger the status poll names keeps its last row in place `
       + `(${size.name})`,
-      {todo: STATUS_POLL_KNOWN_LIMIT},
       async (t) => {
-        const result = lastRowShift(await openFirstPaint(store, size));
-        t.diagnostic(reportLine(`status-only trigger (${name})`, size, result));
-        assert.notEqual(result.firstTop, null, 'the last row is in the first paint');
-        assert.ok(result.shift <= SLACK_PX, `the last row moved more than ${SLACK_PX} px: ${result.shift} px`);
+        const shifts = [];
+        for (let run = 1; run <= MEASUREMENTS; run += 1) {
+          const frames = await openFirstPaint(store, size);
+          const result = lastRowShift(frames);
+          t.diagnostic(reportLine(`status-only trigger (${name}), measurement ${run}`, size, result));
+          assert.notEqual(result.firstTop, null, 'the last row is in the first paint');
+          assert.equal(referenceFrame(frames).atBottom, true, 'the list was at its bottom when the tray appeared');
+          shifts.push(result.shift);
+        }
+        const largest = Math.max(...shifts);
+        t.diagnostic(`status-only trigger (${name}) at ${size.name}: largest of ${MEASUREMENTS} shifts `
+          + `${largest.toFixed(1)} px`);
+        assert.ok(largest <= SLACK_PX, `the last row moved more than ${SLACK_PX} px: ${largest} px`);
       });
   }
+
+  test(`status-poll path with the reader scrolled up: no row moves when the tray appears (${size.name})`,
+    async (t) => {
+      const moves = [];
+      for (let run = 1; run <= MEASUREMENTS; run += 1) {
+        const result = rowsMovedWhileTrayShows(await openFirstPaint(CASES.statusOnlyEmpty, size, {scrolledUp: true}));
+        t.diagnostic(`reader scrolled up at ${size.name}, measurement ${run}: ${result.compared} rows shown in both `
+          + 'the frame before the tray and the tray frame; largest move at the tray frame '
+          + `${result.moved.toFixed(1)} px, over the whole run ${result.movedByStable.toFixed(1)} px; `
+          + `scrollTop ${result.scrollTopBefore} before, `
+          + `${result.scrollTopAtTray} at the tray frame, ${result.scrollTopStable} at the stable screen `
+          + `(${result.frames} frames, tray shown from frame ${result.trayFrame})`);
+        assert.equal(result.referenceAtBottom, false, 'the list was scrolled up when the tray appeared');
+        assert.ok(result.compared > 0, 'some rows show in both frames');
+        moves.push(result.moved);
+      }
+      const largest = Math.max(...moves);
+      assert.equal(largest, 0, `a row moved ${largest} px while the reader was scrolled up`);
+    });
+
+  test(`status-poll path with the reader at the top: the topmost row stays whole in view when the tray appears `
+    + `(${size.name})`,
+    async (t) => {
+      const frames = await openFirstPaint(CASES.statusOnlyEmpty, size, {atTop: true});
+      const reference = referenceFrame(frames);
+      const top = reference.rows[0];
+      t.diagnostic(`reader at the top at ${size.name}: scrollTop ${reference.scrollTop} before the tray, topmost row `
+        + `${top.top}-${top.bottom} in the list ${reference.listTop}-${reference.listBottom}`);
+      assert.equal(reference.scrollTop, 0, 'the list was at its top when the tray appeared');
+      assert.equal(reference.atBottom, false, 'the list was not at its bottom');
+      for (const frame of frames.filter((f) => f.trayShown)) {
+        const row = frame.rows[0];
+        assert.ok(row.top >= frame.listTop && row.bottom <= frame.listBottom,
+          `the topmost row lies at ${row.top}-${row.bottom}, outside the list ${frame.listTop}-${frame.listBottom}`);
+      }
+    });
 }

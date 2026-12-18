@@ -30,10 +30,13 @@
   // The slot's reservation before the module runs: a shown slot holds the
   // collapsed card's height (styles.css, .tray-reserved), and the module's
   // renderTray ends the reservation with its first draw.
+  // The reservation's height moves the list's rows like a draw does, so it goes through keepRowsWhileTrayChanges too.
   function setTrayReserved(reserved) {
     const tray = document.getElementById('pending-triggers-tray');
-    tray.classList.toggle('tray-reserved', reserved);
-    tray.classList.toggle('hidden', !reserved);
+    Chat.keepRowsWhileTrayChanges(() => {
+      tray.classList.toggle('tray-reserved', reserved);
+      tray.classList.toggle('hidden', !reserved);
+    });
   }
 
   // A failed download drops the memo, so the next nonzero count or bell click

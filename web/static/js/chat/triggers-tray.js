@@ -2,7 +2,7 @@
 // Pending triggers tray (chat column)
 // ---------------------------------------------------------------------------
 // The chat column's view of the session's pending delayed triggers: one
-// collapsible tray between the thinking indicator and the input area. It
+// collapsible tray above the message list, below the view toggle. It
 // lists the schedule_trigger records that
 // GET /api/sessions/{id}/pending-triggers returns (pending only, fire_at
 // ascending). Each row's inline two-step cancel posts to
@@ -172,16 +172,24 @@
   // The loader reserves the slot's height for a first screen's trigger until the
   // first draw. A path that draws nothing ends the reservation here, and the slot
   // is hidden again when it holds no tray.
+  // Every change of the tray's height goes through scroll.js keepRowsWhileTrayChanges, so the list's rows keep their
+  // place while the tray shows, hides or resizes above the list; a reader at the top sees the first row whole instead.
   function endReservation() {
     const tray = trayElement();
     if (!tray) return;
-    tray.classList.remove('tray-reserved');
-    if (!tray.childElementCount) tray.classList.add('hidden');
+    Chat.keepRowsWhileTrayChanges(() => {
+      tray.classList.remove('tray-reserved');
+      if (!tray.childElementCount) tray.classList.add('hidden');
+    });
   }
 
   function renderTray() {
     const tray = trayElement();
     if (!tray) return;
+    Chat.keepRowsWhileTrayChanges(() => paintTray(tray));
+  }
+
+  function paintTray(tray) {
     tray.classList.remove('tray-reserved');
     if (pageIsOffline()) {
       tray.classList.remove('hidden');

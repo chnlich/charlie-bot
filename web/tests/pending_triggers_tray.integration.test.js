@@ -38,9 +38,17 @@ function trigger(id, fireIso, message, targets = []) {
   };
 }
 
+// The tray's rendered height when shown. scroll.js keepRowsWhileTrayChanges reads the tray's height and the
+// list's scrollTop around each change, so the rig gives both.
+const TRAY_HEIGHT_PX = 50;
+
 function buildTrayContext({elements = new Map(), initialTriggers = null, windowListeners = null} = {}) {
   const tray = createElement({id: 'pending-triggers-tray', className: 'hidden'});
+  tray.getBoundingClientRect = () => ({height: tray.classList.contains('hidden') ? 0 : TRAY_HEIGHT_PX});
   elements.set('pending-triggers-tray', tray);
+  const list = createElement({id: 'messages'});
+  list.scrollTop = 0;
+  elements.set('messages', list);
   const {context} = baseSessionContext({elements});
   // The tray is the first module to listen for offline and online (index.html loads it before status-panel.js and
   // session-view.js), so the first registration of each event is the tray's.
@@ -500,13 +508,13 @@ test('updateRelativeTimes refreshes the tray spans through the existing sweep', 
   assert.equal(rel.textContent, '(in 3h 52m)');
 });
 
-test('the tray node sits between the thinking indicator and the input area', () => {
+test('the tray node sits between the view toggle and the message list', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'templates', 'index.html'), 'utf8');
-  const thinking = html.indexOf('id="thinking"');
+  const toggle = html.indexOf('id="chat-view-toggle"');
   const tray = html.indexOf('id="pending-triggers-tray"');
-  const input = html.indexOf('id="input-area"');
-  assert.ok(thinking > -1 && tray > thinking && input > tray,
-      `tray must sit between #thinking (${thinking}) and #input-area (${input}); got ${tray}`);
+  const list = html.indexOf('id="messages"');
+  assert.ok(toggle > -1 && tray > toggle && list > tray,
+      `tray must sit between #chat-view-toggle (${toggle}) and #messages (${list}); got ${tray}`);
 });
 
 test('offline, the tray shows the offline label and sends no trigger request; back online it reloads', async () => {

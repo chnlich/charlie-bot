@@ -54,6 +54,27 @@ function restoreBottomPin(container, wasAtBottom, forceScroll) {
   }
 }
 
+// Runs `change`, which shows, hides or resizes the pending-triggers tray above the message list. The list's top moves
+// with the tray, so an unchanged scrollTop would move every row on screen: the scrollTop moves by the height the tray
+// gained or lost, and the rows keep their place. A reader at the bottom stays at the bottom, and a reader scrolled up
+// keeps the rows they read. The exception is a reader at the top with the first row already whole in view: the rows
+// move down with the list, because a scrollTop moved back up would push the first row under the list's top edge. The
+// state is read before the change: a viewport that grows when the tray hides is clamped by the browser during the
+// change, and the clamp must not count as a move.
+function keepRowsWhileTrayChanges(change) {
+  const list = document.getElementById('messages');
+  const tray = document.getElementById('pending-triggers-tray');
+  const top = list.scrollTop;
+  const atBottom = top + list.clientHeight >= list.scrollHeight - 1;
+  const firstRow = list.querySelector('[data-message-id]');
+  const firstRowInView = firstRow !== null
+    && firstRow.getBoundingClientRect().top >= list.getBoundingClientRect().top;
+  const heightBefore = tray.getBoundingClientRect().height;
+  change();
+  const heightAfter = tray.getBoundingClientRect().height;
+  if (heightAfter === heightBefore || (firstRowInView && !atBottom)) return;
+  list.scrollTop = top + heightAfter - heightBefore;
+}
 
 // Hide the button when user scrolls back to bottom
 document.addEventListener('DOMContentLoaded', () => {
@@ -75,6 +96,7 @@ Chat.wire({
   restoreBottomPin,
 }, {
   hideScrollToBottom,
+  keepRowsWhileTrayChanges,
 });
 
 })();

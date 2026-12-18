@@ -19,6 +19,7 @@ function loadPage({offline = false} = {}) {
   const downloadCalls = [];
   const styleCalls = [];
   const replayed = [];
+  const rowHolds = [];
   const errors = [];
   let resolveLoad = null;
   let rejectLoad = null;
@@ -54,6 +55,12 @@ function loadPage({offline = false} = {}) {
       Object.assign(this, globals);
       Object.assign(context, globals);
     },
+    // scroll.js's helper holds the list's rows while the slot changes height. This rig runs the change and counts
+    // the holds, so a test can see that each reservation change went through the helper.
+    keepRowsWhileTrayChanges(change) {
+      rowHolds.push(true);
+      change();
+    },
   };
   context.globalThis = context;
   vm.createContext(context);
@@ -71,7 +78,7 @@ function loadPage({offline = false} = {}) {
     context.Chat.expandPendingTriggersTray = context.expandPendingTriggersTray;
   };
   return {
-    context, downloadCalls, styleCalls, replayed, errors, land, slot,
+    context, downloadCalls, styleCalls, replayed, rowHolds, errors, land, slot,
     resolveLoad: () => resolveLoad(),
     rejectLoad: (error) => rejectLoad(error),
   };
@@ -175,6 +182,9 @@ test('a first screen with triggers holds the slot until a zero count or a failed
   await flush();
   assert.ok(rig.slot.classes.has('hidden') && !rig.slot.classes.has('tray-reserved'));
   assert.match(rig.errors[0], /did not load/);
+  // Five reservation changes above (open without triggers, open with, zero count, open with, failed download);
+  // each one holds the list's rows.
+  assert.equal(rig.rowHolds.length, 5, 'every reservation change goes through the rows hold');
 });
 
 test('a switched-to session with triggers starts its download without a status handoff', async () => {

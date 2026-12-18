@@ -1878,6 +1878,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            charlie_code events.",
   },
   OwnerRow {
+    name: "server.port",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::update_server_port`; the config module owns this key's YAML update.",
+  },
+  OwnerRow {
     name: "/proc",
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::PROC_ROOT`, or `list_process_dirs` to list its pid directories.",

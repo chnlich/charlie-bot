@@ -589,7 +589,11 @@ async fn a_moved_head_review_queued_after_the_old_review_wakes_reads_the_head_wh
   fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
   let old = first_review(&fixture, "reviewer-a").await;
   fixture.park_trigger();
-  fixture.adapter().after_review_run(&fixture.meta, &old, "success", None, Vec::new(), false).await.unwrap();
+  fixture
+    .adapter()
+    .after_review_run(&fixture.meta, &old, "success", None, Vec::new(), false, EndSource::Observed)
+    .await
+    .unwrap();
   assert!(fixture.reviews_reading(&moved_head()).is_empty(), "the pending trigger holds the follow-up: no review yet");
 
   fixture.fire_trigger();
@@ -601,7 +605,11 @@ async fn a_moved_head_review_queued_after_the_old_review_wakes_reads_the_head_wh
   );
   fixture.register(wake.clone()).await;
   fixture.finish_review(&wake.id, "success", FOLLOW_UP).await;
-  fixture.adapter().after_review_run(&fixture.meta, &wake, "success", None, Vec::new(), false).await.unwrap();
+  fixture
+    .adapter()
+    .after_review_run(&fixture.meta, &wake, "success", None, Vec::new(), false, EndSource::Observed)
+    .await
+    .unwrap();
 
   let queued = fixture.reviews_reading(&moved_head());
   assert_eq!(queued.len(), 1, "the wake's end queues exactly one review of the moved head");

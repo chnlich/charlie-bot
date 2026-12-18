@@ -1,12 +1,12 @@
 //! The `--file` check of the session-scoped commands (`web reply`, `web status set`, `session send`): the file must be
 //! a fresh, session-local input, not a stale scratch file.
 //!
-//! Two rules apply when they can:
+//! Two rules apply:
 //!
-//! - containment: when the bounding session's directory exists on disk, the resolved path lies inside it, so the file
-//!   is one that session's own runs could have written. Inside a run the bound session is the verified caller's own —
-//!   a `web reply --session` may name another session, but the file still comes from this run's session; without a
-//!   run token the bound session is the one the command names;
+//! - containment: the bounding session's directory exists on disk and the resolved path lies inside it, so the file is
+//!   one that session's own runs could have written. Inside a run the bound session is the verified caller's own — a
+//!   `web reply --session` may name another session, but the file still comes from this run's session; without a run
+//!   token the bound session is the one the command names;
 //! - freshness: when `CHARLIEBOT_RUN_TOKEN` verifies, the file's mtime is not before the run's `started_at`, so a file
 //!   an earlier run left behind is refused. A run token that does not verify is an error: an unidentified caller is
 //!   never let through.
@@ -37,14 +37,18 @@ pub fn check(file: &str, session_id: &str, home: &Path) -> Result<PathBuf, Strin
   };
   let bound = caller.as_ref().map_or(session_id, |caller| caller.claims.session_id.as_str());
   let session_dir = sessions_dir_in(home).join(bound);
-  if session_dir.is_dir() {
-    let dir = paths::realpath(&session_dir);
-    if !resolved.starts_with(&dir) {
-      return Err(format!(
-        "{file} is outside the session directory {}: --file takes a file inside the session's own directory",
-        dir.display()
-      ));
-    }
+  if !session_dir.is_dir() {
+    return Err(format!(
+      "the session directory {} does not exist: --file requires an existing session directory",
+      session_dir.display()
+    ));
+  }
+  let dir = paths::realpath(&session_dir);
+  if !resolved.starts_with(&dir) {
+    return Err(format!(
+      "{file} is outside the session directory {}: --file takes a file inside the session's own directory",
+      dir.display()
+    ));
   }
   let Some(caller) = caller else {
     return Ok(resolved);
@@ -173,12 +177,13 @@ mod tests {
   }
 
   #[test]
-  fn a_missing_session_directory_does_not_bound_the_file() {
+  fn a_missing_session_directory_is_refused() {
     let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
     let _env = TokenEnv::set(None);
     let anywhere = home.path().join("elsewhere.txt");
     std::fs::write(&anywhere, "text").unwrap();
-    assert!(check(anywhere.to_str().unwrap(), "no-such-session", home.path()).is_ok());
+    let error = check(anywhere.to_str().unwrap(), "no-such-session", home.path()).unwrap_err();
+    assert!(error.contains("session directory"), "{error}");
   }
 
   #[test]

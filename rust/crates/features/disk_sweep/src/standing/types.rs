@@ -4,21 +4,24 @@
 
 use std::path::PathBuf;
 
+use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use chrono::{DateTime, Utc};
 
 use super::kept::Kept;
 use crate::config::ClassName;
 
 /// What a selection reads besides the config: the time the age lines are measured at, the uid whose `tmp` entries it
-/// admits, the profile home, and the host's services. The guards read the home's sessions, pending triggers, host
-/// config and cron files, and the services' systemd units and crontabs. The caller passes the real values; a test
-/// passes its own.
+/// admits, the profile home, the host's services, and the hook that removes a session path. The guards read the home's
+/// sessions, pending triggers, host config and cron files, and the services' systemd units and crontabs. The caller
+/// passes the real values; a test passes its own. A selection that enables `run_files` fails while `session_remove` is
+/// `None`.
 #[derive(Clone, Debug)]
 pub struct Inputs {
   pub now: DateTime<Utc>,
   pub uid: u32,
   pub home: PathBuf,
   pub services: HostServices,
+  pub session_remove: Option<SessionPathRemovalFn>,
 }
 
 /// The places of the host's services that the reference guard reads: the user's home, the system's configuration
@@ -34,6 +37,16 @@ pub struct HostServices {
   pub crontab_command: String,
 }
 
+/// The age a class's candidates must cross before a selection names them. `Unchanged` is the idle age in hours: the
+/// candidate's newest entry is older than it. `Closed` is the age in days since the candidate's session closed. `None`
+/// marks a class with no age line, whose candidates are judged by its guards alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgeLine {
+  None,
+  Unchanged { hours: u64 },
+  Closed { days: u64 },
+}
+
 /// A path that a class admits and whose guards, age line and proof keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -44,15 +57,18 @@ pub struct Candidate {
   pub bytes: u64,
   /// The class root the entry was admitted under, resolved. The delete stage rechecks the entry against it.
   pub root: PathBuf,
+  /// The uv cache an unlinked file of the cache lies under. The delete stage removes the file only while it holds that
+  /// cache's lock exclusively, without waiting, and the file still has one link. `None` for every other entry.
+  pub uv_cache: Option<PathBuf>,
 }
 
 /// The selection of one class that ran: its candidates in path order, and the paths its guards kept in path order.
 /// `in_use` holds the candidates that a live process holds, which only a list run moves out of `candidates`; the delete
-/// stage checks the same paths itself. `unchanged_hours` is `None` for a class with no age line.
+/// stage checks the same paths itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassSelection {
   pub class: ClassName,
-  pub unchanged_hours: Option<u64>,
+  pub age: AgeLine,
   pub candidates: Vec<Candidate>,
   pub in_use: Vec<Candidate>,
   pub kept: Vec<Kept>,

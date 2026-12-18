@@ -59,6 +59,15 @@ pub enum ClassName {
   /// Linked worktrees of finished tasks. Its selection reads run records, not a root's children, so it takes no `roots`
   /// and no `unchanged_hours`.
   TaskWorktrees,
+  /// The run files of closed and archived sessions, aged from the close. Its paths are the session store's, so it takes
+  /// no `roots`; its deletions go through the session-path remover.
+  RunFiles,
+  /// The transcripts of sessions that closed their task, which a resume id names: deleted once unchanged for `days`.
+  /// Its transcripts lie outside session storage, so its deletions go through the sweep's own removal, with the in-use
+  /// check.
+  ClosedTranscripts,
+  /// The rebuildable files of workspace repos, the uv cache and the headless Chrome cache, aged by their idle time.
+  Rebuildable,
 }
 
 impl ClassName {
@@ -73,13 +82,31 @@ impl ClassName {
       Self::Transcripts => "transcripts",
       Self::ImproveEvidence => "improve_evidence",
       Self::TaskWorktrees => "task_worktrees",
+      Self::RunFiles => "run_files",
+      Self::ClosedTranscripts => "closed_transcripts",
+      Self::Rebuildable => "rebuildable",
     }
+  }
+
+  /// The age in days a class uses when its config sets no `days`. Only the classes that age by `days` have one.
+  pub fn default_days(self) -> Option<u64> {
+    match self {
+      Self::RunFiles => Some(30),
+      Self::ClosedTranscripts => Some(14),
+      Self::Rebuildable => Some(7),
+      _ => None,
+    }
+  }
+
+  /// Whether the class deletes through the session-path remover, which no package registers until the session runtime
+  /// does. The selection refuses such a class while the remover is absent. Only `run_files` deletes session storage.
+  pub fn uses_session_remover(self) -> bool {
+    matches!(self, Self::RunFiles)
   }
 }
 
 /// One class's entry under `classes:`. Each class reads its own keys: `standing::keys` fails the run when a class
-/// lacks a key it reads or sets a key it does not read. A standing class reads `roots` and `unchanged_hours`;
-/// `task_worktrees` reads neither.
+/// lacks a key it reads or sets a key it does not read.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassConfig {
@@ -91,9 +118,19 @@ pub struct ClassConfig {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub roots: Option<Vec<PathBuf>>,
   /// A child is selected once no entry in its tree has changed for longer than this many hours. Every class but
-  /// `pkg_caches` and `task_worktrees` reads it; neither has an age line.
+  /// `pkg_caches`, `task_worktrees` and the three aged by `days` reads it; the aged classes have no `unchanged_hours`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub unchanged_hours: Option<u64>,
+  /// The age in days: `run_files` counts it from the close, `closed_transcripts` and `rebuildable` from the last change.
+  /// Unset, the class's default applies (see [`ClassName::default_days`]).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub days: Option<u64>,
+  /// `rebuildable`: the uv cache directory whose files no environment links are selected.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub uv_cache: Option<PathBuf>,
+  /// `rebuildable`: the headless Chrome cache directory whose profile directories are selected.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub chrome_cache: Option<PathBuf>,
   /// `scripts_rebuildable`: the proofs a directory may pass, one per marker.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub markers: Option<Vec<Marker>>,

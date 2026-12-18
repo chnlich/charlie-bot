@@ -39,6 +39,7 @@ pub mod runtime_services;
 pub mod sequence;
 pub mod service_names;
 pub mod service_task;
+pub mod session_path_removal;
 pub mod sidebar;
 mod startup_stop;
 pub mod startup_timing;

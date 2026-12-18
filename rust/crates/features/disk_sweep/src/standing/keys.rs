@@ -8,29 +8,44 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::{ClassConfig, ClassName, Marker};
 
-/// The keys a class reads: its roots (every class but `task_worktrees`, which reads its run records), the age line
-/// (every class but `pkg_caches` and `task_worktrees`), the markers (`scripts_rebuildable`), and the keep count
-/// with the releases root (`release_logs`).
+/// The keys a class reads: its roots (every class but `task_worktrees` and `run_files`), the age line in hours (the
+/// classes that age by `unchanged_hours`), the age in days (the classes that age by `days`), the markers
+/// (`scripts_rebuildable`), the keep count with the releases root (`release_logs`), and the two cache paths
+/// (`rebuildable`).
 struct Reads {
   roots: bool,
   unchanged_hours: bool,
+  days: bool,
   markers: bool,
   release: bool,
+  caches: bool,
 }
 
 impl Reads {
   fn of(class: ClassName) -> Self {
-    let (roots, unchanged_hours, markers, release) = match class {
+    let none = Self {
+      roots: false,
+      unchanged_hours: false,
+      days: false,
+      markers: false,
+      release: false,
+      caches: false,
+    };
+    match class {
       ClassName::Tmp
       | ClassName::ScriptsDirs
       | ClassName::Transcripts
-      | ClassName::ImproveEvidence => (true, true, false, false),
-      ClassName::ScriptsRebuildable => (true, true, true, false),
-      ClassName::PkgCaches => (true, false, false, false),
-      ClassName::ReleaseLogs => (true, true, false, true),
-      ClassName::TaskWorktrees => (false, false, false, false),
-    };
-    Self { roots, unchanged_hours, markers, release }
+      | ClassName::ImproveEvidence => Self { roots: true, unchanged_hours: true, ..none },
+      ClassName::ScriptsRebuildable => {
+        Self { roots: true, unchanged_hours: true, markers: true, ..none }
+      }
+      ClassName::PkgCaches => Self { roots: true, ..none },
+      ClassName::ReleaseLogs => Self { roots: true, unchanged_hours: true, release: true, ..none },
+      ClassName::TaskWorktrees => none,
+      ClassName::RunFiles => Self { days: true, ..none },
+      ClassName::ClosedTranscripts => Self { roots: true, days: true, ..none },
+      ClassName::Rebuildable => Self { roots: true, days: true, caches: true, ..none },
+    }
   }
 }
 
@@ -40,9 +55,12 @@ pub(super) fn reject_unread(class: ClassName, settings: &ClassConfig) -> Result<
   let unread = [
     ("roots", settings.roots.is_some() && !reads.roots),
     ("unchanged_hours", settings.unchanged_hours.is_some() && !reads.unchanged_hours),
+    ("days", settings.days.is_some() && !reads.days),
     ("markers", settings.markers.is_some() && !reads.markers),
     ("keep_newest", settings.keep_newest.is_some() && !reads.release),
     ("releases_dir", settings.releases_dir.is_some() && !reads.release),
+    ("uv_cache", settings.uv_cache.is_some() && !reads.caches),
+    ("chrome_cache", settings.chrome_cache.is_some() && !reads.caches),
   ];
   match unread.iter().find(|(_, is_unread)| *is_unread) {
     Some((key, _)) => {
@@ -56,7 +74,9 @@ pub(super) fn reject_unread(class: ClassName, settings: &ClassConfig) -> Result<
 /// scans any path, so a missing key stops the run before the scan.
 pub(super) fn check_required(class: ClassName, settings: &ClassConfig) -> Result<()> {
   let reads = Reads::of(class);
-  roots(class, settings)?;
+  if reads.roots {
+    roots(class, settings)?;
+  }
   if reads.unchanged_hours {
     unchanged_hours(class, settings)?;
   }
@@ -66,6 +86,10 @@ pub(super) fn check_required(class: ClassName, settings: &ClassConfig) -> Result
   if reads.release {
     keep_newest(class, settings)?;
     releases_dir(class, settings)?;
+  }
+  if reads.caches {
+    uv_cache(class, settings)?;
+    chrome_cache(class, settings)?;
   }
   Ok(())
 }
@@ -78,6 +102,29 @@ pub(super) fn roots(class: ClassName, settings: &ClassConfig) -> Result<&[PathBu
 /// The age line in hours.
 pub(super) fn unchanged_hours(class: ClassName, settings: &ClassConfig) -> Result<u64> {
   settings.unchanged_hours.with_context(|| missing(class, "unchanged_hours"))
+}
+
+/// The idle age in hours that a class's candidates must exceed: the line in `unchanged_hours`, or, for a class that ages
+/// by `days`, its days in hours.
+pub(super) fn idle_hours(class: ClassName, settings: &ClassConfig) -> Result<u64> {
+  match class {
+    ClassName::ClosedTranscripts | ClassName::Rebuildable => {
+      let days = days(class, settings)?;
+      days
+        .checked_mul(24)
+        .with_context(|| format!("disk_sweep.classes.{}.days {days} is too large", class.as_str()))
+    }
+    _ => unchanged_hours(class, settings),
+  }
+}
+
+/// The age in days of a class that ages by `days`: the config's value, or the class's default when the config sets
+/// none.
+pub(super) fn days(class: ClassName, settings: &ClassConfig) -> Result<u64> {
+  settings
+    .days
+    .or(class.default_days())
+    .with_context(|| format!("disk_sweep.classes.{} has no default age in days", class.as_str()))
 }
 
 /// The markers `scripts_rebuildable` reads.
@@ -93,6 +140,16 @@ pub(super) fn keep_newest(class: ClassName, settings: &ClassConfig) -> Result<us
 /// The release root that `release_logs` reads its `current` and rollback releases from.
 pub(super) fn releases_dir(class: ClassName, settings: &ClassConfig) -> Result<&Path> {
   settings.releases_dir.as_deref().with_context(|| missing(class, "releases_dir"))
+}
+
+/// The uv cache directory that `rebuildable` selects its unlinked files from.
+pub(super) fn uv_cache(class: ClassName, settings: &ClassConfig) -> Result<&Path> {
+  settings.uv_cache.as_deref().with_context(|| missing(class, "uv_cache"))
+}
+
+/// The headless Chrome cache directory that `rebuildable` selects its profile directories from.
+pub(super) fn chrome_cache(class: ClassName, settings: &ClassConfig) -> Result<&Path> {
+  settings.chrome_cache.as_deref().with_context(|| missing(class, "chrome_cache"))
 }
 
 fn missing(class: ClassName, key: &str) -> String {

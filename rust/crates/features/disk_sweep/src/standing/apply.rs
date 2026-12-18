@@ -1,8 +1,10 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
 //! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
 //! the run stops at the deadline, rechecks each path, and removes it. A process-held path, a path with a socket or
-//! named pipe, and a path that changed after the scan are kept. A failed delete is recorded and the run goes on. A
-//! failed guard read stops the run at that path, and the paths after it are not run.
+//! named pipe, and a path that changed after the scan are kept. An unlinked uv cache file is removed only under the
+//! cache's lock, which is never waited for: a held lock keeps the file, and a file linked since the scan is kept. A
+//! failed delete is recorded and the run goes on. A failed guard read stops the run at that path, and the paths after
+//! it are not run.
 
 use std::fs;
 use std::fs::Metadata;
@@ -13,22 +15,27 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
+use charliebot_services::session_path_removal::SessionPathRemovalFn;
+
 use super::age::TreeScan;
 use super::deadline::Deadline;
 use super::priority::{self, Planned};
 use super::records::{PathOutcome, PathResult};
+use super::types::AgeLine;
+use super::uv_lock::{self, Admit};
 use super::{ClassSelection, age, guards};
 use crate::freed::Ledger;
 use crate::process::{self, UnreadableProcesses};
 use crate::realpath_memo::RealpathMemo;
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
-/// process table, and the run deadline.
+/// process table, the run deadline, and the hook that removes a `run_files` path.
 pub struct ApplyContext<'a> {
   pub now: DateTime<Utc>,
   pub protected: &'a [PathBuf],
   pub proc_root: &'a Path,
   pub deadline: &'a Deadline,
+  pub session_remove: Option<SessionPathRemovalFn>,
 }
 
 /// The result of the delete stage: one outcome per selected path, the process ids that could not be read, and the
@@ -114,15 +121,33 @@ fn remove(
   if scan.has_fifo {
     return Ok((PathResult::Kept("fifo".to_string()), 0));
   }
-  // A class with no age line (`pkg_caches`) has no age to recheck; its process and IPC checks still run.
-  if item
-    .unchanged_hours
-    .is_some_and(|hours| !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos))
+  // A `Closed` line has no recheck here: a session's close time is read once per selection, not per path. A class with
+  // no age line (`pkg_caches`) has no age to recheck. The process and IPC checks above run for every class.
+  if let AgeLine::Unchanged { hours } = item.age
+    && !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos)
   {
     return Ok((PathResult::Kept("changed".to_string()), 0));
   }
-  let removed =
-    delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path));
+  // The uv cache lock is held from the link recheck through the delete, so no uv process links the file in between.
+  let _uv_hold = match &item.candidate.uv_cache {
+    None => None,
+    Some(cache) => match uv_lock::admit(cache, path)? {
+      Admit::Admitted(hold) => Some(hold),
+      Admit::LockHeld => return Ok((PathResult::Kept("uv-lock-held".to_string()), 0)),
+      Admit::Linked => return Ok((PathResult::Kept("linked".to_string()), 0)),
+      Admit::Gone => return Ok((PathResult::Gone, 0)),
+    },
+  };
+  let removed = if item.class.uses_session_remover() {
+    // A `run_files` path goes through the session path removal hook. A selection that names one without the hook
+    // fails the run here, before anything of that class is removed.
+    let remove = ctx
+      .session_remove
+      .context("a session class selected a path with no session path removal hook registered")?;
+    remove(path).and_then(|()| prune_empty_parents(&item.candidate.root, path))
+  } else {
+    delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path))
+  };
   Ok(match removed {
     // A failure after the delete (the prune of empty parents) records no freed bytes and leaves its links in the
     // ledger, so a later removal of a shared inode frees less than the disk gained, never more.

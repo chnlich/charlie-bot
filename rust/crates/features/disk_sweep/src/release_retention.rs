@@ -54,6 +54,7 @@ pub fn select_for_release(request: &RetentionRequest<'_>) -> Result<ReleaseSelec
     uid: current_uid(),
     home: request.home.clone(),
     services: request.services.clone(),
+    session_remove: None,
   };
   let selection = select(&config, inputs, &deadline)?;
   if selection.expired {
@@ -79,6 +80,7 @@ pub fn apply_for_release(
       protected: &protected,
       proc_root: request.proc_root,
       deadline: &deadline,
+      session_remove: None,
     },
   ))
 }
@@ -101,6 +103,9 @@ fn retention_config(request: &RetentionRequest<'_>) -> DiskSweepConfig {
     enabled: true,
     roots: Some(vec![request.log_root.clone()]),
     unchanged_hours: Some(RELEASE_LOG_RETENTION_DAYS * 24),
+    days: None,
+    uv_cache: None,
+    chrome_cache: None,
     markers: None,
     keep_newest: Some(RELEASE_LOG_KEEP_NEWEST),
     releases_dir: Some(request.releases_dir.clone()),

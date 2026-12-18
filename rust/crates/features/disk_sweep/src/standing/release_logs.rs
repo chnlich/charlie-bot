@@ -58,7 +58,12 @@ pub(super) fn select(
       {
         continue;
       }
-      candidates.push(Candidate { path: log.path, bytes: log.scan.bytes, root: real_root.clone() });
+      candidates.push(Candidate {
+        path: log.path,
+        bytes: log.scan.bytes,
+        root: real_root.clone(),
+        uv_cache: None,
+      });
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), expired: false })

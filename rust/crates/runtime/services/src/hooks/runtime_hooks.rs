@@ -7,8 +7,8 @@ use super::contracts::{
   HookError, HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused,
   LaunchWatch, ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase,
   PlanAnswer, PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
-  ServeTransport, SessionContextStateFn, SudoIsPendingFn, TemplateGlobalScope,
-  UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
+  ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SudoIsPendingFn,
+  TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
 use crate::child_env::Env;
@@ -175,6 +175,8 @@ pub struct RuntimeHooks {
   pub(crate) owner_dm: HookTable<OwnerDmFn>,
   /// The one worktree remover, which `runtime.tasks` registers.
   pub(crate) worktree_removals: HookTable<WorktreeRemovalFn>,
+  /// The one session-path remover, which the session runtime registers when it exists.
+  pub(crate) session_path_removals: HookTable<SessionPathRemovalFn>,
   /// The lifecycle of a backend type that registered none: one process per run.
   pub(crate) default_lifecycle: Arc<dyn BackendLifecycle>,
   pub(crate) pre_recovery_steps: HookTable<StepFn>,

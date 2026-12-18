@@ -3,13 +3,14 @@
 
 use std::cmp::Reverse;
 
+use super::types::AgeLine;
 use super::{Candidate, ClassSelection};
 use crate::config::ClassName;
 
-/// A candidate with the age line of its class, which is `None` for a class with no age line.
+/// A candidate with the age line of its class.
 pub(super) struct Planned<'a> {
   pub(super) class: ClassName,
-  pub(super) unchanged_hours: Option<u64>,
+  pub(super) age: AgeLine,
   pub(super) candidate: &'a Candidate,
 }
 
@@ -20,7 +21,7 @@ pub(super) fn ordered(selections: &[ClassSelection]) -> Vec<Planned<'_>> {
     .flat_map(|selection| {
       selection.candidates.iter().map(move |candidate| Planned {
         class: selection.class,
-        unchanged_hours: selection.unchanged_hours,
+        age: selection.age,
         candidate,
       })
     })

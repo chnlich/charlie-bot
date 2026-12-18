@@ -2,6 +2,7 @@ use std::ffi::CString;
 use std::fs::{self, Permissions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,8 +15,8 @@ use tempfile::{TempDir, tempdir};
 use super::deadline::{Deadline, StepClock};
 use super::records::{PathOutcome, PathResult};
 use super::{
-  ApplyContext, Candidate, ClassSelection, Guard, HostServices, Inputs, apply, current_uid,
-  select as select_with_deadline,
+  AgeLine, ApplyContext, Candidate, ClassSelection, Guard, HostServices, Inputs, apply,
+  current_uid, select as select_with_deadline,
 };
 use crate::config::{ClassName, DiskSweepConfig};
 use crate::process::{Unreadable, UnreadableProcesses};
@@ -46,7 +47,13 @@ fn inputs_at(home: &Path) -> Inputs {
     etc_dir: home.join("etc"),
     crontab_command: NO_CRONTAB.to_string(),
   };
-  Inputs { now: fixed_now(), uid: current_uid(), home: home.to_path_buf(), services }
+  Inputs {
+    now: fixed_now(),
+    uid: current_uid(),
+    home: home.to_path_buf(),
+    services,
+    session_remove: None,
+  }
 }
 
 /// A deadline that never passes in these tests.
@@ -330,6 +337,19 @@ fn test_a_key_a_class_reads_must_be_set_and_a_key_it_does_not_read_is_refused() 
   let cases = [
     (json!({"tmp": {"roots": []}}), "tmp.unchanged_hours is missing"),
     (
+      json!({"tmp": {"roots": [], "unchanged_hours": 24, "days": 3}}),
+      "tmp.days is set, but the class does not read it",
+    ),
+    (json!({"run_files": {"roots": []}}), "run_files.roots is set, but the class does not read it"),
+    (
+      json!({"closed_transcripts": {"roots": [], "unchanged_hours": 24}}),
+      "closed_transcripts.unchanged_hours is set, but the class does not read it",
+    ),
+    (
+      json!({"rebuildable": {"roots": [], "uv_cache": "/x"}}),
+      "rebuildable.chrome_cache is missing",
+    ),
+    (
       json!({"tmp": {"roots": [], "unchanged_hours": 24, "markers": []}}),
       "tmp.markers is set, but the class does not",
     ),
@@ -560,7 +580,7 @@ fn test_a_pkg_cache_unit_with_a_second_link_is_kept_and_environments_are_untouch
     "the environment store keeps its linked file"
   );
   let pkg = selections.iter().find(|selection| selection.class == ClassName::PkgCaches).unwrap();
-  assert_eq!(pkg.unchanged_hours, None);
+  assert_eq!(pkg.age, AgeLine::None);
 }
 
 #[test]
@@ -1117,7 +1137,7 @@ fn context<'a>(
   proc_root: &'a Path,
   deadline: &'a Deadline,
 ) -> ApplyContext<'a> {
-  ApplyContext { now: fixed_now(), protected, proc_root, deadline }
+  ApplyContext { now: fixed_now(), protected, proc_root, deadline, session_remove: None }
 }
 
 /// A process that holds `path` open, as its file descriptor 3, in a fake process table at `proc_root`.
@@ -1303,8 +1323,8 @@ fn test_a_path_outside_its_class_root_fails_the_run_before_any_delete() {
   let real_root = fs::canonicalize(&root).unwrap();
   selections.push(ClassSelection {
     class: ClassName::Tmp,
-    unchanged_hours: Some(24),
-    candidates: vec![Candidate { path: stray.clone(), bytes: 0, root: real_root }],
+    age: AgeLine::Unchanged { hours: 24 },
+    candidates: vec![Candidate { path: stray.clone(), bytes: 0, root: real_root, uv_cache: None }],
     in_use: Vec::new(),
     kept: Vec::new(),
   });
@@ -1563,11 +1583,12 @@ fn test_removing_a_tree_prunes_the_parents_it_empties_and_never_the_root() {
   let deadline = never_expires();
   let selections = vec![ClassSelection {
     class: ClassName::Tmp,
-    unchanged_hours: Some(24),
+    age: AgeLine::Unchanged { hours: 24 },
     candidates: vec![Candidate {
       path: entry.clone(),
       bytes: 0,
       root: fs::canonicalize(&root).unwrap(),
+      uv_cache: None,
     }],
     in_use: Vec::new(),
     kept: Vec::new(),
@@ -2042,12 +2063,17 @@ fn test_a_transcript_unit_whose_member_vanishes_after_listing_is_kept_whole() {
   let inputs = inputs_at(&base.path().join("home"));
   let records = super::guard_records::GuardRecords::load(&inputs).unwrap();
   let mut kept = Vec::new();
+  let judge = super::transcripts::Judge {
+    now: inputs.now,
+    hours: 168,
+    class: ClassName::Transcripts,
+    resume: true,
+  };
   let unit = super::transcripts::admit(
     &charliebot_core::paths::realpath(&projects),
     &[transcript, sidecar],
     &[],
-    168,
-    &inputs,
+    judge,
     &records,
     &mut kept,
   )
@@ -2279,4 +2305,515 @@ fn test_an_unreadable_unit_or_crontab_fails_the_run_and_missing_ones_name_nothin
       "{name} fails the run"
     );
   }
+}
+
+const DAY: i64 = 24 * 3600;
+const OPEN_CLAUDE_ID: &str = "cccccccc-1111-2222-3333-444444444444";
+const EDGE_CLAUDE_ID: &str = "dddddddd-0000-4444-8888-cccccccccccc";
+
+/// A removal hook as the session path removal hook performs it: a tree whole, anything else as one entry.
+fn remove_session_path(path: &Path) -> anyhow::Result<()> {
+  if fs::symlink_metadata(path)?.is_dir() {
+    fs::remove_dir_all(path)?;
+  } else {
+    fs::remove_file(path)?;
+  }
+  Ok(())
+}
+
+/// A removal hook that refuses every path, so a delete through it leaves each path in place.
+fn refuse_session_path(path: &Path) -> anyhow::Result<()> {
+  anyhow::bail!("refused {}", path.display())
+}
+
+/// The inputs of a selection with the session path removal hook registered.
+fn inputs_with_session_remove(home: &Path) -> Inputs {
+  Inputs { session_remove: Some(remove_session_path), ..inputs_at(home) }
+}
+
+/// The RFC 3339 instant `seconds` before the fixed clock.
+fn closed_at(seconds: i64) -> String {
+  (fixed_now() - chrono::TimeDelta::seconds(seconds)).to_rfc3339()
+}
+
+/// A session directory under `home` with its metadata and, when `closed` is set, one `task_closed` event at that time.
+fn make_session(home: &Path, id: &str, metadata: &Value, closed: Option<String>) -> PathBuf {
+  let session = home.join("sessions").join(id);
+  fs::create_dir_all(session.join("data")).unwrap();
+  fs::write(session.join("metadata.json"), metadata.to_string()).unwrap();
+  if let Some(timestamp) = closed {
+    let event = json!({"type": "task_closed", "timestamp": timestamp});
+    fs::write(session.join("data").join("chat_events.jsonl"), format!("{event}\n")).unwrap();
+  }
+  session
+}
+
+/// A run of `session`: a run record, a conclusion set, a prompt snapshot, a log, and a tree. Returns the run directory.
+fn make_run(session: &Path, run: &str) -> PathBuf {
+  let session_id = session.file_name().unwrap().to_str().unwrap();
+  let dir = session.join("data").join("runs").join(run);
+  fs::create_dir_all(dir.join("work").join("inner")).unwrap();
+  fs::write(dir.join("metadata.json"), json!({"id": run, "session_id": session_id}).to_string())
+    .unwrap();
+  fs::write(dir.join("report.md"), b"# Report").unwrap();
+  fs::write(dir.join("findings.md"), b"findings").unwrap();
+  fs::write(dir.join("conclusion.md"), b"# Conclusion").unwrap();
+  fs::write(dir.join("prompt_snapshot.json"), b"{}").unwrap();
+  fs::write(dir.join("output.log"), b"log").unwrap();
+  fs::write(dir.join("work").join("inner").join("file"), b"content").unwrap();
+  dir
+}
+
+#[test]
+fn test_run_files_are_selected_past_thirty_days_from_close_and_keep_the_run_record() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(30 * DAY + 1)));
+  let edge = make_session(&home, "edge", &json!({}), Some(closed_at(30 * DAY)));
+  let archived = make_session(
+    &home,
+    "archived",
+    &json!({"status": "archived", "updated_at": closed_at(31 * DAY)}),
+    None,
+  );
+  let open = make_session(&home, "open", &json!({}), None);
+  let stale_run = make_run(&stale, "run1");
+  make_run(&edge, "run1");
+  let archived_run = make_run(&archived, "run1");
+  make_run(&open, "run1");
+
+  let selections =
+    select(&section(json!({"run_files": {}})), inputs_with_session_remove(&home)).unwrap();
+  let mut found = candidate_paths(&selections, ClassName::RunFiles);
+  found.sort();
+  let mut expected = vec![
+    stale_run.join("output.log"),
+    stale_run.join("prompt_snapshot.json"),
+    stale_run.join("work"),
+    archived_run.join("output.log"),
+    archived_run.join("prompt_snapshot.json"),
+    archived_run.join("work"),
+  ];
+  expected.sort();
+  assert_eq!(found, expected);
+}
+
+#[test]
+fn test_run_files_age_is_the_configured_days_from_close() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let past = make_session(&home, "past", &json!({}), Some(closed_at(6 * DAY)));
+  let within = make_session(&home, "within", &json!({}), Some(closed_at(4 * DAY)));
+  let past_run = make_run(&past, "run1");
+  make_run(&within, "run1");
+
+  let config = section(json!({"run_files": {"days": 5}}));
+  let selections = select(&config, inputs_with_session_remove(&home)).unwrap();
+  let mut found = candidate_paths(&selections, ClassName::RunFiles);
+  found.sort();
+  let mut expected =
+    vec![past_run.join("output.log"), past_run.join("prompt_snapshot.json"), past_run.join("work")];
+  expected.sort();
+  assert_eq!(found, expected);
+}
+
+#[test]
+fn test_run_files_is_refused_while_the_session_removal_hook_is_absent() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(31 * DAY)));
+  make_run(&stale, "run1");
+  let classes = section(json!({"run_files": {}}));
+
+  let error = select(&classes, fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("run_files"), "{error:#}");
+  assert!(format!("{error:#}").contains("session path removal hook"), "{error:#}");
+  select(&classes, inputs_with_session_remove(&home)).unwrap();
+}
+
+#[test]
+fn test_a_run_file_a_process_holds_is_kept_and_the_rest_leave_through_the_hook() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(31 * DAY)));
+  let run = make_run(&stale, "run1");
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections =
+    select(&section(json!({"run_files": {}})), inputs_with_session_remove(&home)).unwrap();
+
+  hold_open(&proc_root, "4242", &run.join("output.log"));
+  let context = ApplyContext {
+    session_remove: Some(remove_session_path),
+    ..context(&[], &proc_root, &deadline)
+  };
+  let outcome = apply(&selections, &context);
+  let results = outcome_results(&outcome.outcomes);
+
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(results.len(), 3, "{results:?}");
+  assert!(results.contains(&(run.join("output.log"), PathResult::Kept("in-use".to_string()))));
+  assert!(results.contains(&(run.join("work"), PathResult::Deleted)));
+  assert!(results.contains(&(run.join("prompt_snapshot.json"), PathResult::Deleted)));
+  assert!(run.join("output.log").exists() && !run.join("work").exists());
+  assert!(run.join("metadata.json").exists() && !run.join("prompt_snapshot.json").exists());
+  assert!(run.join("report.md").exists() && run.join("findings.md").exists());
+  assert!(run.join("conclusion.md").exists());
+}
+
+#[test]
+fn test_a_run_file_leaves_only_through_the_session_removal_hook() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(31 * DAY)));
+  let run = make_run(&stale, "run1");
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections =
+    select(&section(json!({"run_files": {}})), inputs_with_session_remove(&home)).unwrap();
+
+  let context = ApplyContext {
+    session_remove: Some(refuse_session_path),
+    ..context(&[], &proc_root, &deadline)
+  };
+  let outcome = apply(&selections, &context);
+  let results = outcome_results(&outcome.outcomes);
+
+  assert_eq!(results.len(), 3, "{results:?}");
+  assert!(results.iter().all(|(_, result)| matches!(result, PathResult::Failed(_))), "{results:?}");
+  assert!(run.join("output.log").exists() && run.join("work").exists());
+  assert!(run.join("prompt_snapshot.json").exists() && run.join("metadata.json").exists());
+}
+
+#[test]
+fn test_closed_transcripts_are_selected_past_fourteen_idle_days_when_every_owner_closed() {
+  let (base, root) = temp_root();
+  let home = base.path().join("home");
+  let projects = root.join(".claude-work").join("projects");
+  let cwd = projects.join("-work");
+  let past_id = NAMED_CLAUDE_ID;
+  make_session(&home, "past", &json!({"cc_session_id": past_id}), Some(closed_at(20 * DAY)));
+  make_session(&home, "edge", &json!({"cc_session_id": EDGE_CLAUDE_ID}), Some(closed_at(20 * DAY)));
+  make_session(&home, "open", &json!({"cc_session_id": OPEN_CLAUDE_ID}), None);
+  // The past unit is one second past its fourteen idle days; the edge unit is exactly fourteen days old, so it stays.
+  let (past_transcript, past_sidecar) = claude_transcript(&cwd, past_id, 14);
+  let cutoff = fixed_now().timestamp() - 14 * DAY;
+  set_tree_mtime(&past_sidecar, epoch_at(cutoff - 1));
+  set_mtime(&past_transcript, epoch_at(cutoff - 1));
+  claude_transcript(&cwd, EDGE_CLAUDE_ID, 14);
+  claude_transcript(&cwd, OPEN_CLAUDE_ID, 15);
+
+  let config = section(json!({"closed_transcripts": {"roots": [projects.to_str().unwrap()]}}));
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  let mut found = candidate_paths(&selections, ClassName::ClosedTranscripts);
+  found.sort();
+  let mut expected = vec![past_transcript.clone(), past_sidecar.clone()];
+  expected.sort();
+  assert_eq!(found, expected);
+
+  // The live transcripts class keeps every unit a session names, closed or not, so the same units stay there.
+  let live = select(&transcripts_section(&[projects]), inputs_at(&home)).unwrap();
+  assert!(candidate_paths(&live, ClassName::Transcripts).is_empty());
+  assert!(
+    kept_rows(&live, ClassName::Transcripts)
+      .iter()
+      .any(|(path, guard, _)| path == &past_transcript && matches!(guard, Guard::Resume))
+  );
+
+  // The class deletes through the sweep's own removal, so no session path removal hook is registered here.
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  hold_open(&proc_root, "4242", &past_transcript);
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  let results = outcome_results(&outcome.outcomes);
+  assert!(results.contains(&(past_transcript.clone(), PathResult::Kept("in-use".to_string()))));
+  assert!(results.contains(&(past_sidecar.clone(), PathResult::Deleted)));
+  assert!(past_transcript.exists() && !past_sidecar.exists());
+}
+
+#[test]
+fn test_an_archived_owner_keeps_its_transcript_past_fourteen_days() {
+  let (base, root) = temp_root();
+  let home = base.path().join("home");
+  let projects = root.join(".claude-work").join("projects");
+  let cwd = projects.join("-work");
+  // The owner was archived twenty days ago and never closed its task. An archived session can resume by itself, so its
+  // transcript is not a closed session's.
+  let archived_at = closed_at(20 * DAY);
+  let metadata =
+    json!({"cc_session_id": NAMED_CLAUDE_ID, "status": "archived", "updated_at": archived_at});
+  make_session(&home, "archived", &metadata, None);
+  let (transcript, _sidecar) = claude_transcript(&cwd, NAMED_CLAUDE_ID, 20);
+
+  let config = section(json!({"closed_transcripts": {"roots": [projects.to_str().unwrap()]}}));
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  assert!(candidate_paths(&selections, ClassName::ClosedTranscripts).is_empty());
+  let live = select(&transcripts_section(&[projects]), inputs_at(&home)).unwrap();
+  assert!(
+    kept_rows(&live, ClassName::Transcripts).iter().any(|(path, _, _)| path == &transcript),
+    "the archived owner's transcript is kept"
+  );
+}
+
+/// A `rebuildable` section over `root`, with the uv cache and the Chrome cache under `caches`.
+fn rebuildable_config(root: &Path, caches: &Path) -> DiskSweepConfig {
+  section(json!({"rebuildable": {
+    "roots": [root.to_str().unwrap()],
+    "uv_cache": caches.join("uv").to_str().unwrap(),
+    "chrome_cache": caches.join("chrome").to_str().unwrap(),
+  }}))
+}
+
+#[tokio::test]
+async fn test_rebuildable_trees_are_git_ignored_untracked_and_idle_for_seven_days() {
+  let (base, root) = temp_root();
+  let caches = base.path().join("caches");
+  git(&root, &["init", "-q"]);
+  let project = root.join("project");
+  fs::create_dir_all(&project).unwrap();
+  fs::write(project.join(".gitignore"), b".pixi/\nbuild/\n.zig-cache/\n").unwrap();
+  fs::write(project.join("pixi.lock"), b"lock").unwrap();
+  let pixi = make_tree(&project.join(".pixi"));
+  let build = make_tree(&project.join("build"));
+  let zig = make_tree(&project.join(".zig-cache"));
+  let tracked = make_tree(&project.join("tracked").join("build"));
+  git(&project, &["add", "-f", "tracked/build/inner/file"]);
+  let unignored = make_tree(&root.join("other").join("build"));
+  let without_lock = make_tree(&project.join("nolock").join(".pixi"));
+
+  let cutoff = fixed_now().timestamp() - 7 * DAY;
+  set_tree_mtime(&pixi, days_before_now(8));
+  set_tree_mtime(&build, epoch_at(cutoff - 1));
+  set_tree_mtime(&zig, days_before_now(7));
+  set_tree_mtime(&tracked, days_before_now(8));
+  set_tree_mtime(&unignored, days_before_now(8));
+  set_tree_mtime(&without_lock, days_before_now(8));
+
+  let uv = caches.join("uv");
+  fs::create_dir_all(uv.join("archive-v0")).unwrap();
+  let env_bin = uv.join("environments-v2").join("env").join("bin");
+  fs::create_dir_all(&env_bin).unwrap();
+  let linked = uv.join("archive-v0").join("linked.whl");
+  fs::write(&linked, b"wheel").unwrap();
+  fs::hard_link(&linked, uv.join("environments-v2").join("env").join("linked.whl")).unwrap();
+  set_mtime(&linked, days_before_now(8));
+  let unlinked = uv.join("archive-v0").join("unlinked.whl");
+  fs::write(&unlinked, b"wheel").unwrap();
+  set_mtime(&unlinked, days_before_now(8));
+  let env_tool = env_bin.join("tool");
+  fs::write(&env_tool, b"tool").unwrap();
+  set_mtime(&env_tool, days_before_now(8));
+
+  let chrome = caches.join("chrome");
+  let profile = make_tree(&chrome.join("Default"));
+  set_tree_mtime(&profile, days_before_now(8));
+  let fresh = make_tree(&chrome.join("Fresh"));
+  set_tree_mtime(&fresh, days_before_now(1));
+
+  let config = rebuildable_config(&root, &caches);
+  // `git` runs on the runtime's blocking pool, as the sweep handler does.
+  let selections =
+    tokio::task::spawn_blocking(move || select(&config, fixed_inputs())).await.unwrap().unwrap();
+  let mut found = candidate_paths(&selections, ClassName::Rebuildable);
+  found.sort();
+  let mut expected = vec![pixi.clone(), build.clone(), unlinked.clone(), profile.clone()];
+  expected.sort();
+  assert_eq!(found, expected);
+
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  hold_open(&proc_root, "4242", &profile.join("inner").join("file"));
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  let results = outcome_results(&outcome.outcomes);
+  assert!(results.contains(&(profile.clone(), PathResult::Kept("in-use".to_string()))));
+  assert!(results.contains(&(pixi.clone(), PathResult::Deleted)));
+  assert!(results.contains(&(build.clone(), PathResult::Deleted)));
+  assert!(results.contains(&(unlinked.clone(), PathResult::Deleted)));
+  assert!(!pixi.exists() && !build.exists() && !unlinked.exists());
+  assert!(profile.exists() && linked.exists() && env_tool.exists() && tracked.exists());
+}
+
+#[test]
+fn test_list_previews_each_new_class_with_its_default_age() {
+  let (base, root) = temp_root();
+  let home = base.path().join("home");
+  let projects = root.join(".claude-work").join("projects");
+  let config = section(json!({
+    "run_files": {},
+    "closed_transcripts": {"roots": [projects.to_str().unwrap()]},
+    "rebuildable": {
+      "roots": [],
+      "uv_cache": base.path().join("uv").to_str().unwrap(),
+      "chrome_cache": base.path().join("chrome").to_str().unwrap(),
+    },
+  }));
+  let selections = select(&config, inputs_with_session_remove(&home)).unwrap();
+  let lines = super::list_lines(&selections);
+  for expected in [
+    "class\trun_files\t0\t0\tclosed-30d",
+    "class\tclosed_transcripts\t0\t0\tunchanged-336h",
+    "class\trebuildable\t0\t0\tunchanged-168h",
+  ] {
+    assert!(lines.iter().any(|line| line == expected), "{expected} in {lines:?}");
+  }
+}
+
+/// An unlinked uv cache file, idle for eight days, under `caches`. Its environment store is absent.
+fn unlinked_uv_file(caches: &Path) -> PathBuf {
+  let archive = caches.join("uv").join("archive-v0");
+  fs::create_dir_all(&archive).unwrap();
+  let unlinked = archive.join("unlinked.whl");
+  fs::write(&unlinked, b"wheel").unwrap();
+  set_mtime(&unlinked, days_before_now(8));
+  unlinked
+}
+
+/// The uv cache lock file under `caches`, created as uv creates it.
+fn uv_lock_file(caches: &Path) -> PathBuf {
+  let lock = caches.join("uv").join(".lock");
+  fs::create_dir_all(lock.parent().unwrap()).unwrap();
+  fs::write(&lock, b"").unwrap();
+  lock
+}
+
+/// Takes the flock `kind` (`LOCK_SH` or `LOCK_EX`) on `file` without waiting, and asserts that it is granted.
+fn flock_or_panic(file: &fs::File, kind: libc::c_int) {
+  // SAFETY: flock reads only the descriptor, which `file` keeps open for the call.
+  let status = unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) };
+  assert_eq!(status, 0, "flock {kind} on {file:?}");
+}
+
+/// Waits until the flock on `lock` is free. A descriptor that a child forked from this process inherited keeps the lock
+/// until the child execs, so the release after a drop is not always at once. Gives up after ten seconds.
+fn wait_until_unlocked(lock: &Path) {
+  for _ in 0..1000 {
+    let file = fs::File::open(lock).unwrap();
+    // SAFETY: flock reads only the descriptor, which `file` keeps open for the call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+      return;
+    }
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  panic!("the uv cache lock {} is still held after ten seconds", lock.display());
+}
+
+#[test]
+fn test_a_uv_cache_whose_lock_a_process_holds_is_skipped_and_the_holder_is_named() {
+  let (base, root) = temp_root();
+  let caches = base.path().join("caches");
+  let unlinked = unlinked_uv_file(&caches);
+  // A running `uv` holds its cache's lock shared for as long as it runs; this test process stands for it.
+  let running_uv = fs::File::open(uv_lock_file(&caches)).unwrap();
+  flock_or_panic(&running_uv, libc::LOCK_SH);
+
+  let config = rebuildable_config(&root, &caches);
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert!(!candidate_paths(&selections, ClassName::Rebuildable).contains(&unlinked));
+  let lines = super::lock_lines(&selections);
+  let holder_line = format!("\tlock\tkept\t/proc/{}/cmdline", std::process::id());
+  assert_eq!(lines.len(), 1, "{lines:?}");
+  assert!(lines[0].starts_with("rebuildable\t") && lines[0].ends_with(&holder_line), "{lines:?}");
+}
+
+#[test]
+fn test_an_unlinked_uv_file_is_kept_while_the_cache_lock_is_held_at_delete() {
+  let (base, root) = temp_root();
+  let caches = base.path().join("caches");
+  let unlinked = unlinked_uv_file(&caches);
+  let lock = uv_lock_file(&caches);
+  let config = rebuildable_config(&root, &caches);
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Rebuildable), vec![unlinked.clone()]);
+
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  // A `uv cache prune` takes the lock exclusively after the scan and before the delete stage reaches the file.
+  let prune = fs::File::open(&lock).unwrap();
+  flock_or_panic(&prune, libc::LOCK_EX);
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  let results = outcome_results(&outcome.outcomes);
+  assert!(results.contains(&(unlinked.clone(), PathResult::Kept("uv-lock-held".to_string()))));
+  assert!(unlinked.exists());
+
+  drop(prune);
+  wait_until_unlocked(&lock);
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  let results = outcome_results(&outcome.outcomes);
+  assert!(results.contains(&(unlinked.clone(), PathResult::Deleted)), "{results:?}");
+  assert!(!unlinked.exists());
+}
+
+#[test]
+fn test_an_unlinked_uv_file_linked_after_the_scan_is_kept() {
+  let (base, root) = temp_root();
+  let caches = base.path().join("caches");
+  let unlinked = unlinked_uv_file(&caches);
+  let config = rebuildable_config(&root, &caches);
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Rebuildable), vec![unlinked.clone()]);
+
+  // An environment links the file after the scan, so the file is no longer unlinked.
+  let environment = caches.join("uv").join("environments-v2").join("env");
+  fs::create_dir_all(&environment).unwrap();
+  fs::hard_link(&unlinked, environment.join("linked.whl")).unwrap();
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  let results = outcome_results(&outcome.outcomes);
+  assert!(results.contains(&(unlinked.clone(), PathResult::Kept("linked".to_string()))));
+  assert!(unlinked.exists());
+}
+
+#[test]
+fn test_the_uv_cache_root_files_and_git_database_are_never_candidates_even_when_idle() {
+  let (base, root) = temp_root();
+  let caches = base.path().join("caches");
+  let unlinked = unlinked_uv_file(&caches);
+  let uv = caches.join("uv");
+  // Idle for eight days, none of these is a cache file: the lock, the cache tag and the ignore file sit at the root,
+  // and the git database cache is removed whole or not at all.
+  let lock = uv_lock_file(&caches);
+  let root_files = [lock, uv.join("CACHEDIR.TAG"), uv.join(".gitignore")];
+  for file in &root_files {
+    fs::write(file, b"tag").unwrap();
+    set_mtime(file, days_before_now(8));
+  }
+  let git_file = uv.join("git-v0").join("db").join("objects").join("pack");
+  fs::create_dir_all(&git_file).unwrap();
+  fs::write(git_file.join("pack.idx"), b"index").unwrap();
+  set_tree_mtime(&uv.join("git-v0"), days_before_now(8));
+  let config = rebuildable_config(&root, &caches);
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Rebuildable), vec![unlinked]);
+}
+
+#[test]
+fn test_a_pkg_caches_unit_covers_the_unlinked_files_inside_it_for_rebuildable() {
+  let (base, _root) = temp_root();
+  let caches = base.path().join("caches");
+  let uv = caches.join("uv");
+  let unit = uv.join("archive-v0").join("unit");
+  fs::create_dir_all(&unit).unwrap();
+  let unlinked = unit.join("unlinked.whl");
+  fs::write(&unlinked, b"wheel").unwrap();
+  set_mtime(&unlinked, days_before_now(8));
+  set_tree_mtime(&unit, days_before_now(8));
+  let config = section(json!({
+    "pkg_caches": {"roots": [uv.to_str().unwrap()]},
+    "rebuildable": {
+      "roots": [],
+      "uv_cache": uv.to_str().unwrap(),
+      "chrome_cache": caches.join("chrome").to_str().unwrap(),
+    },
+  }));
+  let selections = select(&config, fixed_inputs()).unwrap();
+  // The unit's removal takes the file with it, so `rebuildable` drops the file and the unit is its one selection.
+  assert_eq!(candidate_paths(&selections, ClassName::PkgCaches), vec![unit]);
+  assert!(candidate_paths(&selections, ClassName::Rebuildable).is_empty());
 }

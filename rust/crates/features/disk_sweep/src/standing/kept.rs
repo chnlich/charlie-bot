@@ -13,6 +13,8 @@ pub enum Guard {
   Resume,
   /// A pending trigger, the host config, a cron file, a systemd unit or a crontab names the path.
   Reference,
+  /// A process holds the uv cache's lock, so the cache is skipped for the run. The record is the holder's `cmdline` file.
+  Lock,
 }
 
 impl Guard {
@@ -21,6 +23,7 @@ impl Guard {
     match self {
       Self::Resume => "resume",
       Self::Reference => "reference",
+      Self::Lock => "lock",
     }
   }
 }

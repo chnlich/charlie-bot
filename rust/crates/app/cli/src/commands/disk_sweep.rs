@@ -70,10 +70,11 @@ fn list(lazy_host: &LazyHost) -> Result<(), CliExit> {
   let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
   // `List` never calls the remover; the registry supplies it because the sweep's signature takes one.
   let remove_worktree = host.registry.worktree_remover().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let session_remove = host.registry.session_path_remover();
   let runtime =
     Builder::new_current_thread().enable_all().build().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let report = runtime
-    .block_on(run_sweep(roots, SweepMode::List, Utc::now(), deadline, remove_worktree))
+    .block_on(run_sweep(roots, SweepMode::List, Utc::now(), deadline, remove_worktree, session_remove))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(reason) = &report.stopped {
     return Err(CliExit::error(format!("disk-sweep list stopped: {reason}")));

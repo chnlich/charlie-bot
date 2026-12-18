@@ -39,6 +39,9 @@ fn fixture(base: &Path) -> SweepRoots {
           enabled: true,
           roots: None,
           unchanged_hours: None,
+          days: None,
+          uv_cache: None,
+          chrome_cache: None,
           markers: None,
           keep_newest: None,
           releases_dir: None,
@@ -170,7 +173,7 @@ fn remove_worktree(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Option<String>
 }
 
 async fn run(roots: &SweepRoots, mode: SweepMode, now: DateTime<Utc>) -> super::SweepReport {
-  run_sweep(roots.clone(), mode, now, never_expires(), remove_worktree).await.unwrap()
+  run_sweep(roots.clone(), mode, now, never_expires(), remove_worktree, None).await.unwrap()
 }
 
 fn utc(value: &str) -> DateTime<Utc> {
@@ -769,7 +772,10 @@ fn test_bare_chat_events_archive_name_does_not_change_close_time() {
     "{\"type\": \"task_closed\", \"timestamp\": \"2026-02-09T00:00:00Z\"}\n",
   )
   .unwrap();
-  assert_eq!(super::latest_closed_at(&session).unwrap(), Some(utc("2026-02-02T00:00:00Z")));
+  assert_eq!(
+    crate::standing::latest_closed_at(&session).unwrap(),
+    Some(utc("2026-02-02T00:00:00Z"))
+  );
 }
 
 /// A worktree named `name` on its own branch, owned by a session closed on 2026-01-01.
@@ -976,7 +982,7 @@ async fn test_failing_or_non_array_reference_command_fails_the_sweep_and_removes
   for command in ["exit 1", "echo '{}'"] {
     roots.disk_sweep.reference_command = Some(command.to_string());
     let result =
-      run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await;
+      run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree, None).await;
     assert!(result.is_err(), "reference command {command:?} must fail the sweep");
     assert!(worktree.is_dir(), "reference command {command:?} must not remove anything");
   }
@@ -1094,9 +1100,10 @@ async fn test_a_failed_standing_delete_reports_the_failure_line_and_the_full_sum
   let _restore = RestorePermissions(scripts.clone());
   fs::set_permissions(&scripts, Permissions::from_mode(0o555)).unwrap();
 
-  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree)
-    .await
-    .unwrap();
+  let report =
+    run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree, None)
+      .await
+      .unwrap();
   let error = crate::entry::handler_result(&report).expect_err("a failed delete fails the handler");
   let message = error.to_string();
   let (first, rest) = message.split_once('\n').expect("the summary follows the failure line");
@@ -1135,9 +1142,10 @@ async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes
   }))
   .unwrap();
 
-  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree)
-    .await
-    .unwrap();
+  let report =
+    run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree, None)
+      .await
+      .unwrap();
 
   let file = report.records_file.clone().expect("the run wrote its record file");
   assert_eq!(file, roots.records_dir.join("20260520T000000Z.tsv"));
@@ -1282,7 +1290,7 @@ async fn test_a_deadline_passing_during_the_scan_removes_nothing_and_fails_the_h
   let deadline = Deadline::start(StepClock::new(Duration::from_secs(1)), Some(1));
 
   let report =
-    run_sweep(roots.clone(), SweepMode::Apply, now, deadline, remove_worktree).await.unwrap();
+    run_sweep(roots.clone(), SweepMode::Apply, now, deadline, remove_worktree, None).await.unwrap();
 
   assert_eq!(report.stopped.as_deref(), Some("run deadline of 1 s exceeded"));
   assert_eq!(report.records_file, None);
@@ -1311,6 +1319,7 @@ async fn test_a_config_with_no_class_runs_nothing_and_leaves_closed_worktrees_al
     utc("2026-05-20T00:00:00Z"),
     never_expires(),
     remove_worktree,
+    None,
   )
   .await
   .unwrap();

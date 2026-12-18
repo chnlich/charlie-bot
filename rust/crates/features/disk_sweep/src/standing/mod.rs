@@ -5,10 +5,15 @@
 //! what a selection names, after it rechecks each path. A list run calls `split_in_use` on the selection, which moves
 //! each candidate a live process holds to its `in_use` list; the delete stage makes the same check per path. A guard
 //! that cannot run, an entry that resolves outside its root or overlaps a protected path, or a configured class that
-//! lacks a key it reads or sets a key it does not read fails the whole selection, so the caller uses no part of it.
+//! lacks a key it reads or sets a key it does not read fails the whole selection, so the caller uses no part of it. The
+//! session class (`run_files`) deletes through the session path removal hook; a selection that enables it while the
+//! hook is not registered fails before any path is looked at. `closed_transcripts` deletes its transcripts with the
+//! sweep's own removal. `rebuildable` skips a uv cache whose lock a process holds, and keeps each holder; its delete
+//! takes the lock without waiting.
 
 mod age;
 mod apply;
+mod closed;
 mod cover;
 pub mod deadline;
 mod evidence;
@@ -21,11 +26,13 @@ pub(crate) mod observed;
 mod pkg_caches;
 mod priority;
 mod rebuildable;
+mod rebuildable_files;
 pub mod records;
 mod references;
 mod release_logs;
 mod resume_guard;
 mod roots;
+mod run_files;
 mod scripts_dirs;
 pub(crate) mod summary;
 #[cfg(test)]
@@ -33,6 +40,7 @@ mod tests;
 mod tmp;
 mod transcripts;
 mod types;
+mod uv_lock;
 
 use std::fs::Metadata;
 use std::path::PathBuf;
@@ -45,6 +53,7 @@ pub(crate) use age::TreeScan;
 pub(crate) use age::VANISH_WHEN_LISTED;
 pub(crate) use apply::apply_with_ledger;
 pub use apply::{ApplyContext, ApplyOutcome, apply};
+pub(crate) use closed::latest_closed_at;
 pub use in_use::split_in_use;
 
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
@@ -53,7 +62,7 @@ use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
 use roots::{Vanished, children_of, expanded};
 use types::ClassScan;
-pub use types::{Candidate, ClassSelection, HostServices, Inputs};
+pub use types::{AgeLine, Candidate, ClassSelection, HostServices, Inputs};
 
 /// The selection of every enabled standing class. `expired` is set when the run deadline passed during the scan: the
 /// classes then hold what was scanned before the stop, and the caller removes nothing.
@@ -105,6 +114,15 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
   for &(class, settings) in &enabled {
     keys::check_required(class, settings)?;
   }
+  if inputs.session_remove.is_none()
+    && let Some(class) =
+      enabled.iter().map(|(class, _)| *class).find(|class| class.uses_session_remover())
+  {
+    bail!(
+      "disk_sweep.classes.{} deletes through the session path removal hook, which is not registered",
+      class.as_str()
+    );
+  }
   if enabled.is_empty() {
     return Ok(Selection::default());
   }
@@ -133,7 +151,7 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
     kept.sort_by(|left, right| left.path.cmp(&right.path));
     classes.push(ClassSelection {
       class,
-      unchanged_hours: settings.unchanged_hours,
+      age: age_line(class, settings)?,
       candidates,
       in_use: Vec::new(),
       kept,
@@ -160,7 +178,7 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
   let mut lines = Vec::new();
   for selection in selections {
     let name = selection.class.as_str();
-    let age = age_label(selection.unchanged_hours);
+    let age = age_label(selection.age);
     let bytes: u64 = selection.candidates.iter().map(|candidate| candidate.bytes).sum();
     lines.push(format!("class\t{name}\t{}\t{bytes}\t{age}", selection.candidates.len()));
     for candidate in &selection.candidates {
@@ -182,11 +200,33 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
   lines
 }
 
-/// The age line a class's output names: `unchanged-<hours>h`, or `no-age-line` for a class with none.
-pub fn age_label(unchanged_hours: Option<u64>) -> String {
-  match unchanged_hours {
-    Some(hours) => format!("unchanged-{hours}h"),
-    None => "no-age-line".to_string(),
+/// The `kept` rows that name a uv cache lock holder, in the form `list_lines` prints them. The apply summary prints them, so
+/// a run that skipped a uv cache names the process that held its lock.
+pub fn lock_lines(selections: &[ClassSelection]) -> Vec<String> {
+  selections
+    .iter()
+    .flat_map(|selection| selection.kept.iter())
+    .filter(|kept| kept.guard == Guard::Lock)
+    .map(kept::row)
+    .collect()
+}
+
+/// The age line of a class: `run_files` ages by its session's close, `pkg_caches` has none, and every other class ages by
+/// its idle age in hours.
+fn age_line(class: ClassName, settings: &ClassConfig) -> Result<AgeLine> {
+  match class {
+    ClassName::RunFiles => Ok(AgeLine::Closed { days: keys::days(class, settings)? }),
+    ClassName::PkgCaches => Ok(AgeLine::None),
+    _ => Ok(AgeLine::Unchanged { hours: keys::idle_hours(class, settings)? }),
+  }
+}
+
+/// The age line a class's output names: `unchanged-<hours>h`, `closed-<days>d`, or `no-age-line` for a class with none.
+pub fn age_label(age: AgeLine) -> String {
+  match age {
+    AgeLine::None => "no-age-line".to_string(),
+    AgeLine::Unchanged { hours } => format!("unchanged-{hours}h"),
+    AgeLine::Closed { days } => format!("closed-{days}d"),
   }
 }
 
@@ -213,7 +253,11 @@ fn select_class(
     ClassName::ScriptsRebuildable => rebuildable::select(settings, protected, inputs, deadline),
     ClassName::PkgCaches => pkg_caches::select(settings, protected, deadline),
     ClassName::ReleaseLogs => release_logs::select(settings, protected, inputs, deadline),
-    ClassName::Transcripts => transcripts::select(settings, protected, inputs, deadline, records),
+    ClassName::Transcripts | ClassName::ClosedTranscripts => {
+      transcripts::select(class, settings, protected, inputs, deadline, records)
+    }
+    ClassName::RunFiles => run_files::select(settings, protected, inputs, deadline),
+    ClassName::Rebuildable => rebuildable_files::select(settings, protected, inputs, deadline),
     ClassName::TaskWorktrees => {
       unreachable!("task_worktrees is selected by the sweep, not a root's children")
     }
@@ -255,7 +299,12 @@ fn children_candidates(
       {
         continue;
       }
-      candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
+      candidates.push(Candidate {
+        path: own,
+        bytes: scan.bytes,
+        root: real_root.clone(),
+        uv_cache: None,
+      });
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), expired: false })

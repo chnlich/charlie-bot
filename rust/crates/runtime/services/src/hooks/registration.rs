@@ -5,7 +5,8 @@ use super::contracts::{
   AgentBackend, BackendReadingLimitsFn, BackendReadingLimitsRegistration, CheckFn, ChildEnvFn,
   ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HomeCardGate, HookError, LaunchArgs,
   PathClaim, PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle,
-  RuleSegment, ServeTransport, TemplateGlobalScope, UsageResolverConstructor, WorktreeRemovalFn,
+  RuleSegment, ServeTransport, SessionPathRemovalFn, TemplateGlobalScope, UsageResolverConstructor,
+  WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
   BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, FeatureContext,
@@ -497,6 +498,17 @@ impl RuntimeHooks {
       .next()
       .copied()
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no worktree remover"))
+  }
+
+  /// The registration of the session-path remover (`runtime.sessions`, once it exists).
+  pub fn session_path_removal(&mut self, remove: SessionPathRemovalFn) -> Result<(), HookError> {
+    self.session_path_removals.insert_single("session_path_removal", remove)
+  }
+
+  /// The registered session-path remover, or `None` while no package registers one. The disk sweep refuses its session
+  /// classes in that case, so the absence is read there rather than failed here.
+  pub fn session_path_remover(&self) -> Option<SessionPathRemovalFn> {
+    self.session_path_removals.values().next().copied()
   }
 
   /// The registration of a file view (`wiring.register_file_view`).

@@ -35,8 +35,16 @@ fn run_handler(
     let deadline =
       Deadline::start_at(Arc::new(SystemClock), started, roots.disk_sweep.run_deadline_seconds);
     let remove_worktree = context.hooks.worktree_remover()?;
-    let report =
-      sweep::run_sweep(roots, SweepMode::Apply, Utc::now(), deadline, remove_worktree).await?;
+    let session_remove = context.hooks.session_path_remover();
+    let report = sweep::run_sweep(
+      roots,
+      SweepMode::Apply,
+      Utc::now(),
+      deadline,
+      remove_worktree,
+      session_remove,
+    )
+    .await?;
     handler_result(&report)
   }
   .boxed()

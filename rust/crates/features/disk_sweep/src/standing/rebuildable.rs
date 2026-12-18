@@ -59,7 +59,12 @@ pub(super) fn select(
       if marked.git && !clean_clone(&own)? {
         continue;
       }
-      candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
+      candidates.push(Candidate {
+        path: own,
+        bytes: scan.bytes,
+        root: real_root.clone(),
+        uv_cache: None,
+      });
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), expired: false })

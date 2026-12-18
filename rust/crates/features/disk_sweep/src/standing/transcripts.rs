@@ -11,9 +11,11 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CODEX_HOME_DIR_NAME};
 use charliebot_core::paths;
+use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
 use super::age::{self, TreeScan};
+use super::closed::ClosedSessions;
 use super::deadline::Deadline;
 use super::guard_records::GuardRecords;
 use super::kept::{Guard, Kept};
@@ -64,21 +66,31 @@ impl Layout {
   }
 }
 
-/// The candidates of the transcript roots in `settings`: each unit that passes the age, socket or named-pipe, resume,
-/// and reference guards. A unit a resume id or a reference record keeps is reported in `kept`, each member with
-/// the record that names it. The deadline is checked before each unit, so a run that stops returns the units it has,
-/// with `expired` set.
+/// The candidates of the transcript roots of `class`. The `transcripts` class selects each unit that passes the age,
+/// socket or named-pipe, resume, and reference guards. The `closed_transcripts` class selects only the units whose
+/// resume ids are all named by sessions that closed their task, and judges them by the reference guard alone: a unit a
+/// session still resumes is not its candidate. A unit a record keeps is reported in `kept`, each member with the record
+/// that names it.
+/// The deadline is checked before each unit, so a run that stops returns the units it has, with `expired` set.
 pub(super) fn select(
+  class: ClassName,
   settings: &ClassConfig,
   protected: &[PathBuf],
   inputs: &Inputs,
   deadline: &Deadline,
   records: &GuardRecords,
 ) -> Result<ClassScan> {
-  let hours = keys::unchanged_hours(ClassName::Transcripts, settings)?;
+  let closed_only = class == ClassName::ClosedTranscripts;
+  let judge = Judge {
+    now: inputs.now,
+    hours: keys::idle_hours(class, settings)?,
+    class,
+    resume: !closed_only,
+  };
+  let mut closed = ClosedSessions::default();
   let mut candidates = Vec::new();
   let mut kept = Vec::new();
-  for configured in keys::roots(ClassName::Transcripts, settings)? {
+  for configured in keys::roots(class, settings)? {
     for root in matching_roots(&expanded(configured))? {
       let layout = Layout::of(&root)?;
       let real_root = paths::realpath(&root);
@@ -86,15 +98,47 @@ pub(super) fn select(
         if deadline.expired() {
           return Ok(ClassScan { candidates, kept, expired: true });
         }
-        if let Some(unit) =
-          admit(&real_root, &members, protected, hours, inputs, records, &mut kept)?
-        {
+        if closed_only && !owned_by_closed(&members, records, &mut closed)? {
+          continue;
+        }
+        if let Some(unit) = admit(&real_root, &members, protected, judge, records, &mut kept)? {
           candidates.extend(unit);
         }
       }
     }
   }
   Ok(ClassScan { candidates, kept, expired: false })
+}
+
+/// How a unit is judged: the time the age line is measured at, the line in hours, the class its kept members are reported
+/// under, and whether the resume guard applies. The closed-transcripts class judges its units with the resume guard off,
+/// because `owned_by_closed` has already checked each owner.
+#[derive(Clone, Copy)]
+pub(super) struct Judge {
+  pub(super) now: DateTime<Utc>,
+  pub(super) hours: u64,
+  pub(super) class: ClassName,
+  pub(super) resume: bool,
+}
+
+/// Whether a unit is owned by closed sessions only: one of its paths names a resume id, and every session that names
+/// one of its ids has closed its task. An archived session has not closed its task, so a unit it names is not owned. A
+/// unit that names no id is not owned by any session, so it is not this class's.
+fn owned_by_closed(
+  members: &[PathBuf],
+  records: &GuardRecords,
+  closed: &mut ClosedSessions,
+) -> Result<bool> {
+  let mut owned = false;
+  for member in members {
+    for named in resume_guard::named(&records.resume_ids, member) {
+      if !closed.is_closed(&named.session)? {
+        return Ok(false);
+      }
+      owned = true;
+    }
+  }
+  Ok(owned)
 }
 
 /// The directories a configured root names. A `*` in a component matches the names in its directory, as the shell's glob
@@ -216,8 +260,7 @@ pub(super) fn admit(
   real_root: &Path,
   members: &[PathBuf],
   protected: &[PathBuf],
-  hours: u64,
-  inputs: &Inputs,
+  judge: Judge,
   records: &GuardRecords,
   kept: &mut Vec<Kept>,
 ) -> Result<Option<Vec<Candidate>>> {
@@ -225,9 +268,14 @@ pub(super) fn admit(
   for member in members {
     owns.push(guards::check_entry(real_root, member, protected)?);
   }
-  if let Some(record) = owns.iter().find_map(|own| resume_guard::names(&records.resume_ids, own)) {
-    keep_members(kept, &owns, Guard::Resume, &record);
-    return Ok(None);
+  if judge.resume {
+    let resumed = owns.iter().find_map(|own| {
+      resume_guard::named(&records.resume_ids, own).first().map(|named| named.record.clone())
+    });
+    if let Some(record) = resumed {
+      keep_members(kept, judge.class, &owns, Guard::Resume, &record);
+      return Ok(None);
+    }
   }
   let mut candidates = Vec::new();
   let mut newest: Option<i128> = None;
@@ -250,14 +298,19 @@ pub(super) fn admit(
       return Ok(None);
     }
     newest = Some(newest.map_or(scan.newest_nanos, |newest| newest.max(scan.newest_nanos)));
-    candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.to_path_buf() });
+    candidates.push(Candidate {
+      path: own,
+      bytes: scan.bytes,
+      root: real_root.to_path_buf(),
+      uv_cache: None,
+    });
   }
   match newest {
-    Some(newest) if age::unchanged_longer_than(inputs.now, hours, newest) => {
+    Some(newest) if age::unchanged_longer_than(judge.now, judge.hours, newest) => {
       if let Some(record) = references::naming(&records.references, &candidates) {
         let members: Vec<PathBuf> =
           candidates.iter().map(|candidate| candidate.path.clone()).collect();
-        keep_members(kept, &members, Guard::Reference, &record);
+        keep_members(kept, judge.class, &members, Guard::Reference, &record);
         return Ok(None);
       }
       Ok(Some(candidates))
@@ -266,9 +319,15 @@ pub(super) fn admit(
   }
 }
 
-/// Adds each path of `members` to `kept` as kept by `guard` through `record`.
-fn keep_members(kept: &mut Vec<Kept>, members: &[PathBuf], guard: Guard, record: &Path) {
-  kept.extend(members.iter().map(|member| Kept::of(ClassName::Transcripts, member, guard, record)));
+/// Adds each path of `members` to `kept` as kept by `guard` through `record`, under `class`.
+fn keep_members(
+  kept: &mut Vec<Kept>,
+  class: ClassName,
+  members: &[PathBuf],
+  guard: Guard,
+  record: &Path,
+) {
+  kept.extend(members.iter().map(|member| Kept::of(class, member, guard, record)));
 }
 
 /// A direct child of a transcript directory: its UTF-8 name, its path, and whether it is a directory itself. A symbolic

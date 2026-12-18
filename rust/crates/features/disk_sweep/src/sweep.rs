@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::{event_types, paths, proc_identity};
+use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use charliebot_services::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
-use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, TaskSpec, read_metadata_object};
 use charliebot_store::run_records::{RUN_METADATA_NAME, RunRecord, read_run_record_file};
@@ -256,12 +256,13 @@ impl SweepReport {
   }
 
   /// The scheduled run's result: one class line per class that ran, the free space before and after, the record file,
-  /// the kept paths counted per reason code, one `withheld` row per withheld process, then the total line. The reason code is the reason up to its first `:`.
+  /// the kept paths counted per reason code, one `lock` row per holder of a skipped uv cache lock, one `withheld` row per
+  /// withheld process, then the total line. The reason code is the reason up to its first `:`.
   pub fn apply_summary(&self) -> String {
     let mut classes: Vec<(ClassName, String)> = self
       .standing
       .iter()
-      .map(|selection| (selection.class, standing::age_label(selection.unchanged_hours)))
+      .map(|selection| (selection.class, standing::age_label(selection.age)))
       .collect();
     if self.outcomes.iter().any(|outcome| outcome.class == ClassName::TaskWorktrees) {
       classes.push((ClassName::TaskWorktrees, "closed-task".to_string()));
@@ -285,6 +286,7 @@ impl SweepReport {
       }
     }
     lines.extend(kept.iter().map(|(code, count)| format!("skipped\t{code}\t{count}")));
+    lines.extend(standing::lock_lines(&self.standing));
     lines.extend(self.withheld_lines());
     lines.push(self.apply_total_line());
     lines.join("\n")
@@ -303,18 +305,21 @@ impl SweepReport {
 /// One sweep of the supplied roots at the supplied time, in the supplied [`SweepMode`].
 ///
 /// `deadline` is the run's budget, started by the caller before the scan. `remove_worktree` performs each worktree
-/// removal the sweep decides, and the task runtime registers it in the registry. A run stopped by its deadline or by a
-/// failed guard read returns a report with `stopped` set; a configuration or read error before the scan returns `Err`.
+/// removal the sweep decides, and the task runtime registers it in the registry. `session_remove` removes each path of
+/// the `run_files` class, and is `None` when the runtime registers no such hook: a selection that enables `run_files`
+/// then fails the run before the scan. A run stopped by its deadline or by a failed guard read returns a report with
+/// `stopped` set; a configuration or read error before the scan returns `Err`.
 pub async fn run_sweep(
   roots: SweepRoots,
   mode: SweepMode,
   now: DateTime<Utc>,
   deadline: Deadline,
   remove_worktree: WorktreeRemovalFn,
+  session_remove: Option<SessionPathRemovalFn>,
 ) -> Result<SweepReport> {
   let scan_roots = roots.clone();
   let scan_deadline = deadline.clone();
-  let scanned = on_blocking(move || scan(scan_roots, now, &scan_deadline)).await?;
+  let scanned = on_blocking(move || scan(scan_roots, now, &scan_deadline, session_remove)).await?;
   let mut report = scanned.report;
   let mut unreadable = scanned.unreadable;
   if mode == SweepMode::List && report.stopped.is_none() {
@@ -364,6 +369,7 @@ pub async fn run_sweep(
             protected: &protected,
             proc_root: &proc_root,
             deadline: &apply_deadline,
+            session_remove,
           },
           &mut ledger,
         );
@@ -409,13 +415,19 @@ struct ScanResult {
   unreadable: UnreadableProcesses,
 }
 
-fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<ScanResult> {
+fn scan(
+  roots: SweepRoots,
+  now: DateTime<Utc>,
+  deadline: &Deadline,
+  session_remove: Option<SessionPathRemovalFn>,
+) -> Result<ScanResult> {
   // First, so a standing class that fails its guards stops the whole run before any worktree is looked at.
   let inputs = Inputs {
     now,
     uid: standing::current_uid(),
     home: roots.charliebot_home.clone(),
     services: roots.host_services.clone(),
+    session_remove,
   };
   let selection = standing::select(&roots.disk_sweep, inputs, deadline)?;
   let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };
@@ -612,7 +624,7 @@ fn worktree_rows(
         continue;
       };
       any_keep |= keep;
-      match latest_closed_at(&sessions_root.join(session_id))? {
+      match standing::latest_closed_at(&sessions_root.join(session_id))? {
         Some(closed_at) => owner_closes.push(closed_at),
         None => owner_open = true,
       }
@@ -670,52 +682,6 @@ fn task_keep_worktree(sessions_root: &Path, session_id: &str) -> Result<Option<b
   let task: TaskSpec = serde_json::from_value(task.clone())
     .with_context(|| format!("invalid task metadata at {}", metadata_path.display()))?;
   Ok(Some(task.keep_worktree))
-}
-
-fn latest_closed_at(session_dir: &Path) -> Result<Option<DateTime<Utc>>> {
-  let event_paths = chat_events::session_log_paths(session_dir).with_context(|| {
-    format!("reading directory {}", layout::archives_dir(session_dir).display())
-  })?;
-  let mut latest = None;
-  for event_path in event_paths {
-    let lines = chat_events::read_chat_lines(&event_path, LineRule::PerLine)
-      .with_context(|| format!("reading chat events {}", event_path.display()))?;
-    for line in lines {
-      let line = match line {
-        Ok(line) => line,
-        Err(LogReadError::Line { number, error, .. }) => {
-          return Err(error).with_context(|| format!("reading {}:{number}", event_path.display()));
-        }
-        Err(error) => return Err(error.into()),
-      };
-      let event: Value = line.decode().with_context(|| {
-        format!("invalid chat event at {}:{}", event_path.display(), line.number)
-      })?;
-      event.as_object().with_context(|| {
-        format!("chat event at {}:{} is not an object", event_path.display(), line.number)
-      })?;
-      let kind = event.get("type").and_then(Value::as_str).unwrap_or_default();
-      if [event_types::CLONE_START, event_types::TASK_CLOSED, event_types::TASK_REOPENED]
-        .contains(&kind)
-      {
-        latest = Some(event);
-      }
-    }
-  }
-  let Some(event) = latest else {
-    return Ok(None);
-  };
-  if event.get("type").and_then(Value::as_str) != Some(event_types::TASK_CLOSED) {
-    return Ok(None);
-  }
-  let timestamp = event
-    .get("timestamp")
-    .and_then(Value::as_str)
-    .with_context(|| "task_closed event has no timestamp")?;
-  let closed_at = DateTime::parse_from_rfc3339(timestamp)
-    .with_context(|| format!("invalid task_closed timestamp: {timestamp}"))?
-    .with_timezone(&Utc);
-  Ok(Some(closed_at))
 }
 
 fn choose_owner_run(owners: &BTreeMap<String, Vec<RunRecord>>) -> Option<RunRecord> {

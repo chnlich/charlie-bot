@@ -1,0 +1,152 @@
+//! The uv cache lock. `uv cache prune` and `uv cache clean` take the cache's `.lock` exclusively, and a running `uv` takes
+//! it shared, so a long-running `uv run` holds it for as long as it runs. The `rebuildable` class never waits for the
+//! lock. It names the holders of a locked cache and skips the cache for the run. A removal takes the lock exclusively
+//! without waiting, and reads the file's link count again under it.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use super::age::is_gone;
+
+/// The lock file uv keeps in its cache directory. It is uv's lock, never a cache file, so no class selects it.
+pub(super) const LOCK_FILE_NAME: &str = ".lock";
+/// The kernel's table of file locks. Each line names a lock's holder pid and the locked file's `major:minor:inode`.
+const LOCK_TABLE: &str = "/proc/locks";
+
+/// An exclusive hold of a uv cache's lock. The lock is released when the hold is dropped.
+pub(super) struct Hold {
+  _file: File,
+}
+
+/// What the cache lock allows for one unlinked file of the cache.
+pub(super) enum Admit {
+  /// The lock is held exclusively and the file has one link: the file may be removed while the hold lives.
+  Admitted(Hold),
+  /// Another process holds the cache's lock.
+  LockHeld,
+  /// An environment links the file.
+  Linked,
+  /// The file is gone.
+  Gone,
+}
+
+/// Takes the lock of the uv cache `cache_root` exclusively without waiting, then reads the link count of `path` under it.
+/// The lock file is created when it is absent, as uv creates it.
+pub(super) fn admit(cache_root: &Path, path: &Path) -> Result<Admit> {
+  let lock_path = cache_root.join(LOCK_FILE_NAME);
+  let file = OpenOptions::new()
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(&lock_path)
+    .with_context(|| format!("opening the uv cache lock {}", lock_path.display()))?;
+  // SAFETY: flock reads only the descriptor, and `file` keeps it open for the call.
+  if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+      return Ok(Admit::LockHeld);
+    }
+    return Err(error).with_context(|| format!("locking {}", lock_path.display()));
+  }
+  match fs::symlink_metadata(path) {
+    Ok(metadata) if metadata.nlink() == 1 => Ok(Admit::Admitted(Hold { _file: file })),
+    Ok(_) => Ok(Admit::Linked),
+    Err(error) if is_gone(&error) => Ok(Admit::Gone),
+    Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+  }
+}
+
+/// The pids that hold the lock of the uv cache `cache_root`, read from the kernel's lock table. The list is empty when the
+/// cache has no lock file or no process holds its lock. The read takes no lock.
+pub(super) fn holders(cache_root: &Path) -> Result<Vec<u32>> {
+  let lock_path = cache_root.join(LOCK_FILE_NAME);
+  let metadata = match fs::metadata(&lock_path) {
+    Ok(metadata) => metadata,
+    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) => return Err(error).with_context(|| format!("inspecting {}", lock_path.display())),
+  };
+  let table = fs::read_to_string(LOCK_TABLE).with_context(|| format!("reading {LOCK_TABLE}"))?;
+  let (major, minor) = dev_numbers(metadata.dev());
+  let wanted = (major, minor, metadata.ino());
+  let mut pids = Vec::new();
+  for line in table.lines() {
+    if let Some(pid) = holder_of(line, wanted)? {
+      pids.push(pid);
+    }
+  }
+  Ok(pids)
+}
+
+/// The holder pid of a `FLOCK` line of the lock table whose locked file is `wanted`, or `None` for any other line.
+fn holder_of(line: &str, wanted: (u64, u64, u64)) -> Result<Option<u32>> {
+  // A lock line reads `<n>: FLOCK ADVISORY READ|WRITE <pid> <major:minor:inode> <start> <end>`.
+  let fields: Vec<&str> = line.split_whitespace().collect();
+  let [_, "FLOCK", _, _, pid, locked, ..] = fields.as_slice() else {
+    return Ok(None);
+  };
+  if parse_locked(locked, line)? != wanted {
+    return Ok(None);
+  }
+  let pid = pid.parse().with_context(|| format!("reading the holder pid in {line:?}"))?;
+  Ok(Some(pid))
+}
+
+/// The `major:minor:inode` of a locked file as `/proc/locks` prints it: the major and the minor in hex, the inode in
+/// decimal. A device such as 259:1 prints as `103:01`.
+fn parse_locked(locked: &str, line: &str) -> Result<(u64, u64, u64)> {
+  let parts: Vec<&str> = locked.split(':').collect();
+  let [major, minor, inode] = parts.as_slice() else {
+    bail!("reading the locked file in {line:?}");
+  };
+  let major =
+    u64::from_str_radix(major, 16).with_context(|| format!("reading the major in {line:?}"))?;
+  let minor =
+    u64::from_str_radix(minor, 16).with_context(|| format!("reading the minor in {line:?}"))?;
+  let inode = inode.parse().with_context(|| format!("reading the inode in {line:?}"))?;
+  Ok((major, minor, inode))
+}
+
+/// The major and minor numbers of a device, decoded from its `st_dev` as glibc encodes it.
+fn dev_numbers(dev: u64) -> (u64, u64) {
+  let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+  let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+  (major, minor)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn test_a_lock_line_names_its_holder_by_the_hex_major_and_minor_of_the_device() {
+    // Device 259:1 (`st_dev` 0x10301) prints as `103:01` in /proc/locks, and the lock's inode is decimal.
+    let wanted = (259, 1, 4488195);
+    let line = "3: FLOCK  ADVISORY  READ 921 103:01:4488195 0 EOF";
+    assert_eq!(holder_of(line, wanted).unwrap(), Some(921));
+    assert_eq!(dev_numbers(0x10301), (259, 1));
+  }
+
+  #[test]
+  fn test_a_lock_line_of_another_file_or_a_waiter_or_a_posix_lock_names_no_holder() {
+    let wanted = (259, 1, 4488195);
+    let other_file = "4: FLOCK  ADVISORY  WRITE 77 103:01:1660905 0 EOF";
+    let waiter = "5: -> FLOCK  ADVISORY  WRITE 78 103:01:4488195 0 EOF";
+    let posix = "6: POSIX  ADVISORY  WRITE 79 103:01:4488195 0 EOF";
+    for line in [other_file, waiter, posix] {
+      assert_eq!(holder_of(line, wanted).unwrap(), None, "{line}");
+    }
+  }
+
+  #[test]
+  fn test_a_device_with_a_letter_in_its_hex_major_is_read() {
+    // Device 253:0 prints its major as `fd`, which a decimal parse would refuse.
+    let wanted = (253, 0, 12);
+    let line = "7: FLOCK  ADVISORY  WRITE 88 fd:00:12 0 EOF";
+    assert_eq!(holder_of(line, wanted).unwrap(), Some(88));
+  }
+}

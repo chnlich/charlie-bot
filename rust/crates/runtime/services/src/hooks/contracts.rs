@@ -229,6 +229,9 @@ pub type ForkAssertionsFn =
 /// The removal of one finished run's worktree, which `runtime.tasks` registers.
 pub type WorktreeRemovalFn = crate::worktree_removal::WorktreeRemovalFn;
 
+/// The removal of one path in a closed session's storage, which the session runtime registers.
+pub type SessionPathRemovalFn = crate::session_path_removal::SessionPathRemovalFn;
+
 /// The context limits of one reading kind. `declared_window` is `None` when the reading carries the window itself;
 /// `compact_reserve` is `None` when the compaction point is unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

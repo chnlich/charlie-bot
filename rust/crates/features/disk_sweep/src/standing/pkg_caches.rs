@@ -92,7 +92,12 @@ pub(super) fn select(
       if scan.has_ipc_entry() {
         continue;
       }
-      candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
+      candidates.push(Candidate {
+        path: own,
+        bytes: scan.bytes,
+        root: real_root.clone(),
+        uv_cache: None,
+      });
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), expired: false })

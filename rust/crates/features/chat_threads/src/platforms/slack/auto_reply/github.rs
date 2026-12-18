@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::github_rest;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate};
 use http::StatusCode;
 use regex::Regex;
 use reqwest::{Client, Url};
@@ -309,7 +309,7 @@ fn issue_hit(item: &Value) -> Result<Hit> {
   };
   let stamp = text_field(item, "updated_at")?;
   let updated = SlackTs::from_secs(
-    chrono::DateTime::parse_from_rfc3339(&stamp)
+    DateTime::parse_from_rfc3339(&stamp)
       .with_context(|| format!("GitHub updated_at {stamp} is not RFC 3339"))?
       .timestamp(),
   );

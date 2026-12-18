@@ -57,7 +57,8 @@ not read; the session reads them through the platform's contract, and the same r
 
 Every sentence of the reply speaks to the thread, answers the summoner, or names an action only the operator can take.
 
-Write plain prose, with links spelled out as full URLs.
+Write plain prose, with links spelled out as full URLs. Each factual sentence of the reply carries the mark that
+the Form section of `prompts/web_reply.md` sets.
 
 Session status and Web UI replies follow prompts/web_reply.md.
 

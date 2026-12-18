@@ -6,12 +6,15 @@ use charliebot_core::config::sessions_dir_in;
 
 use super::references::NamingRecord;
 use super::types::Inputs;
-use super::{references, resume_guard};
+use super::{
+  references,
+  resume_guard::{self, Ids},
+};
 
 /// The records the guards of one selection read.
 pub(super) struct GuardRecords {
   /// The ids the sessions resume, each with the record file that names it. A transcript that names one is kept.
-  pub(super) resume_ids: resume_guard::Ids,
+  pub(super) resume_ids: Ids,
   /// The records that name paths: each pending trigger, the host config, each cron file, each systemd unit and each
   /// crontab, with its file.
   pub(super) references: Vec<NamingRecord>,

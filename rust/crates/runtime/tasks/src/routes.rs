@@ -394,6 +394,7 @@ async fn run_delegation(
     task_spec.repo_path.as_deref(),
     request.task_type,
     std::path::Path::new(&cfg.paths.worktree_dir),
+    &[cfg.charliebot_home.as_path()],
   ) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
@@ -409,7 +410,11 @@ async fn run_delegation(
   }
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
   let source_check = match request.repo_path.as_deref() {
-    Some(repo) => delegate_sources::check_source_files(&request.description, std::path::Path::new(repo)),
+    Some(repo) => delegate_sources::check_source_files(
+      &request.description,
+      std::path::Path::new(repo),
+      &[cfg.charliebot_home.as_path(), std::path::Path::new(repo)],
+    ),
     None if request.task_type == TaskType::Implement => {
       delegate_sources::check_repo_less_implement(&request.description, &cfg.paths.workspace_dirs)
     }

@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, anyhow, bail};
 use glob::Pattern;
 
+use charliebot_core::paths;
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
@@ -150,17 +151,25 @@ fn validate_entries(entries: &[String], repo: Option<&str>) -> anyhow::Result<()
 
 /// Require a valid declaration when a task of `task_type` is admitted. The dispatch paths call this. It applies the
 /// task type's own rule on top of `validate`: a verify run is read-only, so it writes no file or ref and declares
-/// `- (none)`. It also refuses a file path under `worktree_dir`, because the worktree is removed when its run ends.
+/// `- (none)`. It also refuses a file path under `worktree_dir`, because the worktree is removed when its run ends,
+/// and a path under a tmpfs root outside `allowed`, because the output would not survive the run.
 pub fn validate_for_task(
   spec: &str,
   repo: Option<&str>,
   task_type: TaskType,
   worktree_dir: &Path,
+  allowed: &[&Path],
 ) -> anyhow::Result<Vec<String>> {
   let entries = parse(spec)?.with_context(section_format)?;
   validate_entries(&entries, repo)?;
   for entry in entries.iter().filter(|entry| !entry.starts_with("ref:")) {
     refuse_worktree_path(entry, worktree_dir)?;
+    if paths::tmpfs_outside(Path::new(entry), allowed) {
+      bail!(
+        "expected output '{entry}' is under a tmpfs root outside the allowed directories; an output must land on \
+         durable storage"
+      );
+    }
   }
   if task_type == TaskType::Verify
     && let Some(entry) = entries.first()
@@ -753,7 +762,7 @@ mod tests {
   fn verify_file_or_ref_output_is_refused_at_dispatch_and_none_is_accepted() {
     let file = "## Expected Outputs\n- /synthetic/verify/finding.md";
     let worktrees = Path::new("/synthetic/worktrees");
-    let error = validate_for_task(file, None, TaskType::Verify, worktrees).unwrap_err().to_string();
+    let error = validate_for_task(file, None, TaskType::Verify, worktrees, &[]).unwrap_err().to_string();
     assert!(
       error.contains("expected output '/synthetic/verify/finding.md' is refused for --task-type verify"),
       "{error}"
@@ -763,12 +772,13 @@ mod tests {
         "## Expected Outputs\n- ref:refs/heads/main",
         Some("/synthetic/repo"),
         TaskType::Verify,
-        worktrees
+        worktrees,
+        &[]
       )
       .is_err()
     );
-    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees).unwrap();
-    validate_for_task(file, None, TaskType::Implement, worktrees).unwrap();
+    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees, &[]).unwrap();
+    validate_for_task(file, None, TaskType::Implement, worktrees, &[]).unwrap();
   }
 
   #[test]
@@ -783,10 +793,11 @@ mod tests {
     let inside = worktrees.join("charliebot-task-one/report.md");
     let run_dir = root.path().join("sessions/s1/data/runs/r1/report.md");
     let spec = |path: &Path| format!("## Expected Outputs\n- {}", path.display());
-    let error = validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees).unwrap_err().to_string();
+    let error =
+      validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees, &[root.path()]).unwrap_err().to_string();
     assert!(error.contains("is inside the task worktree directory"), "{error}");
     assert!(error.contains("declare a path under the session directory or the run directory"), "{error}");
-    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees).unwrap();
+    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees, &[root.path()]).unwrap();
   }
 
   /// Only branches can be landed, so every other valid Git namespace is refused at dispatch.

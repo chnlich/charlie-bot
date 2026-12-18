@@ -2,12 +2,13 @@
 //! (`settle_completed`), a repeated `land` call (`read_back`), and each wake that a re-read armed (`wake_reread`).
 //!
 //! The re-read reads the commit's checks again, by the landing's own rule (`post_merge::read_verdict`). Checks that now
-//! concluded green land the record; a new failure makes it `ci-failed`. A check still running keeps the record
-//! `waiting`, with one wake that reads the commit again (`rate_reread::arm_reread`), so the completion sends no "not
-//! delivered" report while CI runs. That wait ends at the landing's wake bound (`LANDING_WAKE_MAX_WAIT_SECS`), counted
-//! from the push: past it the record is `ci-timeout`, with no wake. A required check with no workflow run never runs,
-//! so its record is `ci-not-started`, with no wake. A wake holds no process: each read ends in its record, so the
-//! `timeout` that bounds a queued command never cuts a wait short.
+//! concluded green land the record; a new failure makes it `ci-failed`. A check that still runs, or has no run yet,
+//! keeps the record `waiting`, with one wake that reads the commit again (`rate_reread::arm_reread`), so the completion
+//! sends no "not delivered" report while CI runs. The bounds count wall time from the push, not the counted seconds of
+//! the watch. A required check with no run past the not-started bound (`ci_gate::NOT_STARTED_SECS`) ends the record
+//! `ci-not-started`, with no wake. The wait ends at the landing's wake bound (`LANDING_WAKE_MAX_WAIT_SECS`). Past it
+//! the record is `ci-timeout`, with no wake. A wake holds no process: each read ends in its record, so the `timeout`
+//! that bounds a queued command never cuts a wait short.
 
 use anyhow::Context;
 use time::OffsetDateTime;
@@ -48,8 +49,8 @@ pub(crate) async fn read<R: LandRemote>(
   }
 }
 
-/// Keeps `record` waiting for the checks that still run, with one wake. A required check with no workflow run past the
-/// not-started bound ends the record `ci-not-started`, and a check still running past the wake bound ends it
+/// Keeps `record` waiting for the checks that still run or have no run yet, with one wake. A required check with no run
+/// past the not-started bound ends the record `ci-not-started`, and a check still running past the wake bound ends it
 /// `ci-timeout`; neither gets a wake.
 async fn hold_pending(
   ctx: &TaskLanding,

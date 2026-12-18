@@ -41,7 +41,8 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      once that commit's pending runs conclude. Any other failure records ci-failed with new_failures for each failure, \
      and a check that does not settle in its bound records ci-not-started or ci-timeout, as does a check whose newest \
      run is skipped with no newer run, except a push run that GitHub replaced before it started: that \
-     check takes the verdict of the first later main commit whose run of it concluded. A job that GitHub cancelled \
+     check takes the verdict of the first later main commit whose run of it was not replaced, once that run \
+     concludes. A job that GitHub cancelled \
      from outside is rerun once by the landing, and a job cancelled again after that rerun records ci-timeout. A head \
      that passes a check that the newest concluded main commit fails enters the queue at its front. The wait covers the pull_request \
      checks of the queued head only: the turn then rebases that head onto the base and writes it without waiting \

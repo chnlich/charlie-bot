@@ -37,8 +37,8 @@
 //! from outside is judged with the rest of the head, then rerun once (`job_rerun`), and a job cancelled again records
 //! `ci-timeout`. The newest run of a check that is skipped, with no newer run of that check, holds no verdict and records
 //! `ci-timeout` the same way, except a push run that GitHub replaced before it started (`replaced`): that check takes the
-//! verdict of the first later main commit whose run of it concluded. A head that passes a check that the newest concluded
-//! main commit fails goes to the front of the queue.
+//! verdict of the first later main commit whose run of it was not replaced, once that run concludes. A head that passes
+//! a check that the newest concluded main commit fails goes to the front of the queue.
 //! The entry then takes the turn, rebases
 //! onto the base, pushes the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and
 //! the entry. The rebase does not wait for the head's checks again. The command then observes the required checks of

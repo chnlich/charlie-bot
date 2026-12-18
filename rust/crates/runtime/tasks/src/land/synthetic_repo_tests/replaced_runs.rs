@@ -227,7 +227,8 @@ fn cancelled_before_start_answers() -> (Value, Value) {
 }
 
 /// The head's base has a push run that GitHub cancelled before it started, so the base holds no verdict of that check.
-/// The base wait takes the verdict of the first later commit of main whose run concluded: a green run settles the base.
+/// The base wait takes the verdict of the first later commit of main whose run was not replaced, once that run
+/// concludes: a green run settles the base.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_base_whose_push_run_was_cancelled_before_it_started_takes_the_verdict_of_a_later_green_commit() {

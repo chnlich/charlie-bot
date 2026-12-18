@@ -16,10 +16,9 @@
 //! that stops reading a commit does not freeze the clock. The spans come from GitHub's data, so a restarted watch
 //! that reads the same runs leaves out the same spans; the rate-limit waits are not read back on a restart. While a
 //! required check still waits, the seconds in which some required check waits total at most `QUEUE_WAIT`; past that
-//! the watch ends with `QueueExpired`, since the checks never got a runner. A passed bound ends no watch once every
-//! check has its runner, so the conclusion of each check
-//! decides the landing as usual: queued time changes no conclusion, and a red required check still ends the landing
-//! `ci-failed`.
+//! the watch ends with `QueueExpired`, since the checks never got a runner. Once every check has its runner, a passed
+//! `QUEUE_WAIT` ends no watch, so the conclusion of each check decides the landing as usual: queued time changes no
+//! conclusion, and a red required check still ends the landing `ci-failed`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -77,7 +76,8 @@ impl std::fmt::Display for QueueExpired {
 
 impl std::error::Error for QueueExpired {}
 
-/// The queue span of one expected check run: its queue time to its runner start, or to now while it still waits.
+/// The queue span of one expected check run: its queue time to its runner start, or, while it still waits, to the
+/// read that saw it queued.
 struct QueueSpan {
   /// The check as `name (event) of commit`, which a watch that expires names.
   label: String,
@@ -191,10 +191,11 @@ impl WatchClock {
   /// is read as usual. A read replaces the spans of its commit, so a repeated read of the same runs changes nothing.
   ///
   /// A queued check's span starts at its `started_at`, which GitHub sets to the queue time while the check waits, and
-  /// it is open until this read, and a later read that no longer sees it queued ends it at that read. A check that has
-  /// started ran from its job's `created_at`, the queue time, to its `started_at`, the runner start. A check that
-  /// started at or before the push waited outside the watch, so it needs no span and no job read. A job with no check
-  /// run has no span either: its wait for a concurrency turn is CI time, which `TIMEOUT_SECS` bounds.
+  /// it is open until this read; a later read that sees the check started closes it at its runner start, and a read
+  /// that no longer lists the check drops it. A check that has started ran from its job's `created_at`, the queue
+  /// time, to its `started_at`, the runner start. A check that started at or before the push waited outside the
+  /// watch, so it needs no span and no job read. A job with no check run has no span either: its wait for a
+  /// concurrency turn is CI time, which `TIMEOUT_SECS` bounds.
   pub(crate) async fn note<F, Fut>(
     &mut self,
     read_jobs: F,

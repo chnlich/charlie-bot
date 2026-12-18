@@ -5,14 +5,14 @@
 //! After a merge no pull request run can still arrive, so the watch does not wait for one; a check that runs only on
 //! pull requests and has no live run is recorded as `not-run` (`Expectation::with_not_run`). It judges the red runs
 //! with `main_verdict`: a failure counts against the commit only when its reference commit (`replaced::reference`, the
-//! newest commit before the landing's group whose checks settled and that no check replaced) does not fail the same
+//! newest commit before the landing's group that no check replaced, once its checks settle) does not fail the same
 //! test with the same detail, and the newest main commit still does (`main_verdict::newest_main`). The first main
 //! commit after the head whose runs have concluded settles the verdict when it clears the failures; otherwise the tip of
 //! main is pinned and waited for within the land watch time limit.
 //!
 //! A check that GitHub replaced before it started has no verdict on its commit. The record waits for the run of the
-//! first later commit of main that ran the check (`replaced::settle`), names that run in `error`, and does not count a
-//! failure of that run against the replaced commit: the later commit's own landing judges it.
+//! first later commit of main whose run of the check was not replaced (`replaced::settle`), names that run in `error`,
+//! and does not count a failure of that run against the replaced commit: the later commit's own landing judges it.
 //!
 //! A rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
 //! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.

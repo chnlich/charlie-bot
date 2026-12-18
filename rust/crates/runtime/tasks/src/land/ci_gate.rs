@@ -19,7 +19,8 @@ use crate::github_api::{CachedRead, EtagCache, GhOutput, cached_get, run_gh};
 
 /// A required check still unregistered this many counted seconds after its commit was written is `ci-not-started`.
 /// Counted seconds are the watch clock's (`watch_clock`): the time that a rate limit holds the reads and the time that
-/// a required check waits for a runner are left out.
+/// a required check waits for a runner are left out. The completion's re-read (`completion_reread`) counts wall time
+/// from the push instead.
 pub const NOT_STARTED_SECS: i64 = 600;
 /// Required checks still unfinished this many counted seconds after their commit was written are `ci-timeout`. The
 /// time that a required check waits for a runner is not counted: that wait has its own bound, `QUEUE_WAIT`.
@@ -121,7 +122,8 @@ pub(crate) fn superseded(run: &ObservedRun) -> bool {
 /// or a person cancelled it: its workflow run concluded `cancelled` and its check never concluded
 /// or concluded `cancelled`. A job of such a run that never started has no check run;
 /// `unstarted_push_jobs` adds its row. Such a commit has no verdict on the check; the verdict comes
-/// from the first later commit of main whose run of the check concluded (`replaced::verdict_run`).
+/// from the first later commit of main whose run of the check was not replaced, once that run concludes
+/// (`replaced::verdict_run`).
 /// That commit contains this one, so its run verifies this commit too.
 pub(crate) fn replaced(run: &ObservedRun) -> bool {
   run.event.as_deref() == Some("push")

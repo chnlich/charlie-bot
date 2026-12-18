@@ -2,14 +2,14 @@
 //!
 //! A push that arrives while an older push of the same workflow still waits for a runner replaces that older run: GitHub
 //! cancels it before any job starts. A person may cancel a run as well. Such a run holds no verdict of its commit, so
-//! the verdict of its check comes from the first later commit of main whose run of the check was not replaced and has
-//! concluded (`settle`). That commit contains the replaced commit's changes, so its run tests them too. A failure in that
-//! run counts against that later commit, whose own landing judges it; the replaced commit records `landed` with a note
-//! that names the run.
+//! the verdict of its check comes from the first later commit of main whose run of the check was not replaced
+//! (`settle`), once that run concludes. That commit contains the replaced commit's changes, so its run tests them too.
+//! A failure in that run counts against that later commit, whose own landing judges it; the replaced commit records
+//! `landed` with a note that names the run.
 //!
-//! A landing's reference is the newest commit before its group whose checks settled and that no check replaced
-//! (`reference`). A replaced commit is passed over rather than read through its verdict run, because the landing's own
-//! commit can be that run: the landing's findings already judge it.
+//! A landing's reference is the newest commit before its group that no check replaced (`reference`); the landing waits
+//! while that commit's checks still run. A replaced commit is passed over rather than read through its verdict run,
+//! because the landing's own commit can be that run: the landing's findings already judge it.
 
 use super::ci_gate::{self, Expectation, ObservedRun};
 use super::expectation::has_required_checks;
@@ -118,8 +118,10 @@ async fn verdict_run<R: LandRemote>(
   Ok(Verdict::NoLater)
 }
 
-/// The reference of a landing whose base is `base`: the newest first-parent commit of `base` whose required checks are
-/// not running and that no check replaced. `expectation` is the landing's own.
+/// The reference of a landing whose base is `base`: the newest first-parent commit of `base` that no check replaced.
+/// The walk returns `Running` at the first commit whose checks still run, replaced or not, and passes over a replaced
+/// commit whose checks have settled. It returns `Settled` at the first commit that no check replaced, and `Settled`
+/// with no commit when the walk reaches a commit that holds no required list.
 pub(super) async fn reference<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -145,7 +147,8 @@ pub(super) async fn reference<R: LandRemote>(
 }
 
 /// The runs of a landing's commit with the verdict run of each replaced check added, so the record names the run that
-/// verified each check. The replaced runs themselves are left out: they hold no verdict.
+/// verified each check. The replaced runs stay in the list; `Expectation::expects` and `with_checks` leave them out,
+/// since they hold no verdict.
 pub(super) fn with_testers_runs(runs: &[ObservedRun], testers: &[Tester]) -> Vec<ObservedRun> {
   runs.iter().cloned().chain(testers.iter().map(|tester| tester.run.clone())).collect()
 }

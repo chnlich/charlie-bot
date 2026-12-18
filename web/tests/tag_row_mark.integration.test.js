@@ -73,6 +73,7 @@ ${columnHtml()}
 <script>${iconTableScript()}</script>
 <script src="/static/js/chat/shared.js"></script>
 <script src="/static/js/chat/scroll.js"></script>
+<script src="/static/js/sidebar/owed-read.js"></script>
 <script src="/static/js/sidebar/last-state.js"></script>
 </body></html>`;
 }

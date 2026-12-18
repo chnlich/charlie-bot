@@ -78,8 +78,15 @@ function buildContext({sessionId = 'session-live', rows = [], fetchHandler} = {}
   // be re-installed over the wired ones.
   context.switchSession = recordSwitch;
   context.renderNoActiveSessionView = recordNoActiveView;
+  // An archive selects its successor through openSession with userStarted false: the
+  // successor was not opened by the user.
+  const successorOpens = [];
+  context.Sidebar.sessionViewParts.openSession = (sessionId, fromSessionId, userStarted) => {
+    recordSwitch(sessionId);
+    successorOpens.push({sessionId, userStarted});
+  };
   answerArchiveConfirmations(context);
-  return {context, nav, fetchCalls, switches, noActiveViews, elements};
+  return {context, nav, fetchCalls, switches, successorOpens, noActiveViews, elements};
 }
 
 const settle = () => new Promise(setImmediate);
@@ -323,7 +330,7 @@ test('deleting on the archived tab stays node-only with the forget bookkeeping',
 
 test('deleting the viewed session switches to the first remaining row', async () => {
   const sessions = Array.from({length: 6}, (_, i) => makeSession(`s${i + 1}`));
-  const {context, nav, switches} = buildContext({
+  const {context, nav, switches, successorOpens} = buildContext({
     sessionId: 's1',
     rows: rowStubs(['s2', 's3', 's4', 's5', 's6']),
   });
@@ -334,6 +341,7 @@ test('deleting the viewed session switches to the first remaining row', async ()
 
   assert.equal(countRows(nav.innerHTML), 5);
   assert.deepEqual(switches, ['s2']);
+  assert.deepEqual(successorOpens, [{sessionId: 's2', userStarted: false}]);
 });
 
 test('deleting the last remaining session renders the empty view', async () => {

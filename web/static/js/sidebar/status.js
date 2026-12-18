@@ -269,18 +269,19 @@ function replyIsCurrent(domain, sessionId, requestSeq) {
   return requestSeq >= (factSeqByDomain[domain][sessionId] || 0);
 }
 
-// The open view renders the displayed session's replies live, so its unread
-// fact does not stand: the page reads it once the tab is visible. A switch in
-// flight is leaving the session, so a reply that lands then stays unread on
-// the row the switch leaves behind.
+// Unread content for the displayed session owes the page a read, which the
+// owed-read gate (owed-read.js) posts after a user sign that follows the
+// arrival — never on the content's own arrival, so a page nobody is looking at
+// keeps the session's flag and its dot. A switch in flight is leaving the
+// session, so a reply that lands then stays unread on the row the switch
+// leaves behind. The debt lives exactly as long as the fact: a clear here or a
+// forget in forgetSessionFacts drops the owed read, so the gate's listeners
+// never outlive the unread mark.
 function recordUnreadFact(sessionId, hasUnread) {
   sessionUnread[sessionId] = !!hasUnread;
   stampFactSeq('unread', sessionId);
-  if (hasUnread && sessionId === SESSION_ID) deferWhileHidden('displayed-session-read', readDisplayedSession);
-}
-
-function readDisplayedSession() {
-  if (SESSION_ID && !switching && ownUnread(SESSION_ID)) markSessionRead(SESSION_ID, null);
+  if (hasUnread && sessionId === SESSION_ID) oweDisplayedRead(sessionId, null);
+  if (!hasUnread) dropOwedReadFor(sessionId);
 }
 
 // The waiting fact: the session stores at least one Waiting on you item that is not marked done.
@@ -316,6 +317,7 @@ function applyListingFacts(rows, requestSeq) {
 function forgetSessionFacts(sessionId) {
   delete sessionUnread[sessionId];
   delete sessionWaiting[sessionId];
+  dropOwedReadFor(sessionId);
 }
 
 function factSeqAtRequest() {
@@ -580,17 +582,18 @@ function refreshTreeIndicators() {
 }
 
 // "Read" means rendered: the read paths call this after the session's content
-// painted (app.js's initial render, switchSession's winning generation, a
-// reply the displayed view rendered). The local fact clears first, stamped so
-// an older reply is refused, and the row repaints. The server-side flag clears
-// only through the POST. A bare data fetch never clears it. Fire-and-forget: a
-// lost POST leaves the server flag set, and the next reply that carries it
-// paints the dot again, or reads it again on the displayed session.
+// painted (a user's switchSession's winning generation, or a displayed reply or
+// a boot's open once a user sign follows it — owed-read.js).
+// The local fact clears first, stamped so an older reply is refused, and the
+// row repaints. The server-side flag clears only through the POST. A bare data
+// fetch never clears it. Fire-and-forget: a lost POST leaves the server flag
+// set, and the next reply that carries it paints the dot again, or reads it
+// again on the displayed session.
 //
 // pageDot is the dot the row showed when the person opened the session, and
 // the server logs it beside its own flag (unread_dot_diverged on a mismatch).
-// It is null for a read whose row shows no dot by design: the page load (the
-// server renders the open row read) and a reply in the displayed session.
+// It is null for a read that no open's dot stands behind: a reply in the
+// displayed session, which the owed-read gate posts after a user sign.
 function markSessionRead(sessionId, pageDot) {
   recordUnreadFact(sessionId, false);
   refreshSessionIndicator(sessionId);
@@ -784,5 +787,8 @@ Sidebar.wire(API, {
   treeChildIds,
   treeParentId,
 });
+// The owed-read gate (owed-read.js) loads before this file and fires the read
+// on a user sign; it reads the fact and posts through these.
+registerOwedReadDeps({hasUnread: ownUnread, markRead: markSessionRead});
 
 })();

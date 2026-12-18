@@ -157,7 +157,7 @@ function showSwitchPlaceholder(sessionId) {
 }
 
 async function switchSession(sessionId) {
-  // Welcome screen — no SPA state to swap, fall back to full load
+  // Welcome screen — no SPA state to swap, fall back to full load. The loaded page's read waits for a user sign.
   if (!SESSION_ID) { location.href = '/?session=' + sessionId; return; }
   // Already on this session
   if (sessionId === SESSION_ID) {
@@ -167,7 +167,7 @@ async function switchSession(sessionId) {
     if (canRetrySessionSubscription()) requestSessionSubscription(sessionId, eventCursor, null);
     return;
   }
-  await openSession(sessionId, SESSION_ID);
+  await openSession(sessionId, SESSION_ID, true);
 }
 
 // A switch in flight holds the status poll: its first-screen request owns the link until the view catches up, and the
@@ -177,7 +177,10 @@ registerStatusPollHold(() => switching);
 // The open path: a switch passes the session it leaves; a boot without an embedded first screen passes null
 // (app.js), so the first-screen request leaves at once and the page paints nothing before it. The open
 // paints the first screen, then catches up (last-state.js) and posts the session's read only once current.
-async function openSession(sessionId, fromSessionId) {
+// userStarted marks an open the user asked for by a click inside the loaded page (an in-page switch). A welcome-page
+// row click is a page load, whose read waits for a user sign. Every other open owes its read to the user-sign gate
+// (owed-read.js).
+async function openSession(sessionId, fromSessionId, userStarted) {
   switching = true;
   const gen = ++viewState.switchGeneration;
   const switchStartedAt = Date.now();
@@ -286,16 +289,17 @@ async function openSession(sessionId, fromSessionId) {
       });
       switching = false;
     },
-    onRendered: () => landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen),
+    onRendered: () => landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen, userStarted),
   });
 }
 
 // The landing of a switch whose first screen has rendered. The line's retry runs it when the render lands.
-function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen) {
-  // The local unread clear and the row dot repaint at the landed render. The server's read POST waits for the catch-up
-  // (last-state.js), so a superseded or failed open posts none. The read reports the dot the row showed here.
+function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen, userStarted) {
+  // A user's open clears the local unread fact and the row dot at the landed render. A boot's open keeps them until a
+  // user sign reads it (owed-read.js). The server's read POST waits for the catch-up (last-state.js), so a superseded
+  // or failed open posts none. The read reports the dot the row showed here.
   const dotShown = ownUnread(sessionId);
-  recordUnreadFact(sessionId, false);
+  if (userStarted) recordUnreadFact(sessionId, false);
   refreshSessionIndicator(sessionId);
   beginCatchUp({
     sessionId,
@@ -303,6 +307,7 @@ function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen) {
     copyBytes: screen.stored ? jsonBytes(screen.data) : null,
     listPending: screen.stored,
     readDot: dotShown,
+    userStarted,
   });
 
   // The open socket takes the target's subscription from the bootstrap's event position: the
@@ -358,6 +363,7 @@ async function refetchFirstScreen(open) {
         copyBytes: null,
         listPending: open.listPending,
         readDot: open.readDot,
+        userStarted: open.userStarted,
       });
       // The page's one socket moves to the network first screen's position: its replay starts there.
       requestSessionSubscription(open.sessionId, screen.data.event_count, null);

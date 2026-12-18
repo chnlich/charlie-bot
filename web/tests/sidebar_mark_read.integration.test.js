@@ -124,6 +124,11 @@ function buildOpenSocketPage({unread}) {
         if (!listeners.has(type)) listeners.set(type, []);
         listeners.get(type).push(fn);
       };
+      context.document.removeEventListener = (type, fn) => {
+        const list = listeners.get(type);
+        const index = list ? list.indexOf(fn) : -1;
+        if (index >= 0) list.splice(index, 1);
+      };
       // The page's charliebot:* seams reach their listeners: a switch's catch-up ends in an event (websocket.js).
       context.document.dispatchEvent = (event) => {
         for (const fn of listeners.get(event.type) || []) fn(event);
@@ -213,6 +218,13 @@ function buildOpenSocketPage({unread}) {
     await flush();
     await flush();
   };
+  // The flag clears without this page's read — another client's read, say —
+  // and the broadcast lands has_unread false the same way the reply's true did.
+  h.flagCleared = async (id) => {
+    setFlag(id, false);
+    await flush();
+    await flush();
+  };
   // Another session's task fact: the list refreshes that row and the Workspace badges, and both repaint the list.
   h.otherSessionChanged = async (id) => {
     h.socket().emitMessage({type: 'task_tree_changed', session_id: id});
@@ -224,6 +236,13 @@ function buildOpenSocketPage({unread}) {
     context.document.visibilityState = hidden ? 'hidden' : 'visible';
     (listeners.get('visibilitychange') || []).forEach((fn) => fn());
   };
+  // A user sign the owed-read gate listens for: pointer, key, wheel or touch.
+  // The page's own handlers never see these synthetic events; the gate's
+  // document listeners do.
+  h.fireSign = (type) => {
+    (listeners.get(type) || []).forEach((fn) => fn({type}));
+  };
+  h.listenerCount = (type) => (listeners.get(type) || []).length;
   return h;
 }
 
@@ -278,13 +297,21 @@ test('an opened session’s dot clears and stays clear while later list paints r
   assert.equal(page.dotShown('session-b'), false, 'the status poll keeps it clear');
 });
 
-test('a reply in the displayed session is read: its dot stays clear and the server flag clears', async () => {
+test('a reply in the displayed session is read after a user sign: the dot shows until then', async () => {
   const page = buildOpenSocketPage({unread: []});
   await page.load();
 
+  // No user sign has followed the reply's arrival: no read posts and the dot shows.
   await page.reply('session-a');
-  assert.deepEqual(page.readPosts, ['session-a'], 'the open view rendered the reply, so the page reads it');
+  assert.deepEqual(page.readPosts, [], 'unread content with no user sign posts no read');
+  assert.equal(page.server.flags.get('session-a'), true);
+  assert.equal(page.dotShown('session-a'), true, 'the row keeps its unread dot');
+
+  // The first sign after the arrival posts exactly one read, and the dot leaves.
+  page.fireSign('pointermove');
+  assert.deepEqual(page.readPosts, ['session-a']);
   assert.equal(page.server.flags.get('session-a'), false);
+  assert.equal(page.dotShown('session-a'), false);
   await page.context.pollSessionStatus();
   await page.otherSessionChanged('session-c');
   assert.equal(page.dotShown('session-a'), false, 'neither the poll nor a list repaint paints the dot');
@@ -299,6 +326,82 @@ test('a reply in the displayed session is read: its dot stays clear and the serv
   assert.deepEqual(page.readPosts, ['session-a', 'session-a']);
   assert.equal(page.server.flags.get('session-a'), false);
   assert.equal(page.dotShown('session-a'), false);
+});
+
+test('an unread fact cleared before any sign drops the owed read and its listeners', async () => {
+  const page = buildOpenSocketPage({unread: []});
+  await page.load();
+  const listenersBefore = page.listenerCount('pointermove');
+
+  // The arrival arms the gate; the fact then clears on another path — here
+  // the server's flag clears and the broadcast lands it — before any sign.
+  await page.reply('session-a');
+  assert.ok(page.listenerCount('pointermove') > listenersBefore, 'the arrival arms the sign listeners');
+  assert.deepEqual(page.readPosts, []);
+
+  await page.flagCleared('session-a');
+  assert.equal(page.listenerCount('pointermove'), listenersBefore, 'the cleared fact disarms the listeners');
+  assert.equal(page.dotShown('session-a'), false, 'the dot left with the fact');
+
+  page.fireSign('pointermove');
+  page.fireSign('keydown');
+  assert.deepEqual(page.readPosts, [], 'no later sign posts a read for the cleared fact');
+});
+
+test('a forgotten unread fact drops the owed read and its listeners', async () => {
+  const page = buildOpenSocketPage({unread: []});
+  await page.load();
+  const listenersBefore = page.listenerCount('pointermove');
+
+  await page.reply('session-a');
+  assert.ok(page.listenerCount('pointermove') > listenersBefore, 'the arrival arms the sign listeners');
+
+  page.context.forgetSessionFacts('session-a');
+  assert.equal(page.listenerCount('pointermove'), listenersBefore, 'the forgotten fact disarms the listeners');
+
+  page.fireSign('pointermove');
+  assert.deepEqual(page.readPosts, [], 'no later sign posts a read for the forgotten fact');
+});
+
+test('a user sign from before the unread content arrived posts no read for it', async () => {
+  const page = buildOpenSocketPage({unread: []});
+  await page.load();
+
+  page.fireSign('pointermove');
+  page.fireSign('keydown');
+  await page.reply('session-a');
+  assert.deepEqual(page.readPosts, [], 'the earlier signs do not cover the later arrival');
+  assert.equal(page.dotShown('session-a'), true);
+
+  page.fireSign('wheel');
+  assert.deepEqual(page.readPosts, ['session-a'], 'the next sign after the arrival reads it');
+  assert.equal(page.dotShown('session-a'), false);
+});
+
+test('an automatic reconnect with no user input posts no read for the displayed session', async () => {
+  const page = buildOpenSocketPage({unread: []});
+  await page.load();
+  await page.reply('session-a');
+  assert.deepEqual(page.readPosts, []);
+
+  // The socket drops; the next successful request reconnects it, and the
+  // replayed unread fact lands again with still no user sign.
+  page.socket().emitClose({code: 1006});
+  await page.context.pollSessionStatus();
+  const reconnected = page.socket();
+  assert.notEqual(reconnected, undefined);
+  reconnected.emitOpen();
+  await flush();
+  reconnected.emitMessage({type: 'unread_changed', session_id: 'session-a', has_unread: true});
+  await flush();
+
+  assert.deepEqual(page.readPosts, [], 'the reconnect replay posts no read without a sign');
+  assert.equal(page.server.flags.get('session-a'), true);
+  assert.equal(page.dotShown('session-a'), true);
+
+  page.fireSign('touchstart');
+  assert.deepEqual(page.readPosts, ['session-a'], 'the first sign after the replay reads it once');
+  assert.equal(page.server.flags.get('session-a'), false);
 });
 
 // The guard over the class: whatever channel moves an unread flag, each painted dot ends equal to the server's flag.

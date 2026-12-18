@@ -46,7 +46,8 @@ async function removeSessionRowInline(sessionId) {
     if (!nextId && sid && sid !== sessionId) nextId = sid;
   });
   if (nextId) {
-    await switchSession(nextId);
+    // Removing the displayed row selects its successor; that selection is not a user open of the successor.
+    await Sidebar.sessionViewParts.openSession(nextId, sessionId, false);
   } else {
     renderNoActiveSessionView();
   }

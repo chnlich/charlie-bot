@@ -83,6 +83,11 @@ function buildOpenHarness() {
         (handlers.get(event.type) || []).forEach((handler) => handler(event));
         return true;
       };
+      // A user sign the owed-read gate listens for (owed-read.js).
+      harness.fireSign = (type) => {
+        (handlers.get(type) || []).forEach((handler) => handler({type}));
+      };
+      harness.listenerCount = (type) => (handlers.get(type) || []).length;
     },
   });
   h.elements.set('session-list', createElement());
@@ -432,10 +437,11 @@ test('a switch away from an open still catching up drops its line and its held f
   assert.deepEqual(h.context.frameHolds, ['begin', 'drop']);
 });
 
-test('a boot with no embedded first screen requests it at once, then reads after catch-up', async () => {
+test('a boot with nothing unread adds no sign listener and posts no read', async () => {
   const {h, page} = buildOpenHarness();
+  const listenersBefore = h.listenerCount('pointermove');
 
-  const opened = h.context.openSession('session-b', null);
+  const opened = h.context.openSession('session-b', null, false);
   assert.equal(page.requests.length, 1, 'the first-screen request leaves before any await');
   assert.ok(page.requests[0].url.endsWith('/api/sessions/session-b/bootstrap'), page.requests[0].url);
 
@@ -447,7 +453,53 @@ test('a boot with no embedded first screen requests it at once, then reads after
   assert.deepEqual(page.readPosts, [], 'no read before the catch-up');
 
   h.context.onSocketCatchupComplete(6);
-  assert.deepEqual(page.readPosts, ['/api/sessions/session-b/read?page_dot=false']);
+  assert.deepEqual(page.readPosts, [], 'no read at catch-up: nothing is unread');
+  assert.equal(h.listenerCount('pointermove'), listenersBefore, 'no sign listener is added');
+  h.fireSign('pointermove');
+  assert.deepEqual(page.readPosts, [], 'a later sign reads nothing');
+});
+
+test('unread content that arrives during a boot catch-up reads once, at the first sign', async () => {
+  const {h, page} = buildOpenHarness();
+
+  const opened = h.context.openSession('session-b', null, false);
+  page.requests[0].respond(bootstrapPayload('session-b', 0, false));
+  await opened;
+
+  h.context.recordUnreadFact('session-b', true);
+  assert.deepEqual(page.readPosts, [], 'unread content with no user sign posts no read');
+  h.fireSign('pointermove');
+  assert.deepEqual(page.readPosts, ['/api/sessions/session-b/read'], 'the sign posts the one read');
+  assert.equal(h.context.ownUnread('session-b'), false);
+
+  h.context.onSocketCatchupComplete(6);
+  assert.deepEqual(page.readPosts, ['/api/sessions/session-b/read'],
+      'catch-up complete neither posts nor owes another read for the same content');
+});
+
+test('a welcome-page row click loads the page with no user start: the read waits for a sign', async () => {
+  const {h, page} = buildOpenHarness();
+  h.context.SESSION_ID = null;
+  h.context.switchSession('session-b');
+
+  assert.equal(h.context.location.href, '/?session=session-b', 'the full load carries no click marker');
+  assert.deepEqual(page.requests, [], 'the welcome view starts no open of its own');
+});
+
+test('a boot on an unread session keeps its dot until a user sign reads it', async () => {
+  const {h, page} = buildOpenHarness();
+  h.context.recordUnreadFact('session-b', true);
+
+  const opened = h.context.openSession('session-b', null, false);
+  page.requests[0].respond(bootstrapPayload('session-b', 0, false));
+  await opened;
+  h.context.onSocketCatchupComplete(6);
+
+  assert.equal(h.context.ownUnread('session-b'), true, 'the boot keeps the unread fact and the dot');
+  assert.deepEqual(page.readPosts, [], 'no read before a user sign');
+  h.fireSign('wheel');
+  assert.deepEqual(page.readPosts, ['/api/sessions/session-b/read?page_dot=true']);
+  assert.equal(h.context.ownUnread('session-b'), false);
 });
 
 test('a shell list copy waits for the first screen before starting its refresh', async () => {
@@ -462,7 +514,7 @@ test('a shell list copy waits for the first screen before starting its refresh',
   assert.equal(requestsTo(page, STARRED_URL).length, 0, 'no list refresh precedes the first screen');
   assert.deepEqual(markOf(h), {shown: true, state: 'not-current'});
 
-  const opening = h.context.openSession('session-b', null);
+  const opening = h.context.openSession('session-b', null, false);
   await flush();
   lastRequestTo(page, '/bootstrap').respond(bootstrapPayload('session-b', 0, false), {stored: true});
   await opening;
@@ -478,7 +530,9 @@ test('a shell list copy waits for the first screen before starting its refresh',
 
   assert.equal(currentEvents, 1);
   assert.deepEqual(markOf(h), {shown: false, state: null});
-  assert.deepEqual(page.readPosts, ['/api/sessions/session-b/read?page_dot=false']);
+  assert.deepEqual(page.readPosts, [], 'nothing is unread: the shell open owes no read');
+  h.fireSign('keydown');
+  assert.deepEqual(page.readPosts, [], 'a sign after the shell open reads nothing');
 });
 
 test('an offline open with no stored copy names the missing copy and shows the offline mark', async () => {

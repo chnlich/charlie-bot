@@ -3,7 +3,8 @@
 // ---------------------------------------------------------------------------
 // Boot order: the session's messages paint before the sidebar rows. The embedded first screen paints at once. A boot
 // without one takes the open path (session-view.js openSession), which fetches the first screen before anything else
-// paints and connects the socket itself. The read posts after the open's catch-up (last-state.js), never here.
+// paints and connects the socket itself. A boot is no user open: its read waits for a user sign after the unread content
+// arrives (owed-read.js), never here.
 const SESSION_NOT_FOUND = document.body.dataset.sessionNotFound === 'true';
 
 // Sets the new-session picker to the backend that ACTIVE_BACKEND_ID names. The select takes a value only when it lists
@@ -40,7 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (SESSION_ID && !SESSION_BOOTSTRAP) {
     initPage();
-    openSession(SESSION_ID, null).then(() => {
+    openSession(SESSION_ID, null, false).then(() => {
       setNewSessionPickerToActiveBackend();
       restoreSidebarFromUrl();
     });
@@ -54,7 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
     : null;
   if (shellSessionId) {
     initPage();
-    openSession(shellSessionId, null).then(setNewSessionPickerToActiveBackend);
+    openSession(shellSessionId, null, false).then(setNewSessionPickerToActiveBackend);
     restoreSidebarFromUrl();
     return;
   }
@@ -69,8 +70,7 @@ document.addEventListener('DOMContentLoaded', () => {
       opened: true,
       onRendered: () => {
         const dotShown = ownUnread(SESSION_ID);
-        recordUnreadFact(SESSION_ID, false);
-        // The same paint clears the opened row's dot and every ancestor's subtree mark.
+        // A boot is no user open: the displayed session's dot stays until a user sign reads it (owed-read.js).
         refreshSessionIndicator(SESSION_ID);
         beginCatchUp({
           sessionId: SESSION_ID,
@@ -78,6 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
           copyBytes: null,
           listPending: false,
           readDot: dotShown,
+          userStarted: false,
         });
       },
     });

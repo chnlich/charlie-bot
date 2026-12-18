@@ -319,7 +319,7 @@ test('the delegated card live state paints from the status poll', () => {
   };
   context.globalThis = context;
   context.window = {addEventListener() {}};
-  createVmContext(context, ['sidebar/namespace.js', 'sidebar/status.js']);
+  createVmContext(context, ['sidebar/namespace.js', 'sidebar/owed-read.js', 'sidebar/status.js']);
   context.document = {
     getElementById: () => null,
     querySelectorAll: (sel) => (sel.includes('child-1') ? [stateEl] : []),

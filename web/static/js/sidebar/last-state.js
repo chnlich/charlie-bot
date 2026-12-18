@@ -25,7 +25,11 @@
 // - replayEnded, refetchFailed: the socket's replay has ended, and the refetch the open asked for was refused. The
 //   marker waits for the replay's end, so a refused refetch never sets it ahead of a replayed event;
 // - readDot: the dot the row showed when the open landed, which the session's read reports once current; null when
-//   the open posts no read.
+//   the open posts no read;
+// - userStarted: the open is a click the user made inside the loaded page, so its read posts as soon as the
+//   catch-up is current. Every other open (a page load, a welcome-page row click, an automatic reconnect, the
+//   successor of a removed session) owes the read instead, and the owed-read gate posts it after a user sign
+//   (owed-read.js).
 
 const LIST_REFRESH_RETRY_BASE_MS = 1000;
 const LIST_REFRESH_RETRY_MAX_MS = 30000;
@@ -125,7 +129,7 @@ function pinOpenToBottom() {
 
 // Starts the catch-up of an open. A copy's open also starts the sidebar list refresh. A restart passes
 // the list state it inherits and starts no second refresh, since the first one still runs.
-function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDot}) {
+function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDot, userStarted}) {
   if (firstOpenSource === null) firstOpenSource = copyBytes !== null ? 'stored' : 'network';
   const refreshList = storedListPending || (copyBytes !== null && listPending);
   listPending = listPending || storedListPending;
@@ -141,6 +145,7 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
     replayEnded: false,
     refetchFailed: false,
     readDot,
+    userStarted: !!userStarted,
   };
   setNotCurrent(copyBytes !== null || listPending);
   setCatchUpMarker(false);
@@ -171,6 +176,7 @@ function noteStoredList() {
       replayEnded: false,
       refetchFailed: false,
       readDot: null,
+      userStarted: false,
     };
   }
   setNotCurrent(true);
@@ -276,8 +282,12 @@ function finishCatchUp(open) {
   catchUp = null;
   setNotCurrent(false);
   document.dispatchEvent(new CustomEvent('charliebot:page-current', {detail: {sessionId: open.sessionId}}));
-  // The read reports the dot the row showed when the open landed, which the server checks against its own flag.
-  if (open.readDot !== null) markSessionRead(open.sessionId, open.readDot);
+  // The read reports the dot the row showed when the open landed, which the server checks against its own flag. A
+  // catch-up the user did not start owes the read to the sign gate instead of posting it.
+  if (open.readDot !== null) {
+    if (open.userStarted) markSessionRead(open.sessionId, open.readDot);
+    else oweDisplayedRead(open.sessionId, open.readDot);
+  }
 }
 
 // The socket's events reach the owner here: websocket.js dispatches them for the current socket only. A stored

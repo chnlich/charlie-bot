@@ -19,7 +19,7 @@ function loadSidebarStatusContext(extraContext) {
   };
   vm.createContext(context);
   runIconModule(context);
-  loadScripts(context, ['sidebar/namespace.js', 'sidebar/status.js']);
+  loadScripts(context, ['sidebar/namespace.js', 'sidebar/owed-read.js', 'sidebar/status.js']);
   return context;
 }
 

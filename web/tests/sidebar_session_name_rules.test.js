@@ -47,7 +47,7 @@ function loadNameContext() {
   const stubs = {relativeTime: context.relativeTime};
   loadScripts(context, ['utils.js']);
   Object.assign(context, stubs);
-  loadScripts(context, ['sidebar/namespace.js', 'sidebar/status.js', 'sidebar/groups.js']);
+  loadScripts(context, ['sidebar/namespace.js', 'sidebar/owed-read.js', 'sidebar/status.js', 'sidebar/groups.js']);
   return context;
 }
 

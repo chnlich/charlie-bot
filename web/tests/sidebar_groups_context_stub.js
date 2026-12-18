@@ -94,7 +94,7 @@ function loadGroups() {
   context.escapeHtml = escapeHtmlText;
   context.escapeHtmlAttr = (value) => escapeHtml(value == null ? '' : String(value));
   context.formatBubbleTime = () => '';
-  loadScripts(context, ['sidebar/status.js']);
+  loadScripts(context, ['sidebar/owed-read.js', 'sidebar/status.js']);
   Object.assign(context, STATUS_FAKES);
   loadScripts(context, ['sidebar/groups.js']);
   return context;

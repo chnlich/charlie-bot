@@ -1090,20 +1090,37 @@ test('createSession switches open chat through SPA state without full reload', a
 test('archiveSession removes the row inline and switches to the next rendered session without refetching', async () => {
   const nav = createElement();
   const input = createElement();
+  const messages = createElement();
+  messages.scrollHeight = 1000;
+  messages.scrollTop = 0;
+  messages.clientHeight = 100;
   const rowA = makeSidebarRow('session-a', 'Session A');
   const {context} = buildContext({
     elements: new Map([
       ['session-list', nav],
       ['msg-input', input],
+      ['messages', messages],
+      ['freshness-mark', createElement({className: 'hidden'})],
+      ['catch-up-line', createElement({className: 'hidden'})],
       ['session-session-a', rowA],
       ...buildSidebarFilterElements(),
     ]),
     querySelectorAll: (selector) =>
       selector === 'a[id^="session-"]' ? sessionAnchors(['session-b']) : [],
   });
+  const signListeners = new Map();
+  context.document.addEventListener = (type, listener) => {
+    if (!signListeners.has(type)) signListeners.set(type, []);
+    signListeners.get(type).push(listener);
+  };
+  context.document.removeEventListener = (type, listener) => {
+    signListeners.set(type, (signListeners.get(type) || []).filter((current) => current !== listener));
+  };
+  const fireSign = (type) => (signListeners.get(type) || []).forEach((listener) => listener({type}));
   const requests = [];
   let rendered = null;
   let pushedUrl = null;
+  context.recordUnreadFact('session-b', true);
   context.fetch = async (url, opts = {}) => {
     requests.push({url, opts});
     if (url === '/api/sessions/session-a/archive') {
@@ -1126,7 +1143,7 @@ test('archiveSession removes the row inline and switches to the next rendered se
         },
       };
     }
-    if (url === '/api/sessions/session-b/read?page_dot=false') {
+    if (url === '/api/sessions/session-b/read?page_dot=true') {
       assert.equal(opts.method, 'POST');
       return {ok: true, headers: NO_STORED_COPY, async json() { return {}; }};
     }
@@ -1147,13 +1164,28 @@ test('archiveSession removes the row inline and switches to the next rendered se
   assert.deepEqual(requests.map((req) => req.url), [
     '/api/sessions/session-a/archive',
     '/api/sessions/session-b/bootstrap',
-    // The landed switch's read waits for its socket catch-up, which this fixture never delivers.
   ]);
   assert.equal(rowA.removed, true);
   assert.equal(context.location.href, '');
   assert.equal(pushedUrl, '/?session=session-b');
   assert.equal(context.SESSION_ID, 'session-b');
   assert.equal(rendered.session.id, 'session-b');
+
+  context.onSocketCatchupComplete(0);
+  assert.equal(context.ownUnread('session-b'), true);
+  assert.deepEqual(requests.map((req) => req.url), [
+    '/api/sessions/session-a/archive',
+    '/api/sessions/session-b/bootstrap',
+  ], 'an automatic switch leaves the next session unread through catch-up');
+
+  fireSign('wheel');
+  fireSign('pointermove');
+  assert.equal(context.ownUnread('session-b'), false);
+  assert.deepEqual(requests.map((req) => req.url), [
+    '/api/sessions/session-a/archive',
+    '/api/sessions/session-b/bootstrap',
+    '/api/sessions/session-b/read?page_dot=true',
+  ], 'only the first sign after the automatic open posts its read');
 });
 
 test('deleteSessionPermanently renders the welcome state inline when no rendered session remains', async () => {

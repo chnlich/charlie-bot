@@ -25,6 +25,10 @@ pub const SENDER_TYPE: &str = "sender_type";
 pub const MESSAGE_TYPE: &str = "message_type";
 /// A message's creation time, in milliseconds as Feishu writes it.
 pub const CREATE_TIME: &str = "create_time";
+/// The read view's self mark: `true` on a message this bot's own app posted. Other messages carry no mark.
+pub const SELF_POST: &str = "self";
+/// The read output's bot name: the bot's Feishu display name, which names the agent itself. Null when the lookup fails.
+pub const BOT_NAME: &str = "bot_name";
 
 /// The read request's mode: `chat` reads the group's main chat, `topic` reads one of its topics.
 pub const READ_MODE: &str = "mode";

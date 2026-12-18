@@ -3,7 +3,7 @@
 //! A default read pages the session's topic and acks its unread messages. Group chat and topic reads are read-only and
 //! use the session origin's chat id. Downloads accept any message in that group.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,9 +24,10 @@ use crate::platforms::feishu::adapter::{
 };
 use crate::platforms::feishu::client::{FeishuClient, PAGE_SIZE};
 use crate::platforms::feishu::config::FeishuConfig;
-use crate::platforms::feishu::fields::{CHAT_ID, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, THREAD_ID};
+use crate::platforms::feishu::fields::{BOT_NAME, CHAT_ID, MESSAGE_ID, ROOT_ID};
 use crate::platforms::feishu::metadata::FeishuOrigin;
 use crate::platforms::feishu::package::NAME;
+use crate::platforms::feishu::read_view::{message_view, read_bot_name};
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 const TOPIC_PAGE_TOKEN_PREFIX: &str = "charliebot-topic-v1:";
@@ -37,30 +38,6 @@ struct TopicPageCursor {
   thread_id: String,
   page_token: Option<String>,
   buffered_message_id: Option<String>,
-}
-
-/// The readback's view of one message: ids and topic, listed person's name when available, text, type, and read flags.
-fn message_view(
-  message: &ThreadMessage,
-  unread: bool,
-  summon: bool,
-  allowed: &BTreeMap<String, String>,
-) -> Value {
-  let meta = message.metadata.as_ref();
-  let field = |name: &str| meta.and_then(|meta| meta.get(name)).cloned().unwrap_or(Value::Null);
-  let author_id = message.user.clone().or_else(|| message.bot_id.clone());
-  json!({
-    (thread_read::ID): message.id,
-    (MESSAGE_ID): field(MESSAGE_ID),
-    (MESSAGE_TYPE): field(MESSAGE_TYPE),
-    (THREAD_ID): field(THREAD_ID),
-    (thread_read::AUTHOR_ID): author_id,
-    (thread_read::PERSON): message.user.as_deref().and_then(|user| allowed.get(user)),
-    (thread_read::TIMESTAMP): message.created_at,
-    (thread_read::CONTENT): message.text,
-    (thread_read::UNREAD): unread,
-    (thread_read::SUMMON): summon,
-  })
 }
 
 impl Bot {
@@ -137,9 +114,11 @@ impl Bot {
       |message| message.id.as_str(),
     )
     .await?;
+    let own_app_id = self.app_id().map_err(ThreadReplyError::failure)?;
+    let bot_name = read_bot_name(&self.client().map_err(ThreadReplyError::failure)?).await;
     let mut messages = Vec::new();
     if let Some(root) = root {
-      messages.push(message_view(&root, false, pending.contains(&root.id), allowed));
+      messages.push(message_view(&root, false, pending.contains(&root.id), allowed, &own_app_id));
     }
     messages.extend(thread_messages[window.first..window.last].iter().map(|message| {
       message_view(
@@ -147,12 +126,14 @@ impl Bot {
         unread_ids.contains(&message.id),
         pending.contains(&message.id),
         allowed,
+        &own_app_id,
       )
     }));
     Ok(json!({
       (thread_read::MESSAGES): messages,
       (FEISHU.read_point_key()): window.read_point,
       (thread_read::MORE_UNREAD): window.more_unread,
+      (BOT_NAME): bot_name,
     }))
   }
 
@@ -195,11 +176,16 @@ impl Bot {
       page_token = page.next_page_token;
     };
     let pending = self.pending_summon_ids(session_id).await?;
+    let own_app_id = self.app_id().map_err(ThreadReplyError::failure)?;
+    let bot_name = read_bot_name(&client).await;
     let mut output = json!({
       (thread_read::MESSAGES): messages
         .iter()
-        .map(|message| message_view(message, false, pending.contains(&message.id), allowed))
+        .map(|message| {
+          message_view(message, false, pending.contains(&message.id), allowed, &own_app_id)
+        })
         .collect::<Vec<_>>(),
+      (BOT_NAME): bot_name,
     });
     if let Some(token) = next_page {
       output["next_page"] = json!(token);
@@ -294,11 +280,16 @@ impl Bot {
       ));
     }
     let pending = self.pending_summon_ids(session_id).await?;
+    let own_app_id = self.app_id().map_err(ThreadReplyError::failure)?;
+    let bot_name = read_bot_name(&client).await;
     let mut output = json!({
       (thread_read::MESSAGES): messages
         .iter()
-        .map(|message| message_view(message, false, pending.contains(&message.id), allowed))
+        .map(|message| {
+          message_view(message, false, pending.contains(&message.id), allowed, &own_app_id)
+        })
         .collect::<Vec<_>>(),
+      (BOT_NAME): bot_name,
     });
     if let Some(token) = topic_next_page_token(thread_id, page_token, buffered_message_id)? {
       output["next_page"] = json!(token);
@@ -618,11 +609,11 @@ mod tests {
     assert_eq!(Some(json!(home.read_point(&session_id).await)), before);
 
     let requests = stub.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 4, "two chat pages and a bot-info lookup for each read");
     assert!(requests[0].target.contains("container_id_type=chat"));
     assert!(requests[0].target.contains("sort_type=ByCreateTimeDesc"));
     assert!(requests[0].target.contains("page_size=2"));
-    assert!(requests[1].target.contains("page_token=older"));
+    assert!(requests[2].target.contains("page_token=older"));
     assert!(requests.iter().all(|request| !request.target.contains("/reactions")));
   }
 
@@ -656,7 +647,7 @@ mod tests {
     assert_eq!(readback["messages"].as_array().unwrap().len(), 60);
     assert_eq!(readback["next_page"], "page_three");
     let requests = stub.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3, "two chat pages and one bot-info lookup");
     assert!(requests[0].target.contains("page_size=50"));
     assert!(requests[1].target.contains("page_size=10"));
     assert!(requests[1].target.contains("page_token=page_two"));
@@ -967,6 +958,7 @@ mod tests {
         }],
         "read_point_id": read_point,
         "more_unread": 0,
+        "bot_name": null,
       })
     );
   }

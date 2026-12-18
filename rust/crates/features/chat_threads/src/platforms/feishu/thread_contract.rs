@@ -6,7 +6,7 @@ use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
 
-use crate::platforms::feishu::fields::{CHAT_ID, ROOT_ID, TENANT_KEY};
+use crate::platforms::feishu::fields::{BOT_NAME, CHAT_ID, ROOT_ID, SELF_POST, TENANT_KEY};
 use crate::platforms::feishu::package::NAME;
 
 /// Feishu's origin fields: the tenant, the chat, and the root message the thread hangs from.
@@ -58,6 +58,7 @@ pub fn channel_contract_part(chat_id: &str) -> String {
 
 fn contract_part(chat_id: Option<&str>) -> String {
   let channel_line = chat_id.map(|id| format!("本群：chat `{id}`。\n")).unwrap_or_default();
+  let mention = feishu_mention("<author_id>");
   format!(
     "{}\n\
      {channel_line}\
@@ -66,6 +67,10 @@ fn contract_part(chat_id: Option<&str>) -> String {
      回复挂着整个群的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个话题时不带。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息是本轮的召唤；是否回复见 `thread_reply_format.md` 的 Summons and replies 一节。\n\
+     读回里 `{SELF_POST}: true` 的消息是你自己发的。读回顶层的 `{BOT_NAME}` 是你在飞书里的名字，指的就是你：消息里提到\
+     这个名字，就是在叫你。`{BOT_NAME}` 为 null 时，只有 `{SELF_POST}` 标记可依。\n\
+     要让某人收到飞书通知，回复里写 `{mention}`，其中 author_id 填那人消息读回里的 author_id（open_id）。\
+     裸写的 @名字 不通知任何人。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；话题里的其余消息用 `{READ_COMMAND}` 读。",
     FEISHU.platform_line()
   )
@@ -78,12 +83,29 @@ fn feishu_mention(user_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::channel_contract_part;
+  use super::{channel_contract_part, contract_part, feishu_mention};
 
   #[test]
   fn a_whole_chat_contract_names_the_chat_and_reply_target() {
     let part = channel_contract_part("oc_synthetic_chat");
     assert!(part.contains("chat `oc_synthetic_chat`"), "{part}");
     assert!(part.contains("--thread <MESSAGE_ID>"), "{part}");
+  }
+
+  #[test]
+  fn a_feishu_contract_teaches_the_at_form_filled_by_the_author_id() {
+    let mention = feishu_mention("<author_id>");
+    assert_eq!(mention, "<at user_id=\"<author_id>\"></at>");
+    for part in [contract_part(None), contract_part(Some("oc_synthetic_chat"))] {
+      assert!(part.contains(&format!("`{mention}`")), "{part}");
+      assert!(part.contains("author_id"), "{part}");
+    }
+  }
+
+  #[test]
+  fn a_feishu_contract_says_the_bot_name_and_self_mark_mean_the_agent() {
+    let part = contract_part(None);
+    assert!(part.contains("`self: true`"), "{part}");
+    assert!(part.contains("`bot_name`"), "{part}");
   }
 }

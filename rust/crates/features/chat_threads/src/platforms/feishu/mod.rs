@@ -22,6 +22,9 @@ mod listener_platform;
 pub mod metadata;
 mod owners;
 mod package;
+mod read_view;
+#[cfg(test)]
+mod read_view_tests;
 #[cfg(test)]
 mod test_support;
 pub mod thread_contract;

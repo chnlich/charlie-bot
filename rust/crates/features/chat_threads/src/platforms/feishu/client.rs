@@ -193,6 +193,13 @@ impl FeishuClient {
     Ok(open_id.to_string())
   }
 
+  /// The bot's Feishu display name, `bot.app_name` of the same bot-info answer.
+  pub async fn bot_app_name(&self) -> anyhow::Result<String> {
+    let info = self.call(Method::GET, BOT_INFO_PATH, &[], None).await?;
+    let name = info["bot"]["app_name"].as_str().context("the bot info names no app_name")?;
+    Ok(name.to_string())
+  }
+
   /// The reply to `root_id` inside its thread (`POST .../messages/:id/reply` with `reply_in_thread`). Feishu keeps
   /// `uuid` for an hour, so a retried post with the same uuid does not repeat the message.
   pub async fn reply_in_thread(
@@ -486,6 +493,16 @@ mod tests {
       requests[0].body,
       json!({"msg_type": "text", "content": "{\"text\":\"hello\"}", "reply_in_thread": true, "uuid": "uuid-1"})
     );
+  }
+
+  #[tokio::test]
+  async fn a_reply_with_an_at_tag_reaches_the_body_unchanged_but_for_json_escaping() {
+    let text = "<at user_id=\"ou_synthetic_person\"></at> 请看";
+    let stub =
+      serve(|_| Answer::json(json!({"code": 0, "data": {"message_id": "om_reply"}}))).await;
+    client(&stub.base_url, "cli_at_tag").reply_in_thread("om_root", text, "uuid-at").await.unwrap();
+    let requests = stub.requests.lock().unwrap();
+    assert_eq!(requests[0].body["content"], json!({"text": text}).to_string());
   }
 
   #[tokio::test]

@@ -93,26 +93,34 @@ async function refusedSendReason(response) {
 // ---------------------------------------------------------------------------
 // The composer's use of the pending-send store (the store itself is chat/pending-send.js)
 // ---------------------------------------------------------------------------
-// When a session renders (charliebot:session-rendered), the entries the loaded history holds are dropped,
-// the entries this page instance recorded stay. Their POST is still carrying them, so a switch away and
-// back must not put one back. The rest go into the composer in click order, ahead of the draft, and become
-// the draft. Attachments of an unsent message are not stored: the record is text only.
+// The bubbles of this page instance's sends still in flight, by request id, with the session each was sent in. A
+// page instance never puts its own sends back into the composer: while the POST is unresolved the text is still
+// leaving, and one refused 4xx shows its bubble. A session render replaces the transcript, so each render draws
+// these bubbles again unless the loaded history holds the message (reconcilePendingSends).
+const inFlightSendBubbles = new Map();
 
-// The request ids this page instance recorded. A page instance never puts its own sends back into the
-// composer: while the POST is unresolved the text is still leaving, and one refused 4xx shows its bubble.
-const pendingSendsRecordedHere = new Set();
+// Draws a send's bubble, pending, in the session it was sent in, and registers it as in flight.
+function showInFlightSend(sessionId, message) {
+  inFlightSendBubbles.set(message.request_id, {sessionId, message});
+  pendingUserRequestIds.add(message.request_id);
+  appendMessageObject(message, sessionId, true);
+}
 
-// A session render's reconciliation treats the store's entries three ways. An entry the loaded history
-// carries is proof the server took it. An entry this page instance recorded is still in flight in this
-// tab. The rest return to the composer in click order, ahead of the draft, and become the draft.
+// A session render's reconciliation treats the in-flight bubbles and the store's entries. A bubble or an entry
+// the loaded history carries is proof the server took it. An in-flight bubble of this session that the history
+// lacks is drawn again: the render replaced it. The store's entries this page did not record return to the
+// composer in click order, ahead of the draft, and become the draft.
 function reconcilePendingSends(sessionId, messages) {
+  const historyIds = new Set(messages.filter((msg) => msg.request_id).map((msg) => msg.request_id));
+  for (const [requestId, bubble] of inFlightSendBubbles) {
+    if (bubble.sessionId === sessionId && !historyIds.has(requestId)) showInFlightSend(sessionId, bubble.message);
+  }
   const entries = readPendingSends(sessionId);
   if (!entries.length) return;
-  const historyIds = new Set(messages.filter((msg) => msg.request_id).map((msg) => msg.request_id));
   const kept = entries.filter((entry) => !historyIds.has(entry.request_id));
-  const returned = kept.filter((entry) => !pendingSendsRecordedHere.has(entry.request_id));
+  const returned = kept.filter((entry) => !inFlightSendBubbles.has(entry.request_id));
   if (returned.length) putIntoComposer(returned.map((entry) => entry.content).join('\n'));
-  writePendingSends(sessionId, kept.filter((entry) => pendingSendsRecordedHere.has(entry.request_id)));
+  writePendingSends(sessionId, kept.filter((entry) => inFlightSendBubbles.has(entry.request_id)));
 }
 
 // Puts text into the composer ahead of its draft; the combined text becomes the draft.
@@ -147,6 +155,7 @@ function putUnreadablePendingSendsBack() {
 document.addEventListener('charliebot:client-send-echo', (event) => {
   setMessageDeliveryStatus({request_id: event.detail.request_id}, 'Sent');
   removePendingSend(SESSION_ID, event.detail.request_id);
+  inFlightSendBubbles.delete(event.detail.request_id);
 });
 
 // A session render is where the loaded history exists beside the composer: the reconciliation runs here
@@ -154,6 +163,12 @@ document.addEventListener('charliebot:client-send-echo', (event) => {
 document.addEventListener('charliebot:session-rendered', (event) => {
   reconcilePendingSends(event.detail.sessionId, event.detail.messages || []);
   renderPendingSendNotice(event.detail.sessionId);
+});
+
+// A transcript reset repaints the open session without a session render (sidebar/session-view.js announces it): the
+// sends still in flight are drawn again, as a render draws them.
+document.addEventListener('charliebot:transcript-repainted', (event) => {
+  reconcilePendingSends(event.detail.sessionId, event.detail.messages);
 });
 
 // A row a refused send adds to the list: a system line that For you shows in every session, as it shows the
@@ -169,12 +184,14 @@ async function submitUserMessage(sessionId, content, extra, requestId, optimisti
     const response = await postChatMessageWithRetry(sessionId, content, extra, requestId);
     setMessageDeliveryStatus(optimisticMessage, 'Sent');
     removePendingSend(sessionId, requestId);
+    inFlightSendBubbles.delete(requestId);
     if (response.dispatch_error) appendMessage('system', response.dispatch_error);
     return true;
   } catch (error) {
     if (!(error.status >= 400 && error.status < 500)) throw error;
     // A refused send keeps its store entry: the server never took the text, so the reload puts it back.
     pendingUserRequestIds.delete(requestId);
+    inFlightSendBubbles.delete(requestId);
     // The flag goes on before the status and the lines land: the list's projection reads it when the lines append.
     optimisticMessage.refused_send = true;
     setMessageDeliveryStatus(optimisticMessage, 'Failed');
@@ -199,10 +216,7 @@ async function sendMessage() {
   const requestId = crypto.randomUUID();
   // The record lands before the composer clears: until a proof of receipt, it is the only copy the
   // browser keeps of this text (chat/pending-send.js).
-  if (content) {
-    recordPendingSend(target.id, requestId, content);
-    pendingSendsRecordedHere.add(requestId);
-  }
+  if (content) recordPendingSend(target.id, requestId, content);
   reportSendStep('click', requestId, {bound_session: target.id});
 
   // The send belongs to the session the page displays at press: the composer
@@ -212,10 +226,10 @@ async function sendMessage() {
   if (DRAFT_KEY) localStorage.removeItem(DRAFT_KEY);
   composerInputMode = null;
 
+  // Optimistic UI: the user message shows at press, pending, and the sidebar row moves only when the refetched list
+  // repaints.
+  const optimisticMessage = outgoingMessage('user', content, inputMode, new Date().toISOString(), payloadFiles, requestId);
   const finish = async () => {
-    // Optimistic UI: append the user message. The sidebar row moves only when the refetched list repaints.
-    pendingUserRequestIds.add(requestId);
-    const optimisticMessage = appendMessage('user', content, inputMode, new Date().toISOString(), payloadFiles, requestId);
     // Start thinking indicator. keepSendEnabled leaves the button to the
     // in-flight lock, so a master run never locks typing.
     startThinking({keepSendEnabled: true});
@@ -225,9 +239,15 @@ async function sendMessage() {
     // Only a send that started the thinking round above ends it on refusal. /compact never starts one.
     if (!accepted) stopThinking();
   };
-  // A send pressed while its session is still loading waits for that switch
-  // to land. A click that moves on posts it to the session it bound.
-  return bindComposerAction(target.id, 'message', finish);
+  return bindOutgoingMessage(target.id, optimisticMessage, finish);
+}
+
+// A send or /compact binds to the session the page displays at press. Its bubble shows at once, pending, and the post
+// waits for that session's load when the page is still loading it (a click that moves on posts it to the session it
+// bound).
+function bindOutgoingMessage(sessionId, message, post) {
+  showInFlightSend(sessionId, message);
+  return bindComposerAction(sessionId, 'message', post);
 }
 
 // ---------------------------------------------------------------------------
@@ -247,14 +267,11 @@ async function compactContext() {
   if (!target.id) return;
   const requestId = crypto.randomUUID();
   reportSendStep('click', requestId, {bound_session: target.id});
+  const optimisticMessage = outgoingMessage('user', '/compact', null, new Date().toISOString(), null, requestId);
   const finish = async () => {
-    pendingUserRequestIds.add(requestId);
-    const optimisticMessage = appendMessage('user', '/compact', null, new Date().toISOString(), null, requestId);
     await submitUserMessage(target.id, '/compact', {}, requestId, optimisticMessage);
   };
-  // A /compact pressed while its session is still loading waits for that
-  // switch to land. A click that moves on posts it to the session it bound.
-  return bindComposerAction(target.id, 'message', finish);
+  return bindOutgoingMessage(target.id, optimisticMessage, finish);
 }
 
 const GLOBALS = {

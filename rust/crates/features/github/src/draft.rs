@@ -53,9 +53,9 @@ impl GithubDraftPlatform {
       .http
       .post(format!("{}{path}", self.api_base))
       .bearer_auth(token)
-      .header(header::ACCEPT, "application/vnd.github+json")
+      .header(header::ACCEPT, github_rest::ACCEPT_JSON)
       .header(header::CONTENT_TYPE, APPLICATION_JSON)
-      .header("X-GitHub-Api-Version", "2022-11-28")
+      .header(github_rest::API_VERSION_HEADER, github_rest::API_VERSION)
       .header(header::USER_AGENT, "charliebot")
       .timeout(REQUEST_TIMEOUT)
       .body(serde_json::to_vec(&payload).expect("a JSON payload serializes"))

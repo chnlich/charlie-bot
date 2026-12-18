@@ -23,8 +23,6 @@ use super::ts::SlackTs;
 pub const GITHUB_API_BASE: &str = github_rest::API_BASE;
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const USER_AGENT: &str = "charliebot";
-const ACCEPT_JSON: &str = "application/vnd.github+json";
-const ACCEPT_RAW: &str = "application/vnd.github.raw+json";
 /// GitHub's largest page. A search reads one: org-wide results share it with the private
 /// repositories.
 const PAGE_SIZE: usize = 100;
@@ -169,13 +167,13 @@ impl GithubReader {
   /// The text of `file` at `commit`, or None when the commit does not hold it.
   pub async fn file_at(&self, file: &RepoFile, commit: &str) -> Result<Option<String>> {
     let path = format!("repos/{}/contents/{}", file.full_name, file.path);
-    let bytes = self.read(&path, &[("ref", commit.to_string())], ACCEPT_RAW).await?;
+    let bytes = self.read(&path, &[("ref", commit.to_string())], github_rest::ACCEPT_RAW).await?;
     Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
   }
 
   /// A GET of `path` as JSON. A 404 answers None; any other failure is an error.
   async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Option<Value>> {
-    let Some(bytes) = self.read(path, query, ACCEPT_JSON).await? else {
+    let Some(bytes) = self.read(path, query, github_rest::ACCEPT_JSON).await? else {
       return Ok(None);
     };
     let payload =

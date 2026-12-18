@@ -197,9 +197,6 @@
    of the same 12 px the row already holds above the labels keeps the clipped line clear of them.
    No row, strip or control is added. The labels keep their place. */
 #chat-view-toggle { padding-bottom: 0.75rem; }
-/* The active view reads by its underline. An underline keeps each label's width, so the tabs hold their places when
-   the selection moves. */
-#chat-view-toggle [data-chat-view-option][aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; }
 /* The For you empty row's one action: the Everything switch, drawn as a filled control in the active-tab blue. It keeps
    the button's own 36 px box (py-2 around a 20 px line), so the row's height does not change. */
 .for-you-empty-action {

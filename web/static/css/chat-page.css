@@ -1,0 +1,86 @@
+/* The chat page's own design layer (index.html links it; no other page does). Every rule is scoped under body.chat-page,
+   so the diff, home, token-usage and host-auth pages render as before.
+
+   Tokens are the dark theme's existing Tailwind slate and blue values, named once here:
+   page slate-900 #0f172a, raised slate-800 #1e293b, selected slate-700 #334155, muted text slate-400 #94a3b8
+   (5.7:1 on slate-800, 6.96:1 on slate-900), accent text blue-300 #93c5fd (5.7:1 on slate-700), focus blue-400 #60a5fa.
+   Type: 14 px body and control text, 13 px segmented-tab labels and the sidebar's second line, 12 px meta. */
+
+/* Focus: every control shows a visible ring when the keyboard reaches it. Inputs that drop Tailwind's outline keep
+   the ring here, so focus is never invisible. */
+body.chat-page :focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+
+/* Header toolbar: the title leads; the budget, the backend switch and the running count are secondary; the
+   action controls share one row with the segmented tab group. */
+body.chat-page main > header { row-gap: 0.25rem; }
+body.chat-page #header-session-name { font-size: 0.9375rem; font-weight: 600; color: #f1f5f9; }
+body.chat-page #usage-indicator,
+body.chat-page #usage-cost,
+body.chat-page #usage-text,
+body.chat-page main > header .cb-slot { color: #94a3b8; }
+body.chat-page .header-controls { gap: 0.5rem; }
+body.chat-page #compact-btn { font-size: 0.8125rem; height: 28px; border-color: #475569; color: #cbd5e1; }
+body.chat-page #events-link { border-color: #475569; }
+
+/* The segmented group: Plans, Terminal and Chat sit in one track. Each label keeps its 13 px and the active tab takes the
+   selected fill, the same tab style the sidebar's segmented control and the For you / Everything / Status views use. */
+body.chat-page #tab-buttons {
+  gap: 2px; padding: 2px; border: 1px solid #334155; border-radius: 0.5rem; background: #1e293b;
+}
+body.chat-page #tab-buttons .tab-btn {
+  padding: 0.25rem 0.625rem; font-size: 0.8125rem; line-height: 1.25rem; border-radius: 6px; color: #94a3b8;
+}
+body.chat-page #tab-buttons .tab-btn:hover { color: #e2e8f0; }
+body.chat-page #tab-buttons .tab-btn.bg-blue-600\/20 {
+  background: #334155; color: #93c5fd; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* Sidebar: Search and New sit at the top (index.html orders them); the Workspace, Threads, Later and Archive pills form
+   one segmented control. The active pill takes the selected fill and the blue label. */
+body.chat-page #sidebar-search::placeholder { color: #94a3b8; }
+
+body.chat-page #sidebar-filter-pills {
+  gap: 2px; margin: 0.5rem 0.75rem 0.25rem; padding: 2px; border: 1px solid #334155; border-radius: 0.5rem;
+  background: #1e293b;
+}
+body.chat-page #sidebar-filter-pills .filter-pill {
+  flex: 1 1 auto; justify-content: center; padding: 0.25rem 0.375rem; font-size: 0.8125rem;
+  line-height: 1.25rem; border-radius: 6px; white-space: nowrap; color: #94a3b8;
+}
+body.chat-page #sidebar-filter-pills .filter-pill:hover { color: #e2e8f0; }
+body.chat-page #sidebar-filter-pills .filter-pill.bg-blue-600\/20 {
+  background: #334155; color: #93c5fd; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* The active session row keeps its blue tint and gains an edge bar, so the selected row reads without the tint. */
+body.chat-page .session-row.bg-blue-600\/20 { box-shadow: inset 3px 0 0 #3b82f6; }
+body.chat-page .session-row .session-name { color: #f1f5f9; }
+
+/* The For you / Everything / Status views use the segmented tab style. */
+body.chat-page #chat-view-toggle [data-chat-view-option] {
+  padding: 0.3125rem 0.75rem; font-size: 0.8125rem; line-height: 1.25rem; border-radius: 6px; color: #94a3b8;
+}
+body.chat-page #chat-view-toggle [data-chat-view-option]:hover { color: #e2e8f0; }
+body.chat-page #chat-view-toggle [data-chat-view-option][aria-pressed="true"] {
+  background: #334155; color: #93c5fd; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* The quota summary is one line for up to two providers. Its segments do not wrap, and an account name ends in an
+   ellipsis when the window is narrower than the summary. Three or more segments (five children, a separator between
+   each pair) wrap onto a second line instead of running under the chip. */
+body.chat-page #ext-usage-strip [data-field="summary"] { flex-wrap: nowrap; min-width: 0; white-space: nowrap; }
+body.chat-page #ext-usage-strip [data-field="summary"]:has(> :nth-child(5)) { flex-wrap: wrap; row-gap: 0.25rem; }
+body.chat-page #ext-usage-strip [data-summary-account] { min-width: 0; white-space: nowrap; }
+body.chat-page #ext-usage-strip [data-summary-account] > span.text-slate-300 {
+  overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+
+/* Muted text is slate-400 wherever the page draws it: slate-500 measured 3.3:1 to 3.75:1 on the dark surfaces. The loading
+   line, the version label and the worker summary's evidence labels (plain spans) take it. */
+body.chat-page #session-list > p.text-slate-500,
+body.chat-page span.text-slate-500 { color: #94a3b8; }
+
+/* Meta text is 12 px. The quota strip's provider pill and the sidebar's child-count and active badges drew 10 px. The
+   message bubble times and the CHILD / AGENT tags keep 10 px: item 3 limits message body changes to spacing. */
+body.chat-page .provider-pill,
+body.chat-page #session-list .text-\[10px\] { font-size: 0.75rem; }

@@ -25,8 +25,10 @@ mod plan_write;
 mod review_write;
 mod search_paths;
 mod shell;
+mod ssh_expand;
 mod ssh_gpu;
 mod substitution;
+mod tmp_delete;
 mod tmp_env;
 mod verify_write;
 mod words;
@@ -187,8 +189,14 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     if let Some(reason) = ssh_gpu::refusal(command) {
       return Ok(Some(reason));
     }
+    if let Some(reason) = ssh_expand::refusal(command) {
+      return Ok(Some(reason));
+    }
     let cwd = hook_io::required_cwd(event)?;
     if let Some(reason) = tmp_env::refusal(command, &cwd) {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = tmp_delete::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
     if let Some(reason) = worktree_add::refusal(command, &cwd) {

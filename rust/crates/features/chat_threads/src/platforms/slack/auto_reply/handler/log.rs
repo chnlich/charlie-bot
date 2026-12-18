@@ -11,6 +11,7 @@ use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::super::ts::SlackTs;
 
@@ -165,7 +166,7 @@ pub async fn write_skipped(
 ) -> Result<()> {
   let event = json!({
     "type": event_types::AUTO_REPLY_SKIPPED,
-    "id": uuid::Uuid::new_v4().to_string(),
+    "id": Uuid::new_v4().to_string(),
     ACTOR_FIELD: ACTOR_SYSTEM,
     "channel": row.channel,
     "ts": row.ts.to_string(),
@@ -187,7 +188,7 @@ pub async fn write_skipped(
 pub async fn write_seen(features: &FeatureContext, session: &str, key: &Key) -> Result<()> {
   let event = json!({
     "type": event_types::AUTO_REPLY_SEEN,
-    "id": uuid::Uuid::new_v4().to_string(),
+    "id": Uuid::new_v4().to_string(),
     ACTOR_FIELD: ACTOR_SYSTEM,
     "channel": key.0,
     "ts": key.1.to_string(),
@@ -204,7 +205,7 @@ pub async fn write_seen(features: &FeatureContext, session: &str, key: &Key) -> 
 pub async fn write_held(features: &FeatureContext, session: &str, key: &Key) -> Result<()> {
   let event = json!({
     "type": event_types::AUTO_REPLY_HELD,
-    "id": uuid::Uuid::new_v4().to_string(),
+    "id": Uuid::new_v4().to_string(),
     ACTOR_FIELD: ACTOR_SYSTEM,
     "channel": key.0,
     "ts": key.1.to_string(),

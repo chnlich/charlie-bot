@@ -585,6 +585,12 @@ mod tests {
 
   #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
   async fn a_held_background_build_leaves_the_runtime_worker_free() {
+    // The ticks the test waits for, and the real-time cap on that wait. The cap is shorter
+    // than the walk hold's own patience (PATIENCE), so a worker that the held build blocks
+    // fails here, not after the hold gives up.
+    const TICKS: u64 = 10;
+    const TICKER_CAP: Duration = Duration::from_secs(2);
+
     let home = tempfile::tempdir().unwrap();
     let store = incremental_store(home.path());
     create_node(&store, "runtime-root", None, TaskProfile::Manager).await;
@@ -600,23 +606,21 @@ mod tests {
     let ticker = tokio::spawn(async move {
       loop {
         counter.fetch_add(1, Ordering::AcqRel);
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
       }
     });
     read_within(&store).await;
     wait_until("the background build to start", || walks.load(Ordering::Acquire) == 1);
     let before = ticks.load(Ordering::Acquire);
-    // The single worker runs the ticker between this task's yields, so the ticker advances only
-    // while the worker is free, and the held build cannot stall it.
-    let mut advanced = 0;
-    for _ in 0..1000 {
-      tokio::task::yield_now().await;
-      advanced = ticks.load(Ordering::Acquire) - before;
-      if advanced >= 10 {
-        break;
-      }
+    // The ticker is a task on the test's one runtime worker, so it advances only while the
+    // held build leaves that worker free. The wait reads the clock directly: a tokio timer is
+    // driven by that same worker, so a blocked worker would stall the timer too.
+    let deadline = Instant::now() + TICKER_CAP;
+    while ticks.load(Ordering::Acquire) < before + TICKS && Instant::now() < deadline {
+      std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(advanced >= 10, "the ticker advanced {advanced} times while the build was held");
+    let advanced = ticks.load(Ordering::Acquire) - before;
+    assert!(advanced >= TICKS, "the ticker advanced {advanced} times while the build was held");
     assert_eq!(walks.load(Ordering::Acquire), 1, "the held build is the only walk");
 
     released.store(true, Ordering::Release);

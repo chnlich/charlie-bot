@@ -7,11 +7,24 @@
 //!
 //! - A commit, cherry-pick or revert is the run's own work, and so is the squash commit that a landing writes onto
 //!   the branch (`commit (squash)`, see `land/squash.rs`).
-//! - A fast-forward adds the commits past the branch's previous tip. Those the target already holds are the base's
-//!   and count nothing; the rest are the run's own, such as a commit it made on another branch and reset onto.
+//! - A fast-forward is a move to a tip that descends from the branch's previous tip, whatever its reflog subject says,
+//!   so a reset onto such a tip is one too. It marks the run as having made a commit unless the target already holds
+//!   the new tip. So a fast-forward onto a commit the run made on another branch marks one, and a fast-forward onto a
+//!   commit the target holds marks none. A rebase that fast-forwards replays nothing, so it marks nothing.
 //! - A rebase replays the branch's commits onto the base it names, so the run's commits start after that base.
 //! - Any other move that drops the branch's history, a reset or `branch -f`, leaves the run no commit before it: its
 //!   commits start after the new tip, and the branch no longer holds the commits it inherited.
+//!
+//! The count is `start..tip`, the commits from the start point to the tip. The start point is the creation point,
+//! moved to the base of each rebase that replays commits and to the new tip of each drop. A fast-forward, including
+//! a fast-forward rebase, leaves it where it is. The count is zero unless the run has marked a commit since its last
+//! drop.
+//!
+//! Known limit: the count over-counts. It takes every commit past the start point, not only the commits the run
+//! marked. So once the run has marked a commit, the base's commits that a fast-forward brought onto the branch count
+//! as the run's own, even when the target holds them. A fast-forward can bring them in before or after the run's
+//! commit. For example, the branch is cut at `a`, the base moves to `b`, the branch fast-forwards onto `b`, and the
+//! run commits `c`. The count is 2 (`b` and `c`), but the run made 1.
 
 use std::path::Path;
 
@@ -22,7 +35,8 @@ use crate::git;
 
 /// The commits a work branch made itself, as its reflog and its tip give them.
 pub(crate) struct OwnCommits {
-  /// The commits past the start point that the run made. Zero when the run made none since its last drop.
+  /// The commits from the start point to the tip, or zero when the run made none since its last drop. It can include
+  /// the base's commits, so it can exceed the run's own: see the known limit in the module doc.
   pub(crate) count: i64,
   /// Whether a reset dropped the branch's earlier history, so the commits it started with are no longer on the branch.
   pub(crate) reset: bool,
@@ -31,10 +45,11 @@ pub(crate) struct OwnCommits {
 /// What one reflog entry did to the branch.
 #[derive(Debug, PartialEq, Eq)]
 enum Move {
-  /// A commit, cherry-pick or revert the run made, or a fast-forward onto commits the target does not hold.
+  /// A commit, cherry-pick or revert the run made, or a fast-forward that is not a rebase and whose new tip the target
+  /// does not hold.
   Made,
-  /// A move that keeps the branch's previous history and adds nothing the run made: a no-op, a fast-forward onto commits
-  /// the target holds, or a fast-forward rebase.
+  /// A move that keeps the branch's previous history and marks no commit: a no-op, a fast-forward onto a tip the target
+  /// holds, or a fast-forward rebase.
   Kept,
   /// A rebase that replayed the branch's commits onto `onto`.
   Rebased { onto: String },
@@ -61,7 +76,8 @@ fn fold_moves(creation: &str, moves: &[Move]) -> Folded {
   })
 }
 
-/// The commits `branch` made itself, given its current tip `tip` and the `target` it delivers to.
+/// The commits `branch` counts as its own, given its current tip `tip` and the `target` it delivers to. The count can
+/// include the base's commits: see the known limit in the module doc.
 pub(crate) async fn own_commits(repo: &Path, branch: &str, tip: &str, target: &str) -> anyhow::Result<OwnCommits> {
   let (creation, moves) = read_moves(repo, branch, target).await?;
   let folded = fold_moves(&creation, &moves);
@@ -70,8 +86,8 @@ pub(crate) async fn own_commits(repo: &Path, branch: &str, tip: &str, target: &s
   Ok(OwnCommits { count, reset: folded.reset })
 }
 
-/// The creation point and the moves that followed it, read from the branch's reflog. `target` tells a fast-forward that
-/// adds the base's commits from one that adds the run's.
+/// The creation point and the moves that followed it, read from the branch's reflog. `target` decides whether a
+/// fast-forward marks a commit: one whose new tip the target holds marks none.
 async fn read_moves(repo: &Path, branch: &str, target: &str) -> anyhow::Result<(String, Vec<Move>)> {
   let entries = reflog_entries(repo, branch).await?;
   let (creation, later) = entries.split_first().with_context(|| format!("branch {branch} has no reflog entry"))?;
@@ -83,8 +99,8 @@ async fn read_moves(repo: &Path, branch: &str, target: &str) -> anyhow::Result<(
     } else if sha == previous {
       Move::Kept
     } else if is_ancestor(repo, previous, sha).await? {
-      // A rebase that fast-forwards replays nothing. Any other fast-forward adds the run's commits unless the target
-      // already holds the new tip.
+      // A rebase that fast-forwards replays nothing. Any other fast-forward marks the run as having made a commit
+      // unless the target already holds the new tip.
       let adds_run_commits = !is_rebase(subject) && !is_ancestor(repo, sha, target).await?;
       if adds_run_commits { Move::Made } else { Move::Kept }
     } else if is_rebase(subject) {

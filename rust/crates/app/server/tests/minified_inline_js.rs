@@ -15,6 +15,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, Language, Shape};
@@ -30,6 +32,11 @@ use support::dom::comparable_dom;
 const ACCESS_KEY: &str = "minified-inline-js-check-key";
 /// The sessions of each server's home. The check reads the first one in directory order.
 const SESSIONS: usize = 6;
+/// The cron tasks that a home seeds unbound. Each server binds them to sessions on its first scheduler tick.
+const SEEDED_TASKS: [&str; 2] = ["memory-curator", "storage-cool"];
+/// How long a server has to bind its seeded tasks after it logs `server_ready`. The scheduler starts before that line,
+/// and its first tick wakes on the minute grid up to 61 seconds after the start, so the wait must cover that wake.
+const SEEDED_TASK_TIMEOUT: Duration = Duration::from_secs(90);
 
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("the UUID pattern compiles")
@@ -82,7 +89,7 @@ fn first_session(sessions: &Path) -> Session {
 }
 
 /// Starts the server on `root/<mode>`, a home generated with the sessions and the access key this check uses.
-/// `minified_switch` sets USE_MINIFIED_INLINE_JS when given.
+/// `minified_switch` sets USE_MINIFIED_INLINE_JS when given. Returns once the seeded tasks have sessions.
 fn start_server(root: &Path, mode: &str, server_bin: &Path, repo_root: &Path, minified_switch: Option<&str>) -> Server {
   let home = root.join(mode);
   fs::create_dir_all(&home).expect("the server home is created");
@@ -92,7 +99,43 @@ fn start_server(root: &Path, mode: &str, server_bin: &Path, repo_root: &Path, mi
     .expect("the credentials are written");
   let log = root.join(format!("{mode}-server.log"));
   let env: Vec<(&str, &str)> = minified_switch.map(|value| ("USE_MINIFIED_INLINE_JS", value)).into_iter().collect();
-  Server::start(root, &home, &log, server_bin, repo_root, &env)
+  let server = Server::start(root, &home, &log, server_bin, repo_root, &env);
+  wait_for_seeded_task_sessions(&home);
+  server
+}
+
+/// Returns once each seeded task of `home` has its session on disk. A home seeds these tasks unbound, and the server's
+/// first scheduler tick binds each one to a new session, stamped with that server's own clock and logged nowhere. A page
+/// loaded before the tick lists a different set of sessions from the other server's page, so each server waits here.
+fn wait_for_seeded_task_sessions(home: &Path) {
+  let deadline = Instant::now() + SEEDED_TASK_TIMEOUT;
+  loop {
+    let names = session_names(&home.join("sessions"));
+    if SEEDED_TASKS.iter().all(|task| names.contains(*task)) {
+      return;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "the seeded tasks {SEEDED_TASKS:?} have no session within {SEEDED_TASK_TIMEOUT:?}; the sessions are {names:?}"
+    );
+    thread::sleep(Duration::from_millis(50));
+  }
+}
+
+/// The names in the metadata of the session directories under `sessions`. A session directory without metadata yet is
+/// skipped, and the metadata is written atomically, so a file that exists parses whole.
+fn session_names(sessions: &Path) -> BTreeSet<String> {
+  let mut names = BTreeSet::new();
+  for entry in fs::read_dir(sessions).expect("the sessions directory is read") {
+    let path = entry.expect("a sessions directory entry is read").path().join("metadata.json");
+    if let Ok(text) = fs::read_to_string(&path) {
+      let metadata: Value = serde_json::from_str(&text).expect("the session metadata is JSON");
+      if let Some(name) = metadata["name"].as_str() {
+        names.insert(name.to_owned());
+      }
+    }
+  }
+  names
 }
 
 /// Loads one page of a server in the browser, and reads what the page showed: its events, and its state after it settles.

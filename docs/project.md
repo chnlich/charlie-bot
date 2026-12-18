@@ -187,7 +187,7 @@ Each run writes its managed instructions to `harness_instructions.md` in its run
 
 - **Style.** Follow [AGENTS.md](../AGENTS.md): Google style with 2-space indentation, Rust at 100 columns, and other code at 120 columns.
 - **Build and test.** [rust/README.md](../rust/README.md) describes the Rust workspace. `dev/remote-run/README.md` describes the build hosts. The web tests are `node --test` from `web/`.
-- **Checks.** CI runs the jobs that `.github/workflows/ci.yml` defines. `dev/required-checks.txt` lists the required ones. `dev/check-pre-land.sh` runs the integration tests that `charliebot land` runs before it writes the base branch.
+- **Checks.** CI runs the jobs that `.github/workflows/ci.yml` defines. `dev/required-checks.txt` lists the required ones. `dev/check-pre-land.sh` runs the static checks that CI runs before any build, then `cargo fmt --check` and the structure tests, which `charliebot land` runs before it writes the base branch.
 
 ## 15. Where to Look
 

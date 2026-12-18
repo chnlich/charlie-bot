@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The Python guard: fail on tracked files that bring Python back into the repository. CI runs it in the
-# frontend-test job, before the installs; run it by hand from anywhere inside the checkout.
+# frontend-test job, before the installs, and dev/check-pre-land.sh runs it before a landing; both run it through
+# dev/check-static.sh. Run it by hand from anywhere inside the checkout.
 #
 # Four categories fail:
 # - a tracked .py file;
@@ -12,6 +13,13 @@ set -euo pipefail
 
 # The script's own text names python in its rules; it runs none, so the line scans skip its path.
 SELF=dev/check-no-python.sh
+
+# The lines that name this guard and run nothing else: the step table's list entry and case arm in dev/check-static.sh,
+# and the CI step that runs the guard by name. Only those forms are exempt; a command beside them still fails.
+GUARD_NAMING='^[[:space:]]*('
+GUARD_NAMING+='check-no-python|check-no-python\)[[:space:]]+dev/check-no-python\.sh[[:space:]]*;;|'
+GUARD_NAMING+='run:[[:space:]]*dev/check-static\.sh check-no-python'
+GUARD_NAMING+=')[[:space:]]*$'
 
 cd "$(git rev-parse --show-toplevel)"
 
@@ -73,8 +81,8 @@ scan() {
     file=${line%%:*}
     content=${line#*:*:}
     [[ "$file" == "$SELF" ]] && continue
-    # The CI step that runs the guard names its path; that line runs the guard, not python.
-    [[ "$content" =~ ^[[:space:]]*"run:"[[:space:]]*"$SELF"[[:space:]]*$ ]] && continue
+    [[ "$file" == dev/check-static.sh || "$file" == .github/workflows/ci.yml ]] &&
+      [[ "$content" =~ $GUARD_NAMING ]] && continue
     exempt "$file" && continue
     offending+=("$line")
   done <<< "$output"

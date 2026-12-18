@@ -26,8 +26,10 @@ The screen space then goes to content and controls.
   run them through `dev/remote-run/`, which picks the host for the run by its tree and free space (see its README,
   "Build hosts"), using `run.sh` for any command and `cargo-slot.sh` for Cargo; when it reports the key unset, run them
   directly from the worktree with the toolchain on `PATH`.
-- The Rust suite is `cargo test --workspace --locked` from `rust/`. It skips the `#[ignore = "integration"]` structure
-  tests; `dev/check-pre-land.sh` runs them, and `charliebot land` runs that script before it writes main.
+- The Rust suite is `cargo test --workspace --locked` from `rust/`. It skips the `#[ignore = "integration"]` tests;
+  `dev/check-pre-land.sh` runs the static checks that CI runs before any build (`dev/check-static.sh --list`), then
+  `cargo fmt --check` and the structure tests with the ignored tests included. `charliebot land` runs that script
+  before it writes main.
 - The frontend JavaScript tests are `node --test` from `web/`, as CI does.
 - When `server.enable_local_work_guard` is true, the local-work guard refuses the toolchains listed in
   `dev/remote-run/README.md`.

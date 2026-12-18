@@ -14,8 +14,9 @@
 //! texts plus the commit identities and designated doc blobs for the local host patterns and the generic leak
 //! rules; a repository that never declared the scanner keeps the credential stage alone.
 //!
-//! Before the write, the base's declared pre-land check runs on the head (`pre_land`): a failing structure test
-//! refuses the landing and names the test. A queued write runs it on the rebased head while it holds the turn.
+//! Before the write, the base's declared pre-land check runs on the head (`pre_land`): a failing static check, format
+//! check or structure test refuses the landing and names the check. A queued write runs it on the rebased head while it
+//! holds the turn.
 //!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
 //! approved demo, a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens

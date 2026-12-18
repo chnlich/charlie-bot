@@ -140,6 +140,10 @@ paths = ["dev/check-no-python.sh", "dev/gen.sh", "dev/note.sh"]
 rust = "binary_id(charliebot-script-tests::no_python)"
 
 [[entry]]
+paths = ["dev/check-static.sh", ".github/workflows/ci.yml", "rust/crates/app/script-tests/tests/static_checks/**"]
+rust = "binary_id(charliebot-script-tests::static_checks)"
+
+[[entry]]
 paths = ["dev/remote-run/**", "dev/local-work-guard/**"]
 rust = "binary_id(charliebot-script-tests::remote_run)"
 

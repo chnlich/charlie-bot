@@ -30,34 +30,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The static steps of this workflow run through dev/check-static.sh, which dev/check-pre-land.sh also runs
+      # before a landing. Each step's command is written once there, so the two cannot drift.
       - name: Check integration ignore reasons
-        run: node dev/check-integration-ignores.mjs
+        run: dev/check-static.sh check-integration-ignores
 
       # The no-Python guard: a tracked .py file, a Python shebang, a Python-naming line in scripts or CI
       # configuration and a Python-naming line in prompts, skills or docs all fail the job. It needs git alone, so it
       # runs before the installs.
       - name: Reject Python
-        run: dev/check-no-python.sh
+        run: dev/check-static.sh check-no-python
 
       # The generic rules run without a local pattern file; the host-only patterns stay on the machine.
       - name: Check generic host leaks
-        run: dev/check-skills-host-leak.sh
+        run: dev/check-static.sh check-skills-host-leak
 
       # The session-origin guard: a core capability branched on a session's origin fails the job. The self-test proves
       # on a copy of the tracked sources that the guard still fails a re-added predicate. It needs git alone, so it runs
       # before the installs.
       - name: Check session origin
-        run: |
-          dev/check-session-origin.sh
-          dev/check-session-origin.sh --self-test
+        run: dev/check-static.sh check-session-origin
 
       # The workflow-name guard: two workflow files that declare one name fail the job, so a reader that selects a run
       # by display name cannot pick up the other workflow's run. The self-test proves on fixtures that equal names fail.
       # It needs git alone, so it runs before the installs.
       - name: Check workflow names
-        run: |
-          dev/check-workflow-names.sh
-          dev/check-workflow-names.sh --self-test
+        run: dev/check-static.sh check-workflow-names
+
+      # The coverage guard: every static step of this workflow must be a step of dev/check-static.sh, and a guard that
+      # this file runs by path must be one that runs after the tests, which the landing cannot run before them. It reads
+      # this file and needs git alone, so it runs before the installs.
+      - name: Check static step coverage
+        run: dev/check-static.sh check-static-coverage
 
       - name: Install integration selector dependencies
         run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
@@ -164,13 +168,13 @@ jobs:
           components: rustfmt
 
       - name: Check key-file growth self-test
-        run: dev/check-key-file-growth.sh --self-test
+        run: dev/check-static.sh check-key-file-growth-self-test
 
       - name: Check key-file growth
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: dev/check-key-file-growth.sh "$BASE_SHA"
+        run: dev/check-static.sh check-key-file-growth "$BASE_SHA"
 
   # The image is pinned by name. The live host runs Ubuntu 24.04 with glibc 2.39, and a binary built against a
   # newer glibc does not start there.
@@ -351,12 +355,12 @@ jobs:
       # 120, and a pull request adds no override to a base that already sets 100. The base is empty outside a pull
       # request, and the check then runs on the tree alone.
       - name: Rust width self-test
-        run: dev/check-rust-width.sh --self-test
+        run: dev/check-static.sh check-rust-width-self-test
 
       - name: Rust width
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: dev/check-rust-width.sh "$BASE_SHA"
+        run: dev/check-static.sh check-rust-width "$BASE_SHA"
 
       # Fails on a hardcoded backend choice in the repository's text source files, naming each file:line.
       - name: Backend check

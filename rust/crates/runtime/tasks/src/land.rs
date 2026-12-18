@@ -74,8 +74,8 @@
 //! auth error — ends the call at once with git's stderr verbatim.
 
 use std::collections::BTreeSet;
-use std::fs::DirBuilder;
-use std::io::Read as _;
+use std::fs::{DirBuilder, File};
+use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -90,17 +90,20 @@ use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
+use flate2::read::MultiGzDecoder;
 use serde_json::Value;
 use time::OffsetDateTime;
+use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::git;
 use crate::github_api::EtagCache;
 use crate::land_push::{PushRejection, push_rejection_kind};
-use crate::land_queue::{self, Cadence};
+use crate::land_queue::{self, Cadence, Claim, EntryName, Pushed, Renewal, Site, Step};
+use crate::landing_caller::ReviewGuard;
 use crate::landing_worktree::{self, LandingWorktree};
 use crate::review_text;
-use crate::web_screenshots;
+use crate::web_screenshots::{self, ViewLine};
 use applicability::{GateApplicability, gate_applicability};
 
 mod already_landed;
@@ -146,7 +149,10 @@ mod time_limit;
 pub(crate) mod watch_clock;
 pub mod write_credential;
 pub use ci_gate::CheckRow;
+use ci_gate::{ObservedRun, PagedRead, RunsRead};
 pub use head_gate::PrHeadGate;
+use junit::JobFailures;
+use main_verdict::Watch;
 use queue_round::{Lane, Round, keep_turn_alive, stopped_record};
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
@@ -156,6 +162,8 @@ pub use record::{
 };
 use record::{chain_after, superseded, write_queued_record};
 pub(crate) use record::{fix_rounds_left, write_landing_record};
+use review_gate::FirstCall;
+use review_rebase::ReviewCheck;
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{
@@ -308,10 +316,10 @@ impl Drop for LeakStage {
 /// that names it, and so is one that does not finish in time.
 async fn run_scanner(stage: &LeakStage, args: &[&str], input: Option<&Path>) -> anyhow::Result<(i32, Vec<u8>, String)> {
   let scanner = stage.scanner();
-  let mut command = tokio::process::Command::new("bash");
+  let mut command = Command::new("bash");
   command.arg(&scanner).args(args).env(CHARLIEBOT_HOME_ENV, &stage.home).kill_on_drop(true);
   if let Some(path) = input {
-    let file = std::fs::File::open(path)
+    let file = File::open(path)
       .map_err(|error| anyhow::anyhow!("cannot open the text for the leak check {}: {error}", path.display()))?;
     command.stdin(Stdio::from(file));
   }
@@ -458,7 +466,7 @@ fn gunzip(name: &str, blob: &[u8]) -> anyhow::Result<Vec<u8>> {
     anyhow::bail!("cannot decompress {name} for the leak check: unexpected end of file");
   }
   let mut plain = Vec::new();
-  flate2::read::MultiGzDecoder::new(blob)
+  MultiGzDecoder::new(blob)
     .read_to_end(&mut plain)
     .map_err(|error| anyhow::anyhow!("cannot decompress {name} for the leak check: {error}"))?;
   Ok(plain)
@@ -466,7 +474,7 @@ fn gunzip(name: &str, blob: &[u8]) -> anyhow::Result<Vec<u8>> {
 
 /// Whether *path* is a designated doc blob of the commit: `skills/**/*.md`, `prompts/**/*.md`, or a path the
 /// commit's `web/features/*/leak_scan_files.txt` manifests name.
-fn designated_doc(path: &str, manifest_paths: &std::collections::BTreeSet<String>) -> bool {
+fn designated_doc(path: &str, manifest_paths: &BTreeSet<String>) -> bool {
   ((path.starts_with("skills/") || path.starts_with("prompts/")) && path.ends_with(".md"))
     || manifest_paths.contains(path)
 }
@@ -550,7 +558,7 @@ pub(crate) async fn outbound_checks(
 
     // The commit's designated doc paths: the skills and prompts glob plus the paths its own
     // web/features/*/leak_scan_files.txt manifests name.
-    let mut manifest_paths = std::collections::BTreeSet::new();
+    let mut manifest_paths = BTreeSet::new();
     if declared {
       let manifest_glob = format!("{WEB_DIR_NAME}/features/*/leak_scan_files.txt");
       let (ok, manifests, err) = git::git_stdout(
@@ -633,7 +641,7 @@ fn literal_check_paths(worktree: &Path, changed: &[String]) -> anyhow::Result<Ve
     match std::fs::metadata(&file) {
       Ok(meta) if !meta.is_file() => continue,
       Ok(_) => {}
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => continue,
       Err(error) => {
         return Err(error).with_context(|| format!("cannot read the changed path {}", file.display()));
       }
@@ -764,7 +772,7 @@ pub async fn land(
   let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
   let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   let mut options = options.clone();
-  options.review = crate::landing_caller::ReviewGuard::of_run(home, caller.as_ref().map(|caller| &caller.run))?;
+  options.review = ReviewGuard::of_run(home, caller.as_ref().map(|caller| &caller.run))?;
   land_in(&ctx, registry, home, &options, &GitHub::default()).await
 }
 
@@ -814,22 +822,22 @@ async fn land_in<R: LandRemote>(
   )
   .await?
   {
-    review_rebase::ReviewCheck::Moved(record) => {
+    ReviewCheck::Moved(record) => {
       write_landing_record(&ctx.session_dir, &record)?;
       return Ok(*record);
     }
-    review_rebase::ReviewCheck::Lands { approval } => approval,
+    ReviewCheck::Lands { approval } => approval,
   };
   // The change a review approved stays the chain's approved change until a later review approves another one.
   let approved_sha = approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
-  let commit_views: Vec<web_screenshots::ViewLine> =
+  let commit_views: Vec<ViewLine> =
     commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
   web_screenshots::check_landing_views(&commit_views)?;
   let pr_body = report_body(&ctx.worktree, published, options).await?;
-  let review_gate::FirstCall { views, check: screenshot_check } =
+  let FirstCall { views, check: screenshot_check } =
     review_gate::first_call(ctx, home, &base_ref, pr_body, options, registry).await?;
 
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
@@ -962,28 +970,24 @@ pub(crate) struct GitHub {
 }
 
 impl LandRemote for GitHub {
-  async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<ci_gate::RunsRead> {
+  async fn observed_runs(&self, ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
     let workflows = shared::workflow_files_at(&ctx.worktree, sha).await?;
     github_retry::observed_runs(&ctx.worktree, &self.reads, &ctx.repo, sha, &workflows).await
   }
 
-  async fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+  async fn run_jobs(&self, ctx: &TaskLanding, jobs_url: &str) -> anyhow::Result<PagedRead> {
     github_retry::run_jobs(&ctx.worktree, &self.reads, jobs_url).await
   }
 
-  async fn failing_tests(
-    &self,
-    ctx: &TaskLanding,
-    run: &ci_gate::ObservedRun,
-  ) -> anyhow::Result<Option<junit::JobFailures>> {
+  async fn failing_tests(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
     github_retry::failing_tests(&ctx.worktree, &ctx.repo, run).await
   }
 
-  async fn failed_steps(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<Vec<String>> {
+  async fn failed_steps(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
     github_retry::failed_steps(&ctx.worktree, &ctx.repo, run).await
   }
 
-  async fn rerun_job(&self, ctx: &TaskLanding, run: &ci_gate::ObservedRun) -> anyhow::Result<()> {
+  async fn rerun_job(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<()> {
     job_rerun::github_rerun(&ctx.worktree, &ctx.repo, &self.reads, run).await
   }
 
@@ -1018,8 +1022,7 @@ pub async fn pr_head_gate(
     return Ok(PrHeadGate::Clear { repairs: false });
   }
   let since = now_rfc3339();
-  head_gate::judge_pr_head(&GitHub::default(), &ctx, sha, main_verdict::Watch { since: &since, cadence, limit_secs })
-    .await
+  head_gate::judge_pr_head(&GitHub::default(), &ctx, sha, Watch { since: &since, cadence, limit_secs }).await
 }
 
 /// The command `charliebot land queue run --sha` runs: enters the queue, takes the turn when it is the earliest entry,
@@ -1095,10 +1098,10 @@ async fn queued_landing<R: LandRemote>(
 /// record names. That sha is the queued head until the command writes main; from then on it is the commit it wrote, so a
 /// stop or error after the write ends that record (`post_merge::end_queued`).
 struct Held {
-  claim: Option<land_queue::Claim>,
+  claim: Option<Claim>,
   /// The site, PR and owner of the entry that the enter is about to push. A stop can end the enter after its push
   /// reached origin and before the claim comes back, so an end with no claim removes that entry.
-  entering: Option<(land_queue::Site, u64, String)>,
+  entering: Option<(Site, u64, String)>,
   sha: String,
 }
 
@@ -1138,12 +1141,12 @@ async fn queued_landing_in<R: LandRemote>(
     Ok(order_ms) => order_ms,
     Err(end) => return Ok(end),
   };
-  let name = land_queue::EntryName::from_order(order_ms, pr, &owner.token()?);
+  let name = EntryName::from_order(order_ms, pr, &owner.token()?);
   held.entering = Some((site.clone(), name.pr, name.owner.clone()));
   // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
   let started = Instant::now();
   let entered = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
-    land_queue::Claim::enter_or_resume(&site, &name, &round.sha).await.map(Some)
+    Claim::enter_or_resume(&site, &name, &round.sha).await.map(Some)
   })
   .await?;
   let claim = held.claim.insert(entered);
@@ -1157,8 +1160,8 @@ async fn queued_landing_in<R: LandRemote>(
       return Ok(Some(false));
     }
     match land_queue::turn_step(claim, cadence).await {
-      Ok(land_queue::Step::Held) => Ok(Some(true)),
-      Ok(land_queue::Step::Waiting) => Ok(None),
+      Ok(Step::Held) => Ok(Some(true)),
+      Ok(Step::Waiting) => Ok(None),
       Err(error) => {
         // A newer landing call may have replaced the entry between the record check and the heartbeat.
         if superseded(&ctx.session_dir, start_sha)? {
@@ -1181,7 +1184,7 @@ async fn queued_landing_in<R: LandRemote>(
 async fn hold_and_publish<R: LandRemote>(
   lane: &Lane<'_>,
   remote: &R,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   round: &mut Round,
   record_sha: &mut String,
 ) -> anyhow::Result<QueueEnd> {
@@ -1240,7 +1243,7 @@ async fn hold_and_publish<R: LandRemote>(
       }
       round.sha = head;
       round.head_pushed_at = Some(now_rfc3339());
-      if let land_queue::Renewal::Removed(err) = claim.renew_on(&round.sha).await? {
+      if let Renewal::Removed(err) = claim.renew_on(&round.sha).await? {
         // A newer landing call replaced this head's entry; the worktree's branch holds the head it serves.
         tracing::info!(
           target: "charliebot_tasks",
@@ -1321,11 +1324,11 @@ async fn hold_and_publish<R: LandRemote>(
       Err(end) => return Ok(end),
     };
     match pushed {
-      land_queue::Pushed::Done => {
+      Pushed::Done => {
         claim.landed();
         return settle_written(lane, remote, round, &tested_base, record_sha).await;
       }
-      land_queue::Pushed::Refused(err) => {
+      Pushed::Refused(err) => {
         if push_rejection_kind(&err) == PushRejection::RepositoryRules {
           claim.release().await?;
           let record = stopped_record(lane, round, STATE_PR_MERGE_REQUIRED);
@@ -1410,7 +1413,7 @@ async fn report_body(worktree: &Path, published_base: &str, options: &LandOption
 
 /// Appends each View line to the head commit's trailer block, before the push, so a later release
 /// switch reads the `View:` trailers back from the commits it moved across.
-async fn carry_view_trailers(worktree: &Path, views: &[web_screenshots::ViewLine]) -> anyhow::Result<()> {
+async fn carry_view_trailers(worktree: &Path, views: &[ViewLine]) -> anyhow::Result<()> {
   if views.is_empty() {
     return Ok(());
   }
@@ -1418,7 +1421,7 @@ async fn carry_view_trailers(worktree: &Path, views: &[web_screenshots::ViewLine
   if !ok {
     anyhow::bail!("reading the head commit message failed in {}: {err}", worktree.display());
   }
-  let missing: Vec<&web_screenshots::ViewLine> =
+  let missing: Vec<&ViewLine> =
     views.iter().filter(|view| !message.lines().any(|line| line.trim() == view.to_string())).collect();
   if missing.is_empty() {
     return Ok(());

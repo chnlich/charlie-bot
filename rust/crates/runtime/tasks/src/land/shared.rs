@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::git::{REMOTE_NAME, strip_remote_ref};
 use charliebot_core::github_rest;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
@@ -84,12 +85,16 @@ pub(crate) struct TaskLanding {
   pub(crate) queue_program: PathBuf,
   /// The bounds of a queued landing's wait for the turn: `load` gives a wake its own, and a test shortens them.
   pub(crate) queue_wait: land_queue::merge::QueueWait,
+  /// The session cgroup placement of the queued landing's wakes: the cgroup that the session's runs use, under the
+  /// server's configured caps. Every caller of a landing passes the configuration of its own process.
+  pub(crate) session_cgroup: SessionCgroupConfig,
 }
 
 impl TaskLanding {
   /// The venue of a check on a pull request's head, when no task session holds it: the repository, its base branch and
   /// the worktree that reads them. The checks and their base read need no other field, so the session fields stay
-  /// empty and no landing writes through this venue, and it names no CharlieBot checkout: no status route reads it.
+  /// empty, no landing writes through this venue, and it names no CharlieBot checkout: no status route reads it. With
+  /// no session, it places no wake, so its cgroup placement is off.
   pub(crate) fn for_pull_request(worktree: &Path, repo: &str, base_branch: &str) -> Self {
     Self {
       session_id: String::new(),
@@ -104,6 +109,7 @@ impl TaskLanding {
       session_dir: PathBuf::new(),
       queue_program: PathBuf::new(),
       queue_wait: land_queue::merge::QueueWait::WAKE,
+      session_cgroup: SessionCgroupConfig::disabled(),
     }
   }
 
@@ -119,13 +125,18 @@ impl TaskLanding {
       session_dir: self.session_dir.clone(),
       worktree: self.worktree.clone(),
       program: self.queue_program.clone(),
+      session_cgroup: self.session_cgroup.clone(),
     }
   }
 
   /// The newest run record that carries a branch and worktree names the landing, plus the task
   /// spec's repo and base. A run record inherits its predecessor's repo fields, so the newest
-  /// record with a branch always names the live landing venue.
-  pub(crate) async fn load(home: &Path, task_session_id: &str) -> anyhow::Result<Self> {
+  /// record with a branch always names the live landing venue. `session_cgroup` places the session's wakes.
+  pub(crate) async fn load(
+    home: &Path,
+    task_session_id: &str,
+    session_cgroup: &SessionCgroupConfig,
+  ) -> anyhow::Result<Self> {
     let session_dir = charliebot_core::config::sessions_dir_in(home).join(task_session_id);
     if !session_dir.is_dir() {
       anyhow::bail!("task session {task_session_id} does not exist in {}", home.display());
@@ -171,16 +182,30 @@ impl TaskLanding {
       .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no landing base"))?;
     let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
     let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
-    Self::at_venue(task_session_id, session_dir, &repo_path, &worktree, &base_branch, &branch_name).await
+    Self::at_venue(task_session_id, session_dir, &repo_path, &worktree, &base_branch, &branch_name, session_cgroup)
+      .await
   }
 
   /// The landing context of a work run's delivery: the venue that the run recorded.
-  pub(crate) async fn for_work(work: &RunRecord, session_dir: &Path) -> anyhow::Result<Self> {
+  pub(crate) async fn for_work(
+    work: &RunRecord,
+    session_dir: &Path,
+    session_cgroup: &SessionCgroupConfig,
+  ) -> anyhow::Result<Self> {
     let repo_path = work.repo_path.as_deref().context("the work run records no repository")?;
     let worktree = work.worktree_path.as_deref().context("the work run records no worktree")?;
     let branch_name = work.branch_name.as_deref().context("the work run records no branch")?;
     let base_branch = work.base_branch.as_deref().context("the work run records no base branch")?;
-    Self::at_venue(&work.session_id, session_dir.to_path_buf(), repo_path, worktree, base_branch, branch_name).await
+    Self::at_venue(
+      &work.session_id,
+      session_dir.to_path_buf(),
+      repo_path,
+      worktree,
+      base_branch,
+      branch_name,
+      session_cgroup,
+    )
+    .await
   }
 
   /// The landing context of one venue: its task session, repository (named by origin's GitHub identity), worktree,
@@ -192,6 +217,7 @@ impl TaskLanding {
     worktree: &str,
     base_branch: &str,
     branch_name: &str,
+    session_cgroup: &SessionCgroupConfig,
   ) -> anyhow::Result<Self> {
     // A record written before the landing base was resolved from the owner holds the start point. Landing it would
     // write the task branch, so the landing refuses it and names the fix.
@@ -215,6 +241,7 @@ impl TaskLanding {
       session_dir,
       queue_program: PathBuf::from("charliebot"),
       queue_wait: land_queue::merge::QueueWait::WAKE,
+      session_cgroup: session_cgroup.clone(),
     })
   }
 }

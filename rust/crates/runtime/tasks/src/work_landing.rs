@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_store::run_records::RunRecord;
 
 use crate::git;
@@ -43,7 +44,11 @@ impl WorkLanding {
 /// inherited commits on the base, so its delivery is that record alone. Otherwise each commit the branch adds past its
 /// creation point must reach the base's ref, by ancestry or as a patch-equivalent commit (a rebasing merge gives new
 /// shas), and the landed commit is the one that holds the branch's tip. A refusal names the fact that failed.
-pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -> anyhow::Result<WorkLanding> {
+pub(crate) async fn landing_for_work(
+  work_run: &RunRecord,
+  session_dir: &Path,
+  session_cgroup: &SessionCgroupConfig,
+) -> anyhow::Result<WorkLanding> {
   let (Some(repo_path), Some(branch_name), Some(base_branch), Some(worktree_path)) = (
     work_run.repo_path.as_deref(),
     work_run.branch_name.as_deref(),
@@ -80,7 +85,7 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
   }
   let (settled, landing_ctx) = match land::read_landing_record(session_dir)? {
     Some(record) => {
-      let ctx = TaskLanding::for_work(work_run, session_dir).await?;
+      let ctx = TaskLanding::for_work(work_run, session_dir, session_cgroup).await?;
       let standing = land::standing::settle_completed(&GitHub::default(), &ctx, record, None).await?;
       (Some(standing), Some(ctx))
     }

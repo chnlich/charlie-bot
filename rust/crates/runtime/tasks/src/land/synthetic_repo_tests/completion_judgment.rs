@@ -3,9 +3,12 @@
 //! counted timeout ends `ci-timeout`, and a required check with no run past the not-started bound ends
 //! `ci-not-started`.
 
+use charliebot_agents::foreground::session_cgroup_dir;
+
 use super::super::ci_gate::NOT_STARTED_SECS;
 use super::super::completion_reread::PENDING_REREAD_SECS;
 use super::super::delivery;
+use super::super::rate_reread;
 use super::super::standing;
 use super::*;
 
@@ -65,7 +68,8 @@ async fn a_completed_review_fails_a_record_whose_check_went_red_after_the_watch_
 }
 
 /// A review run whose checks still run keeps the record `waiting` with one wake that observes the commit again after
-/// `PENDING_REREAD_SECS`, so the completion sends no report while CI runs.
+/// `PENDING_REREAD_SECS`, so the completion sends no report while CI runs. The wake starts in the session cgroup, though
+/// the test's environment names none.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_completed_review_waits_with_one_wake_while_a_check_still_runs() {
@@ -87,6 +91,37 @@ async fn a_completed_review_waits_with_one_wake_while_a_check_still_runs() {
   assert_eq!(calls.len(), 1, "one re-read is registered: {calls:?}");
   assert!(calls[0].contains(&format!("land queue run --sha {sha}")), "{}", calls[0]);
   assert!(calls[0].contains(&format!("sleep {PENDING_REREAD_SECS};")), "{}", calls[0]);
+  assert_eq!(
+    placed_cgroups(&home, SESSION_VERDICT),
+    vec![session_cgroup_dir(&ctx.session_cgroup.base_dir, SESSION_VERDICT)],
+    "the wake starts in the session cgroup"
+  );
+}
+
+/// A landed commit whose one-shot read the rate limit refuses is held `waiting` with one re-read, when the reset is
+/// within the allowance. The hold is the call `delivery.rs` makes on a server-side read, and its re-read starts in the
+/// session cgroup, though the test's environment names none.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rate_limited_read_of_a_landed_commit_holds_one_wake_in_the_session_cgroup() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, mut ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let (owner, log) = stub_owner(&home, &work, SESSION_VERDICT);
+  ctx.queue_program = owner.program.clone();
+  let record = watch_ended(&sha, &base, STATE_CI_TIMEOUT);
+  let reset = time::OffsetDateTime::now_utc().unix_timestamp() + 600;
+  let limited = RateLimited::new(format!("the checks of {sha}"), reset).expect("the reset is a valid time");
+
+  let held = rate_reread::hold(&ctx, record, &limited, false).await.expect("the hold registers its re-read");
+  assert_eq!(held.record.state, STATE_WAITING, "{}", held.note);
+  let calls = registrations(&log);
+  assert_eq!(calls.len(), 1, "one re-read is registered: {calls:?}");
+  assert!(calls[0].contains(&format!("land queue run --sha {sha}")), "{}", calls[0]);
+  assert_eq!(
+    placed_cgroups(&home, SESSION_VERDICT),
+    vec![session_cgroup_dir(&ctx.session_cgroup.base_dir, SESSION_VERDICT)],
+    "the re-read starts in the session cgroup"
+  );
 }
 
 /// A check that still runs past the timeout, counted from the push, leaves the record in the state the watch gave it,

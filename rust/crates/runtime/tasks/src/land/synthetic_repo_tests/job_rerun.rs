@@ -16,7 +16,7 @@ const SESSION_RERUN_COUNTED: &str = "00000000-0000-4000-8000-000000000068";
 async fn a_cancelled_integration_job_is_rerun_once_and_the_landing_lands_on_its_green_rerun() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, sha) = integration_task(root.path(), SESSION_RERUN_LANDS).await;
-  let ctx = TaskLanding::load(&home, SESSION_RERUN_LANDS).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_RERUN_LANDS, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let cancelled = synthetic_run("rust-integration", "pull_request", Some("cancelled"));
@@ -68,7 +68,7 @@ async fn a_required_job_cancelled_again_after_its_rerun_is_unsettled_with_no_que
 async fn a_counting_failure_ends_the_head_without_rerunning_a_cancelled_job() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, sha) = integration_task(root.path(), SESSION_RERUN_COUNTED).await;
-  let ctx = TaskLanding::load(&home, SESSION_RERUN_COUNTED).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_RERUN_COUNTED, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let cancelled = synthetic_run("rust-integration", "pull_request", Some("cancelled"));

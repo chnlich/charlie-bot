@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::landing_for_work;
 use crate::land::{LandingRecord, STATE_LANDED, write_landing_record};
+use crate::land_queue::wake_cgroup::test_config;
 
 fn git(dir: &Path, args: &[&str]) -> String {
   let output = Command::new("git")
@@ -60,7 +61,7 @@ async fn a_work_run_that_committed_on_another_branch_names_that_branch() {
   }))
   .expect("the run record parses");
 
-  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert_eq!(landing.on_main, None, "the branch's commit is not on main");
@@ -188,7 +189,7 @@ async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_re
   publish(&repo, &["charliebot/task-parent"]);
   let work = continuation_work_run(&repo);
 
-  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(
     landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
@@ -214,7 +215,7 @@ async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_i
   let main = git(&repo, &["rev-parse", "origin/main"]);
   write_landing_record(&session_dir, &landed_record(&main)).expect("the landing record is written");
 
-  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert!(landing.reason.contains("made no commit on charliebot/task-empty"), "the refusal: {}", landing.reason);
@@ -233,7 +234,7 @@ async fn a_continuation_whose_review_recorded_no_landing_is_refused() {
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
 
-  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert!(
@@ -259,7 +260,7 @@ async fn a_branch_reset_onto_a_newer_main_commit_is_refused_as_making_no_commit(
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
 
-  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert_eq!(landing.on_main, None, "the newer main commit is not the run's landing");
@@ -284,7 +285,7 @@ async fn a_branch_rebased_onto_a_newer_main_commit_is_refused_as_making_no_commi
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
 
-  let landing = landing_for_work(&work, &session_dir).await.expect("the check runs");
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
   assert_eq!(landing.delivered, None);
   assert_eq!(landing.on_main, None, "the newer main commit is not the run's landing");

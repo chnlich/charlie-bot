@@ -77,6 +77,7 @@ impl Venue {
       session_dir: self.session_dir.clone(),
       queue_program: PathBuf::from("charliebot"),
       queue_wait: crate::land_queue::merge::QueueWait::WAKE,
+      session_cgroup: crate::land_queue::wake_cgroup::test_config(self._root.path()),
     }
   }
 

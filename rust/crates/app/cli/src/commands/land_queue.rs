@@ -27,6 +27,7 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
+use charliebot_core::cgroup::SessionCgroupConfig;
 use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
@@ -82,11 +83,20 @@ fn working_dir() -> Result<PathBuf, CliExit> {
   std::env::current_dir().map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))
 }
 
-/// The owner a session names: its waiting entries and its wakes.
+/// The owner a session names: its waiting entries and its wakes. The wakes run in the session cgroup that the profile
+/// configures, the one the session's runs use, as the server's landing read places them.
 fn owner_of(session_id: String, worktree: &Path) -> Result<Owner, CliExit> {
   let home = charliebot_home_or_exit()?;
   let session_dir = config::sessions_dir_in(&home).join(&session_id);
-  Ok(Owner { session_id, session_dir, worktree: worktree.to_path_buf(), program: PathBuf::from("charliebot") })
+  let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let profile = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  Ok(Owner {
+    session_id,
+    session_dir,
+    worktree: worktree.to_path_buf(),
+    program: PathBuf::from("charliebot"),
+    session_cgroup: SessionCgroupConfig::from_config(&profile),
+  })
 }
 
 /// `CHARLIEBOT_SESSION_ID` when the run carries one; an empty value is no session.

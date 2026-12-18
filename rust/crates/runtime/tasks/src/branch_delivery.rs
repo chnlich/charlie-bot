@@ -20,6 +20,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::git::{remote_ref, strip_remote_ref};
 use charliebot_services::RuntimeHooks;
 use charliebot_store::Store;
@@ -58,7 +59,8 @@ pub async fn deliver(
   options.validate()?;
   let review_start =
     crate::landing_caller::refuse_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
-  let ctx = TaskLanding::load(home, task_session_id).await?;
+  let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
+  let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   publish(&ctx, home, review_start.as_ref()).await
 }
 

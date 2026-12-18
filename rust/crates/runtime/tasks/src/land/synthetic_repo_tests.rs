@@ -3,11 +3,14 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::github_rest;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{layout, run_records};
+
+use crate::land_queue::wake_cgroup::test_config;
 
 use super::ci_gate::{ObservedRun, PagedRead, QUEUE_WAIT, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
 use super::junit::{JobFailures, TestId};
@@ -154,6 +157,7 @@ fn landing_ctx(worktree: &Path, branch: &str) -> TaskLanding {
     session_dir: worktree.join("session"),
     queue_program: PathBuf::from("charliebot"),
     queue_wait: land_queue::merge::QueueWait::WAKE,
+    session_cgroup: SessionCgroupConfig::disabled(),
   }
 }
 
@@ -1527,18 +1531,39 @@ impl LandRemote for QueueRemote {
   }
 }
 
-/// An owner whose wake program is a stub: it records its arguments and, for a trigger registration, writes the
-/// pending trigger file that the queue's dedupe reads; a cancel removes that file.
+/// An owner whose wake program is a stub: it refuses a `--cmd` wake that names no session cgroup, as the CLI does, and
+/// records the cgroup of each wake it starts. For a trigger registration it writes the pending trigger file that the
+/// queue's dedupe reads; a cancel removes that file.
 fn stub_owner(root: &Path, worktree: &Path, session_id: &str) -> (land_queue::Owner, PathBuf) {
   let session_dir = root.join("sessions").join(session_id);
   let triggers = layout::triggers_dir(&session_dir);
   fs::create_dir_all(&triggers).expect("the triggers directory is created");
   let log = root.join(format!("{session_id}-program.log"));
+  let placed = root.join(format!("{session_id}-cgroup.log"));
+  fs::write(&placed, "").expect("the placed cgroup log is created");
   let program = root.join(format!("{session_id}-program.sh"));
   let script = format!(
     r#"#!/bin/sh
+case " $* " in
+  *" --cmd "*)
+    if [ -z "$CHARLIEBOT_SESSION_CGROUP" ]; then
+      echo "CHARLIEBOT_SESSION_CGROUP is unset: a --cmd watch runs in the session cgroup, and nothing was started" >&2
+      exit 1
+    fi
+    if [ ! -d "$CHARLIEBOT_SESSION_CGROUP" ]; then
+      echo "the session cgroup $CHARLIEBOT_SESSION_CGROUP does not exist" >&2
+      exit 1
+    fi
+    printf '%s\n' "$CHARLIEBOT_SESSION_CGROUP" >> "{placed}"
+    ;;
+esac
 printf '%s\n' "$*" >> "{log}"
 case " $* " in
+  *" trigger cancel "*)
+    id=
+    for argument in "$@"; do id=$argument; done
+    rm -f "{triggers}/"*"$id"*
+    ;;
   *" session trigger "*)
     message=
     previous=
@@ -1548,21 +1573,28 @@ case " $* " in
     done
     printf '{{"id":"wake-%s","message":"%s","status":"pending"}}\n' "$$" "$message" > "{triggers}/wake-$$.json"
     ;;
-  *" trigger cancel "*)
-    id=
-    for argument in "$@"; do id=$argument; done
-    rm -f "{triggers}/"*"$id"*
-    ;;
 esac
 exit 0
 "#,
     log = log.display(),
+    placed = placed.display(),
     triggers = triggers.display()
   );
   write_executable(&program, script);
-  let owner =
-    land_queue::Owner { session_id: session_id.to_string(), session_dir, worktree: worktree.to_path_buf(), program };
+  let owner = land_queue::Owner {
+    session_id: session_id.to_string(),
+    session_dir,
+    worktree: worktree.to_path_buf(),
+    program,
+    session_cgroup: test_config(root),
+  };
   (owner, log)
+}
+
+/// The session cgroups where the stub of `session_id` started each `--cmd` wake, in registration order.
+fn placed_cgroups(root: &Path, session_id: &str) -> Vec<PathBuf> {
+  let placed = root.join(format!("{session_id}-cgroup.log"));
+  fs::read_to_string(&placed).expect("the placed cgroup log reads").lines().map(PathBuf::from).collect()
 }
 
 fn landed_record(end: anyhow::Result<QueueEnd>, who: &str) -> LandingRecord {
@@ -2082,7 +2114,7 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   // The profile home is the root: its `sessions` directory holds the task session and the stub owner's session.
   let home = root.path();
   write_task_session(home, SESSION_REPEAT, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(home, SESSION_REPEAT).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(home, SESSION_REPEAT, &test_config(home)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(601, &sha)).expect("the landing record is written");
   let site = land_queue::Site::new(work.clone());
@@ -2149,7 +2181,7 @@ async fn a_queued_task_merged_while_waiting_records_its_commit_not_the_later_mai
   let outside = task_clone(root.path(), "outside");
   let home = root.path();
   write_task_session(home, SESSION_REPEAT, &work, &work, "task");
-  let mut ctx = TaskLanding::load(home, SESSION_REPEAT).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(home, SESSION_REPEAT, &test_config(home)).await.expect("the task session loads");
   let landed_sha = head(&work);
   let base_before =
     git_async(&work, &["rev-parse", &format!("{landed_sha}^1")]).await.expect("the task commit's parent reads");
@@ -2245,7 +2277,7 @@ async fn queued_task_in(
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, session_id, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(701, &sha)).expect("the landing record is written");
   (home, work, sha)
@@ -2257,7 +2289,7 @@ async fn queued_task_in(
 async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &str, change: impl FnOnce(&Path)) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), session_id).await;
-  let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let holder_work = task_clone(root.path(), "holder");
   let outside = task_clone(root.path(), "outside");
   let site = land_queue::Site::new(work.clone());
@@ -2391,7 +2423,8 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_REVIEW_START, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_START).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(&home, SESSION_REVIEW_START, &test_config(&home)).await.expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_START);
   ctx.queue_program = owner.program.clone();
   let sha = head(&work);
@@ -2422,7 +2455,7 @@ async fn a_review_landing_passes_the_recorded_head_and_its_rebase_lands_queued()
 async fn review_landing_records_a_moved_head_for_review(session_id: &str, move_head: impl FnOnce(&Path)) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), session_id).await;
-  let mut ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let (owner, _) = stub_owner(root.path(), &work, session_id);
   ctx.queue_program = owner.program.clone();
   move_head(&work);
@@ -2484,7 +2517,8 @@ async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main(
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_REVIEW_REBASED, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_REBASED).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(&home, SESSION_REVIEW_REBASED, &test_config(&home)).await.expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_REBASED);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
@@ -2549,7 +2583,7 @@ async fn rebased_last_round_repair(root: &Path, session_id: &str, extra: bool) -
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, session_id, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let reviewed = head(&work);
   let last_round = LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
@@ -2627,7 +2661,8 @@ async fn a_review_landing_records_a_conflict_resolution_for_review() {
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_REVIEW_CONFLICT, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(&home, SESSION_REVIEW_CONFLICT).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(&home, SESSION_REVIEW_CONFLICT, &test_config(&home)).await.expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_REVIEW_CONFLICT);
   ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
@@ -2680,7 +2715,7 @@ async fn review_task(root: &Path, session_id: &str) -> ReviewTask {
   let home = root.join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, session_id, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, session_id);
   ctx.queue_program = owner.program.clone();
   let first = head(&work);
@@ -2814,7 +2849,7 @@ async fn a_moved_head_no_review_approved_is_not_approved_by_its_clean_rebase() {
 async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), SESSION_QUEUED_SHA).await;
-  let ctx = TaskLanding::load(&home, SESSION_QUEUED_SHA).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_QUEUED_SHA, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let other = git_async(&work, &["rev-parse", "HEAD~1"]).await.expect("the parent reads");
@@ -2836,7 +2871,8 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
   let home2 = root.path().join("home2");
   fs::create_dir_all(&home2).expect("the second home is created");
   write_task_session(&home2, SESSION_QUEUED_NO_RECORD, &repo, &work2, "task2");
-  let ctx2 = TaskLanding::load(&home2, SESSION_QUEUED_NO_RECORD).await.expect("the second session loads");
+  let ctx2 =
+    TaskLanding::load(&home2, SESSION_QUEUED_NO_RECORD, &test_config(&home2)).await.expect("the second session loads");
   let error = queued_landing(&ctx2, &RuntimeHooks::new(), &home2, &sha, &remote, CADENCE)
     .await
     .err()
@@ -2850,7 +2886,7 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
 async fn a_queued_landing_writes_a_red_head_and_records_its_new_failure() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), SESSION_CI_FAILED).await;
-  let ctx = TaskLanding::load(&home, SESSION_CI_FAILED).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_CI_FAILED, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let red = synthetic_run("rust-test", "push", Some("failure"));
@@ -2891,7 +2927,8 @@ async fn a_queued_write_refuses_a_head_whose_pre_land_check_fails_before_it_reac
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_PRE_LAND_CHECK, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_CHECK).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_PRE_LAND_CHECK, &test_config(&home)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(702, &sha)).expect("the landing record is written");
   let outside = task_clone(root.path(), "outside");
@@ -2928,7 +2965,7 @@ async fn a_queued_write_of_a_head_whose_pre_land_check_passes_lands_it() {
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
   write_task_session(&home, SESSION_PRE_LAND_PASS, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_PASS).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_PASS, &test_config(&home)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(703, &sha)).expect("the landing record is written");
   let outside = task_clone(root.path(), "outside");
@@ -3004,7 +3041,7 @@ async fn continuation_of_a_task_branch(root: &Path) -> (PathBuf, PathBuf, String
 async fn a_task_dispatched_from_another_task_branch_lands_inherited_and_own_commits_on_main() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = continuation_of_a_task_branch(root.path()).await;
-  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION, &test_config(&home)).await.expect("the task session loads");
   assert_eq!(ctx.base_branch, "origin/main", "the task branch is the start point, and main is the landing base");
   write_landing_record(&ctx.session_dir, &queue_record(801, &sha)).expect("the landing record is written");
   let outside = task_clone(root.path(), "outside");
@@ -3032,7 +3069,10 @@ async fn a_landing_whose_record_names_a_task_branch_as_its_base_is_refused() {
   let (home, work, _sha) = continuation_of_a_task_branch(root.path()).await;
   let repo = root.path().join("repo");
   write_session_records(&home, SESSION_TASK_BRANCH_RECORD, &repo, &work, CONTINUATION_BRANCH, TASK_BRANCH, TASK_BRANCH);
-  let error = TaskLanding::load(&home, SESSION_TASK_BRANCH_RECORD).await.err().expect("the landing is refused");
+  let error = TaskLanding::load(&home, SESSION_TASK_BRANCH_RECORD, &test_config(&home))
+    .await
+    .err()
+    .expect("the landing is refused");
   let message = format!("{error:#}");
   assert!(message.contains(&format!("records task branch {TASK_BRANCH} as its landing base")), "{message}");
 }
@@ -3093,7 +3133,9 @@ async fn a_continuation_from_a_task_branch_lands_inherited_commits_when_main_did
     commit(task, "task-extra.txt", "the task branch's extra commit\n");
   })
   .await;
-  let mut ctx = TaskLanding::load(&home, SESSION_CONTINUATION_STILL_MAIN).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_CONTINUATION_STILL_MAIN, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let (owner, _) = stub_owner(&home, &work, SESSION_CONTINUATION_STILL_MAIN);
   ctx.queue_program = owner.program.clone();
   let remote = QueueRemote::new(&task_clone(root.path(), "outside"));
@@ -3131,7 +3173,8 @@ async fn an_inherited_web_commit_triggers_the_screenshot_gate() {
     commit(task, "web/templates/inherited.html", "<p>inherited</p>\n");
   })
   .await;
-  let ctx = TaskLanding::load(&home, SESSION_CONTINUATION_WEB).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_CONTINUATION_WEB, &test_config(&home)).await.expect("the task session loads");
   let remote = QueueRemote::new(&task_clone(root.path(), "outside"));
 
   let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
@@ -3144,7 +3187,7 @@ async fn an_inherited_web_commit_triggers_the_screenshot_gate() {
 /// record is `landing-error` with its cause, and no check run is read. Returns that record.
 async fn refused_before_its_write(root: &Path, session_id: &str, change: impl FnOnce(&Path)) -> LandingRecord {
   let (home, _work, sha) = queued_task_changed(root, session_id, change).await;
-  let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root, "outside");
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let remote = QueueRemote::new(&outside);
@@ -3257,7 +3300,8 @@ fn integration_runs(set: &[ObservedRun]) -> Vec<ObservedRun> {
 async fn an_integration_failure_the_parent_also_had_is_inherited() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_INHERITED).await;
-  let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_INHERITED).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_INTEGRATION_INHERITED, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let base = git_async(&outside, &["rev-parse", "origin/main"]).await.expect("the parent reads");
   let remote = QueueRemote::new(&outside);
@@ -3283,7 +3327,8 @@ async fn an_integration_failure_the_parent_also_had_is_inherited() {
 async fn an_integration_failure_only_the_head_has_is_new() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, sha) = integration_task(root.path(), SESSION_INTEGRATION_NEW).await;
-  let ctx = TaskLanding::load(&home, SESSION_INTEGRATION_NEW).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_INTEGRATION_NEW, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let failing = red("rust-integration", "push");
@@ -3312,7 +3357,8 @@ async fn a_red_pull_request_only_check_with_no_base_run_counts_as_new_and_refuse
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
     queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_RED, add_pull_request_only_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_RED).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_RED, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let red = synthetic_run("key-file-growth", "pull_request", Some("failure"));
@@ -3353,7 +3399,8 @@ async fn a_pr_head_failure_main_lacks_is_refused_by_the_pr_merge_gate() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) =
     queued_task_changed(root.path(), SESSION_PR_GATE_REFUSED, add_push_and_pull_request_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_REFUSED).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_PR_GATE_REFUSED, &test_config(&home)).await.expect("the task session loads");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
@@ -3381,7 +3428,8 @@ async fn a_pr_head_failure_main_also_has_under_another_temporary_path_is_inherit
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) =
     queued_task_changed(root.path(), SESSION_PR_GATE_INHERITED, add_push_and_pull_request_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_INHERITED).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_PR_GATE_INHERITED, &test_config(&home)).await.expect("the task session loads");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
@@ -3429,7 +3477,7 @@ async fn a_pr_head_check_still_running_at_the_bound_is_named_unsettled() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
     queued_task_changed(root.path(), SESSION_PR_GATE_BOUND, add_push_and_pull_request_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_BOUND).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_PR_GATE_BOUND, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let running = synthetic_run("key-file-growth", "pull_request", None);
@@ -3454,7 +3502,9 @@ async fn a_named_failure_of_a_check_with_no_base_run_is_new_not_inherited() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
     queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_NAMED, add_pull_request_only_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_NAMED).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_NAMED, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let red = synthetic_run("key-file-growth", "pull_request", Some("failure"));
@@ -3481,7 +3531,9 @@ async fn a_pull_request_only_red_is_not_cleared_by_a_later_main_commit_that_pass
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) =
     queued_task_changed(root.path(), SESSION_PULL_REQUEST_ONLY_LATER, add_pull_request_only_check).await;
-  let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_LATER).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_PULL_REQUEST_ONLY_LATER, &test_config(&home))
+    .await
+    .expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let base = git_async(&outside, &["rev-parse", "origin/main"]).await.expect("the parent reads");
   let remote = QueueRemote::new(&outside);
@@ -3504,7 +3556,7 @@ async fn a_pull_request_only_red_is_not_cleared_by_a_later_main_commit_that_pass
 async fn a_failed_observation_after_the_write_ends_in_a_landing_error_that_names_its_cause() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_OBSERVE_FAILS).await;
-  let ctx = TaskLanding::load(&home, SESSION_OBSERVE_FAILS).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_OBSERVE_FAILS, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   remote.fail_observation("GitHub refused the check-run read");
@@ -3531,7 +3583,7 @@ async fn a_failed_observation_after_the_write_ends_in_a_landing_error_that_names
 async fn a_failed_observation_of_a_rebased_write_ends_in_a_stored_landing_error_that_names_its_cause() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_OBSERVE_MOVED).await;
-  let ctx = TaskLanding::load(&home, SESSION_OBSERVE_MOVED).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_OBSERVE_MOVED, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   push_main_commit(&outside).await.expect("the other landing moves main");
   let remote = QueueRemote::new(&outside);
@@ -3559,7 +3611,8 @@ async fn a_failed_observation_of_a_rebased_write_ends_in_a_stored_landing_error_
 async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_names_the_stop() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_AFTER_WRITE).await;
-  let ctx = TaskLanding::load(&home, SESSION_STOPPED_AFTER_WRITE).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_STOPPED_AFTER_WRITE, &test_config(&home)).await.expect("the task session loads");
   let written =
     LandingRecord { pushed_at: Some(now_rfc3339()), base_before: Some(sha.clone()), ..queue_record(701, &sha) };
   write_landing_record(&ctx.session_dir, &written).expect("the written record is stored");
@@ -3584,7 +3637,8 @@ async fn a_queued_command_stopped_after_its_write_ends_in_a_landing_error_that_n
 async fn a_queued_command_ended_by_an_error_before_its_write_records_the_cause() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_task(root.path(), SESSION_STOPPED_BEFORE_WRITE).await;
-  let ctx = TaskLanding::load(&home, SESSION_STOPPED_BEFORE_WRITE).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_STOPPED_BEFORE_WRITE, &test_config(&home)).await.expect("the task session loads");
   let failure = anyhow::anyhow!("the required list is unreadable");
 
   let error = match post_merge::end_queued(&ctx, &sha, Err(failure)) {
@@ -3613,7 +3667,7 @@ async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_
   .await;
   fs::write(home.join("credentials.yaml"), format!("planted:\n  api_key: {SECRET}\n"))
     .expect("the credentials file is written");
-  let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let site = land_queue::Site::new(outside.clone());
   let owner_key = land_queue::owner_token(SESSION_ERROR_EXIT).expect("the session id names a token");
@@ -3655,7 +3709,7 @@ async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_
 async fn a_stale_entry_ahead_in_the_queue_does_not_block_a_later_landing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), SESSION_STALE_AHEAD).await;
-  let ctx = TaskLanding::load(&home, SESSION_STALE_AHEAD).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_STALE_AHEAD, &test_config(&home)).await.expect("the task session loads");
   let session_e = land_queue::owner_token(SESSION_E).expect("the session id names a token");
   let stale_ref = land_queue::EntryName::new(1_795_000_000_000, 7, &session_e).refname();
   push_stale_beat(&root.path().join("repo"), &main_tip(&work).await, &stale_ref, 600);
@@ -3678,7 +3732,9 @@ async fn a_queued_landing_completes_after_its_session_worktree_is_removed() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = queued_task(root.path(), SESSION_WORKTREE_GONE).await;
   fs::remove_dir_all(&work).expect("the session worktree is removed");
-  let ctx = TaskLanding::load(&home, SESSION_WORKTREE_GONE).await.expect("the task loads without its worktree");
+  let ctx = TaskLanding::load(&home, SESSION_WORKTREE_GONE, &test_config(&home))
+    .await
+    .expect("the task loads without its worktree");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
@@ -3702,7 +3758,7 @@ async fn queued_landing_child() {
   let sha = std::env::var(CHILD_SHA_ENV).expect("the child receives the queued sha");
   let remote_work = PathBuf::from(std::env::var_os(CHILD_REMOTE_ENV).expect("the child receives the remote's clone"));
   let result = PathBuf::from(std::env::var_os(CHILD_RESULT_ENV).expect("the child receives its result file"));
-  let mut ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
   if std::env::var_os(CHILD_ORIGIN_GITHUB_ENV).is_some() {
     ctx.origin_on_github = true;
     // The synthetic origin is no GitHub URL, so the venue read left the CharlieBot repository unset. A GitHub venue
@@ -3865,7 +3921,7 @@ async fn a_landing_on_the_status_reader_stops_when_the_status_is_refused() {
   let (_, stderr) = github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), &checkout, &status_api);
 
   assert_eq!(status_requests.load(Ordering::SeqCst), 1, "the landing posts its status once: {stderr}");
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
   let record = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
   assert_eq!(record.state, STATE_LANDING_ERROR);
   assert_eq!(origin_main(&remote), main_before, "a refused status leaves main where it was");
@@ -3968,7 +4024,7 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
   assert_eq!(head(&work), sha, "the session's worktree keeps its head");
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(701, &owner_key).is_none(), "the stop removed the child's queue entry");
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stop ends the record in a landing error");
   assert_eq!(stored.queue_ref, None, "the record names no queue entry");
@@ -4048,7 +4104,7 @@ async fn a_stop_during_the_observation_of_a_rebased_write_ends_in_a_stored_landi
   let (home, _work, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
   let outside = task_clone(root.path(), "outside");
   push_main_commit(&outside).await.expect("the other landing moves main");
-  let ctx = TaskLanding::load(&home, SESSION_SIGNAL).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
 
   // The checks of the commit the child writes never conclude, so its observation runs until the signal stops it.
   let result = root.path().join("child-result.txt");
@@ -4110,7 +4166,8 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   // The profile home is the root, as in the repeat-call test above.
   let home = root.path();
   write_task_session(home, SESSION_LANDED_REPEAT, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(home, SESSION_LANDED_REPEAT).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(home, SESSION_LANDED_REPEAT, &test_config(home)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(801, &sha)).expect("the landing record is written");
   let (owner, program_log) = stub_owner(root.path(), &work, SESSION_LANDED_REPEAT);
@@ -4169,7 +4226,8 @@ async fn a_repeat_land_call_reads_back_a_landing_whose_main_moved_the_change_con
   // The profile home is the root, as in the repeat-call test above.
   let home = root.path();
   write_task_session(home, SESSION_DRIFTED_REPEAT, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(home, SESSION_DRIFTED_REPEAT).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(home, SESSION_DRIFTED_REPEAT, &test_config(home)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(802, &sha)).expect("the landing record is written");
   let (owner, program_log) = stub_owner(root.path(), &work, SESSION_DRIFTED_REPEAT);
@@ -6274,7 +6332,7 @@ fn fix_round_record(prev: &LandingRecord, sha: &str) -> LandingRecord {
 async fn a_fix_round_that_still_fails_the_test_its_base_failed_is_not_landed_and_reaches_the_cap() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, first) = queued_task(root.path(), SESSION_FIX_ROUNDS).await;
-  let ctx = TaskLanding::load(&home, SESSION_FIX_ROUNDS).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_FIX_ROUNDS, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let failing = red("rust-test", "push");
@@ -6345,7 +6403,8 @@ fn resolve_conflict(work: &Path, file: &str, content: &str) -> String {
 async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_resolved() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, _) = conflicting_task(root.path(), SESSION_CONFLICT_DIRECT).await;
-  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_DIRECT).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_CONFLICT_DIRECT, &test_config(&home)).await.expect("the task session loads");
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
@@ -6378,7 +6437,8 @@ async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_re
 async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lands_once_resolved() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_QUEUED).await;
-  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_QUEUED).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_CONFLICT_QUEUED, &test_config(&home)).await.expect("the task session loads");
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let base = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");
@@ -6409,7 +6469,8 @@ async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lan
 async fn a_rebase_conflict_past_the_last_fix_round_takes_the_final_step_and_names_its_file() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_LIMIT).await;
-  let ctx = TaskLanding::load(&home, SESSION_CONFLICT_LIMIT).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_CONFLICT_LIMIT, &test_config(&home)).await.expect("the task session loads");
   let spent = LandingRecord {
     state: STATE_REBASE_CONFLICT.to_string(),
     fix_rounds: MAX_FIX_ROUNDS - 1,
@@ -6439,7 +6500,7 @@ async fn a_rebase_conflict_past_the_last_fix_round_takes_the_final_step_and_name
 async fn a_rebase_conflict_with_no_fix_round_left_takes_one_final_review_and_lands() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP).await;
-  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP, &test_config(&home)).await.expect("the task session loads");
   let spent = LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
     fix_rounds: MAX_FIX_ROUNDS,
@@ -6485,7 +6546,8 @@ async fn a_rebase_conflict_with_no_fix_round_left_takes_one_final_review_and_lan
 async fn a_resolution_that_changes_another_path_is_refused_by_the_final_review() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP_EXTRA).await;
-  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP_EXTRA).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_FINAL_STEP_EXTRA, &test_config(&home)).await.expect("the task session loads");
   let stepped = LandingRecord {
     state: STATE_REBASE_CONFLICT.to_string(),
     fix_rounds: MAX_FIX_ROUNDS,
@@ -6519,7 +6581,8 @@ async fn a_resolution_that_changes_another_path_is_refused_by_the_final_review()
 async fn a_rebase_conflict_after_the_final_review_ends_blocked_and_pushes_nothing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP_REPEAT).await;
-  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP_REPEAT).await.expect("the task session loads");
+  let ctx =
+    TaskLanding::load(&home, SESSION_FINAL_STEP_REPEAT, &test_config(&home)).await.expect("the task session loads");
   let final_review = LandingRecord {
     state: STATE_FINAL_REVIEW_NEEDED.to_string(),
     fix_rounds: MAX_FIX_ROUNDS,
@@ -6581,7 +6644,8 @@ fn land_same_change_on_main(root: &Path, name: &str) {
 async fn a_change_already_on_the_base_lands_as_the_base_commit_that_holds_it() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, _) = queued_task(root.path(), SESSION_CONFLICT_BASE).await;
-  let mut ctx = TaskLanding::load(&home, SESSION_CONFLICT_BASE).await.expect("the task session loads");
+  let mut ctx =
+    TaskLanding::load(&home, SESSION_CONFLICT_BASE, &test_config(&home)).await.expect("the task session loads");
   let (owner, _) = stub_owner(root.path(), &work, SESSION_CONFLICT_BASE);
   ctx.queue_program = owner.program.clone();
   land_same_change_on_main(root.path(), "mover");
@@ -6607,7 +6671,7 @@ async fn a_change_already_on_the_base_lands_as_the_base_commit_that_holds_it() {
 async fn head_task_verdict(root: &Path) -> (PathBuf, TaskLanding, String, String, PathBuf) {
   let (home, work, sha) = queued_task(root, SESSION_VERDICT).await;
   let base = main_tip(&work).await;
-  let ctx = TaskLanding::load(&home, SESSION_VERDICT).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_VERDICT, &test_config(&home)).await.expect("the task session loads");
   (home, ctx, sha, base, work)
 }
 
@@ -6832,7 +6896,7 @@ async fn waiting_task(root: &Path, session_id: &str, pr: u64) -> Waiting {
   let holder_work = task_clone(root, "holder");
   let outside = task_clone(root, "outside");
   write_task_session(root, session_id, &repo, &work, "task");
-  let mut ctx = TaskLanding::load(root, session_id).await.expect("the task session loads");
+  let mut ctx = TaskLanding::load(root, session_id, &test_config(root)).await.expect("the task session loads");
   let sha = head(&work);
   write_landing_record(&ctx.session_dir, &queue_record(pr, &sha)).expect("the landing record is written");
   let (owner, _program_log) = stub_owner(root, &work, session_id);

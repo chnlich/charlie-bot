@@ -206,7 +206,7 @@ async fn a_failed_reported_check_refuses_the_land_gate_and_the_observation_names
 async fn a_queued_head_without_the_required_list_lands_on_its_reported_checks() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_unlisted_task(root.path(), SESSION_NO_LIST).await;
-  let ctx = TaskLanding::load(&home, SESSION_NO_LIST).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_NO_LIST, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   remote.script(&sha, vec![vec![workflow_run("rust-test", Some("success"), 1)]]);
@@ -221,7 +221,7 @@ async fn a_queued_head_without_the_required_list_lands_on_its_reported_checks() 
 async fn a_queued_head_without_the_required_list_is_refused_naming_its_failed_reported_check() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _work, sha) = queued_unlisted_task(root.path(), SESSION_NO_LIST).await;
-  let ctx = TaskLanding::load(&home, SESSION_NO_LIST).await.expect("the task session loads");
+  let ctx = TaskLanding::load(&home, SESSION_NO_LIST, &test_config(&home)).await.expect("the task session loads");
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   let failing = workflow_run("rust-test", Some("failure"), 2);

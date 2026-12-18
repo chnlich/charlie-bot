@@ -80,6 +80,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
 use charliebot_backend_check::{Vocabulary, gate};
 use charliebot_core::git::remote_ref;
@@ -758,7 +759,8 @@ pub async fn land(
   options.validate()?;
   let caller =
     crate::landing_caller::verify_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
-  let ctx = TaskLanding::load(home, task_session_id).await?;
+  let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
+  let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   let mut options = options.clone();
   options.review = crate::landing_caller::ReviewGuard::of_run(home, caller.as_ref().map(|caller| &caller.run))?;
   land_in(&ctx, registry, home, &options, &GitHub::default()).await
@@ -1032,7 +1034,8 @@ pub async fn run_queued(
   cadence: Cadence,
 ) -> anyhow::Result<QueueEnd> {
   crate::landing_caller::refuse_land_caller(home, caller_run_token, Some(task_session_id))?;
-  let ctx = TaskLanding::load(home, task_session_id).await?;
+  let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
+  let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   // A wake of a waiting record whose write reached main reads its CI once and never writes main again.
   if let Some(record) = read_landing_record(&ctx.session_dir)?
     .filter(|record| record.sha == sha && record.state == STATE_WAITING && record.pushed_at.is_some())

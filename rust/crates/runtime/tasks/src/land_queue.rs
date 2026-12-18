@@ -47,6 +47,7 @@ mod order;
 mod owner;
 mod read;
 mod site;
+pub(crate) mod wake_cgroup;
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
 pub const TURN_REF: &str = "refs/land-turn/main";

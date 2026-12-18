@@ -17,6 +17,7 @@ use crate::work_landing::WorkLanding;
 use crate::worker_idle_compaction;
 use anyhow::{Context, anyhow};
 use charliebot_agents::slot_failure;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::config::CallClass;
 #[cfg(feature = "test-hooks")]
 use charliebot_core::event_types;
@@ -646,7 +647,9 @@ impl TaskExecutionAdapter {
         if crate::deferred_landing::defer_until_ready(self, session_id, run) {
           return Ok(());
         }
-        crate::work_landing::landing_for_work(&work_run, &session_dir).await?
+        let config = self.features.config.get()?;
+        let session_cgroup = SessionCgroupConfig::from_config(&config);
+        crate::work_landing::landing_for_work(&work_run, &session_dir, &session_cgroup).await?
       };
       // This read can register the task's re-read trigger; its wake starts the run that reads the landing again.
       if delivered.is_none() && completion.pause_delivery(session_id, &run.id)?.is_some() {

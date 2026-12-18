@@ -118,9 +118,6 @@ fn check(page: &str, session_dir: &str, label: &str) -> anyhow::Result<()> {
       "failed": trace.failed,
       "findings": trace.findings,
       "candidates": trace.candidates,
-      "proposed": trace.proposed,
-      "proposal_reads": trace.proposal_reads,
-      "reported": trace.reported,
       "judge_input": trace.judge_input,
       "judge_reads": trace.judge_reads,
       "judge_replies": trace.judge_replies,
@@ -156,7 +153,7 @@ fn code(page: &str, session_dir: &str) -> anyhow::Result<()> {
   let marked = cold_read_coined::marked_terms(opening)?;
   let fork_labels = cold_read_opening_terms::fork_labels(opening)?;
   let selection =
-    cold_read_opening_terms::select(&visible, &code_spans, &vocabulary, &[], &marked, &user_texts, &fork_labels)?;
+    cold_read_opening_terms::select(&visible, &code_spans, &vocabulary, &marked, &user_texts, &fork_labels)?;
   let findings: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   println!("{}", json!({"findings": findings, "candidates": selection.candidate_texts()}));
   Ok(())

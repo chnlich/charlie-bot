@@ -55,23 +55,9 @@ pub fn whole_segment_hits(text: &str, term: &str) -> Vec<usize> {
     .collect()
 }
 
-/// Whether a Chinese phrase is made only of everyday words: it holds a Chinese character, and none of its segments
-/// carries a noun tag. Such a phrase reads as a clause of verbs and adjectives, as 设计保持简单 does, and it names no
-/// thing. A phrase with a noun names something, as 方向文件 does, so it stays a candidate.
-pub fn everyday_phrase(text: &str) -> bool {
-  let has_chinese = text.chars().any(is_han);
-  has_chinese && segmenter().tag(text, true).iter().all(|tag| !tag.tag.starts_with('n'))
-}
-
 /// Whether a character is a Chinese ideograph of the common block.
 pub fn is_han(c: char) -> bool {
   ('\u{4e00}'..='\u{9fff}').contains(&c)
-}
-
-/// Whether `text` is one word of the pinned dictionary: the segmenter cuts it into one segment without the HMM. An
-/// out-of-dictionary compound is cut into more than one segment, so the page coins it.
-pub fn is_dictionary_word(text: &str) -> bool {
-  segmenter().cut(text, false).len() == 1
 }
 
 /// The segments of `text`, as strings, for the probe that shows how the pinned segmenter cuts a phrase.

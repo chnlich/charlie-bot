@@ -313,8 +313,9 @@ hits() {
   done < <(jq -r '(.pages + .explained + .mutants)[].label' "$INPUTS") | tee "$OUT/hits.txt"
 }
 
-# The judge call alone, `runs` times over one candidates file, on a label's pinned page: the production judge input with
-# no proposal call and no code selection. The verdicts are the measurement; each run's line carries its label and run.
+# The judge call alone, `runs` times over one candidates file, on a label's pinned page: the production judge input over
+# the candidates that the file gives, with no code selection. The verdicts are the measurement; each run's line carries
+# its label and run.
 judge_alone() {
   local label=$1 candidates=$2 runs=$3 n base
   set_paths
@@ -515,12 +516,8 @@ summary() {
          judge_rereads: ($runs | map((.judge_reads // []) | map(length - 1) | add // 0) | add // 0),
          split_candidates: ($runs | map(.judge_votes[]? | select((.votes | unique | length) > 1) | .term)
            | group_by(.) | map({term: .[0], runs: length})),
-         proposer_extra_findings: ($runs | map(.reported // []) | add // [] | group_by(.)
-           | map({term: .[0], runs: length})),
          secs_median: ($runs | map(.secs) | median), secs_max: ($runs | map(.secs) | max),
-         proposal_secs_median: ($runs | map(.calls[]? | select(.name == "proposal") | .secs) | median),
          judge_secs_median: ($runs | map(.calls[]? | select(.name == "judge") | .secs) | median),
-         proposal_member_failures: ($runs | map(.calls[]? | select(.name == "proposal") | .failed_members) | add // 0),
          judge_member_failures: ($runs | map(.calls[]? | select(.name == "judge") | .failed_members) | add // 0),
          member_errors: ($runs | map(.calls[]? | .attempts[]? | .[1]) | unique),
          answering_backends: ($runs | map(.calls[]? | "\(.name) \(.backend)") | group_by(.)

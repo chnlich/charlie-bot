@@ -46,9 +46,6 @@ pub const REMAINING_QUESTIONS_SECTION: &str = "remaining_questions";
 /// The opening check's judge prompt pair under `prompts/cold_read.md`: the registry row's pair.
 const OPENING_SYSTEM_SECTION: &str = "opening_judge_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
-/// The opening check's proposal prompt pair under `prompts/cold_read.md`.
-pub const OPENING_PROPOSE_SYSTEM_SECTION: &str = "opening_propose_system_prompt";
-pub const OPENING_PROPOSE_QUESTIONS_SECTION: &str = "opening_propose_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 4;
 /// The most questions the web-reply prompt numbers. Its eleventh question is asked only when the turn has a user message

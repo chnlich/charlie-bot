@@ -22,9 +22,6 @@ pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), Cl
   let page = files::read_text_mode(&candidate)?;
   let section = cold_read_opening::first_section(&page).map_err(anyhow_exit)?;
   let verdict = cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
-  for line in cold_read_opening::report_lines(file, &verdict.reported) {
-    eprintln!("{line}");
-  }
   let lines = cold_read_opening::refusal_lines(file, &verdict);
   if lines.is_empty() {
     return Ok(());

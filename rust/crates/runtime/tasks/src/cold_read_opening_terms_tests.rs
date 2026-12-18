@@ -1,5 +1,5 @@
-//! The opening-term check's tests: the terms it decides, the terms it reports, and the quote, gloss,
-//! identifier and fork-label rules behind them.
+//! The opening-term check's tests: the terms it decides, and the quote, gloss, identifier, path and fork-label rules
+//! behind them.
 
 use super::*;
 use crate::cold_read_opening::first_section;
@@ -17,7 +17,7 @@ fn vocabulary() -> ReaderVocabulary {
 fn decided(visible: &str, marked: &[&str], user_texts: &[&str]) -> (Vec<String>, Vec<String>) {
   let marked: Vec<String> = marked.iter().map(|term| term.to_string()).collect();
   let user_texts: Vec<String> = user_texts.iter().map(|text| text.to_string()).collect();
-  let selection = select(visible, &[], &vocabulary(), &[], &marked, &user_texts, &[]).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &marked, &user_texts, &[]).unwrap();
   let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
   (findings, selection.candidate_texts())
 }
@@ -111,7 +111,7 @@ fn a_quoted_agent_work_term_stays_a_finding_when_a_gloss_or_a_fork_label_follows
   let (findings, _) = decided("「这条线」（指线程）后，这条线 又出现", &[], &[]);
   assert_eq!(findings, ["这条线"]);
   let labels = ["line 的处理".to_string()];
-  let selection = select("「line 的处理」（指线程）", &[], &vocabulary(), &[], &[], &[], &labels).unwrap();
+  let selection = select("「line 的处理」（指线程）", &[], &vocabulary(), &[], &[], &labels).unwrap();
   assert_eq!(selection.failed(&[]), ["line 的处理"]);
   let user = ["我说：这条线先放着"];
   assert!(decided("「这条线」（指线程）后", &[], &user).0.is_empty());
@@ -123,13 +123,13 @@ fn an_unfound_quote_with_a_label_its_own_option_line_defines_is_explained() {
   // the label with a unit word, and that repeat is explained by the same definition.
   let labels = ["管理会话也用 200K".to_string()];
   let visible = "「管理会话也用 200K」这 12 个会话改回普通分组；撤销：回复“管理会话也用 200K token”，我再切回";
-  let selection = select(visible, &[], &vocabulary(), &[], &[], &[], &labels).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &labels).unwrap();
   assert!(selection.findings.is_empty(), "{:?}", selection.failed(&[]));
   // A label that no option line defines stays a finding, and so does a quote that holds no label.
-  let selection = select(visible, &[], &vocabulary(), &[], &[], &[], &[]).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &[]).unwrap();
   assert_eq!(selection.failed(&[]), ["管理会话也用 200K", "管理会话也用 200K token"]);
   let other = ["管理会话保持不限上限".to_string()];
-  let selection = select(visible, &[], &vocabulary(), &[], &[], &[], &other).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &other).unwrap();
   assert_eq!(selection.failed(&[]), ["管理会话也用 200K", "管理会话也用 200K token"]);
 }
 
@@ -291,7 +291,7 @@ fn a_marked_term_explained_at_its_first_use_passes_and_an_unexplained_one_reache
   let (findings, candidates) = decided("hot-d 后再说", &["hot-d"], &[]);
   assert!(findings.is_empty());
   assert_eq!(candidates, ["hot-d"]);
-  assert_eq!(failed_terms("hot-d | FAIL", &candidates).unwrap(), ["hot-d"]);
+  assert_eq!(failed_terms("hot-d | UNKNOWN", &candidates).unwrap(), ["hot-d"]);
 }
 
 #[test]
@@ -326,26 +326,18 @@ fn a_single_latin_letter_is_never_a_candidate() {
 }
 
 #[test]
+fn a_marked_single_latin_letter_reaches_the_judge() {
+  // A page that marks `A` as its own term gives the judge the word; the unmarked letter stays no candidate.
+  assert_eq!(decided("方案 A 与 B 不同", &["A"], &[]).1, ["A"]);
+  assert_eq!(decided("方案 A 与 B 不同", &[], &[]).1, Vec::<String>::new());
+}
+
+#[test]
 fn a_latin_identifier_with_an_underscore_is_one_term_and_a_gloss_after_it_explains_it() {
   // The underscore joins the identifier's parts as a dot or a colon does: no fragment of it
   // becomes a candidate.
   assert_eq!(decided("这次要包含 im:message.group_msg；之后再说", &[], &[]).1, ["im:message.group_msg"]);
   assert!(decided("这次要包含 im:message.group_msg（读群消息的权限）", &[], &[]).1.is_empty());
-  // A proposed part of an identifier is no hit: `im:message.group` does not stand in
-  // `im:message.group_msg`.
-  let part = ["im:message.group".to_string()];
-  let visible = "这次要包含 im:message.group_msg（读群消息的权限）";
-  let selection = select(visible, &[], &vocabulary(), &part, &[], &[], &[]).unwrap();
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
-}
-
-#[test]
-fn a_proposed_latin_term_that_a_gloss_follows_at_its_first_use_is_not_reported() {
-  let proposed = ["host-x".to_string()];
-  let glossed = select("host-x（指远程机器）不可用", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
-  assert!(glossed.reported.is_empty(), "{:?}", glossed.reported_texts());
-  let bare = select("host-x 不可用", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
-  assert_eq!(bare.reported_texts(), ["host-x"]);
 }
 
 #[test]
@@ -354,12 +346,10 @@ fn a_fork_label_glossed_at_its_first_use_and_defined_by_its_option_line_is_no_fi
   let visible = "请你回复「已发布」（表示你在后台发布了含机器人能力的新版本并已获批）或「先不弄」（表示暂时不用飞书）。\n\
     已发布：你在后台发布的版本已获批。先不弄：飞书入口继续关着。";
   let fork_labels = ["已发布".to_string(), "先不弄".to_string()];
-  let proposed = ["已发布".to_string(), "先不弄".to_string()];
-  let selection = select(visible, &[], &vocabulary(), &proposed, &[], &[], &fork_labels).unwrap();
+  let selection = select(visible, &[], &vocabulary(), &[], &[], &fork_labels).unwrap();
   let finding_texts: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   assert!(finding_texts.is_empty(), "{finding_texts:?}");
   assert!(selection.candidates.is_empty(), "{:?}", selection.candidate_texts());
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
 }
 
 /// The first section of a waiting page. Its fork labels are glossed at their first use, in the
@@ -382,11 +372,9 @@ fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part
   let visible = crate::cold_read::visible_text(html).unwrap();
   let marked = crate::cold_read_coined::marked_terms(html).unwrap();
   let fork_labels = fork_labels(html).unwrap();
-  let proposed = ["已发布", "先不弄"].map(str::to_string);
-  let selection = select(&visible, &[], &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
+  let selection = select(&visible, &[], &vocabulary(), &marked, &[], &fork_labels).unwrap();
   let finding_texts: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   assert!(finding_texts.is_empty(), "{finding_texts:?}");
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
   let candidates = selection.candidate_texts();
   assert!(!candidates.iter().any(|text| text == "已发布" || text == "先不弄"), "{candidates:?}");
   let parts = ["msg", "im:message.group"];
@@ -396,53 +384,17 @@ fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part
 
 #[test]
 #[ignore = "integration"]
-fn a_proposed_term_that_no_mark_holds_is_reported_and_never_a_candidate() {
-  let selection = select("方向文件只列三类问题", &[], &vocabulary(), &["方向文件".to_string()], &[], &[], &[]).unwrap();
-  assert_eq!(selection.reported_texts(), ["方向文件"]);
-  assert!(selection.candidates.is_empty());
-  assert!(selection.findings.is_empty());
-}
-
-#[test]
-#[ignore = "integration"]
-fn a_proposed_term_the_user_quoted_is_not_reported_even_where_the_page_repeats_it_unquoted() {
-  let visible = "「方向文件」之外，方向文件只列三类问题";
-  let user_texts = ["请按方向文件处理".to_string()];
-  let proposed = ["方向文件".to_string()];
-  let selection = select(visible, &[], &vocabulary(), &proposed, &[], &user_texts, &[]).unwrap();
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
-  assert!(selection.candidates.is_empty());
-  assert!(selection.findings.is_empty());
-}
-
-#[test]
-#[ignore = "integration"]
-fn a_proposed_term_that_a_mark_holds_is_a_candidate_and_known_or_agent_work_terms_are_not_reported() {
-  let marked = ["方向文件".to_string()];
-  let selection =
-    select("方向文件只列三类问题", &[], &vocabulary(), &["方向文件".to_string()], &marked, &[], &[]).unwrap();
-  assert_eq!(selection.candidate_texts(), ["方向文件"]);
-  assert!(selection.reported.is_empty());
-  let proposed = ["CharlieBot".to_string(), "take off".to_string(), "line".to_string()];
-  let selection = select("CharlieBot 的 take off 与 line", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
-}
-
-#[test]
-#[ignore = "integration"]
-fn a_marked_known_term_reaches_the_judge_and_a_proposed_known_term_is_no_report() {
+fn a_marked_known_term_reaches_the_judge() {
   let vocabulary = ReaderVocabulary { known_terms: vec!["take off".into(), "起飞".into()], ..vocabulary() };
   let marked = ["起飞".to_string(), "take off".to_string()];
-  let selection =
-    select("现在起飞，take off 之后再看", &[], &vocabulary, &["起飞".to_string()], &marked, &[], &[]).unwrap();
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
+  let selection = select("现在起飞，take off 之后再看", &[], &vocabulary, &marked, &[], &[]).unwrap();
   assert!(selection.findings.is_empty());
   assert_eq!(selection.candidate_texts(), ["起飞", "take off"]);
 }
 
 #[test]
 fn an_unclosed_quote_mark_is_an_error() {
-  assert!(select("「没有结束", &[], &vocabulary(), &[], &[], &[], &[]).is_err());
+  assert!(select("「没有结束", &[], &vocabulary(), &[], &[], &[]).is_err());
 }
 
 #[test]
@@ -484,18 +436,65 @@ fn known_terms_are_removed_before_the_latin_words_join() {
 #[test]
 fn failed_terms_follows_the_judge_form() {
   let candidates = vec!["这条线".to_string(), "agent".to_string()];
-  assert_eq!(failed_terms("这条线 | FAIL\nagent | PASS", &candidates).unwrap(), ["这条线"]);
-  assert!(failed_terms("这条线 | PASS", &candidates).is_err());
-  assert!(failed_terms("这条线 | MAYBE\nagent | PASS", &candidates).is_err());
-  assert!(failed_terms("agent | PASS\n这条线 | FAIL", &candidates).is_err());
-  assert!(failed_terms("这条线 is unclear\nagent | PASS", &candidates).is_err());
+  assert_eq!(failed_terms("这条线 | INTERNAL\nagent | KNOWN", &candidates).unwrap(), ["这条线"]);
+  assert!(failed_terms("这条线 | KNOWN", &candidates).is_err());
+  assert!(failed_terms("这条线 | MAYBE\nagent | KNOWN", &candidates).is_err());
+  assert!(failed_terms("agent | KNOWN\n这条线 | UNKNOWN", &candidates).is_err());
+  assert!(failed_terms("这条线 is unclear\nagent | KNOWN", &candidates).is_err());
+}
+
+#[test]
+fn each_of_the_five_verdicts_passes_or_fails_its_candidate() {
+  let candidates = vec!["mvecset".to_string()];
+  for (verdict, fails) in
+    [("EXPLAINED", false), ("PUBLIC", false), ("KNOWN", false), ("INTERNAL", true), ("UNKNOWN", true)]
+  {
+    let expected: Vec<String> = if fails { candidates.clone() } else { Vec::new() };
+    assert_eq!(failed_terms(&format!("mvecset | {verdict}"), &candidates).unwrap(), expected, "{verdict}");
+  }
+}
+
+#[test]
+fn a_verdict_outside_the_five_words_is_a_reader_fault() {
+  let candidates = vec!["mvecset".to_string()];
+  for answer in ["mvecset | PASS", "mvecset | FAIL", "mvecset | MAYBE"] {
+    assert!(failed_terms(answer, &candidates).is_err(), "{answer}");
+  }
+}
+
+#[test]
+fn a_dimension_names_no_term_and_an_identifier_beside_it_is_one() {
+  assert_eq!(latin("3D mvecset"), ["mvecset"]);
+  let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
+  assert_eq!(select("3D 与 mvecset 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(), ["mvecset"]);
+  assert!(select("3D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty());
+}
+
+#[test]
+fn a_dimension_of_any_number_of_digits_names_no_term_and_a_longer_word_with_d_does() {
+  let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
+  assert_eq!(latin("12D mvecset"), ["mvecset"]);
+  assert!(select("12D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty());
+  assert_eq!(select("3DGS 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(), ["3DGS"]);
+}
+
+#[test]
+fn a_marked_dimension_is_no_candidate_and_a_marked_name_beside_it_is() {
+  let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
+  let marked = ["3D".to_string(), "12D".to_string()];
+  assert!(select("3D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty());
+  assert!(select("12D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty());
+  let marked = ["3D".to_string(), "mvecset".to_string()];
+  assert_eq!(
+    select("3D 与 mvecset 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts(),
+    ["mvecset"]
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn the_failures_come_back_in_order_of_first_occurrence_across_code_and_judge() {
-  let selection =
-    select("放行的 ext-4 与「不转告」", &[], &vocabulary(), &[], &["ext-4".to_string()], &[], &[]).unwrap();
+  let selection = select("放行的 ext-4 与「不转告」", &[], &vocabulary(), &["ext-4".to_string()], &[], &[]).unwrap();
   assert_eq!(selection.candidate_texts(), ["ext-4"]);
   assert_eq!(selection.failed(&["ext-4".to_string()]), ["放行", "ext-4", "不转告"]);
   assert_eq!(selection.failed(&[]), ["放行", "不转告"]);
@@ -527,7 +526,7 @@ fn a_uuid_and_a_commit_hash_are_ids_and_a_short_word_is_not() {
 
 #[test]
 #[ignore = "integration"]
-fn an_id_never_reaches_the_judge_inside_a_phrase_or_a_proposal() {
+fn an_id_never_reaches_the_judge_inside_a_phrase() {
   let (_, candidates) = decided("improve d7645e8f loop 与 总控会话 57bbd09d", &["总控会话 57bbd09d"], &[]);
   assert!(candidates.iter().all(|candidate| !candidate.contains("d7645e8f") && !candidate.contains("57bbd09d")));
   assert_eq!(candidates, ["improve", "loop"]);
@@ -545,18 +544,10 @@ fn a_chinese_term_is_whole_only_when_the_pinned_segmenter_cuts_it_so() {
 #[test]
 #[ignore = "integration"]
 fn a_marked_everyday_phrase_or_dictionary_word_reaches_the_judge() {
-  // The page marks these terms, so the judge decides them: the everyday and dictionary filters stand for proposals.
+  // The page marks these terms, so the judge decides them, whatever their words.
   assert_eq!(decided("设计保持简单", &["设计保持简单"], &[]).1, ["设计保持简单"]);
   assert_eq!(decided("退避之后", &["退避"], &[]).1, ["退避"]);
   assert_eq!(decided("方向文件", &["方向文件"], &[]).1, ["方向文件"]);
-}
-
-#[test]
-#[ignore = "integration"]
-fn a_proposed_everyday_phrase_or_dictionary_word_is_no_report_and_a_noun_phrase_is() {
-  let proposed = ["设计保持简单".to_string(), "退避".to_string(), "方向文件".to_string()];
-  let selection = select("设计保持简单，退避，方向文件", &[], &vocabulary(), &proposed, &[], &[], &[]).unwrap();
-  assert_eq!(selection.reported_texts(), ["方向文件"]);
 }
 
 #[test]
@@ -623,16 +614,14 @@ fn feishu_waiting_page(publish: &str, hold: &str, extra: &str) -> String {
   )
 }
 
-/// The opening check's decisions on `source`, the opening or the whole page, with `proposed` as
-/// the proposal's terms: the findings, the reported terms and the candidates.
-fn decide_fork_labels(source: &str, proposed: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
+/// The opening check's decisions on `source`, the opening or the whole page: the findings and the candidates.
+fn decide_fork_labels(source: &str) -> (Vec<String>, Vec<String>) {
   let visible = crate::cold_read::visible_text(source).unwrap();
   let marked = crate::cold_read_coined::marked_terms(source).unwrap();
   let fork_labels = fork_labels(source).unwrap();
-  let proposed: Vec<String> = proposed.iter().map(|term| term.to_string()).collect();
-  let selection = select(&visible, &[], &vocabulary(), &proposed, &marked, &[], &fork_labels).unwrap();
+  let selection = select(&visible, &[], &vocabulary(), &marked, &[], &fork_labels).unwrap();
   let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
-  (findings, selection.reported_texts(), selection.candidate_texts())
+  (findings, selection.candidate_texts())
 }
 
 #[test]
@@ -644,15 +633,14 @@ fn a_fork_option_label_is_defined_by_its_option_line_wherever_the_waiting_page_r
   // comes on each of eight runs.
   for (publish, hold) in [("已发布", "先不弄"), ("后台新版本已发布", "暂时不用飞书")] {
     let page = feishu_waiting_page(publish, hold, "");
-    let proposed = [publish, hold, "im:message.group"];
+    let labels = [publish, hold, "im:message.group"];
     let opening = first_section(&page).unwrap();
     for source in [opening, page.as_str()] {
-      let first = decide_fork_labels(source, &proposed);
+      let first = decide_fork_labels(source);
       assert!(first.0.is_empty(), "{publish} / {hold}: findings {:?}", first.0);
-      assert!(first.1.is_empty(), "{publish} / {hold}: reported {:?}", first.1);
-      assert!(!first.2.iter().any(|text| proposed.contains(&text.as_str())), "{:?}", first.2);
+      assert!(!first.1.iter().any(|text| labels.contains(&text.as_str())), "{:?}", first.1);
       for _ in 0..8 {
-        assert_eq!(decide_fork_labels(source, &proposed), first);
+        assert_eq!(decide_fork_labels(source), first);
       }
     }
   }
@@ -662,7 +650,7 @@ fn a_fork_option_label_is_defined_by_its_option_line_wherever_the_waiting_page_r
 #[ignore = "integration"]
 fn a_quote_that_no_option_line_defines_stays_a_finding_on_the_waiting_page() {
   let page = feishu_waiting_page("已发布", "先不弄", "<p>另外「后台审批通道」还没开。</p>");
-  let (findings, _, _) = decide_fork_labels(first_section(&page).unwrap(), &["已发布", "先不弄"]);
+  let (findings, _) = decide_fork_labels(first_section(&page).unwrap());
   assert_eq!(findings, ["后台审批通道"]);
 }
 
@@ -683,7 +671,7 @@ fn a_fork_label_without_a_gloss_is_defined_by_its_option_line_in_each_repeat() {
     <p>撤销：回复「已发布」，我再切回。</p>\
     </div></section>";
   for source in [first_section(page).unwrap(), page] {
-    let (findings, _, _) = decide_fork_labels(source, &[]);
+    let (findings, _) = decide_fork_labels(source);
     assert!(findings.is_empty(), "{findings:?}");
   }
 }
@@ -735,11 +723,9 @@ fn a_session_id_or_commit_hash_inside_a_path_is_still_a_finding() {
 }
 
 #[test]
-fn a_proposed_or_marked_name_that_stands_only_in_a_path_is_neither_reported_nor_a_candidate() {
-  let proposed = ["20261215_feishu_allowed".to_string()];
+fn a_marked_name_that_stands_only_in_a_path_is_no_candidate() {
   let marked = ["config.yaml.bak".to_string()];
-  let selection = select(PATH_SENTENCE, &[], &vocabulary(), &proposed, &marked, &[], &[]).unwrap();
-  assert!(selection.reported.is_empty(), "{:?}", selection.reported_texts());
+  let selection = select(PATH_SENTENCE, &[], &vocabulary(), &marked, &[], &[]).unwrap();
   assert_eq!(selection.candidate_texts(), ["bot"]);
 }
 
@@ -784,7 +770,7 @@ fn a_slash_after_a_letter_joins_prose_words_and_starts_no_path() {
 fn decided_page(html: &str) -> (Vec<String>, Vec<String>) {
   let page = crate::cold_read::visible_page(html).unwrap();
   let marked = crate::cold_read_coined::marked_terms(html).unwrap();
-  let selection = select(&page.text, &page.code_spans, &vocabulary(), &[], &marked, &[], &[]).unwrap();
+  let selection = select(&page.text, &page.code_spans, &vocabulary(), &marked, &[], &[]).unwrap();
   let findings = selection.findings.iter().map(|term| term.text.clone()).collect();
   (findings, selection.candidate_texts())
 }

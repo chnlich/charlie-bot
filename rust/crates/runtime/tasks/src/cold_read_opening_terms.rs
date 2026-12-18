@@ -2,17 +2,16 @@
 //! did not write is a finding unless a gloss follows its first occurrence or a fork option line defines it. A quoted
 //! span that holds a listed agent-work term is a finding unless the user wrote it, and so is a listed agent-work term
 //! at its first occurrence outside quotes, glossed or not: a gloss explains a term the reader does not know, and a rule
-//! term is replaced by plain words instead. A term the reader knows, a marked or proposed term
-//! whose first occurrence a gloss follows, and the user's own quoted words are not. Every marked term without such a
-//! gloss is a candidate, whatever its words, and so is each Latin phrase of the visible text that no rule above decides,
-//! except the phrases that `cold_read_context` explains from their context. A Latin phrase is decided by its first
-//! occurrence, as the other terms are. A file path is an address: its tokens are blanked before the candidates, the
-//! marked terms and the proposal are searched (`cold_read_path`), so no part of a path is a candidate at its place. A
-//! path that opens a code element is found whatever stands before the element. The session ids and the agent-work hits
-//! are found in the text with its paths. The judge votes decide the candidates by
-//! majority (`cold_read_opening`, `cold_read_judge_vote`). A term the proposal call names and the page does not mark is
-//! only reported: the proposal is a best-effort extra. Each step is a pure function of the visible text, the reader
-//! vocabulary, the fork option labels and the words that the session logs hold.
+//! term is replaced by plain words instead. A term the reader knows, a marked term whose first occurrence a gloss
+//! follows, and the user's own quoted words are not. Every marked term without such a gloss is a candidate, whatever
+//! its words, except a dimension such as `3D`; and so is each Latin phrase of the visible text that no rule above
+//! decides, except the phrases that `cold_read_context` explains from their context. A Latin phrase is decided by its
+//! first occurrence, as the other terms are. A file path is an address: its tokens are blanked before the candidates
+//! and the marked terms are searched (`cold_read_path`), so no part of a path is a candidate at its place. A path that
+//! opens a code element is found whatever stands before the element. The session ids and the agent-work hits are found
+//! in the text with its paths. The judge votes decide the candidates by majority (`cold_read_opening`,
+//! `cold_read_judge_vote`). Each step is a pure function of the visible text, the reader vocabulary, the fork option
+//! labels and the words that the session logs hold.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,7 +25,7 @@ use uuid::Uuid;
 use crate::cold_read_context;
 use crate::cold_read_identifier::{DASHES, identifier_shaped};
 use crate::cold_read_path;
-use crate::cold_read_segment::{everyday_phrase, is_dictionary_word, is_han, whole_segment_hits};
+use crate::cold_read_segment::whole_segment_hits;
 use crate::reader_vocabulary::ReaderVocabulary;
 
 /// The characters that open a gloss after a term: a parenthesis or a colon, ASCII or full-width.
@@ -58,14 +57,12 @@ pub struct Term {
 }
 
 /// The terms of one opening, split by who decides them. `findings` are decided by code and are final. `candidates` go
-/// to the judge votes, in the order of their first occurrence. `reported` are the proposal's terms that no mark holds:
-/// the check names them and decides nothing about them. `agent_work` names the findings that are listed agent-work
-/// terms: the refusal asks for plain words in their place.
+/// to the judge votes, in the order of their first occurrence. `agent_work` names the findings that are listed
+/// agent-work terms: the refusal asks for plain words in their place.
 pub struct Selection {
   pub findings: Vec<Term>,
   pub agent_work: Vec<String>,
   pub candidates: Vec<Term>,
-  pub reported: Vec<Term>,
 }
 
 impl Selection {
@@ -80,11 +77,6 @@ impl Selection {
   /// The candidate texts that the judge votes receive, in order.
   pub fn candidate_texts(&self) -> Vec<String> {
     self.candidates.iter().map(|term| term.text.clone()).collect()
-  }
-
-  /// The reported texts, in order of first occurrence.
-  pub fn reported_texts(&self) -> Vec<String> {
-    self.reported.iter().map(|term| term.text.clone()).collect()
   }
 }
 
@@ -293,15 +285,23 @@ fn is_single_latin_letter(word: &str) -> bool {
   word.len() == 1 && word.as_bytes()[0].is_ascii_alphabetic()
 }
 
+/// Whether a Latin word is a dimension: digits and then `D`, such as `3D` or `12D`. It names no term, marked or not.
+fn is_dimension(word: &str) -> bool {
+  match word.as_bytes() {
+    [digits @ .., b'D'] => !digits.is_empty() && digits.iter().all(u8::is_ascii_digit),
+    _ => false,
+  }
+}
+
 /// The Latin phrases of `text`. Words that each stand one space after the last join into one phrase of at most
 /// `MAX_PHRASE_WORDS` words, so `improve loop` is one phrase. A longer run is prose, and only its identifier-shaped
 /// words stand alone. The words inside `removed`, the spans of known terms and agent-work terms, are removed before the
-/// joining, and so is a single Latin letter.
+/// joining, and so are a single Latin letter and a dimension.
 fn latin_phrases(text: &str, removed: &[(usize, usize)]) -> Vec<(usize, usize)> {
   let words: Vec<(usize, usize)> = latin_words(text)
     .into_iter()
     .filter(|&(start, end)| !removed.iter().any(|&(span_start, span_end)| span_start <= start && end <= span_end))
-    .filter(|&(start, end)| !is_single_latin_letter(&text[start..end]))
+    .filter(|&(start, end)| !is_single_latin_letter(&text[start..end]) && !is_dimension(&text[start..end]))
     .collect();
   let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
   for word in words {
@@ -353,28 +353,20 @@ fn first_per_text(mut terms: Vec<Term>) -> Vec<Term> {
   terms
 }
 
-/// Whether a proposal's term is everyday words, which the proposal call names in bulk: an everyday phrase, or a Chinese
-/// word of the pinned dictionary. A marked term never takes these filters.
-fn everyday_proposal(term: &str) -> bool {
-  everyday_phrase(term) || (term.chars().all(is_han) && is_dictionary_word(term))
-}
-
-/// Selects the terms of one opening. `marked` holds the page's marked terms (`cold_read_coined`), `proposed` the
-/// proposal call's terms, and `user_texts` the user's messages that the quoted spans may stand for. `code_spans` are the
-/// code elements' byte ranges in `visible` (`cold_read::visible_page`). The result holds the findings that code decides,
-/// the candidates for the judge, and the proposal's terms that no mark holds.
+/// Selects the terms of one opening. `marked` holds the page's marked terms (`cold_read_coined`), and `user_texts` the
+/// user's messages that the quoted spans may stand for. `code_spans` are the code elements' byte ranges in `visible`
+/// (`cold_read::visible_page`). The result holds the findings that code decides and the candidates for the judge.
 pub fn select(
   visible: &str,
   code_spans: &[(usize, usize)],
   vocabulary: &ReaderVocabulary,
-  proposed: &[String],
   marked: &[String],
   user_texts: &[String],
   fork_labels: &[String],
 ) -> anyhow::Result<Selection> {
   let quotes = quotes(visible)?;
   let masked = masked_text(visible, &quotes);
-  // The candidates, the marked terms and the proposal are searched outside the paths: a path is an address.
+  // The candidates and the marked terms are searched outside the paths: a path is an address.
   let terms = cold_read_path::blank_paths(&masked, code_spans);
 
   // A quote is decided by its first occurrence: the user's own words, a gloss after the first occurrence, or a fork
@@ -430,16 +422,16 @@ pub fn select(
   for term in &vocabulary.agent_work_terms {
     removed.extend(whole_word_hits(&terms, term).into_iter().map(|start| (start, start + term.len())));
   }
-  // A known term never forms a Latin candidate, since `removed` holds its spans. A proposed Latin term that a gloss
-  // follows, or that a listed agent-work term decides, is no candidate.
+  // A known term never forms a Latin candidate, since `removed` holds its spans.
   // A Latin term is decided by its first occurrence outside quotes, as a marked term and an agent-work term are: a
   // later unglossed use of a term whose first use has a gloss is no candidate.
   let latin: Vec<Term> = latin_phrases(&terms, &removed)
     .into_iter()
     .map(|(start, end)| Term { text: terms[start..end].to_string(), start })
     .collect();
-  // A marked term decides the words it spans, glossed or not: a Latin phrase that overlaps one is no candidate, and the
-  // marked loop below judges the term. The phrases are not split at the term, so no run gains a candidate it did not have.
+  // A marked term decides the words it spans, glossed or not: a Latin phrase that overlaps one is no candidate, and
+  // the marked loop below judges the term. The phrases are not split at the term, so no run gains a candidate it did
+  // not have.
   let marked_spans: Vec<(usize, usize)> = marked
     .iter()
     .flat_map(|term| whole_word_hits(&terms, term).into_iter().map(move |start| (start, start + term.len())))
@@ -458,11 +450,13 @@ pub fn select(
   candidates.retain(|term| !cold_read_context::explained(visible, &term.text, first_starts[&term.text]));
   // A marked term is decided by its first occurrence outside quotes, as a listed agent-work term is: a gloss after it
   // explains it, and a marked term without one reaches the judge, whatever its words. A marked known term is decided
-  // from the vocabulary block. The everyday-phrase and dictionary filters stand for the proposal's terms only. A marked
-  // number or identifier that the text explains from its context is no candidate, as on the other paths: the marking
-  // does not make it a coined term. An id is code's finding, so it is never a candidate, and the user's own quoted
-  // words stay exempt.
+  // from the vocabulary block. A marked number or identifier that the text explains from its context is no candidate,
+  // as on the other paths: the marking does not make it a coined term. An id is code's finding, so it is never a
+  // candidate, and the user's own quoted words stay exempt.
   for term in marked {
+    if is_dimension(term) {
+      continue;
+    }
     let Some(&start) = whole_word_hits(&terms, term).first() else { continue };
     if !glossed_at(visible, start + term.len()) && !cold_read_context::explained(visible, term, start) {
       candidates.push(Term { text: term.clone(), start });
@@ -470,31 +464,10 @@ pub fn select(
   }
   candidates.retain(|term| id_spans(&term.text).is_empty() && !exempt.contains(&term.text));
 
-  // The proposal's terms that no mark holds are reported, and the check decides nothing about them.
-  // A term that the vocabulary, an id, an everyday phrase or the user's own quote covers is no
-  // coined term, so it is not reported. Neither is one that a gloss follows at its first use. The
-  // user's quoted words are exempt here as they are for the candidates.
-  let mut reported = Vec::new();
-  for term in proposed {
-    let Some(&start) = whole_word_hits(&terms, term).first() else { continue };
-    let known = vocabulary.known_terms.iter().any(|known| known.eq_ignore_ascii_case(term));
-    let agent_work = vocabulary.agent_work_terms.iter().any(|listed| listed.eq_ignore_ascii_case(term));
-    let glossed = glossed_at(visible, start + term.len());
-    let covered = known || agent_work || glossed || marked.contains(term) || exempt.contains(term);
-    if !covered && id_spans(term).is_empty() && !everyday_proposal(term) {
-      reported.push(Term { text: term.clone(), start });
-    }
-  }
-
   let findings = first_per_text(findings);
   let finding_texts: HashSet<&str> = findings.iter().map(|term| term.text.as_str()).collect();
   candidates.retain(|term| !finding_texts.contains(term.text.as_str()));
-  Ok(Selection {
-    findings,
-    agent_work: agent_work_refused,
-    candidates: first_per_text(candidates),
-    reported: first_per_text(reported),
-  })
+  Ok(Selection { findings, agent_work: agent_work_refused, candidates: first_per_text(candidates) })
 }
 
 /// The session directories of the `?session=` links in one opening's source, each after `sessions_dir`. A link value
@@ -518,9 +491,10 @@ pub fn linked_session_dirs(opening: &str, sessions_dir: &Path) -> anyhow::Result
   Ok(dirs)
 }
 
-/// The terms the judge fails, in candidate order. The answer holds one line per candidate, `<candidate> | PASS` or
-/// `<candidate> | FAIL`, in the candidates' order. Any other answer is an error that names the line: the caller reads the
-/// judge again (`cold_read_reread::read_until_readable`), and it is never a finding and never a pass.
+/// The terms the judge fails, in candidate order. The answer holds one line per candidate, `<candidate> | <verdict>`,
+/// in the candidates' order. `EXPLAINED`, `PUBLIC` and `KNOWN` pass a candidate; `INTERNAL` and `UNKNOWN` fail it. Any
+/// other answer is an error that names the line: the caller reads the judge again
+/// (`cold_read_reread::read_until_readable`), and it is never a finding and never a pass.
 pub fn failed_terms(answer: &str, candidates: &[String]) -> anyhow::Result<Vec<String>> {
   let lines: Vec<&str> = answer.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
   if lines.len() != candidates.len() {
@@ -530,9 +504,9 @@ pub fn failed_terms(answer: &str, candidates: &[String]) -> anyhow::Result<Vec<S
   for (line, candidate) in lines.iter().zip(candidates) {
     match line.rsplit_once(" | ") {
       Some((term, verdict)) if term == candidate => match verdict {
-        "PASS" => {}
-        "FAIL" => failed.push(candidate.clone()),
-        _ => bail!("the judge verdict for {candidate} is not PASS or FAIL: {line:?}"),
+        "EXPLAINED" | "PUBLIC" | "KNOWN" => {}
+        "INTERNAL" | "UNKNOWN" => failed.push(candidate.clone()),
+        _ => bail!("the judge verdict for {candidate} is not one of the five verdicts: {line:?}"),
       },
       _ => bail!("the judge line is outside its form, or not the candidate {candidate}: {line:?}"),
     }

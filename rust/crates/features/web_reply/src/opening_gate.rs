@@ -15,7 +15,6 @@ use serde_json::Value;
 pub fn gate(host: &CliHost, session_id: &str, unread: &[Value]) -> Result<(), CliExit> {
   let session_dir = paths::realpath(&host.cfg.sessions_dir().join(session_id));
   let mut lines = Vec::new();
-  let mut notes = Vec::new();
   for item in unread {
     let link = item.get("link").and_then(Value::as_str);
     let Some(path) = file_urls::host_file(link).map_err(CliExit::error)? else {
@@ -29,11 +28,7 @@ pub fn gate(host: &CliHost, session_id: &str, unread: &[Value]) -> Result<(), Cl
     let section = cold_read_opening::page_opening(&page, &file_name).map_err(anyhow_exit)?;
     let verdict = cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
     let label = path.display().to_string();
-    notes.extend(cold_read_opening::report_lines(&label, &verdict.reported));
     lines.extend(cold_read_opening::refusal_lines(&label, &verdict));
-  }
-  for line in &notes {
-    eprintln!("{line}");
   }
   if lines.is_empty() {
     return Ok(());

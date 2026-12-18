@@ -409,17 +409,18 @@ async fn run_delegation(
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
-  let source_check = match request.repo_path.as_deref() {
-    Some(repo) => delegate_sources::check_source_files(
-      &request.description,
-      std::path::Path::new(repo),
-      &[cfg.charliebot_home.as_path(), std::path::Path::new(repo)],
-    ),
-    None if request.task_type == TaskType::Implement => {
+  let source_check = delegate_sources::check_source_files(
+    &request.description,
+    request.repo_path.as_deref().map(std::path::Path::new),
+    &[cfg.charliebot_home.as_path()],
+  )
+  .and_then(|()| {
+    if request.repo_path.is_none() && request.task_type == TaskType::Implement {
       delegate_sources::check_repo_less_implement(&request.description, &cfg.paths.workspace_dirs)
+    } else {
+      Ok(())
     }
-    None => Ok(()),
-  };
+  });
   if let Err(error) = source_check {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }

@@ -159,7 +159,7 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   }
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let inputs = CheckInputs::from_process(host)?;
-  if charliebot_core::paths::tmpfs_outside(&artifact, &[inputs.home.as_path()]) {
+  if charliebot_core::paths::tmpfs_outside(Path::new(&args.file), &[inputs.home.as_path()]) {
     return Err(CliExit::usage(format!("artifact {} is under a tmpfs root outside the profile home", args.file)));
   }
   close_renderer_after(check_with_host(args, &artifact, host, &inputs))

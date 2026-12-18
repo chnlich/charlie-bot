@@ -1,7 +1,9 @@
 //! Whether a chat history changed since a snapshot, judged from the appended live-log suffix.
 //!
-//! A snapshot holder asks which events landed after its version. The check reads only the bytes that an append added,
-//! and it fails closed on every other change: archives, a replaced or truncated live log, and an in-place rewrite.
+//! A snapshot holder asks which events landed after its version. The check reads only the bytes
+//! that an append added, and it fails closed on every other change: archives, a replaced or
+//! truncated live log, an in-place rewrite, and an appended suffix that ends inside a line or
+//! starts inside one without a newline that closes that line.
 
 use crate::event_types::{ChatEvent, FileIdentity};
 use crate::events::open_fact_file;
@@ -43,9 +45,29 @@ pub(crate) fn live_change(since: Option<FileIdentity>, current: Option<FileIdent
   }
 }
 
+/// Whether `map` holds the appended suffix `floor..end` as whole lines: the log reaches `end`, the
+/// suffix starts a line, and it ends with a newline. The suffix of an empty log (`end == 0`) holds
+/// no line at all, so it is whole too. An append starts a line: the suffix begins the log, the byte
+/// before it ends the old log, or the byte at it closes an unterminated last line, since an append
+/// writes that newline first. A suffix that starts inside a line is an existing line extended in
+/// place. A suffix that ends inside a line is an append still in progress, or a torn tail.
+pub(crate) fn suffix_is_whole(map: &[u8], floor: u64, end: u64) -> bool {
+  let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
+  let end = usize::try_from(end).expect("a mapped file offset fits in usize");
+  // An empty log holds no partial line, so its suffix is whole. A log created between two reads of
+  // one check reaches it with `end == 0` while its map already holds the first line; the caller
+  // then reads no bytes, as before.
+  end == 0
+    || (map.len() >= end && (floor == 0 || map[floor - 1] == b'\n' || map[floor] == b'\n') && map[end - 1] == b'\n')
+}
+
 impl Store {
-  /// Check whether a relevant event landed since `since`. Reads only the live-log suffix that an append added. Fails
-  /// with an error on a corrupt appended line, and reports `Changed` on any change it cannot inspect.
+  /// Check whether a relevant event landed since `since`. Reads only the live-log suffix that an
+  /// append added. Fails with an error on a corrupt appended line, and reports `Changed` on any
+  /// change it cannot inspect. A suffix that ends inside a line is a change: the line is still
+  /// being written, or it is a torn tail. A suffix that starts inside a line is a change too,
+  /// because that line's earlier bytes are not in the suffix, unless its first byte is the newline
+  /// that closes an unterminated last line (see `suffix_is_whole`).
   pub fn check_history_change_since_sync<F>(
     &self,
     session_id: &str,
@@ -68,16 +90,11 @@ impl Store {
       LiveChange::Appended { floor, end } => (floor, end),
     };
     let Some(map) = open_fact_file(&self.chat_events_path(session_id))? else { return Ok(HistoryChangeCheck::Changed) };
-    if (map.len() as u64) < end {
+    if !suffix_is_whole(&map, floor, end) {
       return Ok(HistoryChangeCheck::Changed);
     }
     let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
     let end = usize::try_from(end).expect("a mapped file offset fits in usize");
-    // An append starts a line: the byte before it ends the old log, or the byte at it ends an empty line. Otherwise an
-    // existing line was extended in place.
-    if floor > 0 && map[floor - 1] != b'\n' && map[floor] != b'\n' {
-      return Ok(HistoryChangeCheck::Changed);
-    }
     for line in map[floor..end].split(|byte| *byte == b'\n') {
       if line.iter().all(u8::is_ascii_whitespace) {
         continue;
@@ -193,6 +210,13 @@ mod tests {
     drop(log);
 
     assert!(store.check_history_change_since_sync(&node.id, &since, user_only).is_err());
+  }
+
+  #[test]
+  fn an_empty_suffix_is_whole_even_when_the_map_already_holds_a_line() {
+    // A log created empty between a version read and its map read: the suffix is empty, yet the map
+    // holds bytes.
+    assert!(suffix_is_whole(b"{}\n", 0, 0));
   }
 
   #[tokio::test]

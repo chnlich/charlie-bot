@@ -36,6 +36,7 @@ mod reply_bound;
 mod reply_decisions;
 mod reply_history;
 mod reply_holds;
+mod reply_locked;
 mod reply_post;
 mod reply_probe;
 mod reply_probe_inputs;

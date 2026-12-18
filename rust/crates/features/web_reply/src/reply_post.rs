@@ -8,14 +8,12 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 
-use charliebot_core::event_types::{self, RUN_ID, WEB_REPLY};
+use charliebot_core::event_types::WEB_REPLY;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
-use charliebot_store::{live_append, reply_order};
 use serde_json::{Value, json};
 
-use crate::history_relevance;
 use crate::post_timing::PostTiming;
 use crate::reply::{
   file_link_scan_context, language_check_holds, record_reply_check, refuse_dead_links, reply_sha256,
@@ -24,6 +22,7 @@ use crate::reply::{
 use crate::reply_bound::run_bounded;
 use crate::reply_history;
 use crate::reply_holds;
+use crate::reply_locked::{self, LockedOutcome};
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::WebReplyError;
 use crate::taste_delivery::unchecked_taste_reason;
@@ -119,70 +118,30 @@ async fn post_phases(
     tracing::info!(session = %session_id, chars, "web_reply_held");
     return Err(reply_holds::hold_refusal(&wording));
   };
-  {
-    let _guard = features.store.control_lock().await;
-    timing.lap("lock");
-    let Some(checked_version) =
-      reply_history::unchanged_since(&features.store, session_id, &snapshot.version, request_id)?
-    else {
-      if let Some(request_id) = request_id
-        && let Some(existing) =
-          reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &snapshot.version)?
-      {
-        timing.replayed();
-        return Ok(web_reply_receipt(&existing));
-      }
-      return Err(WebReplyError::refused(
-        StatusCode::CONFLICT,
-        "Session history changed while checking the reply; retry the reply",
-      ));
-    };
-    let current_run = reply_order::running_manager_run(&features.store, session_id)?;
-    if current_run != snapshot.running_run {
-      return Err(WebReplyError::refused(
-        StatusCode::CONFLICT,
-        "The running turn changed while checking the reply; retry the reply",
-      ));
+  let event = reply_locked::reply_event(session_id, text, chars, keep_language, &findings, request_id, run_id);
+  match reply_locked::check_and_append(features, session_id, text, request_id, event, &snapshot, timing).await? {
+    LockedOutcome::Replayed(existing) => {
+      timing.replayed();
+      Ok(web_reply_receipt(&existing))
     }
-    let mut web_reply = json!({"chars": chars});
-    if let Some(reason) = keep_language {
-      web_reply["keep_language"] = json!(reason);
-    }
-    if !findings.is_empty() {
-      web_reply["findings"] = json!(findings);
-    }
-    let mut event = json!({"type": WEB_REPLY, "content": text, WEB_REPLY: web_reply});
-    if let Some(request_id) = request_id {
-      event["id"] = json!(charliebot_store::control_events::stable_request_event_id(session_id, request_id));
-      event[event_types::REQUEST_ID] = json!(request_id);
-    }
-    if let Some(run_id) = run_id {
-      event[RUN_ID] = json!(run_id);
-    }
-    if live_append::append_and_announce_if_history_unchanged(
-      &features.store,
-      session_id,
-      event,
-      &checked_version,
-      history_relevance::relevance(session_id, request_id),
-    )
-    .await?
-    .is_none()
-    {
-      if let Some(request_id) = request_id
-        && let Some(existing) =
-          reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &checked_version)?
-      {
-        timing.replayed();
-        return Ok(web_reply_receipt(&existing));
-      }
-      return Err(WebReplyError::refused(
-        StatusCode::CONFLICT,
-        "Session history changed while checking the reply; retry the reply",
-      ));
+    LockedOutcome::Posted => posted(features, session_id, chars, &findings, timing).await,
+    LockedOutcome::Unreadable => {
+      let existing = reply_locked::unreadable_replay(features, session_id, text, request_id).await?;
+      timing.replayed();
+      Ok(web_reply_receipt(&existing))
     }
   }
-  timing.lap("append");
+}
+
+/// The receipt of a reply that the locked check appended: the session is marked unread, and the
+/// caller gets the count.
+async fn posted(
+  features: &FeatureContext,
+  session_id: &str,
+  chars: usize,
+  findings: &[String],
+  timing: &mut PostTiming,
+) -> Result<Value, WebReplyError> {
   features.store.mark_unread(session_id).await?;
   timing.lap("mark_unread");
   let over_budget = is_over_budget(chars);

@@ -28,6 +28,17 @@ struct FileMatches {
   matches: Vec<(usize, ChatEvent)>,
 }
 
+/// What a read of one event in the history since a version found.
+pub enum SuffixEvent {
+  /// The event is in the history since the version.
+  Found(ChatEvent),
+  /// The whole lines of the history since the version hold no such event.
+  Absent,
+  /// The history since the version cannot be read as an appended suffix: the archives changed, or
+  /// the live log was replaced or shortened.
+  Unreadable,
+}
+
 impl Store {
   /// Return selected events in their first-occurrence history order through the task facts' event-id index.
   pub fn chat_events_by_ids_in_history_order_sync(
@@ -242,28 +253,44 @@ impl Store {
     Ok(found)
   }
 
-  /// Find a request event appended after `version`, reading only the new live-log suffix while that suffix is valid.
-  /// If archives changed or the live file was replaced, search current history so replay callers can distinguish a
-  /// matching request from an ordinary history conflict.
+  /// Find a request event appended after `version`, reading only the appended live-log suffix and
+  /// never the whole history. Only whole lines are read: a line that the suffix starts inside is
+  /// read from its start, and a line that the suffix ends inside is left out until it is whole.
+  /// Archive changes and a replaced or shortened live log are `Unreadable`, so the caller searches
+  /// the whole history outside the control lock.
   pub fn chat_event_by_id_since_sync(
     &self,
     session_id: &str,
     target_id: &str,
     version: &ChatHistoryVersion,
-  ) -> StoreResult<Option<ChatEvent>> {
+  ) -> StoreResult<SuffixEvent> {
     let current = self.chat_history_version_sync(session_id)?;
     if current.archive_offset != version.archive_offset || current.archives != version.archives {
-      return self.find_event_by_id(session_id, target_id);
+      return Ok(SuffixEvent::Unreadable);
     }
     let (floor, end) = match live_change(version.live, current.live) {
-      LiveChange::Unchanged => return Ok(None),
+      LiveChange::Unchanged => return Ok(SuffixEvent::Absent),
       LiveChange::Appended { floor, end } => (floor, end),
-      LiveChange::Replaced => return self.find_event_by_id(session_id, target_id),
+      LiveChange::Replaced => return Ok(SuffixEvent::Unreadable),
     };
-    let scan = scan_file(&self.chat_events_path(session_id), floor, end, None, Some(&[target_id]), |event| {
-      event_id(event) == Some(target_id)
-    })?;
-    Ok(chronological(scan).into_iter().next().map(|(_, event)| event))
+    let Some(map) = open_fact_file(&self.chat_events_path(session_id))? else { return Ok(SuffixEvent::Unreadable) };
+    let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
+    let end = usize::try_from(end).expect("a mapped file offset fits in usize");
+    if map.len() < end {
+      return Ok(SuffixEvent::Unreadable);
+    }
+    // The bytes of the whole lines that the suffix holds: the line that holds `floor` starts at or
+    // before it, and the last newline before `end` closes the last whole line.
+    let start = map[..floor].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let stop = map[..end].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    if stop <= start {
+      return Ok(SuffixEvent::Absent);
+    }
+    let start = u64::try_from(start).expect("a mapped file offset fits in u64");
+    let stop = u64::try_from(stop).expect("a mapped file offset fits in u64");
+    let scan =
+      scan_bytes(&map, start, stop, None, None, Some(&[target_id]), |event| event_id(event) == Some(target_id))?;
+    Ok(chronological(scan).into_iter().next().map_or(SuffixEvent::Absent, |(_, event)| SuffixEvent::Found(event)))
   }
 }
 

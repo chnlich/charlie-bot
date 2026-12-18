@@ -143,8 +143,6 @@ if git -C "$REPO_ROOT" remote get-url origin > /dev/null 2>&1; then
 fi
 git -C "$REPO_ROOT" rev-parse --verify --quiet origin/main > /dev/null \
   || refuse "origin/main is not in $REPO_ROOT; fetch origin first"
-git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null \
-  || refuse "$COMMIT is not on origin/main"
 # The checkout itself must sit on origin/main: a release run from a stale or detached checkout would install a tree
 # that is not the commit it names.
 HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)" || refuse "cannot resolve HEAD in $REPO_ROOT"
@@ -152,6 +150,8 @@ ORIGIN_MAIN_SHA="$(git -C "$REPO_ROOT" rev-parse origin/main)" \
   || refuse "cannot resolve origin/main in $REPO_ROOT"
 [ "$HEAD_SHA" = "$ORIGIN_MAIN_SHA" ] \
   || refuse "the checkout HEAD ($HEAD_SHA) is not origin/main ($ORIGIN_MAIN_SHA); check out origin/main and rerun"
+git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null \
+  || refuse "$COMMIT is not on origin/main"
 [ ! -e "$RELEASES_DIR/$COMMIT" ] && [ ! -L "$RELEASES_DIR/$COMMIT" ] \
   || refuse "release $RELEASES_DIR/$COMMIT already exists"
 

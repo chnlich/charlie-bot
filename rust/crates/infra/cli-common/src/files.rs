@@ -33,11 +33,13 @@ pub fn read_required_text_path(flag_name: &str, path: &Path) -> Result<String, C
 
 /// The reply text: stdin when the arg is `-`, else the file's text.
 pub fn read_reply_text(file_arg: &str) -> Result<String, CliExit> {
+  read_reply_text_from(file_arg, &mut std::io::stdin().lock())
+}
+
+fn read_reply_text_from(file_arg: &str, stdin: &mut impl std::io::Read) -> Result<String, CliExit> {
   if file_arg == "-" {
     let mut text = String::new();
-    std::io::stdin()
-      .read_to_string(&mut text)
-      .map_err(|error| CliExit::error(error.to_string()))?;
+    stdin.read_to_string(&mut text).map_err(|error| CliExit::error(error.to_string()))?;
     if text.trim().is_empty() {
       return Err(CliExit::usage("--file - read no text from stdin"));
     }
@@ -71,6 +73,7 @@ pub fn read_exact_text(file_arg: &str) -> Result<String, CliExit> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::io::Cursor;
 
   #[test]
   fn a_text_file_reads_with_text_mode_line_endings() {
@@ -102,5 +105,12 @@ mod tests {
 
     assert_eq!(read_exact_text("/no/such/file").unwrap_err().code, 2);
     assert_eq!(read_exact_text(empty.to_str().unwrap()).unwrap_err().code, 2);
+  }
+
+  #[test]
+  fn a_reply_file_of_dash_reads_stdin() {
+    let mut stdin = Cursor::new("reply from stdin\n");
+
+    assert_eq!(read_reply_text_from("-", &mut stdin).unwrap(), "reply from stdin\n");
   }
 }

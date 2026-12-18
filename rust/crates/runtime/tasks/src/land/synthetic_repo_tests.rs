@@ -22,6 +22,7 @@ use super::*;
 
 mod completion_judgment;
 mod concluded_wait;
+mod continuation_repair;
 mod job_rerun;
 mod newest_main;
 mod replaced_runs;
@@ -2538,8 +2539,9 @@ async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main(
   assert_eq!(waiting.sha, rebased, "the landing arms the rebased head");
 }
 
-/// Commits `file` with an author date of `author_secs` Unix seconds, as a run made at that time. A rebase keeps author
-/// dates and rewrites committer dates, so a rebased commit still reads as made at that time.
+/// Commits `file` with its author and committer dates at `author_secs` Unix seconds, as a run made at that time.
+/// A rebase keeps author dates and rewrites committer dates, so a rebased commit's author date still reads as made at
+/// that time.
 fn commit_authored_at(repo: &Path, file: &str, content: &str, author_secs: i64) {
   fs::write(repo.join(file), content).expect("the file is written");
   git_ok(repo, &["add", "."]);
@@ -2549,6 +2551,7 @@ fn commit_authored_at(repo: &Path, file: &str, content: &str, author_secs: i64) 
     .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
     .args(["commit", "-q", "-m", file])
     .env("GIT_AUTHOR_DATE", format!("@{author_secs} +0000"))
+    .env("GIT_COMMITTER_DATE", format!("@{author_secs} +0000"))
     .status()
     .expect("git commits");
   assert!(status.success(), "the commit of {file} failed");

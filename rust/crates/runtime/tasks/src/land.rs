@@ -51,10 +51,12 @@
 //! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
 //! names only the failures that main repaired, and opens no round. A rebase that conflicts records
 //! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them
-//! as a fix round. At the chain's last fix round the same record is the chain's final step: the review run changes only
-//! the named paths, and the server queues one final review of the resolved head. A conflict after that step records
-//! `landing-error`. A review that moves the head past the chain's last fix round by its own repair records
-//! `final-review-needed`, and the server queues one review of that head, which makes no commit (`land/final_review.rs`).
+//! as a fix round. At the chain's last fix round the same record is the chain's final step: the review run makes the
+//! resolution, which is the task branch rebased onto the base branch's origin ref with the named paths resolved, or one
+//! commit on that rebased branch that changes only the named paths; no other path may change. The server then queues
+//! one final review of the resolved head. A conflict after that step records `landing-error`. A review that moves the
+//! head past the chain's last fix round by its own repair records `final-review-needed`; the server then queues one
+//! review of that head, which makes no commit (`land/final_review.rs`).
 //! The command works in a scratch worktree of its own, detached at the queued commit and removed when
 //! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
 //! session's landing record names the head that is current, and a newer `land` call of the task replaces the record

@@ -114,7 +114,7 @@ jobs:
             --test-reporter=junit --test-reporter-destination=target/node-test/junit.xml \
             --test-reporter=spec --test-reporter-destination=stdout \
             $suites ../dev/integration-selection/select.test.mjs ../dev/week-review/test/review.test.mjs \
-            ../dev/remote-wake/plan.test.mjs \
+            ../dev/remote-wake/plan.test.mjs ../dev/unit-test-touched.test.mjs \
             ../dev/poor-network/aa.test.mjs ../dev/poor-network/before-store.test.mjs \
             ../dev/poor-network/byte-records.test.mjs \
             ../dev/poor-network/chrome.test.mjs ../dev/poor-network/document-record.test.mjs \
@@ -143,11 +143,24 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # Each test over 0.1 s in the parallel run runs alone. A first alone run over 0.15 s triggers two more alone runs,
-      # and the shortest decides: over 0.15 s fails, and one between 0.1 s and 0.15 s is listed as a reminder.
+      # Each test over 0.1 s in the parallel run runs alone. A first alone run over the test's limit triggers two more
+      # alone runs, and the shortest decides. The limit is 0.15 s, and an untouched test between 0.1 s and 0.15 s is
+      # listed as a reminder. On a pull request, a test the diff from the base commit touches is judged at 0.1 s
+      # instead, with no reminder band.
+      - name: Fetch the base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+
       - name: Unit tests over 0.15 s alone
         if: always()
-        run: dev/check-unit-test-time.mjs --runner node --junit web/target/node-test/junit.xml
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          touched=()
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then touched=(--touched-base "$BASE_SHA"); fi
+          dev/check-unit-test-time.mjs --runner node --junit web/target/node-test/junit.xml "${touched[@]}"
 
   # The key-file growth guard: a pull request whose diff adds more lines to a key file than the guard allows fails the
   # job. The diff needs the base commit, so this job checks out the full history. The guard formats each changed Rust
@@ -284,11 +297,23 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # Each test over 0.1 s in the parallel run runs alone. A first alone run over 0.15 s triggers two more runs.
-      # The shortest alone time decides, and a failure names the test and all of its alone times.
+      # Each test over 0.1 s in the parallel run runs alone. A first alone run over the test's limit triggers two more
+      # runs. The shortest alone time decides, and a failure names the test and all of its alone times. The limit is
+      # 0.15 s. On a pull request, a test the diff from the base commit touches is judged at 0.1 s instead.
+      - name: Fetch the base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+
       - name: Unit tests over 0.15 s alone
         if: always()
-        run: dev/check-unit-test-time.mjs --runner rust --junit rust/target/nextest/ci/junit.xml
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          touched=()
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then touched=(--touched-base "$BASE_SHA"); fi
+          dev/check-unit-test-time.mjs --runner rust --junit rust/target/nextest/ci/junit.xml "${touched[@]}"
 
       # Doc-tests carry no per-test time, so a doc-test that runs dodges the unit-test time gate: the step fails
       # when `cargo test --doc` runs any, and names each. Today zero doc-tests run.

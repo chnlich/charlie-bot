@@ -7,6 +7,10 @@
 //! gate and names its path. A rust rerun of many suspects runs them in chunks, one nextest run per
 //! chunk with its own report; the cases of that are at the end of the file.
 //!
+//! On a pull request the gate gets `--touched-base <sha>`: a test whose definition the diff from
+//! that commit touches is judged at 0.1 s alone, and the other tests at 0.15 s. The last two cases
+//! of the file run the gate on a repository with one edited test and one untouched test.
+//!
 //! The gate runs under the host's node, found on the PATH the test process started with. The
 //! sandbox's PATH puts the stubs first, and the node stub must replace only the gate's own rerun.
 //! Each test launches the gate, so each is an integration test.
@@ -14,6 +18,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
@@ -111,13 +116,16 @@ fn write_parallel(sandbox: &Sandbox, report: &str) -> PathBuf {
 }
 
 /// Runs the gate in `sandbox` on the parallel report at `parallel`, with the rerun stub `rerun`
-/// for `runner` on the PATH. `cargo_target_dir` sets CARGO_TARGET_DIR for the run when given.
+/// for `runner` on the PATH. `cargo_target_dir` sets CARGO_TARGET_DIR for the run when given, and
+/// `touched_base` passes `--touched-base` with that commit when given. The gate runs in the
+/// workspace, the repository of the touched cases.
 fn run_gate_on(
   sandbox: &Sandbox,
   runner: &str,
   rerun: &str,
   parallel: &Path,
   cargo_target_dir: Option<&Path>,
+  touched_base: Option<&str>,
 ) -> Run {
   let workspace = sandbox.dir("workspace");
   let program = if runner == "rust" { "cargo" } else { "node" };
@@ -134,14 +142,18 @@ fn run_gate_on(
     .args(["--runner", runner, "--junit"])
     .arg(parallel)
     .arg("--workspace-dir")
-    .arg(&workspace);
+    .arg(&workspace)
+    .current_dir(&workspace);
+  if let Some(base) = touched_base {
+    command.args(["--touched-base", base]);
+  }
   harness::run(&mut command)
 }
 
 fn run_gate(runner: &str, alone: &str) -> Run {
   let sandbox = Sandbox::new();
   let parallel = write_parallel(&sandbox, &parallel_report(runner));
-  run_gate_on(&sandbox, runner, &rerun_stub(runner, alone), &parallel, None)
+  run_gate_on(&sandbox, runner, &rerun_stub(runner, alone), &parallel, None, None)
 }
 
 /// The gate names the test on one line with its alone time.
@@ -175,7 +187,7 @@ fn assert_failure(runner: &str, alone: &str) {
 /// A parallel report that cannot back a verdict fails the gate with exit 2, and the gate names its
 /// path on stderr.
 fn assert_unusable_parallel_report(sandbox: &Sandbox, parallel: &Path) {
-  let run = run_gate_on(sandbox, "rust", &rerun_stub("rust", "0.120"), parallel, None);
+  let run = run_gate_on(sandbox, "rust", &rerun_stub("rust", "0.120"), parallel, None, None);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(
     run.stderr.contains(&parallel.display().to_string()),
@@ -268,7 +280,7 @@ fn a_stale_junit_report_fails_the_gate_and_names_it() {
 fn a_rust_rerun_that_writes_no_junit_report_fails_the_gate_and_names_its_path() {
   let sandbox = Sandbox::new();
   let parallel = write_parallel(&sandbox, &parallel_report("rust"));
-  let run = run_gate_on(&sandbox, "rust", "exit 0\n", &parallel, None);
+  let run = run_gate_on(&sandbox, "rust", "exit 0\n", &parallel, None, None);
   let expected = sandbox.dir("workspace").join("target/nextest/check/junit.xml");
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
@@ -286,7 +298,8 @@ fn a_rust_rerun_reads_its_report_in_the_workspace_when_cargo_target_dir_is_set()
   let sandbox = Sandbox::new();
   let parallel = write_parallel(&sandbox, &parallel_report("rust"));
   let target = sandbox.dir("target-alt");
-  let run = run_gate_on(&sandbox, "rust", &rerun_stub("rust", "0.120"), &parallel, Some(&target));
+  let run =
+    run_gate_on(&sandbox, "rust", &rerun_stub("rust", "0.120"), &parallel, Some(&target), None);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(lists_test_at(&run, "0.120"), "the gate does not list the test: {}", run.describe());
 }
@@ -348,7 +361,7 @@ fn rust_chunk_stub() -> String {
 /// Runs the gate on a parallel report of `names`, with `rerun` as the rust rerun.
 fn run_many_gate(sandbox: &Sandbox, names: &[String], rerun: &str) -> Run {
   let parallel = write_parallel(sandbox, &rust_parallel_report(names));
-  run_gate_on(sandbox, "rust", rerun, &parallel, None)
+  run_gate_on(sandbox, "rust", rerun, &parallel, None, None)
 }
 
 /// The number of lines of `run`'s output that name a test with `prefix`: one for each judged
@@ -419,4 +432,131 @@ fn a_later_chunk_without_a_junit_report_fails_the_gate_and_names_its_path() {
     "the gate does not name the chunk's report: {}",
     run.describe()
   );
+}
+
+/// The file of the touched cases, relative to the repository that holds them.
+const TOUCHED_RUST_FILE: &str = "src/lib.rs";
+const TOUCHED_NODE_FILE: &str = "dev/example.test.mjs";
+
+/// Runs git in `repo` with a fixed identity and returns its trimmed stdout.
+fn git(repo: &Path, args: &[&str]) -> String {
+  let output = Command::new("git")
+    .args(["-c", "user.name=gate-test", "-c", "user.email=gate-test@example.invalid"])
+    .args(["-c", "commit.gpgsign=false"])
+    .args(args)
+    .current_dir(repo)
+    .output()
+    .expect("run git");
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn write_file(workspace: &Path, relative: &str, body: &str) {
+  let path = workspace.join(relative);
+  fs::create_dir_all(path.parent().expect("a file under the workspace"))
+    .expect("create the directory");
+  fs::write(&path, body).expect("write the file");
+}
+
+/// Makes `workspace` a repository whose base commit holds `slow_case` in the runner's file. A second
+/// commit edits that test when `edit_test` is set, and adds an unrelated file otherwise. Returns the
+/// base commit.
+fn touched_repo(workspace: &Path, runner: &str, edit_test: bool) -> String {
+  let (file, unrelated, base, edited) = match runner {
+    "rust" => (
+      TOUCHED_RUST_FILE,
+      "src/unrelated.rs",
+      "#[test]\nfn slow_case() {\n  assert!(true);\n}\n",
+      "#[test]\nfn slow_case() {\n  assert!(true);\n  // edited by the change\n}\n",
+    ),
+    "node" => (
+      TOUCHED_NODE_FILE,
+      "dev/unrelated.mjs",
+      "test('slow_case', () => {\n  assert.ok(true);\n});\n",
+      "test('slow_case', () => {\n  assert.ok(true);\n  // edited by the change\n});\n",
+    ),
+    other => panic!("the gate has no runner {other}"),
+  };
+  git(workspace, &["init", "-q"]);
+  if runner == "rust" {
+    write_file(
+      workspace,
+      "Cargo.toml",
+      "[package]\nname = \"charliebot-example\"\nversion = \"0.1.0\"\n",
+    );
+  }
+  write_file(workspace, file, base);
+  git(workspace, &["add", "-A"]);
+  git(workspace, &["commit", "-q", "-m", "base"]);
+  let base_commit = git(workspace, &["rev-parse", "HEAD"]);
+  if edit_test {
+    write_file(workspace, file, edited);
+  } else {
+    write_file(workspace, unrelated, "// not a test\n");
+  }
+  git(workspace, &["add", "-A"]);
+  git(workspace, &["commit", "-q", "-m", "change"]);
+  base_commit
+}
+
+/// The parallel report of the touched cases: `slow_case` at PARALLEL_TIME, named the way the runner's
+/// report names it in `workspace`.
+fn touched_parallel_report(runner: &str, workspace: &Path) -> String {
+  match runner {
+    "rust" => parallel_report("rust"),
+    "node" => {
+      let file = workspace.join(TOUCHED_NODE_FILE).display().to_string();
+      format!(
+        "<testsuites>\n  <testsuite name=\"{file}\">\n    <testcase name=\"{TEST_NAME}\" \
+         classname=\"{file}\" file=\"{file}\" time=\"{PARALLEL_TIME}\"/>\n  </testsuite>\n</testsuites>\n"
+      )
+    }
+    other => panic!("the gate has no runner {other}"),
+  }
+}
+
+/// Runs the gate on the touched cases, judging the change from the base commit: `slow_case` is
+/// edited by the change when `edit_test` is set, and alone at `alone` seconds in the rerun.
+fn run_touched_gate(runner: &str, edit_test: bool, alone: &str) -> Run {
+  let sandbox = Sandbox::new();
+  let workspace = sandbox.dir("workspace");
+  let base = touched_repo(&workspace, runner, edit_test);
+  let parallel = write_parallel(&sandbox, &touched_parallel_report(runner, &workspace));
+  run_gate_on(&sandbox, runner, &rerun_stub(runner, alone), &parallel, None, Some(&base))
+}
+
+/// A test the pull request edits is judged at 0.1 s alone: at 0.12 s it fails the gate, on both
+/// runners, and the gate names it.
+#[test]
+#[ignore = "integration"]
+fn a_test_the_change_edits_alone_at_0_12_s_fails_the_gate_on_both_runners() {
+  for runner in ["rust", "node"] {
+    let run = run_touched_gate(runner, true, "0.120");
+    assert_eq!(run.code, 1, "{runner}: {}", run.describe());
+    assert!(
+      lists_test_at(&run, "0.120"),
+      "{runner}: the gate does not name the test: {}",
+      run.describe()
+    );
+  }
+}
+
+/// A test the pull request leaves alone keeps the 0.15 s limit: at 0.12 s it is listed and the gate
+/// passes, on both runners.
+#[test]
+#[ignore = "integration"]
+fn a_test_the_change_leaves_alone_at_0_12_s_is_listed_and_the_gate_passes_on_both_runners() {
+  for runner in ["rust", "node"] {
+    let run = run_touched_gate(runner, false, "0.120");
+    assert_eq!(run.code, 0, "{runner}: {}", run.describe());
+    assert!(
+      lists_test_at(&run, "0.120"),
+      "{runner}: the gate does not list the test: {}",
+      run.describe()
+    );
+  }
 }

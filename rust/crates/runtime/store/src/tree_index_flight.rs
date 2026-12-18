@@ -600,14 +600,22 @@ mod tests {
     let ticker = tokio::spawn(async move {
       loop {
         counter.fetch_add(1, Ordering::AcqRel);
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
       }
     });
     read_within(&store).await;
     wait_until("the background build to start", || walks.load(Ordering::Acquire) == 1);
     let before = ticks.load(Ordering::Acquire);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let advanced = ticks.load(Ordering::Acquire) - before;
+    // The single worker runs the ticker between this task's yields, so the ticker advances only
+    // while the worker is free, and the held build cannot stall it.
+    let mut advanced = 0;
+    for _ in 0..1000 {
+      tokio::task::yield_now().await;
+      advanced = ticks.load(Ordering::Acquire) - before;
+      if advanced >= 10 {
+        break;
+      }
+    }
     assert!(advanced >= 10, "the ticker advanced {advanced} times while the build was held");
     assert_eq!(walks.load(Ordering::Acquire), 1, "the held build is the only walk");
 

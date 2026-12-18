@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 // Reads the parallel JUnit report and reruns each test above the parallel limit alone. If its first alone time is over
-// the alone limit, the check runs it alone twice more and judges by the shortest time. The check passes only on a
-// report that backs a verdict: a complete one with at least one testcase, and not written before the run it names.
-// A missing, empty, cut-off or stale report fails the check and names its path (see readTestcases).
+// its limit, the check runs it alone twice more and judges by the shortest time. The check passes only on a report
+// that backs a verdict: a complete one with at least one testcase, and not written before the run it names. A
+// missing, empty, cut-off or stale report fails the check and names its path (see readTestcases).
 //
 //   dev/check-unit-test-time.mjs --runner rust|node --junit <path> [--parallel-limit <seconds>]
-//       [--alone-limit <seconds>] [--workspace-dir <dir>]
+//       [--alone-limit <seconds>] [--touched-base <sha>] [--workspace-dir <dir>]
 //
 //   --runner            the suite the report came from: rust (nextest) or node (node --test) (required)
 //   --junit             the JUnit report of the parallel run (required)
-//   --parallel-limit    rerun tests above this parallel time alone (default: 0.1)
+//   --parallel-limit    rerun tests above this parallel time alone (default: 0.1); the limit of a touched test
 //   --alone-limit       fail tests whose shortest alone run exceeds this time (default: 0.15); a test whose shortest
 //                       alone run is above the parallel limit and at most this time is listed as a reminder
+//   --touched-base      the base commit of a pull request. Each test whose definition the diff from this commit to
+//                       HEAD touches is judged at --parallel-limit, and the others at --alone-limit. Absent, every
+//                       test is judged at --alone-limit. See unit-test-touched.mjs for what counts as touched.
 //   --workspace-dir     the directory the reruns run in (default: rust for rust, web for node)
 //
 // A rust rerun is one nextest run per chunk of suspects, one test thread each, and the chunks of a rerun share one
@@ -23,6 +26,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { changedLines, diffSince, repoRoot, touchedTestKeys } from './unit-test-touched.mjs';
 
 const DEFAULT_PARALLEL_LIMIT_S = 0.1;
 const DEFAULT_ALONE_LIMIT_S = 0.15;
@@ -47,7 +51,7 @@ function main() {
     if (!(error instanceof UsageError)) throw error;
     console.error(
       'usage: check-unit-test-time.mjs --runner rust|node --junit <path> ' +
-        '[--parallel-limit <seconds>] [--alone-limit <seconds>] [--workspace-dir <dir>]'
+        '[--parallel-limit <seconds>] [--alone-limit <seconds>] [--touched-base <sha>] [--workspace-dir <dir>]'
     );
     console.error(`check-unit-test-time: ${error.message}`);
     process.exitCode = 2;
@@ -64,6 +68,10 @@ function main() {
   // A test that already failed in the parallel run is judged by the run itself, not by this check.
   const suspects = testcases.filter((test) => !test.skipped && !test.failed && test.time > options.parallelLimit);
   suspects.sort((a, b) => b.time - a.time);
+  // A touched test fails above the parallel limit, and every other test above the alone limit.
+  const touched = options.touchedBase === null ? new Set() : touchedKeys(testcases, options);
+  const isTouched = (test) => touched.has(`${test.binaryId} ${test.name}`);
+  const limitOf = (test) => (isTouched(test) ? options.parallelLimit : options.aloneLimit);
 
   const lines = [];
   const reminders = [];
@@ -71,7 +79,7 @@ function main() {
   let failedAlone = 0;
   let checkFailed = false;
   if (suspects.length > 0) {
-    const rerun = rerunAlone(suspects, options);
+    const rerun = rerunAlone(suspects, limitOf, options);
     if (rerun.error !== undefined) {
       checkFailed = true;
       lines.push(`unit test rerun failed: ${rerun.error}`);
@@ -85,12 +93,13 @@ function main() {
         const measured =
           `${suspect.binaryId} ${suspect.name} ${formatTime(suspect.time)} s parallel, ${aloneTimes} alone` +
           ` (shortest ${formatTime(shortest)} s)`;
-        if (shortest > options.aloneLimit) {
+        if (shortest > limitOf(suspect)) {
           stillOverAlone += 1;
           const suffix = failed ? ', an isolated run FAILED' : '';
+          const why = isTouched(suspect) ? ' (touched by this change)' : '';
           lines.push(
-            `unit test over ${options.aloneLimit} s alone: ${suspect.binaryId} ${suspect.name} ${aloneTimes} alone` +
-              ` (shortest ${formatTime(shortest)} s${suffix})`
+            `unit test over ${limitOf(suspect)} s alone${why}: ${suspect.binaryId} ${suspect.name}` +
+              ` ${aloneTimes} alone (shortest ${formatTime(shortest)} s${suffix})`
           );
         } else if (failed) {
           failedAlone += 1;
@@ -119,8 +128,8 @@ function main() {
     );
   } else {
     lines.push(
-      `${suspects.length} tests over ${options.parallelLimit} s in the parallel run; ${stillOverAlone} still over` +
-        ` ${options.aloneLimit} s alone; ${failedAlone} failed alone; ${reminders.length} reminders`
+      `${suspects.length} tests over ${options.parallelLimit} s in the parallel run; ${stillOverAlone} over their` +
+        ` limit alone; ${failedAlone} failed alone; ${reminders.length} reminders`
     );
   }
   report(lines);
@@ -129,7 +138,22 @@ function main() {
   }
 }
 
-function rerunAlone(suspects, options) {
+// The base commit's diff names the touched tests. The check reads the head's files, which the checkout holds.
+function touchedKeys(testcases, options) {
+  const root = repoRoot();
+  const changed = changedLines(diffSince(options.touchedBase));
+  const readOrNull = (rel) => {
+    try {
+      return readFileSync(path.join(root, rel), 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  return touchedTestKeys(testcases, { runner: options.runner, changed, readOrNull, root });
+}
+
+function rerunAlone(suspects, limitOf, options) {
   const byId = new Map(suspects.map((suspect) => [`${suspect.binaryId} ${suspect.name}`, []]));
   let pending = suspects;
   for (let runNumber = 1; runNumber <= 3 && pending.length > 0; runNumber += 1) {
@@ -146,9 +170,7 @@ function rerunAlone(suspects, options) {
       byId.get(key).push(row);
     }
     if (runNumber === 1) {
-      pending = pending.filter(
-        (suspect) => byId.get(`${suspect.binaryId} ${suspect.name}`)[0].time > options.aloneLimit
-      );
+      pending = pending.filter((suspect) => byId.get(`${suspect.binaryId} ${suspect.name}`)[0].time > limitOf(suspect));
     }
   }
   return { byId, error: undefined };
@@ -160,6 +182,7 @@ function parseArgs(argv) {
     junit: null,
     parallelLimit: DEFAULT_PARALLEL_LIMIT_S,
     aloneLimit: DEFAULT_ALONE_LIMIT_S,
+    touchedBase: null,
     workspaceDir: null,
   };
   const take = (i) => {
@@ -182,6 +205,8 @@ function parseArgs(argv) {
       if (!Number.isFinite(options.aloneLimit) || options.aloneLimit < 0) {
         usage('--alone-limit must be a non-negative number');
       }
+    } else if (arg === '--touched-base') {
+      options.touchedBase = take(i);
     } else if (arg === '--workspace-dir') {
       options.workspaceDir = take(i);
     } else {

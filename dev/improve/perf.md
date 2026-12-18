@@ -65,8 +65,9 @@ bench's steps against a side such as this one.
 
 The before and after servers' binaries follow landing.md's Web page evidence section.
 
-The 0.08 s limit applies only to the Rust unit tests that the pull request adds or changes. Each such test stays within
-0.08 s both in the parallel run and when run alone. The pull request evidence reports each such test's alone time.
+A test that the pull request adds or changes stays within 0.1 s both in the parallel run and when run alone. The pull
+request's CI run enforces this: the gate (`dev/check-unit-test-time.mjs --touched-base <base sha>`) judges each such
+test, in the Rust and the node suites, at 0.1 s alone. The pull request evidence reports each such test's alone time.
 For every other test in the suite, the repository gate (`dev/check-unit-test-time.mjs`, 0.15 s alone by default)
 is the only time limit: a test whose shortest alone run exceeds 0.15 s fails it, and one between 0.1 s and 0.15 s is
 listed as a reminder. The round runs the gate with `CARGO_TARGET_DIR` set to the direction's pinned target directory,

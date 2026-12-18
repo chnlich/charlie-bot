@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const {loadGroups} = require('./sidebar_groups_context_stub');
+const {loadGroups, modelSpan} = require('./sidebar_groups_context_stub');
 
 // The page's label table for the synthetic pools. pool-b's member label begins with its pool's name, as a server member
 // label does ("CC · Opus → CC · Opus · games"); pool-a's and human-communication's members do not.
@@ -36,15 +36,6 @@ function renderWithSyntheticBackends(session) {
   );
 }
 
-function modelSpan(html) {
-  // The model label as [markup, classes, title, text]. A pool label's stub, arrow and member text are spans, and its
-  // text reads with a space between them.
-  const match = html.match(/<span class="session-backend([^"]*)" title="([^"]*)">((?:<span class="[^"]*">[^<]*<\/span>)+|[^<]*)<\/span>/);
-  if (!match) return null;
-  const parts = [...match[3].matchAll(/<span class="[^"]*">([^<]*)<\/span>/g)].map((part) => part[1]);
-  return [match[0], match[1], match[2], parts.length ? parts.filter(Boolean).join(' ') : match[3]];
-}
-
 // The date line is the wrapper that holds the .session-time span. Every row's date line is one flex row, so the model
 // label sits beside the date on that line. A pool label is cut at its end like any other label; its full text is the
 // title attribute.
@@ -62,7 +53,7 @@ test('a pool label whose member does not begin with the pool name shows the stub
   });
   const model = modelSpan(html);
   assert.ok(model, 'row is missing a .session-backend span');
-  assert.match(html, /<span class="session-backend-pool">Pool…<\/span><span class="session-backend-arrow">→<\/span>/);
+  assert.match(html, /<span class="session-backend-pool">Pool…<\/span><span class="session-backend-tail">/);
   assert.doesNotMatch(model[1], /\bblock\b/);
   assert.match(dateLineClass(html), /\bflex\b/);
   assert.ok(html.indexOf('session-time') < html.indexOf('session-backend'));

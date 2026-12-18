@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const {loadGroupsWithCron, row} = require('./sidebar_groups_context_stub');
+const {loadGroupsWithCron, row, modelSpan} = require('./sidebar_groups_context_stub');
 
 // The model element must be a sibling of .session-time, never inside it.
 // updateRelativeTimes() (web/static/js/utils.js) rewrites .session-time's
@@ -14,15 +14,6 @@ function sessionTimeInnerHtml(html) {
   const end = html.indexOf('</span></span>', start);
   assert.ok(end > -1, '.session-time span is unterminated');
   return html.slice(start, end + '</span>'.length);
-}
-
-// The model label: the `.session-backend` span, as [markup, classes, title, text]. A pool label holds its pool name and
-// its member text as two spans, and its text reads with a space between them.
-function modelSpan(html) {
-  const match = html.match(/<span class="session-backend([^"]*)" title="([^"]*)">((?:<span class="[^"]*">[^<]*<\/span>)+|[^<]*)<\/span>/);
-  if (!match) return null;
-  const parts = [...match[3].matchAll(/<span class="[^"]*">([^<]*)<\/span>/g)].map((part) => part[1]);
-  return [match[0], match[1], match[2], parts.length ? parts.filter(Boolean).join(' ') : match[3]];
 }
 
 test('row shows the backend label without its family prefix, next to the time', () => {
@@ -146,7 +137,7 @@ test('a scheduled row puts its Next run and its backend label on one flex line',
   assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
   assert.match(html, /<span class="flex-shrink-0">Next: /);
   // The pool's stub, the arrow and the member text are their own spans; the member cuts at its end.
-  assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-arrow">→<\/span>/);
+  assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-tail">/);
   assert.match(html, /<span class="session-backend-member truncate">Codex GPT Luna · gpt-6-luna<\/span>/);
   assert.doesNotMatch(html, /class="block /);
 });

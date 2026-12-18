@@ -431,22 +431,22 @@ function sessionBackendLabel(session) {
   return { full, pool, poolStub: poolStub(poolName), memberText };
 }
 
-// A backend label as a row's line draws it. A pool label is its stub, the arrow and the member text, or the member text
-// alone when the member already begins with the pool name; the member cuts at its end. A single option draws its one
-// text. The title is the full label either way. extraClass adds the caller's colour.
+// A backend label as a row's line draws it. A pool label is its stub, then a tail of the arrow and the member text, or
+// the member text alone when the member already begins with the pool name. The tail yields before the stub, so a
+// squeezed line keeps the stub's ellipsis and drops the arrow with the member. A single option draws its one text. The
+// title is the full label either way. extraClass adds the caller's colour.
 function renderBackendLabel(label, extraClass = '') {
   const title = ` title="${escapeHtmlAttr(label.full)}"`;
   if (!label.pool) {
     return `<span class="session-backend truncate min-w-0 ${extraClass}"${title}>${escapeHtml(label.display)}</span>`;
   }
-  const stub = label.poolStub
-    ? `<span class="session-backend-pool">${escapeHtml(label.poolStub)}</span>`
-      + '<span class="session-backend-arrow">→</span>'
-    : '';
-  return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>`
-    + stub
-    + `<span class="session-backend-member truncate">${escapeHtml(label.memberText)}</span>`
-    + '</span>';
+  const member = `<span class="session-backend-member truncate">${escapeHtml(label.memberText)}</span>`;
+  if (!label.poolStub) {
+    return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>${member}</span>`;
+  }
+  const stub = `<span class="session-backend-pool">${escapeHtml(label.poolStub)}</span>`;
+  const tail = `<span class="session-backend-tail"><span class="session-backend-arrow">→</span>${member}</span>`;
+  return `<span class="session-backend session-backend-label min-w-0 ${extraClass}"${title}>${stub}${tail}</span>`;
 }
 
   Sidebar.groupsParts = {

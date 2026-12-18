@@ -416,8 +416,15 @@ let searchQueryText = '';
 let shownSearchQuery = '';
 // Whether the list holds a search note instead of rows.
 let searchPending = false;
-// The response body the list last painted for a search. A response with the
-// same body repaints nothing.
+// Whether the list holds the query's title matches while its message-text
+// matches still load. The loading line stands under the rows until the full
+// answer paints.
+let searchBodyPending = false;
+// The rows the list last painted for a search. A failed message-text search
+// repaints them under its failure line.
+let shownSearchRows = [];
+// The answer body and loading state the list last painted for a search. An
+// answer that repeats them repaints nothing.
 let shownSearchBody = null;
 // The generation of the search request on the wire for the current query, or
 // null. A broadcast refresh of that query waits for the request instead of
@@ -479,12 +486,16 @@ function handleSidebarSearch(query, fromBroadcast = false) {
       renderSearchNote('Searching…');
       shownSearchQuery = '';
       shownSearchBody = null;
+      shownSearchRows = [];
+      searchBodyPending = false;
       searchPending = true;
     }
     searchDebounceTimer = setTimeout(requestSearchRows, 300);
   } else {
     shownSearchQuery = '';
     shownSearchBody = null;
+    shownSearchRows = [];
+    searchBodyPending = false;
     searchPending = false;
     // Restore filter pills and current filter
     if (pills) pills.style.display = '';
@@ -502,50 +513,82 @@ function requestSearchRows() {
   sendSearchRequest();
 }
 
-// Sends the search for the newest text under the current generation. Its end, success or rejection, releases the
-// in-flight state and sends the request a broadcast left due. A response for a superseded generation paints nothing.
-function sendSearchRequest() {
+// The loading line under a query's title matches, and the line that replaces it when the message-text search fails.
+const SEARCH_BODY_LOADING = 'Searching message text…';
+const SEARCH_BODY_FAILED = 'Message search failed; try again.';
+
+// One search answer for `text`: the title matches alone when `phase` is 'titles', otherwise the full answer.
+function fetchSearchAnswer(text, phase) {
+  globalThis.sidebarSearchCounters.fetch += 1;
+  const phaseParam = phase ? '&phase=' + phase : '';
+  return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam).then(res => res.json());
+}
+
+// Paints a search answer's rows, with the loading line under them while the message-text matches load. An answer
+// that repeats the painted body and loading state repaints nothing.
+function paintSearchAnswer(payload, rows, bodyPending) {
+  shownSearchRows = rows;
+  const shown = (bodyPending ? 'loading ' : 'done ') + JSON.stringify(payload);
+  if (shown === shownSearchBody) return;
+  shownSearchBody = shown;
+  renderSessionList(rows, 'search', bodyPending ? {searchNote: SEARCH_BODY_LOADING} : {});
+}
+
+// Sends the search for the newest text under the current generation. A new query asks for its title matches first,
+// paints them, and then asks for the full answer. A refresh of the query on screen asks for the full answer alone.
+// The request's end, success or rejection, releases the in-flight state and sends the request a broadcast left due.
+// An answer for a superseded generation paints nothing.
+async function sendSearchRequest() {
   const text = searchQueryText;
   const generation = searchGeneration;
-  const requestSeq = factSeqAtRequest();
   searchInFlightGeneration = generation;
-  globalThis.sidebarSearchCounters.fetch += 1;
-  fetch('/api/sessions/search?q=' + encodeURIComponent(text))
-    .then(res => res.json())
-    .then(payload => {
+  try {
+    if (searchPending) {
+      const titleSeq = factSeqAtRequest();
+      const titles = await fetchSearchAnswer(text, 'titles');
       if (generation !== searchGeneration) {
         globalThis.sidebarSearchCounters.discard += 1;
         return;
       }
       shownSearchQuery = text;
       searchPending = false;
-      const rows = listingRows(payload, requestSeq);
-      // An answer identical to the one painted leaves the list as it is.
-      const body = JSON.stringify(payload);
-      if (body === shownSearchBody) return;
-      shownSearchBody = body;
-      renderSessionList(rows, 'search');
-    })
-    .catch(err => {
-      if (generation !== searchGeneration) {
-        globalThis.sidebarSearchCounters.discard += 1;
-        return;
-      }
-      console.error('Search failed:', err);
-      // A failed refresh keeps the rows already on screen; only a search
-      // that has no rows yet replaces its note with the failure.
-      if (searchPending) {
-        shownSearchBody = null;
-        renderSearchNote('Search failed; try again.');
-      }
-    })
-    .finally(() => {
-      if (searchInFlightGeneration === generation) searchInFlightGeneration = null;
-      if (searchRefreshPending) {
-        searchRefreshPending = false;
-        requestSearchRows();
-      }
-    });
+      searchBodyPending = true;
+      paintSearchAnswer(titles, listingRows(titles, titleSeq), true);
+    }
+    // The full answer starts now, after every broadcast so far, so it already reads the state those broadcasts report.
+    searchRefreshPending = false;
+    const fullSeq = factSeqAtRequest();
+    const payload = await fetchSearchAnswer(text, null);
+    if (generation !== searchGeneration) {
+      globalThis.sidebarSearchCounters.discard += 1;
+      return;
+    }
+    shownSearchQuery = text;
+    searchBodyPending = false;
+    paintSearchAnswer(payload, listingRows(payload, fullSeq), false);
+  } catch (err) {
+    if (generation !== searchGeneration) {
+      globalThis.sidebarSearchCounters.discard += 1;
+      return;
+    }
+    console.error('Search failed:', err);
+    // A failed refresh keeps the rows already on screen. A search with no rows yet replaces its note with the failure.
+    // A message-text search that fails keeps the title rows and puts its failure under them.
+    if (searchPending) {
+      shownSearchBody = null;
+      renderSearchNote('Search failed; try again.');
+    } else if (searchBodyPending) {
+      searchBodyPending = false;
+      shownSearchBody = null;
+      renderSessionList(shownSearchRows, 'search', {searchNote: SEARCH_BODY_FAILED});
+    }
+  } finally {
+    if (searchInFlightGeneration === generation) searchInFlightGeneration = null;
+    if (searchRefreshPending) {
+      searchRefreshPending = false;
+      requestSearchRows();
+    }
+  }
 }
 
 // Paints the session row's star button in one state: the icon, the lit class and the onclick that the next click

@@ -560,9 +560,12 @@ function renderSessionList(sessions, filter, options = {}) {
       search: 'No matching sessions',
     };
     // The Workspace badges appear on the empty paint too: with zero sessions a badge
-    // is still the one thing paging the maintainer.
+    // is still the one thing paging the maintainer. A search with no title matches
+    // yet shows its loading line instead of "no matches", because the message text
+    // may still hold them.
+    const emptyText = filter === 'search' && options.searchNote ? options.searchNote : labels[filter];
     nav.innerHTML = (filter === 'all' ? (options.workspaceBadges || '') : '')
-      + renderEmptyNote(labels[filter]);
+      + renderEmptyNote(emptyText);
     return;
   }
   // Always use grouped rendering for non-search tabs
@@ -576,7 +579,9 @@ function renderSessionList(sessions, filter, options = {}) {
   const capNotice = sessions.length >= SEARCH_MATCH_LIMIT
     ? renderEmptyNote('Showing the newest ' + SEARCH_MATCH_LIMIT + ' matches — narrow the search.')
     : '';
-  nav.innerHTML = capNotice + sessions.map(s => renderSessionItem(s, filter)).join('');
+  // The loading line stands under the title matches while the message-text matches load.
+  const loadingNote = options.searchNote ? renderEmptyNote(options.searchNote) : '';
+  nav.innerHTML = capNotice + sessions.map(s => renderSessionItem(s, filter)).join('') + loadingNote;
   updateRelativeTimes();
 }
 

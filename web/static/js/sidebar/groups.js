@@ -1,12 +1,13 @@
 (function() {
   const Sidebar = globalThis.Sidebar;
 // The rows a group's preview paints: the rows that fit the sidebar's list, shared by the groups it holds, so the
-// panel's free space goes to session rows. A row's two lines, each group's header and its "Show all" line set the
+// panel's free space goes to session rows. A row's height (44 px: the title line and the one date-and-label line,
+// with 4 px above and below, session-row in groups.js), each group's header and its "Show all" line set the
 // arithmetic. The page carries at most SIDEBAR_SCREEN_CAPACITY roots per group
 // (rust/crates/runtime/session-api/src/listing.rs), the most this limit asks for.
 const GROUP_SESSION_PREVIEW_MIN = 5;
 const GROUP_SESSION_PREVIEW_MAX = 20;
-const GROUP_SESSION_ROW_PX = 52;
+const GROUP_SESSION_ROW_PX = 44;
 const SESSION_GROUP_HEADER_PX = 28;
 const SESSION_GROUP_LIMIT_TOGGLE_PX = 28;
 
@@ -291,7 +292,8 @@ function sessionRowActiveClass(isActive) {
 }
 
 // The one session-row frame: the anchor open tag, the name span, and the
-// closing tag.
+// closing tag. The row is 44 px: 4 px of padding, the 20 px title line and the 16 px line under it, and 4 px of
+// padding. The line under the title holds the date and the model label on one line (renderSessionTimeLine).
 // A markup change to the row frame is made here once, not in each renderer.
 // lead is the prebuilt tree marker and child count, in the lead column left of
 // the title. marks is the prebuilt status marks, which sit right before the name
@@ -310,7 +312,7 @@ function renderSessionRowShell(s, {
   const extraClass = options.extraClass ? ' ' + options.extraClass : '';
   const extraAttrs = options.extraAttrs ? ' ' + options.extraAttrs : '';
   return `<a href="/?session=${s.id}&filter=${filter}"
-     class="session-row group flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${activeClass}${extraClass}" ondblclick="sidebarControl('startRename', event, '${s.id}')"
+     class="session-row group flex items-center gap-2 px-3 py-1 rounded-lg text-sm transition-colors ${activeClass}${extraClass}" ondblclick="sidebarControl('startRename', event, '${s.id}')"
      onclick="event.preventDefault(); sidebarControl('switchSession', '${s.id}')"
      id="session-${s.id}"${extraAttrs}>
     <span class="session-lead">${lead}</span>
@@ -395,10 +397,10 @@ function expandSessionGroup(key) {
 }
 
 // Model label for a session row, from the one label function. A worker row carries the pool id in `pool` when its
-// backend is a pool, since its `backend` then holds the member its run uses. A pool row shows its whole label, on its
-// own line under the date (renderSessionTimeLine). A single-option row shows the option without the backend-family
-// prefix, because beside the date the 320px sidebar leaves only ~67px. Returns null when the session carries no
-// backend id.
+// backend is a pool, since its `backend` then holds the member its run uses. A pool row shows its whole label ("pool ->
+// member"), which the row's one date line cuts at its end when the sidebar is narrow; the full label is the title. A
+// single-option row shows the option without the backend-family prefix, because beside the date the 320px sidebar
+// leaves only ~67px. Returns null when the session carries no backend id.
 function sessionBackendLabel(session) {
   const backendId = (session && session.backend) || '';
   if (!backendId) return null;

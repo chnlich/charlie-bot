@@ -4,7 +4,8 @@
 // of the title, in a lead slot whose width every row shares. Each status mark sits on the title line right before its
 // name, on the line's middle, and the name truncates before any mark does. A row without marks starts its title at the
 // lead slot's end, the same x in a tree level and in the flat search paint; a row with marks starts its title after
-// them. A cron row's Last line wraps inside its box and shows its whole text. The phone drawer's width and its close
+// them. Every row is one 44 px row, scheduled and pool rows included: each second line holds its date and label on one
+// line, and a label that is too long is cut at its end. The phone drawer's width and its close
 // control are measured on the sidebar's head: the logo row over the New Session row.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
@@ -343,14 +344,12 @@ test('a title badge stays on its name line at a phone-width title line', {timeou
     `the badge starts at ${m.badgeTop}, below the name's line that ends at ${m.nameBottom}`);
 });
 
-// A cron row's Last line for each status the sidebar colours. The fire's time is fixed, so each line reads as the
-// review's did: "Last: delivered, Nov 28, 5:00 AM".
+// A scheduled row for each Last status the sidebar colours, and a pool-bound row: the rows whose second line holds the
+// most text. Every row's box is one row high whichever of these lines it carries.
 const LAST_STATUSES = ['running', 'success', 'skipped', 'delivered'];
-const LAST_FIRE_TEXT = 'Nov 28, 5:00 AM';
 
-function cronRowHtml(lastRunStatus) {
+function scheduledRowHtml(lastRunStatus) {
   const context = loadGroupsWithCron();
-  context.formatBubbleTime = () => LAST_FIRE_TEXT;
   const scheduleTask = `backup-${lastRunStatus}`;
   return context.Sidebar.renderSessionItem({
     id: `cron-${lastRunStatus}`,
@@ -366,22 +365,23 @@ function cronRowHtml(lastRunStatus) {
   }, 'all');
 }
 
-// Each Last line: its text, and whether its box holds all of it. A truncated line overflows its box sideways; a
-// wrapped one grows down inside it.
-const MEASURE_LAST_LINES = `(() => [...document.querySelectorAll('#session-list .session-row span')]
-  .filter((el) => el.textContent.startsWith('Last:'))
-  .map((el) => ({
-    text: el.textContent,
-    clientWidth: el.clientWidth,
-    scrollWidth: el.scrollWidth,
-    clientHeight: el.clientHeight,
-    scrollHeight: el.scrollHeight,
-  })))()`;
+function poolRowHtml() {
+  return loadGroupsWithCron().Sidebar.renderSessionItem({
+    id: 'pool-row',
+    name: 'Pool-bound session',
+    updated_at: UPDATED,
+    backend: 'cheap',
+    pool_member: 'codex-gpt-luna',
+    native_model: 'gpt-6-luna',
+  }, 'all');
+}
 
-// The sidebar widths at which the Last line's box is the 180 px the review measured at 1536x900 and the 190 px it
-// measured at 1400x1000 (before-measurements.json in the review's evidence). The row's box is 70 px narrower than the
-// sidebar in this harness. At both widths the delivered line is 196 px of text, so a truncated line is cut.
-const LAST_LINE_SIDEBAR_WIDTHS = [250, 260];
+// Each shown session row's box height, and its id, in the page's list. A folded child has no box, so it is skipped.
+const MEASURE_ROW_HEIGHTS = `(() => [...document.querySelectorAll('#session-list a.session-row')]
+  .filter((el) => el.getClientRects().length > 0)
+  .map((el) => ({id: el.id, height: el.getBoundingClientRect().height})))()`;
+
+const ROW_HEIGHT_PX = 44;
 
 const NEW_SESSION_ROW_CASES = [
   {name: '1536 px default sidebar', viewportWidth: 1536, sidebarWidth: 320, mobile: false},
@@ -516,16 +516,15 @@ test('at a phone width the ✕ closes the drawer in the same document and the me
     }
   });
 
-for (const width of LAST_LINE_SIDEBAR_WIDTHS) {
-  test(`every cron row's Last line shows its whole text at a ${width} px sidebar`, {timeout: 120000}, async () => {
-    const lines = await measureList(LAST_STATUSES.map(cronRowHtml).join(''), width, MEASURE_LAST_LINES);
-    assert.equal(lines.length, LAST_STATUSES.length, 'each cron row paints its Last line');
-    for (const line of lines) {
-      assert.ok(line.text.endsWith(LAST_FIRE_TEXT), `${line.text}: the fire's time is cut`);
-      assert.ok(line.scrollWidth <= line.clientWidth,
-        `${line.text}: ${line.scrollWidth} px of text in a ${line.clientWidth} px box`);
-      assert.ok(line.scrollHeight <= line.clientHeight,
-        `${line.text}: ${line.scrollHeight} px of text in a ${line.clientHeight} px box`);
-    }
-  });
+for (const width of SIDEBAR_WIDTHS) {
+  test(`every session row is ${ROW_HEIGHT_PX} px tall, scheduled and pool rows included, at a ${width} px sidebar`,
+    {timeout: 120000}, async () => {
+      const listHtml = paintedList(sidebarRows(), 'all')
+        + LAST_STATUSES.map(scheduledRowHtml).join('') + poolRowHtml();
+      const rows = await measureList(listHtml, width, MEASURE_ROW_HEIGHTS);
+      assert.ok(rows.length > LAST_STATUSES.length, 'the scheduled and pool rows paint');
+      for (const row of rows) {
+        assert.equal(row.height, ROW_HEIGHT_PX, `${row.id} is ${row.height} px tall`);
+      }
+    });
 }

@@ -253,19 +253,11 @@ function renderSessionTimeLine(s, timeIso, timeHtml, staticTime = false) {
   const timeAttr = staticTime ? '' : ` data-time="${timeIso}"`;
   // The line sits on slate-850, where slate-500 holds about 3.4:1.
   // slate-400 is still quieter than the name and holds about 6.3:1.
-  if (label && label.pool) {
-    // A pool row's label takes its own line under the date, the layout of the scheduled-task lines (cron.js). Beside
-    // the date the 320px sidebar leaves a label about 67px wide, so the pool and member cannot both show. Both lines
-    // are block boxes, so the row is one line taller than a single-option row. The label wraps rather than cutting:
-    // the whole label is the fact the row adds, and styles.css breaks it inside the row.
-    return `<span class="block text-xs text-slate-400">`
-      + `<span class="session-time block"${timeAttr}>${timeHtml}</span>`
-      + `<span class="session-backend block" title="${escapeHtmlAttr(label.full)}">`
-      + `${escapeHtml(label.display)}</span>`
-      + `</span>`;
-  }
+  // The date and the model label share this one line, for every row. The label takes the width the date leaves and
+  // ends in an ellipsis; its full text, "pool -> member" included, is in the title attribute (the one label function,
+  // sessionBackendLabel, supplies both texts).
   const model = label
-    ? `<span class="session-backend truncate" title="${escapeHtmlAttr(label.full)}">${escapeHtml(label.display)}</span>`
+    ? `<span class="session-backend truncate min-w-0" title="${escapeHtmlAttr(label.full)}">${escapeHtml(label.display)}</span>`
     : '';
   return `<span class="flex items-center gap-1.5 text-xs text-slate-400">`
     + `<span class="session-time flex-shrink-0"${timeAttr}>${timeHtml}</span>`

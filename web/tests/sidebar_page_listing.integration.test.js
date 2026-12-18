@@ -85,7 +85,7 @@ test('the preview paints the rows the list height holds and hides the rest behin
   const rows = Array.from({length: 20}, (_, index) => makeSessionMeta(`row-${index + 1}`));
   const initial = {$screen: {partial: true, counts: {'': 20}}, ...sessionColumns(rows)};
   const {context, nav} = buildContext({initial, full: sessionColumns(rows)});
-  // The sidebar's list measures 600 px: ten 52 px rows once the group's header and the Show all line take theirs.
+  // The sidebar's list measures 600 px: twelve 44 px rows once the group's header and the Show all line take theirs.
   nav.clientHeight = 600;
 
   context.restoreSidebarFromUrl();
@@ -93,7 +93,7 @@ test('the preview paints the rows the list height holds and hides the rest behin
   const html = nav.innerHTML;
   const toggleAt = html.indexOf('session-group-limit-toggle');
   assert.ok(toggleAt > 0, 'the rows past the preview hide behind Show all');
-  assert.deepEqual(rowIds(html.slice(0, toggleAt)), rows.slice(0, 10).map((row) => row.id));
+  assert.deepEqual(rowIds(html.slice(0, toggleAt)), rows.slice(0, 12).map((row) => row.id));
   assert.match(html.slice(toggleAt), /session-group-limit-extra/, 'the rows past the preview stay hidden');
   assert.equal(html.split('session-group-limit-toggle').length - 1, 1, 'one Show all control stands before its rows');
 });
@@ -102,7 +102,7 @@ test('the open session past the preview keeps its row and Show all inside the li
   const rows = Array.from({length: 20}, (_, index) => makeSessionMeta(`row-${index + 1}`));
   const initial = {$screen: {partial: true, counts: {'': 20}}, ...sessionColumns(rows)};
   const {context, nav} = buildContext({initial, full: sessionColumns(rows)});
-  // The same 600 px list: ten 52 px rows beside the group's header and the Show all line.
+  // The same 600 px list: twelve 44 px rows beside the group's header and the Show all line.
   nav.clientHeight = 600;
   context.SESSION_ID = 'row-20';
 
@@ -112,9 +112,9 @@ test('the open session past the preview keeps its row and Show all inside the li
   const toggleAt = html.indexOf('session-group-limit-toggle');
   assert.ok(toggleAt > 0, 'the rows past the preview hide behind Show all');
   const beforeToggle = rowIds(html.slice(0, toggleAt));
-  assert.equal(beforeToggle.length, 10, 'the open row takes the last row the height holds from the preview');
-  assert.deepEqual(beforeToggle.slice(0, 9), rows.slice(0, 9).map((row) => row.id));
-  assert.equal(beforeToggle[9], 'row-20', 'the open row joins the preview, before the control that hides the rest');
+  assert.equal(beforeToggle.length, 12, 'the open row takes the last row the height holds from the preview');
+  assert.deepEqual(beforeToggle.slice(0, 11), rows.slice(0, 11).map((row) => row.id));
+  assert.equal(beforeToggle[11], 'row-20', 'the open row joins the preview, before the control that hides the rest');
 });
 
 test('two groups share the list height instead of each taking a screen of it', () => {

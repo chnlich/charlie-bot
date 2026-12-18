@@ -112,19 +112,17 @@ test('a pool-bound task row shows the pool, its recorded member and its model', 
   assert.ok(model, 'bound row is missing its backend line');
   assert.equal(model[3], 'Cheap → Codex GPT Luna · gpt-6-luna');
   assert.equal(model[2], 'Cheap → Codex GPT Luna · gpt-6-luna');
-  assert.ok(html.includes('17 */4 * * *'), 'the cron line stays');
-  assert.ok(html.includes('Last: success'), 'the Last line stays');
+  assert.ok(html.includes('17 */4 * * *'), 'the cron text stays in the row title');
+  assert.ok(html.includes('Last: success'), 'the Last status stays in the row title');
 });
 
-test('a delivered fire shows its Last line in the neutral class, not the success, running or failure class', () => {
-  const html = boundPoolRow({
-    task_schedule_slots: {
-      'speedup-h2-wake': {last_run_status: 'delivered', last_scheduled_run: '2026-07-29T17:12:00Z'},
-    },
-  });
-  const last = /class="block ([^"]*)"[^>]*>Last: delivered/.exec(html);
-  assert.ok(last, 'the Last line names the delivered status');
-  assert.match(last[1], /\btext-slate-300\b/);
+test('a scheduled row puts its Next run and its backend label on one flex line', () => {
+  const html = boundPoolRow({});
+  assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
+  assert.match(html, /<span class="flex-shrink-0">Next: /);
+  const model = modelSpan(html);
+  assert.match(model[1], /\btruncate\b/);
+  assert.doesNotMatch(html, /class="block /);
 });
 
 test('a pool-bound task that has not run shows the pool label alone', () => {

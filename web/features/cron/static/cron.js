@@ -483,36 +483,28 @@ function boundTaskSlot(s) {
   return (s.task_schedule_slots && s.task_schedule_slots[s.schedule_task]) || {};
 }
 
-// A bound node's schedule lines, in every view: the next run (or Disabled),
-// then the truncated cron · timezone line, then the backend line naming the
-// member and model the records hold, then the Last line from the firing
-// bookkeeping. One markup home for every view's row. The secondary lines sit
-// on the sidebar's slate-850 (#172033), where slate-500 draws 3.42:1 — under
-// the 4.5:1 floor for 12 px text — and slate-400 draws 6.34:1 while staying
-// quieter than the row's name. The plain session row's time line keeps the
-// same tone.
+// A bound node's schedule line, on the one date line every sidebar row has (renderSessionTimeLine in groups-render.js):
+// the next run, or Disabled, then the backend label the records hold, which the line cuts at its end when the sidebar
+// is narrow. The cron · timezone text and the Last line (the firing bookkeeping) are not on the row; the row's title
+// attribute carries both, so a scheduled row is as tall as every other row. The line sits on the sidebar's slate-850
+// (#172033). Its Next text keeps the blue of a scheduled row, and the backend text takes slate-400, which draws 6.34:1.
 function renderSessionScheduleLine(s) {
   const disabled = s.schedule_enabled === false;
   const slot = boundTaskSlot(s);
-  let html = `<span class="block text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}">${disabled ? 'Disabled' : 'Next: ' + relativeTime(s.schedule_next_run)}</span>`
-    + `<span class="block truncate text-xs text-slate-400" title="${escapeHtmlAttr(s.schedule_cron)} (${escapeHtmlAttr(s.schedule_timezone || '')})">${escapeHtml(s.schedule_cron)} · ${escapeHtml(s.schedule_timezone || '')}</span>`;
-  const backend = scheduledBackendText(s);
-  if (backend) {
-    html += `<span class="session-backend block text-xs text-slate-400" title="${escapeHtmlAttr(backend)}">${escapeHtml(backend)}</span>`;
-  }
+  const next = disabled ? 'Disabled' : 'Next: ' + relativeTime(s.schedule_next_run);
+  const details = [`${s.schedule_cron} (${s.schedule_timezone || ''})`];
   if (slot.last_run_status) {
-    const lastClass = slot.last_run_status === LAST_RUN_STATUS.SUCCESS ? 'text-green-400'
-      : slot.last_run_status === LAST_RUN_STATUS.RUNNING ? 'text-yellow-400'
-        : slot.last_run_status === LAST_RUN_STATUS.SKIPPED ? 'text-slate-400'
-          : slot.last_run_status === LAST_RUN_STATUS.DELIVERED ? 'text-slate-300'
-            : (s.schedule_allow_failure ? 'text-amber-400' : 'text-red-400');
-    // The Last line wraps at its words rather than truncating, so its status
-    // and fire time read whole at every sidebar width; the row grows by a line
-    // where the text needs one. Its full text also sits in the title attribute.
-    const lastText = `Last: ${slot.last_run_status}${slot.last_scheduled_run ? ', ' + formatBubbleTime(slot.last_scheduled_run) : ''}${slot.last_run_status === LAST_RUN_STATUS.FAILED && s.schedule_allow_failure ? ' (review needed)' : ''}`;
-    html += `<span class="block text-xs ${lastClass}" title="${escapeHtmlAttr(lastText)}">${escapeHtml(lastText)}</span>`;
+    details.push(`Last: ${slot.last_run_status}${slot.last_scheduled_run ? ', ' + formatBubbleTime(slot.last_scheduled_run) : ''}${slot.last_run_status === LAST_RUN_STATUS.FAILED && s.schedule_allow_failure ? ' (review needed)' : ''}`);
   }
-  return html;
+  const backend = scheduledBackendText(s);
+  const model = backend
+    ? `<span class="session-backend truncate min-w-0 text-slate-400" title="${escapeHtmlAttr(backend)}">${escapeHtml(backend)}</span>`
+    : '';
+  return `<span class="flex items-center gap-1.5 text-xs ${disabled ? 'text-slate-400' : 'text-blue-300'}"`
+    + ` title="${escapeHtmlAttr(details.join('\n'))}">`
+    + `<span class="flex-shrink-0">${next}</span>`
+    + model
+    + `</span>`;
 }
 
 // ---------------------------------------------------------------------------

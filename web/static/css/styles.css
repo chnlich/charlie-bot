@@ -535,14 +535,9 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 /* The name follows the row's leading marks, and the row's action buttons come last. */
 .session-row > .session-row-name { order: 1; }
 .session-row > button { order: 3; }
-/* A row whose timestamp and backend name cannot share one line moves the backend name under the timestamp
-   instead of cutting it. The line can fall short at any width, when the list's scrollbar takes width or the
-   backend name is long; only the rows that cannot share one line grow taller, and no label is cut. */
-.session-row .session-row-name > span:has(> .session-time) { flex-wrap: wrap; }
-/* A pool row's label is a block line under the date. It wraps at its words, and breaks inside a token that has none,
-   so the whole label shows at every sidebar width. */
-.session-row .session-backend.block { overflow-wrap: anywhere; }
-/* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 52 px
+/* The date and the model label share the row's second line (renderSessionTimeLine, groups-render.js). The line never
+   wraps, so every row stays 44 px: the label cuts at its end, and its full text is the title attribute. */
+/* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 44 px
    height, its top offset and its bottom edge. The title keeps the flexible space and ends in an ellipsis. */
 .session-row .session-name { font-weight: 500; }
 /* A title that ends in a session number draws as a head and a number (sessionNameHtml, status.js). The head takes the
@@ -554,10 +549,10 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 .session-row .session-time,
 .session-row .session-backend { font-size: 0.8125rem; line-height: 1rem; }
 /* The sidebar's loading line sits where the first loaded row starts. That row starts 52 px below the list's content
-   top (the group header and its spacing fill that space), so the line starts there and takes one row's 52 px box,
+   top (the group header and its spacing fill that space), so the line starts there and takes one row's 44 px box,
    with its text centred. index.html gives the line its text-slate-500 class. */
 #session-list > p.text-slate-500 {
-  display: flex; align-items: center; box-sizing: border-box; height: 52px; margin-top: 52px;
+  display: flex; align-items: center; box-sizing: border-box; height: 44px; margin-top: 52px;
   padding-top: 0; padding-bottom: 0;
 }
 /* Pointer floor: a row action draws a 14px glyph in p-1's 8px, a 22px box. A named group
@@ -655,14 +650,13 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
    header render no buttons and stay bare. The 44px touch boxes ride negative
    margins -- outer width 22px, the desktop star's slot -- so the row and
    header heights stay put. The desktop hover cover background is explicitly
-   off, because a tap's sticky hover must not paint it. A phone row's second
-   line wraps at the tighter 4px gap. On a phone the gear's flow slot, and a
-   leading attention mark on some rows, leave less width than the timestamp and
-   the backend name need together, so the clock is hidden: the date keeps the
-   time item short and the backend name beside it stays whole. */
+   off, because a tap's sticky hover must not paint it. On a phone the gear's
+   flow slot, and a leading attention mark on some rows, leave less width than
+   the timestamp and the backend name need together, so the clock is hidden:
+   the second line keeps room for the date and for the backend label, which
+   cuts at its end. */
 @media (hover: none) {
   #session-list .session-row > button { display: none; background: none; box-shadow: none; }
-  #session-list .session-row .session-row-name > span:has(> .session-time) { flex-wrap: wrap; gap: 4px; }
   #session-list .session-row > [title="Settings"] {
     display: block; position: static; opacity: 1; pointer-events: auto;
     padding: 15px; margin: -12px -11px;
@@ -678,7 +672,7 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
     opacity: 1; pointer-events: auto; padding: 16px; margin: -14px;
   }
   /* On a touch row the gear and a lead bell take width from the second line. The clock is hidden here, so the
-     date keeps the time item short and the backend label beside it stays whole. Pointer layouts show the clock. */
+     second line keeps room for the date and the backend label, which cuts at its end. Pointer layouts show the clock. */
   .session-row .session-clock { display: none; }
 }
 /* Prevent overscroll bounce */

@@ -2,8 +2,10 @@
 //!
 //! One build of the index runs at a time, whichever path starts it. A foreground read that misses the cache leads the
 //! build or waits for its leader, then reads the cache again. A background refresh leads its build only when none is in
-//! flight, and otherwise leaves the stale snapshot in place. The leader's [`LeaderGuard`] clears the flight on every
-//! exit, so a failed or unwound build wakes its waiters, and one of them leads the next build.
+//! flight, and otherwise leaves the stale snapshot in place. A generation miss with a retained snapshot serves that
+//! snapshot patched with the sessions marked since it, and starts the one background build without waiting for it.
+//! Only a first build, with no snapshot to serve, makes a reader wait. The leader's [`LeaderGuard`] clears the flight
+//! on every exit, so a failed or unwound build wakes its waiters, and one of them leads the next build.
 //!
 //! Lock order: the flight's mutex is held only for the in-flight flag and the condition variable's wait. It is never held
 //! across disk IO, and never nested with the index cache's mutex in either order.
@@ -12,6 +14,7 @@
 //! own, as before the flight. The background refresh keeps its one-build flight in both states.
 
 use charliebot_core::logging::STORE_LOG_TARGET;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
@@ -19,7 +22,7 @@ use std::thread::Builder;
 use std::time::Instant;
 
 use crate::task_tree::{TREE_INDEX_TTL, build_tree_index_until};
-use crate::task_tree_state::{CachedTreeIndex, TreeIndex};
+use crate::task_tree_state::{CachedTreeIndex, TreeIndex, TreeIndexSlot};
 use crate::tree_index_flight_state::LeaderGuard;
 use crate::tree_index_hold::tree_index_age_held;
 use crate::tree_index_rebuild_log::RebuildTimer;
@@ -28,8 +31,9 @@ use crate::{Store, StoreResult};
 impl Store {
   /// The task-tree index at the current generation.
   ///
-  /// A fresh snapshot serves at once. A stale one serves while a background refresh rebuilds it. A miss is built by one
-  /// leader, and every other miss waits for it and then reads the cache again.
+  /// A fresh snapshot serves at once. A stale one serves while a background refresh rebuilds it. A snapshot kept by a
+  /// generation bump serves patched with the marks while the background build runs. With no snapshot, a miss is
+  /// built by one leader, and every other miss waits for it and then reads the cache again.
   pub(crate) fn tree_index_until(&self, should_stop: &mut impl FnMut() -> bool) -> StoreResult<Option<Arc<TreeIndex>>> {
     loop {
       if should_stop() {
@@ -43,7 +47,7 @@ impl Store {
       if self.task_tree_generation.load(Ordering::Acquire) != generation {
         continue;
       }
-      let stale = {
+      let (stale, retained) = {
         let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
         if slot.has_pending_marks() && slot.cached.as_ref().is_some_and(|cached| cached.generation == generation) {
           continue;
@@ -53,9 +57,13 @@ impl Store {
             if cached.built_at.elapsed() < TREE_INDEX_TTL || tree_index_age_held() {
               return Ok(Some(Arc::clone(&cached.index)));
             }
-            Some(Arc::clone(&cached.index))
+            (Some(Arc::clone(&cached.index)), None)
           }
-          _ => None,
+          // A generation bump kept this snapshot, so it serves patched with the sessions marked since it.
+          Some(cached) if cached.generation < generation => {
+            (None, Some((Arc::clone(&cached.index), owed_tree_marks(&slot))))
+          }
+          _ => (None, None),
         }
       };
       // The cached snapshot agrees with the generation, so only its age is in question: past the TTL an external edit
@@ -63,6 +71,11 @@ impl Store {
       // does so because the walk over a production-sized home outlasts the page request that finds it stale.
       if let Some(index) = stale
         && self.refresh_tree_index_in_background()
+      {
+        return Ok(Some(index));
+      }
+      if let Some((snapshot, marks)) = retained
+        && let Some(index) = self.serve_retained_tree_index(&snapshot, &marks)?
       {
         return Ok(Some(index));
       }
@@ -194,11 +207,43 @@ impl Store {
     });
     spawned.is_ok()
   }
+
+  /// Serve a snapshot that a generation bump kept, patched with the sessions marked since it, while one background
+  /// build replaces it. A refresh that finds a build in flight leaves that build alone, so one build runs per
+  /// generation.
+  ///
+  /// None when the marks cannot apply in place, or when no background build can start (a store without its handle).
+  /// The caller then takes the foreground path, which builds or waits for the flight.
+  fn serve_retained_tree_index(
+    &self,
+    snapshot: &Arc<TreeIndex>,
+    marks: &HashSet<String>,
+  ) -> StoreResult<Option<Arc<TreeIndex>>> {
+    let patched = if marks.is_empty() {
+      Arc::clone(snapshot)
+    } else {
+      let Some(copy) = self.merged_copy_of_sessions(snapshot, marks)? else {
+        return Ok(None);
+      };
+      Arc::new(copy)
+    };
+    if !self.refresh_tree_index_in_background() {
+      return Ok(None);
+    }
+    Ok(Some(patched))
+  }
+}
+
+/// The sessions a cached index still owes a merge: the marks not yet taken, and the marks a merge holds.
+fn owed_tree_marks(slot: &TreeIndexSlot) -> HashSet<String> {
+  slot.dirty_tree_sessions.union(&slot.merging_tree_sessions).cloned().collect()
 }
 
 #[cfg(test)]
 mod tests {
-  use std::sync::atomic::{AtomicBool, Ordering};
+  use std::collections::HashSet;
+  use std::path::Path;
+  use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
   use std::sync::{Arc, Mutex};
   use std::thread::JoinHandle;
   use std::time::{Duration, Instant};
@@ -207,6 +252,7 @@ mod tests {
 
   use crate::metadata::TaskProfile;
   use crate::task_tree::tests::{create_node, make_store};
+  use crate::task_tree_state::TreeIndex;
   use crate::tree_index_flight_state::{USE_TREE_INDEX_SINGLE_FLIGHT, switch_on};
   use crate::{Store, StoreError, StoreResult};
 
@@ -409,6 +455,165 @@ mod tests {
       assert!(snapshot.is_ok(), "the disabled path builds directly");
     }
     assert!(!store.tree_index_flight.in_flight());
+  }
+
+  /// The session ids a snapshot lists.
+  fn listed_ids(index: &TreeIndex) -> HashSet<String> {
+    index.inputs.iter().map(|input| input.session_id.to_string()).collect()
+  }
+
+  /// A store with the incremental patch on, so a generation bump keeps its snapshot and marks.
+  fn incremental_store(home: &Path) -> Store {
+    let mut store = make_store(home);
+    store.incremental_tree_index = true;
+    store
+  }
+
+  /// Hold every walk open and count the walks that start. Each walk reports its start, then waits until `released`.
+  fn hold_walks_counted(store: &Store) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
+    let walks = Arc::new(AtomicUsize::new(0));
+    let released = Arc::new(AtomicBool::new(false));
+    let (count, gate) = (Arc::clone(&walks), Arc::clone(&released));
+    store.tree_index_flight.set_walk_hook(move || {
+      count.fetch_add(1, Ordering::AcqRel);
+      wait_until("the test to release the walk", || gate.load(Ordering::Acquire));
+      Ok(())
+    });
+    (walks, released)
+  }
+
+  /// One read as the `/api/sessions/` route runs it: on a blocking thread, within two seconds.
+  async fn read_within(store: &Arc<Store>) -> Arc<TreeIndex> {
+    let reader = Arc::clone(store);
+    let read = tokio::task::spawn_blocking(move || reader.tree_index());
+    tokio::time::timeout(Duration::from_secs(2), read).await.expect("the read returns within 2 s").unwrap().unwrap()
+  }
+
+  #[tokio::test]
+  async fn a_generation_miss_serves_the_previous_snapshot_patched_while_one_build_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let store = incremental_store(home.path());
+    let root = create_node(&store, "retained-root", None, TaskProfile::Manager).await;
+    let store = Arc::new(store);
+    store.enable_tree_index_background_refresh();
+    let first = store.tree_index().unwrap();
+    let builds_before = store.task_tree_index_build_count();
+    let added = create_node(&store, "retained-added", None, TaskProfile::Manager).await;
+    assert!(store.task_tree_index.lock().unwrap().dirty_tree_sessions.contains(&added.id), "the new session is marked");
+    store.invalidate_tree_index();
+    let (walks, released) = hold_walks_counted(&store);
+    let both = HashSet::from([root.id.clone(), added.id.clone()]);
+
+    let during = read_within(&store).await;
+    assert_eq!(listed_ids(&during), both, "the miss serves the previous snapshot with the new session");
+    wait_until("the background build to start", || walks.load(Ordering::Acquire) == 1);
+    let second = read_within(&store).await;
+    assert_eq!(listed_ids(&second), both);
+    assert_eq!(walks.load(Ordering::Acquire), 1, "a second miss joins the build in flight");
+
+    released.store(true, Ordering::Release);
+    wait_until("the background build to finish", || !store.tree_index_flight.in_flight());
+    assert_eq!(walks.load(Ordering::Acquire), 1, "one walk ran for the generation");
+    assert_eq!(store.task_tree_index_build_count(), builds_before + 1);
+    let after = store.tree_index().unwrap();
+    assert_eq!(listed_ids(&after), both);
+
+    let reads = [&first, &during, &second, &after].map(|index| listed_ids(index));
+    for pair in reads.windows(2) {
+      assert!(pair[0].is_subset(&pair[1]), "a read drops no session that an earlier read listed");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_first_build_without_a_snapshot_makes_its_reader_wait_for_the_complete_list() {
+    let home = tempfile::tempdir().unwrap();
+    let store = incremental_store(home.path());
+    let a = create_node(&store, "first-a", None, TaskProfile::Manager).await;
+    let b = create_node(&store, "first-b", None, TaskProfile::Manager).await;
+    let store = Arc::new(store);
+    store.enable_tree_index_background_refresh();
+    let hold = hold_walk(&store);
+    let builds_before = store.task_tree_index_build_count();
+
+    let reader = Arc::clone(&store);
+    let read = tokio::task::spawn_blocking(move || reader.tree_index());
+    wait_until("the first build to hold", || hold.reached.load(Ordering::Acquire));
+    assert!(!read.is_finished(), "a reader waits while the first build runs");
+    hold.released.store(true, Ordering::Release);
+    let index = read.await.unwrap().unwrap();
+    assert_eq!(listed_ids(&index), HashSet::from([a.id.clone(), b.id.clone()]));
+    assert_eq!(store.task_tree_index_build_count(), builds_before + 1);
+  }
+
+  #[tokio::test]
+  async fn a_failed_background_build_keeps_the_previous_snapshot_and_the_next_miss_builds_again() {
+    let home = tempfile::tempdir().unwrap();
+    let store = incremental_store(home.path());
+    let root = create_node(&store, "failed-root", None, TaskProfile::Manager).await;
+    let store = Arc::new(store);
+    store.enable_tree_index_background_refresh();
+    store.tree_index().unwrap();
+    let built_at = store.task_tree_generation.load(Ordering::Acquire);
+    let added = create_node(&store, "failed-added", None, TaskProfile::Manager).await;
+    store.invalidate_tree_index();
+    let generation = store.task_tree_generation.load(Ordering::Acquire);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&attempts);
+    store.tree_index_flight.set_walk_hook(move || {
+      if counter.fetch_add(1, Ordering::AcqRel) == 0 {
+        return Err(StoreError::new("injected background walk failure"));
+      }
+      Ok(())
+    });
+    let both = HashSet::from([root.id.clone(), added.id.clone()]);
+
+    let served = read_within(&store).await;
+    assert_eq!(listed_ids(&served), both);
+    wait_until("the failed build to clear the flight", || {
+      attempts.load(Ordering::Acquire) == 1 && !store.tree_index_flight.in_flight()
+    });
+    let kept = store.task_tree_index.lock().unwrap().cached.as_ref().map(|cached| cached.generation);
+    assert_eq!(kept, Some(built_at), "the previous snapshot stays in service");
+
+    let retry = read_within(&store).await;
+    assert_eq!(listed_ids(&retry), both);
+    wait_until("the next miss's build to publish", || {
+      store.task_tree_index.lock().unwrap().cached.as_ref().is_some_and(|cached| cached.generation == generation)
+    });
+    assert_eq!(attempts.load(Ordering::Acquire), 2, "the next miss starts a new build");
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+  async fn a_held_background_build_leaves_the_runtime_worker_free() {
+    let home = tempfile::tempdir().unwrap();
+    let store = incremental_store(home.path());
+    create_node(&store, "runtime-root", None, TaskProfile::Manager).await;
+    let store = Arc::new(store);
+    store.enable_tree_index_background_refresh();
+    store.tree_index().unwrap();
+    create_node(&store, "runtime-added", None, TaskProfile::Manager).await;
+    store.invalidate_tree_index();
+    let (walks, released) = hold_walks_counted(&store);
+
+    let ticks = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&ticks);
+    let ticker = tokio::spawn(async move {
+      loop {
+        counter.fetch_add(1, Ordering::AcqRel);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+      }
+    });
+    read_within(&store).await;
+    wait_until("the background build to start", || walks.load(Ordering::Acquire) == 1);
+    let before = ticks.load(Ordering::Acquire);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let advanced = ticks.load(Ordering::Acquire) - before;
+    assert!(advanced >= 10, "the ticker advanced {advanced} times while the build was held");
+    assert_eq!(walks.load(Ordering::Acquire), 1, "the held build is the only walk");
+
+    released.store(true, Ordering::Release);
+    wait_until("the background build to finish", || !store.tree_index_flight.in_flight());
+    ticker.abort();
   }
 
   #[test]

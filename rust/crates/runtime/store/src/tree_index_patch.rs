@@ -231,13 +231,15 @@ impl Store {
         let slot = &mut *guard;
         slot.merging_tree_sessions.clear();
         let Some(cached) = slot.cached.as_mut().filter(|cached| cached.generation == generation) else {
+          // The generation moved during the read. A retained snapshot still owes these marks, so they go back to dirty.
+          slot.dirty_tree_sessions.extend(dirty);
           return Ok(());
         };
         apply_session_refreshes(Arc::make_mut(&mut cached.index), refreshes, build_id)
       };
       if !patched {
         // The index cannot hold this change in place, so the next read builds it again and surfaces any error there.
-        self.invalidate_tree_index();
+        self.discard_tree_index();
         return Ok(());
       }
     }

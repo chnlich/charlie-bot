@@ -1023,8 +1023,21 @@ impl Store {
     self.task_state_tail_reads.load(Ordering::Relaxed)
   }
 
-  /// Drop the cached task index and its pending marks, so the next read builds the index from disk.
+  /// Bump the task-tree generation, so the next read takes the generation-miss path.
+  ///
+  /// With the incremental switch on, the cached snapshot and its pending marks stay: the next read serves the snapshot
+  /// patched with the marks while one background build runs. With the switch off, no mark can patch a snapshot, so the
+  /// whole index is dropped, as before.
   pub fn invalidate_tree_index(&self) {
+    if !self.incremental_tree_index {
+      self.discard_tree_index();
+      return;
+    }
+    self.task_tree_generation.fetch_add(1, Ordering::AcqRel);
+  }
+
+  /// Bump the generation and drop the cached index and its pending marks, so the next read builds the index from disk.
+  pub(crate) fn discard_tree_index(&self) {
     self.task_tree_generation.fetch_add(1, Ordering::AcqRel);
     *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") = TreeIndexSlot::default();
   }

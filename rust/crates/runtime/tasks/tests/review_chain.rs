@@ -1,5 +1,9 @@
 //! Review context, backend rotation, review delivery and recovery parity tests.
 
+// The test futures in this file exceed rustc's default query depth once the landing code of main is merged with the
+// landing code of this branch; rustc then stops with "queries overflow the depth limit".
+#![recursion_limit = "256"]
+
 #[allow(dead_code)]
 mod process_guard;
 mod recovery_support;
@@ -1953,6 +1957,41 @@ async fn land_gated_work(
   Ok(())
 }
 
+/// The environment variable that names the `gh` stand-in directory of a child run; set only in that child.
+const GH_STAND_IN_ENV: &str = "CHARLIEBOT_TEST_GH_STAND_IN";
+/// The file beside the `gh` stand-in that records each call it answers.
+const GH_CALLS_FILE: &str = "gh-calls.txt";
+
+/// Writes a `gh` that records its arguments and answers 200 with no check runs and no workflow runs, which is what
+/// GitHub holds for a synthetic commit.
+fn write_gh_stand_in(dir: &Path) -> anyhow::Result<()> {
+  use std::os::unix::fs::PermissionsExt;
+  let script = format!(
+    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n%s' \
+     '{{\"total_count\":0,\"check_runs\":[],\"workflow_runs\":[]}}'\n",
+    dir.join(GH_CALLS_FILE).display()
+  );
+  let path = dir.join("gh");
+  fs::write(&path, script)?;
+  fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+  Ok(())
+}
+
+/// Publishes on main a gated commit that holds the required list, which names the one job of its pull_request workflow.
+/// A gated base reads its required list at each commit, so a commit with no list is no commit the gate can judge.
+fn publish_required_list(repo: &SyntheticRepo) -> anyhow::Result<()> {
+  fs::create_dir_all(repo.repo.join("dev"))?;
+  fs::write(repo.repo.join("dev/required-checks.txt"), "rust-test\n")?;
+  fs::write(
+    repo.repo.join(".github/workflows/ci.yml"),
+    "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  rust-test:\n    runs-on: ubuntu-latest\n    steps: []\n",
+  )?;
+  git(&repo.repo, &["add", "dev/required-checks.txt", ".github/workflows/ci.yml"])?;
+  git(&repo.repo, &["commit", "-q", "-m", "synthetic required list"])?;
+  git(&repo.repo, &["push", "-q", "origin", "HEAD:main"])?;
+  Ok(())
+}
+
 /// Publish a workflow with a `pull_request` trigger to the default branch, so the CI gate applies to landings.
 fn publish_ci_gate(repo: &SyntheticRepo) -> anyhow::Result<()> {
   fs::create_dir_all(repo.repo.join(".github/workflows"))?;
@@ -2084,12 +2123,43 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
 
 /// A commit that reached main, whose observation timed out, is reported as landed on main: its CI is not settled, so the
 /// work is not delivered, but the report never says the commit did not land.
+///
+/// The completion's re-read of a `ci-timeout` record asks GitHub for the commit's runs through `gh` on PATH, and this
+/// test process has no `gh` login. So the body runs in a child whose PATH starts with the stand-in.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed() -> anyhow::Result<()> {
+  let root = tempfile::tempdir()?;
+  let stand_in = root.path().join("gh-stand-in");
+  fs::create_dir(&stand_in)?;
+  write_gh_stand_in(&stand_in)?;
+  let output = Command::new(std::env::current_exe()?)
+    .args(["--exact", "a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child"])
+    .env(GH_STAND_IN_ENV, &stand_in)
+    .env("PATH", format!("{}:{}", stand_in.display(), std::env::var("PATH")?))
+    .output()?;
+  assert!(
+    output.status.success(),
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  // A child that ran no test passes too, so the parent also requires the call the body makes through the stand-in.
+  assert!(stand_in.join(GH_CALLS_FILE).exists(), "the child did not reach the re-read");
+  Ok(())
+}
+
+/// The body of `a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed`. It runs only in that test's
+/// child, under its stand-in, and passes as a plain test otherwise.
+#[tokio::test]
+async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child() -> anyhow::Result<()> {
+  let Some(stand_in) = std::env::var_os(GH_STAND_IN_ENV) else {
+    return Ok(());
+  };
   let repo = SyntheticRepo::create()?;
   publish_ci_gate(&repo)?;
   name_origin_as_url(&repo)?;
+  publish_required_list(&repo)?;
   let stack = Stack::start("exit 0").await?;
   stack.dispatch.set_executor(None);
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
@@ -2139,8 +2209,15 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     )),
     "{head}"
   );
-  assert!(head.contains("the CI verdict is not settled: the landing record holds state ci-timeout"), "{head}");
+  // The stand-in lists no workflow run, and the record's push is past the not-started bound, so the completion's
+  // re-read gives the landing's verdict for a required check with no run: `ci-not-started`.
+  assert!(head.contains("the CI verdict is not settled: the landing record holds state ci-not-started"), "{head}");
   assert!(!head.contains("ended without landing"), "{head}");
+  let calls = fs::read_to_string(Path::new(&stand_in).join(GH_CALLS_FILE))?;
+  assert!(
+    calls.contains(&format!("/commits/{commit}/check-runs")),
+    "the re-read did not ask for the commit's runs: {calls}"
+  );
   Ok(())
 }
 

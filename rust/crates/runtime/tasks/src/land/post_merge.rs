@@ -44,7 +44,7 @@ use super::record::{
   LandingRecord, QueueEnd, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING,
   read_landing_record, write_queued_record,
 };
-use super::replaced::{self, Reference, Settle};
+use super::replaced::{self, Reference, Settle, Tester};
 use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
@@ -89,10 +89,10 @@ pub(crate) async fn observe<R: LandRemote>(
   }
 }
 
-/// One pass of the observation, read from its start: the head's checks until they settle, then the verdict runs of its
-/// replaced checks, then the reference commit's runs, then the verdict. Each read of a pass is pure, so a pass that a
-/// rate limit refuses is made again. `last` keeps the head's check rows as the latest pass read them. `pinned` is the
-/// main tip that the watch waits for, once it has read one.
+/// One pass of the observation, read from its start: the head's checks and the verdict runs of its replaced checks
+/// until both settle, each read again on every round, then the reference commit's runs, then the verdict. Each read of
+/// a pass is pure, so a pass that a rate limit refuses is made again. `last` keeps the head's check rows as the latest
+/// pass read them. `pinned` is the main tip that the watch waits for, once it has read one.
 async fn observe_pass<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -105,7 +105,9 @@ async fn observe_pass<R: LandRemote>(
   let sha = written.sha.clone();
   let base = written.base_before.clone().context("a record written to main names no base before the write")?;
   let expectation = expectation_at(ctx, &sha).await?;
-  let head = loop {
+  // Each round reads the head's runs again, so a replaced run that GitHub restarts is judged on its newest attempt, and
+  // a head whose checks run again waits for them.
+  let (head, testers) = loop {
     let round = tokio::time::Instant::now();
     let observed = watch_clock::runs_of(remote.observed_runs(ctx, &sha).await?, &sha)?;
     let runs = expectation.with_not_run(&observed);
@@ -113,39 +115,36 @@ async fn observe_pass<R: LandRemote>(
     clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &sha, &observed).await?;
     let missing = expectation.missing(&runs);
     if missing.is_empty() && !expectation.running(&runs) {
-      break runs;
-    }
-    if !missing.is_empty() && clock.ci_elapsed() > NOT_STARTED_SECS {
-      let reason =
-        format!("these checks have not started {NOT_STARTED_SECS} counted s after the push: {}", missing.join(", "));
-      return Ok(bound_end(written, &sha, STATE_CI_NOT_STARTED, &reason, &runs));
-    }
-    if clock.ci_elapsed() > TIMEOUT_SECS {
-      let reason = format!(
-        "these checks have not concluded {TIMEOUT_SECS} counted s after the push: {}",
-        expectation.awaited(&runs).join(", ")
-      );
-      return Ok(bound_end(written, &sha, STATE_CI_TIMEOUT, &reason, &runs));
+      match replaced::settle(remote, ctx, &sha, &expectation, &runs).await? {
+        Settle::Settled(testers) => break (runs, testers),
+        Settle::Waiting { pending, waiting_on } => {
+          if let Some((commit, commit_runs)) = waiting_on {
+            clock
+              .note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &commit, &commit_runs)
+              .await?;
+          }
+          if clock.ci_elapsed() > TIMEOUT_SECS {
+            let reason = format!("the verdict of its replaced checks is not settled: {}", pending.join(", "));
+            return Ok(ci_timeout_end(written, &sha, &reason, &runs));
+          }
+        }
+      }
+    } else {
+      if !missing.is_empty() && clock.ci_elapsed() > NOT_STARTED_SECS {
+        let reason =
+          format!("these checks have not started {NOT_STARTED_SECS} counted s after the push: {}", missing.join(", "));
+        return Ok(bound_end(written, &sha, STATE_CI_NOT_STARTED, &reason, &runs));
+      }
+      if clock.ci_elapsed() > TIMEOUT_SECS {
+        let reason = format!(
+          "these checks have not concluded {TIMEOUT_SECS} counted s after the push: {}",
+          expectation.awaited(&runs).join(", ")
+        );
+        return Ok(bound_end(written, &sha, STATE_CI_TIMEOUT, &reason, &runs));
+      }
     }
     watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
   };
-  let testers = loop {
-    let round = tokio::time::Instant::now();
-    match replaced::settle(remote, ctx, &sha, &expectation, &head).await? {
-      Settle::Settled(testers) => break testers,
-      Settle::Waiting { pending, waiting_on } => {
-        if let Some((commit, runs)) = waiting_on {
-          clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, &expectation, &commit, &runs).await?;
-        }
-        if clock.ci_elapsed() > TIMEOUT_SECS {
-          let reason = format!("the verdict of its replaced checks is not settled: {}", pending.join(", "));
-          return Ok(ci_timeout_end(written, &sha, &reason, &head));
-        }
-        watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
-      }
-    }
-  };
-  let rows = replaced::with_testers_runs(&head, &testers);
   let (reference, reference_runs) = loop {
     let round = tokio::time::Instant::now();
     match replaced::reference(remote, ctx, &base, &expectation).await? {
@@ -169,7 +168,7 @@ async fn observe_pass<R: LandRemote>(
   let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
   if against_parent.new.is_empty() {
     log_ignored(&sha, &against_parent);
-    return Ok(replaced::with_notes(with_checks(written, STATE_LANDED, &rows), &testers));
+    return Ok(judged_record(written, &head, &testers, &against_parent));
   }
   let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
   let verdict =
@@ -183,7 +182,21 @@ async fn observe_pass<R: LandRemote>(
       }
     };
   log_ignored(&sha, &verdict);
-  Ok(replaced::with_notes(main_verdict::with_verdict(with_checks(written, STATE_LANDED, &rows), &verdict), &testers))
+  Ok(judged_record(written, &head, &testers, &verdict))
+}
+
+/// The landed record of a judged read: the check rows of `head` with each replaced check's verdict run, the verdict's
+/// failures, and a note that names each replaced check's run. The landing's watch and the completion's read both write
+/// their judged record here.
+pub(super) fn judged_record(
+  template: LandingRecord,
+  head: &[ObservedRun],
+  testers: &[Tester],
+  verdict: &Verdict,
+) -> LandingRecord {
+  let rows = replaced::with_testers_runs(head, testers);
+  let landed = main_verdict::with_verdict(with_checks(template, STATE_LANDED, &rows), verdict);
+  replaced::with_notes(landed, testers)
 }
 
 /// The `ci-timeout` record of a watch that ended on its bound, as `bound_end` gives it.
@@ -300,10 +313,10 @@ pub(crate) fn end_queued(ctx: &TaskLanding, named: &str, end: anyhow::Result<Que
 }
 
 /// The CI judgment of a record's commit, read now. A pending judgment names the checks it waits for.
-pub(crate) enum Read {
+pub(super) enum Read {
   /// The verdict of the commit's failures against its parent and the newest main commit, with the check rows of the
-  /// commit's runs.
-  Judged { verdict: Verdict, head: Vec<ObservedRun> },
+  /// commit's runs and the verdict runs of its replaced checks.
+  Judged { verdict: Verdict, head: Vec<ObservedRun>, testers: Vec<Tester> },
   /// A run that the verdict needs has not concluded. `detail` names it; `head` holds the runs of the commit.
   Pending { detail: String, head: Vec<ObservedRun> },
 }
@@ -311,7 +324,7 @@ pub(crate) enum Read {
 /// The verdict of a landed record's failures, read now: the judgment `observe` made, over the runs that the record's
 /// commit, its parent and the newest main commit hold now. A run that has not concluded makes the read `Pending`, and a
 /// run that cannot be read is an error.
-pub(crate) async fn read_verdict<R: LandRemote>(
+pub(super) async fn read_verdict<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: &LandingRecord,
@@ -324,10 +337,14 @@ pub(crate) async fn read_verdict<R: LandRemote>(
     let detail = format!("the CI of {} is not complete: {}", record.sha, awaited.join(", "));
     return Ok(Read::Pending { detail, head });
   }
-  if let Settle::Waiting { pending, .. } = replaced::settle(remote, ctx, &record.sha, &expectation, &head).await? {
-    let detail = format!("the verdict of the replaced checks of {} is not settled: {}", record.sha, pending.join(", "));
-    return Ok(Read::Pending { detail, head });
-  }
+  let testers = match replaced::settle(remote, ctx, &record.sha, &expectation, &head).await? {
+    Settle::Settled(testers) => testers,
+    Settle::Waiting { pending, .. } => {
+      let detail =
+        format!("the verdict of the replaced checks of {} is not settled: {}", record.sha, pending.join(", "));
+      return Ok(Read::Pending { detail, head });
+    }
+  };
   let (reference, reference_runs) = match replaced::reference(remote, ctx, base, &expectation).await? {
     Reference::Settled { commit, runs } => (commit, runs),
     Reference::Running { commit, runs } => {
@@ -340,11 +357,11 @@ pub(crate) async fn read_verdict<R: LandRemote>(
   let parent_reds = inherited_reds(remote, ctx, &expectation, &reference_runs, inherits).await?;
   let against_parent = main_verdict::classify(&findings, &parent_reds, inherits, None);
   if against_parent.new.is_empty() {
-    return Ok(Read::Judged { verdict: against_parent, head });
+    return Ok(Read::Judged { verdict: against_parent, head, testers });
   }
   let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
   match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, &judge, &mut None, None).await? {
-    NewestMain::Judged(verdict) => Ok(Read::Judged { verdict, head }),
+    NewestMain::Judged(verdict) => Ok(Read::Judged { verdict, head, testers }),
     NewestMain::Pending { tip, pending } => Ok(Read::Pending {
       detail: format!("the CI of main's tip {tip} is still running ({})", pending.join(", ")),
       head,

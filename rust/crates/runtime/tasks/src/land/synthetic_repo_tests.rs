@@ -15,6 +15,7 @@ use super::watch_clock::RateLimited;
 
 use super::*;
 
+mod completion_judgment;
 mod concluded_wait;
 mod job_rerun;
 mod newest_main;
@@ -5906,11 +5907,12 @@ async fn a_repeat_call_on_a_red_head_reads_back_its_failures_and_a_fix_lands_alo
   assert_eq!(subjects.iter().filter(|subject| *subject == "fix.txt").count(), 1, "the fix lands once: {subjects:?}");
 }
 
-/// A repeat call on a head that main holds after its CI timed out returns that record. It pushes nothing: a second
-/// write would name the head as its own parent, and every failure of the head would then read as inherited.
+/// A repeat call on a head that main holds after its CI timed out reads that CI again, and lands the record once its
+/// checks went green. It pushes nothing: a second write would name the head as its own parent, and every failure of
+/// the head would then read as inherited.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_repeat_call_on_a_head_main_holds_returns_its_timed_out_verdict() {
+async fn a_repeat_call_re_reads_a_stored_timeout_that_main_holds_and_lands_it_when_green() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
@@ -5928,7 +5930,7 @@ async fn a_repeat_call_on_a_head_main_holds_returns_its_timed_out_verdict() {
   let repeated = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
     .await
     .expect("the repeat call returns");
-  assert_eq!(repeated.state, STATE_CI_TIMEOUT);
+  assert_eq!(repeated.state, STATE_LANDED, "the checks of main went green: {:?}", repeated.error);
   assert_eq!(repeated.pushed_at, timed_out.pushed_at, "the write time is kept");
   assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
 }

@@ -1,11 +1,11 @@
 //! The delivery's CI check of a work run's landing: whether the landing may be reported delivered, and the note of the
 //! CI reds that the landing does not count against its commit.
 //!
-//! The caller has settled the landing against main (`standing::settle`) and names the commit main holds for the work.
-//! A gated landing whose record needs a judgment (`main_verdict::needs_reread`) is judged again now, against the newest
-//! main commit. A failure that main fixed after the observation, or that the newest main does not hold, does not refuse
-//! the delivery; the note names it and its reason. A failure that the newest main still holds, and the parent does not,
-//! refuses it. A newest main whose checks are still running refuses it too, and names the pending run.
+//! The caller has settled the landing against main (`standing::settle_completed`) and names the commit main holds for
+//! the work. A gated landing whose record needs a judgment (`main_verdict::needs_reread`) is judged again now, against
+//! the newest main commit. A failure that main fixed after the observation, or that the newest main does not hold,
+//! does not refuse the delivery; the note names it and its reason. A failure that the newest main still holds, and the
+//! parent does not, refuses it. A newest main whose checks are still running refuses it too, and names the pending run.
 
 use std::path::Path;
 
@@ -63,7 +63,7 @@ pub(crate) async fn check<R: LandRemote>(
     Ok(verdict) => verdict,
     Err(error) => match error.downcast_ref::<RateLimited>() {
       Some(limited) => {
-        let held = rate_reread::hold(ctx, record.clone(), limited).await?;
+        let held = rate_reread::hold(ctx, record.clone(), limited, false).await?;
         standing::store(ctx, &held.record)?;
         return Ok(refused(held.note));
       }

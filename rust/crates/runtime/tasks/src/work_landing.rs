@@ -81,7 +81,7 @@ pub(crate) async fn landing_for_work(work_run: &RunRecord, session_dir: &Path) -
   let (settled, landing_ctx) = match land::read_landing_record(session_dir)? {
     Some(record) => {
       let ctx = TaskLanding::for_work(work_run, session_dir).await?;
-      let standing = land::standing::settle(&GitHub::default(), &ctx, record, None).await?;
+      let standing = land::standing::settle_completed(&GitHub::default(), &ctx, record, None).await?;
       (Some(standing), Some(ctx))
     }
     None => (None, None),

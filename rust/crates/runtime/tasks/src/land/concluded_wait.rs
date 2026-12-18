@@ -32,7 +32,6 @@ pub(crate) async fn await_concluded<R: LandRemote>(
 ) -> anyhow::Result<ConcludedWait> {
   loop {
     let round = tokio::time::Instant::now();
-    let elapsed = clock.ci_elapsed();
     let pending = match main_verdict::concluded_main(remote, ctx, tip, head, Some(clock)).await {
       Ok(ConcludedMain::Found { commit, reds }) => {
         return Ok(ConcludedWait::Found { commit, reds });
@@ -51,7 +50,7 @@ pub(crate) async fn await_concluded<R: LandRemote>(
         }
       },
     };
-    if elapsed > watch.limit_secs {
+    if clock.ci_elapsed() > watch.limit_secs {
       return Ok(ConcludedWait::Pending { pending });
     }
     watch_clock::sleep_to_next_check(watch.cadence.check_poll, round).await;

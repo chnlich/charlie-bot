@@ -373,30 +373,24 @@ pub(super) fn resolve_pr_text(commits: &[CommitMessage], options: &LandOptions) 
   Ok(ResolvedPrText { title, body })
 }
 /// The workflow files declared at *rev*: `(path, content)` pairs for `.github/workflows/*.{yml,yaml}`.
-/// A repository without that directory has none — the no-CI repository case, not an error.
+/// A repository without that directory has none — the no-CI repository case, not an error. The directory is read by
+/// pathspec, which exits 0 for a missing directory, so a git that exits non-zero, or cannot start, is a failure that
+/// the error names: no caller reads it as a repository without workflow files.
 pub(super) async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Result<Vec<(String, String)>> {
-  let (ok, out, _) = git::git_stdout(
-    workdir,
-    &["ls-tree", "--name-only", &format!("{rev}:.github/workflows")],
-    GIT_READ_TIMEOUT,
-    "git ls-tree",
-  )
-  .await;
+  const DIR: &str = ".github/workflows/";
+  let (ok, out, err) =
+    git::git_stdout(workdir, &["ls-tree", "--name-only", rev, "--", DIR], GIT_READ_TIMEOUT, "git ls-tree").await;
   if !ok {
-    return Ok(Vec::new());
+    anyhow::bail!("the workflow files of {rev} cannot be read: {err}");
   }
   let mut files = Vec::new();
-  let names = out.lines().map(str::trim).filter(|name| !name.is_empty());
-  for name in names {
-    if !(name.ends_with(".yml") || name.ends_with(".yaml")) {
-      continue;
+  for path in out.lines().map(str::trim).filter(|path| path.ends_with(".yml") || path.ends_with(".yaml")) {
+    let (ok, content, err) =
+      git::git_stdout(workdir, &["show", &format!("{rev}:{path}")], GIT_READ_TIMEOUT, "git show").await;
+    if !ok {
+      anyhow::bail!("the workflow file {path} of {rev} cannot be read: {err}");
     }
-    let (ok, content, _) =
-      git::git_stdout(workdir, &["show", &format!("{rev}:.github/workflows/{name}")], GIT_READ_TIMEOUT, "git show")
-        .await;
-    if ok {
-      files.push((format!(".github/workflows/{name}"), content));
-    }
+    files.push((path.to_string(), content));
   }
   Ok(files)
 }

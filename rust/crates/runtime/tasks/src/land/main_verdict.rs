@@ -430,7 +430,8 @@ pub(crate) async fn newest_main<R: LandRemote>(
       if tip == head {
         return Ok(NewestMain::Judged(judge(None)));
       }
-      if let Some(verdict) = clearing_verdict(remote, ctx, expectation, head, &tip, judge).await? {
+      let clock = watch.as_mut().map(|(clock, _)| &mut **clock);
+      if let Some(verdict) = clearing_verdict(remote, ctx, expectation, head, &tip, judge, clock).await? {
         return Ok(NewestMain::Judged(verdict));
       }
       *pinned = Some(tip.clone());
@@ -470,7 +471,8 @@ pub(crate) async fn newest_main<R: LandRemote>(
 
 /// The verdict of the newest main commit after `head` whose runs are complete, read from `head..tip`, when that commit
 /// clears every failure that `judge` counts. `None` when no commit after the head is complete, or when the newest
-/// complete one still holds a failure: the tip is then waited for.
+/// complete one still holds a failure: the tip is then waited for. With `clock`, the walk notes the queue spans of each
+/// commit it reads, so the clock counts the queue time of the commit that it settles on.
 async fn clearing_verdict<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
@@ -478,12 +480,13 @@ async fn clearing_verdict<R: LandRemote>(
   head: &str,
   tip: &str,
   judge: &Judge<'_>,
+  clock: Option<&mut WatchClock>,
 ) -> anyhow::Result<Option<Verdict>> {
   let published = review_text::review_published_branch(&ctx.base_branch);
   fetch_base(&ctx.worktree, published).await?;
   let commits = history::first_parent_commits(&ctx.worktree, &format!("{head}..{tip}"), MAIN_WALK).await?;
   let ConcludedMain::Found { commit, reds } =
-    concluded_walk(remote, ctx, &commits, expectation, None, verdict_complete).await?
+    concluded_walk(remote, ctx, &commits, expectation, clock, verdict_complete).await?
   else {
     return Ok(None);
   };

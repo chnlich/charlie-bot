@@ -46,6 +46,9 @@ pub struct Redirect {
 pub struct Command {
   /// The words from the first word on, leading assignments included, with quotes and escapes removed.
   pub words: Vec<String>,
+  /// Whether each word holds a `$` or a backtick inside double quotes, which the local shell expands before the
+  /// command runs. Parallel to `words`.
+  pub expansions: Vec<bool>,
   pub redirects: Vec<Redirect>,
   /// The text on the command's stdin: its heredoc body, or its here-string. A `<<-` body has its leading tabs removed.
   pub stdin: Option<String>,
@@ -118,6 +121,7 @@ struct Simple {
   id: usize,
   line: usize,
   words: Vec<String>,
+  expansions: Vec<bool>,
   redirects: Vec<Redirect>,
   stdin: Option<String>,
 }
@@ -164,6 +168,9 @@ struct Reader {
   /// The subshells the list being read runs in, outermost first, and the id the next one takes.
   scope: Vec<usize>,
   next_scope_id: usize,
+  /// Whether the word being built holds a `$` or a backtick inside double quotes. A nested list reads its own words,
+  /// so each descent clears the mark and restores it after.
+  word_expansion: bool,
 }
 
 impl Reader {
@@ -184,6 +191,7 @@ impl Reader {
       arms: Arms::default(),
       scope: Vec::new(),
       next_scope_id: 1,
+      word_expansion: false,
     }
   }
 
@@ -232,6 +240,15 @@ impl Reader {
     let id = self.next_scope_id;
     self.next_scope_id += 1;
     id
+  }
+
+  /// Runs `inner` — a descent into a nested command list or expansion — with the word-expansion mark cleared, and
+  /// restores the mark after: the nested words track marks of their own.
+  fn nested_flag<T>(&mut self, inner: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+    let saved = mem::replace(&mut self.word_expansion, false);
+    let result = inner(self);
+    self.word_expansion = saved;
+    result
   }
 
   /// Reads commands until `close`, which is consumed, or to the end of the text when `close` is `None`. `close` is `)`
@@ -296,6 +313,7 @@ impl Reader {
           self.finish_word(&mut word, &mut words);
           if self.arms.pattern {
             words.words.clear();
+            words.expansions.clear();
             self.arms.pattern = false;
             self.arms.separated = false;
             continue;
@@ -318,14 +336,14 @@ impl Reader {
             return Ok(());
           }
           placeholder(&mut word);
-          self.read_list(Some('`'))?;
+          self.nested_flag(|reader| reader.read_list(Some('`')))?;
         }
         '$' if self.peek() == Some('(') => {
           placeholder(&mut word);
-          self.read_dollar_paren()?;
+          self.nested_flag(|reader| reader.read_dollar_paren())?;
         }
         '$' if self.peek() == Some('{') => {
-          let text = self.read_parameter_expansion()?;
+          let text = self.nested_flag(|reader| reader.read_parameter_expansion())?;
           push(&mut word, '$');
           open(&mut word).push_str(&text);
         }
@@ -402,15 +420,15 @@ impl Reader {
         }
         '$' if self.peek() == Some('(') => {
           text.push(SUBSTITUTION);
-          self.read_dollar_paren()?;
+          self.nested_flag(|reader| reader.read_dollar_paren())?;
         }
         '$' if self.peek() == Some('{') => {
           text.push('$');
-          text.push_str(&self.read_parameter_expansion()?);
+          text.push_str(&self.nested_flag(|reader| reader.read_parameter_expansion())?);
         }
         '`' => {
           text.push(SUBSTITUTION);
-          self.read_list(Some('`'))?;
+          self.nested_flag(|reader| reader.read_list(Some('`')))?;
         }
         '}' => {
           text.push('}');
@@ -434,15 +452,15 @@ impl Reader {
         }
         Some('$') if self.peek() == Some('(') => {
           text.push(SUBSTITUTION);
-          self.read_dollar_paren()?;
+          self.nested_flag(|reader| reader.read_dollar_paren())?;
         }
         Some('$') if self.peek() == Some('{') => {
           text.push('$');
-          text.push_str(&self.read_parameter_expansion()?);
+          text.push_str(&self.nested_flag(|reader| reader.read_parameter_expansion())?);
         }
         Some('`') => {
           text.push(SUBSTITUTION);
-          self.read_list(Some('`'))?;
+          self.nested_flag(|reader| reader.read_list(Some('`')))?;
         }
         Some(character) => text.push(character),
       }
@@ -470,11 +488,11 @@ impl Reader {
           }
         }
         ';' | '\n' if depth == 0 => return Ok(false),
-        '$' if self.peek() == Some('(') => self.read_dollar_paren()?,
+        '$' if self.peek() == Some('(') => self.nested_flag(|reader| reader.read_dollar_paren())?,
         '$' if self.peek() == Some('{') => {
-          self.read_parameter_expansion()?;
+          self.nested_flag(|reader| reader.read_parameter_expansion())?;
         }
-        '`' => self.read_list(Some('`'))?,
+        '`' => self.nested_flag(|reader| reader.read_list(Some('`')))?,
         '\'' => {
           self.read_quoted_run()?;
         }
@@ -495,11 +513,11 @@ impl Reader {
         Some('\\') => {
           self.bump();
         }
-        Some('$') if self.peek() == Some('(') => self.read_dollar_paren()?,
+        Some('$') if self.peek() == Some('(') => self.nested_flag(|reader| reader.read_dollar_paren())?,
         Some('$') if self.peek() == Some('{') => {
-          self.read_parameter_expansion()?;
+          self.nested_flag(|reader| reader.read_parameter_expansion())?;
         }
-        Some('`') => self.read_list(Some('`'))?,
+        Some('`') => self.nested_flag(|reader| reader.read_list(Some('`')))?,
         Some(_) => {}
       }
     }
@@ -543,6 +561,7 @@ impl Reader {
     if !finished.words.is_empty() || !finished.redirects.is_empty() {
       let command = Command {
         words: finished.words,
+        expansions: finished.expansions,
         redirects: finished.redirects,
         stdin: finished.stdin,
         scope: self.scope.clone(),
@@ -553,6 +572,7 @@ impl Reader {
   }
 
   fn finish_word(&mut self, word: &mut Option<String>, words: &mut Simple) {
+    let expanded = mem::take(&mut self.word_expansion);
     let Some(finished) = word.take() else {
       return;
     };
@@ -577,6 +597,7 @@ impl Reader {
     }
     if finished == "in" && case_header(&words.words) {
       words.words.clear();
+      words.expansions.clear();
       self.arms.open += 1;
       self.arms.pattern = true;
       self.arms.separated = false;
@@ -587,6 +608,7 @@ impl Reader {
     }
     self.arms.separated = false;
     words.words.push(finished);
+    words.expansions.push(expanded);
   }
 
   /// A redirection operator and its target. A descriptor number before the operator, such as `2>`, is part of the
@@ -691,11 +713,11 @@ impl Reader {
         '\\' => {
           self.bump();
         }
-        '$' if self.peek() == Some('(') => self.read_dollar_paren()?,
+        '$' if self.peek() == Some('(') => self.nested_flag(|reader| reader.read_dollar_paren())?,
         '$' if self.peek() == Some('{') => {
-          self.read_parameter_expansion()?;
+          self.nested_flag(|reader| reader.read_parameter_expansion())?;
         }
-        '`' => self.read_list(Some('`'))?,
+        '`' => self.nested_flag(|reader| reader.read_list(Some('`')))?,
         _ => {}
       }
     }
@@ -737,16 +759,29 @@ impl Reader {
         },
         Some('$') if self.peek() == Some('(') => {
           placeholder(word);
-          self.read_dollar_paren()?;
+          self.word_expansion = true;
+          self.nested_flag(|reader| reader.read_dollar_paren())?;
         }
         Some('$') if self.peek() == Some('{') => {
-          let text = self.read_parameter_expansion()?;
+          self.word_expansion = true;
+          let text = self.nested_flag(|reader| reader.read_parameter_expansion())?;
           push(word, '$');
           open(word).push_str(&text);
         }
+        Some('$') => {
+          // A `$` the shell expands: a name or a positional or special parameter. Before any other character, and
+          // before the closing quote, it is text.
+          if self.peek().is_some_and(|next| {
+            next == '_' || next.is_ascii_alphanumeric() || matches!(next, '@' | '*' | '#' | '?' | '-' | '$' | '!')
+          }) {
+            self.word_expansion = true;
+          }
+          push(word, '$');
+        }
         Some('`') => {
           placeholder(word);
-          self.read_list(Some('`'))?;
+          self.word_expansion = true;
+          self.nested_flag(|reader| reader.read_list(Some('`')))?;
         }
         Some(character) => push(word, character),
       }

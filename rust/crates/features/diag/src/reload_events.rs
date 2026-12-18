@@ -5,14 +5,13 @@ use charliebot_compat::choices;
 use charliebot_compat::extract;
 use serde::{Deserialize, Serialize};
 
-use crate::client_event_common::{EventKind, LogValue, MAX_TIMESTAMP_CHARS};
+use crate::client_event_common::{EventKind, LogValue, MAX_TAB_ID_CHARS, MAX_TIMESTAMP_CHARS};
 use crate::context_fields::CLIENT_EVENT_LOG_MESSAGE;
 
 /// The largest URL one page load's resource timing row carries.
 const MAX_RESOURCE_URL_CHARS: usize = 2048;
 
-/// The largest tab id, asset version or feature path one reload event carries.
-const MAX_TAB_ID_CHARS: usize = 128;
+/// The largest asset version or feature path one reload event carries.
 const MAX_VERSION_CHARS: usize = 256;
 const MAX_SCRIPT_PATH_CHARS: usize = 1024;
 const MAX_PAGE_LOAD_RESOURCES: usize = 16;

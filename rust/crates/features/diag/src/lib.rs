@@ -1,7 +1,7 @@
 //! The diag routes. The write-only client timing telemetry route takes one client timing event per
-//! interaction: a session switch, a message send, a socket disconnect episode, a page load or one
-//! tab-minute of background traffic. The event goes to `POST /api/diag/client-events`, and the
-//! route logs it as one `diag_client` line. No state is kept.
+//! interaction: a session switch, a message send, a socket disconnect episode, a page load, one
+//! tab-minute of background traffic or a page lifecycle event. The event goes to
+//! `POST /api/diag/client-events`, and the route logs it as one `diag_client` line. No state is kept.
 //!
 //! The guard start failure route takes the reports of foreground guard units that did not start. A streak of them sends
 //! the host owner one Slack DM and writes one server log line.
@@ -11,6 +11,8 @@ mod client_event_common;
 mod context_fields;
 mod entry;
 mod guard_start;
+mod interaction_events;
+mod lifecycle_events;
 mod reload_events;
 
 pub use entry::register;

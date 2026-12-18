@@ -89,6 +89,7 @@ function buildClientEventsHarness(overrides = {}) {
     location: {href: 'http://localhost:8000/', origin: 'http://localhost:8000'},
     URL,
     SESSION_ID: 'sess-1',
+    PAGE_ASSET_VERSION: 'build-test',
     SESSION_BOOTSTRAP: {messages: [{id: 7}, {id: 8}]},
     OpenedSessions: {openCase: () => 'B'},
     openContentSource: () => 'network',
@@ -561,6 +562,78 @@ test('a version mismatch posts its exact cause context once per page', () => {
   assert.match(h.posts[0].client_ts, /^\d{4}-\d{2}-\d{2}T/);
 });
 
+// ---------------------------------------------------------------------------
+// Page lifecycle: each event posts its tab, its bound session and the page build, rate-limited per event
+// ---------------------------------------------------------------------------
+
+test('a visibility change, freeze, resume and back/forward restore each post one lifecycle record', () => {
+  const h = buildClientEventsHarness();
+  h.context.document.hidden = true;
+  h.dispatch('visibilitychange', null);
+  h.advance(10000);
+  h.context.document.hidden = false;
+  h.dispatch('visibilitychange', null);
+  h.advance(10000);
+  h.dispatch('freeze', null);
+  h.advance(10000);
+  h.dispatch('resume', null);
+  h.advance(10000);
+  h.context.document.dispatchEvent({type: 'pageshow', persisted: true});
+
+  assert.deepEqual(h.posts.map((post) => post.event), ['hidden', 'visible', 'freeze', 'resume', 'bfcache_restore']);
+  for (const post of h.posts) {
+    assert.equal(post.kind, 'page_lifecycle');
+    assert.deepEqual(Object.keys(post).sort(), ['bound_session', 'client_ts', 'event', 'kind', 'page_version', 'tab_id']);
+    assert.match(post.tab_id, /^tab-/, 'the record names the tab');
+    assert.equal(post.bound_session, 'sess-1', 'the record names the session the page is bound to');
+    assert.equal(post.page_version, 'build-test', 'the record names the page build');
+    assert.match(post.client_ts, /^\d{4}-\d{2}-\d{2}T/);
+  }
+});
+
+test('a lifecycle record on a page with no session names the session as null', () => {
+  const h = buildClientEventsHarness();
+  h.context.SESSION_ID = null;
+  h.dispatch('freeze', null);
+
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.posts[0].bound_session, null);
+});
+
+test('a pageshow that was not restored from the back/forward cache posts no lifecycle record', () => {
+  const h = buildClientEventsHarness();
+  h.context.document.dispatchEvent({type: 'pageshow', persisted: false});
+
+  assert.equal(h.posts.length, 0);
+});
+
+test('a lifecycle event repeats at most once per ten seconds, and each event keeps its own gap', () => {
+  const h = buildClientEventsHarness();
+  h.context.document.hidden = true;
+  h.dispatch('visibilitychange', null);
+  h.advance(1000);
+  h.dispatch('visibilitychange', null);
+  h.advance(1000);
+  h.context.document.hidden = false;
+  h.dispatch('visibilitychange', null);
+  h.advance(8000);
+  h.context.document.hidden = true;
+  h.dispatch('visibilitychange', null);
+
+  assert.deepEqual(h.posts.map((post) => post.event), ['hidden', 'visible', 'hidden'],
+    'the repeat at one second is dropped; the hidden event at ten seconds posts');
+});
+
+test('a freeze inside the gap of an earlier freeze posts nothing, and a resume after it still posts', () => {
+  const h = buildClientEventsHarness();
+  h.dispatch('freeze', null);
+  h.advance(4000);
+  h.dispatch('freeze', null);
+  h.dispatch('resume', null);
+
+  assert.deepEqual(h.posts.map((post) => post.event), ['freeze', 'resume']);
+});
+
 test('a failed diagnostic POST is logged without becoming an unhandled rejection', async () => {
   const h = buildClientEventsHarness();
   const warnings = [];
@@ -917,4 +990,78 @@ test('a page loaded in view reports return 0', () => {
   h.dispatch('load');
 
   assert.equal(h.posts.find((candidate) => candidate.kind === 'page_load').return_ms, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Tab and bound session: each switch, send and socket record names the tab
+// and the session the page was bound to when the record's moment was taken
+// ---------------------------------------------------------------------------
+
+test('a switch record names its tab and the session the page is bound to when the phase lands', () => {
+  const h = buildClientEventsHarness();
+  h.dispatch('charliebot:session-switch-phase', {
+    phase: 'started', from_session: 'sess-1', to_session: 'session-b', generation: 1,
+    winner_generation: null, elapsed_ms: null, error: null,
+  });
+  h.context.SESSION_ID = 'session-b';
+  h.dispatch('charliebot:session-switch-phase', {
+    phase: 'completed', from_session: 'sess-1', to_session: 'session-b', generation: 1,
+    winner_generation: 1, elapsed_ms: 40, error: null,
+  });
+
+  assert.deepEqual(h.posts.map((post) => post.kind), ['switch', 'switch']);
+  assert.match(h.posts[0].tab_id, /^tab-/);
+  assert.equal(h.posts[0].bound_session, 'sess-1', 'the started phase lands while the page still shows sess-1');
+  assert.equal(h.posts[1].bound_session, 'session-b', 'the completed phase lands on the session it committed');
+});
+
+test('a send record names the session it bound at the click, its tab, and its last POST start', () => {
+  const h = buildClientEventsHarness();
+  h.dispatch('charliebot:client-send-click', {request_id: 'r1', bound_session: 'session-b'});
+  h.advance(40);
+  h.dispatch('charliebot:client-send-post', {request_id: 'r1'});
+  h.advance(60);
+  h.dispatch('charliebot:client-send-retry', {request_id: 'r1'});
+  h.advance(2900);
+  h.dispatch('charliebot:client-send-post', {request_id: 'r1'});
+  h.advance(400);
+  h.dispatch('charliebot:client-send-response', {request_id: 'r1', ok: true});
+  h.advance(100);
+  h.dispatch('charliebot:client-send-echo', {request_id: 'r1'});
+
+  assert.equal(h.posts.length, 1);
+  const post = h.posts[0];
+  assert.match(post.tab_id, /^tab-/);
+  assert.equal(post.bound_session, 'session-b', 'the page is bound to sess-1; the send names its click-time session');
+  assert.equal(post.click_to_post_start_ms, 3000, 'the last attempt started 3000 ms after the click');
+  assert.equal(post.click_to_response_ms, 3400);
+  assert.equal(post.retries, 1);
+});
+
+test('a send whose POST start the page never announced posts a null start', () => {
+  const h = buildClientEventsHarness();
+  h.dispatch('charliebot:client-send-click', {request_id: 'r1', bound_session: 'session-b'});
+  h.advance(300);
+  h.dispatch('charliebot:client-send-response', {request_id: 'r1', ok: true});
+  h.advance(20);
+  h.dispatch('charliebot:client-send-echo', {request_id: 'r1'});
+
+  assert.equal(h.posts[0].click_to_post_start_ms, null);
+  assert.equal(h.posts[0].click_to_response_ms, 300);
+});
+
+test('a socket episode and its replay record name the tab and the session bound when the connection dropped', () => {
+  const h = buildClientEventsHarness();
+  h.dispatch('charliebot:client-socket-close', {code: 1006});
+  h.context.SESSION_ID = 'session-b';
+  h.advance(1000);
+  h.dispatch('charliebot:client-socket-open', {attempts: 1});
+  h.advance(900);
+  h.dispatch('charliebot:client-socket-catchup', {subscription: 0, session_id: 'session-b', bytes: 80860});
+
+  const [replay, episode] = h.posts;
+  assert.match(replay.tab_id, /^tab-/);
+  assert.equal(replay.bound_session, 'session-b', 'the replay record names the page binding at its completion');
+  assert.match(episode.tab_id, /^tab-/);
+  assert.equal(episode.bound_session, 'sess-1', 'the episode keeps the binding of the drop, not of its completion');
 });

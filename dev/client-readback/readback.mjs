@@ -43,10 +43,12 @@ import fs from 'node:fs';
 // The fields each kind's log line carries, in the order the server writes them after `diag_client`.
 const FIELDS = {
   switch: ['kind', 'phase', 'from_session', 'to_session', 'generation', 'winner_generation', 'elapsed_ms',
-    'error', 'stack', 'client_ts', 'request_start', 'response_start', 'response_end', 'transfer_size', 'forwarded_for'],
-  send: ['kind', 'request_id', 'click_to_response_ms', 'click_to_echo_ms', 'retries', 'client_ts', 'forwarded_for'],
-  socket: ['kind', 'disconnect_at', 'cause', 'close_code', 'reconnect_at', 'reconnect_count', 'catchup_at',
-    'catchup_bytes', 'client_ts', 'forwarded_for'],
+    'error', 'stack', 'client_ts', 'request_start', 'response_start', 'response_end', 'transfer_size', 'tab_id',
+    'bound_session', 'forwarded_for'],
+  send: ['kind', 'request_id', 'tab_id', 'bound_session', 'click_to_post_start_ms', 'click_to_response_ms',
+    'click_to_echo_ms', 'retries', 'client_ts', 'forwarded_for'],
+  socket: ['kind', 'disconnect_at', 'cause', 'close_code', 'reconnect_at', 'reconnect_count', 'subscription',
+    'session_id', 'catchup_at', 'catchup_bytes', 'return_at', 'tab_id', 'bound_session', 'client_ts', 'forwarded_for'],
   page_load: ['kind', 'response_end_ms', 'dom_content_loaded_ms', 'transfer_size', 'cause', 'navigation_type',
     'was_discarded', 'tab_id', 'page_version', 'peer_version', 'script_path', 'newest_message_ms', 'current_ms',
     'open_case', 'content_source', 'offline_shell', 'render_blocking', 'same_origin', 'client_ts', 'forwarded_for'],

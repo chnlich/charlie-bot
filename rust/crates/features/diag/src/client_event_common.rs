@@ -5,7 +5,7 @@ use std::fmt::{Display, Formatter};
 
 use serde::Deserialize;
 
-/// One client event kind: the six kinds the route accepts, with their wire names.
+/// One client event kind: the seven kinds the route accepts, with their wire names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EventKind {
@@ -15,6 +15,7 @@ pub(crate) enum EventKind {
   PageLoad,
   Traffic,
   VersionMismatch,
+  PageLifecycle,
 }
 
 impl EventKind {
@@ -27,12 +28,16 @@ impl EventKind {
       Self::PageLoad => "page_load",
       Self::Traffic => "traffic",
       Self::VersionMismatch => "version_mismatch",
+      Self::PageLifecycle => "page_lifecycle",
     }
   }
 }
 
 /// The largest length of `client_ts` and of the other timestamp strings the client sends.
 pub(crate) const MAX_TIMESTAMP_CHARS: usize = 64;
+
+/// The largest tab id the client sends: the temporary id each page load names itself with.
+pub(crate) const MAX_TAB_ID_CHARS: usize = 128;
 
 /// One loggable value: a string, integer or flag as itself, and a missing optional as `null`, which the
 /// console renderer spells `None` for and the JSON line spells `null`.

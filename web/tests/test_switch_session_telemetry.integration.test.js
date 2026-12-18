@@ -292,8 +292,8 @@ test('started telemetry carries exactly the switch schema fields', async () => {
   assert.equal(h.telemetryPosts.length, 2);
   const started = h.telemetryPosts[0];
   assert.deepEqual(Object.keys(started).sort(), [
-    'client_ts', 'elapsed_ms', 'error', 'from_session', 'generation', 'kind', 'phase', 'request_start',
-    'response_end', 'response_start', 'to_session', 'transfer_size', 'winner_generation',
+    'bound_session', 'client_ts', 'elapsed_ms', 'error', 'from_session', 'generation', 'kind', 'phase',
+    'request_start', 'response_end', 'response_start', 'tab_id', 'to_session', 'transfer_size', 'winner_generation',
   ]);
   assert.equal(started.kind, 'switch');
   assert.equal(started.phase, 'started');

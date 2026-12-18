@@ -29,9 +29,10 @@ function postChatMessage(sessionId, content, extra, requestId) {
   });
 }
 
-// The send-timing telemetry's page events: the click, every retry, the POST's
-// outcome and (in websocket-handlers.js) the socket echo of the same request
-// id. The diag package assembles them into one client-event POST per send.
+// The send-timing telemetry's page events: the click (with the session the send
+// binds), each POST attempt's start, every retry, the POST's outcome and (in
+// websocket-handlers.js) the socket echo of the same request id. The diag
+// package assembles them into one client-event POST per send.
 function reportSendStep(step, requestId, detail) {
   document.dispatchEvent(
       new CustomEvent('charliebot:client-send-' + step, {detail: Object.assign({request_id: requestId}, detail)}));
@@ -40,6 +41,7 @@ function reportSendStep(step, requestId, detail) {
 async function postChatMessageWithRetry(sessionId, content, extra, requestId) {
   let retryDelay = PAGE_REQUEST_RETRY_BASE_MS;
   while (true) {
+    reportSendStep('post', requestId);
     let response;
     try {
       response = await postChatMessage(sessionId, content, extra, requestId);
@@ -201,7 +203,7 @@ async function sendMessage() {
     recordPendingSend(target.id, requestId, content);
     pendingSendsRecordedHere.add(requestId);
   }
-  reportSendStep('click', requestId);
+  reportSendStep('click', requestId, {bound_session: target.id});
 
   // The send belongs to the session the page displays at press: the composer
   // and its draft are taken now, so later typing is the next message.
@@ -244,7 +246,7 @@ async function compactContext() {
   const target = composerTargetSession();
   if (!target.id) return;
   const requestId = crypto.randomUUID();
-  reportSendStep('click', requestId);
+  reportSendStep('click', requestId, {bound_session: target.id});
   const finish = async () => {
     pendingUserRequestIds.add(requestId);
     const optimisticMessage = appendMessage('user', '/compact', null, new Date().toISOString(), null, requestId);

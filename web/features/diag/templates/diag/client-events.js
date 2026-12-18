@@ -1,6 +1,7 @@
 // Client timing telemetry covers every kind: a session switch, a message send, a socket disconnect
-// episode and the socket's per-subscription catch-ups, a page load, one tab-minute of background
-// traffic. Each kind goes to the server's client-event log as one fire-and-forget POST.
+// episode and the socket's per-subscription catch-ups, a version mismatch, a page load, one tab-minute of background
+// traffic, and a page lifecycle event (visibility change, freeze, resume, back/forward restore). Each kind goes to the
+// server's client-event log as one fire-and-forget POST.
 // Fire-and-forget by design: never awaited, failures logged, so the telemetry channel never delays a request the user
 // waits on.
 (function() {
@@ -23,11 +24,13 @@
   // switch whose bootstrap entry predates the phase lookup window.
   // The bootstrap entry must have started inside the switch's window, which opens at its
   // started phase: an earlier switch's fetch of the same session is not this switch's bootstrap.
+  // Each switch record names its tab and the session the page is bound to when the phase lands.
   let switchWindowStart = 0;
 
   document.addEventListener('charliebot:session-switch-phase', (event) => {
     if (event.detail.phase === 'started') switchWindowStart = performance.now();
-    postClientEvent('switch', Object.assign({}, event.detail, bootstrapResourceTiming(event.detail.to_session)));
+    postClientEvent('switch', Object.assign({}, event.detail, bootstrapResourceTiming(event.detail.to_session),
+        {tab_id: pageTabId(), bound_session: SESSION_ID}));
   });
 
   function bootstrapResourceTiming(sessionId) {
@@ -53,6 +56,8 @@
   // echo time null. A page that hides first posts its pending sends at the
   // hide — visibilitychange hidden is not a cutoff, because a hidden tab's
   // socket still delivers echoes.
+  // A send record names its tab and the session the send bound at the click. Its POST start is the
+  // start of the attempt whose response it reports: a retried send keeps its last attempt's start.
   const SEND_TIMING_TTL_MS = 120000;
   const sendTimings = new Map();
 
@@ -62,7 +67,12 @@
       // A send whose POST returned is owned by its cutoff timer, however late it returned.
       if (!timing.cutoff && now - timing.click > SEND_TIMING_TTL_MS) sendTimings.delete(requestId);
     }
-    sendTimings.set(event.detail.request_id, {click: now, retries: 0});
+    sendTimings.set(event.detail.request_id, {click: now, retries: 0, bound_session: event.detail.bound_session});
+  });
+
+  document.addEventListener('charliebot:client-send-post', (event) => {
+    const timing = sendTimings.get(event.detail.request_id);
+    if (timing) timing.post = Date.now();
   });
 
   document.addEventListener('charliebot:client-send-retry', (event) => {
@@ -95,6 +105,10 @@
     if (timing.cutoff) clearTimeout(timing.cutoff);
     postClientEvent('send', {
       request_id: requestId,
+      tab_id: pageTabId(),
+      bound_session: timing.bound_session,
+      // Null only for a send whose POST start the page never announced.
+      click_to_post_start_ms: timing.post === undefined ? null : timing.post - timing.click,
       click_to_response_ms: timing.response - timing.click,
       click_to_echo_ms: timing.echo ? timing.echo - timing.click : null,
       retries: timing.retries,
@@ -140,6 +154,8 @@
     socketEpisode = {
       close_at: new Date().toISOString(),
       close_code: event.detail.code == null ? null : event.detail.code,
+      // The session the page was bound to when the connection dropped.
+      bound_session: SESSION_ID,
       visible_throughout: !document.hidden,
       // The page's first answer after the close: a successful request, or the socket's own open.
       first_answer_ms: null,
@@ -169,6 +185,8 @@
     const detail = event.detail;
     const receivedMs = Date.now();
     postClientEvent('socket', {
+      tab_id: pageTabId(),
+      bound_session: SESSION_ID,
       disconnect_at: null,
       close_code: null,
       reconnect_at: null,
@@ -200,6 +218,8 @@
 
   function postSocket(episode) {
     postClientEvent('socket', {
+      tab_id: pageTabId(),
+      bound_session: episode.bound_session,
       disconnect_at: episode.close_at,
       close_code: episode.close_code,
       reconnect_at: episode.reconnect_at,
@@ -228,6 +248,35 @@
     if (mismatchReports.has(key)) return;
     mismatchReports.add(key);
     postClientEvent('version_mismatch', report);
+  });
+
+  // --- page lifecycle -------------------------------------------------------------
+  // Each visibility change, Page Lifecycle freeze and resume, and back/forward cache restore (a pageshow with
+  // persisted set) posts one record naming the tab, the session the page is bound to and the page's build. A page
+  // sends at most one record per lifecycle event in each LIFECYCLE_MIN_GAP_MS: a repeat inside the gap is dropped,
+  // and the next event of that kind after the gap posts. Each event keeps its own gap, so a visible change is never
+  // held back by a hidden one.
+  const LIFECYCLE_MIN_GAP_MS = 10000;
+  const lifecycleSentAt = new Map();
+
+  function postLifecycle(event) {
+    const now = Date.now();
+    const last = lifecycleSentAt.get(event);
+    if (last !== undefined && now - last < LIFECYCLE_MIN_GAP_MS) return;
+    lifecycleSentAt.set(event, now);
+    postClientEvent('page_lifecycle', {
+      event,
+      tab_id: pageTabId(),
+      bound_session: SESSION_ID,
+      page_version: PAGE_ASSET_VERSION,
+    });
+  }
+
+  document.addEventListener('visibilitychange', () => postLifecycle(document.hidden ? 'hidden' : 'visible'));
+  document.addEventListener('freeze', () => postLifecycle('freeze'));
+  document.addEventListener('resume', () => postLifecycle('resume'));
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) postLifecycle('bfcache_restore');
   });
 
   // --- page loads --------------------------------------------------------------

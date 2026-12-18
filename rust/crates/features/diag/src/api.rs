@@ -2,16 +2,16 @@
 //! logged as a single `diag_client` line carrying the event's `kind`, its fields and the browser's
 //! `forwarded_for`. No session or state is consulted. The route answers `{"ok": true}`.
 //!
-//! The six kinds and their fields are the client's telemetry contract. `switch` carries the switch
+//! The seven kinds and their fields are the client's telemetry contract. `switch` carries the switch
 //! phases plus the bootstrap's Resource Timing, and a `render_error` phase also carries the error's
 //! stack. `send` carries one message send's click-to-response and click-to-echo waits. `socket`
 //! carries a disconnect episode and one record per subscription's catch-up. `page_load` carries the
 //! document's Navigation Timing with the open case, the first chat render and catch-up, and the
 //! page's render-blocking and same-origin resource timings. `traffic` carries one tab's per-minute
 //! received bytes by endpoint. `version_mismatch` carries the versions of a page and its peer that
-//! disagree.
+//! disagree. `page_lifecycle` carries one visibility change, freeze, resume or back/forward restore
+//! of a page, with its tab, its bound session and its build.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::Router;
@@ -29,17 +29,11 @@ use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::client_event_common::{EventKind, LogValue, MAX_TIMESTAMP_CHARS};
+use crate::client_event_common::{EventKind, MAX_TIMESTAMP_CHARS};
 use crate::context_fields::CLIENT_EVENT_LOG_MESSAGE;
+use crate::interaction_events::{self, SendBody, SocketBody, SwitchBody};
+use crate::lifecycle_events::{self, PageLifecycleBody};
 use crate::reload_events::{self, PageLoadBody, VersionMismatchBody};
-
-/// The point logs at most this many code points of a switch's `error`, truncated to the first
-/// `MAX_ERROR_CHARS`.
-pub const MAX_ERROR_CHARS: usize = 300;
-
-/// The largest `stack` a switch carries: the first 2,000 code points of a render error's stack.
-/// The check counts code points, as `MAX_ERROR_CHARS` does.
-pub const MAX_STACK_CHARS: usize = 2000;
 
 /// The largest endpoint path one traffic row carries. The client folds the ids out of the path.
 const MAX_ENDPOINT_CHARS: usize = 200;
@@ -48,13 +42,8 @@ const MAX_ENDPOINT_CHARS: usize = 200;
 /// many, the heaviest first.
 const MAX_TRAFFIC_ENDPOINTS: usize = 40;
 
-/// The switch phases the client reports. `first_for_you_row` is reported once per switch that mounts a For-you view,
-/// when that view paints its first row (plan 5 of the For-you line; the client's `reportForYouFirstRow`).
-const PHASES: &[&str] =
-  &["started", "completed", "superseded", "failed", "render_error", "first_for_you_row"];
 const VISIBILITY_STATES: &[&str] = &["visible", "hidden", "prerender"];
 
-choices!(SwitchPhase = PHASES);
 choices!(VisibilityState = VISIBILITY_STATES);
 
 /// One client event: the struct of its `kind`, read by [`read_event`]. A key that the struct does not declare refuses
@@ -66,84 +55,7 @@ pub(crate) enum ClientEventBody {
   PageLoad(PageLoadBody),
   Traffic(TrafficBody),
   VersionMismatch(VersionMismatchBody),
-}
-
-/// The switch body: the fields the switch telemetry reports today, plus the bootstrap's Resource
-/// Timing. A cache-hit switch or the `started` phase has no Resource Timing entry and sends nulls.
-/// The two generations are unsigned, so a negative one is refused.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SwitchBody {
-  #[serde(deserialize_with = "SwitchPhase::text")]
-  phase: String,
-  from_session: Option<String>,
-  to_session: String,
-  generation: u64,
-  winner_generation: Option<u64>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  elapsed_ms: Option<i64>,
-  error: Option<String>,
-  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_STACK_CHARS, _>")]
-  stack: Option<String>,
-  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
-  client_ts: String,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  request_start: Option<i64>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  response_start: Option<i64>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  response_end: Option<i64>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  transfer_size: Option<i64>,
-}
-
-/// The send body: one message send, from the click through the POST's response to the socket echo.
-/// A refused POST gets no echo and sends a null `click_to_echo_ms`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SendBody {
-  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
-  request_id: String,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  click_to_response_ms: Option<i64>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  click_to_echo_ms: Option<i64>,
-  #[serde(deserialize_with = "extract::at_least::<0, _>")]
-  retries: i64,
-  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
-  client_ts: String,
-}
-
-/// The socket body, in two flavors. A disconnect episode runs from the disconnect through the
-/// reconnect to the replay's `catchup_complete`. An episode the page leaves before its replay
-/// finished sends nulls for the reconnect and catch-up fields. A subscription record reports one
-/// replay's completion — the subscription number, the session it served and its bytes — and sends
-/// nulls for the disconnect fields. The close's kind is its `close_code`: a switch keeps the socket
-/// and rides a subscribe frame instead of closing it. `return_at` is the device time the page came
-/// back, and null when the replay finished while the page was still hidden.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SocketBody {
-  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
-  disconnect_at: Option<String>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  close_code: Option<i64>,
-  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
-  reconnect_at: Option<String>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  reconnect_count: Option<i64>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  subscription: Option<i64>,
-  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
-  session_id: Option<String>,
-  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
-  catchup_at: Option<String>,
-  #[serde(default, deserialize_with = "extract::at_least_or_null::<0, _>")]
-  catchup_bytes: Option<i64>,
-  #[serde(default, deserialize_with = "extract::max_chars_or_null::<MAX_TIMESTAMP_CHARS, _>")]
-  return_at: Option<String>,
-  #[serde(deserialize_with = "extract::max_chars::<MAX_TIMESTAMP_CHARS, _>")]
-  client_ts: String,
+  PageLifecycle(PageLifecycleBody),
 }
 
 /// One traffic row: one endpoint's received bytes and request count over the event's window.
@@ -226,6 +138,7 @@ async fn read_event(headers: &HeaderMap, body: Body) -> Result<ClientEventBody, 
     EventKind::VersionMismatch => {
       ClientEventBody::VersionMismatch(ValidatedJson::from_json(json)?.0)
     }
+    EventKind::PageLifecycle => ClientEventBody::PageLifecycle(ValidatedJson::from_json(json)?.0),
   })
 }
 
@@ -233,70 +146,15 @@ impl ClientEventBody {
   /// The one `diag_client` line of the event's kind, its fields in declaration order and the browser's address last.
   fn log(&self, forwarded_for: &str) {
     match self {
-      Self::Switch(body) => log_switch(body, forwarded_for),
-      Self::Send(body) => log_send(body, forwarded_for),
-      Self::Socket(body) => log_socket(body, forwarded_for),
+      Self::Switch(body) => interaction_events::log_switch(body, forwarded_for),
+      Self::Send(body) => interaction_events::log_send(body, forwarded_for),
+      Self::Socket(body) => interaction_events::log_socket(body, forwarded_for),
       Self::PageLoad(body) => reload_events::log_page_load(body, forwarded_for),
       Self::Traffic(body) => log_traffic(body, forwarded_for),
       Self::VersionMismatch(body) => reload_events::log_version_mismatch(body, forwarded_for),
+      Self::PageLifecycle(body) => lifecycle_events::log_page_lifecycle(body, forwarded_for),
     }
   }
-}
-
-fn log_switch(body: &SwitchBody, forwarded_for: &str) {
-  let error = cut_error(body.error.as_deref());
-  // A stack's line breaks would split the event across log lines: each one logs as the two
-  // characters `\n` or `\r`.
-  let stack = body.stack.as_deref().map(|stack| stack.replace('\r', "\\r").replace('\n', "\\n"));
-  tracing::info!(
-    kind = EventKind::Switch.as_str(),
-    phase = %body.phase,
-    from_session = %LogValue::of(body.from_session.as_deref()),
-    to_session = %body.to_session,
-    generation = %body.generation,
-    winner_generation = %LogValue::of_int(body.winner_generation),
-    elapsed_ms = %LogValue::of_int(body.elapsed_ms),
-    error = %LogValue::of(error.as_deref()),
-    stack = %LogValue::of(stack.as_deref()),
-    client_ts = %body.client_ts,
-    request_start = %LogValue::of_int(body.request_start),
-    response_start = %LogValue::of_int(body.response_start),
-    response_end = %LogValue::of_int(body.response_end),
-    transfer_size = %LogValue::of_int(body.transfer_size),
-    forwarded_for = %forwarded_for,
-    message = CLIENT_EVENT_LOG_MESSAGE
-  );
-}
-
-fn log_send(body: &SendBody, forwarded_for: &str) {
-  tracing::info!(
-    kind = EventKind::Send.as_str(),
-    request_id = %body.request_id,
-    click_to_response_ms = %LogValue::of_int(body.click_to_response_ms),
-    click_to_echo_ms = %LogValue::of_int(body.click_to_echo_ms),
-    retries = %body.retries,
-    client_ts = %body.client_ts,
-    forwarded_for = %forwarded_for,
-    message = CLIENT_EVENT_LOG_MESSAGE
-  );
-}
-
-fn log_socket(body: &SocketBody, forwarded_for: &str) {
-  tracing::info!(
-    kind = EventKind::Socket.as_str(),
-    disconnect_at = %LogValue::of(body.disconnect_at.as_deref()),
-    close_code = %LogValue::of_int(body.close_code),
-    reconnect_at = %LogValue::of(body.reconnect_at.as_deref()),
-    reconnect_count = %LogValue::of_int(body.reconnect_count),
-    subscription = %LogValue::of_int(body.subscription),
-    session_id = %LogValue::of(body.session_id.as_deref()),
-    catchup_at = %LogValue::of(body.catchup_at.as_deref()),
-    catchup_bytes = %LogValue::of_int(body.catchup_bytes),
-    return_at = %LogValue::of(body.return_at.as_deref()),
-    client_ts = %body.client_ts,
-    forwarded_for = %forwarded_for,
-    message = CLIENT_EVENT_LOG_MESSAGE
-  );
 }
 
 fn log_traffic(body: &TrafficBody, forwarded_for: &str) {
@@ -312,15 +170,6 @@ fn log_traffic(body: &TrafficBody, forwarded_for: &str) {
   );
 }
 
-/// `error` cut to its first `MAX_ERROR_CHARS` code points. The check borrows the validated string and inspects
-/// only the first character past the limit before allocating the retained prefix.
-pub fn cut_error<'a>(error: Option<&'a str>) -> Option<Cow<'a, str>> {
-  error.map(|error| match error.char_indices().nth(MAX_ERROR_CHARS) {
-    Some((end, _)) => Cow::Owned(error[..end].to_owned()),
-    None => Cow::Borrowed(error),
-  })
-}
-
 #[cfg(test)]
 mod tests {
   use std::fmt;
@@ -334,6 +183,7 @@ mod tests {
   use tracing::field::{Field as TracingField, Visit};
 
   use super::*;
+  use crate::interaction_events::{MAX_ERROR_CHARS, MAX_STACK_CHARS, cut_error};
 
   /// The base body of each kind, every field set.
   fn base_body(kind: EventKind) -> Value {
@@ -352,12 +202,17 @@ mod tests {
         "response_start": 400,
         "response_end": 1500,
         "transfer_size": 26592,
+        "tab_id": "tab-test-1",
+        "bound_session": "session-b",
       }),
       EventKind::Send => json!({
         "kind": kind.as_str(),
         "request_id": "0f0e1d2c-3b4a-5968-7789-aabbccddeeff",
         "click_to_response_ms": 300,
         "click_to_echo_ms": 620,
+        "tab_id": "tab-test-1",
+        "bound_session": "session-a",
+        "click_to_post_start_ms": 40,
         "retries": 1,
         "client_ts": "2026-02-13T10:00:00Z",
       }),
@@ -370,6 +225,8 @@ mod tests {
         "catchup_at": "2026-02-13T09:59:03Z",
         "catchup_bytes": 80860,
         "return_at": "2026-02-13T09:59:02Z",
+        "tab_id": "tab-test-1",
+        "bound_session": "session-a",
         "client_ts": "2026-02-13T09:59:03Z",
       }),
       EventKind::PageLoad => json!({
@@ -425,6 +282,14 @@ mod tests {
         "visibility_state": "visible",
         "client_ts": "2026-02-13T10:00:00Z",
       }),
+      EventKind::PageLifecycle => json!({
+        "kind": kind.as_str(),
+        "event": "freeze",
+        "tab_id": "tab-test-1",
+        "bound_session": "session-a",
+        "page_version": "v1",
+        "client_ts": "2026-02-13T10:00:00Z",
+      }),
     }
   }
 
@@ -437,6 +302,7 @@ mod tests {
       ClientEventBody::PageLoad(_) => EventKind::PageLoad,
       ClientEventBody::Traffic(_) => EventKind::Traffic,
       ClientEventBody::VersionMismatch(_) => EventKind::VersionMismatch,
+      ClientEventBody::PageLifecycle(_) => EventKind::PageLifecycle,
     }
   }
 
@@ -498,9 +364,56 @@ mod tests {
       EventKind::PageLoad,
       EventKind::Traffic,
       EventKind::VersionMismatch,
+      EventKind::PageLifecycle,
     ] {
       assert_eq!(kind_of(&accepted(base_body(kind)).await), kind);
     }
+  }
+
+  #[tokio::test]
+  async fn a_page_lifecycle_event_outside_its_five_values_is_refused() {
+    let mut body = base_body(EventKind::PageLifecycle);
+    body["event"] = json!("unload");
+    assert_refused(body, "value_error", json!(["body", "event"])).await;
+  }
+
+  #[tokio::test]
+  async fn a_page_lifecycle_forbids_an_extra_key() {
+    let mut body = base_body(EventKind::PageLifecycle);
+    body["phase"] = json!("completed");
+    assert_refused(body, "extra_forbidden", json!(["body", "phase"])).await;
+  }
+
+  #[tokio::test]
+  async fn a_page_lifecycle_without_a_session_validates_with_a_null_bound_session() {
+    let mut body = base_body(EventKind::PageLifecycle);
+    body["bound_session"] = json!(null);
+    accepted(body).await;
+    let mut body = base_body(EventKind::PageLifecycle);
+    body.as_object_mut().unwrap().remove("bound_session");
+    accepted(body).await;
+  }
+
+  #[tokio::test]
+  async fn a_page_lifecycle_event_logs_its_event_tab_session_and_build() {
+    let event = logged_event(base_body(EventKind::PageLifecycle)).await;
+    assert_eq!(field(&event, "kind"), "page_lifecycle");
+    assert_eq!(field(&event, "lifecycle"), "freeze");
+    assert_eq!(field(&event, "tab_id"), "tab-test-1");
+    assert_eq!(field(&event, "bound_session"), "session-a");
+    assert_eq!(field(&event, "page_version"), "v1");
+    assert_eq!(field(&event, "client_ts"), "2026-02-13T10:00:00Z");
+    assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
+  }
+
+  #[tokio::test]
+  async fn a_page_lifecycle_event_on_a_page_with_no_session_logs_a_null_session() {
+    let mut body = base_body(EventKind::PageLifecycle);
+    body["bound_session"] = json!(null);
+    body["event"] = json!("bfcache_restore");
+    let event = logged_event(body).await;
+    assert_eq!(field(&event, "lifecycle"), "bfcache_restore");
+    assert_eq!(field(&event, "bound_session"), "null");
   }
 
   #[tokio::test]
@@ -571,6 +484,8 @@ mod tests {
         "response_start",
         "response_end",
         "transfer_size",
+        "tab_id",
+        "bound_session",
         "forwarded_for",
         "message",
       ]
@@ -787,6 +702,8 @@ mod tests {
     assert_eq!(field(&event, "response_start"), "400");
     assert_eq!(field(&event, "response_end"), "1500");
     assert_eq!(field(&event, "transfer_size"), "26592");
+    assert_eq!(field(&event, "tab_id"), "tab-test-1");
+    assert_eq!(field(&event, "bound_session"), "session-b");
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }
 
@@ -795,11 +712,30 @@ mod tests {
     let event = logged_event(base_body(EventKind::Send)).await;
     assert_eq!(field(&event, "kind"), EventKind::Send.as_str());
     assert_eq!(field(&event, "request_id"), "0f0e1d2c-3b4a-5968-7789-aabbccddeeff");
+    assert_eq!(field(&event, "tab_id"), "tab-test-1");
+    assert_eq!(field(&event, "bound_session"), "session-a");
+    assert_eq!(field(&event, "click_to_post_start_ms"), "40");
     assert_eq!(field(&event, "click_to_response_ms"), "300");
     assert_eq!(field(&event, "click_to_echo_ms"), "620");
     assert_eq!(field(&event, "retries"), "1");
     assert_eq!(field(&event, "client_ts"), "2026-02-13T10:00:00Z");
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
+  }
+
+  // A page built before the tab fields sends none of them: its record still validates and logs
+  // them null.
+  #[tokio::test]
+  async fn a_send_from_a_page_built_before_the_tab_fields_logs_them_null() {
+    let mut body = base_body(EventKind::Send);
+    let fields = body.as_object_mut().unwrap();
+    fields.remove("tab_id");
+    fields.remove("bound_session");
+    fields.remove("click_to_post_start_ms");
+    let event = logged_event(body).await;
+    assert_eq!(field(&event, "tab_id"), "null");
+    assert_eq!(field(&event, "bound_session"), "null");
+    assert_eq!(field(&event, "click_to_post_start_ms"), "null");
+    assert_eq!(field(&event, "click_to_response_ms"), "300");
   }
 
   #[tokio::test]
@@ -815,6 +751,8 @@ mod tests {
     assert_eq!(field(&event, "session_id"), "null");
     assert_eq!(field(&event, "catchup_at"), "2026-02-13T09:59:03Z");
     assert_eq!(field(&event, "catchup_bytes"), "80860");
+    assert_eq!(field(&event, "tab_id"), "tab-test-1");
+    assert_eq!(field(&event, "bound_session"), "session-a");
     assert_eq!(field(&event, "client_ts"), "2026-02-13T09:59:03Z");
     assert_eq!(field(&event, "forwarded_for"), "100.64.0.8");
   }

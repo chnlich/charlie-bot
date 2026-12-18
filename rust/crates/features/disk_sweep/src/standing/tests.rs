@@ -1137,7 +1137,14 @@ fn context<'a>(
   proc_root: &'a Path,
   deadline: &'a Deadline,
 ) -> ApplyContext<'a> {
-  ApplyContext { now: fixed_now(), protected, proc_root, deadline, session_remove: None }
+  ApplyContext {
+    now: fixed_now(),
+    protected,
+    proc_root,
+    deadline,
+    home: Path::new(""),
+    session_remove: None,
+  }
 }
 
 /// A process that holds `path` open, as its file descriptor 3, in a fake process table at `proc_root`.
@@ -2312,7 +2319,7 @@ const OPEN_CLAUDE_ID: &str = "cccccccc-1111-2222-3333-444444444444";
 const EDGE_CLAUDE_ID: &str = "dddddddd-0000-4444-8888-cccccccccccc";
 
 /// A removal hook as the session path removal hook performs it: a tree whole, anything else as one entry.
-fn remove_session_path(path: &Path) -> anyhow::Result<()> {
+fn remove_session_path(_home: &Path, path: &Path) -> anyhow::Result<()> {
   if fs::symlink_metadata(path)?.is_dir() {
     fs::remove_dir_all(path)?;
   } else {
@@ -2322,7 +2329,7 @@ fn remove_session_path(path: &Path) -> anyhow::Result<()> {
 }
 
 /// A removal hook that refuses every path, so a delete through it leaves each path in place.
-fn refuse_session_path(path: &Path) -> anyhow::Result<()> {
+fn refuse_session_path(_home: &Path, path: &Path) -> anyhow::Result<()> {
   anyhow::bail!("refused {}", path.display())
 }
 
@@ -2445,6 +2452,7 @@ fn test_a_run_file_a_process_holds_is_kept_and_the_rest_leave_through_the_hook()
 
   hold_open(&proc_root, "4242", &run.join("output.log"));
   let context = ApplyContext {
+    home: &home,
     session_remove: Some(remove_session_path),
     ..context(&[], &proc_root, &deadline)
   };
@@ -2475,6 +2483,7 @@ fn test_a_run_file_leaves_only_through_the_session_removal_hook() {
     select(&section(json!({"run_files": {}})), inputs_with_session_remove(&home)).unwrap();
 
   let context = ApplyContext {
+    home: &home,
     session_remove: Some(refuse_session_path),
     ..context(&[], &proc_root, &deadline)
   };

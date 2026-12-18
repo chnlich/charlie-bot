@@ -98,8 +98,8 @@ impl ClassName {
     }
   }
 
-  /// Whether the class deletes through the session-path remover, which no package registers until the session runtime
-  /// does. The selection refuses such a class while the remover is absent. Only `run_files` deletes session storage.
+  /// Whether the class deletes through the session-path remover, which the server's registration list registers. The
+  /// selection refuses such a class while the remover is absent. Only `run_files` deletes session storage.
   pub fn uses_session_remover(self) -> bool {
     matches!(self, Self::RunFiles)
   }

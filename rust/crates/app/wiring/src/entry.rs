@@ -81,7 +81,11 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "features.taste", charliebot_taste::register)?;
   package(hooks_ref, "features.terminal", charliebot_terminal::register)?;
   package(hooks_ref, "features.trace", charliebot_trace::register)?;
-  package(hooks_ref, "features.usage", charliebot_usage_page::register)?;
+  package(hooks_ref, "features.usage", |hooks| {
+    charliebot_usage_page::register(hooks)?;
+    // The removal the disk sweep's `run_files` class performs. The usage package owns the capture it checks first.
+    hooks.session_path_removal(charliebot_usage_page::run_files::remove_session_path)
+  })?;
   package(hooks_ref, "features.voice", charliebot_voice::register)?;
   package(hooks_ref, "features.talk", charliebot_talk_page::register)?;
   package(hooks_ref, "features.web_search", charliebot_web_search::register)?;
@@ -163,6 +167,8 @@ mod tests {
   use std::fs;
 
   use super::*;
+  use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
+  use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
 
   /// The boot seeding writes the store's commit gate on a fresh home. The gate names the `charliebot` beside the
   /// running executable, which is the release's own binary on a server.
@@ -186,5 +192,39 @@ mod tests {
     let wired = register_all().expect("the listed packages register");
     let steps = wired.hooks.pre_recovery_step_names();
     assert!(steps.contains(&"session_cgroups"), "pre-recovery steps: {steps:?}");
+  }
+
+  /// The sweep the server's `disk_sweep` handler builds, over a config that enables `run_files`, passes the hook check:
+  /// the registrations carry the session-path remover, so the selection runs instead of refusing before any scan.
+  #[test]
+  fn the_wired_server_sweep_selects_run_files_past_the_hook_check() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+      home.path().join("config.yaml"),
+      "disk_sweep:\n  run_deadline_seconds: 300\n  protected: []\n  classes:\n    run_files: {}\n",
+    )
+    .unwrap();
+    fs::create_dir(home.path().join("sessions")).unwrap();
+    let wired = register_all().expect("the listed packages register");
+    let cfg = wired.hooks.load_config(home.path()).expect("the config loads");
+    let roots = SweepRoots::from_config(&cfg);
+    let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
+    let remove_worktree = wired.hooks.worktree_remover().unwrap();
+    let session_remove = wired.hooks.session_path_remover();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let result = runtime.block_on(run_sweep(
+      roots,
+      SweepMode::List,
+      chrono::Utc::now(),
+      deadline,
+      remove_worktree,
+      session_remove,
+    ));
+    // The hook check runs before any path is scanned. A later failure, such as a dangling unit link under the host's
+    // `/etc/systemd`, is the guard's own record check and is not the hook check this test pins.
+    match result {
+      Ok(report) => assert_eq!(report.stopped, None),
+      Err(error) => assert!(!format!("{error:#}").contains("not registered"), "{error:#}"),
+    }
   }
 }

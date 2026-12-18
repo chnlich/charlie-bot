@@ -80,6 +80,7 @@ pub fn apply_for_release(
       protected: &protected,
       proc_root: request.proc_root,
       deadline: &deadline,
+      home: &request.home,
       session_remove: None,
     },
   ))

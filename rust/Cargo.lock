@@ -1627,6 +1627,7 @@ dependencies = [
  "charliebot-voice",
  "charliebot-web-reply",
  "charliebot-web-search",
+ "chrono",
  "flate2",
  "serde_json",
  "tempfile",

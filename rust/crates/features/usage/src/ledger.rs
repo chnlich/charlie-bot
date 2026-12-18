@@ -299,6 +299,19 @@ impl UsageLedger {
     rows.collect::<rusqlite::Result<BTreeMap<_, _>>>().map_err(Into::into)
   }
 
+  /// The signature the capture recorded for `path` on `host`, or `None` when no capture has recorded the file.
+  pub fn captured_sig(&self, host: &str, path: &str) -> anyhow::Result<Option<String>> {
+    self
+      .conn
+      .query_row(
+        "SELECT sig FROM captured_files WHERE host = ? AND path = ?",
+        params![host, path],
+        |row| row.get(0),
+      )
+      .optional()
+      .map_err(Into::into)
+  }
+
   pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<HashSet<String>> {
     let mut statement =
       self.conn.prepare("SELECT origin FROM usage WHERE host = ? AND record_id LIKE 'run:%'")?;

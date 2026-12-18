@@ -500,7 +500,7 @@ impl RuntimeHooks {
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no worktree remover"))
   }
 
-  /// The registration of the session-path remover (`runtime.sessions`, once it exists).
+  /// The registration of the session-path remover (the usage package, through the server's registration list).
   pub fn session_path_removal(&mut self, remove: SessionPathRemovalFn) -> Result<(), HookError> {
     self.session_path_removals.insert_single("session_path_removal", remove)
   }

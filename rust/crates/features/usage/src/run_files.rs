@@ -1,23 +1,66 @@
-//! Deletes an ended run's files once the run's usage is captured. The run's metadata and its kept conclusion stay, so the
-//! run's record and conclusion remain readable after its events log, prompt snapshot and raw log are gone.
+//! Removes one entry of an ended run's directory for the disk sweep's `run_files` class, once the run's usage is captured.
+//! The run's metadata and its kept conclusion stay, so the run's record and conclusion remain readable after its events
+//! log, prompt snapshot and raw log are gone.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 use charliebot_services::usage::file_signature;
+use charliebot_store::layout;
 use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_logs::{self, RAW_LOG_NAME};
 use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
 
-use crate::ledger::UsageLedger;
+use crate::capture::host_name;
+use crate::ledger::{UsageLedger, default_ledger_path};
 
-/// Delete every entry of the ended run in `run_dir` except its metadata and its kept conclusion, and return how many
-/// entries it removed. Refuses a run that has not ended, a run that keeps no conclusion file (its conclusion would be
-/// lost with the events log), and a run whose raw log the ledger has not captured in its current state for `host`: the
-/// capture is what reads the usage out of that log.
-pub fn delete_run_files(ledger: &UsageLedger, host: &str, run_dir: &Path) -> anyhow::Result<usize> {
+/// The run entries the removal never takes: the record the guards read, and the conclusion that stays after the files go.
+const KEPT_RUN_ENTRY_NAMES: [&str; 2] = [RUN_METADATA_NAME, CONCLUSION_FILE_NAME];
+
+/// Removes `path`, one entry of an ended run's directory under the profile home `home`, and returns nothing on success.
+/// This is the session path removal hook the server registers. The run must have ended, keep its conclusion, and, when
+/// it has a raw log, have that log's usage captured for this host: the capture is what reads the usage out of the log.
+/// The path stays and the error names why when a guard fails.
+pub fn remove_session_path(home: &Path, path: &Path) -> anyhow::Result<()> {
+  let run_dir = run_dir_of(home, path)?;
+  let ledger = UsageLedger::open_read_only(default_ledger_path(home))?;
+  remove_run_entry(&ledger, &host_name()?, run_dir, path)
+}
+
+/// The run directory that holds `path`. `path` must be an entry of `<sessions>/<session>/data/runs/<run>`, where
+/// `<sessions>` is the sessions directory of `home`, resolved the way the disk sweep resolves its candidates.
+fn run_dir_of<'a>(home: &Path, path: &'a Path) -> anyhow::Result<&'a Path> {
+  let sessions = paths::realpath(&sessions_dir_in(home));
+  let run_dir = path.parent().with_context(|| format!("{} is not inside a run", path.display()))?;
+  let runs_dir =
+    run_dir.parent().with_context(|| format!("{} is not inside a run", path.display()))?;
+  let session_dir = runs_dir
+    .parent()
+    .and_then(Path::parent)
+    .with_context(|| format!("{} is not inside a run", path.display()))?;
+  if session_dir.parent() != Some(sessions.as_path())
+    || layout::runs_dir(session_dir).as_path() != runs_dir
+  {
+    bail!("{} is not an entry of a run under {}", path.display(), sessions.display());
+  }
+  Ok(run_dir)
+}
+
+/// Removes `path`, an entry of the ended run in `run_dir`, once the guards pass for `host`. A file or a directory tree
+/// is removed as one entry; a symbolic link is removed as a link.
+fn remove_run_entry(
+  ledger: &UsageLedger,
+  host: &str,
+  run_dir: &Path,
+  path: &Path,
+) -> anyhow::Result<()> {
+  let name = path.file_name().and_then(|name| name.to_str());
+  if name.is_some_and(|name| KEPT_RUN_ENTRY_NAMES.contains(&name)) {
+    bail!("{} is a kept run file, so it stays", path.display());
+  }
   let record = read_run_record_file(&run_dir.join(RUN_METADATA_NAME))
     .with_context(|| format!("reading the record of run {}", run_dir.display()))?;
   if record.ended_at.is_none() {
@@ -26,33 +69,39 @@ pub fn delete_run_files(ledger: &UsageLedger, host: &str, run_dir: &Path) -> any
   if !run_dir.join(CONCLUSION_FILE_NAME).is_file() {
     bail!("the conclusion of run {} is not kept, so its files stay", record.id);
   }
-  let plain_raw_log = run_dir.join(RAW_LOG_NAME);
-  if let Some(metadata) = run_logs::stored_metadata(&plain_raw_log)? {
-    let key = paths::utf8(&plain_raw_log)
-      .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", plain_raw_log.display()))?;
-    let stat = file_signature(&metadata);
-    let captured = ledger.captured_sigs(host)?;
-    let state = captured.get(key);
-    if state != Some(&stat) && state != Some(&format!("p2:{stat}")) {
-      bail!("the usage of run {} is not captured, so its files stay", record.id);
-    }
+  check_usage_captured(ledger, host, run_dir, &record.id)?;
+  let metadata =
+    fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+  if metadata.is_dir() {
+    fs::remove_dir_all(path).with_context(|| format!("deleting {}", path.display()))
+  } else {
+    fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))
   }
-  let mut removed = 0;
-  for entry in fs::read_dir(run_dir).with_context(|| format!("reading {}", run_dir.display()))? {
-    let entry = entry.with_context(|| format!("reading {}", run_dir.display()))?;
-    let name = entry.file_name();
-    if name == RUN_METADATA_NAME || name == CONCLUSION_FILE_NAME {
-      continue;
-    }
-    let path = entry.path();
-    if entry.file_type()?.is_dir() {
-      fs::remove_dir_all(&path).with_context(|| format!("deleting {}", path.display()))?;
-    } else {
-      fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
-    }
-    removed += 1;
+}
+
+/// Refuses a run whose raw log the ledger has not captured in its current state for `host`. A run with no raw log has no
+/// usage to capture.
+fn check_usage_captured(
+  ledger: &UsageLedger,
+  host: &str,
+  run_dir: &Path,
+  run_id: &str,
+) -> anyhow::Result<()> {
+  let plain_raw_log: PathBuf = run_dir.join(RAW_LOG_NAME);
+  let Some(metadata) = run_logs::stored_metadata(&plain_raw_log)? else {
+    return Ok(());
+  };
+  let key = paths::utf8(&plain_raw_log)
+    .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", plain_raw_log.display()))?;
+  let stat = file_signature(&metadata);
+  let state = ledger.captured_sig(host, key)?;
+  let current = state.as_deref();
+  let captured = current == Some(stat.as_str())
+    || current.and_then(|sig| sig.strip_prefix("p2:")) == Some(stat.as_str());
+  if !captured {
+    bail!("the usage of run {} is not captured, so its files stay", run_id);
   }
-  Ok(removed)
+  Ok(())
 }
 
 #[cfg(test)]
@@ -64,8 +113,9 @@ mod tests {
   use charliebot_store::run_logs::RAW_LOG_NAME;
   use charliebot_store::run_records::{RUN_EVENTS_NAME, RUN_METADATA_NAME};
 
-  use super::delete_run_files;
-  use crate::ledger::UsageLedger;
+  use super::{remove_run_entry, remove_session_path};
+  use crate::capture::host_name;
+  use crate::ledger::{UsageLedger, default_ledger_path};
 
   const HOST: &str = "test-host";
 
@@ -84,23 +134,39 @@ mod tests {
     run
   }
 
+  /// Removes each entry of `run` that the disk sweep selects (every entry but the record and the conclusion), and
+  /// returns how many it removed. The first refusal stops the run.
+  fn remove_selected(ledger: &UsageLedger, host: &str, run: &Path) -> anyhow::Result<usize> {
+    let mut removed = 0;
+    for entry in fs::read_dir(run)? {
+      let path = entry?.path();
+      let name = path.file_name().unwrap().to_str().unwrap();
+      if name == RUN_METADATA_NAME || name == CONCLUSION_FILE_NAME {
+        continue;
+      }
+      remove_run_entry(ledger, host, run, &path)?;
+      removed += 1;
+    }
+    Ok(removed)
+  }
+
   #[test]
   fn a_run_whose_raw_log_is_not_captured_keeps_its_files() {
     let root = tempfile::tempdir().unwrap();
     let ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
     let run = ended_run(root.path());
-    assert!(delete_run_files(&ledger, HOST, &run).is_err());
+    assert!(remove_selected(&ledger, HOST, &run).is_err());
     assert!(run.join(RAW_LOG_NAME).is_file());
     assert!(run.join(RUN_EVENTS_NAME).is_file());
   }
 
   /// Record the run's raw log as captured, as the usage capture does once it has read the log.
-  fn capture(ledger: &mut UsageLedger, run: &Path) {
+  fn capture(ledger: &mut UsageLedger, host: &str, run: &Path) {
     let raw_log = run.join(RAW_LOG_NAME);
     let stat = charliebot_services::usage::file_signature(&fs::metadata(&raw_log).unwrap());
     ledger
       .record_stored_file(
-        HOST,
+        host,
         raw_log.to_str().unwrap(),
         &format!("p2:{stat}"),
         &[],
@@ -115,8 +181,8 @@ mod tests {
     let mut ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
     let run = ended_run(root.path());
     fs::remove_file(run.join(CONCLUSION_FILE_NAME)).unwrap();
-    capture(&mut ledger, &run);
-    assert!(delete_run_files(&ledger, HOST, &run).is_err());
+    capture(&mut ledger, HOST, &run);
+    assert!(remove_selected(&ledger, HOST, &run).is_err());
     assert!(run.join(RAW_LOG_NAME).is_file());
     assert!(run.join(RUN_EVENTS_NAME).is_file());
   }
@@ -127,8 +193,8 @@ mod tests {
     let mut ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
     let run = ended_run(root.path());
     let raw_log = run.join(RAW_LOG_NAME);
-    capture(&mut ledger, &run);
-    assert_eq!(delete_run_files(&ledger, HOST, &run).unwrap(), 2);
+    capture(&mut ledger, HOST, &run);
+    assert_eq!(remove_selected(&ledger, HOST, &run).unwrap(), 2);
     assert!(!raw_log.exists());
     assert!(!run.join(RUN_EVENTS_NAME).exists());
     assert!(run.join(RUN_METADATA_NAME).is_file());
@@ -142,7 +208,44 @@ mod tests {
     let run = ended_run(root.path());
     fs::write(run.join(RUN_METADATA_NAME), r#"{"id":"run-1","session_id":"s-1","kind":"work"}"#)
       .unwrap();
-    assert!(delete_run_files(&ledger, HOST, &run).is_err());
+    assert!(remove_selected(&ledger, HOST, &run).is_err());
     assert!(run.join(RAW_LOG_NAME).is_file());
+  }
+
+  #[test]
+  fn the_record_and_the_conclusion_are_never_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
+    let run = ended_run(root.path());
+    capture(&mut ledger, HOST, &run);
+    assert!(remove_run_entry(&ledger, HOST, &run, &run.join(RUN_METADATA_NAME)).is_err());
+    assert!(remove_run_entry(&ledger, HOST, &run, &run.join(CONCLUSION_FILE_NAME)).is_err());
+    assert!(run.join(RUN_METADATA_NAME).is_file() && run.join(CONCLUSION_FILE_NAME).is_file());
+  }
+
+  #[test]
+  fn the_hook_removes_a_captured_entry_of_a_run_under_the_home_and_refuses_a_path_outside_it() {
+    let home = tempfile::tempdir().unwrap();
+    let home_path = charliebot_core::paths::realpath(home.path());
+    let run = home_path.join("sessions").join("s-1").join("data").join("runs").join("run-1");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(
+      run.join(RUN_METADATA_NAME),
+      r#"{"id":"run-1","session_id":"s-1","kind":"work","ended_at":"2026-08-01T00:00:00+00:00"}"#,
+    )
+    .unwrap();
+    fs::write(run.join(RAW_LOG_NAME), b"{\"type\":\"usage\"}\n").unwrap();
+    fs::write(run.join(RUN_EVENTS_NAME), b"{}\n").unwrap();
+    fs::write(run.join(CONCLUSION_FILE_NAME), b"Done.").unwrap();
+    let mut ledger = UsageLedger::open(default_ledger_path(&home_path)).unwrap();
+    capture(&mut ledger, &host_name().unwrap(), &run);
+    ledger.close().unwrap();
+
+    remove_session_path(&home_path, &run.join(RUN_EVENTS_NAME)).unwrap();
+    assert!(!run.join(RUN_EVENTS_NAME).exists());
+    let outside = home_path.join("sessions").join("s-1").join("chat.jsonl");
+    fs::write(&outside, b"{}\n").unwrap();
+    assert!(remove_session_path(&home_path, &outside).is_err());
+    assert!(outside.is_file());
   }
 }

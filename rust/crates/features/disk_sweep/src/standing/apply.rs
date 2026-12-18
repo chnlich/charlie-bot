@@ -29,12 +29,13 @@ use crate::process::{self, UnreadableProcesses};
 use crate::realpath_memo::RealpathMemo;
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
-/// process table, the run deadline, and the hook that removes a `run_files` path.
+/// process table, the run deadline, the profile home, and the hook that removes a `run_files` path.
 pub struct ApplyContext<'a> {
   pub now: DateTime<Utc>,
   pub protected: &'a [PathBuf],
   pub proc_root: &'a Path,
   pub deadline: &'a Deadline,
+  pub home: &'a Path,
   pub session_remove: Option<SessionPathRemovalFn>,
 }
 
@@ -144,7 +145,7 @@ fn remove(
     let remove = ctx
       .session_remove
       .context("a session class selected a path with no session path removal hook registered")?;
-    remove(path).and_then(|()| prune_empty_parents(&item.candidate.root, path))
+    remove(ctx.home, path).and_then(|()| prune_empty_parents(&item.candidate.root, path))
   } else {
     delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path))
   };

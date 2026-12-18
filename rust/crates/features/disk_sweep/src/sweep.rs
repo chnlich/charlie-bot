@@ -361,6 +361,7 @@ pub async fn run_sweep(
       };
       let proc_root = roots.proc_root.clone();
       let apply_deadline = deadline.clone();
+      let home = roots.charliebot_home.clone();
       let (applied, returned) = on_blocking(move || {
         let applied = standing::apply_with_ledger(
           &selections,
@@ -369,6 +370,7 @@ pub async fn run_sweep(
             protected: &protected,
             proc_root: &proc_root,
             deadline: &apply_deadline,
+            home: &home,
             session_remove,
           },
           &mut ledger,

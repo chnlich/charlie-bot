@@ -77,6 +77,12 @@ fn publish_parsed(args: &PublishArgs, host: &CliHost) -> Result<String, CliExit>
 }
 
 fn publish_parsed_for_session(args: &PublishArgs, host: &CliHost, session_id: Option<&str>) -> Result<String, CliExit> {
+  if charliebot_core::paths::tmpfs_outside(&args.artifact, &[host.cfg.charliebot_home.as_path()]) {
+    return Err(CliExit::usage(format!(
+      "artifact {} is under a tmpfs root outside the profile home",
+      args.artifact.display()
+    )));
+  }
   refuse_unchecked_page(host, &args.artifact, session_id)?;
   let config = parse_config(host.cfg.section::<Value>("publish"))?;
   publish_artifact(&args.artifact, &config, &args.lane_options)

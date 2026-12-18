@@ -5848,6 +5848,107 @@ async fn boot_replay_holds_a_close_while_a_queued_later_manager_turn_waits() -> 
   Ok(())
 }
 
+/// Reopens `session_id` the way the user's reopen records it: an operator restore with the Slack mention's request id.
+async fn reopen_by_user(stack: &Stack, session_id: &str, request_id: &str) -> anyhow::Result<()> {
+  let caller = CallerIdentity::Operator { session_id: None };
+  stack.completion.restore_task(session_id, request_id, "the user reopened the task", &caller).await?;
+  Ok(())
+}
+
+/// Closes a manager at a boot pass through the close request its successful owner run saved, then reopens it by the
+/// user. The reopened manager keeps the request in its raw history.
+async fn close_by_request_then_reopen(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
+  stack.register(manager_turn(session_id, "owner-run", "2026-10-18T10:00:00Z")).await?;
+  save_close_request(stack, session_id, "archive-owner", "owner-run").await?;
+  land_finish_alone(stack, session_id, "owner-run").await?;
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  anyhow::ensure!(stack.store().task_state(session_id)? == "archived", "the saved request closes the task first");
+  reopen_by_user(stack, session_id, "slack-mention:1797562642.337459").await
+}
+
+/// A reopened task keeps no close request from before its reopen: the boot pass that would replay the old request
+/// leaves the task open and appends no close.
+#[tokio::test]
+#[ignore = "integration"]
+async fn boot_keeps_a_reopened_task_open_and_appends_no_close() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("reopened-manager", None, TaskProfile::Manager, None).await?;
+  close_by_request_then_reopen(&stack, &manager.id).await?;
+  let closes = closes_of(&stack, &manager.id)?;
+
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "open");
+  assert_eq!(closes_of(&stack, &manager.id)?, closes, "the boot pass appends no close");
+  Ok(())
+}
+
+/// A reopened task with an open child: the boot pass fails no node, and the task stays open.
+#[tokio::test]
+#[ignore = "integration"]
+async fn boot_keeps_a_reopened_task_with_an_open_child_open() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("reopened-manager", None, TaskProfile::Manager, None).await?;
+  let child = stack.node("reopened-child", Some(&manager.id), TaskProfile::Manager, None).await?;
+  stack.close(&child.id, "child-closed-before-the-request").await?;
+  close_by_request_then_reopen(&stack, &manager.id).await?;
+  reopen_by_user(&stack, &child.id, "slack-mention:1797562642.337460").await?;
+  let closes = closes_of(&stack, &manager.id)?;
+
+  let log = LogCapture::default();
+  let _subscriber = log.install();
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert!(!log.text().contains("task_recovery_node_failed"), "the boot pass fails no node: {}", log.text());
+  assert_eq!(stack.store().task_state(&manager.id)?, "open");
+  assert_eq!(closes_of(&stack, &manager.id)?, closes, "the boot pass appends no close");
+  Ok(())
+}
+
+/// The user's view and a run's end recheck a reopened task's close requests by the same rule: the task stays open.
+#[tokio::test]
+#[ignore = "integration"]
+async fn user_view_and_run_end_keep_a_reopened_task_open() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("reopened-manager", None, TaskProfile::Manager, None).await?;
+  close_by_request_then_reopen(&stack, &manager.id).await?;
+  let closes = closes_of(&stack, &manager.id)?;
+
+  stack.completion.recheck_after_user_view(&manager.id).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "open", "the user's view keeps the task open");
+  stack.completion.recheck_close_requests(&manager.id, "owner-run").await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "open", "a run's end keeps the task open");
+  assert_eq!(closes_of(&stack, &manager.id)?, closes, "neither recheck appends a close");
+  Ok(())
+}
+
+/// A valid close request that an open child blocks leaves the boot pass its later steps: the manager's undelivered close
+/// report reaches its parent. The close completes once the child closes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn blocked_close_leaves_the_boot_pass_its_later_steps() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let root = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let manager = stack.node("blocked-manager", Some(&root.id), TaskProfile::Manager, None).await?;
+  let child = stack.node("open-child", Some(&manager.id), TaskProfile::Manager, None).await?;
+  // The close report the crash window owed the parent. The reopen that seeds it leaves the manager open.
+  seed_pending_report(&stack, &manager.id, &root.id).await?;
+  stack.register(manager_turn(&manager.id, "owner-run", "2026-10-18T10:00:00Z")).await?;
+  save_close_request(&stack, &manager.id, "archive-owner", "owner-run").await?;
+  land_finish_alone(&stack, &manager.id, "owner-run").await?;
+
+  let log = LogCapture::default();
+  let _subscriber = log.install();
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert!(!log.text().contains("task_recovery_node_failed"), "the boot pass fails no node: {}", log.text());
+  assert_eq!(stack.store().task_state(&manager.id)?, "open");
+  assert_eq!(child_reports(&stack, &root.id)?.len(), 1, "the pass delivers the report past the blocked close");
+
+  stack.close(&child.id, "child-closed").await?;
+  recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "archived", "the close completes once the child closes");
+  Ok(())
+}
+
 /// Writes `content` as the boot marker, then runs one boot pass over a closed worker and its open manager. The unreadable
 /// marker reads as absent: both nodes get a full check, one `boot_recovery_marker_unreadable` line names the byte size
 /// and `error_type`, and the clean pass rewrites the marker with the start time it ran under.

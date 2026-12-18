@@ -1900,7 +1900,6 @@ impl TaskCompletion {
       let result = match self.close_now_inner(close_request, stop).await {
         Ok(Some(result)) => Ok(result),
         Ok(None) => return Ok(None),
-        Err(error) if stop.is_some() => return Err(error),
         Err(error) => Err(error),
       };
       match result {
@@ -1908,7 +1907,9 @@ impl TaskCompletion {
         Err(StoreError::Conflict(blockers)) => {
           remaining.extend(blockers.iter().cloned());
           tracing::info!(target: "charliebot_tasks", session_id, request_id, blockers = ?blockers, "task_close_request_still_blocked");
-          if self.store().node_facts(session_id)?.task()?.task_state == "open" {
+          // A boot replay waits silently. A notice admitted now starts a run, and that run voids the request the wait
+          // keeps for the blocker's close.
+          if stop.is_none() && self.store().node_facts(session_id)?.task()?.task_state == "open" {
             self.notify_close_request_blocked(session_id, request_id, &blockers).await?;
           }
         }

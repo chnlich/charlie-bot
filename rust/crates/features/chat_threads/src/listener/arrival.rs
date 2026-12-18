@@ -16,7 +16,7 @@ use charliebot_store::{ChatEvent, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::ListenerPlace;
-use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
+use crate::listener::sender_role::{BOT_NAME, SENDER_ROLE, SenderRole};
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
@@ -320,10 +320,11 @@ pub async fn land(
   let own_post = is_own_post(adapter.as_ref(), &target.session_id, message).await?;
   // A platform's lookup of a person is a network call, so it runs before the control lock, and only for a message the
   // file sorts above its read point. A message that is not newer is never looked up.
-  let sender = if !own_post && sorts_above_read_point(platform, &home, target, message)? {
-    Some(sender_name(adapter.as_ref(), features, message).await?)
+  let (sender, bot_name) = if !own_post && sorts_above_read_point(platform, &home, target, message)?
+  {
+    (Some(sender_name(adapter.as_ref(), features, message).await?), adapter.bot_name().await?)
   } else {
-    None
+    (None, None)
   };
   let epoch = features.store.prime_aggregator(&target.session_id).await?;
   let stored = {
@@ -358,7 +359,13 @@ pub async fn land(
         return Ok(None);
       };
       let role = sender_role(features, platform, message)?;
-      let event = arrival_event(adapter.as_ref(), origin, target, message, sender, role, mention);
+      let event = arrival_event(
+        adapter.as_ref(),
+        origin,
+        target,
+        message,
+        &ArrivalInfo { sender, role, mention, bot_name: bot_name.as_deref() },
+      );
       let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
       if features.store.stored_event_sync(&target.session_id, &event_id)?.is_some() {
         None
@@ -472,17 +479,25 @@ pub fn summon_block(block: &Value, user: Option<&str>, role: SenderRole) -> Valu
   block
 }
 
+/// What `land` resolved about a message before storing it: the sender's display name, the sender's role on the
+/// platform, whether the message mentions the bot, and the platform bot's own display name.
+struct ArrivalInfo<'a> {
+  sender: &'a str,
+  role: SenderRole,
+  mention: bool,
+  bot_name: Option<&'a str>,
+}
+
 /// The `agent_message` input a thread message stores as: its text, the sender's name the prompt frames it with, and the
 /// platform block that names the place, the message, how it arrived and the sender's role. A mention (`mention`) also
-/// names its mention key. The event id derives from the message id, so storing the message twice keeps one.
+/// names its mention key, and a platform that knows its bot's name carries it as `bot_name`. The event id derives from
+/// the message id, so storing the message twice keeps one.
 fn arrival_event(
   adapter: &dyn ThreadAdapter,
   origin: &Value,
   target: &Target,
   message: &ThreadMessage,
-  sender: &str,
-  role: SenderRole,
-  mention: bool,
+  arrival: &ArrivalInfo<'_>,
 ) -> Value {
   let platform = adapter.platform();
   let session_id = target.session_id.as_str();
@@ -495,13 +510,16 @@ fn arrival_event(
   // The place the message landed in: a channel's message names the channel, so the place's waiting messages move with
   // it.
   block.insert(event_types::LISTENER_PLACE.to_string(), json!(target.key));
-  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival_kind(target, mention)));
+  block.insert(LISTENER_ARRIVAL.to_string(), json!(arrival_kind(target, arrival.mention)));
   // A mention that lands in a listened place is a summons like a first `@`: the end-of-turn reply check reads a summons
   // through its mention key, so a follow-up `@` carries the key too.
-  if mention {
+  if arrival.mention {
     block.insert(platform.mention_key.to_string(), json!(message.id));
   }
-  block.insert(SENDER_ROLE.to_string(), json!(role.as_str()));
+  block.insert(SENDER_ROLE.to_string(), json!(arrival.role.as_str()));
+  if let Some(name) = arrival.bot_name {
+    block.insert(BOT_NAME.to_string(), json!(name));
+  }
   if let Some(user) = &message.user {
     block.insert(SENDER_USER_ID.to_string(), json!(user));
   }
@@ -519,7 +537,7 @@ fn arrival_event(
     [
       ("content".to_string(), Value::String(message.text.clone())),
       (event_types::REQUEST_ID.to_string(), Value::String(request_id)),
-      (event_types::FROM_SESSION_NAME.to_string(), Value::String(sender.to_string())),
+      (event_types::FROM_SESSION_NAME.to_string(), Value::String(arrival.sender.to_string())),
       (platform.name.to_string(), Value::Object(block)),
     ],
   )

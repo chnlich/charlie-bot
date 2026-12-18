@@ -58,9 +58,17 @@ impl<D: ChannelDriver> TurnContribution for ChannelTurn<D> {
     vec![(D::platform().reply_event_type, reply_message::<D>)]
   }
 
-  /// The line that states a summons' sender role to the turn: the role intake decided, from the platform block.
+  /// The lines that state a summons' sender role and the platform bot's own name to the turn, from the platform
+  /// block. A platform whose block names no bot name gets the role line alone.
   fn input_preamble(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {
-    sender_role::role_line(input_event, D::platform().name)
+    let role = sender_role::role_line(input_event, D::platform().name);
+    let bot = sender_role::bot_name_line(input_event, D::platform());
+    match (role, bot) {
+      (Some(role), Some(bot)) => Some(format!("{role}\n{bot}")),
+      (Some(role), None) => Some(role),
+      (None, Some(bot)) => Some(bot),
+      (None, None) => None,
+    }
   }
 
   /// The opener that names the platform message's writer, in place of the session framing.

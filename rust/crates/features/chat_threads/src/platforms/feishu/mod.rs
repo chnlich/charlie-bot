@@ -19,6 +19,8 @@ mod listener;
 mod listener_acceptance_tests;
 mod listener_intake;
 mod listener_platform;
+mod members;
+mod mentions;
 pub mod metadata;
 mod owners;
 mod package;

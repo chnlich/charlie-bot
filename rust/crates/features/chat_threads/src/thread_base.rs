@@ -155,6 +155,29 @@ pub trait ThreadAdapter: Send + Sync {
     })
   }
 
+  /// The sender labels of `messages` as a summon backlog shows them, one per message in order. The default is each
+  /// message's user id — or "unknown" without one — the label every platform's backlog has always shown; a platform
+  /// whose backlog names people resolves them here, once for the whole backlog.
+  fn backlog_labels<'a>(
+    &'a self,
+    messages: &'a [ThreadMessage],
+  ) -> BoxFuture<'a, Result<Vec<String>, ThreadReplyError>> {
+    Box::pin(async move {
+      Ok(
+        messages
+          .iter()
+          .map(|message| message.user.clone().unwrap_or_else(|| "unknown".to_string()))
+          .collect(),
+      )
+    })
+  }
+
+  /// The bot's own display name on the platform, when the platform knows it: an arriving message carries it in its
+  /// platform block as `bot_name`, so a turn knows `@<bot_name>` addresses the bot itself. None when unknown.
+  fn bot_name<'a>(&'a self) -> BoxFuture<'a, Result<Option<String>, ThreadReplyError>> {
+    Box::pin(async { Ok(None) })
+  }
+
   /// Find this bot's message for `post_key`, using its content and lower timestamp bound when the platform needs them.
   fn find_own_post_by_key<'a>(
     &'a self,

@@ -1577,7 +1577,8 @@ pub async fn accept_summon(
   // only once that input is admitted.
   let backlog =
     summon_backlog(adapter.as_ref(), features, session_id, summon.origin, mention_id).await?;
-  let content = with_backlog(summon.content, &backlog);
+  let labels = adapter.backlog_labels(&backlog).await?;
+  let content = with_backlog(summon.content, &backlog, &labels);
   dispatcher
     .reopen_chain_for_input(session_id, &request_id, &format!("{} mention", platform.name))
     .await?;

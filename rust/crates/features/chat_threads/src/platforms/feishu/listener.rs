@@ -19,19 +19,21 @@ use serde_json::Value;
 
 use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
 use crate::platforms::feishu::api_base::api_base_of;
-use crate::platforms::feishu::client::{BOT_CAPABILITY_CODE, FeishuAPIError, FeishuClient};
+use crate::platforms::feishu::client::{
+  BOT_CAPABILITY_CODE, BotInfo, FeishuAPIError, FeishuClient,
+};
 use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::event::{self, Drop, Inbound};
 use crate::platforms::feishu::frame::{Frame, METHOD_DATA, Reassembler, TYPE_EVENT};
 use crate::platforms::feishu::listener_intake;
 use crate::platforms::feishu::package::NAME;
 
-/// The state one connection needs: the shared context, the app's client, the bot's open_id, and the service id the
+/// The state one connection needs: the shared context, the app's client, the bot's identity, and the service id the
 /// endpoint URL names, which every ping carries.
 struct Connection {
   handles: Arc<Handles>,
   client: FeishuClient,
-  bot_open_id: String,
+  bot_info: BotInfo,
   service_id: i32,
 }
 
@@ -46,9 +48,9 @@ pub(crate) async fn run_listener(handles: Arc<Handles>) -> anyhow::Result<()> {
 /// The bot identity read once per service start. Feishu answers 11205 while the app has no bot capability, which only
 /// the developer console fixes, so the listener logs one error and stops instead of retrying. Any other failure,
 /// a network error among them, fails the start, as Discord's preflight does.
-async fn preflight(client: &FeishuClient) -> anyhow::Result<Option<String>> {
-  match client.bot_open_id().await {
-    Ok(open_id) => Ok(Some(open_id)),
+async fn preflight(client: &FeishuClient) -> anyhow::Result<Option<BotInfo>> {
+  match client.bot_info().await {
+    Ok(info) => Ok(Some(info)),
     Err(error) if bot_capability_off(&error) => {
       tracing::error!(
         event = "feishu_listener_bot_capability_off",
@@ -76,7 +78,7 @@ async fn run_listener_loop(
   client: FeishuClient,
   settings: ws_client::Settings,
 ) -> anyhow::Result<()> {
-  let Some(bot_open_id) = preflight(&client).await? else {
+  let Some(bot_info) = preflight(&client).await? else {
     return Ok(());
   };
   let options = socket_options();
@@ -104,7 +106,7 @@ async fn run_listener_loop(
     let connection = Connection {
       handles: Arc::clone(&handles),
       client: client.clone(),
-      bot_open_id: bot_open_id.clone(),
+      bot_info: bot_info.clone(),
       service_id,
     };
     let result = run_connection(&sender, receiver, &connection, endpoint.ping_interval).await;
@@ -176,7 +178,7 @@ async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result
   let event: Value = serde_json::from_slice(payload).context("the event payload is not JSON")?;
   let config = connection.handles.features.config.get()?;
   let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
-  let inbound = event::classify(&event, &connection.bot_open_id)?;
+  let inbound = event::classify(&event, &connection.bot_info.open_id)?;
   if let Inbound::Drop(reason) = inbound {
     if reason == Drop::UnknownSender {
       listener_intake::log_unknown_sender(&connection.handles.features, &event)?;

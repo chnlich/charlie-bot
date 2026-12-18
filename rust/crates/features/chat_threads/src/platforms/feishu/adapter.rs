@@ -5,10 +5,11 @@
 //! A Feishu message id is `om_…` and carries no order, so the adapter names each message `<create_time ms>-<om_id>`.
 //! Only this module builds and splits that composite. The core orders it through `IdOrdering::TimeThenId`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::listener::own_post;
-use crate::listener::sender_role::SenderRole;
+use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
@@ -34,6 +35,8 @@ use crate::platforms::feishu::event::{self, Message};
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, THREAD_ID,
 };
+use crate::platforms::feishu::members::{self, LabelContext};
+use crate::platforms::feishu::mentions;
 use crate::platforms::feishu::metadata::{FEISHU_ORIGIN, FeishuOrigin};
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
@@ -103,6 +106,18 @@ impl Bot {
   /// The loaded config, read for one call.
   pub(crate) fn config(&self) -> anyhow::Result<Arc<CharlieBotConfig>> {
     Ok(self.handles.features.config.get()?)
+  }
+
+  /// The group directory of `chat_id` for one `feishu read`: the members and the bot's identity, each read
+  /// best-effort so a minimal answer still serves the read.
+  pub(crate) async fn read_directory<'a>(
+    &self,
+    client: &FeishuClient,
+    chat_id: &str,
+    allowed: &'a BTreeMap<String, String>,
+  ) -> Result<members::GroupDirectory<'a>, ThreadReplyError> {
+    let app_id = self.app_id().map_err(ThreadReplyError::failure)?;
+    Ok(members::directory(client, chat_id, allowed, app_id).await)
   }
 }
 
@@ -187,6 +202,19 @@ impl FeishuThreadAdapter {
     let item = self.client().await?.message(&origin.root_id).await?;
     live_thread_message(&item)
   }
+
+  /// The label context of `messages`: the member directory of the chat their metadata names and the bot's name when a
+  /// message is the bot's own post. Neither is fetched when no message can use it.
+  async fn labels_for(&self, messages: &[ThreadMessage]) -> Result<LabelContext, ThreadReplyError> {
+    let config = self.bot.config().map_err(ThreadReplyError::failure)?;
+    let allowed = config.section::<FeishuConfig>(NAME).allowed_users.clone();
+    let app_id = self.bot.app_id().map_err(ThreadReplyError::failure)?;
+    if members::chat_id_of(messages).is_none() && !members::wants_bot_name(messages, &app_id) {
+      return Ok(LabelContext { members: None, allowed, app_id, bot_name: None });
+    }
+    let client = self.client().await.map_err(ThreadReplyError::failure)?;
+    Ok(LabelContext::fetch(client, messages, allowed, app_id).await)
+  }
 }
 
 /// Whether a reaction in a message's reaction list is one this app added: its operator is the app itself.
@@ -267,27 +295,49 @@ impl ThreadAdapter for FeishuThreadAdapter {
     own_post::posted_session(&self.bot.handles.features, &FEISHU, message_id)
   }
 
-  /// A person's name from the contact read; the open id when the read fails or the person has no name. A bot's post
-  /// names the bot's app id, since the contact read does not name an app.
+  /// A person's name from the group's member list, the operator alias, or the open id; the bot's name on its own
+  /// posts, the app id on another app's. The directory and the bot's name resolve once however many messages a batch
+  /// holds.
   fn sender_label<'a>(
     &'a self,
     message: &'a ThreadMessage,
   ) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
     Box::pin(async move {
-      match (message.user.as_deref(), message.bot_id.as_deref()) {
-        (Some(open_id), _) => {
-          let client = self.client().await.map_err(ThreadReplyError::failure)?;
-          match client.user_name(open_id).await {
-            Ok(Some(name)) => Ok(name),
-            Ok(None) => Ok(open_id.to_string()),
-            Err(error) => {
-              tracing::warn!(event = "feishu_user_name_unresolved", user = open_id, error = %error);
-              Ok(open_id.to_string())
-            }
-          }
+      let labels = self.labels_for(std::slice::from_ref(message)).await?;
+      labels
+        .label(message)
+        .ok_or_else(|| ThreadReplyError::failure("the Feishu message names no sender"))
+    })
+  }
+
+  /// The backlog's sender labels, resolved through the same directory `sender_label` uses, once for the whole
+  /// backlog.
+  fn backlog_labels<'a>(
+    &'a self,
+    messages: &'a [ThreadMessage],
+  ) -> BoxFuture<'a, Result<Vec<String>, ThreadReplyError>> {
+    Box::pin(async move {
+      let labels = self.labels_for(messages).await?;
+      Ok(
+        messages
+          .iter()
+          .map(|message| labels.label(message).unwrap_or_else(|| "unknown".to_string()))
+          .collect(),
+      )
+    })
+  }
+
+  /// The bot's own Feishu name, when the app names one. A failed read answers None, so a label falls back to the id.
+  fn bot_name<'a>(&'a self) -> BoxFuture<'a, Result<Option<String>, ThreadReplyError>> {
+    Box::pin(async move {
+      let client = self.client().await.map_err(ThreadReplyError::failure)?;
+      match client.bot_info().await {
+        Ok(info) if !info.app_name.is_empty() => Ok(Some(info.app_name)),
+        Ok(_) => Ok(None),
+        Err(error) => {
+          tracing::warn!(event = "feishu_bot_name_unresolved", error = %error);
+          Ok(None)
         }
-        (None, Some(app_id)) => Ok(app_id.to_string()),
-        (None, None) => Err(ThreadReplyError::failure("the Feishu message names no sender")),
       }
     })
   }
@@ -304,11 +354,13 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let config = self.bot.config()?;
       let owners = &config.section::<FeishuConfig>(NAME).allowed_users;
       let client = self.client().await?;
-      if !owners::chat_has_owner(client, owners, chat_id).await? {
+      let members = members::chat_members_all(client, chat_id).await?;
+      if !owners::has_owner(&members, owners) {
         bail!("chat {chat_id} has no listed owner among its members, so the reply is refused");
       }
+      let text = mentions::rewrite(text, &members, owners);
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
-      let created = client.reply_in_thread(str_field(address, ROOT_ID)?, text, &uuid).await?;
+      let created = client.reply_in_thread(str_field(address, ROOT_ID)?, &text, &uuid).await?;
       let posted =
         created[MESSAGE_ID].as_str().context("the created Feishu message names no message_id")?;
       own_post::record_post(&self.bot.handles.features, &FEISHU, posted, session_id).await?;
@@ -399,7 +451,9 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let config = self.bot.config().map_err(ThreadReplyError::failure)?;
       let owners = &config.section::<FeishuConfig>(NAME).allowed_users;
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
-      owners::chat_has_owner(client, owners, chat_id).await.map_err(ThreadReplyError::failure)
+      let members =
+        members::chat_members_all(client, chat_id).await.map_err(ThreadReplyError::failure)?;
+      Ok(owners::has_owner(&members, owners))
     })
   }
 
@@ -559,11 +613,14 @@ pub async fn accept_summon(
     thread_id: message.thread_id.clone(),
   };
   let origin = serde_json::to_value(&origin)?;
-  let block = json!({
+  let mut block = json!({
     (CHAT_ID): message.chat_id,
     (ROOT_ID): message.thread_root()?,
     (MENTION_ID): composite_id(&message.create_time, &message.message_id),
   });
+  if let Some(name) = adapter.bot_name().await? {
+    block[BOT_NAME] = json!(name);
+  }
   let label = format!("{SESSION_LABEL}{}", message.chat_id);
   let content = thread_entry::summon_content(&FEISHU, message.text.as_deref());
   let sender = adapter
@@ -572,7 +629,7 @@ pub async fn accept_summon(
       user: Some(message.sender_id.clone()),
       text: String::new(),
       created_at: None,
-      metadata: None,
+      metadata: Some(json!({(CHAT_ID): message.chat_id})),
       bot_id: None,
       author_name: None,
     })
@@ -596,291 +653,5 @@ pub async fn accept_summon(
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-  use crate::platforms::feishu::event::Inbound;
-  use crate::platforms::feishu::listener_intake::route_inbound;
-  use crate::platforms::feishu::test_support::{Answer, Home, Stub, serve};
-  use charliebot_compat::http_client;
-  use charliebot_tasks::archive_scanner;
-  use charliebot_tasks::session_archive;
-  use std::collections::BTreeMap;
-
-  #[test]
-  fn a_composite_id_splits_into_its_message_id() {
-    let composite = composite_id("1700000000000", "om_abc-1");
-    assert_eq!(composite, "1700000000000-om_abc-1");
-    assert_eq!(message_id_of(&composite).unwrap(), "om_abc-1");
-    assert!(message_id_of("om_100").is_err());
-    assert!(message_id_of("abc-om_100").is_err());
-  }
-
-  #[test]
-  fn composite_ids_order_by_milliseconds_then_message_id() {
-    assert!(
-      thread_entry::IdOrdering::TimeThenId.key("1700000000000-om_b")
-        < thread_entry::IdOrdering::TimeThenId.key("1700000000001-om_a")
-    );
-    assert!(
-      thread_entry::IdOrdering::TimeThenId.key("1700000000000-om_a")
-        < thread_entry::IdOrdering::TimeThenId.key("1700000000000-om_b")
-    );
-  }
-
-  #[test]
-  fn only_a_reaction_the_app_added_counts_as_its_ack() {
-    let own =
-      json!({"reaction_id": "r1", "operator": {"operator_type": "app", "operator_id": "cli_me"}});
-    let user = json!({"reaction_id": "r2", "operator": {"operator_type": "user", "operator_id": {"open_id": "ou_1"}}});
-    let other_app = json!({"reaction_id": "r3", "operator": {"operator_type": "app", "operator_id": "cli_other"}});
-    assert!(is_own_app_reaction(&own, "cli_me"));
-    assert!(!is_own_app_reaction(&user, "cli_me"));
-    assert!(!is_own_app_reaction(&other_app, "cli_me"));
-  }
-
-  #[test]
-  fn the_session_id_derives_from_tenant_chat_and_root() {
-    let first = summon_session_id("tk_1", "oc_1", "om_root");
-    assert_eq!(first, "151036e3-6544-5978-ab8d-267c9c58a5fc");
-    assert_eq!(first, summon_session_id("tk_1", "oc_1", "om_root"));
-    assert_ne!(first, summon_session_id("tk_1", "oc_1", "om_other"));
-    assert_ne!(first, summon_session_id("tk_2", "oc_1", "om_root"));
-    assert_ne!(first, summon_session_id("tk_1", "oc_2", "om_root"));
-  }
-
-  #[tokio::test]
-  async fn a_reply_into_a_chat_with_no_listed_person_is_refused_before_the_post() {
-    let members = json!({
-      "code": 0,
-      "data": {"items": [{"member_id": "ou_synthetic_member", "member_id_type": "open_id"}], "has_more": false},
-    });
-    let stub = serve(move |_| Answer::json(members.clone())).await;
-    let home = Home::new();
-    let http =
-      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
-    let client =
-      FeishuClient::new(http, stub.base_url.clone(), "cli_adapter_post", "synthetic-secret");
-    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
-    let adapter = FeishuThreadAdapter::with_client(bot, client);
-    let address = json!({"chat_id": "oc_synthetic_post", "root_id": "om_root"});
-    let error = adapter
-      .post(&address, "hello", "post-key-1", "synthetic-session")
-      .await
-      .expect_err("the reply is refused");
-    assert!(error.to_string().contains("oc_synthetic_post"), "the error names the chat: {error}");
-    let requests = stub.requests.lock().unwrap();
-    assert!(
-      requests.iter().all(|request| !request.target.contains("/reply")),
-      "no reply was posted"
-    );
-  }
-
-  /// The adapter of the app `app_id`, whose Open API is `stub`.
-  fn name_adapter(home: &Home, stub: &Stub, app_id: &str) -> FeishuThreadAdapter {
-    let http =
-      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
-    let client = FeishuClient::new(http, stub.base_url.clone(), app_id, "synthetic-secret");
-    let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
-    FeishuThreadAdapter::with_client(bot, client)
-  }
-
-  /// A message one person wrote, as the thread reads it: the person's open id, and no bot id.
-  fn person_message(open_id: &str) -> ThreadMessage {
-    ThreadMessage {
-      id: "om_person".to_string(),
-      user: Some(open_id.to_string()),
-      text: "hello".to_string(),
-      created_at: None,
-      metadata: None,
-      bot_id: None,
-      author_name: None,
-    }
-  }
-
-  #[tokio::test]
-  async fn a_feishu_person_is_labeled_by_their_contact_name_read_once() {
-    let stub =
-      serve(|_| Answer::json(json!({"code": 0, "data": {"user": {"name": "Synthetic Person"}}})))
-        .await;
-    let home = Home::new();
-    let adapter = name_adapter(&home, &stub, "cli_name_once");
-    let first = adapter.sender_label(&person_message("ou_synthetic_person")).await.unwrap();
-    let second = adapter.sender_label(&person_message("ou_synthetic_person")).await.unwrap();
-    assert_eq!((first.as_str(), second.as_str()), ("Synthetic Person", "Synthetic Person"));
-    let requests = stub.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1, "a second label of the same person reads no name again");
-    assert!(
-      requests[0].target.starts_with("/open-apis/contact/v3/users/ou_synthetic_person"),
-      "the name is read by the person's open id: {}",
-      requests[0].target
-    );
-  }
-
-  #[tokio::test]
-  async fn a_feishu_person_whose_contact_answer_names_none_is_labeled_by_id() {
-    let stub = serve(|_| Answer::json(json!({"code": 0, "data": {"user": {}}}))).await;
-    let home = Home::new();
-    let adapter = name_adapter(&home, &stub, "cli_name_none");
-    let label = adapter.sender_label(&person_message("ou_unnamed_person")).await.unwrap();
-    assert_eq!(label, "ou_unnamed_person");
-  }
-
-  #[tokio::test]
-  async fn a_feishu_person_whose_contact_read_fails_is_labeled_by_id() {
-    let stub =
-      serve(|_| Answer::json(json!({"code": 99991672, "msg": "no contact read scope"}))).await;
-    let home = Home::new();
-    let adapter = name_adapter(&home, &stub, "cli_name_failed");
-    let label = adapter.sender_label(&person_message("ou_failed_person")).await.unwrap();
-    assert_eq!(label, "ou_failed_person", "a failed name read leaves the id as the label");
-  }
-
-  #[tokio::test]
-  async fn a_feishu_app_post_is_labeled_by_its_app_id_with_no_contact_read() {
-    let stub =
-      serve(|_| Answer::json(json!({"code": 0, "data": {"user": {"name": "Should Not Be Read"}}})))
-        .await;
-    let home = Home::new();
-    let adapter = name_adapter(&home, &stub, "cli_build_app");
-    let app_post = ThreadMessage {
-      id: "om_app_post".to_string(),
-      user: None,
-      text: "bot post".to_string(),
-      created_at: None,
-      metadata: None,
-      bot_id: Some("cli_build_app".to_string()),
-      author_name: None,
-    };
-    assert_eq!(adapter.sender_label(&app_post).await.unwrap(), "cli_build_app");
-    assert!(stub.requests.lock().unwrap().is_empty(), "an app post reads no contact name");
-  }
-
-  fn thread_item(message_id: &str, create_time: &str, text: &str) -> Value {
-    json!({
-      "message_id": message_id,
-      "create_time": create_time,
-      "thread_id": "omt_thread",
-      "chat_id": "oc_chat",
-      "sender": {"id": "ou_synthetic_member", "sender_type": "user"},
-      "msg_type": "text",
-      "body": {"content": json!({"text": text}).to_string()},
-    })
-  }
-
-  fn thread_event(message_id: &str, create_time: &str, text: &str) -> Message {
-    Message {
-      tenant_key: "tk_synthetic".to_string(),
-      chat_id: "oc_chat".to_string(),
-      message_id: message_id.to_string(),
-      root_id: Some("om_root".to_string()),
-      thread_id: Some("omt_thread".to_string()),
-      create_time: create_time.to_string(),
-      sender_id: "ou_synthetic_member".to_string(),
-      bot: false,
-      mentions: Vec::new(),
-      text: Some(text.to_string()),
-    }
-  }
-
-  #[tokio::test]
-  async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up()
-   {
-    // The window clock reads a fixed time, so the create times are recent by that clock and not by the wall clock. The
-    // backfill window reads a thread by its newest message, and a reopen catches up only inside it. The fixed time
-    // sits well after the thread's root, so both replies are newer than the read point the reopen starts from.
-    const NOW_MILLIS: i64 = 1_800_000_000_000;
-    let _clock = crate::listener::clock::inject_now_millis(NOW_MILLIS);
-    let (follow_time, mention_time) =
-      ((NOW_MILLIS - 2_000).to_string(), (NOW_MILLIS - 1_000).to_string());
-    let history = json!({
-      "code": 0,
-      "data": {
-        "items": [
-          thread_item("om_root", "1700000000000", "first question"),
-          thread_item("om_follow", &follow_time, "follow-up without a mention"),
-          thread_item("om_mention", &mention_time, "please answer"),
-        ],
-        "has_more": false,
-      },
-    });
-    let stub = serve(move |request| {
-      if request.target.contains("/messages") {
-        Answer::json(history.clone())
-      } else {
-        Answer::json(json!({"code": 0, "data": {}}))
-      }
-    })
-    .await;
-    let home = Home::with_api(&stub);
-    let session_id = summon_session_id("tk_synthetic", "oc_chat", "om_root");
-    let origin = json!({
-      "tenant_key": "tk_synthetic", "chat_id": "oc_chat", "root_id": "om_root", "thread_id": "omt_thread",
-    });
-    home.thread_session(&session_id, origin, Some("1700000000000-om_root")).await;
-    let ttl_since = UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses");
-    session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(ttl_since))
-      .await
-      .unwrap();
-    assert_eq!(archive_scanner::scan_once(&home.handles.tasks).await.unwrap(), 1);
-    assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
-    let http =
-      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
-    let client = FeishuClient::new(http, stub.base_url.clone(), "cli_thread", "synthetic-secret");
-    let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
-      Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
-      client.clone(),
-    ));
-    let allowed = BTreeMap::new();
-
-    let follow =
-      Inbound::Listened(thread_event("om_follow", &follow_time, "follow-up without a mention"));
-    assert_eq!(
-      route_inbound(&adapter, &home.handles, &client, &allowed, follow).await.unwrap(),
-      None
-    );
-    assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
-
-    let mention = Inbound::Summon(thread_event("om_mention", &mention_time, "please answer"));
-    assert_eq!(
-      route_inbound(&adapter, &home.handles, &client, &allowed, mention).await.unwrap(),
-      Some(session_id.clone())
-    );
-
-    assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");
-    let meta = home.features.store.get_session(&session_id).await.unwrap().unwrap();
-    assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
-    let stored: String = home
-      .features
-      .store
-      .load_chat_events_sync(&session_id)
-      .unwrap()
-      .iter()
-      .map(|event| event.to_value().to_string())
-      .collect();
-    assert!(stored.contains("follow-up without a mention"), "{stored}");
-  }
-
-  #[test]
-  fn any_human_message_in_a_thread_names_its_sender() {
-    let item = json!({
-      "message_id": "om_human",
-      "create_time": "1700000000000",
-      "sender": {"id": "ou_synthetic_stranger", "sender_type": "user"},
-      "msg_type": "text",
-      "body": {"content": "{\"text\":\"hi\"}"},
-    });
-    let message = thread_message(&item).unwrap();
-    assert_eq!(message.user.as_deref(), Some("ou_synthetic_stranger"));
-  }
-
-  #[test]
-  fn a_deleted_history_item_is_not_a_thread_message() {
-    let mut item = thread_item("om_deleted", "1700000000000", "removed");
-    item["deleted"] = json!(true);
-    assert!(live_thread_message(&item).unwrap().is_none());
-
-    let live =
-      live_thread_message(&thread_item("om_live", "1700000000001", "kept")).unwrap().unwrap();
-    assert_eq!(live.text, "kept");
-  }
-}
+#[path = "adapter_tests.rs"]
+mod tests;

@@ -5,7 +5,7 @@
 //! status, Feishu's code and Feishu's message.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -25,7 +25,6 @@ const BOT_INFO_PATH: &str = "/open-apis/bot/v3/info";
 pub const BOT_CAPABILITY_CODE: i64 = 11205;
 const MESSAGES_PATH: &str = "/open-apis/im/v1/messages";
 const CHATS_PATH: &str = "/open-apis/im/v1/chats";
-const CONTACT_USERS_PATH: &str = "/open-apis/contact/v3/users";
 /// A tenant token is replaced this long before Feishu says it expires.
 const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(30 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +33,11 @@ pub const PAGE_SIZE: usize = 50;
 
 /// The tenant token the server holds, with the app it was minted for.
 static TOKEN: LazyLock<Mutex<Option<CachedToken>>> = LazyLock::new(|| Mutex::new(None));
+
+/// The bot identities read so far, by the client's cache key. A bot's info read once is kept for the process, as its
+/// token is, so every adapter and command of the app shares the one read.
+static BOT_INFOS: LazyLock<Mutex<HashMap<String, BotInfo>>> =
+  LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct CachedToken {
   app_id: String,
@@ -59,6 +63,13 @@ pub struct Page {
   pub next_page_token: Option<String>,
 }
 
+/// The bot's own identity (`GET /open-apis/bot/v3/info`): its open_id and the name the app goes by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotInfo {
+  pub open_id: String,
+  pub app_name: String,
+}
+
 /// The Feishu REST client of one app. It holds the app secret, so it is never printed.
 #[derive(Clone)]
 pub struct FeishuClient {
@@ -66,8 +77,6 @@ pub struct FeishuClient {
   base_url: String,
   app_id: String,
   app_secret: String,
-  /// The names read so far, by open id. Clones share it, so one person's name is read once.
-  user_names: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// What one answer's body holds, as its `Content-Type` announces it: JSON for an Open API answer, and the file's
@@ -93,13 +102,13 @@ impl FeishuClient {
     app_id: impl Into<String>,
     app_secret: impl Into<String>,
   ) -> Self {
-    Self {
-      http,
-      base_url: base_url.into(),
-      app_id: app_id.into(),
-      app_secret: app_secret.into(),
-      user_names: Arc::new(Mutex::new(HashMap::new())),
-    }
+    Self { http, base_url: base_url.into(), app_id: app_id.into(), app_secret: app_secret.into() }
+  }
+
+  /// The key the process caches this client's identity reads under: its API base and app id, so two apps, or two
+  /// stubs in tests, never share a cached answer.
+  pub(crate) fn cache_key(&self) -> String {
+    format!("{}:{}", self.base_url, self.app_id)
   }
 
   /// The app's tenant token, minted once and reused until it nears expiry.
@@ -185,19 +194,37 @@ impl FeishuClient {
     Ok(Endpoint { url: url.to_string(), ping_interval: Duration::from_secs(ping_seconds) })
   }
 
-  /// The bot's open_id (`GET /open-apis/bot/v3/info`). Feishu answers `BOT_CAPABILITY_CODE` while the app has no bot
-  /// capability.
-  pub async fn bot_open_id(&self) -> anyhow::Result<String> {
-    let info = self.call(Method::GET, BOT_INFO_PATH, &[], None).await?;
-    let open_id = info["bot"]["open_id"].as_str().context("the bot info names no open_id")?;
-    Ok(open_id.to_string())
+  /// The bot's own identity (`GET /open-apis/bot/v3/info`): its open_id and its app name, read once per app and
+  /// kept. Feishu answers `BOT_CAPABILITY_CODE` while the app has no bot capability.
+  pub async fn bot_info(&self) -> anyhow::Result<BotInfo> {
+    let key = self.cache_key();
+    if let Some(info) = BOT_INFOS.lock().await.get(&key) {
+      return Ok(info.clone());
+    }
+    let info = self.fetch_bot_info().await?;
+    BOT_INFOS.lock().await.insert(key, info.clone());
+    Ok(info)
   }
 
-  /// The bot's Feishu display name, `bot.app_name` of the same bot-info answer.
-  pub async fn bot_app_name(&self) -> anyhow::Result<String> {
+  /// The bot's open_id (`GET /open-apis/bot/v3/info`), delegated through the cached bot identity.
+  /// Kept for callers that only need the open_id while current paths consume `BotInfo`.
+  #[allow(dead_code)]
+  pub async fn bot_open_id(&self) -> anyhow::Result<String> {
+    Ok(self.bot_info().await?.open_id)
+  }
+
+  /// The `GET /open-apis/bot/v3/info` call behind `bot_info`. `app_name` reads empty when the answer names none.
+  async fn fetch_bot_info(&self) -> anyhow::Result<BotInfo> {
     let info = self.call(Method::GET, BOT_INFO_PATH, &[], None).await?;
-    let name = info["bot"]["app_name"].as_str().context("the bot info names no app_name")?;
-    Ok(name.to_string())
+    let open_id = info["bot"]["open_id"].as_str().context("the bot info names no open_id")?;
+    let app_name = info["bot"]
+      .get("app_name")
+      .filter(|name| !name.is_null())
+      .map(|name| name.as_str().context("the bot info app_name is not a string"))
+      .transpose()?
+      .unwrap_or_default()
+      .to_string();
+    Ok(BotInfo { open_id: open_id.to_string(), app_name })
   }
 
   /// The reply to `root_id` inside its thread (`POST .../messages/:id/reply` with `reply_in_thread`). Feishu keeps
@@ -294,29 +321,6 @@ impl FeishuClient {
   /// One group's chat object (`GET /open-apis/im/v1/chats/:chat_id`): its name and tenant key.
   pub async fn chat(&self, chat_id: &str) -> anyhow::Result<Value> {
     self.call(Method::GET, &format!("{CHATS_PATH}/{}", path_segment(chat_id)?), &[], None).await
-  }
-
-  /// The name one person goes by, read by open id (`GET /open-apis/contact/v3/users/:id`). The app holds the contact
-  /// read scope for it; the answer's `user.name` is the name, and None when the answer names none. A name read once is
-  /// kept, so a later read of the same person makes no call; an answer with no name is not kept.
-  pub async fn user_name(&self, open_id: &str) -> anyhow::Result<Option<String>> {
-    let cached = self.user_names.lock().await.get(open_id).cloned();
-    if cached.is_some() {
-      return Ok(cached);
-    }
-    let data = self
-      .call(
-        Method::GET,
-        &format!("{CONTACT_USERS_PATH}/{}", path_segment(open_id)?),
-        &[("user_id_type", "open_id".to_string())],
-        None,
-      )
-      .await?;
-    let name = data["user"]["name"].as_str().filter(|name| !name.is_empty()).map(str::to_string);
-    if let Some(name) = &name {
-      self.user_names.lock().await.insert(open_id.to_string(), name.clone());
-    }
-    Ok(name)
   }
 
   /// One message by id (`GET /open-apis/im/v1/messages/:id`), the first of its items.
@@ -496,13 +500,56 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_reply_with_an_at_tag_reaches_the_body_unchanged_but_for_json_escaping() {
-    let text = "<at user_id=\"ou_synthetic_person\"></at> 请看";
-    let stub =
-      serve(|_| Answer::json(json!({"code": 0, "data": {"message_id": "om_reply"}}))).await;
-    client(&stub.base_url, "cli_at_tag").reply_in_thread("om_root", text, "uuid-at").await.unwrap();
+  async fn bot_open_id_delegates_to_bot_info() {
+    let stub = serve(|_| {
+      Answer::json(json!({"code": 0, "data": {"bot": {
+        "open_id": "ou_synthetic_bot", "app_name": "BotName"
+      }}}))
+    })
+    .await;
+    assert_eq!(
+      client(&stub.base_url, "cli_bot_open_id").bot_open_id().await.unwrap(),
+      "ou_synthetic_bot"
+    );
     let requests = stub.requests.lock().unwrap();
-    assert_eq!(requests[0].body["content"], json!({"text": text}).to_string());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].target, BOT_INFO_PATH);
+  }
+
+  #[tokio::test]
+  async fn bot_info_defaults_a_null_app_name_and_reads_a_string() {
+    for (app_name, expected) in [(json!(null), ""), (json!("BotName"), "BotName")] {
+      let stub = serve(move |_| {
+        Answer::json(json!({"code": 0, "data": {"bot": {
+          "open_id": "ou_synthetic_bot", "app_name": app_name
+        }}}))
+      })
+      .await;
+      assert_eq!(
+        client(&stub.base_url, "cli_bot_name").bot_info().await.unwrap().app_name,
+        expected
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn bot_info_defaults_an_absent_app_name() {
+    let stub =
+      serve(|_| Answer::json(json!({"code": 0, "data": {"bot": {"open_id": "ou_synthetic_bot"}}})))
+        .await;
+    assert_eq!(client(&stub.base_url, "cli_bot_no_name").bot_info().await.unwrap().app_name, "");
+  }
+
+  #[tokio::test]
+  async fn bot_info_rejects_a_non_string_app_name() {
+    let stub = serve(|_| {
+      Answer::json(json!({"code": 0, "data": {"bot": {
+        "open_id": "ou_synthetic_bot", "app_name": 7
+      }}}))
+    })
+    .await;
+    let error = client(&stub.base_url, "cli_bot_bad_name").bot_info().await.unwrap_err();
+    assert!(error.to_string().contains("app_name is not a string"), "{error:#}");
   }
 
   #[tokio::test]

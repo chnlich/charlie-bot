@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use anyhow::Context;
 use charliebot_services::FeatureContext;
 
-use crate::platforms::feishu::client::{FeishuClient, Page};
+use crate::platforms::feishu::client::FeishuClient;
 use crate::platforms::feishu::config::FeishuConfig;
+use crate::platforms::feishu::members::{self, ChatMember};
 use crate::platforms::feishu::package::NAME;
 
 /// Whether a person in `owners` (the `feishu.allowed_users` map, open_id → name) is a member of `chat_id`. Every
@@ -17,20 +18,12 @@ pub async fn chat_has_owner(
   owners: &BTreeMap<String, String>,
   chat_id: &str,
 ) -> anyhow::Result<bool> {
-  let mut has_owner = false;
-  let mut page_token = None;
-  loop {
-    let Page { items, next_page_token } =
-      client.chat_members(chat_id, page_token.as_deref()).await?;
-    for item in &items {
-      let member_id = item["member_id"].as_str().context("a chat member has no member_id")?;
-      has_owner |= owners.contains_key(member_id);
-    }
-    match next_page_token {
-      Some(token) => page_token = Some(token),
-      None => return Ok(has_owner),
-    }
-  }
+  Ok(has_owner(&members::chat_members_all(client, chat_id).await?, owners))
+}
+
+/// Whether a listed owner is among the fetched `members`.
+pub(crate) fn has_owner(members: &[ChatMember], owners: &BTreeMap<String, String>) -> bool {
+  members.iter().any(|member| owners.contains_key(&member.open_id))
 }
 
 /// Whether `sender` is one of the operator's Feishu users (`allowed_users`).

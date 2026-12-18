@@ -22,15 +22,17 @@ pub fn unread_before_mention(
     .collect()
 }
 
-/// The round input for a summon: the backlog's messages, oldest first, under their lead line, then the mention's
-/// `content`. An empty backlog leaves `content` as it is.
-pub fn with_backlog(content: &str, backlog: &[ThreadMessage]) -> String {
+/// The round input for a summon: the backlog's messages, oldest first, each under its sender's label, under their
+/// lead line, then the mention's `content`. An empty backlog leaves `content` as it is.
+pub fn with_backlog(content: &str, backlog: &[ThreadMessage], labels: &[String]) -> String {
   if backlog.is_empty() {
     return content.to_string();
   }
+  debug_assert_eq!(backlog.len(), labels.len());
   let lines: Vec<String> = backlog
     .iter()
-    .map(|message| format!("{}: {}", message.user.as_deref().unwrap_or("unknown"), message.text))
+    .zip(labels.iter())
+    .map(|(message, label)| format!("{label}: {}", message.text))
     .collect();
   format!("{BACKLOG_LEAD}\n{}\n\n{content}", lines.join("\n"))
 }
@@ -38,9 +40,27 @@ pub fn with_backlog(content: &str, backlog: &[ThreadMessage]) -> String {
 #[cfg(test)]
 mod tests {
   use super::with_backlog;
+  use crate::thread_message::ThreadMessage;
 
   #[test]
   fn an_empty_backlog_leaves_the_mention_content_alone() {
-    assert_eq!(with_backlog("the mention", &[]), "the mention");
+    assert_eq!(with_backlog("the mention", &[], &[]), "the mention");
+  }
+
+  #[test]
+  fn a_backlog_names_each_sender_by_its_label() {
+    let message = ThreadMessage {
+      id: "om_1".to_string(),
+      user: Some("ou_synthetic".to_string()),
+      text: "hi".to_string(),
+      created_at: None,
+      metadata: None,
+      bot_id: None,
+      author_name: None,
+    };
+    assert_eq!(
+      with_backlog("the mention", &[message], &["Alice".to_string()]),
+      "Thread messages posted before this mention that no session had read:\nAlice: hi\n\nthe mention"
+    );
   }
 }

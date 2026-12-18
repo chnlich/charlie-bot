@@ -50,3 +50,8 @@ pub const KIND: &str = "kind";
 pub const DOWNLOAD_KINDS: &[&str] = &["image", "file"];
 /// The download request's output path.
 pub const OUTPUT: &str = "output";
+
+/// The read answer's field naming the bot's own identity: its app id, open id and name.
+pub const BOT: &str = "bot";
+/// The read answer's field listing the group's members: each open id, name, operator flag and alias.
+pub const MEMBERS: &str = "members";

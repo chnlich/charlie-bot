@@ -24,7 +24,7 @@ use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
-use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter};
+use crate::platforms::feishu::adapter::{Bot, FeishuThreadAdapter, summon_session_id};
 use crate::platforms::feishu::client::FeishuClient;
 use crate::platforms::feishu::driver::FeishuDriver;
 use crate::platforms::feishu::event::{self, RECEIVE_EVENT};
@@ -127,14 +127,22 @@ fn client(stub: &Stub) -> FeishuClient {
 
 /// Routes one event as the long connection does: classified against the bot, then routed to the shared core.
 async fn route(home: &Home, stub: &Stub, payload: &Value) -> Option<String> {
+  route_inner(home, stub, payload, &BTreeMap::new()).await.expect("the event routes")
+}
+
+/// The same route with `allowed` as the operator map the unlistened-summon gate reads, keeping the route's error.
+async fn route_inner(
+  home: &Home,
+  stub: &Stub,
+  payload: &Value,
+  allowed: &BTreeMap<String, String>,
+) -> anyhow::Result<Option<String>> {
   let inbound = event::classify(payload, BOT_OPEN).expect("the event classifies");
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
     Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
     client(stub),
   ));
-  route_inbound(&adapter, &home.handles, &client(stub), &BTreeMap::new(), inbound)
-    .await
-    .expect("the event routes")
+  route_inbound(&adapter, &home.handles, &client(stub), allowed, inbound).await
 }
 
 /// A stub that answers every Open API call with an empty success.
@@ -441,6 +449,93 @@ async fn an_at_in_a_listened_group_lands_in_the_listener_and_opens_no_session() 
   let stored = home.stored_event("s-group", "please answer");
   assert_eq!(stored[FEISHU.name]["mention_id"], stored[FEISHU.name]["message_id"], "{stored}");
   assert_eq!(stored[FEISHU.name]["sender_role"], "other", "{stored}");
+}
+
+#[tokio::test]
+async fn an_arriving_message_carries_the_bot_name_and_the_turn_preamble_states_it() {
+  let home = Home::new();
+  let stub = serve(|request| {
+    if request.target.contains("/bot/v3/info") {
+      Answer::json(
+        json!({"code": 0, "data": {"bot": {"open_id": BOT_OPEN, "app_name": "BotName"}}}),
+      )
+    } else {
+      Answer::json(json!({"code": 0, "data": {}}))
+    }
+  })
+  .await;
+  listen_group(&home, "s-group", None).await;
+  let mention =
+    person(MEMBER, message("om_synthetic_at", &recent_millis(10), None, "please answer", true));
+
+  assert_eq!(route(&home, &stub, &mention).await.as_deref(), Some("s-group"));
+  let stored = home.stored_event("s-group", "please answer");
+  assert_eq!(stored[FEISHU.name]["bot_name"], "BotName", "{stored}");
+
+  let meta = SessionMetadata::new("s-group", "Feishu release room", TaskProfile::Manager);
+  let turn = ChannelTurn::<FeishuDriver>::new(Late::default());
+  let preamble =
+    turn.input_preamble(&meta, &stored).expect("the input states the sender role and the bot name");
+  assert!(preamble.contains("BotName"), "{preamble}");
+  assert!(preamble.contains("@BotName"), "{preamble}");
+}
+
+#[tokio::test]
+async fn a_summon_opens_a_session_carrying_the_bot_name_and_member_names() {
+  let home = Home::new();
+  let mention_time = recent_millis(10);
+  let mention_item = thread_item("om_synthetic_at", &mention_time, TOPIC_THREAD, "please answer");
+  let thread_page = json!({
+    "code": 0,
+    "data": {"items": [
+      thread_item("om_synthetic_root", "1700000000000", TOPIC_THREAD, "root words"),
+      thread_item("om_synthetic_early", "1700000001000", TOPIC_THREAD, "earlier words"),
+      mention_item.clone(),
+    ], "has_more": false},
+  });
+  let stub = serve(move |request| {
+    if request.target.contains("/bot/v3/info") {
+      Answer::json(
+        json!({"code": 0, "data": {"bot": {"open_id": BOT_OPEN, "app_name": "BotName"}}}),
+      )
+    } else if request.target.contains("/members") {
+      Answer::json(json!({
+        "code": 0,
+        "data": {"items": [
+          {"member_id": MEMBER, "member_id_type": "open_id", "name": "Member Name"},
+          {"member_id": "ou_0000000000000000000000000000000000000001", "member_id_type": "open_id", "name": "Owner"},
+        ], "has_more": false},
+      }))
+    } else if request.target.contains("container_id_type=thread") {
+      Answer::json(thread_page.clone())
+    } else {
+      Answer::json(json!({"code": 0, "data": {}}))
+    }
+  })
+  .await;
+  let allowed = BTreeMap::from([(
+    "ou_0000000000000000000000000000000000000001".to_string(),
+    "Owner".to_string(),
+  )]);
+  let mention = person(
+    MEMBER,
+    message("om_synthetic_at", &mention_time, Some((ROOT, TOPIC_THREAD)), "please answer", true),
+  );
+  // The session the summon resolves already exists, so the accept takes the existing-session path: this home's config
+  // routes no backend for a session create.
+  let origin =
+    json!({"tenant_key": TENANT, "chat_id": CHAT, "root_id": ROOT, "thread_id": TOPIC_THREAD});
+  let session_id = summon_session_id(TENANT, CHAT, ROOT);
+  home.thread_session(&session_id, origin, None).await;
+
+  let session = route_inner(&home, &stub, &mention, &allowed)
+    .await
+    .expect("the event routes")
+    .expect("the summon opens a session");
+  let stored = home.stored(&session);
+  assert!(stored.contains("\"bot_name\":\"BotName\""), "{stored}");
+  assert!(stored.contains("Member Name: root words"), "{stored}");
+  assert!(stored.contains("Member Name: earlier words"), "{stored}");
 }
 
 #[tokio::test]

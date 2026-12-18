@@ -2,11 +2,14 @@
 //! and joins the part with the common docs.
 
 use crate::listener::arrival::SENDER_USER_ID;
+use crate::listener::sender_role::BOT_NAME;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
 
-use crate::platforms::feishu::fields::{BOT_NAME, CHAT_ID, ROOT_ID, SELF_POST, TENANT_KEY};
+use crate::platforms::feishu::fields::{
+  BOT_NAME as READ_BOT_NAME, CHAT_ID, ROOT_ID, SELF_POST, TENANT_KEY,
+};
 use crate::platforms::feishu::package::NAME;
 
 /// Feishu's origin fields: the tenant, the chat, and the root message the thread hangs from.
@@ -41,7 +44,7 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
   origin_field: crate::platforms::feishu::metadata::FEISHU_ORIGIN,
   id_label: "id",
   mention_key: MENTION_ID,
-  block_keys: &[CHAT_ID, ROOT_ID, MENTION_ID, SENDER_USER_ID],
+  block_keys: &[CHAT_ID, ROOT_ID, MENTION_ID, SENDER_USER_ID, BOT_NAME],
   summon_line: "飞书 线程召唤",
   listener: listener_place::<FeishuShape>(),
 };
@@ -58,7 +61,6 @@ pub fn channel_contract_part(chat_id: &str) -> String {
 
 fn contract_part(chat_id: Option<&str>) -> String {
   let channel_line = chat_id.map(|id| format!("本群：chat `{id}`。\n")).unwrap_or_default();
-  let mention = feishu_mention("<author_id>");
   format!(
     "{}\n\
      {channel_line}\
@@ -67,10 +69,9 @@ fn contract_part(chat_id: Option<&str>) -> String {
      回复挂着整个群的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个话题时不带。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息是本轮的召唤；是否回复见 `thread_reply_format.md` 的 Summons and replies 一节。\n\
-     读回里 `{SELF_POST}: true` 的消息是你自己发的。读回顶层的 `{BOT_NAME}` 是你在飞书里的名字，指的就是你：消息里提到\
-     这个名字，就是在叫你。`{BOT_NAME}` 为 null 时，只有 `{SELF_POST}` 标记可依。\n\
-     要让某人收到飞书通知，回复里写 `{mention}`，其中 author_id 填那人消息读回里的 author_id（open_id）。\
-     裸写的 @名字 不通知任何人。\n\
+     `{READ_COMMAND}` 返回顶层的 `bot`（飞书名与 open_id）、`{READ_BOT_NAME}` 和 `members`（群成员的真实飞书名、open_id 与 \
+     operator 标记）。消息的 `{SELF_POST}: true` 表示它由本机器人发出；`bot.name` 和 `{READ_BOT_NAME}` 都是本机器人的飞书名。\n\
+     `{REPLY_COMMAND}` 会把回复文本中匹配群成员的 `@<飞书名>` 或 operator 别名转成飞书提及 `<at user_id=\"...\">...</at>`。已有 `<at>` 标签、`@all` 和邮箱地址保持原样。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；话题里的其余消息用 `{READ_COMMAND}` 读。",
     FEISHU.platform_line()
   )
@@ -93,12 +94,13 @@ mod tests {
   }
 
   #[test]
-  fn a_feishu_contract_teaches_the_at_form_filled_by_the_author_id() {
+  fn a_feishu_contract_documents_automatic_name_and_alias_mentions() {
     let mention = feishu_mention("<author_id>");
     assert_eq!(mention, "<at user_id=\"<author_id>\"></at>");
     for part in [contract_part(None), contract_part(Some("oc_synthetic_chat"))] {
-      assert!(part.contains(&format!("`{mention}`")), "{part}");
-      assert!(part.contains("author_id"), "{part}");
+      assert!(part.contains("@<飞书名>"), "{part}");
+      assert!(part.contains("operator 别名"), "{part}");
+      assert!(part.contains(r#"<at user_id="...">...</at>"#), "{part}");
     }
   }
 

@@ -1,6 +1,10 @@
 //! End-to-end ACP mid-turn tests against a scripted POSIX-shell `agy` binary: server restart mid-turn, worker
 //! queuing, turn-close timing, error deferral, handshake failure, and usage accounting.
 
+// The test futures in this file exceed rustc's default query depth; without the raised limit rustc stops with "queries
+// overflow the depth limit".
+#![recursion_limit = "256"]
+
 mod process_guard;
 
 use std::cell::RefCell;

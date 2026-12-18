@@ -37,14 +37,15 @@ use charliebot_core::text_repr::string_field;
 use serde_json::Value;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, PagedRead, TIMEOUT_SECS, read_paged};
-use super::expectation::expectation_at;
+use super::expectation::{expectation_at, has_required_checks};
 use super::junit::{self, JobFailures};
-use super::main_verdict::{self, NewestMain, Reds, Verdict};
+use super::main_verdict::{self, NewestMain, Reds, Verdict, Watch};
 use super::record::{
   LandingRecord, QueueEnd, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING,
   read_landing_record, write_queued_record,
 };
 use super::replaced::{self, Reference, Settle, Tester};
+use super::reported_head::{self, ReportedGate};
 use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
@@ -69,6 +70,9 @@ pub(crate) async fn observe<R: LandRemote>(
 ) -> anyhow::Result<LandingRecord> {
   let sha = written.sha.clone();
   let pushed_at = written.pushed_at.clone().context("a record written to main names no push time")?;
+  if !has_required_checks(&ctx.worktree, &sha).await? {
+    return observe_reported(remote, ctx, written, &pushed_at, cadence).await;
+  }
   let mut clock = WatchClock::start(&pushed_at, cadence.poll)?;
   let mut last = Vec::new();
   let mut pinned = None;
@@ -87,6 +91,30 @@ pub(crate) async fn observe<R: LandRemote>(
       }
     }
   }
+}
+
+/// The observation of a commit in a repository without the required-checks list. The checks that GitHub reports for the
+/// commit decide it, by the rules that `reported_head` gives the queue's gate, and main is not read: a failed check
+/// records `ci-failed` with its failures, and an unsettled one ends on the same bound as a listed watch.
+async fn observe_reported<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  written: LandingRecord,
+  pushed_at: &str,
+  cadence: Cadence,
+) -> anyhow::Result<LandingRecord> {
+  let sha = written.sha.clone();
+  let watch = Watch { since: pushed_at, cadence, limit_secs: TIMEOUT_SECS };
+  Ok(match reported_head::await_reported(remote, ctx, &sha, watch).await? {
+    ReportedGate::Clear { runs } | ReportedGate::Failed { runs, .. } => {
+      let verdict = Verdict { new: reported_head::failures(&runs), ..Default::default() };
+      judged_record(written, &runs, &[], &verdict)
+    }
+    ReportedGate::Unsettled { runs, not_started, named } => {
+      let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
+      bound_end(written, &sha, state, &named, &runs)
+    }
+  })
 }
 
 /// One pass of the observation, read from its start: the head's checks and the verdict runs of its replaced checks
@@ -249,9 +277,11 @@ fn inherits_from(record: &LandingRecord, reference: Option<&str>) -> bool {
 
 /// Checks, before a commit is written to main, that its required checks can be read at the commit: the required list
 /// names checks, and each one is the job of a push or pull_request workflow. The observation after the write reads the
-/// same things, so a failure here refuses the write. A repository without the CI gate has no required checks to read.
+/// same things, so a failure here refuses the write. A repository without the list has no list to read before the
+/// write: its reported checks are read after it, as `observe` reads them. A repository without the CI gate has no
+/// checks to read.
 pub(crate) async fn check_before_write(ctx: &TaskLanding, sha: &str, gated: bool) -> anyhow::Result<()> {
-  if !gated {
+  if !gated || !has_required_checks(&ctx.worktree, sha).await? {
     return Ok(());
   }
   expectation_at(ctx, sha).await.map(|_| ())
@@ -330,6 +360,9 @@ pub(super) async fn read_verdict<R: LandRemote>(
   ctx: &TaskLanding,
   record: &LandingRecord,
 ) -> anyhow::Result<Read> {
+  if !has_required_checks(&ctx.worktree, &record.sha).await? {
+    return read_reported(remote, ctx, &record.sha).await;
+  }
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
   let head = expectation.with_not_run(&runs_once(remote, ctx, &record.sha).await?);
@@ -370,6 +403,23 @@ pub(super) async fn read_verdict<R: LandRemote>(
       waiting: Some((tip, runs)),
     }),
   }
+}
+
+/// The verdict of a commit in a repository without the list, read once: the newest reported run of each check decides
+/// it, and a check that has not finished, or a commit that GitHub reports no check for, makes the read `Pending`.
+async fn read_reported<R: LandRemote>(remote: &R, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Read> {
+  let head = reported_head::newest_by_name(runs_once(remote, ctx, sha).await?);
+  if head.is_empty() {
+    let detail = format!("GitHub reports no check of {sha} yet");
+    return Ok(Read::Pending { detail, head, waiting: None });
+  }
+  let pending = reported_head::pending_names(&head);
+  if !pending.is_empty() {
+    let detail = format!("the CI of {sha} is not complete: {}", pending.join(", "));
+    return Ok(Read::Pending { detail, head, waiting: None });
+  }
+  let verdict = Verdict { new: reported_head::failures(&head), ..Default::default() };
+  Ok(Read::Judged { verdict, head, testers: Vec::new() })
 }
 
 /// The runs of `sha` for a one-shot read: an error that names the reset when GitHub's rate limit holds them. The read

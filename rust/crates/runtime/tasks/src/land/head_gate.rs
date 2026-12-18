@@ -1,5 +1,6 @@
 //! The gate that a change passes before it enters the landing queue, and that a pull request's merge passes before the
-//! CLI queues it.
+//! CLI queues it. A repository with `dev/required-checks.txt` is judged by that list; one without it is judged by the
+//! checks that GitHub reports for the head (`reported_head`).
 //!
 //! The gate waits, with no queue entry and no turn, until the pull_request checks of the reviewed head have all
 //! concluded. Each check counts by its newest run. A head whose checks are all green enters at once. A head with a
@@ -11,9 +12,6 @@
 //! names it. A newest run that GitHub cancelled from outside is judged with the rest of the head first: a head that is
 //! still clear then has that job rerun once (`job_rerun`) and waits for the rerun; a job that is cancelled again, or a
 //! run that is skipped, holds no verdict and ends the wait. A result that cannot be read is never a pass.
-//!
-//! A pull request's merge in a repository that holds no `dev/required-checks.txt` is judged by `reported_head` instead:
-//! the checks that GitHub reports for the head decide it, and main is not read.
 
 use anyhow::Context as _;
 use time::OffsetDateTime;
@@ -327,7 +325,7 @@ pub(crate) async fn queue_order<R: LandRemote>(
   let ctx = lane.ctx;
   let since = round.head_pushed_at.as_deref().context("the round names no push time")?;
   let watch = Watch { since, cadence: lane.cadence, limit_secs: ci_gate::TIMEOUT_SECS };
-  let gate = match await_head(remote, ctx, &round.sha, watch).await {
+  let gate = match await_gate(remote, ctx, &round.sha, watch).await {
     Ok(gate) => gate,
     Err(error) => {
       let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
@@ -335,19 +333,31 @@ pub(crate) async fn queue_order<R: LandRemote>(
     }
   };
   let record = match gate {
-    HeadGate::Clear { repairs: false } => return Ok(Ok(QueueOrder::Timed(queue_order_time()?))),
-    HeadGate::Clear { repairs: true } => return Ok(Ok(order_at_front())),
-    HeadGate::Refused { runs, new, base } => {
+    Gate::Reported(ReportedGate::Clear { .. }) => return Ok(Ok(QueueOrder::Timed(queue_order_time()?))),
+    Gate::Reported(ReportedGate::Failed { runs, named }) => {
+      let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
+      LandingRecord { new_failures: Some(reported_head::failures(&runs)), error: Some(named), ..record }
+    }
+    Gate::Reported(ReportedGate::Unsettled { runs, not_started, named }) => {
+      unsettled(lane, round, &runs, not_started, named)
+    }
+    Gate::Listed(HeadGate::Clear { repairs: false }) => return Ok(Ok(QueueOrder::Timed(queue_order_time()?))),
+    Gate::Listed(HeadGate::Clear { repairs: true }) => return Ok(Ok(order_at_front())),
+    Gate::Listed(HeadGate::Refused { runs, new, base }) => {
       let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
       LandingRecord { new_failures: Some(new), base_before: Some(base), ..record }
     }
-    HeadGate::Unsettled { runs, not_started, named } => {
-      let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
-      let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), state, &runs);
-      LandingRecord { error: Some(named), ..record }
-    }
+    Gate::Listed(HeadGate::Unsettled { runs, not_started, named }) => unsettled(lane, round, &runs, not_started, named),
   };
   Ok(Err(gate_stop(ctx, start_sha, record)?))
+}
+
+/// The record of a queued head whose gate did not settle within its bound: its state names the check that never started
+/// or never concluded, and `named` gives the reason.
+fn unsettled(lane: &Lane<'_>, round: &Round, runs: &[ObservedRun], not_started: bool, named: String) -> LandingRecord {
+  let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
+  let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), state, runs);
+  LandingRecord { error: Some(named), ..record }
 }
 
 /// The ordinary queue order of a head that has cleared its gate.
@@ -376,25 +386,42 @@ pub enum PrHeadGate {
   Unsettled { named: String },
 }
 
-/// The judgment of `pr_head_gate` over any remote: the head's gate, as a pull request's merge reports it. A head
-/// with no required-checks list is judged by the checks that GitHub reports for it. A read that fails is an error.
+/// The gate of a head as the land path judges it. A repository with `dev/required-checks.txt` is judged by that list; a
+/// repository without it is judged by the checks that GitHub reports for the head.
+pub(crate) enum Gate {
+  Listed(HeadGate),
+  Reported(ReportedGate),
+}
+
+/// Waits for the gate of `sha`. This is the one dispatch between the list and the reported checks: the queue's gate and
+/// a pull request's merge both call it, so a head is judged the same way on either path. A read that fails is an error.
+pub(crate) async fn await_gate<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  sha: &str,
+  watch: Watch<'_>,
+) -> anyhow::Result<Gate> {
+  if !has_required_checks(&ctx.worktree, sha).await? {
+    return Ok(Gate::Reported(reported_head::await_reported(remote, ctx, sha, watch).await?));
+  }
+  Ok(Gate::Listed(await_head(remote, ctx, sha, watch).await?))
+}
+
+/// The judgment of `pr_head_gate` over any remote: the head's gate, as a pull request's merge reports it. A read that
+/// fails is an error.
 pub(crate) async fn judge_pr_head<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   sha: &str,
   watch: Watch<'_>,
 ) -> anyhow::Result<PrHeadGate> {
-  if !has_required_checks(&ctx.worktree, sha).await? {
-    return Ok(match reported_head::await_reported(remote, ctx, sha, watch).await? {
-      ReportedGate::Clear => PrHeadGate::Clear { repairs: false },
-      ReportedGate::Failed { named } => PrHeadGate::Failed { named },
-      ReportedGate::Unsettled { named } => PrHeadGate::Unsettled { named },
-    });
-  }
-  Ok(match await_head(remote, ctx, sha, watch).await? {
-    HeadGate::Clear { repairs } => PrHeadGate::Clear { repairs },
-    HeadGate::Refused { new, .. } => PrHeadGate::Refused { new },
-    HeadGate::Unsettled { named, .. } => PrHeadGate::Unsettled { named },
+  Ok(match await_gate(remote, ctx, sha, watch).await? {
+    Gate::Reported(ReportedGate::Clear { .. }) => PrHeadGate::Clear { repairs: false },
+    Gate::Reported(ReportedGate::Failed { named, .. }) => PrHeadGate::Failed { named },
+    Gate::Reported(ReportedGate::Unsettled { named, .. }) => PrHeadGate::Unsettled { named },
+    Gate::Listed(HeadGate::Clear { repairs }) => PrHeadGate::Clear { repairs },
+    Gate::Listed(HeadGate::Refused { new, .. }) => PrHeadGate::Refused { new },
+    Gate::Listed(HeadGate::Unsettled { named, .. }) => PrHeadGate::Unsettled { named },
   })
 }
 

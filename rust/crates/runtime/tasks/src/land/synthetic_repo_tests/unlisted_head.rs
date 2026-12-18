@@ -1,7 +1,8 @@
-//! A pull request head in a repository that holds no required-checks list: the checks that GitHub reports for the head
-//! decide its merge, each by its newest run, and main is not read.
+//! A head in a repository that holds no required-checks list: the checks that GitHub reports for the head decide its
+//! pull request's merge and its landing, each by its newest run, and main is not read before the write.
 
 use super::*;
+use crate::land::reported_head::ReportedGate;
 
 /// A task on a repository that holds no required-checks list: its landing context, its clone, the head sha and main's
 /// tip.
@@ -139,4 +140,93 @@ async fn a_failed_git_read_of_the_head_refuses_the_merge_in_a_repo_without_the_l
     Ok(_) => panic!("a head that cannot be read is not merged"),
   }
   assert_eq!(remote.reads_of(&missing), 0, "no check of an unread head is read");
+}
+
+/// A queued task on a repository that holds no required-checks list: the queue judges its head by the checks that GitHub
+/// reports for it, as a pull request's merge does.
+async fn queued_unlisted_task(root: &Path, session_id: &str) -> (PathBuf, PathBuf, String) {
+  queued_task_in(gated_repo_listing(root, "main", None), root, session_id, |_| {}).await
+}
+
+/// A head whose reported checks all passed clears the land gate and the check before the write, and the observation
+/// after the write lands it. Main is not read.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_head_whose_reported_checks_pass_clears_the_land_gate_and_the_post_merge_check() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (ctx, work, sha, base) = unlisted_task(root.path());
+  let remote = QueueRemote::new(&work);
+  remote.script(
+    &sha,
+    vec![vec![workflow_run("rust-test", Some("success"), 1), app_run("Cursor Bugbot", Some("success"), 1)]],
+  );
+  let since = now_rfc3339();
+  let gate = head_gate::await_gate(&remote, &ctx, &sha, fresh_watch(&since)).await.expect("the gate reads the head");
+  assert!(matches!(gate, head_gate::Gate::Reported(ReportedGate::Clear { .. })), "every reported check passes");
+  post_merge::check_before_write(&ctx, &sha, true).await.expect("no list is read before the write");
+  let observed = post_merge::observe(&remote, &ctx, unobserved_write(&sha, &base), CADENCE)
+    .await
+    .expect("the observation reads the head");
+  assert_eq!(observed.state, STATE_LANDED, "the observation after the write finds every reported check passed");
+  assert_eq!(remote.reads_of(&base), 0, "main is not read");
+}
+
+/// A failed reported check refuses the land gate with its check and run link named, and the observation after a write
+/// records `ci-failed` with that check as its failure.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_reported_check_refuses_the_land_gate_and_the_observation_names_it() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (ctx, work, sha, base) = unlisted_task(root.path());
+  let remote = QueueRemote::new(&work);
+  let failing = workflow_run("rust-test", Some("failure"), 2);
+  remote.script(&sha, vec![vec![workflow_run("rust-test", Some("success"), 1), failing.clone()]]);
+  let since = now_rfc3339();
+  let gate = head_gate::await_gate(&remote, &ctx, &sha, fresh_watch(&since)).await.expect("the gate reads the head");
+  let head_gate::Gate::Reported(ReportedGate::Failed { named, .. }) = gate else {
+    panic!("a failed reported check refuses the head")
+  };
+  assert!(named.contains("rust-test"), "the refusal names the check: {named}");
+  assert!(named.contains(&scoped_url(&sha, &failing)), "the refusal names the run link: {named}");
+  let observed = post_merge::observe(&remote, &ctx, unobserved_write(&sha, &base), CADENCE)
+    .await
+    .expect("the observation reads the head");
+  assert_eq!(observed.state, STATE_CI_FAILED, "the reported check failed after the write");
+  let checks: Vec<String> =
+    observed.new_failures.unwrap_or_default().into_iter().map(|failure| failure.check).collect();
+  assert_eq!(checks, ["rust-test"], "the observation names the failed check");
+}
+
+/// A queued head in a repository without the list lands when every reported check passed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_head_without_the_required_list_lands_on_its_reported_checks() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_unlisted_task(root.path(), SESSION_NO_LIST).await;
+  let ctx = TaskLanding::load(&home, SESSION_NO_LIST).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  remote.script(&sha, vec![vec![workflow_run("rust-test", Some("success"), 1)]]);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_LANDED, "every reported check passed, so the head lands");
+}
+
+/// A queued head in a repository without the list whose reported check failed is refused before it reaches main, and
+/// the record names that check and its run link.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_head_without_the_required_list_is_refused_naming_its_failed_reported_check() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_unlisted_task(root.path(), SESSION_NO_LIST).await;
+  let ctx = TaskLanding::load(&home, SESSION_NO_LIST).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let failing = workflow_run("rust-test", Some("failure"), 2);
+  remote.script(&sha, vec![vec![workflow_run("rust-test", Some("success"), 1), failing.clone()]]);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  assert_eq!(record.state, STATE_CI_FAILED, "the newest run of the reported check failed");
+  assert_eq!(record.pushed_at, None, "nothing reached main");
+  let cause = record.error.unwrap_or_default();
+  assert!(cause.contains("rust-test"), "the record names the check: {cause}");
+  assert!(cause.contains(&scoped_url(&sha, &failing)), "the record names the run link: {cause}");
 }

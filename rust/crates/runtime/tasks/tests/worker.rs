@@ -5,6 +5,10 @@
 //! option's type fields. The Claude relay tests hand their account state to the `cc-claude` registration through a
 //! thread-local, which the registration reads on the same thread.
 
+// The test futures in this file exceed rustc's default query depth; without the raised limit rustc stops with "queries
+// overflow the depth limit".
+#![recursion_limit = "256"]
+
 #[allow(dead_code)]
 mod process_guard;
 

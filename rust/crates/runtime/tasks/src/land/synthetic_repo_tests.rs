@@ -2226,7 +2226,16 @@ async fn queued_task(root: &Path, session_id: &str) -> (PathBuf, PathBuf, String
 /// A queued task whose clone takes `change` before the head is recorded. The change amends the task's one commit, so
 /// the head is a single commit ahead of main and needs no squash text.
 async fn queued_task_changed(root: &Path, session_id: &str, change: impl FnOnce(&Path)) -> (PathBuf, PathBuf, String) {
-  let repo = gated_repo(root, "main");
+  queued_task_in(gated_repo(root, "main"), root, session_id, change).await
+}
+
+/// A queued task on `repo`, with the clone and session `queued_task_changed` gives it.
+async fn queued_task_in(
+  repo: PathBuf,
+  root: &Path,
+  session_id: &str,
+  change: impl FnOnce(&Path),
+) -> (PathBuf, PathBuf, String) {
   let origin_url = format!("file://{}", root.join("origin.git").display());
   git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
   let work = task_clone(root, "task");
@@ -3150,22 +3159,6 @@ async fn refused_before_its_write(root: &Path, session_id: &str, change: impl Fn
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
   assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
   record
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_head_without_the_required_list_is_refused_before_its_write_to_main() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let record = refused_before_its_write(root.path(), SESSION_NO_LIST, |work| {
-    git_ok(work, &["rm", "-q", "dev/required-checks.txt"]);
-    git_ok(
-      work,
-      &["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "-q", "--amend", "--no-edit"],
-    );
-  })
-  .await;
-  let cause = record.error.unwrap_or_default();
-  assert!(cause.contains("dev/required-checks.txt"), "the record names the missing list: {cause}");
 }
 
 #[tokio::test]

@@ -1196,24 +1196,46 @@ end_round_scope() {
   fi
 }
 
-# keep_round_facts: copy the round's facts from the launch directory into the round's evidence directory, which outlives
-# the launch directory. A merge outside the round reads these copies: the in-flight list as the round read it, the event
-# log as it stands at the round's end, the kit revision, which names the round's skills, and the repository, which names
-# the GitHub repository that the merge's gh calls act on, and the review's launch record (review/option.json), which
-# names the review backend whose record the screenshot check reads. The live sessions record is kept when the launch
-# sent one. A launch whose read failed sends none, and a web page PR of the round stops for it. The cleanup record
-# names each process that the round left in its cgroup and the cleanup ended; it is kept for the reader of the round's
-# evidence.
+# keep_round_fact <name>: copy one file of the launch directory, named by its path there, into the round's evidence
+# directory under the same path. The copy is written under a partial name and renamed once whole, so a copy that fails
+# leaves no file under the fact's name. A failure names both files and returns 1.
+keep_round_fact() {
+  local dest partial
+  dest="$(round_evidence_dir)/$1"
+  partial="$dest.partial"
+  if ! { mkdir -p -- "$(dirname -- "$dest")" && cp -- "$LAUNCH_DIR/$1" "$partial" && mv -f -- "$partial" "$dest"; }; then
+    rm -f -- "$partial"
+    printf '%s cannot keep the round fact %s as %s\n' "$STDERR_PREFIX" "$LAUNCH_DIR/$1" "$dest" >&2
+    return 1
+  fi
+}
+
+# keep_round_facts: copy the round's facts into the round's evidence directory, which outlives the launch directory. A
+# merge outside the round reads these copies: the in-flight list, the event log at the round's end, the kit revision, the
+# repository (the GitHub repository the merge's gh calls act on), the review's launch record (review/option.json) and the
+# cleanup record. The live sessions record is kept when the launch sent one; a launch whose read failed sends none.
 keep_round_facts() {
   local fact
-  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt; do
-    cp -- "$LAUNCH_DIR/$fact" "$(round_evidence_dir)/$fact" || return 1
+  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt review/option.json; do
+    keep_round_fact "$fact" || return 1
   done
-  mkdir -p -- "$(round_evidence_dir)/review" || return 1
-  cp -- "$LAUNCH_DIR/review/option.json" "$(round_evidence_dir)/review/option.json" || return 1
   if [[ -e $LAUNCH_DIR/live-sessions.tsv ]]; then
-    cp -- "$LAUNCH_DIR/live-sessions.tsv" "$(round_evidence_dir)/live-sessions.tsv" || return 1
+    keep_round_fact live-sessions.tsv || return 1
   fi
+}
+
+# release_launch_dir: remove the launch directory once its facts are kept. A launch that started keeps the directory
+# when a fact is not kept, so the fact's source stays for recovery; keep_round_fact has named the file that failed. The
+# login records go at once: a kept directory needs none of them.
+release_launch_dir() {
+  if [[ -e $LAUNCH_DIR/started ]] && ! keep_round_facts; then
+    rm -f -- "$LAUNCH_DIR/member-credential" "$LAUNCH_DIR/review/login"
+    printf '%s the launch directory %s is kept: the round facts are not all in the evidence directory\n' \
+      "$STDERR_PREFIX" "$LAUNCH_DIR" >&2
+    return 0
+  fi
+  [[ $LAUNCH_DIR == "$HOME_DIR"/improve/launch/* ]] && rm -rf -- "$LAUNCH_DIR"
+  return 0
 }
 
 # Whether this launch owns the round's Codex auth.json files, the member's and the review's. It turns on right before this
@@ -1248,12 +1270,9 @@ cleanup_launch_dir() {
     kill "$WATCH_PID" 2>/dev/null || true
     wait "$WATCH_PID" 2>/dev/null || true
   fi
-  # The scope has ended, so the event log is the round's final one. A failed copy is named here, and a merge outside the
-  # round then refuses the fact that is missing.
-  if [[ -e $LAUNCH_DIR/started ]]; then
-    keep_round_facts || printf '%s could not keep the round facts in %s\n' "$STDERR_PREFIX" "$(round_evidence_dir)" >&2
-  fi
-  [[ $LAUNCH_DIR == "$HOME_DIR"/improve/launch/* ]] && rm -rf -- "$LAUNCH_DIR"
+  # The scope has ended, so the event log is the round's final one. The launch directory goes only once its facts are in
+  # the evidence directory (release_launch_dir).
+  release_launch_dir
   if (( OWNS_CODEX_AUTH )); then
     rm -f -- "$CODEX_HOME_TARGET/auth.json" "$REVIEW_CODEX_HOME/auth.json"
   fi

@@ -698,6 +698,8 @@ That round is this round, or, for an adopted pull request or a merge after the r
 That directory is `~/improve/<direction>/evidence/<Round start>/`.
 
 The round keeps four facts in that directory: `inflight-files.txt`, the in-flight list the round read; `round-events.ndjson`, the round's event log as it stands at the round's end; `kit-revision`, the round's kit revision, which names its skills; and `repository`, the round's GitHub repository (`HOST/OWNER/REPO`), which names the repository that the merge's `gh` calls act on.
+The runner copies them at the round's cleanup, before it removes the launch directory.
+A copy that fails keeps the launch directory and names the file on the runner's stderr; a merge after the round then refuses on that file.
 A merge outside a round checks its claims against an in-flight list built at merge time, and its round skill reads against the event log and kit revision.
 The evidence's `inflight-files.txt` stays the round's record: no merge's claim check reads it, although a merge still needs the file present among the four facts.
 `dev/improve/merge-outside-round-fresh.sh --evidence-dir <dir> [--review-record <file>] <PR>` is the one way to merge outside a round.

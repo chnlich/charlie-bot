@@ -211,8 +211,8 @@ pub(crate) const SEARCH_ROW_FIELDS: SidebarFields =
 
 /// The derived fields of `sessions` from the stored probe snapshots and the trigger files, with no probe and no sweep,
 /// so a caller reads no session's history. A row that no probe has stored gets no active fields, and an archived row
-/// gets no waiting flag. The title phase answers with this state alone, and a full answer takes its title rows from
-/// it too, so a title row carries the same marks in both answers.
+/// gets no waiting flag. The title phase answers with this state alone, and the full answer takes its title rows from
+/// the state the title phase answered, so a title row carries the same marks in both answers.
 pub(crate) fn snapshot_sidebar_state(
   store: &Store,
   registry: &RuntimeHooks,
@@ -235,9 +235,9 @@ pub(crate) fn snapshot_sidebar_state(
   Ok(Arc::new(derived))
 }
 
-/// The derived fields of a full answer's rows. The title rows, the first `title_count`, take the state their title
-/// phase answered, which `title_phase` holds; a title row it does not hold takes the stored state. The body rows, which
-/// only the full answer holds, take the probed state.
+/// The derived fields of a full answer's rows. The full answer probes every row, as it always did, so each row keeps
+/// the snapshot the next title phase reads. A title row takes the state its title phase answered, which `title_phase`
+/// holds, so the two answers agree; a title row it does not hold takes the probed state.
 pub(crate) fn search_answer_state(
   store: &Arc<Store>,
   registry: &Arc<RuntimeHooks>,
@@ -245,15 +245,12 @@ pub(crate) fn search_answer_state(
   title_count: usize,
   title_phase: &DerivedSidebarMap,
 ) -> StoreResult<Arc<DerivedSidebarMap>> {
-  let (titles, bodies) = rows.split_at(title_count);
-  let unseen: Vec<Arc<SessionMetadata>> =
-    titles.iter().filter(|meta| !title_phase.contains_key(&meta.id)).cloned().collect();
-  let mut derived = (*snapshot_sidebar_state(store, registry, &unseen, SEARCH_ROW_FIELDS)?).clone();
+  let (titles, _) = rows.split_at(title_count);
+  let probed = resolve_sidebar_state(store, registry, rows, SEARCH_ROW_FIELDS, false)?;
+  let mut derived = (*probed).clone();
   derived.extend(titles.iter().filter_map(|meta| {
     title_phase.get(&meta.id).map(|entry| (meta.id.clone(), Arc::clone(entry)))
   }));
-  let probed = resolve_sidebar_state(store, registry, bodies, SEARCH_ROW_FIELDS, false)?;
-  derived.extend(probed.iter().map(|(id, entry)| (id.clone(), Arc::clone(entry))));
   Ok(Arc::new(derived))
 }
 

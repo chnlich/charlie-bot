@@ -985,3 +985,51 @@ async fn a_title_row_has_the_same_marks_in_both_search_answers() {
     assert_eq!(full.get(name), Some(cells), "{name} carries the same cells in both answers");
   }
 }
+
+/// A waiting row that no sidebar poll reads, because the sidebar lists only unscheduled sessions, gets its waiting
+/// flag from the full answer's probe. The full answer keeps its title rows at the state their title phase answered,
+/// so the first query shows no mark in either answer; the next title phase then reads the probe's stored state, as
+/// base's full answer did for every row.
+#[tokio::test]
+async fn a_full_answer_probes_its_title_rows_for_the_next_title_phase() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let waiting = crate::test_support::create_node(
+    &features.store,
+    "zqx-probe-waiting",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  std::fs::write(
+    features.store.session_dir(&waiting.id).join(crate::test_support::WAITING_MARKER),
+    "",
+  )
+  .unwrap();
+
+  let (title_body, state) =
+    search_answer_with_state(&features, "/api/sessions/search?q=zqx-probe&phase=titles").await;
+  assert_eq!(
+    search_rows_by_name(&title_body)["zqx-probe-waiting"]["has_waiting_items"],
+    json!(false),
+    "no probe has read the row yet"
+  );
+  let state = state.expect("the title phase names its state");
+  let full = search_rows_by_name(
+    &search_answer(&features, &format!("/api/sessions/search?q=zqx-probe&title_state={state}"))
+      .await,
+  );
+  assert_eq!(
+    full["zqx-probe-waiting"]["has_waiting_items"],
+    json!(false),
+    "the full answer keeps the state its title phase answered"
+  );
+  let next = search_rows_by_name(
+    &search_answer(&features, "/api/sessions/search?q=zqx-probe&phase=titles").await,
+  );
+  assert_eq!(
+    next["zqx-probe-waiting"]["has_waiting_items"],
+    json!(true),
+    "the full answer's probe stores the waiting state for the next title phase"
+  );
+}

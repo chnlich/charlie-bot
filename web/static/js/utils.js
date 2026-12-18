@@ -5,14 +5,18 @@
 // falls outside the current year. A home whose sessions span more than a year would otherwise print a session from
 // last October and one from this March in the same shape, and neither would name its year. The year appears only
 // where it tells two instants apart, so a home whose instants share one year reads exactly as it did.
+// The three formatters are built once. A toLocaleDateString or toLocaleTimeString call builds a new ICU formatter on
+// every call, and a sidebar paint labels every row twice: a 122-row search paint spent about 245 ms in these calls
+// under load (reports/search_demo_v2/timing.md). The output is the same text either way.
+const TIME_LABEL_DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+const TIME_LABEL_DATE_WITH_YEAR = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const TIME_LABEL_CLOCK = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+
 function formatTimeLabel(isoStr) {
   if (!isoStr) return '';
   const d = new Date(isoStr);
-  const dateOptions = { month: 'short', day: 'numeric' };
-  if (d.getFullYear() !== new Date().getFullYear()) dateOptions.year = 'numeric';
-  const dateStr = d.toLocaleDateString('en-US', dateOptions);
-  const timeStr = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-  return dateStr + ', ' + timeStr;
+  const dateFormat = d.getFullYear() !== new Date().getFullYear() ? TIME_LABEL_DATE_WITH_YEAR : TIME_LABEL_DATE;
+  return dateFormat.format(d) + ', ' + TIME_LABEL_CLOCK.format(d);
 }
 
 // The sidebar's rows (groups.js), its status panel and the cron list name their time through this label; the chat

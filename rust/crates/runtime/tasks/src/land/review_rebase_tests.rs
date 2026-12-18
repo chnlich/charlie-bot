@@ -12,6 +12,7 @@ use super::review_rebase::moved_head;
 /// A record in `state` that carries `fix_rounds`, and that wrote main when `wrote` is set.
 fn record(state: &str, fix_rounds: i64, wrote: bool) -> LandingRecord {
   LandingRecord {
+    final_step_taken: false,
     approved_sha: None,
     state: state.to_string(),
     repo: "repo".to_string(),

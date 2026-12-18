@@ -41,8 +41,8 @@ principle named, and leave the branch unlanded.";
 
 /// The one rule on what a repo review run changes. The managed rules and the numbered step 9 quote it, so both give the
 /// same rule.
-const COMMIT_RULE: &str = "A repo review run commits only to repair a blocking defect, or to resolve a rebase conflict while \
-its chain has a fix round left. \
+const COMMIT_RULE: &str = "A repo review run commits only to repair a blocking defect, or to resolve a rebase conflict that \
+its landing names. \
 A blocking defect fails the task's `## Goal` or an acceptance test, or makes behavior worse than the base. \
 Every other finding goes into your report and the pull request body, and the reviewed head lands as it is. \
 Each commit moves the head, and each moved head costs another independent review.";
@@ -119,18 +119,20 @@ finish, or ended with no verdict (skipped, or cancelled again after the landing'
 and name the state and check in `error`. \
 When `error` says that main's runs have not finished, end the run blocked with that `error`: the owner lands again once \
   they finish. On `rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote \
-  nothing; `error` names the conflicting paths and base commit. Resolving it is a fix round of this task, which step 9 allows \
-  while a fix round is left: fetch, rebase the task branch onto the base branch's `origin` ref, resolve each named path, \
-  check the resolved change against the review checklist, commit, and land again. With none left, end the run blocked \
-  and name the paths in `error`. On `landing-error` whose `error` names a GitHub server failure (a 5xx answer, GraphQL's \
+  nothing; `error` names the conflicting paths and base commit. Step 9 allows resolving it as a fix round \
+  of this task while one is left, and with none left as the chain's final step: fetch, rebase the task branch onto the base \
+  branch's `origin` ref, resolve each named path and change no other path, check the resolved change against the review \
+  checklist, commit, and land again. The landing then gives the resolved head one final review, which makes no commit. \
+  On `landing-error` whose `error` names a GitHub server failure (a 5xx answer, GraphQL's \
 `Something went wrong while executing your query`, a dropped connection, or a timeout), the approved head holds no change \
 this review must make: run `charliebot land` again and act on its state; a call that finds the commit on main \
 reports `landed`. \
-Any other `landing-error`, a rebase conflict past the last fix round included, names its paths in `error`: end the run \
-blocked and name them. On `review-needed` \
+Any other `landing-error`, a rebase conflict after the chain's final step included, names its paths in `error`: end the \
+run blocked and name them. On `review-needed` \
 or `final-review-needed` from this run's own `charliebot land`, the head holds a change that this review did not read, \
-such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a new \
-independent review of that head. For every other state, end the run blocked and name the \
+such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a \
+review of that head: a new independent review for `review-needed`, and the final review, which makes no commit, for \
+`final-review-needed`. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \

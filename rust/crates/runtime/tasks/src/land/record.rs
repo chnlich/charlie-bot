@@ -15,7 +15,9 @@ pub const STATE_LANDED_NO_CI: &str = "landed-no-ci";
 pub const STATE_APPROVED_NOT_LANDED: &str = "approved-not-landed";
 pub const STATE_WAITING: &str = "waiting";
 /// A rebase at landing conflicted, and the landing wrote nothing. `error` names the conflicting paths and the base
-/// commit; the task's review run resolves them as a fix round of the chain.
+/// commit; the task's review run resolves them as a fix round of the chain. At the chain's last fix round the same state
+/// is the chain's final step (`final_step_taken`): the review run resolves the paths, and the head then takes one final
+/// review.
 pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
 /// The task branch's head has a change that the review run's first review did not read. Nothing is landed or delivered,
 /// and the server queues a new independent review of `sha`; `error` names that head and the reviewed one.
@@ -29,13 +31,14 @@ pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
 pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
 /// A queued landing that ended in an error with no verdict on its commit: before its write, or after it. A record
 /// in this state names its cause in `error`, and its queue entry is gone. When `pushed_at` is set, main holds the
-/// commit and its CI was not observed. A rebase conflict past the chain's last fix round also ends here, with its
-/// paths in `error`.
+/// commit and its CI was not observed. A rebase conflict after the chain's final step also ends here, with its paths in
+/// `error`.
 pub const STATE_LANDING_ERROR: &str = "landing-error";
 /// Fix rounds one landing chain may make: each landing that follows a write of the chain, a rebase conflict, or a head
 /// that moved after its review is one. The landing past the last allowed round is refused: main keeps the head that the
-/// chain last wrote, and the task ends blocked. The one exception is a head that the chain's last review moved by its
-/// own repair: it takes one final review (`STATE_FINAL_REVIEW_NEEDED`) instead of a round.
+/// chain last wrote, and the task ends blocked. The exceptions take the chain's one final step instead of a round: a
+/// head that the chain's last review moved by its own repair takes one final review (`STATE_FINAL_REVIEW_NEEDED`), and a
+/// rebase conflict at the last round takes its final resolution (`STATE_REBASE_CONFLICT`).
 pub const MAX_FIX_ROUNDS: i64 = 2;
 /// Whether a record names a commit that its write put on main. A CI or `landing-error` state names one only when
 /// `pushed_at` is set: a head refused before its write has no `pushed_at`, so it names no landed commit.
@@ -98,6 +101,12 @@ pub struct LandingRecord {
   /// Every record that the chain writes after that landing carries it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub approved_sha: Option<String>,
+  /// Whether the chain has taken its final step: the final review of a head that a review moved past the last fix round
+  /// (`STATE_FINAL_REVIEW_NEEDED`), or the final resolution of a rebase conflict at the last fix round (a
+  /// `STATE_REBASE_CONFLICT` record with this flag). A chain takes one. Every record the chain writes after that step
+  /// carries the flag, since a queued landing reads only its waiting record, and a conflict after the step ends blocked.
+  #[serde(default)]
+  pub final_step_taken: bool,
   /// The new failures of a `ci-failed` record, or the failures a `landed` record's newest main repaired. A landed write's
   /// failures are read back from GitHub and not stored. A head that the gate refused before its write keeps them in its
   /// record, since no later read judges it.
@@ -195,6 +204,12 @@ pub fn is_moved_head_state(state: &str) -> bool {
   matches!(state, STATE_REVIEW_NEEDED | STATE_FINAL_REVIEW_NEEDED)
 }
 
+/// Whether the landing that wrote `record`, or the conflict it recorded, opened a fix round that the next landing counts.
+/// A conflict at the last round is the chain's final step, which opens no round, as the final review opens none.
+pub(crate) fn opens_round(record: &LandingRecord) -> bool {
+  record.pushed_at.is_some() || (record.state == STATE_REBASE_CONFLICT && !record.final_step_taken)
+}
+
 /// The fix round and the chain's previous write that a landing after `prev` carries. A landing that follows a write of the
 /// chain is one more fix round, whatever state that write ended in, and so is a landing that follows a conflict, which
 /// opened the round (`rebase_conflict`). A record carries its chain's count, so no state resets the cap. A record that
@@ -204,8 +219,7 @@ pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, 
     return Ok((0, None));
   };
   let wrote = record.pushed_at.is_some();
-  let opened = wrote || record.state == STATE_REBASE_CONFLICT;
-  let rounds = record.fix_rounds + i64::from(opened);
+  let rounds = record.fix_rounds + i64::from(opens_round(record));
   if rounds > MAX_FIX_ROUNDS {
     anyhow::bail!(
       "the base branch holds {} after {} fix rounds; the next fix is refused and the task ends blocked",

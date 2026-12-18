@@ -194,6 +194,7 @@ async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() 
   let venue = Venue::new("fake-branch-delivery-value-0006");
   let head = git(&venue.repo, &["rev-parse", "HEAD"]);
   let mut record = LandingRecord {
+    final_step_taken: false,
     approved_sha: None,
     state: land::STATE_WAITING.to_string(),
     repo: "synthetic/synthetic".to_string(),

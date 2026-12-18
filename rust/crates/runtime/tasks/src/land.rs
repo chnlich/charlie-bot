@@ -51,7 +51,9 @@
 //! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
 //! names only the failures that main repaired, and opens no round. A rebase that conflicts records
 //! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`), and the task's review run resolves them
-//! as a fix round. A review that moves the head past the chain's last fix round by its own repair records
+//! as a fix round. At the chain's last fix round the same record is the chain's final step: the review run changes only
+//! the named paths, and the server queues one final review of the resolved head. A conflict after that step records
+//! `landing-error`. A review that moves the head past the chain's last fix round by its own repair records
 //! `final-review-needed`, and the server queues one review of that head, which makes no commit (`land/final_review.rs`).
 //! The command works in a scratch worktree of its own, detached at the queued commit and removed when
 //! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
@@ -115,6 +117,7 @@ mod junit;
 mod main_verdict;
 #[cfg(test)]
 mod main_verdict_tests;
+mod merge_check;
 mod post_merge;
 mod pre_land;
 mod queue_round;
@@ -826,6 +829,7 @@ async fn land_in<R: LandRemote>(
   let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
   let prev = prev.filter(|record| !is_landed(&record.state));
   let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
+  let final_step_taken = prev.as_ref().is_some_and(|record| record.final_step_taken);
   // The checks of the message and PR text run before the first change to the branch: a text they refuse leaves the head
   // where the session pushed it. The checks after the rebase and squash read the head those steps wrote.
   let pre_change_text = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
@@ -839,9 +843,9 @@ async fn land_in<R: LandRemote>(
     RebaseStep::Conflict => {
       let conflict = rebase_conflict::capture(&ctx.worktree, &base_ref).await;
       abort_rebase(&ctx.worktree).await;
-      let (state, cause) = conflict?.outcome(fix_rounds);
+      let outcome = conflict?.outcome(fix_rounds, final_step_taken);
       let record = LandingRecord {
-        state: state.to_string(),
+        state: outcome.state.to_string(),
         repo: ctx.repo.clone(),
         base: published.to_string(),
         sha: head_sha(&ctx.worktree).await?,
@@ -855,10 +859,11 @@ async fn land_in<R: LandRemote>(
         base_before: None,
         fix_rounds,
         prior_write,
+        final_step_taken: outcome.final_step_taken,
         approved_sha,
         new_failures: None,
         screenshot_check: Some(screenshot_check.clone()),
-        error: Some(cause),
+        error: Some(outcome.cause),
       };
       write_landing_record(&ctx.session_dir, &record)?;
       return Ok(record);
@@ -913,6 +918,7 @@ async fn land_in<R: LandRemote>(
     base_before: None,
     fix_rounds,
     prior_write,
+    final_step_taken,
     approved_sha,
     new_failures: None,
     screenshot_check: Some(screenshot_check),
@@ -1205,8 +1211,12 @@ async fn hold_and_publish<R: LandRemote>(
         let conflict = rebase_conflict::capture(&ctx.worktree, &tested_base).await;
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
-        let (state, cause) = conflict?.outcome(lane.prev.fix_rounds);
-        let record = LandingRecord { error: Some(cause), ..stopped_record(lane, round, state) };
+        let outcome = conflict?.outcome(lane.prev.fix_rounds, lane.prev.final_step_taken);
+        let record = LandingRecord {
+          error: Some(outcome.cause),
+          final_step_taken: outcome.final_step_taken,
+          ..stopped_record(lane, round, outcome.state)
+        };
         if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
           return Ok(QueueEnd::Superseded);
         }

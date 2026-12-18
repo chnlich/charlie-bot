@@ -72,6 +72,7 @@ impl Fixture {
   /// Writes the landing record of the task, in state `state` on head `sha`.
   fn write_landing(&self, state: &str, sha: &str) {
     let record = LandingRecord {
+      final_step_taken: false,
       approved_sha: None,
       state: state.to_string(),
       repo: "synthetic/synthetic".to_string(),

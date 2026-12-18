@@ -1178,6 +1178,7 @@ fn venue(worktree: &Path, branch: &str, session_id: &str) -> TaskLanding {
 /// check with no inputs, which the queued push judges as a change that alters no page.
 fn queue_record(pr: u64, sha: &str) -> LandingRecord {
   LandingRecord {
+    final_step_taken: false,
     approved_sha: None,
     state: STATE_WAITING.to_string(),
     repo: "synthetic/synthetic".to_string(),
@@ -6179,6 +6180,9 @@ const SESSION_CONFLICT_DIRECT: &str = "00000000-0000-4000-8000-000000000055";
 const SESSION_CONFLICT_QUEUED: &str = "00000000-0000-4000-8000-000000000056";
 const SESSION_CONFLICT_LIMIT: &str = "00000000-0000-4000-8000-000000000057";
 const SESSION_CONFLICT_BASE: &str = "00000000-0000-4000-8000-000000000058";
+const SESSION_FINAL_STEP: &str = "00000000-0000-4000-8000-000000000069";
+const SESSION_FINAL_STEP_REPEAT: &str = "00000000-0000-4000-8000-000000000074";
+const SESSION_FINAL_STEP_EXTRA: &str = "00000000-0000-4000-8000-000000000075";
 
 /// A queued task whose one commit also rewrites `tracked.txt`, the file that `move_origin_main` moves on origin, so the
 /// task and main conflict on it once main moves.
@@ -6265,10 +6269,11 @@ async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lan
   assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
 }
 
-/// A rebase conflict past the chain's last fix round ends `landing-error` and names its file, and pushes nothing.
+/// A rebase conflict with no fix round left takes the chain's final step: the record is `rebase-conflict` at the last
+/// round with the flag set, names its file, and pushes nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_file() {
+async fn a_rebase_conflict_past_the_last_fix_round_takes_the_final_step_and_names_its_file() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_LIMIT).await;
   let ctx = TaskLanding::load(&home, SESSION_CONFLICT_LIMIT).await.expect("the task session loads");
@@ -6283,9 +6288,121 @@ async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_fi
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
 
-  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+  let stepped = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
     .await
-    .expect("the blocked landing is recorded");
+    .expect("the final step is recorded");
+  assert_eq!(stepped.state, STATE_REBASE_CONFLICT, "{stepped:?}");
+  assert!(stepped.final_step_taken, "{stepped:?}");
+  assert_eq!(stepped.fix_rounds, MAX_FIX_ROUNDS, "{stepped:?}");
+  let cause = stepped.error.clone().expect("the record names the cause");
+  assert!(cause.contains("tracked.txt") && cause.contains("final step"), "{cause}");
+  assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
+}
+
+/// The chain's final step on a rebase conflict: the run that resolves the named path gets one final review of the
+/// resolved head, and that review lands it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rebase_conflict_with_no_fix_round_left_takes_one_final_review_and_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP).await;
+  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP).await.expect("the task session loads");
+  let spent = LandingRecord {
+    state: STATE_REVIEW_NEEDED.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS,
+    approved_sha: Some(sha.clone()),
+    ..queue_record(703, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &spent).expect("the record is written");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  let base = main_tip(&work).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
+
+  let stepped =
+    land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the final step is recorded");
+  assert_eq!(stepped.state, STATE_REBASE_CONFLICT, "{stepped:?}");
+  assert!(stepped.final_step_taken, "{stepped:?}");
+  assert_eq!(main_tip(&work).await, base, "nothing is pushed");
+
+  let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
+  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
+  let review = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the review is recorded");
+  assert_eq!(review.state, STATE_FINAL_REVIEW_NEEDED, "{review:?}");
+  assert_eq!(review.fix_rounds, MAX_FIX_ROUNDS, "{review:?}");
+  assert!(review.final_step_taken, "{review:?}");
+  assert_eq!(review.sha, fix, "the final review reads the resolved head");
+  assert_eq!(main_tip(&work).await, base, "the resolution alone moves nothing on main");
+
+  // The final review's landing writes the waiting record for the head it reviewed, and the queued command lands it. The
+  // record is written as `fix_round_record` writes a fix round's, since a gated landing's draft PR lookup needs a GitHub.
+  let waiting = LandingRecord { final_step_taken: review.final_step_taken, ..fix_round_record(&review, &fix) };
+  write_landing_record(&ctx.session_dir, &waiting).expect("the waiting record is written");
+  remote.script(&fix, vec![synthetic_runs(&[])]);
+  let landed = land_scripted(&home, &ctx, &fix, &remote).await;
+  assert_eq!(landed.state, STATE_LANDED, "the final review lands the resolved head: {landed:?}");
+  assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
+}
+
+/// A resolution that changes a path beyond the conflicting one is not the final review's head: the review is refused, and
+/// nothing is pushed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resolution_that_changes_another_path_is_refused_by_the_final_review() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP_EXTRA).await;
+  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP_EXTRA).await.expect("the task session loads");
+  let stepped = LandingRecord {
+    state: STATE_REBASE_CONFLICT.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS,
+    final_step_taken: true,
+    approved_sha: Some(sha.clone()),
+    ..queue_record(705, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &stepped).expect("the record is written");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  let tip = main_tip(&work).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
+
+  resolve_conflict(&work, "tracked.txt", "resolved\n");
+  fs::write(work.join("extra.txt"), "extra\n").expect("the extra file is written");
+  git_ok(&work, &["add", "extra.txt"]);
+  git_ok(&work, &["commit", "-q", "--amend", "--no-edit"]);
+  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
+
+  let refused = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
+    .await
+    .expect_err("the review of a head that changes another path is refused");
+  assert!(refused.to_string().contains("used up"), "{refused:#}");
+  assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
+}
+
+/// A rebase conflict after the chain's final review ends `landing-error`: the chain has no second final step.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rebase_conflict_after_the_final_review_ends_blocked_and_pushes_nothing() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP_REPEAT).await;
+  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP_REPEAT).await.expect("the task session loads");
+  let final_review = LandingRecord {
+    state: STATE_FINAL_REVIEW_NEEDED.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS,
+    final_step_taken: true,
+    approved_sha: Some(sha.clone()),
+    ..queue_record(704, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &final_review).expect("the record is written");
+  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
+  let tip = main_tip(&work).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
+
+  let blocked =
+    land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the blocked landing is recorded");
   assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
   let cause = blocked.error.clone().expect("the record names the cause");
   assert!(cause.contains("tracked.txt") && cause.contains("used up"), "{cause}");

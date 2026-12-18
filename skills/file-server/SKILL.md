@@ -186,7 +186,8 @@ Every page with an open decision (a `div.fork` without `p.resolved` or class `re
   whose cold read runs separately dispatches the same contract through read-only verify delegation before delivery.
 - A taste-match check lists only the open decisions and settled lines that have no usable verdict in the page's lineage,
   or whose verdict the page has changed since and still holds back. A pure merge revision that adds no open decision
-  lists none of its items unless a verdict it holds still holds back the edited page.
+  lists none of its items unless a verdict it holds still holds back the edited page. An open decision that the check does
+  not list keeps its lineage verdict, and the parser does not judge a verdict line that names no listed item.
 - The harness enforces two deterministic contracts. Page assertions verify every cited choice-precedent identifier against
   the taste store (`taste-cited`). The pre-delivery gate checks pages only. It refuses a page, a status update, or a publish
   of a page, whose open decisions or settled lines lack a completed taste-match verdict, whose reported omission or settled

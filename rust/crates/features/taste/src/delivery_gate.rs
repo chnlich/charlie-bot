@@ -669,6 +669,25 @@ mod tests {
   }
 
   #[test]
+  fn a_line_for_an_open_decision_the_spec_did_not_list_is_not_judged() {
+    // As in session cba2319a: the check listed two open decisions, and its report also judged a third open decision that
+    // its spec did not list, under a fork tag the parser does not read. The two listed verdicts are valid and the trailer
+    // counts the extra line, so the extra line must not void them.
+    let both = ["Which store?", LABEL];
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let complete = format!(
+      "confirmed | [F1] Which store? | {UNCOVERED}\n\
+       confirmed | [F2] Which label? | {UNCOVERED}\n\
+       mismatch | [fork-7] Which extra? | stays-with-user T1 | a step the user decides\n\
+       RESULT: 1 mismatch (0 approval)"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &complete)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
   fn a_claim_paraphrased_without_a_tag_is_refused() {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
@@ -681,7 +700,7 @@ mod tests {
 
     let reason = gate(&home, &page).expect("the paraphrased claim is refused");
 
-    assert!(reason.contains("names 0 checked open decisions"), "{reason}");
+    assert!(reason.contains("has 0 verdict lines"), "{reason}");
   }
 
   #[test]

@@ -88,7 +88,7 @@ fn usable_verdicts(
 }
 
 /// Names each verdict line's item, and requires each checked open decision and settled line to have exactly one line.
-/// A line whose fork tag names an item the spec did not list is not judged.
+/// A line whose claim names no checked item, by its fork tag or its question, is not judged.
 fn index_verdicts(
   verdicts: Vec<Line>,
   check: &TasteCheck,
@@ -124,10 +124,10 @@ fn index_verdicts(
   Ok(named)
 }
 
-/// The checked item that `line` names, by its kind and position, or `None` when the line's fork tag names a position
-/// that the spec did not list. A claim with a fork tag names the item at that position, however the rest of the claim
-/// paraphrases it. A claim without one names the open decision whose normalized question it contains, and it must
-/// contain exactly one.
+/// The checked item that `line` names, by its kind and position, or `None` when the line names no checked item: its fork
+/// tag names a position that the spec did not list, or its claim contains no checked question. A claim with a fork tag
+/// names the item at that position, however the rest of the claim paraphrases it. A claim without one names the open
+/// decision whose normalized question it contains, and it must not contain two.
 fn verdict_index(
   line: &Line,
   checked: &[String],
@@ -159,6 +159,7 @@ fn verdict_index(
     .collect();
   match matches.as_slice() {
     [index] => Ok(Some((Kind::Open, *index))),
+    [] => Ok(None),
     _ => {
       Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text))
     }

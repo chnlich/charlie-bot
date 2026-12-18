@@ -45,6 +45,8 @@ A verdict word that this table does not give for an item's kind and category is 
   `<anchor>` holds only its single category, its matching active `T<id>`s, the bearing active `T<id>`s that the recommended or settled option departs from, and earlier-answer tags (`A1`), or `none` after the category.
   `<one-line evidence>` names the step that the item decides, each matching or bearing row and earlier answer with its option, and each considered `T<id>` that neither matches nor bears on the item, with the step its situation lacks.
 - `<claim>` and `<anchor>` hold no `|` and no parenthetical note; `<one-line evidence>` is the last field and may hold `|`.
+- Write a verdict line only for an item that `### Items Checked` names. An open decision on the page that the list does not
+  name already has a lineage verdict that stands, so write no line for it, not even one tagged with its own fork tag.
 - The final line matches the harness `RESULT:` trailer.
 ## Expected Outputs
 - (none)

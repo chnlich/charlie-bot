@@ -10,7 +10,7 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::{self, Debug, Display, Formatter};
+use std::fmt::{self, Debug, Formatter};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +19,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use serde_yaml::{Mapping, Value};
+
+mod error;
+mod server_port;
+pub use error::ConfigError;
+use server_port::SERVER_PORT_KEY;
+pub use server_port::update_server_port;
 
 use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
 pub use crate::instance_zone::TIMEZONE_KEY;
@@ -129,7 +135,7 @@ pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
 /// `CORE_LEGACY_KEYS`: the retired top-level keys the core config names, each with its new location.
 const CORE_LEGACY_KEYS: &[(&str, &str)] = &[
   ("server_host", "server.host"),
-  ("server_port", "server.port"),
+  ("server_port", SERVER_PORT_KEY),
   ("subprocess_buffer_limit_mb", "server.subprocess_buffer_limit_mb"),
   ("workspace_dirs", "paths.workspace_dirs"),
   ("project_dirs", "paths.workspace_dirs"),
@@ -282,18 +288,6 @@ impl Debug for Sections {
     f.debug_list().entries(self.0.keys()).finish()
   }
 }
-
-/// A config file the loader refuses; the message names the file and the offending key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigError(pub String);
-
-impl Display for ConfigError {
-  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-    f.write_str(&self.0)
-  }
-}
-
-impl std::error::Error for ConfigError {}
 
 /// `server:` section: the bind address and the per-session process limits.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

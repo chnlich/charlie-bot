@@ -1,6 +1,5 @@
 //! Starts a release-trial server with a listener the helper binds and hands over.
 
-use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
@@ -38,7 +37,7 @@ fn exec_server(
   server: &str,
   server_args: &[String],
 ) -> Result<i32, String> {
-  update_server_port(config_path, port)?;
+  charliebot_core::config::update_server_port(Path::new(config_path), port).map_err(|error| error.to_string())?;
   let mut stdout = io::stdout().lock();
   writeln!(stdout, "trial_listener_port={port}")
     .and_then(|()| stdout.flush())
@@ -49,40 +48,9 @@ fn exec_server(
   Err(format!("executing {server}: {}", command.exec()))
 }
 
-/// Saves the listener's port in the trial config before the server or its children read that config.
-fn update_server_port(config_path: &str, port: u16) -> Result<(), String> {
-  let path = Path::new(config_path);
-  let contents = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-  let mut in_server = false;
-  let mut replaced_port = false;
-  let mut rendered = String::with_capacity(contents.len());
-  for line in contents.split_inclusive('\n') {
-    let content = line.strip_suffix('\n').unwrap_or(line);
-    if !content.trim().is_empty() && !content.starts_with(' ') && !content.starts_with('\t') {
-      in_server = content == "server:";
-    }
-    if in_server && content.starts_with("  port: ") {
-      if replaced_port {
-        return Err(format!("{}: server.port is declared more than once", path.display()));
-      }
-      rendered.push_str(&format!("  port: {port}"));
-      if line.ends_with('\n') {
-        rendered.push('\n');
-      }
-      replaced_port = true;
-    } else {
-      rendered.push_str(line);
-    }
-  }
-  if !replaced_port {
-    return Err(format!("{}: server.port is missing", path.display()));
-  }
-  fs::write(path, rendered).map_err(|error| format!("{}: {error}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
-  use super::*;
+  use std::fs;
 
   #[test]
   fn writes_the_held_port_to_server_config() {
@@ -91,8 +59,7 @@ mod tests {
     let original = "server:\n  host: 127.0.0.1\n  port: 0\nbackends:\n  options: []\n";
     fs::write(&config_path, original).expect("the trial config is written");
 
-    update_server_port(config_path.to_str().expect("the config path is UTF-8"), 18673)
-      .expect("the held port is written");
+    charliebot_core::config::update_server_port(&config_path, 18673).expect("the held port is written");
 
     assert_eq!(
       fs::read_to_string(&config_path).expect("the updated config reads"),

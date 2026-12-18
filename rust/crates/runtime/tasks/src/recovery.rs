@@ -1243,8 +1243,7 @@ async fn replay_followups_with_records(
           && review_facts.owes_review(task_facts.task_state == "open", run)
           && let ReviewSpawnOutcome::NoReviewer(reason) = adapter.maybe_spawn_review(session_id, run, None).await?
         {
-          let summary = format!("review of work run {} found no available reviewer backend; {reason}", run.id);
-          adapter.report_failure_to_parent(session_id, run, "blocked", Some(&summary)).await?;
+          adapter.report_no_reviewer_to_parent(&meta, run, &reason, EndSource::Recovered).await?;
         }
         continue;
       }
@@ -1274,7 +1273,7 @@ async fn replay_followups_with_records(
       }) {
         continue;
       }
-      adapter.after_review_run(&meta, run, outcome.as_str(), None, Vec::new(), true).await?;
+      adapter.after_review_run(&meta, run, outcome.as_str(), None, Vec::new(), true, EndSource::Recovered).await?;
     }
   }
   // Every follow-up has registered its review by now. A replay that crashed before a run's end reached the worktree

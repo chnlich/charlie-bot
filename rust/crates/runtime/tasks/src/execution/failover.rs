@@ -5,7 +5,7 @@ use super::model::*;
 use super::support::*;
 use crate::auto_switch::{self, MemberSwitch};
 use crate::handoff::HandoffSource;
-use crate::later_run::{EndSource, later_run_claims_report_in_store};
+use crate::later_run::{EndSource, later_run_claims_report_in_store, success_report_held};
 use crate::master_run;
 use crate::refused_turn;
 use crate::spawner_backends;
@@ -151,6 +151,22 @@ impl TaskExecutionAdapter {
     }
     self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await?;
     Ok(true)
+  }
+
+  /// Report that the review of a successful work run found no reviewer backend. A recovered end keeps the report unsent
+  /// only while a later run of its task is queued or live (`success_report_held`).
+  pub(crate) async fn report_no_reviewer_to_parent(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    reason: &str,
+    source: EndSource,
+  ) -> anyhow::Result<()> {
+    if success_report_held(&self.features.store, &meta.id, run, source).await? {
+      return Ok(());
+    }
+    let summary = format!("review of work run {} found no available reviewer backend; {reason}", run.id);
+    self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await
   }
 
   pub(super) async fn report_failure_to_parent_with_decider(

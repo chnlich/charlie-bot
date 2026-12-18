@@ -387,7 +387,11 @@ report: `a_drained_failed_run_holds_its_report_while_a_later_run_waits`, `a_refu
 and `a_refusal_the_boot_defers_and_the_drain_launches_holds_its_report_while_a_later_run_waits`. The gate covers a review too, before the review's retry or
 blocked report starts: `a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queued`, and a drained
 successful review's blocked verdict: `a_drained_review_holds_its_blocked_report_while_a_later_review_waits`, and a drained
-success's declared blocker: `a_drained_blocker_holds_its_report_while_a_later_run_waits`. A later run's own end sends its report on a live server, so
+success's declared blocker: `a_drained_blocker_holds_its_report_while_a_later_run_waits`. A drained success whose review
+finds no reviewer backend holds its blocked report only while a later run is queued or live (`success_report_held`):
+`a_recovered_success_with_no_reviewer_holds_its_report_while_a_later_run_waits`; with no later run it sends one,
+`a_recovered_success_with_no_reviewer_reports_blocked_once`, and a later failed run that already ended does not hold it,
+`a_recovered_success_with_no_reviewer_is_not_held_by_a_later_failed_run`. A later run's own end sends its report on a live server, so
 the held failure follows nothing: `a_later_run_that_succeeds_reports_once_and_the_held_failure_follows_nothing`,
 `a_later_run_that_fails_reports_once_and_the_held_failure_follows_nothing`,
 `a_later_run_cancelled_before_start_reports_once_and_the_held_failure_follows_nothing` and

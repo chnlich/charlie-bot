@@ -206,7 +206,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     if run.kind == RunKind::Review {
-      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false).await;
+      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false, source).await;
     }
     if run.kind == RunKind::Work
       && durable_outcome == RunOutcomeKind::Success.as_str()
@@ -227,14 +227,7 @@ impl TaskExecutionAdapter {
           return Ok(());
         }
         if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run, None).await? {
-          self
-            .report_failure_to_parent(
-              session_id,
-              run,
-              "blocked",
-              Some(&format!("review of work run {} found no available reviewer backend; {reason}", run.id)),
-            )
-            .await?;
+          self.report_no_reviewer_to_parent(meta, run, &reason, source).await?;
         }
         return Ok(());
       }
@@ -526,6 +519,7 @@ impl TaskExecutionAdapter {
     self.cleanup_worktree_if_delivered(session_id, work_run).await
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) async fn after_review_run(
     &self,
     meta: &SessionMetadata,
@@ -534,6 +528,7 @@ impl TaskExecutionAdapter {
     quota_failure: Option<QuotaFailure>,
     failover_left: Vec<String>,
     replaying: bool,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let work_run = self
@@ -631,7 +626,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     // A head that moved to a change this review did not read gets its own review before the work is delivered.
-    if self.spawn_moved_head_review(session_id, &work_run, run).await? {
+    if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
       return Ok(());
     }
     let mut result_refs = vec![format!("run:{}", work_run.id)];
@@ -659,7 +654,7 @@ impl TaskExecutionAdapter {
       }
       let Some((branch, commit, repo_path)) = delivered else {
         // The landing read can record a head that moved while it ran: that head's reviews then own the follow-up.
-        if self.spawn_moved_head_review(session_id, &work_run, run).await? {
+        if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
           return Ok(());
         }
         // A commit that main holds is a landing: the head names it as landed, and the refusal says why it is not
@@ -678,7 +673,7 @@ impl TaskExecutionAdapter {
         // report quotes them.
         let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
         let Some(verdict) = read_worker_summary_file(&events_log).await? else {
-          return self.after_empty_review(session_id, run, &work_run, &head).await;
+          return self.after_empty_review(session_id, run, &work_run, &head, source).await;
         };
         return self.report_blocked_review(session_id, run, &work_run, &head, &verdict).await;
       };

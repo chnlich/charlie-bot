@@ -1,7 +1,9 @@
 //! The rule for an ended run's failure report that a later run of its task outlives. A later run that is queued or
 //! live holds the report: its end owns the task's next report. A later run that ended with a failure or an
 //! interruption, or that reported to the parent, supersedes the older failure: its own report stands for the task, so
-//! the older one never follows it as a second report.
+//! the older one never follows it as a second report. A successful run's no-reviewer report is held only by a later run
+//! that is queued or live (`success_report_held`): a later run that already ended does not supersede it, since its
+//! failure says nothing about the success's review.
 
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
@@ -68,6 +70,29 @@ pub(crate) fn later_run_pending_in_store(store: &Store, meta: &SessionMetadata, 
   let task = node.task()?;
   let run_facts = store.run_facts(&meta.id)?;
   later_run_pending(run, &runs, |id| task.terminal_run_outcome(id), |id| run_facts.stop_requested(id, None))
+}
+
+/// Whether the parent report of a successful run's no-reviewer result stays unsent. A recovered end holds it only while a
+/// later run of its task is queued or live (`later_run_pending_in_store`). A later run that already ended does not hold
+/// it, and a later run's failure report does not supersede it: neither says anything about this run's review.
+pub(crate) async fn success_report_held(
+  store: &Store,
+  session_id: &str,
+  run: &RunRecord,
+  source: EndSource,
+) -> anyhow::Result<bool> {
+  if source != EndSource::Recovered {
+    return Ok(false);
+  }
+  let meta = recovered_end_meta(store, session_id, run).await?;
+  Ok(later_run_pending_in_store(store, &meta, run)?)
+}
+
+async fn recovered_end_meta(store: &Store, session_id: &str, run: &RunRecord) -> anyhow::Result<SessionMetadata> {
+  store
+    .load_meta(session_id)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("session {session_id} has no metadata for run {}", run.id))
 }
 
 /// Whether a parent fact is a child report from `child_id` that names one of `run_ids` as a run or review reference.

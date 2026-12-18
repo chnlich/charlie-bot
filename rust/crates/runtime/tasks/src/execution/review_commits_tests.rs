@@ -298,9 +298,17 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
         })
         .count()
     };
-    tasks.adapter.after_empty_review(&meta.id, &retry_run, &work_run, "head").await.unwrap();
+    tasks
+      .adapter
+      .after_empty_review(&meta.id, &retry_run, &work_run, "head", crate::later_run::EndSource::Observed)
+      .await
+      .unwrap();
     assert_eq!(blocked_reports(), expected, "earlier run ended: {earlier_ended}");
-    tasks.adapter.after_empty_review(&meta.id, &retry_run, &work_run, "head").await.unwrap();
+    tasks
+      .adapter
+      .after_empty_review(&meta.id, &retry_run, &work_run, "head", crate::later_run::EndSource::Observed)
+      .await
+      .unwrap();
     assert_eq!(blocked_reports(), expected, "a replay adds no report (earlier run ended: {earlier_ended})");
   }
 }
@@ -393,7 +401,11 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
       .count()
   };
   // The live end of the empty first review registers its one retry, whose launch is held.
-  tasks.adapter.after_empty_review(&meta.id, &first_run, &work_run, "head").await.unwrap();
+  tasks
+    .adapter
+    .after_empty_review(&meta.id, &first_run, &work_run, "head", crate::later_run::EndSource::Observed)
+    .await
+    .unwrap();
   let retry_id = runs()
     .into_iter()
     .find(|run| run.kind == RunKind::Review && run.id != first_id)
@@ -404,7 +416,11 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   store.record_finish_locked(&guard, &meta.id, &retry_id, RunOutcome::new(RunOutcomeKind::Interrupted)).await.unwrap();
   drop(guard);
   // The boot replay of the empty first review.
-  tasks.adapter.after_empty_review(&meta.id, &first_run, &work_run, "head").await.unwrap();
+  tasks
+    .adapter
+    .after_empty_review(&meta.id, &first_run, &work_run, "head", crate::later_run::EndSource::Observed)
+    .await
+    .unwrap();
   let reviews = runs().into_iter().filter(|run| run.kind == RunKind::Review).count();
   assert_eq!(reviews, 2, "a replay does not register a second retry after a refused one");
   assert_eq!(blocked_reports(), 0, "the refused retry's own end carries the outcome, so no blocked report");

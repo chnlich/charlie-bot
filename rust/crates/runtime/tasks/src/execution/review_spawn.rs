@@ -9,6 +9,7 @@
 use super::model::*;
 use super::support::*;
 use crate::land::{LandingRecord, is_moved_head_state, read_landing_record};
+use crate::later_run::{EndSource, success_report_held};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_store::ControlGuard;
@@ -27,6 +28,7 @@ impl TaskExecutionAdapter {
     session_id: &str,
     work_run: &RunRecord,
     run: &RunRecord,
+    source: EndSource,
   ) -> anyhow::Result<bool> {
     let store = &self.features.store;
     let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
@@ -57,11 +59,15 @@ impl TaskExecutionAdapter {
     match self.spawn_review_attempt(session_id, guard, work_run, &runs, &existing, Some(&record.sha)).await? {
       ReviewSpawnOutcome::Pending(_) => Ok(true),
       ReviewSpawnOutcome::NoReviewer(reason) => {
-        let summary = format!(
-          "the head {} moved to a change that its review did not read, and no reviewer backend is selectable; {reason}",
-          record.sha
-        );
-        self.report_failure_to_parent_with_decider(session_id, work_run, "blocked", Some(&summary), Some(run)).await?;
+        if !success_report_held(store, session_id, run, source).await? {
+          let summary = format!(
+            "the head {} moved to a change that its review did not read, and no reviewer backend is selectable; {reason}",
+            record.sha
+          );
+          self
+            .report_failure_to_parent_with_decider(session_id, work_run, "blocked", Some(&summary), Some(run))
+            .await?;
+        }
         Ok(true)
       }
       ReviewSpawnOutcome::NotEligible => {

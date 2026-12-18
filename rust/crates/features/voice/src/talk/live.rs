@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::timefmt::iso_from_system_time;
+use reqwest::Client;
 use reqwest::header::CONTENT_TYPE;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -112,12 +113,7 @@ pub(crate) fn scrub(text: &str, key: &str) -> String {
   text.replace(key, "***")
 }
 
-async fn post_json(
-  client: &reqwest::Client,
-  url: &str,
-  key: &str,
-  body: &Value,
-) -> Result<Value, String> {
+async fn post_json(client: &Client, url: &str, key: &str, body: &Value) -> Result<Value, String> {
   let payload = serde_json::to_vec(body).map_err(|error| error.to_string())?;
   let response = client
     .post(url)

@@ -92,7 +92,9 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
   `ScheduledHandlerFn = fn(Arc<FeatureContext>, Map<String, Value>) -> BoxFuture<'static, anyhow::Result<String>>`.
   A cron task with `handler: <name>` awaits it with the task's `handler_args` (an empty map when it sets none). The `Ok`
   string is the fire's summary; an empty summary posts no row to the bound session. An `Err` posts its message as a
-  failed fire. A run started through the run-now route finishes its handler even when the caller disconnects.
+  failed fire. A run started through the run-now route finishes its handler even when the caller disconnects. A run-now
+  of a task with `handler: <name>` answers 409 while a handler run of that task is in flight, whether the schedule or a
+  run-now started it.
 - Example: `registry.scheduled_handler("publish_sweep", publish_sweep)?;`
 
 ### Worktree removal

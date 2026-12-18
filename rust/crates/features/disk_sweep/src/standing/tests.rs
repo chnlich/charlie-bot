@@ -2058,6 +2058,28 @@ fn test_a_transcript_unit_whose_recent_member_vanishes_mid_scan_is_kept_whole() 
   assert_eq!(candidate_paths(&selections, ClassName::Transcripts), Vec::<PathBuf>::new());
 }
 
+/// A removal whose tree loses an entry during its owner-writable walk reports the path as gone, not as failed. The walk
+/// goes on past the vanished entry, so a read-only directory listed after it is still removable.
+#[test]
+fn a_tree_that_loses_an_entry_during_the_removal_walk_is_gone_not_failed() {
+  let (_base, root) = temp_root();
+  let tree = root.join("tree");
+  let vanishing = tree.join("a-vanishing");
+  fs::create_dir_all(vanishing.join("inner")).unwrap();
+  let read_only = tree.join("b-read-only");
+  fs::create_dir_all(&read_only).unwrap();
+  fs::write(read_only.join("file"), b"content").unwrap();
+  fs::set_permissions(&read_only, Permissions::from_mode(0o555)).unwrap();
+  let metadata = fs::symlink_metadata(&tree).unwrap();
+  super::age::VANISH_WHEN_LISTED.with(|armed| *armed.borrow_mut() = Some(vanishing.clone()));
+
+  let removal = super::apply::delete(&tree, &metadata).expect("a vanished entry is not a failure");
+
+  assert_eq!(removal, super::apply::Removal::Gone);
+  assert!(!vanishing.exists(), "the armed entry vanished during the walk");
+  assert!(!tree.exists(), "the rest of the tree is removed");
+}
+
 #[test]
 fn test_a_transcript_unit_whose_member_vanishes_after_listing_is_kept_whole() {
   let (base, root) = temp_root();

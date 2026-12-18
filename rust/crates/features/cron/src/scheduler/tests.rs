@@ -493,7 +493,11 @@ async fn a_panicked_tick_work_does_not_stop_the_next_tick_from_delivering_a_due_
   let prompt_session = bind_prompt_task(home.path(), &tasks, "b-prompt", &prompt).await;
 
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-  assert!(scheduler.fire_runs.start_tick("a-panics".to_string(), async { panic!("the tick work panics") }));
+  assert!(
+    scheduler
+      .fire_runs
+      .start_tick("a-panics".to_string(), "wake".to_string(), async { panic!("the tick work panics") })
+  );
   while !scheduler.fire_runs.all_finished() {
     tokio::task::yield_now().await;
   }

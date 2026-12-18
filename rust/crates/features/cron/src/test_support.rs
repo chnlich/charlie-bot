@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,6 +38,8 @@ static HELD_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static HELD_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static ABORTED_FIRST_CALLS: AtomicUsize = AtomicUsize::new(0);
 static ABORTED_FIRST_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
+/// The gates of `gated_synthetic_handler`, by the gate name a task passes in its `handler_args`.
+static HANDLER_GATES: Mutex<BTreeMap<String, Arc<HandlerGate>>> = Mutex::new(BTreeMap::new());
 
 /// The id of the priority pool that the Auto-style tests of this crate name.
 pub const AUTO_POOL_ID: &str = "auto";
@@ -316,7 +319,8 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("silent_synthetic_handler", silent_synthetic_handler)?;
   registry.scheduled_handler("aborted_first_synthetic_handler", aborted_first_synthetic_handler)?;
   registry.scheduled_handler("failing_chain_synthetic_handler", failing_chain_synthetic_handler)?;
-  registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)
+  registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)?;
+  registry.scheduled_handler("gated_synthetic_handler", gated_synthetic_handler)
 }
 
 /// Hangs on its first fire, so a stop aborts that fire, and returns on each later fire.
@@ -357,6 +361,44 @@ pub(crate) async fn held_handler_started() {
 /// Releases the held `held_synthetic_handler` fire. A release sent before the fire waits keeps a permit.
 pub(crate) fn release_held_handler() {
   HELD_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+}
+
+/// The two signals of one gate: a fire marks `started` and then waits on `release`.
+#[derive(Default)]
+struct HandlerGate {
+  started: tokio::sync::Notify,
+  release: tokio::sync::Notify,
+}
+
+fn handler_gate(name: &str) -> Arc<HandlerGate> {
+  let mut gates = HANDLER_GATES.lock().expect("handler gates mutex is not poisoned");
+  Arc::clone(gates.entry(name.to_string()).or_default())
+}
+
+/// Marks its gate's `started` and waits on its gate's `release`. The gate is `handler_args.gate`, so each test holds its
+/// own fire and no other test's fire.
+fn gated_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
+  let gate_name =
+    args.get("gate").and_then(Value::as_str).expect("a gated task names its gate in handler_args").to_string();
+  Box::pin(async move {
+    let gate = handler_gate(&gate_name);
+    gate.started.notify_one();
+    gate.release.notified().await;
+    Ok(format!("gated result {gate_name}"))
+  })
+}
+
+/// Waits until a fire of the gate `name` has started. A start before the wait keeps its permit.
+pub(crate) async fn gated_handler_started(name: &str) {
+  handler_gate(name).started.notified().await;
+}
+
+/// Releases the fire of the gate `name` that waits, or the next one. A release sent before a fire waits keeps a permit.
+pub(crate) fn release_gated_handler(name: &str) {
+  handler_gate(name).release.notify_one();
 }
 
 /// Fails with a cause under a context. The cause names the access key of this fixture's credentials file, so a test

@@ -11,7 +11,7 @@ use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::scheduler::{CronScheduler, RunError};
 use crate::test_support::{
   LOW_DISK_FLOOR_GIB, aborted_first_handler_started, feature_context, feature_context_with_disk_floor,
-  feature_context_with_repo_root, release_slow_handler, write_task,
+  feature_context_with_repo_root, gated_handler_started, release_gated_handler, release_slow_handler, write_task,
 };
 
 fn task_status(meta: &SessionMetadata, task_name: &str) -> Option<Value> {
@@ -79,15 +79,20 @@ async fn stopping_waits_for_an_active_handler_that_finishes_within_the_grace() {
   let finish = Arc::new(tokio::sync::Notify::new());
   let handler_started = Arc::clone(&started);
   let handler_finish = Arc::clone(&finish);
-  assert!(runs.start(
-    FireRunKind::Handler,
-    "slow-handler".to_string(),
-    async move {
-      handler_started.notify_one();
-      handler_finish.notified().await;
-    },
-    async { Ok(()) }
-  ));
+  assert!(
+    runs
+      .start(
+        FireRunKind::Handler,
+        "slow-handler".to_string(),
+        "firing".to_string(),
+        async move {
+          handler_started.notify_one();
+          handler_finish.notified().await;
+        },
+        async { Ok(()) }
+      )
+      .is_ok()
+  );
   started.notified().await;
 
   let stopping_runs = runs.clone();
@@ -368,4 +373,54 @@ async fn a_handler_fire_refused_by_a_machinery_literal_writes_one_refused_line()
   let lines: Vec<&str> = text.lines().filter(|line| line.contains("task=\"refused-handler\"")).collect();
   assert_eq!(lines.iter().filter(|line| line.contains("scheduled_fire_refused")).count(), 1, "{text}");
   assert_eq!(lines.iter().filter(|line| line.contains("scheduled_fire_delivered")).count(), 0, "{text}");
+}
+
+/// A run-now of a handler holds the handler's name, so a due fire of that handler is skipped while the run-now runs. The
+/// run-now's result is the only one the task records.
+#[tokio::test]
+async fn a_due_fire_is_skipped_while_a_run_now_of_its_handler_runs() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "gated-run-now",
+    &json!({
+      "cron":"17 * * * *",
+      "handler":"gated_synthetic_handler",
+      "handler_args":{"gate":"due-during-run-now"},
+      "enabled":true,
+      "timezone":"UTC"
+    }),
+  );
+  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), FireRuns::default()));
+  let run_now = tokio::spawn({
+    let scheduler = Arc::clone(&scheduler);
+    async move { scheduler.run_now("gated-run-now").await }
+  });
+  tokio::time::timeout(Duration::from_secs(5), gated_handler_started("due-during-run-now"))
+    .await
+    .expect("the run-now starts its handler");
+
+  // The run-now stored the current time as the task's last scheduled run, so the tick comes an hour on: the next `:17`
+  // falls inside that hour, and is due.
+  scheduler.tick_at(Utc::now() + chrono::Duration::hours(1)).await.unwrap();
+  scheduler.wait_for_ticks().await;
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "gated-run-now"), Some(json!("skipped")));
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  let skipped = events
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(charliebot_core::event_types::SCHEDULED_RUN_SKIPPED))
+    .collect::<Vec<_>>();
+  assert_eq!(skipped.len(), 1, "{events:?}");
+  assert_eq!(skipped[0]["reason"].as_str(), Some("previous handler still running"));
+  assert_eq!(handler_result_count(&features, session_id), 0, "the run-now has not finished");
+
+  release_gated_handler("due-during-run-now");
+  assert!(run_now.await.unwrap().is_ok(), "the run-now finishes");
+  scheduler.wait_for_handlers().await;
+  assert_eq!(handler_result_count(&features, session_id), 1, "only the run-now posts a result");
 }

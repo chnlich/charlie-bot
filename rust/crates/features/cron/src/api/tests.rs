@@ -13,6 +13,7 @@ use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile, TaskSpec,
 };
 use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
+use chrono::{TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
@@ -41,8 +42,8 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
 use crate::fire_runs::FireRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  child_manager, feature_context, feature_context_with_login_hosts, held_handler_started, manager,
-  release_held_handler, write_prompted_task, write_task,
+  child_manager, feature_context, feature_context_with_login_hosts, gated_handler_started, held_handler_started,
+  manager, release_gated_handler, release_held_handler, write_prompted_task, write_task,
 };
 use charliebot_store::StoreError;
 use charliebot_tasks::completion::ArchiveAuthority;
@@ -264,6 +265,55 @@ async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
     .expect("the run writes its handler_result row");
   assert_eq!(result["status"].as_str(), Some(event_types::HANDLER_STATUS_OK));
   assert_eq!(result["message"].as_str(), Some("held synthetic result"));
+}
+
+/// A run-now of a handler is refused with 409 while a scheduled fire of that handler runs. The refusal names the firing
+/// of the run in flight. The refused run-now starts nothing and records nothing.
+#[tokio::test]
+async fn a_run_now_is_refused_while_a_scheduled_fire_of_its_handler_runs() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let path = write_task(
+    home.path(),
+    "gated-scheduled",
+    &json!({
+      "cron": "0 8 * * *",
+      "handler": "gated_synthetic_handler",
+      "handler_args": {"gate": "run-now-refused"},
+      "enabled": true,
+      "timezone": "UTC"
+    }),
+  );
+  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), FireRuns::default()));
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap()).await.unwrap();
+  tokio::time::timeout(Duration::from_secs(5), gated_handler_started("run-now-refused"))
+    .await
+    .expect("the scheduled fire starts its handler");
+
+  let request =
+    Request::builder().method("POST").uri("/api/cron/tasks/gated-scheduled/run").body(Body::empty()).unwrap();
+  let response = tokio::time::timeout(Duration::from_secs(5), routes(&scheduler).oneshot(request))
+    .await
+    .expect("a refused run-now answers at once instead of waiting for the running handler")
+    .unwrap();
+
+  assert_eq!(response.status(), StatusCode::CONFLICT);
+  let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  let detail = serde_json::from_slice::<Value>(&bytes).unwrap()["detail"].as_str().unwrap().to_string();
+  assert!(detail.contains("gated-scheduled") && detail.contains("2026-01-05T08:00:00"), "{detail}");
+
+  release_gated_handler("run-now-refused");
+  scheduler.wait_for_handlers().await;
+  let binding = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let session_id = binding.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
+  let results = features
+    .store
+    .load_chat_events_sync(session_id)
+    .unwrap()
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(event_types::HANDLER_RESULT))
+    .count();
+  assert_eq!(results, 1, "the refused run-now records nothing; the scheduled fire's result is the only one");
 }
 
 #[tokio::test]

@@ -36,6 +36,7 @@ use crate::task_slots::update_task_slot;
 use crate::{loader, rounds, steps, trigger_retry};
 
 mod admission;
+mod handler_run;
 
 const AUTO_BIND_PREFIX: &str = "scheduled-node:";
 
@@ -172,7 +173,8 @@ impl CronScheduler {
   fn start_task_tick(&self, task: ScheduledTaskConfig, cfg: Arc<CharlieBotConfig>, mut timing: TickTiming) {
     let name = task.name.clone();
     let scheduler = self.clone();
-    let started = self.fire_runs.start_tick(name.clone(), async move {
+    let wake = timing.woke_at().to_rfc3339();
+    let started = self.fire_runs.start_tick(name.clone(), wake, async move {
       if let Err(error) = trigger_retry::admit_due(&scheduler.features, &scheduler.tasks.dispatch, &task, &timing).await
       {
         tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
@@ -381,8 +383,9 @@ impl CronScheduler {
   }
 
   /// Starts a due handler fire as its own task, so the tick loop does not wait for the handler. Returns `false` when
-  /// the task's previous fire still runs. The fire's slot is written when it starts; when the stop aborts the fire, that
-  /// write is undone to `last_run`, the value the fire was due from, so the next start runs the fire once.
+  /// the task's handler run still runs, whether a scheduled fire or a run-now started it. The fire's slot is written when
+  /// it starts; when the stop aborts the fire, that write is undone to `last_run`, the value the fire was due from, so
+  /// the next start runs the fire once.
   fn start_scheduled_handler(
     &self,
     task: ScheduledTaskConfig,
@@ -400,16 +403,20 @@ impl CronScheduler {
       let task_name = task.name.clone();
       async move { update_task_slot(&features, &session_id, &task_name, json!({LAST_SCHEDULED_RUN: last_run})).await }
     };
-    self.fire_runs.start(
-      FireRunKind::Handler,
-      task.name.clone(),
-      async move {
-        if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, timing).await {
-          tracing::error!(task = %name, error = %chain_text(&scheduler.features, &error), "scheduler_task_error");
-        }
-      },
-      undo,
-    )
+    self
+      .fire_runs
+      .start(
+        FireRunKind::Handler,
+        task.name.clone(),
+        firing.clone(),
+        async move {
+          if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, timing).await {
+            tracing::error!(task = %name, error = %chain_text(&scheduler.features, &error), "scheduler_task_error");
+          }
+        },
+        undo,
+      )
+      .is_ok()
   }
 
   async fn maybe_run(
@@ -896,10 +903,13 @@ impl CronScheduler {
     {
       return Err(RunError::RoundInFlight { task: name.to_string(), round });
     }
-    // Every run-now runs detached, so a caller that disconnects does not cut the fire short: a prompt's input and a
-    // handler's run are stored before their work ends, and a steps round is launched by the same path.
-    let scheduler = self.clone();
     let cfg = cfg.as_ref().clone();
+    if task.handler.is_some() {
+      return self.run_handler_now(name, task, cfg).await;
+    }
+    // Every run-now runs detached, so a caller that disconnects does not cut the fire short: a prompt's input is stored
+    // before its work ends, and a steps round is launched by the same path.
+    let scheduler = self.clone();
     let fire = async move { scheduler.execute_task(task, None, false, cfg, TickTiming::at(Utc::now())).await };
     self
       .fire_runs
@@ -924,6 +934,8 @@ pub enum RunError {
   Missing(String),
   /// A round of the task is still in flight; `round` names its worker session.
   RoundInFlight { task: String, round: String },
+  /// A handler run of the task is still in flight; `firing` names the firing that run serves.
+  HandlerInFlight { task: String, firing: String },
   /// The task fire failed visibly.
   Failed(String),
 }

@@ -3,11 +3,12 @@
 //! the run stops at the deadline, rechecks each path, and removes it. A process-held path, a path with a socket or
 //! named pipe, and a path that changed after the scan are kept. An unlinked uv cache file is removed only under the
 //! cache's lock, which is never waited for: a held lock keeps the file, and a file linked since the scan is kept. A
-//! failed delete is recorded and the run goes on. A failed guard read stops the run at that path, and the paths after
-//! it are not run.
+//! failed delete is recorded and the run goes on. A path whose entries vanish before or during its removal is gone, not
+//! failed. A failed guard read stops the run at that path, and the paths after it are not run.
 
 use std::fs;
 use std::fs::Metadata;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -139,32 +140,70 @@ fn remove(
       Admit::Gone => return Ok((PathResult::Gone, 0)),
     },
   };
-  let removed = if item.class.uses_session_remover() {
+  let removal = if item.class.uses_session_remover() {
     // A `run_files` path goes through the session path removal hook. A selection that names one without the hook
     // fails the run here, before anything of that class is removed.
     let remove = ctx
       .session_remove
       .context("a session class selected a path with no session path removal hook registered")?;
-    remove(ctx.home, path).and_then(|()| prune_empty_parents(&item.candidate.root, path))
+    remove(ctx.home, path).map(|()| Removal::Removed)
   } else {
-    delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path))
-  };
-  Ok(match removed {
+    delete(path, &metadata)
+  }
+  .and_then(|removal| prune_empty_parents(&item.candidate.root, path).map(|()| removal));
+  Ok(match removal {
+    Ok(Removal::Removed) => (PathResult::Deleted, ledger.remove(&scan.tree)),
+    // A gone path frees nothing here, and its links stay in the ledger, as a failure after the delete leaves them.
+    Ok(Removal::Gone) => (PathResult::Gone, 0),
     // A failure after the delete (the prune of empty parents) records no freed bytes and leaves its links in the
     // ledger, so a later removal of a shared inode frees less than the disk gained, never more.
-    Ok(()) => (PathResult::Deleted, ledger.remove(&scan.tree)),
     Err(error) => (PathResult::Failed(format!("{error:#}")), 0),
   })
 }
 
+/// What a removal did to its path: it removed the path, or an entry of the path vanished before or during the removal,
+/// so the path is gone.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Removal {
+  Removed,
+  Gone,
+}
+
 /// Removes `path`: a directory tree after its directories are made owner-writable, anything else as one entry. A
-/// symbolic link is removed as a link; its target is never followed.
-fn delete(path: &Path, metadata: &Metadata) -> Result<()> {
+/// symbolic link is removed as a link; its target is never followed. An entry that vanishes during the walk or the
+/// removal makes the result `Gone`; any other error fails.
+pub(super) fn delete(path: &Path, metadata: &Metadata) -> Result<Removal> {
   if metadata.is_dir() {
-    make_dirs_owner_writable(path)?;
-    fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+    let vanished = make_dirs_owner_writable(path)?;
+    let removal = removal_result(fs::remove_dir_all(path), path)?;
+    // The walk went on past a vanished entry, and the rest of the tree was removed; the path is gone either way.
+    Ok(if vanished { Removal::Gone } else { removal })
   } else {
-    fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+    removal_result(fs::remove_file(path), path)
+  }
+}
+
+/// The result of removing `path`. A `NotFound` error is `Gone` only when nothing is at `path` now: a removal that finds
+/// its own tree absent has nothing left to remove. Any other error fails.
+fn removal_result(result: io::Result<()>, path: &Path) -> Result<Removal> {
+  let error = match result {
+    Ok(()) => return Ok(Removal::Removed),
+    Err(error) => error,
+  };
+  if age::is_gone(&error)
+    && absent(path).with_context(|| format!("inspecting {}", path.display()))?
+  {
+    return Ok(Removal::Gone);
+  }
+  Err(error).with_context(|| format!("removing {}", path.display()))
+}
+
+/// Whether nothing is at `path` now.
+fn absent(path: &Path) -> io::Result<bool> {
+  match fs::symlink_metadata(path) {
+    Ok(_) => Ok(false),
+    Err(error) if age::is_gone(&error) => Ok(true),
+    Err(error) => Err(error),
   }
 }
 
@@ -190,22 +229,46 @@ fn prune_empty_parents(root: &Path, removed: &Path) -> Result<()> {
 }
 
 /// Gives `u+rwx` to every real directory under `path`, `path` included, so a read-only tree still removes. The walk
-/// follows no symlink: a link's target keeps its mode, and file permissions never change.
-fn make_dirs_owner_writable(path: &Path) -> Result<()> {
+/// follows no symlink: a link's target keeps its mode, and file permissions never change. Returns whether an entry
+/// vanished during the walk. The walk goes on past a vanished entry, so the directories still there stay removable.
+fn make_dirs_owner_writable(path: &Path) -> Result<bool> {
+  let mut vanished = false;
   for entry in WalkDir::new(path).sort_by_file_name() {
-    let entry = entry.with_context(|| format!("walking {}", path.display()))?;
+    let entry = match entry {
+      Ok(entry) => entry,
+      Err(error) if error.io_error().is_some_and(age::is_gone) => {
+        vanished = true;
+        continue;
+      }
+      Err(error) => return Err(error).with_context(|| format!("walking {}", path.display())),
+    };
+    #[cfg(test)]
+    age::vanish_if_armed(entry.path());
     if !entry.file_type().is_dir() {
       continue;
     }
-    let mut permissions = entry
-      .metadata()
-      .with_context(|| format!("inspecting {}", entry.path().display()))?
-      .permissions();
+    let mut permissions = match entry.metadata() {
+      Ok(metadata) => metadata.permissions(),
+      Err(error) if error.io_error().is_some_and(age::is_gone) => {
+        vanished = true;
+        continue;
+      }
+      Err(error) => {
+        return Err(error).with_context(|| format!("inspecting {}", entry.path().display()));
+      }
+    };
     permissions.set_mode(permissions.mode() | 0o700);
-    fs::set_permissions(entry.path(), permissions)
-      .with_context(|| format!("making {} owner-writable for removal", entry.path().display()))?;
+    match fs::set_permissions(entry.path(), permissions) {
+      Ok(()) => {}
+      Err(error) if age::is_gone(&error) => vanished = true,
+      Err(error) => {
+        return Err(error).with_context(|| {
+          format!("making {} owner-writable for removal", entry.path().display())
+        });
+      }
+    }
   }
-  Ok(())
+  Ok(vanished)
 }
 
 fn outcome(item: &Planned<'_>, result: PathResult, freed: u64) -> PathOutcome {

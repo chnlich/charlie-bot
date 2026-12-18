@@ -259,6 +259,10 @@ async fn run_task(
       StatusCode::CONFLICT,
       &format!("scheduled task '{task}' has a round still running in session '{round}'"),
     ),
+    Err(scheduler::RunError::HandlerInFlight { task, firing }) => responses::http_exception_with_detail(
+      StatusCode::CONFLICT,
+      &format!("scheduled task '{task}' has a handler run for {firing} still running"),
+    ),
     Err(scheduler::RunError::Failed(error)) => responses::internal_error("RuntimeError", error),
   }
 }

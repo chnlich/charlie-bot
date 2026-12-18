@@ -539,6 +539,8 @@ function renderSessionList(sessions, filter, options = {}) {
   if ((filter === 'search') !== searchBoxHasText()) globalThis.sidebarSearchCounters.stale_paints += 1;
   groupsState.lastListPaint = {sessions, filter, options};
   groupsState.searchListPainted = (filter === 'search');
+  // Any paint of the list replaces its rows, so rows an earlier search still has to append are dropped.
+  cancelSearchRowsPaint();
   // The grouped paints (Workspace and Later) nest rows and record their tree
   // shape themselves. A flat paint shows each row's own facts.
   recordTreeShape(new Map(), new Map(), isTreeNodeExpanded);
@@ -581,8 +583,8 @@ function renderSessionList(sessions, filter, options = {}) {
     : '';
   // The loading line stands under the title matches while the message-text matches load.
   const loadingNote = options.searchNote ? renderEmptyNote(options.searchNote) : '';
-  nav.innerHTML = capNotice + sessions.map(s => renderSessionItem(s, filter)).join('') + loadingNote;
-  updateRelativeTimes();
+  // Each row carries its time label from renderSessionItem, so the rows need no time sweep after the paint.
+  paintSearchRows(nav, capNotice, sessions, s => renderSessionItem(s, filter), loadingNote);
 }
 
 // The rows an inline delete takes with it: the session plus every row whose

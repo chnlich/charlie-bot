@@ -404,3 +404,29 @@ test('a list paint that disagrees with the search box counts as stale', () => {
   context.renderSessionList([makeSessionMeta('s')], 'search');
   assert.equal(context.sidebarSearchCounters.stale_paints, 2, 'a search paint into an empty box');
 });
+
+// The timers the search list paints its later rows with wait in this queue, so a test runs them in order.
+function queueTimers(context) {
+  const queued = [];
+  context.setTimeout = (fn) => {
+    queued.push(fn);
+    return queued.length;
+  };
+  return queued;
+}
+
+function runQueuedTimers(queued) {
+  while (queued.length) queued.shift()();
+}
+
+test('a newer list paint drops the rows an earlier search has not appended yet', () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const queued = queueTimers(context);
+  const older = Array.from({length: 40}, (_, i) => makeSessionMeta(`older-${i}`));
+
+  context.renderSessionList(older, 'search');
+  context.renderSessionList([makeSessionMeta('newer')], 'search');
+  runQueuedTimers(queued);
+
+  assert.deepEqual(rowIds(nav.innerHTML), ['newer'], 'no row of the superseded list appends under the newer one');
+});

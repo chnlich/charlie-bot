@@ -81,7 +81,7 @@ const SPLIT_SCRIPTS = {
   'chat/turn-engine.js': ['chat/turn-engine.js', 'chat/turn-engine-window.js', 'chat/turn-engine-api.js'],
   'markdown-renderer.js': ['markdown-renderer.js', 'markdown-render.js'],
   'chat/rendering.js': ['chat/rendering.js', 'chat/rendering-messages.js'],
-  'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/groups-render.js'],
+  'sidebar/groups.js': ['sidebar/groups.js', 'sidebar/search-rows.js', 'sidebar/groups-render.js'],
   'sidebar/session-view.js': [
     'sidebar/session-view.js', 'sidebar/session-older.js', 'sidebar/render-failure.js', 'sidebar/session-open.js',
     'sidebar/session-create.js',

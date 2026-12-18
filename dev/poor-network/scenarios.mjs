@@ -93,7 +93,7 @@ async function withCleanup(body, cleanup) {
 // shows: it takes `initScript`, which runs in each of its documents before the page's own scripts, and, when
 // `reportBinding` is true, the page report binding. The others open in the background, so showing the first needs no
 // visibility change to reach them. `enableWorkerTransferRecord` turns the worker switch on for these tabs: `Tabs.open`
-// then sends `ServiceWorker.enable` once, on the first tab's page session. Only scenario 1's link turns it on.
+// then sends `ServiceWorker.enable` once, on the first tab's page session. Per-URL record: scenario 1 and stream rep.
 export async function openLinkTabs(
   browser, ctx, tabNames, initScript, { reportBinding = false, enableWorkerTransferRecord = false } = {},
 ) {

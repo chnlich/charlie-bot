@@ -817,6 +817,9 @@ fn render_builtin<E: EventFields>(
       let reason = event.field("reason").and_then(EventFields::as_str_field);
       let head = match reason {
         Some(event_types::RESUME_REASON_ANCHOR_MISSING) => "Context not resumed: no previous session anchor was found",
+        Some(event_types::RESUME_REASON_PROMPT_SNAPSHOT_MISSING) => {
+          "Context not resumed: the previous run's prompt snapshot is missing; this run starts from the chat"
+        }
         Some(event_types::RESUME_REASON_TRANSCRIPT_MISSING) => {
           "Context not resumed: the previous session transcript is missing"
         }

@@ -3825,7 +3825,10 @@ async fn a_drained_blocker_holds_its_report_while_a_later_run_waits() -> anyhow:
   stack.launch(&worker_id, "run-a", DEAD_PID, DEAD_PID_START).await?;
   let run_dir = stack.store().run_dir(&worker_id, "run-a");
   stage_raw_result(&run_dir, Duration::from_secs(3600))?;
-  std::fs::write(run_dir.join(charliebot_tasks::review::REPORT_FILE_NAME), "BLOCKED: the API key is missing\n")?;
+  std::fs::write(
+    run_dir.join(charliebot_store::run_conclusion::REPORT_FILE_NAME),
+    "BLOCKED: the API key is missing\n",
+  )?;
   ending_run(&stack, &worker_id, "run-b", Vec::new()).await?;
 
   stack.node_pass(&worker_id).await?;

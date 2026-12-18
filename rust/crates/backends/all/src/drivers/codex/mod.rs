@@ -6,6 +6,7 @@ mod api;
 mod backend;
 pub mod factory;
 mod host;
+mod lifecycle;
 mod options;
 pub mod pricing;
 mod project_doc;

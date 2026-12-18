@@ -7,8 +7,8 @@ use anyhow::Context;
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::metadata::{SessionMetadata, TaskType};
+use charliebot_store::run_conclusion::read_worker_summary_file;
 use charliebot_store::run_records::RUN_EVENTS_NAME;
-use charliebot_tasks::review::read_worker_summary_file;
 use charliebot_tasks::turn_handbacks;
 
 use crate::check_history::SCOPE_LINE;
@@ -46,13 +46,10 @@ pub async fn check(features: &FeatureContext, input: &TurnInput) -> anyhow::Resu
   if !spec.contains(SCOPE_LINE) {
     return Ok(CheckResult::Pass);
   }
-  // The worker's output is in the run's own events log. The session's log holds the chat turn, not the worker's text.
+  // The worker's output is in the run's own events log, or in the conclusion kept beside it once that log is gone. The
+  // session's log holds the chat turn, not the worker's text.
   let events = store.run_dir(&input.session_id, &input.run_id).join(RUN_EVENTS_NAME);
-  let report = if events.is_file() {
-    read_worker_summary_file(&events)?.unwrap_or_default()
-  } else {
-    String::new()
-  };
+  let report = read_worker_summary_file(&events)?.unwrap_or_default();
   let handbacks = turn_handbacks::handbacks(store, &input.session_id, &input.run_id, REPORT_CHECK)?;
   Ok(answer(&report, handbacks))
 }

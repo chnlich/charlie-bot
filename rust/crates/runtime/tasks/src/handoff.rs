@@ -24,6 +24,8 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::run_conclusion::read_run_conclusion;
+use charliebot_store::run_logs;
 use charliebot_store::run_records::{self, RAW_LOG_NAME, RUN_EVENTS_NAME, RunRecord};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
 use serde_json::Value;
@@ -143,8 +145,13 @@ pub fn handoff(
     }
     HandoffSource::ManagerRun { .. } | HandoffSource::ManagerTurnStart { .. } => None,
   };
+  // The raw log goes with the run's other files after usage capture, so the note names it only while it exists.
+  let raw_log = match run_logs::existing_path(&run_dir.join(RAW_LOG_NAME)) {
+    Some(_) => format!(", whose {RAW_LOG_NAME} holds each step's raw output"),
+    None => String::new(),
+  };
   let context = format!(
-    "{lead} {}, its weekly archives at {}, and {run_label} at {}, whose {RAW_LOG_NAME} holds each step's raw output.{}",
+    "{lead} {}, its weekly archives at {}, and {run_label} at {}{raw_log}.{}",
     chat_log.display(),
     archives.display(),
     run_dir.display(),
@@ -269,9 +276,24 @@ fn summary(features: &FeatureContext, meta: &SessionMetadata, source: &HandoffSo
   if let Some(reason) = forced_summary_failure(&source.run().id) {
     return Err(reason);
   }
+  if let HandoffSource::WorkerRun { run } = source {
+    let run_dir = features.store.run_dir(&meta.id, &run.id);
+    if run_logs::existing_path(&run_dir.join(RUN_EVENTS_NAME)).is_none() {
+      return kept_conclusion_summary(&run_dir);
+    }
+  }
   let events = previous_events(features, meta, source)?;
   let goal = (meta.profile == TaskProfile::Worker).then(|| task_goal(meta));
   Ok(RunWork::collect(&events).located_in(source.full_list_log()).render(goal))
+}
+
+/// The summary of a worker run whose events log is gone: the conclusion kept in its run directory.
+fn kept_conclusion_summary(run_dir: &Path) -> Result<String, String> {
+  match read_run_conclusion(run_dir) {
+    Ok(Some(text)) => Ok(format!("The previous run's conclusion:\n\n{text}")),
+    Ok(None) => Err(format!("its events log and kept conclusion are both gone under {}", run_dir.display())),
+    Err(error) => Err(format!("reading the run's kept conclusion: {error:#}")),
+  }
 }
 
 /// The previous run's events, from the source the run kind records them in.
@@ -556,9 +578,29 @@ fn forced_summary_failure(_run_id: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
+
+  use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
   use serde_json::json;
 
-  use super::{FullListLog, MAX_SUMMARY_PART_BYTES, RunWork};
+  use super::{FullListLog, MAX_SUMMARY_PART_BYTES, RunWork, kept_conclusion_summary};
+
+  #[test]
+  fn a_worker_run_whose_events_log_is_gone_summarizes_its_kept_conclusion() {
+    let run_dir = tempfile::tempdir().unwrap();
+    fs::write(run_dir.path().join(CONCLUSION_FILE_NAME), "The fix landed.\n").unwrap();
+
+    let summary = kept_conclusion_summary(run_dir.path()).unwrap();
+
+    assert_eq!(summary, "The previous run's conclusion:\n\nThe fix landed.\n");
+  }
+
+  #[test]
+  fn a_run_with_neither_an_events_log_nor_a_kept_conclusion_cannot_be_summarized() {
+    let run_dir = tempfile::tempdir().unwrap();
+
+    assert!(kept_conclusion_summary(run_dir.path()).is_err());
+  }
 
   #[test]
   fn the_summary_pairs_standalone_tool_lines_by_order() {

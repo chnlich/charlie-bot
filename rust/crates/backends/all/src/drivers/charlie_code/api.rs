@@ -11,6 +11,7 @@ use charliebot_services::{HookError, RuntimeHooks, registration_step};
 use charliebot_agents::cli_base::CliHost;
 
 use crate::drivers::charlie_code::factory::CharlieCodeFactory;
+use crate::drivers::charlie_code::lifecycle::{self, CharlieCodeLifecycle};
 use crate::drivers::charlie_code::options::{self, CharlieCodeOption};
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
@@ -30,6 +31,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
+  let sessions_dir = lifecycle::sessions_dir(&host);
   register_type(
     registry,
     TypeRegistration {
@@ -43,7 +45,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       option_model: |fields| CharlieCodeOption::from_fields(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(CharlieCodeFactory::new(host)),
-      lifecycle: None,
+      lifecycle: Some(Arc::new(CharlieCodeLifecycle::new(sessions_dir))),
       translate_fallback: false,
       account_provider: None,
       usage_resolver: None,

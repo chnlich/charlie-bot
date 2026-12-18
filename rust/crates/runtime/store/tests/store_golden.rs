@@ -15,6 +15,7 @@ use charliebot_store::metadata::{
   SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
   read_metadata_object,
 };
+use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_records::terminal_outcome;
 use charliebot_store::session_fork::{CloseReportRedelivery, ReplacedSourceArchive};
 use charliebot_store::{
@@ -2199,7 +2200,9 @@ fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
   output
 }
 
-/// Compare every file except the checkpoint paths the test expects this Rust read to write.
+/// Compare every file except the checkpoint paths the test expects this Rust read to write and the
+/// run conclusions it keeps. The recorded Python reference predates conclusion.md, so the test
+/// checks each one by its run directory instead of against the recording.
 fn normalized_files_with_expected_checkpoints(
   root: &Path,
   expected_checkpoints: &[&str],
@@ -2219,6 +2222,16 @@ fn normalized_files_with_expected_checkpoints(
     assert!(header["archived"].as_u64().is_some(), "the checkpoint records its archived prefix");
     assert!(header["covered"].as_u64().is_some(), "the checkpoint records its covered live prefix");
     assert!(header["offset"].as_u64().is_some(), "the checkpoint records its live-log offset");
+  }
+  let conclusions = files
+    .keys()
+    .filter(|path| path.file_name().and_then(|name| name.to_str()) == Some(CONCLUSION_FILE_NAME))
+    .cloned()
+    .collect::<Vec<_>>();
+  for path in conclusions {
+    let run_parent = path.parent().and_then(Path::parent).and_then(Path::file_name);
+    assert_eq!(run_parent.and_then(|name| name.to_str()), Some("runs"), "the conclusion sits in a run directory");
+    files.remove(&path);
   }
   files
 }

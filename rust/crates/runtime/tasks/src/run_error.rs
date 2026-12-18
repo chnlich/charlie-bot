@@ -6,9 +6,8 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_agents::runs::select_run_error;
-use charliebot_store::run_records::{
-  EventReadError, RUN_EVENTS_NAME, STDERR_LOG_NAME, parse_event_line, read_event_lines_lossy,
-};
+use charliebot_store::run_event_scan::parse_event_line;
+use charliebot_store::run_records::{EventReadError, RUN_EVENTS_NAME, STDERR_LOG_NAME, read_event_lines_lossy};
 use serde_json::Value;
 
 use crate::run_support::read_stderr_tail;

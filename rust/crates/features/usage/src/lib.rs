@@ -25,6 +25,7 @@ mod quota_line;
 mod rebuild;
 mod run_calls;
 mod run_fields;
+pub mod run_files;
 mod run_parts;
 pub mod run_split;
 mod sql;

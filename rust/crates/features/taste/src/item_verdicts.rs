@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use charliebot_tasks::review::read_run_conclusion;
+use charliebot_store::run_conclusion::read_run_conclusion;
 
 use crate::check_history::{self, ChildReport, TasteCheck};
 use crate::fork_tag::{self, Kind};

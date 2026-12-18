@@ -39,6 +39,12 @@ pub const CODEX_HOME_DIR_NAME: &str = ".codex";
 /// The directory under the codex home that holds the rollout files: `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`.
 pub const CODEX_SESSIONS_DIR_NAME: &str = "sessions";
 
+/// The charlie-code CLI's home directory name under a home directory, which holds its sessions.
+pub const CHARLIE_CODE_HOME_DIR_NAME: &str = ".charlie-code";
+
+/// The directory under the charlie-code home that holds one `<session id>.json` transcript per session.
+pub const CHARLIE_CODE_SESSIONS_DIR_NAME: &str = "sessions";
+
 /// The profile's opencode store directory name, under the profile home.
 pub const OPENCODE_DIR_NAME: &str = "opencode";
 /// The `data` directory under the OpenCode store, which OpenCode itself lays out as its `XDG_DATA_HOME`.

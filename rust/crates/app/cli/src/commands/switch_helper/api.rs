@@ -18,10 +18,9 @@ use charliebot_core::text_repr;
 use charliebot_store::layout;
 use charliebot_store::metadata::{BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD, TaskType};
 use charliebot_store::projection::PENDING_DRAFT_FIELD;
+use charliebot_store::run_event_scan::parse_event_line;
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{
-  EventReadError, RUN_EVENTS_NAME, parse_event_line, read_event_values, read_run_metadata,
-};
+use charliebot_store::run_records::{EventReadError, RUN_EVENTS_NAME, read_event_values, read_run_metadata};
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
 

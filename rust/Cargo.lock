@@ -827,7 +827,6 @@ dependencies = [
  "charliebot-core",
  "charliebot-services",
  "charliebot-store",
- "charliebot-tasks",
  "charliebot-triggers",
  "chrono",
  "futures-util",

@@ -10,8 +10,10 @@ use anyhow::{Context, Result};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 use charliebot_store::layout;
+use charliebot_store::run_conclusion::{
+  CONCLUSION_FILE_NAME, FINDINGS_FILE_NAME, REPORT_FILE_NAME,
+};
 use charliebot_store::run_records::RUN_METADATA_NAME;
-use charliebot_tasks::review::{FINDINGS_FILE_NAME, REPORT_FILE_NAME};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::closed;
@@ -22,10 +24,9 @@ use super::{age, guards, keys};
 use crate::config::{ClassConfig, ClassName};
 
 /// The run files a closed or archived session keeps: the run record, the report and findings the review path reads, and
-/// the conclusion file. The report and findings names are the review module's constants. No constant names the
-/// conclusion file yet, so its name is spelled here.
+/// the kept conclusion. The names of the last three are the store's run-conclusion constants.
 const KEPT_RUN_FILE_NAMES: [&str; 4] =
-  [RUN_METADATA_NAME, REPORT_FILE_NAME, FINDINGS_FILE_NAME, "conclusion.md"];
+  [RUN_METADATA_NAME, REPORT_FILE_NAME, FINDINGS_FILE_NAME, CONCLUSION_FILE_NAME];
 
 /// The candidates of the sessions closed more than the class's days ago: each entry of each run directory, except the
 /// kept run files, whose tree has no socket or named pipe. The deadline is checked before each session and each entry.

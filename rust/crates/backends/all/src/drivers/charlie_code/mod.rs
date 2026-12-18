@@ -5,6 +5,7 @@ mod api;
 mod charlie_code_cli;
 pub mod factory;
 pub mod flags;
+mod lifecycle;
 pub mod options;
 mod translate;
 

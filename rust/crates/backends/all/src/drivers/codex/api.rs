@@ -11,6 +11,7 @@ use charliebot_services::{HookError, RuntimeHooks, registration_step};
 use crate::drivers::codex::account_provider::CodexLogin;
 use crate::drivers::codex::factory::CodexFactory;
 use crate::drivers::codex::host::{CodexHost, codex_home};
+use crate::drivers::codex::lifecycle::CodexLifecycle;
 use crate::drivers::codex::options;
 use crate::drivers::codex::resolver;
 use crate::drivers::codex::rollout;
@@ -47,7 +48,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Resu
       option_model: |fields| options::parse(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(CodexFactory::new(host.clone())),
-      lifecycle: None,
+      lifecycle: Some(Arc::new(CodexLifecycle::new(sessions_dir.clone()))),
       translate_fallback: false,
       account_provider: Some(Arc::new(SingleLoginProvider::new(CodexLogin::new(sessions_dir)))),
       usage_resolver: Some(Arc::new(move |usage_host| {

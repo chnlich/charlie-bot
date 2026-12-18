@@ -3,19 +3,14 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use anyhow::Context;
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
-use charliebot_core::event_types::{ASSISTANT, ERROR, MESSAGE_CONTENT_POINTER, RESULT};
+use charliebot_core::event_types::ERROR;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::run_records::{RUN_EVENTS_NAME, visit_events_from_end};
+use charliebot_store::run_conclusion::read_worker_summary_file;
+use charliebot_store::run_event_scan::visit_events_from_end;
 use serde_json::Value;
-
-/// The file a worker writes its conclusion to, read before [`FINDINGS_FILE_NAME`].
-pub const REPORT_FILE_NAME: &str = "report.md";
-/// The file a worker writes its conclusion to when it wrote no report.
-pub const FINDINGS_FILE_NAME: &str = "findings.md";
 
 /// A selected backend, its resolved model, and the updated reviewer-attempt list.
 pub type ReviewerBackendSelection = (String, Option<String>, Vec<String>);
@@ -67,30 +62,6 @@ pub async fn extract_review_context(session_id: &str, run_id: &str, worker_log_p
   } else {
     worker_summary
   }
-}
-
-/// Return the newest non-empty result or assistant text from parsed worker events.
-pub fn worker_summary_from_events_log(events: &[Value]) -> Option<String> {
-  let newest_first = events.iter().rev();
-  for event in newest_first {
-    match event.get("type").and_then(Value::as_str) {
-      Some(RESULT) => {
-        if let Some(result) = event.get("result").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
-        {
-          return Some(result.to_string());
-        }
-      }
-      Some(ASSISTANT) => {
-        if let Some(text) =
-          assistant_event_text(event).map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
-        {
-          return Some(text);
-        }
-      }
-      _ => {}
-    }
-  }
-  None
 }
 
 /// Return the newest non-empty message or content from an error event.
@@ -335,41 +306,6 @@ pub fn select_checker_backend(
     "reviewer_fallback_to_worker_backend"
   );
   Ok(worker_fallback())
-}
-
-fn assistant_event_text(event: &Value) -> Option<String> {
-  let blocks = event.pointer(MESSAGE_CONTENT_POINTER)?.as_array()?;
-  Some(
-    blocks
-      .iter()
-      .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-      .filter_map(|block| block.get("text").and_then(Value::as_str))
-      .collect(),
-  )
-}
-
-/// Return the newest worker summary directly from the run's events log, parsing only result and assistant events.
-pub fn read_worker_summary_file(worker_log_path: &Path) -> anyhow::Result<Option<String>> {
-  let (summary, _) = visit_events_from_end(worker_log_path, &[RESULT, ASSISTANT], |event| {
-    worker_summary_from_events_log(std::slice::from_ref(&event))
-  })?;
-  Ok(summary)
-}
-
-/// The conclusion of a run: the first report or findings file in its run directory that holds text, else the newest
-/// worker summary in its events log. `None` when none of them holds text.
-pub fn read_run_conclusion(run_dir: &Path) -> anyhow::Result<Option<String>> {
-  for name in [REPORT_FILE_NAME, FINDINGS_FILE_NAME] {
-    let path = run_dir.join(name);
-    if path.is_file() {
-      let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-      if !text.trim().is_empty() {
-        return Ok(Some(text));
-      }
-    }
-  }
-  let events_path = run_dir.join(RUN_EVENTS_NAME);
-  read_worker_summary_file(&events_path).with_context(|| format!("reading {}", events_path.display()))
 }
 
 pub(crate) fn read_worker_error_file(worker_log_path: &Path) -> anyhow::Result<Option<String>> {

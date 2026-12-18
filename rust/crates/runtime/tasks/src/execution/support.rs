@@ -13,7 +13,8 @@ use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, TaskSpec, ThreadMetadata, ThreadStatus, UtcDateTime};
-use charliebot_store::run_records::{RunKind, RunRecord, visit_events_from_end};
+use charliebot_store::run_event_scan::visit_events_from_end;
+use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -101,7 +102,7 @@ pub(super) fn worker_run_record(session_id: &str, run_id: &str, backend: &str, m
 
 pub(super) async fn read_worker_summary_file(path: &Path) -> anyhow::Result<Option<String>> {
   let path = path.to_path_buf();
-  tokio::task::spawn_blocking(move || review::read_worker_summary_file(&path))
+  tokio::task::spawn_blocking(move || charliebot_store::run_conclusion::read_worker_summary_file(&path))
     .await
     .context("joining worker summary reader")?
 }

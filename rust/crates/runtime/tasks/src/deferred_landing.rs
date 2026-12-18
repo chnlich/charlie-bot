@@ -12,6 +12,7 @@ use std::sync::Arc;
 use charliebot_store::run_records::{RunOutcomeKind, RunRecord};
 
 use crate::execution::{DeferredLanding, TaskExecutionAdapter};
+use crate::later_run::EndSource;
 
 /// Records a review run whose landing read must wait for readiness, and returns true when the caller must return before
 /// the read. Returns false, recording nothing, once the server is ready. A run already recorded is not recorded again.
@@ -56,5 +57,15 @@ async fn replay(adapter: &TaskExecutionAdapter, landing: &DeferredLanding) -> an
   let Some(meta) = adapter.features.store.load_meta(&landing.session_id).await? else {
     return Ok(());
   };
-  adapter.after_review_run(&meta, &landing.run, RunOutcomeKind::Success.as_str(), None, Vec::new(), true).await
+  adapter
+    .after_review_run(
+      &meta,
+      &landing.run,
+      RunOutcomeKind::Success.as_str(),
+      None,
+      Vec::new(),
+      true,
+      EndSource::Recovered,
+    )
+    .await
 }

@@ -5,7 +5,7 @@ use super::model::*;
 use super::support::*;
 use crate::auto_switch::{self, MemberSwitch};
 use crate::handoff::HandoffSource;
-use crate::later_run::{EndSource, later_run_claims_report_in_store};
+use crate::later_run::{EndSource, end_report_held};
 use crate::master_run;
 use crate::refused_turn;
 use crate::spawner_backends;
@@ -146,11 +146,37 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<bool> {
     let run_dir = self.features.store.run_dir(&meta.id, &run.id);
     let Some(summary) = crate::worker_blocker::read_report(&run_dir)? else { return Ok(false) };
-    if source == EndSource::Recovered && later_run_claims_report_in_store(&self.features.store, meta, run)? {
-      return Ok(true);
-    }
-    self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await?;
+    self.report_ended_run_to_parent(meta, run, "blocked", Some(&summary), source).await?;
     Ok(true)
+  }
+
+  /// Report a run's end to its parent as `outcome`. A recovered end keeps the report unsent while a later run of its
+  /// task claims the task's next report (`end_report_held`): that run's own end reports. `summary` of `None` takes the
+  /// run's own failure summary.
+  pub(crate) async fn report_ended_run_to_parent(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    outcome: &str,
+    summary: Option<&str>,
+    source: EndSource,
+  ) -> anyhow::Result<()> {
+    if end_report_held(&self.features.store, &meta.id, run, source).await? {
+      return Ok(());
+    }
+    self.report_failure_to_parent(&meta.id, run, outcome, summary).await
+  }
+
+  /// Report that the review of a successful work run found no reviewer backend.
+  pub(crate) async fn report_no_reviewer_to_parent(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    reason: &str,
+    source: EndSource,
+  ) -> anyhow::Result<()> {
+    let summary = format!("review of work run {} found no available reviewer backend; {reason}", run.id);
+    self.report_ended_run_to_parent(meta, run, "blocked", Some(&summary), source).await
   }
 
   pub(super) async fn report_failure_to_parent_with_decider(

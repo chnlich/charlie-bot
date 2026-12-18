@@ -11,7 +11,7 @@ use super::prompt_retry::is_unreadable_prompt_launch;
 use super::start_refusal::is_stop_return;
 use super::support::*;
 use crate::handoff::{self, HandoffNote};
-use crate::later_run::EndSource;
+use crate::later_run::{EndSource, later_run_claims_report_in_store};
 use crate::prompts::{self, OverlayError, PromptSnapshot, TaskPromptError};
 use crate::session_anchors;
 use crate::spawner_backends;
@@ -516,6 +516,8 @@ impl TaskExecutionAdapter {
     fsutil::atomic_write_text(&path, prompt).map_err(|error| charliebot_store::path_error(&path, error))
   }
 
+  /// Record a refused launch as a fact, and send the parent its blocked report unless a later run of the task claims the
+  /// report (`later_run_claims_report_in_store`): that later run's end reports.
   pub(super) async fn record_launch_withheld(
     &self,
     meta: &SessionMetadata,
@@ -552,7 +554,10 @@ impl TaskExecutionAdapter {
           self.features.store.append_control_fact(&guard, session_id, event).await?
         }
       };
-      let result = if let Some(parent) = meta.task_parent_id.as_deref() {
+      let claimed = meta.task_parent_id.is_some() && later_run_claims_report_in_store(&self.features.store, meta, run)?;
+      let result = if let Some(parent) = meta.task_parent_id.as_deref()
+        && !claimed
+      {
         self
           .dispatch
           .deliver_child_report_locked(

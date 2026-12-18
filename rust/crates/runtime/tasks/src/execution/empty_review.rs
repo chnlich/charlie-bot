@@ -6,6 +6,8 @@ use super::after_run::follower_of;
 use super::model::*;
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 
+use crate::later_run::EndSource;
+
 /// The verdict of a review run that left no closing words, which the blocked report quotes.
 const NO_CLOSING_WORDS: &str = "The review run left no closing words, so its verdict is unknown.";
 
@@ -19,6 +21,7 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     work_run: &RunRecord,
     head: &str,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let store = &self.features.store;
     let reviews = store
@@ -45,14 +48,14 @@ impl TaskExecutionAdapter {
       } else {
         NO_CLOSING_WORDS.to_string()
       };
-      return self.report_blocked_review(session_id, run, work_run, head, &verdict).await;
+      return self.report_blocked_review(session_id, run, work_run, head, &verdict, source).await;
     }
     match self.maybe_spawn_review(session_id, work_run, Some(run)).await? {
       // The retry carries the outcome from here. A task that closed meanwhile is owed no retry.
       ReviewSpawnOutcome::Pending(_) | ReviewSpawnOutcome::NotEligible => Ok(()),
       ReviewSpawnOutcome::NoReviewer(reason) => {
         let verdict = format!("{NO_CLOSING_WORDS} No reviewer backend is selectable for its one retry: {reason}");
-        self.report_blocked_review(session_id, run, work_run, head, &verdict).await
+        self.report_blocked_review(session_id, run, work_run, head, &verdict, source).await
       }
     }
   }

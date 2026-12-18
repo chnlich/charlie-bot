@@ -372,7 +372,9 @@ is followed by a later review that is live, or that ended interrupted.
 An ended review's report, of any outcome, and an ended work run's failure or interruption, is held while a later run of its
 task is queued or live, and it is superseded once a later run ends failed or interrupted, or reports to the parent
 (`later_run.rs`, unit-tested in `later_run_tests.rs`). A successful work run is not held, except a drained success whose declared blocker is held
-(`report_declared_blocker_to_parent`). A manager turn's close request is not held by that rule:
+(`report_declared_blocker_to_parent`) or whose review finds no reviewer backend (`report_no_reviewer_to_parent`). A
+continuation's second outside stop (`SECOND_STOP_SUMMARY`) and a launch withheld before its run starts
+(`record_launch_withheld`) go through the same gate: the withheld fact still lands, and only the parent's report waits. A manager turn's close request is not held by that rule:
 `close_now` refuses a session while a run is live or waits to start (`run_blockers`), and
 `boot_replay_holds_a_close_while_a_queued_later_manager_turn_waits` pins that.
 `restart_holds_a_failed_work_runs_report_while_a_later_work_run_is_live`,
@@ -387,7 +389,18 @@ report: `a_drained_failed_run_holds_its_report_while_a_later_run_waits`, `a_refu
 and `a_refusal_the_boot_defers_and_the_drain_launches_holds_its_report_while_a_later_run_waits`. The gate covers a review too, before the review's retry or
 blocked report starts: `a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queued`, and a drained
 successful review's blocked verdict: `a_drained_review_holds_its_blocked_report_while_a_later_review_waits`, and a drained
-success's declared blocker: `a_drained_blocker_holds_its_report_while_a_later_run_waits`. A later run's own end sends its report on a live server, so
+success's declared blocker: `a_drained_blocker_holds_its_report_while_a_later_run_waits`. A drained success whose review finds
+no reviewer backend holds its blocked report the same way: `a_recovered_success_with_no_reviewer_holds_its_report_while_a_later_run_waits`,
+and with no later run it sends one: `a_recovered_success_with_no_reviewer_reports_blocked_once`. A recovered review's blocked or failed report goes through the
+same gate (`end_report_held`, called by `report_ended_run_to_parent` with the run that ended): its no-reviewer result, its interruption,
+a moved head's no-reviewer result, and an empty review's verdict (`after_review_run`, `spawn_moved_head_review`,
+`after_empty_review`, `report_blocked_review`), a cold read's failure (`after_cold_read_run`), and a single-model worker's
+turn refused as exhausted at its start (`call` in `execution.rs`). A replayed failed review
+whose retry already succeeded sends nothing, since the retry carries the outcome
+(`a_replayed_failed_review_with_a_succeeded_sibling_sends_nothing`; a launch-refused one still reports, as
+`a_launch_refused_failed_review_with_a_succeeded_sibling_still_reports`). The interrupted case is pinned by
+`a_recovered_interrupted_review_holds_its_report_while_a_later_run_waits` and
+`a_recovered_interrupted_review_reports_once_when_no_later_run_waits`. A later run's own end sends its report on a live server, so
 the held failure follows nothing: `a_later_run_that_succeeds_reports_once_and_the_held_failure_follows_nothing`,
 `a_later_run_that_fails_reports_once_and_the_held_failure_follows_nothing`,
 `a_later_run_cancelled_before_start_reports_once_and_the_held_failure_follows_nothing` and

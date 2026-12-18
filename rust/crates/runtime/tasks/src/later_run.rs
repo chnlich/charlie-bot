@@ -70,6 +70,24 @@ pub(crate) fn later_run_pending_in_store(store: &Store, meta: &SessionMetadata, 
   later_run_pending(run, &runs, |id| task.terminal_run_outcome(id), |id| run_facts.stop_requested(id, None))
 }
 
+/// Whether the parent report of `run`'s end stays unsent. A recovered end holds it while a later run of its task claims
+/// the task's next report (`later_run_claims_report_in_store`). A live end always reports at its own end.
+pub(crate) async fn end_report_held(
+  store: &Store,
+  session_id: &str,
+  run: &RunRecord,
+  source: EndSource,
+) -> anyhow::Result<bool> {
+  if source != EndSource::Recovered {
+    return Ok(false);
+  }
+  let meta = store
+    .load_meta(session_id)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("session {session_id} has no metadata for run {}", run.id))?;
+  Ok(later_run_claims_report_in_store(store, &meta, run)?)
+}
+
 /// Whether a parent fact is a child report from `child_id` that names one of `run_ids` as a run or review reference.
 fn child_report_names_run(event: &CompactValue, child_id: &str, run_ids: &[&str]) -> bool {
   if event.get("type").and_then(CompactValue::as_str) != Some(event_types::CHILD_REPORT)

@@ -8,7 +8,7 @@ use crate::cold_read_reread::{self, Judgment};
 use crate::completion::{CompletionEvidence, LandingEvidence};
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
-use crate::later_run::{EndSource, later_run_claims_report_in_store, recovered_end_waits_in_store};
+use crate::later_run::{EndSource, end_report_held, recovered_end_waits_in_store};
 use crate::page_read;
 use crate::review_supersession::review_superseded;
 use crate::spawner_backends;
@@ -167,7 +167,7 @@ impl TaskExecutionAdapter {
       }
       if outside_stop::is_continuation(session_id, run) {
         self
-          .report_failure_to_parent(session_id, run, durable_outcome, Some(outside_stop::SECOND_STOP_SUMMARY))
+          .report_ended_run_to_parent(meta, run, durable_outcome, Some(outside_stop::SECOND_STOP_SUMMARY), source)
           .await?;
         return Ok(());
       }
@@ -206,7 +206,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     if run.kind == RunKind::Review {
-      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false).await;
+      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false, source).await;
     }
     if run.kind == RunKind::Work
       && durable_outcome == RunOutcomeKind::Success.as_str()
@@ -218,7 +218,7 @@ impl TaskExecutionAdapter {
     if task_type == Some(TaskType::ColdRead)
       && matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed))
     {
-      return self.after_cold_read_run(meta, run, durable_outcome).await;
+      return self.after_cold_read_run(meta, run, durable_outcome, source).await;
     }
     if durable_outcome == RunOutcomeKind::Success.as_str() {
       if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {
@@ -227,14 +227,7 @@ impl TaskExecutionAdapter {
           return Ok(());
         }
         if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run, None).await? {
-          self
-            .report_failure_to_parent(
-              session_id,
-              run,
-              "blocked",
-              Some(&format!("review of work run {} found no available reviewer backend; {reason}", run.id)),
-            )
-            .await?;
+          self.report_no_reviewer_to_parent(meta, run, &reason, source).await?;
         }
         return Ok(());
       }
@@ -251,11 +244,8 @@ impl TaskExecutionAdapter {
         }
       }
       // A recovered end records its outcome and sends no report while a later run of the task claims the task's
-      // next report; see `later_run_claims_report_in_store`.
-      if source == EndSource::Recovered && later_run_claims_report_in_store(&self.features.store, meta, run)? {
-        return Ok(());
-      }
-      self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
+      // next report; see `end_report_held`.
+      self.report_ended_run_to_parent(meta, run, durable_outcome, summary.as_deref(), source).await?;
     }
     Ok(())
   }
@@ -268,6 +258,7 @@ impl TaskExecutionAdapter {
     meta: &SessionMetadata,
     run: &RunRecord,
     durable_outcome: &str,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
@@ -317,7 +308,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     let body = self.cold_read_report(meta, run, ColdReadOutcome::AllFailed)?;
-    self.report_failure_to_parent(session_id, run, RunOutcomeKind::Failed.as_str(), Some(&body)).await
+    self.report_ended_run_to_parent(meta, run, RunOutcomeKind::Failed.as_str(), Some(&body), source).await
   }
 
   /// The success report, then the automatic completion closes the child (`_complete_cold_read`). A record that fails
@@ -513,19 +504,23 @@ impl TaskExecutionAdapter {
     work_run: &RunRecord,
     head: &str,
     verdict: &str,
+    source: EndSource,
   ) -> anyhow::Result<()> {
-    self
-      .report_failure_to_parent_with_decider(
-        session_id,
-        work_run,
-        "blocked",
-        Some(&format!("{head}\n\nReview verdict:\n{verdict}")),
-        Some(run),
-      )
-      .await?;
+    if !end_report_held(&self.features.store, session_id, run, source).await? {
+      self
+        .report_failure_to_parent_with_decider(
+          session_id,
+          work_run,
+          "blocked",
+          Some(&format!("{head}\n\nReview verdict:\n{verdict}")),
+          Some(run),
+        )
+        .await?;
+    }
     self.cleanup_worktree_if_delivered(session_id, work_run).await
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) async fn after_review_run(
     &self,
     meta: &SessionMetadata,
@@ -534,6 +529,7 @@ impl TaskExecutionAdapter {
     quota_failure: Option<QuotaFailure>,
     failover_left: Vec<String>,
     replaying: bool,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let work_run = self
@@ -566,24 +562,27 @@ impl TaskExecutionAdapter {
     if durable_outcome == RunOutcomeKind::Failed.as_str() {
       match self.maybe_spawn_review(session_id, &work_run, None).await? {
         ReviewSpawnOutcome::NoReviewer(reason) => {
-          self
-            .report_failure_to_parent_with_decider(
-              session_id,
-              &work_run,
-              "blocked",
-              Some(&format!(
-                "review of work run {} failed and no reviewer backend is selectable; {reason}",
-                work_run.id
-              )),
-              Some(run),
-            )
-            .await?;
+          if !end_report_held(&self.features.store, session_id, run, source).await? {
+            self
+              .report_failure_to_parent_with_decider(
+                session_id,
+                &work_run,
+                "blocked",
+                Some(&format!(
+                  "review of work run {} failed and no reviewer backend is selectable; {reason}",
+                  work_run.id
+                )),
+                Some(run),
+              )
+              .await?;
+          }
         }
         ReviewSpawnOutcome::Pending(retried_id) => {
           let events = self.features.store.load_all_facts(session_id)?;
           if run_records::terminal_outcome(&events, &retried_id)? == Some(RunOutcomeKind::Success) {
             // A replay finds the failed run's retry already finished: the retry carries the outcome, so the
-            // failure is stale and no report goes to the parent.
+            // failure is stale and no report goes to the parent. A launch the server refuses is not a replay: its
+            // failure is the review's own report.
             if replaying {
               return Ok(());
             }
@@ -603,7 +602,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     if durable_outcome == RunOutcomeKind::Interrupted.as_str() {
-      self.report_failure_to_parent(session_id, run, durable_outcome, None).await?;
+      self.report_ended_run_to_parent(meta, run, durable_outcome, None, source).await?;
       return Ok(());
     }
     if durable_outcome != RunOutcomeKind::Success.as_str() {
@@ -631,7 +630,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     // A head that moved to a change this review did not read gets its own review before the work is delivered.
-    if self.spawn_moved_head_review(session_id, &work_run, run).await? {
+    if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
       return Ok(());
     }
     let mut result_refs = vec![format!("run:{}", work_run.id)];
@@ -659,7 +658,7 @@ impl TaskExecutionAdapter {
       }
       let Some((branch, commit, repo_path)) = delivered else {
         // The landing read can record a head that moved while it ran: that head's reviews then own the follow-up.
-        if self.spawn_moved_head_review(session_id, &work_run, run).await? {
+        if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
           return Ok(());
         }
         // A commit that main holds is a landing: the head names it as landed, and the refusal says why it is not
@@ -678,9 +677,9 @@ impl TaskExecutionAdapter {
         // report quotes them.
         let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
         let Some(verdict) = read_worker_summary_file(&events_log).await? else {
-          return self.after_empty_review(session_id, run, &work_run, &head).await;
+          return self.after_empty_review(session_id, run, &work_run, &head, source).await;
         };
-        return self.report_blocked_review(session_id, run, &work_run, &head, &verdict).await;
+        return self.report_blocked_review(session_id, run, &work_run, &head, &verdict, source).await;
       };
       let ref_prefix = if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
       result_refs.push(format!("{ref_prefix}{branch}@{commit}"));

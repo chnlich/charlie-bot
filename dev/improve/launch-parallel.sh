@@ -7,7 +7,8 @@
 # and any other value stops the launch.
 #
 # Sourced: the file defines functions and runs nothing. inflight-files.sh, inflight-owners.sh and live-sessions.sh
-# source it beside themselves, and the launch payload carries it with them.
+# source it beside themselves, and the launch payload carries it with them. The owner lookup's parallel form reads the
+# open tasks through open-tasks.sh, which inflight-owners.sh sources beside itself and the payload carries as well.
 #
 # A job runs in a subshell. Bash applies errexit to that subshell only when the caller's context does not ignore it. A
 # caller that writes `|| exit 1` or `|| status=$?` on the call ignores errexit for everything the call starts, the
@@ -372,16 +373,15 @@ parallel_list_worktree_branches() {
   run_each_in_order parallel_claim_live_worktree "${indexes[@]}" || exit 1
 }
 
-# parallel_find_tagged_run_dirs <chunk>: print the tagged run directories under the chunk of the session directories
-# that <chunk> names, one per line. The chunks are contiguous runs of the session directories in listing order, so the
+# parallel_find_tagged_run_dirs <chunk>: print the tagged run directories under the chunk of the open tasks' session
+# directories that <chunk> names, one per line. The chunks are contiguous runs of the directories in walk order, so the
 # chunks' output, joined in chunk order, is the output of one find over all of them.
 parallel_find_tagged_run_dirs() {
   local chunk=$1
   local count=${#owner_session_dirs[@]} start end
   start=$(( chunk * count / owner_chunk_count ))
   end=$(( (chunk + 1) * count / owner_chunk_count ))
-  find "${owner_session_dirs[@]:start:end-start}" -mindepth 3 -maxdepth 3 -type d -path '*/data/runs/*' \
-    '(' "${tag_terms[@]:1}" ')' -print || {
+  open_tagged_run_dirs "${owner_tags[@]}" -- "${owner_session_dirs[@]:start:end-start}" || {
     printf 'cannot read the task-owner condition: cannot list %s\n' "$owner_sessions" >&2
     exit 1
   }
@@ -397,17 +397,18 @@ parallel_task_owner_state() {
 }
 
 # parallel_read_worktree_task_states <session home> <worktree>...: read_worktree_task_states, with the run directories
-# found in chunks of the session directories, and each owning task's state read in a job of its own. The records, the
-# owners and the states are the ones the serial form reads, and the refusals are its refusals.
+# of the open tasks found in chunks, and each owning task's state read in a job of its own. The open tasks come from
+# open_task_ids (open-tasks.sh), which the owner lookup sources beside itself. The records, the owners and the states
+# are the ones the serial form reads, and the refusals are its refusals.
 parallel_read_worktree_task_states() {
   local session_home=$1
   shift
-  local sessions candidate tag tagged_dirs run_dir record tagged_listing records owner_listing names_listing
+  local sessions candidate tag tagged_dirs run_dir record tagged_listing records owner_listing open_ids
   local worktree task_id owner_key owner_state task_state
   local -A owner_seen=() task_ids_by_worktree=() owner_state_by_task=()
-  local -a tag_pairs=() tag_terms=() states=() owner_tasks=()
+  local -a tag_pairs=() owner_tags=() states=() owner_tasks=() owner_session_dirs=()
   local -a chunk_items=()
-  local index chunk_count
+  local index chunk_count owner_sessions owner_chunk_count
 
   if (( $# == 0 )); then
     return 0
@@ -425,19 +426,13 @@ parallel_read_worktree_task_states() {
     tag=$(worktree_run_tag "$candidate")
     if [[ -n $tag ]]; then
       tag_pairs+=("$candidate" "$tag")
-      tag_terms+=(-o -name "$tag*")
+      owner_tags+=("$tag")
     fi
   done
 
   if (( ${#tag_pairs[@]} > 0 )); then
-    if ! names_listing=$(find "$sessions" -mindepth 1 -maxdepth 1 -print); then
-      printf 'cannot read the task-owner condition: cannot list %s\n' "$sessions" >&2
-      exit 1
-    fi
-    owner_session_dirs=()
-    if [[ -n $names_listing ]]; then
-      mapfile -t owner_session_dirs <<<"$names_listing"
-    fi
+    open_ids=$(open_task_ids) || exit 1
+    mapfile -t owner_session_dirs < <(open_session_dirs "$sessions" <<<"$open_ids")
     owner_sessions=$sessions
     chunk_count=${#owner_session_dirs[@]}
     (( chunk_count <= PARALLEL_JOB_LIMIT )) || chunk_count=$PARALLEL_JOB_LIMIT
@@ -495,7 +490,7 @@ parallel_read_worktree_task_states() {
 
   for candidate in "$@"; do
     if [[ -z "${task_ids_by_worktree["$candidate"]:-}" ]]; then
-      task_state_by_worktree["$candidate"]=no_task
+      task_state_by_worktree["$candidate"]=$(unowned_worktree_state "$candidate")
       continue
     fi
     task_state=closed

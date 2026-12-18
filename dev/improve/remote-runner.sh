@@ -1296,6 +1296,9 @@ source "$LAUNCH_DIR/github-repo.sh"
 # The in-flight rule and the owner lookup source this module beside themselves, so a launch without it stops here.
 [[ -r $LAUNCH_DIR/launch-parallel.sh ]] \
   || fail 1 "the launch's parallel-read module is missing: $LAUNCH_DIR/launch-parallel.sh"
+# The owner lookup sources the open-task module beside itself, so a launch without it stops here too.
+[[ -r $LAUNCH_DIR/open-tasks.sh ]] \
+  || fail 1 "the launch's open-task module is missing: $LAUNCH_DIR/open-tasks.sh"
 [[ -r $LAUNCH_DIR/profile-home.sh ]] \
   || fail 1 "the profile home check is missing: $LAUNCH_DIR/profile-home.sh"
 source "$LAUNCH_DIR/profile-home.sh"

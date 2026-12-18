@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs inflight-files.sh against fixture repositories: a bare origin, a clone whose worktrees the list reads, a task
-# store under CHARLIEBOT_HOME, and a gh stub. The script finds its repository from its own location, so each case
-# runs the copy inside the clone's dev/improve/. The clone's origin names GitHub, and a url insteadOf rule sends its
-# fetches to the bare origin. Each case builds under one temporary directory, and the directory goes on exit.
+# store under CHARLIEBOT_HOME, a gh stub and a charliebot stub for the task tree. The script finds its repository from
+# its own location, so each case runs the copy inside the clone's dev/improve/. The clone's origin names GitHub, and a
+# url insteadOf rule sends its fetches to the bare origin. Each case builds under one temporary directory, and the
+# directory goes on exit.
 #
 #   dev/improve/inflight-files.test.sh
 set -euo pipefail
@@ -84,6 +85,23 @@ esac
 EOF
 chmod +x "$TMP_ROOT/bin/gh"
 
+# The charliebot stub answers the server's task tree: `session tree` serves the rows of
+# $CHARLIEBOT_HOME/tree-rows.ndjson beneath --root, as the server does, and it refuses any other call.
+cat >"$TMP_ROOT/bin/charliebot" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == session && $2 == tree ]] || { printf 'charliebot stub: unexpected call: %s\n' "$*" >&2; exit 2; }
+parent=
+prev=
+for arg in "$@"; do
+  [[ $prev != --root ]] || parent=$arg
+  prev=$arg
+done
+jq -s --arg parent "$parent" '{items: [.[] | select(.parent == $parent) | del(.parent)], next_cursor: null}' \
+  "$CHARLIEBOT_HOME/tree-rows.ndjson"
+EOF
+chmod +x "$TMP_ROOT/bin/charliebot"
+
 # epoch_of <UTC time>: the epoch seconds of one time, for commit dates.
 epoch_of() {
   date -u -d "$1" +%s
@@ -123,12 +141,13 @@ new_case() {
   origin=$CASE_DIR/origin.git
   mkdir -p -- "$CASE_HOME/sessions" "$CASE_GH/merged" "$CASE_DIR/worktrees"
   : >"$CASE_GH/calls.log"
+  : >"$CASE_HOME/tree-rows.ndjson"
   git init -q --initial-branch=main "$seed"
   mkdir -p -- "$seed/dev/improve"
   cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" \
-    "$KIT_DIR/launch-parallel.sh" "$seed/dev/improve/"
+    "$KIT_DIR/launch-parallel.sh" "$KIT_DIR/open-tasks.sh" "$seed/dev/improve/"
   commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/inflight-owners.sh \
-    dev/improve/github-repo.sh dev/improve/launch-parallel.sh
+    dev/improve/github-repo.sh dev/improve/launch-parallel.sh dev/improve/open-tasks.sh
   git clone -q --bare "$seed" "$origin"
   git clone -q "$origin" "$CASE_REPO"
   git -C "$CASE_REPO" remote set-url origin "$GITHUB_URL"
@@ -169,9 +188,10 @@ pr_files() {
 }
 
 # session_with_run <session id> <run id> <worktree> <event type>...: a session whose run, with the id <run id>-run, names
-# the worktree, with the task's lifecycle events after its creation.
+# the worktree, with the task's lifecycle events after its creation. The session is a root row of the task tree, open
+# unless its last lifecycle event closes it.
 session_with_run() {
-  local sid=$1 run=$2 worktree=$3 dir type
+  local sid=$1 run=$2 worktree=$3 dir type state=open
   shift 3
   dir=$CASE_HOME/sessions/$sid
   mkdir -p -- "$dir/data/runs/$run-run"
@@ -180,7 +200,13 @@ session_with_run() {
   printf '{"id": "1", "type": "task_created"}\n' >"$dir/data/chat_events.jsonl"
   for type in "$@"; do
     printf '{"id": "2", "type": "%s"}\n' "$type" >>"$dir/data/chat_events.jsonl"
+    case $type in
+      task_closed) state=closed ;;
+      task_reopened | clone_start) state=open ;;
+    esac
   done
+  printf '{"id": "%s", "parent": "", "task_state": "%s", "child_count": 0, "open_descendant_count": 0}\n' \
+    "$sid" "$state" >>"$CASE_HOME/tree-rows.ndjson"
 }
 
 # run_list_with <switch value> <run name>: run the case's copy of the script with IMPROVE_LAUNCH_PARALLEL set to the
@@ -484,7 +510,7 @@ expect_notice "cannot read the open pull request condition for PR 41"
 
 # A task worktree's tag names its creating run, so the owner is the one run record that the tag names. Twenty thousand
 # foreign run records stay unread, one of them broken, and every candidate resolves from its tagged run: the list opens
-# exactly the five tagged run records and no other.
+# exactly the three tagged run records of the open tasks, and none of the two closed tasks' records or the foreign ones.
 new_case tagged-owners-short-path
 foreign=$CASE_HOME/sessions/foreign/data/runs
 dirs=()
@@ -526,7 +552,7 @@ RUN_OUT=$(<"$CASE_DIR/out")
 RUN_ERR=$(<"$CASE_DIR/err")
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 reads=$(grep -cE 'openat\(.*/data/runs/[^/"]+/metadata\.json"' "$CASE_DIR/strace.log" || true)
-(( reads == 5 )) || fail "the list read $reads run records, not the five that the tags name"
+(( reads == 3 )) || fail "the list read $reads run records, not the three that the open tasks' tags name"
 expect_claim t0/committed.txt charliebot/task-1796000001-1a2b3c4d
 expect_claim t2/committed.txt charliebot/task-1796000003-3c4d5e6f
 expect_claim t4/committed.txt charliebot/task-1796000005-5e6f7081
@@ -580,18 +606,41 @@ run_list
 [[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after an invalid run record"
 expect_notice "a run or task record is unreadable or invalid"
 
-# A tagged worktree on a sessions directory with no session is no refusal: its owner walk has no session to read, and
-# the worktree has no task, so its recent commit keeps its claim.
+# A tagged worktree on a sessions directory with no session is no refusal. No open task's run names it, so it is
+# closed: its recent commit claims nothing, and no notice names it. This is the accepted exception to the 7-day claim:
+# a run that ended between the worktree add and the worktree_path write leaves no record, and no run can resume such a
+# worktree.
 new_case tagged-empty-sessions
 tagged_worktree 8f902c34 charliebot/task-empty
 write_files "$WT" empty/committed.txt
 commit_at "$WT" "$RECENT_WORK" "empty: committed work" empty/committed.txt
 run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS on a sessions directory with no session"
-expect_claim empty/committed.txt charliebot/task-empty
+expect_no_claim charliebot/task-empty
+expect_no_notice "dropped the claim of worktree"
 
-# The owner walk splits the session directories into parallel chunks. An open task whose run sits among twelve other
-# sessions keeps the claim of its old committed path, which no other rule keeps.
+# A tagged worktree that no open task's run names is closed, so its recent commit claims nothing, and the untagged
+# worktree beside it keeps its no_task notice. The tagged worktree's run sits in a closed task, which the owner lookup
+# does not open.
+new_case tagged-no-open-run
+tagged_worktree 0b1c2d3e charliebot/task-closed-run
+TAGGED=$WT
+write_files "$WT" closed-run/committed.txt
+commit_at "$WT" "$RECENT_WORK" "closed-run: committed work" closed-run/committed.txt
+session_with_run task-closed-run 0b1c2d3e "$WT" task_closed
+add_worktree plainwt charliebot/task-plain
+PLAIN=$WT
+write_files "$WT" plain/committed.txt
+commit_at "$WT" "$OLD_WORK" "plain: committed work" plain/committed.txt
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_no_claim charliebot/task-closed-run
+expect_no_claim charliebot/task-plain
+expect_no_notice "dropped the claim of worktree $TAGGED"
+expect_notice "inflight-files: dropped the claim of worktree $PLAIN (branch charliebot/task-plain;"
+
+# The owner walk splits the open tasks' session directories into parallel chunks. An open task whose run sits among
+# twelve other open sessions keeps the claim of its old committed path, which no other rule keeps.
 new_case tagged-across-chunks
 tagged_worktree 9a013d45 charliebot/task-chunks
 write_files "$WT" chunks/committed.txt

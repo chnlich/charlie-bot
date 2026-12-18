@@ -5613,6 +5613,10 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
       &harness::repo_root().join("dev/improve/launch-parallel.sh"),
       &launch.join("launch-parallel.sh"),
     );
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/open-tasks.sh"),
+      &launch.join("open-tasks.sh"),
+    );
     fs::write(launch.join("args"), "").expect("the launch arguments");
     write_member_credential(&launch, &[("ANTHROPIC_AUTH_TOKEN", GATEWAY_TOKEN)]);
     fs::write(launch.join("env"), "").expect("the launch environment");
@@ -5910,7 +5914,8 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
   );
 }
 
-/// One task lifecycle state written to the profile home's task store.
+/// One task lifecycle state written to the profile home's task store, and the task's row in the live server's tree. The
+/// owner lookup reads the tree for the open tasks, so the row carries the state the store gives the task.
 fn write_task_state(world: &World, task_id: &str, open: bool) -> std::path::PathBuf {
   let session_dir = world.profile_home.join(format!("sessions/{task_id}"));
   fs::create_dir_all(session_dir.join("data")).expect("the task session directory");
@@ -5924,7 +5929,27 @@ fn write_task_state(world: &World, task_id: &str, open: bool) -> std::path::Path
   };
   let events = session_dir.join("data/chat_events.jsonl");
   fs::write(&events, format!("{event}\n")).expect("the task lifecycle event");
+  publish_tree_row(world, task_id, open);
   events
+}
+
+/// Adds the task's row to the root page that the fake server answers `session tree` with (world.rs). The row lists no
+/// children, so the owner lookup reads the task as a root that is open or closed.
+fn publish_tree_row(world: &World, task_id: &str, open: bool) {
+  let roots = world.live_tree.join("roots.json");
+  let page: serde_json::Value =
+    serde_json::from_str(&fs::read_to_string(&roots).expect("the live roots"))
+      .expect("the live roots JSON");
+  let mut items = page["items"].as_array().expect("the live roots list").clone();
+  items.retain(|item| item["id"] != task_id);
+  items.push(serde_json::json!({
+    "id": task_id,
+    "task_state": if open { "open" } else { "closed" },
+    "child_count": 0,
+    "open_descendant_count": 0,
+  }));
+  let page = serde_json::json!({"items": items, "next_cursor": null});
+  fs::write(&roots, format!("{page:#}\n")).expect("the live roots");
 }
 
 /// A run record that links one task to its worktree. Its end time does not set the task state.
@@ -6383,7 +6408,8 @@ fn an_unreadable_task_state_stops_the_list_with_an_error() {
   use std::os::unix::fs::PermissionsExt;
   let world = World::new();
   let checkout = unlanded_worktree_with_uncommitted_state(&world, "task-1796000100-9ab3d467");
-  let events = write_task_state(&world, "task-unreadable", false);
+  // An open task is the one whose run record the owner lookup reads, so the unreadable state is the one it refuses.
+  let events = write_task_state(&world, "task-unreadable", true);
   write_run_record(&world, "task-unreadable", "9ab3d467-unreadable", &checkout);
   fs::set_permissions(&events, fs::Permissions::from_mode(0o000))
     .expect("the unreadable task state");

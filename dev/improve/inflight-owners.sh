@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# The task owners of the worktrees that dev/improve/inflight-files.sh judges. The script sources this file beside
-# it, and the improve runner reaches it through the script, so the kit and the launch payload both ship it.
+# The task owners of the worktrees that dev/improve/inflight-files.sh judges. The script sources this file beside it,
+# and the improve runner reaches it through the script, so the kit and the launch payload both ship it.
 #
 # A worktree's owner is the task whose run record names the worktree's path. The worktree directory's name carries
 # the tag of the run that created it, `charliebot-task-<unix time>-<first 8 characters of that run id>`, and that
-# run's record sits in a directory under `<session>/data/runs/` whose name starts with the tag. So each candidate is
-# resolved from the run directories that start with its tag, and only their records are opened. A candidate that no
-# tagged run names has no owner: the caller judges it as a worktree that no task names.
+# run's record sits in a directory under `<session>/data/runs/` whose name starts with the tag. The owners are read
+# from the open tasks only (open-tasks.sh): each candidate's tag is matched in the run directories of the sessions
+# that the task tree lists as open, and only the records in those directories are opened. A tagged candidate that no
+# open task's run names is closed. An untagged candidate that no task names has no owner: the caller judges it as a
+# worktree that no task names.
 #
 # Thread records are not read. No code on main writes one (`thread_metadata_path` has no caller outside the tests),
 # so a walk for them would only reach records that no current worktree names. dev/improve/landing.md, Step 3, states
@@ -17,6 +19,7 @@
 #
 # Sourced, the file defines the functions below and runs nothing.
 source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/open-tasks.sh"
 
 # Read the task store's newest lifecycle event: task_closed closes it, and task_reopened or clone_start opens it.
 # No lifecycle event means open, as in Store::task_state_fast. Only the lines that name one of those three events are
@@ -97,6 +100,16 @@ worktree_run_tag() {
   fi
 }
 
+# Print the state of a candidate that no open task owns: closed when its name carries a run tag, since the run that
+# created it belongs to no open task, and no_task when the name carries no tag.
+unowned_worktree_state() {
+  if [[ -n $(worktree_run_tag "$1") ]]; then
+    printf closed
+  else
+    printf no_task
+  fi
+}
+
 # Print the record paths of a listing whose lines are `R<path>` for a readable record and `U<path>` for an unreadable
 # one. An unreadable record stops the list with the message that names it.
 readable_record_paths() {
@@ -134,17 +147,17 @@ owner_lines() {
   ' -- "$@"
 }
 
-# Resolve each candidate worktree to the task sessions whose tagged run records name it, then read each task's current
-# state from its event history. The records supply ownership only; their timestamps do not decide whether work is live.
-# A candidate with no tag, or with no tagged run that names it, has state no_task.
+# Resolve each candidate worktree to the open tasks whose tagged run records name it, then read each owner's state from
+# its event history. The records supply ownership only; their timestamps do not decide whether work is live. A candidate
+# that no open task owns takes unowned_worktree_state's state.
 read_worktree_task_states() {
   if launch_parallel_on; then parallel_read_worktree_task_states "$@"; return; fi
   local session_home=$1
   shift
-  local sessions candidate tag tagged_dirs run_dir record tagged_listing records owner_listing
+  local sessions candidate tag tagged_dirs run_dir record tagged_listing records owner_listing open_ids
   local worktree task_id owner_key owner_state task_state
   local -A owner_seen=() task_ids_by_worktree=()
-  local -a tag_pairs=() tag_terms=()
+  local -a tag_pairs=() owner_tags=() open_dirs=()
 
   if (( $# == 0 )); then
     return 0
@@ -162,18 +175,24 @@ read_worktree_task_states() {
     tag=$(worktree_run_tag "$candidate")
     if [[ -n $tag ]]; then
       tag_pairs+=("$candidate" "$tag")
-      tag_terms+=(-o -name "$tag*")
+      owner_tags+=("$tag")
     fi
   done
 
-  # The run directories whose names start with a candidate's tag. The depth limit lists only those directories, so no
-  # other run record is opened.
+  # The run directories of the open tasks whose names start with a candidate's tag. open_tagged_run_dirs opens only each
+  # open session's directory, its data directory and its runs directory, so a run record is opened only when its tag
+  # matches.
   if (( ${#tag_pairs[@]} > 0 )); then
-    tagged_dirs=$(find "$sessions" -mindepth 4 -maxdepth 4 -type d -path '*/data/runs/*' \
-      '(' "${tag_terms[@]:1}" ')' -print) || {
-      printf 'cannot read the task-owner condition: cannot list %s\n' "$sessions" >&2
-      exit 1
-    }
+    open_ids=$(open_task_ids) || exit 1
+    mapfile -t open_dirs < <(open_session_dirs "$sessions" <<<"$open_ids")
+    if (( ${#open_dirs[@]} > 0 )); then
+      tagged_dirs=$(open_tagged_run_dirs "${owner_tags[@]}" -- "${open_dirs[@]}") || {
+        printf 'cannot read the task-owner condition: cannot list %s\n' "$sessions" >&2
+        exit 1
+      }
+    else
+      tagged_dirs=
+    fi
     tagged_listing=
     while IFS= read -r run_dir; do
       [[ -n $run_dir ]] || continue
@@ -203,7 +222,7 @@ read_worktree_task_states() {
 
   for candidate in "$@"; do
     if [[ -z "${task_ids_by_worktree["$candidate"]:-}" ]]; then
-      task_state_by_worktree["$candidate"]=no_task
+      task_state_by_worktree["$candidate"]=$(unowned_worktree_state "$candidate")
       continue
     fi
     task_state=closed

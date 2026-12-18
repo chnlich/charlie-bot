@@ -22,12 +22,14 @@
 #   - an open pull request for its branch;
 #   - an open owning task. The owner is the task whose run record names the worktree. The worktree's directory name
 #     ends with the tag of the run that created it (`charliebot-task-<number>-<8 hex>`), so only the run records under
-#     `data/runs/` whose directory names start with that tag are read (dev/improve/inflight-owners.sh). The task
-#     store's event history, not a run's end, decides whether the task is open;
-#   - no task names the worktree (it has no tag, or no tagged run names it), and the newest of its commits ahead of
+#     `data/runs/` whose directory names start with that tag are read, and only under the sessions that the task tree
+#     lists as open (dev/improve/inflight-owners.sh, dev/improve/open-tasks.sh). The task store's event history, not a
+#     run's end, decides whether the task is open;
+#   - no task names the worktree and it has no tag, and the newest of its commits ahead of
 #     origin/main and of its changed, uncommitted or untracked paths is within NO_RECORD_CLAIM_DAYS. No process check
 #     applies to such a worktree. Stderr names each worktree that claims nothing by this rule, with its newest time;
-#   - a closed owning task: the worktree claims while a process runs in it. No process means no claim, whether or
+#   - a closed owning task, or a tagged worktree that no open task's run names: the worktree claims while a process runs
+#     in it. No process means no claim, whether or
 #     not its branch landed.
 # A worktree that no rule above keeps claims no path. A condition that cannot be read stops the script with an error
 # naming the condition.

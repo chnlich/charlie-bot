@@ -404,7 +404,7 @@ fresh_world() {
   printf 'skill\n' >"$host/skills/readme.md"
   cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/create-outside-round-fresh.sh" \
     "$SCRIPT_DIR/fresh-claims.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/inflight-owners.sh" \
-    "$SCRIPT_DIR/github-repo.sh" "$SCRIPT_DIR/launch-parallel.sh" "$host/dev/improve/"
+    "$SCRIPT_DIR/github-repo.sh" "$SCRIPT_DIR/launch-parallel.sh" "$SCRIPT_DIR/open-tasks.sh" "$host/dev/improve/"
   test_commit "$host" base
   git -C "$host" remote add origin https://github.com/chnlich/charlie-bot
   git -C "$host" push -q "$root/origin.git" main

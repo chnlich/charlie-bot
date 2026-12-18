@@ -1005,6 +1005,7 @@ impl World {
       "inflight-files.sh",
       "inflight-owners.sh",
       "launch-parallel.sh",
+      "open-tasks.sh",
       "github-repo.sh",
       "clone-check.sh",
       "profile-home.sh",
@@ -1797,6 +1798,7 @@ impl World {
       &self.repo.join("dev/improve/launch-parallel.sh"),
       &launch.join("launch-parallel.sh"),
     );
+    harness::copy_file(&self.repo.join("dev/improve/open-tasks.sh"), &launch.join("open-tasks.sh"));
     harness::copy_file(
       &self.repo.join("dev/improve/profile-home.sh"),
       &launch.join("profile-home.sh"),

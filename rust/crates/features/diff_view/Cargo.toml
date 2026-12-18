@@ -13,8 +13,10 @@ charliebot-services.workspace = true
 http.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+charliebot-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tower.workspace = true

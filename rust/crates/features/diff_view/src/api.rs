@@ -13,14 +13,14 @@ use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, output_within};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::paths;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::git::{self, DIFF_TIMEOUT};
+use crate::git::{self, DIFF_TIMEOUT, READ_TIMEOUT};
 use crate::manifest::{self, Manifest};
 use crate::memo::LockedMemo;
 use crate::params::{self, Params, RangeMode, Side};
@@ -43,6 +43,8 @@ pub(crate) const MANIFEST_MEMO_LIMIT: usize = 64;
 pub(crate) const BRANCH_MEMO_LIMIT: usize = 8;
 /// The most names `branches` answers, `HEAD` included.
 const BRANCH_LIMIT: usize = 50;
+/// The warn event of a `head` that names no commit: the route, the repo and the head.
+const UNKNOWN_HEAD_EVENT: &str = "diff_unknown_head";
 
 /// The repo, both resolved SHAs, the range mode and the `.gitattributes` signature.
 #[derive(Eq, Hash, PartialEq)]
@@ -172,7 +174,8 @@ async fn list_repos(State(state): State<Arc<GitState>>) -> Response {
   }
 }
 
-/// `diff_files`: the per-file manifest of the range, memoized per resolved range.
+/// `diff_files`: the per-file manifest of the range, memoized per resolved range. An unknown head
+/// answers 404.
 async fn diff_files(State(state): State<Arc<GitState>>, Query(query): Query<Params>) -> Response {
   match take_range(&query) {
     Ok(range) => answer(state.manifest_answer(&range).await),
@@ -230,9 +233,7 @@ impl GitState {
   async fn manifest_answer(&self, range: &Range) -> Result<Value, Response> {
     let cfg = self.config()?;
     let repo_path = resolve_repo(&range.repo, &cfg, &self.registry)?;
-    let shas =
-      git::resolve_commits(&repo_path, &[range.base.as_str(), range.head.as_str()]).await?;
-    let [base_sha, head_sha] = two_shas(shas)?;
+    let [base_sha, head_sha] = resolve_range(DIFF_FILES_PATH, &repo_path, range).await?;
     let key = ManifestKey {
       repo: paths::display(&repo_path),
       base_sha,
@@ -440,6 +441,42 @@ impl GitState {
       .get()
       .map_err(|error| responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string()))
   }
+}
+
+/// The two commit SHAs of `range`, from one `rev-parse`. Only a failure of that `rev-parse` asks
+/// about the head: a head that names no commit answers 404 naming it and logs one warn line for
+/// `route`. Any other failure answers the response of the `rev-parse` run.
+async fn resolve_range(route: &str, repo: &Path, range: &Range) -> Result<[String; 2], Response> {
+  match git::resolve_commits(repo, &[range.base.as_str(), range.head.as_str()]).await {
+    Ok(shas) => two_shas(shas),
+    Err(response) => {
+      if !head_names_no_commit(repo, &range.head).await? {
+        return Err(response);
+      }
+      let repo_path = paths::display(repo);
+      tracing::warn!(route, repo = repo_path, head = range.head.as_str(), "{}", UNKNOWN_HEAD_EVENT);
+      Err(responses::http_exception_with_detail(
+        StatusCode::NOT_FOUND,
+        &format!("Unknown head: {}", range.head),
+      ))
+    }
+  }
+}
+
+/// Whether git names no commit for `head` in `repo`: `rev-parse --verify --quiet` exits 1 for such
+/// a name. Any other exit says nothing about the head and returns false. A spawn failure or a
+/// timeout answers its own error.
+async fn head_names_no_commit(repo: &Path, head: &str) -> Result<bool, Response> {
+  let spec = format!("{head}^{{commit}}");
+  let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
+  let output = output_within(repo, &args, None, &[], READ_TIMEOUT)
+    .await
+    .map_err(|error| responses::internal_error("OSError", error.to_string()))?
+    .ok_or_else(|| {
+      let detail = format!("git rev-parse timed out after {} seconds", READ_TIMEOUT.as_secs());
+      responses::internal_error("TimeoutExpired", detail)
+    })?;
+  Ok(output.status.code() == Some(1))
 }
 
 fn two_shas(shas: Vec<String>) -> Result<[String; 2], Response> {

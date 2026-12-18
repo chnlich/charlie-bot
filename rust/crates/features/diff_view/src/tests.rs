@@ -1,5 +1,5 @@
 //! The cases against real git repositories, and the route answers that the memo, the
-//! repository list and the 400, 422, 405 and 500 paths give.
+//! repository list and the 400, 404, 422, 405 and 500 paths give.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::CONFIG_RELOAD_FAILED_EVENT;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::{HookError, RuntimeHooks};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -603,7 +604,7 @@ async fn the_repository_list_is_sorted_by_name_and_skips_directories_without_git
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_unknown_ref_answers_500_with_the_git_error() {
+async fn an_unknown_base_answers_500_with_the_git_error() {
   let dir = tempfile::tempdir().expect("a temp dir");
   let repo = build_repo(dir.path());
   let router = routes_for(&dir.path().join("home"), dir.path(), false);
@@ -612,6 +613,46 @@ async fn an_unknown_ref_answers_500_with_the_git_error() {
   assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
   let detail = reply.json()["detail"].as_str().expect("the detail is text").to_string();
   assert!(detail.starts_with("fatal: ambiguous argument 'nope^{commit}'"), "detail: {detail}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unknown_head_answers_404_naming_it_and_logs_one_warn_line() {
+  let dir = tempfile::tempdir().expect("a temp dir");
+  let repo = build_repo(dir.path());
+  let router = routes_for(&dir.path().join("home"), dir.path(), false);
+  let log = LogCapture::default();
+  let _capture = log.install();
+
+  let reply = get(&router, &files_uri(&repo, "main", "no-such-branch", "three-dot")).await;
+  assert_eq!(reply.status, StatusCode::NOT_FOUND);
+  let detail = reply.json()["detail"].as_str().expect("the detail is text").to_string();
+  assert!(detail.contains("no-such-branch"), "detail: {detail}");
+
+  let text = log.text();
+  let warnings: Vec<&str> = text.lines().filter(|line| line.contains(" WARN ")).collect();
+  assert_eq!(warnings.len(), 1, "{text}");
+  let canonical = fs::canonicalize(&repo).expect("the repo resolves");
+  let line = warnings[0];
+  assert!(line.contains("diff_unknown_head"), "{text}");
+  assert!(line.contains("/api/git/diff/files"), "{text}");
+  assert!(line.contains(path_text(&canonical)), "{text}");
+  assert!(line.contains("no-such-branch"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_missing_repo_answers_400_and_logs_no_unknown_head_line() {
+  let dir = tempfile::tempdir().expect("a temp dir");
+  let missing = dir.path().join("no-such-repo");
+  let router = routes_for(&dir.path().join("home"), dir.path(), false);
+  let log = LogCapture::default();
+  let _capture = log.install();
+
+  let reply = get(&router, &files_uri(&missing, "main", "feature", "three-dot")).await;
+  assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+  assert_eq!(reply.json(), json!({"detail": format!("Not a git repo: {}", path_text(&missing))}));
+  assert!(!log.text().contains("diff_unknown_head"));
 }
 
 #[tokio::test]

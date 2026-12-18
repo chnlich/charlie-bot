@@ -816,6 +816,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "tracing",
  "walkdir",
 ]
 

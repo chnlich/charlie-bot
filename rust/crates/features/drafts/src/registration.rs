@@ -12,6 +12,7 @@ use charliebot_store::control_events::ACTOR_FIELD;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::cold_read_advice;
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::error::DraftError;
 use crate::log;
@@ -42,7 +43,7 @@ pub async fn register_draft(
   let target_label = platform.target_label(&target);
   let sha256 = sha256_hex(&draft.body);
   let created_at = UtcDateTime::now().to_isoformat_text();
-  let draft_id = uuid::Uuid::new_v4().to_string();
+  let draft_id = Uuid::new_v4().to_string();
   let event = json!({
     "type": event_types::DRAFT_REGISTERED,
     "id": draft_id.clone(),

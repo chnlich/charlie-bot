@@ -1,6 +1,7 @@
 //! The completion's re-read of a record whose CI watch ended before the CI settled (`completion_reread`): a commit that
-//! main holds, whose checks have concluded now, lands or fails; one that still runs keeps one wake; one past the wake
-//! bound ends `ci-timeout`, and a required check with no run past the not-started bound ends `ci-not-started`.
+//! main holds, whose checks have concluded now, lands or fails; one that still runs keeps one wake; one past the
+//! counted timeout ends `ci-timeout`, and a required check with no run past the not-started bound ends
+//! `ci-not-started`.
 
 use super::super::ci_gate::NOT_STARTED_SECS;
 use super::super::completion_reread::PENDING_REREAD_SECS;
@@ -88,11 +89,11 @@ async fn a_completed_review_waits_with_one_wake_while_a_check_still_runs() {
   assert!(calls[0].contains(&format!("sleep {PENDING_REREAD_SECS};")), "{}", calls[0]);
 }
 
-/// A check that still runs past the landing's wake bound, counted from the push, leaves the record in the state the
-/// watch gave it, with no wake: the wait is bounded.
+/// A check that still runs past the timeout, counted from the push, leaves the record in the state the watch gave it,
+/// with no wake: the wait is bounded by the counted timeout, as the watch's is.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_completed_review_stops_waiting_past_the_landing_wake_bound() {
+async fn a_completed_review_stops_waiting_past_the_counted_timeout() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, mut ctx, sha, base, work) = head_task_verdict(root.path()).await;
   let outside = task_clone(root.path(), "outside");
@@ -101,7 +102,7 @@ async fn a_completed_review_stops_waiting_past_the_landing_wake_bound() {
   remote.script(&sha, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
   let (owner, log) = stub_owner(&home, &work, SESSION_VERDICT);
   ctx.queue_program = owner.program.clone();
-  let pushed = time::OffsetDateTime::now_utc() - time::Duration::seconds(land_queue::LANDING_WAKE_MAX_WAIT_SECS + 60);
+  let pushed = time::OffsetDateTime::now_utc() - time::Duration::seconds(TIMEOUT_SECS + 60);
   let pushed_at = pushed.format(&time::format_description::well_known::Rfc3339).expect("the push time formats");
   let record = LandingRecord { pushed_at: Some(pushed_at), ..watch_ended(&sha, &base, STATE_CI_TIMEOUT) };
   write_landing_record(&ctx.session_dir, &record).expect("the record is written");
@@ -112,6 +113,28 @@ async fn a_completed_review_stops_waiting_past_the_landing_wake_bound() {
   assert!(registrations(&log).is_empty(), "no wake is registered past the bound");
 }
 
+/// A re-read whose head is green but whose reference commit still runs ends `ci-timeout` past the
+/// counted timeout, and its error names that commit: the head's own checks hold no wait, so the
+/// error must not name none.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_completed_review_past_the_timeout_names_the_commit_it_waits_on() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, _work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  land_scripted(&home, &ctx, &sha, &remote).await;
+  remote.script(&base, vec![pending_runs()]);
+  let record = pushed_record(&sha, &base, STATE_CI_TIMEOUT, TIMEOUT_SECS + 60);
+  write_landing_record(&ctx.session_dir, &record).expect("the record is written");
+
+  let standing =
+    standing::settle_completed(&remote, &ctx, record, None).await.expect("the completion reads the record");
+  assert_eq!(standing.record.state, STATE_CI_TIMEOUT, "{:?}", standing.record.error);
+  let error = standing.record.error.unwrap_or_default();
+  assert!(error.contains(&format!("the CI of {base} is still running")), "{error}");
+}
+
 /// The record of `sha` in `state`, whose push reached main on `base` `ago` seconds back.
 fn pushed_record(sha: &str, base: &str, state: &str, ago: i64) -> LandingRecord {
   let pushed = time::OffsetDateTime::now_utc() - time::Duration::seconds(ago);
@@ -119,9 +142,16 @@ fn pushed_record(sha: &str, base: &str, state: &str, ago: i64) -> LandingRecord 
   LandingRecord { pushed_at: Some(pushed_at), ..watch_ended(sha, base, state) }
 }
 
-/// A wake of a record whose write reached main reads the CI once. A check still queued past the watch's CI bound, but
-/// within the wake bound counted from the push, keeps the record waiting with the next wake: the watch's `ci-timeout`
-/// does not end a wait that the wake bound still covers.
+/// The `rust-test (push)` check of the record's commit, still queued for a runner since the record's push. GitHub sets
+/// the `started_at` of a queued check to its queue time, so the queue time is left out of the counted bound.
+fn queued_since_push(record: &LandingRecord) -> ObservedRun {
+  let pushed_at = record.pushed_at.as_deref().expect("the record names its push time");
+  ObservedRun { queued: true, started_at: Some(pushed_at.to_string()), ..synthetic_run("rust-test", "push", None) }
+}
+
+/// A wake of a record whose write reached main reads the CI once. A check that has waited for a runner since a push
+/// past the timeout in wall time keeps the record waiting with the next wake: the queue time is left out of the counted
+/// bound, so the watch's `ci-timeout` does not end the wait.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_wake_keeps_waiting_on_a_queued_check_past_the_watch_bound() {
@@ -130,10 +160,10 @@ async fn a_wake_keeps_waiting_on_a_queued_check_past_the_watch_bound() {
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   land_scripted(&home, &ctx, &sha, &remote).await;
-  remote.script(&sha, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
   let (owner, log) = stub_owner(&home, &work, SESSION_VERDICT);
   ctx.queue_program = owner.program.clone();
   let record = pushed_record(&sha, &base, STATE_WAITING, TIMEOUT_SECS + 1000);
+  remote.script(&sha, vec![synthetic_runs(&[queued_since_push(&record)])]);
   write_landing_record(&ctx.session_dir, &record).expect("the record is written");
 
   let record = standing::wake_reread(&remote, &ctx, record).await.expect("the wake reads the record");
@@ -212,7 +242,6 @@ async fn a_wake_registers_the_next_re_read_while_its_own_wake_is_still_pending()
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
   land_scripted(&home, &ctx, &sha, &remote).await;
-  remote.script(&sha, vec![synthetic_runs(&[synthetic_run("rust-test", "push", None)])]);
   let (owner, log) = stub_owner(&home, &work, SESSION_VERDICT);
   ctx.queue_program = owner.program.clone();
   let running = layout::triggers_dir(&ctx.session_dir).join("wake-running.json");
@@ -220,6 +249,7 @@ async fn a_wake_registers_the_next_re_read_while_its_own_wake_is_still_pending()
   fs::write(&running, format!(r#"{{"id":"wake-running","message":"{message}","status":"pending"}}"#))
     .expect("the running wake is written");
   let record = pushed_record(&sha, &base, STATE_WAITING, TIMEOUT_SECS + 1000);
+  remote.script(&sha, vec![synthetic_runs(&[queued_since_push(&record)])]);
   write_landing_record(&ctx.session_dir, &record).expect("the record is written");
 
   let record = standing::wake_reread(&remote, &ctx, record).await.expect("the wake reads the record");

@@ -12,13 +12,13 @@
 //!
 //! A required check that is queued waits for a runner, which is not CI time either. Each expected check run leaves out
 //! its queue span: from its queue time to its runner start, or, while it still waits, to the read that last saw it
-//! queued (`WatchClock::note`). A span that no later read sees counts its queue time from that read on, so a walk
-//! that stops reading a commit does not freeze the clock. The spans come from GitHub's data, so a restarted watch
-//! that reads the same runs leaves out the same spans; the rate-limit waits are not read back on a restart. While a
-//! required check still waits, the seconds in which some required check waits total at most `QUEUE_WAIT`; past that
-//! the watch ends with `QueueExpired`, since the checks never got a runner. Once every check has its runner, a passed
-//! `QUEUE_WAIT` ends no watch, so the conclusion of each check decides the landing as usual: queued time changes no
-//! conclusion, and a red required check still ends the landing `ci-failed`.
+//! queued (`WatchClock::note`). A queued span covers only the time up to the last read that saw it, so the time after
+//! that read counts as CI time, and a walk that stops reading a commit does not freeze the clock. The spans come from
+//! GitHub's data, so a restarted watch that reads the same runs leaves out the same spans; the rate-limit waits are not
+//! read back on a restart. While a required check still waits, the seconds in which some required check waits total at
+//! most `QUEUE_WAIT`; past that the watch ends with `QueueExpired`, since the checks never got a runner. Once every
+//! check has its runner, a passed `QUEUE_WAIT` ends no watch, so the conclusion of each check decides the landing as
+//! usual: queued time changes no conclusion, and a red required check still ends the landing `ci-failed`.
 
 use std::collections::HashMap;
 use std::future::Future;

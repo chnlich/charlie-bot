@@ -20,8 +20,8 @@ use crate::github_api::{CachedRead, EtagCache, GhOutput, cached_get, run_gh};
 
 /// A required check still unregistered this many counted seconds after its commit was written is `ci-not-started`.
 /// Counted seconds are the watch clock's (`watch_clock`): the time that a rate limit holds the reads and the time that
-/// a required check waits for a runner are left out. The completion's re-read (`completion_reread`) counts wall time
-/// from the push instead.
+/// a required check waits for a runner are left out. The completion's re-read (`completion_reread`) counts them
+/// the same way.
 pub const NOT_STARTED_SECS: i64 = 600;
 /// Required checks still unfinished this many counted seconds after their commit was written are `ci-timeout`. The
 /// time that a required check waits for a runner is not counted: that wait has its own bound, `QUEUE_WAIT`.

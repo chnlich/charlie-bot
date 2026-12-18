@@ -319,10 +319,11 @@ pub(crate) type Judge<'a> = dyn Fn(Option<(&str, &Reds)>) -> Verdict + Sync + 'a
 /// The outcome of `newest_main`: the verdict, or the pinned tip of a wait that is still pending at the time limit.
 pub(crate) enum NewestMain {
   Judged(Verdict),
-  /// The pinned tip, with the `name (push)` of each of its required runs that has not concluded.
+  /// The pinned tip, with the `name (push)` of each of its required runs that has not concluded, and the tip's runs.
   Pending {
     tip: String,
     pending: Vec<String>,
+    runs: Vec<ObservedRun>,
   },
 }
 
@@ -450,10 +451,10 @@ pub(crate) async fn newest_main<R: LandRemote>(
       return Ok(NewestMain::Judged(judge(Some((&tip, &reds)))));
     }
     let Some((clock, cadence)) = watch.as_mut() else {
-      return Ok(NewestMain::Pending { tip, pending });
+      return Ok(NewestMain::Pending { tip, pending, runs });
     };
     if clock.ci_elapsed() > TIMEOUT_SECS {
-      return Ok(NewestMain::Pending { tip, pending });
+      return Ok(NewestMain::Pending { tip, pending, runs });
     }
     watch_clock::sleep_to_next_check(cadence.check_poll, round).await;
     if !expectation.replaced_on_main(&runs).is_empty() {

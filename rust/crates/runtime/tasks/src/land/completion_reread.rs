@@ -4,23 +4,23 @@
 //! The re-read reads the commit's checks again, by the landing's own rule (`post_merge::read_verdict`). Checks that now
 //! concluded green land the record; a new failure makes it `ci-failed`. A check that still runs, or has no run yet,
 //! keeps the record `waiting`, with one wake that reads the commit again (`rate_reread::arm_reread`), so the completion
-//! sends no "not delivered" report while CI runs. The bounds count wall time from the push, not the counted seconds of
-//! the watch. A required check with no run past the not-started bound (`ci_gate::NOT_STARTED_SECS`) ends the record
-//! `ci-not-started`, with no wake. The wait ends at the landing's wake bound (`LANDING_WAKE_MAX_WAIT_SECS`). Past it
-//! the record is `ci-timeout`, with no wake. A wake holds no process: each read ends in its record, so the `timeout`
-//! that bounds a queued command never cuts a wait short.
+//! sends no "not delivered" report while CI runs. The bounds are the watch's, on the same counted seconds
+//! (`watch_clock`): a required check with no run past `NOT_STARTED_SECS` ends the record `ci-not-started`, with no
+//! wake, and a check still unconcluded past `TIMEOUT_SECS` ends it `ci-timeout`, with no wake. A check that waits for
+//! a runner leaves its queue time out, as the watch does, and a check queued past `QUEUE_WAIT` ends the record
+//! `ci-timeout`. The re-read's clock starts with no rate-limit waits, as a restarted watch's does. A wake holds no
+//! process: each read ends in its record, so the `timeout` that bounds a queued command never cuts a wait short.
 
 use anyhow::Context;
-use time::OffsetDateTime;
 
-use super::ci_gate::{self, ObservedRun};
+use super::ci_gate::{Expectation, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS};
 use super::expectation::expectation_at;
 use super::post_merge::{self, Read};
 use super::rate_reread;
 use super::record::{LandingRecord, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_WAITING};
 use super::shared::{LandRemote, TaskLanding};
-use super::watch_clock::{self, RateLimited};
-use crate::land_queue::LANDING_WAKE_MAX_WAIT_SECS;
+use super::watch_clock::{QueueExpired, RateLimited, WatchClock};
+use crate::land_queue::Cadence;
 use crate::review_text;
 
 /// The wait, in seconds, before a check that still runs is read again at completion.
@@ -39,9 +39,8 @@ pub(crate) async fn read<R: LandRemote>(
   record: LandingRecord,
   from_wake: bool,
 ) -> anyhow::Result<LandingRecord> {
-  match post_merge::read_verdict(remote, ctx, &record).await {
-    Ok(Read::Judged { verdict, head, testers }) => Ok(post_merge::judged_record(record, &head, &testers, &verdict)),
-    Ok(Read::Pending { detail, head }) => hold_pending(ctx, record, &detail, &head, from_wake).await,
+  match read_once(remote, ctx, &record, from_wake).await {
+    Ok(settled) => Ok(settled),
     Err(error) => match error.downcast_ref::<RateLimited>() {
       Some(limited) => Ok(rate_reread::hold(ctx, record, limited, from_wake).await?.record),
       None => Ok(post_merge::errored(record, &error)),
@@ -49,36 +48,153 @@ pub(crate) async fn read<R: LandRemote>(
   }
 }
 
-/// Keeps `record` waiting for the checks that still run or have no run yet, with one wake. A required check with no run
-/// past the not-started bound ends the record `ci-not-started`, and a check still running past the wake bound ends it
-/// `ci-timeout`; neither gets a wake.
-async fn hold_pending(
+/// The record that one read of `record` leaves: judged, or held while a check still waits.
+async fn read_once<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  record: &LandingRecord,
+  from_wake: bool,
+) -> anyhow::Result<LandingRecord> {
+  match post_merge::read_verdict(remote, ctx, record).await? {
+    Read::Judged { verdict, head, testers } => Ok(post_merge::judged_record(record.clone(), &head, &testers, &verdict)),
+    Read::Pending { detail, head, waiting } => {
+      hold_pending(remote, ctx, record.clone(), &detail, &head, waiting, from_wake).await
+    }
+  }
+}
+
+/// Keeps `record` waiting for the checks that still run or have no run yet, with one wake, on the counted seconds of
+/// the watch's clock. `waiting` is the commit that the read stopped at, with its runs, when that is not the head.
+async fn hold_pending<R: LandRemote>(
+  remote: &R,
   ctx: &TaskLanding,
   record: LandingRecord,
   detail: &str,
   head: &[ObservedRun],
+  waiting: Option<(String, Vec<ObservedRun>)>,
   from_wake: bool,
 ) -> anyhow::Result<LandingRecord> {
   let expectation = expectation_at(ctx, &record.sha).await?;
   let pushed_at = record.pushed_at.as_deref().context("the record names no push time")?;
-  let elapsed = (OffsetDateTime::now_utc() - watch_clock::parse_time(pushed_at)?).whole_seconds();
-  if !expectation.missing(head).is_empty() && elapsed > ci_gate::NOT_STARTED_SECS {
-    return Ok(post_merge::with_checks(record, STATE_CI_NOT_STARTED, head));
+  // The re-read never waits out a rate limit, so its clock plans no wait: the production poll is the one a watch uses.
+  let mut clock = WatchClock::start(pushed_at, Cadence::PRODUCTION.poll)?;
+  let sha = record.sha.clone();
+  if let Err(error) = note_pending(remote, ctx, &mut clock, &expectation, &sha, head, waiting.as_ref()).await {
+    let expired = error.downcast::<QueueExpired>()?;
+    return Ok(post_merge::ci_timeout_end(record, &sha, &expired.to_string(), head));
   }
-  if elapsed > LANDING_WAKE_MAX_WAIT_SECS {
-    return Ok(LandingRecord {
-      error: Some(detail.to_string()),
-      ..post_merge::with_checks(record, STATE_CI_TIMEOUT, head)
-    });
+  match pending_step(clock.ci_elapsed(), !expectation.missing(head).is_empty()) {
+    Pending::NotStarted => Ok(post_merge::with_checks(record, STATE_CI_NOT_STARTED, head)),
+    Pending::TimedOut => {
+      let timed_out = post_merge::with_checks(record, STATE_CI_TIMEOUT, head);
+      Ok(LandingRecord { error: Some(detail.to_string()), ..timed_out })
+    }
+    Pending::Wait { secs } => {
+      rate_reread::arm_reread(&ctx.queue_owner(), &sha, secs, from_wake).await?;
+      let target = review_text::review_landing_target(&ctx.base_branch);
+      let note =
+        format!("{sha} is on {target}, and its CI is still running ({detail}); the landing reads it again then");
+      Ok(LandingRecord { state: STATE_WAITING.to_string(), error: Some(note), queue_ref: None, ..record })
+    }
   }
-  let mut wait = PENDING_REREAD_SECS;
-  if !expectation.missing(head).is_empty() {
-    // A missing check ends the record at the not-started bound, so the wake reads it at that bound.
-    wait = wait.min(ci_gate::NOT_STARTED_SECS - elapsed + 1);
+}
+
+/// Notes the runs of the head and of the commit that the read stopped at, as the watch notes them, so the clock leaves
+/// out the queue spans of both.
+async fn note_pending<R: LandRemote>(
+  remote: &R,
+  ctx: &TaskLanding,
+  clock: &mut WatchClock,
+  expectation: &Expectation,
+  sha: &str,
+  head: &[ObservedRun],
+  waiting: Option<&(String, Vec<ObservedRun>)>,
+) -> anyhow::Result<()> {
+  clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, sha, head).await?;
+  if let Some((commit, runs)) = waiting {
+    clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, commit, runs).await?;
   }
-  rate_reread::arm_reread(&ctx.queue_owner(), &record.sha, wait, from_wake).await?;
-  let target = review_text::review_landing_target(&ctx.base_branch);
-  let note =
-    format!("{} is on {target}, and its CI is still running ({detail}); the landing reads it again then", record.sha);
-  Ok(LandingRecord { state: STATE_WAITING.to_string(), error: Some(note), queue_ref: None, ..record })
+  Ok(())
+}
+
+/// What a re-read that still waits does, given the counted seconds of its CI and whether a required check has no run.
+#[derive(Debug, PartialEq, Eq)]
+enum Pending {
+  /// A required check has no run past the not-started bound.
+  NotStarted,
+  /// A check is still unconcluded past the timeout bound.
+  TimedOut,
+  /// The next read comes after `secs` seconds.
+  Wait { secs: i64 },
+}
+
+fn pending_step(counted: i64, missing: bool) -> Pending {
+  if missing && counted > NOT_STARTED_SECS {
+    Pending::NotStarted
+  } else if counted > TIMEOUT_SECS {
+    Pending::TimedOut
+  } else if missing {
+    // The wake reads the commit again at the not-started bound, so a check that is still missing ends the record there.
+    Pending::Wait { secs: PENDING_REREAD_SECS.min(NOT_STARTED_SECS - counted + 1) }
+  } else {
+    Pending::Wait { secs: PENDING_REREAD_SECS }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::Duration;
+
+  use time::OffsetDateTime;
+  use time::format_description::well_known::Rfc3339;
+
+  use super::*;
+  use crate::land::ci_gate::{PagedRead, WorkflowJobs};
+
+  /// The jobs of a run, which a queued check never reads.
+  async fn no_jobs(_url: String) -> anyhow::Result<PagedRead> {
+    unreachable!("a queued check reads no jobs")
+  }
+
+  #[test]
+  fn a_missing_check_waits_no_longer_than_the_not_started_bound_allows() {
+    assert_eq!(pending_step(NOT_STARTED_SECS - 9, true), Pending::Wait { secs: 10 });
+    assert_eq!(pending_step(NOT_STARTED_SECS + 1, true), Pending::NotStarted);
+  }
+
+  #[test]
+  fn an_unconcluded_check_ends_at_the_counted_timeout() {
+    assert_eq!(pending_step(TIMEOUT_SECS, false), Pending::Wait { secs: PENDING_REREAD_SECS });
+    assert_eq!(pending_step(TIMEOUT_SECS + 1, false), Pending::TimedOut);
+  }
+
+  #[tokio::test]
+  async fn a_check_queued_since_the_push_leaves_its_queue_time_out_of_the_bound() {
+    // The push was 6000 s ago, past the timeout in wall time. The check has waited for a runner since the push, so the
+    // counted time is still near zero and the re-read waits.
+    let pushed_at = (OffsetDateTime::now_utc() - time::Duration::seconds(6000)).format(&Rfc3339).expect("formats");
+    let mut clock = WatchClock::start(&pushed_at, Duration::from_millis(5)).expect("the push time parses");
+    let workflow = WorkflowJobs {
+      path: ".github/workflows/ci.yml".to_string(),
+      events: vec!["push".to_string()],
+      jobs: vec!["rust-test".to_string()],
+    };
+    let expectation = Expectation::of(&["rust-test".to_string()], &[workflow]).expect("the expectation builds");
+    let queued = ObservedRun {
+      name: "rust-test".to_string(),
+      conclusion: None,
+      url: None,
+      completed_at: None,
+      event: Some("push".to_string()),
+      run_conclusion: None,
+      run_id: Some(1),
+      jobs_url: Some("https://api.github.com/repos/o/r/actions/runs/1/jobs".to_string()),
+      queued: true,
+      started_at: Some(pushed_at),
+      id: 1,
+      rerun: false,
+    };
+    clock.note(no_jobs, &expectation, "sha", &[queued]).await.expect("a queued check reads no jobs");
+    assert_eq!(pending_step(clock.ci_elapsed(), false), Pending::Wait { secs: PENDING_REREAD_SECS });
+  }
 }

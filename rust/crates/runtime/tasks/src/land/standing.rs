@@ -158,7 +158,7 @@ async fn probe(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
 async fn judge<R: LandRemote>(remote: &R, ctx: &TaskLanding, record: LandingRecord) -> anyhow::Result<Standing> {
   let settled = match post_merge::read_verdict(remote, ctx, &record).await {
     Ok(Read::Judged { verdict, head, testers }) => post_merge::judged_record(record, &head, &testers, &verdict),
-    Ok(Read::Pending { detail, head }) => {
+    Ok(Read::Pending { detail, head, .. }) => {
       LandingRecord { error: Some(detail), ..post_merge::with_checks(record, STATE_CI_TIMEOUT, &head) }
     }
     Err(error) => match error.downcast_ref::<RateLimited>() {

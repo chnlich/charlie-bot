@@ -176,7 +176,7 @@ async fn observe_pass<R: LandRemote>(
       .await?
     {
       NewestMain::Judged(verdict) => verdict,
-      NewestMain::Pending { tip, pending } => {
+      NewestMain::Pending { tip, pending, .. } => {
         let error = format!("the CI of main's tip {tip} is still running: {}", pending.join(", "));
         return Ok(LandingRecord { error: Some(error), ..with_checks(written, STATE_CI_TIMEOUT, &head) });
       }
@@ -199,8 +199,8 @@ pub(super) fn judged_record(
   replaced::with_notes(landed, testers)
 }
 
-/// The `ci-timeout` record of a watch that ended on its bound, as `bound_end` gives it.
-fn ci_timeout_end(template: LandingRecord, sha: &str, reason: &str, runs: &[ObservedRun]) -> LandingRecord {
+/// The `ci-timeout` record of a watch or a re-read that ended on its bound, as `bound_end` gives it.
+pub(super) fn ci_timeout_end(template: LandingRecord, sha: &str, reason: &str, runs: &[ObservedRun]) -> LandingRecord {
   bound_end(template, sha, STATE_CI_TIMEOUT, reason, runs)
 }
 
@@ -317,8 +317,9 @@ pub(super) enum Read {
   /// The verdict of the commit's failures against its parent and the newest main commit, with the check rows of the
   /// commit's runs and the verdict runs of its replaced checks.
   Judged { verdict: Verdict, head: Vec<ObservedRun>, testers: Vec<Tester> },
-  /// A run that the verdict needs has not concluded. `detail` names it; `head` holds the runs of the commit.
-  Pending { detail: String, head: Vec<ObservedRun> },
+  /// A run that the verdict needs has not concluded. `detail` names it; `head` holds the runs of the commit, and
+  /// `waiting` holds the commit that the read stopped at, with its runs, when that commit is not the head.
+  Pending { detail: String, head: Vec<ObservedRun>, waiting: Option<(String, Vec<ObservedRun>)> },
 }
 
 /// The verdict of a landed record's failures, read now: the judgment `observe` made, over the runs that the record's
@@ -335,21 +336,22 @@ pub(super) async fn read_verdict<R: LandRemote>(
   let awaited = expectation.awaited(&head);
   if !awaited.is_empty() {
     let detail = format!("the CI of {} is not complete: {}", record.sha, awaited.join(", "));
-    return Ok(Read::Pending { detail, head });
+    return Ok(Read::Pending { detail, head, waiting: None });
   }
   let testers = match replaced::settle(remote, ctx, &record.sha, &expectation, &head).await? {
     Settle::Settled(testers) => testers,
-    Settle::Waiting { pending, .. } => {
+    Settle::Waiting { pending, waiting_on } => {
       let detail =
         format!("the verdict of the replaced checks of {} is not settled: {}", record.sha, pending.join(", "));
-      return Ok(Read::Pending { detail, head });
+      return Ok(Read::Pending { detail, head, waiting: waiting_on });
     }
   };
   let (reference, reference_runs) = match replaced::reference(remote, ctx, base, &expectation).await? {
     Reference::Settled { commit, runs } => (commit, runs),
     Reference::Running { commit, runs } => {
       let unconcluded = expectation.unconcluded(&runs).join(", ");
-      return Ok(Read::Pending { detail: format!("the CI of {commit} is still running: {unconcluded}"), head });
+      let detail = format!("the CI of {commit} is still running: {unconcluded}");
+      return Ok(Read::Pending { detail, head, waiting: Some((commit, runs)) });
     }
   };
   let inherits = inherits_from(record, reference.as_deref());
@@ -362,9 +364,10 @@ pub(super) async fn read_verdict<R: LandRemote>(
   let judge = |current: Option<(&str, &Reds)>| main_verdict::classify(&findings, &parent_reds, inherits, current);
   match main_verdict::newest_main(remote, ctx, &expectation, &record.sha, &judge, &mut None, None).await? {
     NewestMain::Judged(verdict) => Ok(Read::Judged { verdict, head, testers }),
-    NewestMain::Pending { tip, pending } => Ok(Read::Pending {
+    NewestMain::Pending { tip, pending, runs } => Ok(Read::Pending {
       detail: format!("the CI of main's tip {tip} is still running ({})", pending.join(", ")),
       head,
+      waiting: Some((tip, runs)),
     }),
   }
 }

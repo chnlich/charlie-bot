@@ -2240,6 +2240,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            through that const.",
   },
   OwnerRow {
+    name: "XDG_CACHE_HOME",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::XDG_CACHE_HOME_ENV`; the OpenCode backend sets it and the scan guard reads it \
+           through that const.",
+  },
+  OwnerRow {
     name: "https://api.github.com/",
     owner: "infra/core",
     hint: "Use `charliebot_core::github_rest::API_BASE`, and append the request path to it.",

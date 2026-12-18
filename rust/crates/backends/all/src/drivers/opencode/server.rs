@@ -530,7 +530,7 @@ impl OpenCodeServer {
     env.insert(home::CHARLIEBOT_HOME_ENV.to_string(), host.profile_home.display().to_string());
     env.insert(paths::XDG_DATA_HOME_ENV.to_string(), host.data_dir().display().to_string());
     env.insert(protocol::XDG_STATE_HOME_VAR.to_string(), host.state_dir().display().to_string());
-    env.insert(protocol::XDG_CACHE_HOME_VAR.to_string(), host.cache_dir().display().to_string());
+    env.insert(paths::XDG_CACHE_HOME_ENV.to_string(), host.cache_dir().display().to_string());
     env.insert("OPENCODE_SERVER_PASSWORD".to_string(), password.to_string());
     env.insert(
       protocol::CONFIG_CONTENT_VAR.to_string(),

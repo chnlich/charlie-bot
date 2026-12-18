@@ -49,10 +49,6 @@ pub const PARENT_START_VAR: &str = "CHARLIEBOT_OPENCODE_PARENT_START";
 /// run, and the server sets it on the shared server.
 pub const XDG_STATE_HOME_VAR: &str = "XDG_STATE_HOME";
 
-/// The environment variable that names the cache directory of the opencode child. The backend sets it on a one-shot
-/// run, and the server sets it on the shared server.
-pub const XDG_CACHE_HOME_VAR: &str = "XDG_CACHE_HOME";
-
 /// The environment variable that carries the opencode configuration as JSON text. The backend sets it on a one-shot
 /// run from the run's context, and the server sets it on the shared server from the recorded options.
 pub const CONFIG_CONTENT_VAR: &str = "OPENCODE_CONFIG_CONTENT";

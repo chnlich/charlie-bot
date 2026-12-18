@@ -14,7 +14,7 @@ use charliebot_core::event_types::{
   USAGE_OUTPUT_TOKENS, WRITE_TOOL,
 };
 use charliebot_core::list_price::TokenCounts;
-use charliebot_store::run_logs::{self, RAW_LOG_NAME};
+use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
 use regex::Regex;
@@ -180,7 +180,7 @@ fn raw_parts(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let stored = entry.path();
     let stored_name = entry.file_name();
     let Some(name) = stored_name.to_str() else { continue };
-    let plain_name = name.strip_suffix(".zst").unwrap_or(name);
+    let plain_name = name.strip_suffix(COMPRESSED_SUFFIX).unwrap_or(name);
     let Some(suffix) = plain_name.strip_prefix(RAW_LOG_NAME) else { continue };
     let sequence = if suffix.is_empty() {
       u64::MAX

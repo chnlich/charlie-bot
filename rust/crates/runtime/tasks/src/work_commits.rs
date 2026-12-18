@@ -1,5 +1,5 @@
 //! The commits a work run delivered and the branch head its review started on: counted and read once when its first
-//! review run starts, and kept by every later attempt of that review and read back by `charliebot land`.
+//! review run starts, and kept by every later spawned attempt of that review and read back by `charliebot land`.
 //!
 //! The count is the commits the work branch delivers to its base (`work_branch::delivered_commit_count`): the commits
 //! it adds after its reflog's creation point, or, for a branch started from a task branch that adds none, the
@@ -10,7 +10,8 @@
 //!
 //! The review start sha is the task branch's full head sha at the same moment, stored as `review_start_sha`. A landing
 //! compares the branch head against it and refuses a head that moved after the review started — a new commit, an
-//! amend, or a rebase — until a new review round covers the new head.
+//! amend, or a rebase — until a new review round covers the new head. A wake or retry of a review keeps that review's
+//! own start (`continued_review`), so a review queued for a moved head stays on that head.
 
 use std::path::Path;
 
@@ -28,22 +29,27 @@ pub(crate) fn first_review_run_id(session_id: &str, work_run_id: &str) -> String
 }
 
 /// What a review run records when it continues a review (a trigger or message wake) or retries one (a failover
-/// or manual retry): the first attempt's commit count and review start sha.
+/// or manual retry): the first attempt's commit count and the continued review's own start sha.
 pub(crate) struct ContinuedReview {
   pub work_commits: Option<u64>,
   pub review_start_sha: Option<String>,
 }
 
-/// The count and the review start sha a review run records when it continues a review (a trigger or message wake)
-/// or retries one (a failover or manual retry). They go through `work_commits_for_review` and
-/// `review_start_sha_for_review` with the first attempt loaded, so the copy logic stays in one function and the
-/// branch is never counted or read again: the branch may have changed during the review. A missing first attempt
-/// or work record is an error; a missing count or sha gives `None`, which the landing refuses.
+/// The count and the review start sha a review run records when it continues `continued` (a trigger or message wake)
+/// or retries it (a failover or manual retry). The count goes through `work_commits_for_review` with the first attempt
+/// loaded, so the branch is never counted again: it may have changed during the review. The start is `continued`'s
+/// own, because the conversation that the run resumes and the head it reads belong to that review: a review that the
+/// server queued for a moved head continues and retries at that head. A missing first attempt or work record is an
+/// error; a missing count or sha gives `None`, which the landing refuses.
 pub(crate) async fn continued_review(
   store: &Store,
   session_id: &str,
-  work_run_id: &str,
+  continued: &RunRecord,
 ) -> StoreResult<ContinuedReview> {
+  let work_run_id = continued
+    .review_of_run_id
+    .as_deref()
+    .ok_or_else(|| StoreError::invalid(format!("review run {} names no work run", continued.id)))?;
   let first_review_id = first_review_run_id(session_id, work_run_id);
   let first_review = store.read_run_sync(session_id, &first_review_id)?.ok_or_else(|| {
     StoreError::invalid(format!("review of work run {work_run_id} has no first attempt {first_review_id}"))
@@ -55,9 +61,7 @@ pub(crate) async fn continued_review(
     work_commits: work_commits_for_review(&work_run, Some(&first_review)).await.map_err(|error| {
       StoreError::new(format!("reading the first review count of work run {work_run_id}: {error:#}"))
     })?,
-    review_start_sha: review_start_sha_for_review(&work_run, Some(&first_review)).await.map_err(|error| {
-      StoreError::new(format!("reading the first review start of work run {work_run_id}: {error:#}"))
-    })?,
+    review_start_sha: continued.review_start_sha.clone(),
   })
 }
 
@@ -95,9 +99,10 @@ pub(crate) async fn work_commits_for_review(
 }
 
 /// The sha a review run records as its review start: the task branch's head when the work run's first review
-/// starts, kept by every later attempt of that review. Later attempts copy the first attempt's record
-/// (`first_review`), so a branch that changed during the review keeps the start the first attempt saw. A work run
-/// with no repository has no branch head, so it gets `None`.
+/// starts. A later attempt that the server spawns without a moved head copies the first attempt's record
+/// (`first_review`), so a branch that changed during the review keeps the start the first attempt saw. A continuation
+/// or retry takes the start of the review it continues (`continued_review`) instead. A work run with no repository has
+/// no branch head, so it gets `None`.
 pub(crate) async fn review_start_sha_for_review(
   work_run: &RunRecord,
   first_review: Option<&RunRecord>,
@@ -283,12 +288,12 @@ mod tests {
     assert_eq!(work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"), Some(0));
   }
 
-  /// The sha a review records is the branch head at the read. A later attempt copies the first attempt's record —
-  /// its repository need not even resolve, so the branch is never read again — a branch that moved during the
+  /// The sha a review records is the branch head at the read. A later spawned attempt copies the first attempt's
+  /// record — its repository need not even resolve, so the branch is never read again — a branch that moved during the
   /// review keeps the recorded start, and a new review round reads the head the branch holds now.
   #[tokio::test]
   #[ignore = "integration"]
-  async fn the_review_start_sha_is_the_branch_head_and_later_attempts_keep_the_first() {
+  async fn the_review_start_sha_is_the_branch_head_and_later_spawned_attempts_keep_the_first() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let repo = repo_with_task_branch(root.path());
     let run = work_run(&repo);

@@ -530,7 +530,7 @@ async fn review_retry_records_the_first_attempts_count() {
   assert_eq!(retry.work_commits, Some(1));
   assert_eq!(
     retry.review_start_sha.as_deref(),
-    Some("b".repeat(40).as_str()),
-    "the retry keeps the first attempt's review start, not the failed record's"
+    Some("c".repeat(40).as_str()),
+    "the retry reads the head that the failed review read, not the first attempt's start"
   );
 }

@@ -581,6 +581,52 @@ async fn a_trigger_wake_after_the_head_moved_reads_the_head_review_it_continues(
 }
 
 #[tokio::test]
+async fn a_moved_head_review_queued_after_the_old_review_wakes_reads_the_head_when_retried() {
+  // The incident's order: the landing names the head `review-needed`, and the old review's trigger wake runs at the old
+  // review's start. The wake does not stand in for the head's review: its end queues that review, which reads the head
+  // and keeps it when it is retried.
+  let fixture = fixture("moved-head-order").await;
+  fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());
+  let old = first_review(&fixture, "reviewer-a").await;
+  fixture.park_trigger();
+  fixture.adapter().after_review_run(&fixture.meta, &old, "success", None, Vec::new(), false).await.unwrap();
+  assert!(fixture.reviews_reading(&moved_head()).is_empty(), "the pending trigger holds the follow-up: no review yet");
+
+  fixture.fire_trigger();
+  let wake = fixture.wake_run("run-old-wake").await;
+  assert_eq!(
+    wake.review_start_sha.as_deref(),
+    Some(first_start().as_str()),
+    "the wake continues the old review at its own start"
+  );
+  fixture.register(wake.clone()).await;
+  fixture.finish_review(&wake.id, "success", FOLLOW_UP).await;
+  fixture.adapter().after_review_run(&fixture.meta, &wake, "success", None, Vec::new(), false).await.unwrap();
+
+  let queued = fixture.reviews_reading(&moved_head());
+  assert_eq!(queued.len(), 1, "the wake's end queues exactly one review of the moved head");
+  assert!(queued[0].input_event_ids.is_empty(), "the queued review claims no input and starts fresh");
+
+  let cfg = fixture.tasks.features.config.get().unwrap();
+  let retry = crate::task_sessions::create_retry(
+    &fixture.tasks.features.store,
+    &cfg,
+    &fixture.meta.id,
+    "retry-of-queued-review",
+    &queued[0].id,
+    None,
+    None,
+  )
+  .await
+  .unwrap();
+  assert_eq!(
+    retry.review_start_sha.as_deref(),
+    Some(moved_head().as_str()),
+    "a retry of the queued review reads the moved head, not the first attempt's start"
+  );
+}
+
+#[tokio::test]
 async fn a_review_of_the_current_head_that_ends_blocked_reports_its_verdict_once() {
   let fixture = fixture("moved-head-blocked-report").await;
   fixture.write_landing(STATE_REVIEW_NEEDED, &moved_head());

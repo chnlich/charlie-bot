@@ -32,7 +32,8 @@ impl TaskExecutionAdapter {
     if content.trim().is_empty() {
       anyhow::bail!("run {} continues a conversation but claims no consumable input", run.id);
     }
-    Ok(landing_result_input::with_work_note(run.kind, &batch, content))
+    let record = crate::land::read_landing_record(&self.features.store.session_dir(&meta.id))?;
+    Ok(landing_result_input::with_landing_note(run.kind, &batch, record.as_ref(), content))
   }
 
   pub(super) async fn later_messages_section(
@@ -126,6 +127,11 @@ impl TaskExecutionAdapter {
       anyhow!("review run {} of a repo task records no work_commits; the review cannot pick its steps", review_run.id)
     })?;
     let landing = crate::land::read_landing_record(&self.features.store.session_dir(session_id))?;
+    let batch =
+      self.features.store.chat_events_by_ids_in_history_order_sync(session_id, &review_run.input_event_ids)?;
+    if let Some(note) = landing_result_input::landing_note(RunKind::Review, &batch, landing.as_ref()) {
+      context_lines.insert(0, note);
+    }
     let commits = review_text::ReviewCommits {
       work_commits,
       fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()),

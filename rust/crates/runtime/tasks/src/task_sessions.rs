@@ -60,11 +60,7 @@ pub async fn create_retry_locked(
     .transpose()
     .map_err(|error| StoreError::new(format!("serializing task spec for retry: {error}")))?;
   let (work_commits, review_start_sha) = if original.kind == RunKind::Review {
-    let work_run_id = original
-      .review_of_run_id
-      .as_deref()
-      .ok_or_else(|| StoreError::invalid(format!("review run {original_run_id} names no work run")))?;
-    let continued = crate::work_commits::continued_review(store, session_id, work_run_id).await?;
+    let continued = crate::work_commits::continued_review(store, session_id, &original).await?;
     (continued.work_commits, continued.review_start_sha)
   } else {
     (original.work_commits, original.review_start_sha)

@@ -535,21 +535,10 @@ impl TaskExecutionAdapter {
       && facts.runs.terminal_outcome(&latest.id)? == Some(RunOutcomeKind::Success)
       && !self.blocked_report_since_run(meta, &latest)?
     {
-      let work_run_id = latest
-        .review_of_run_id
-        .as_deref()
-        .ok_or_else(|| StoreError::invalid(format!("review run {} names no work run", latest.id)))?;
-      let continued = crate::work_commits::continued_review(&self.features.store, &meta.id, work_run_id).await?;
+      // A wake continues the latest review and reads the head that review reads (`continued_review`).
+      let continued = crate::work_commits::continued_review(&self.features.store, &meta.id, &latest).await?;
       run.work_commits = continued.work_commits;
-      // A wake continues the latest review. When that review reads the head that the landing names `review-needed`,
-      // the wake reads that head too; otherwise it keeps the first attempt's start (`continued_review`).
-      let latest_head = self.review_needed_head_read_by(&meta.id, &latest).map_err(|error| {
-        StoreError::new(format!("reading the review-needed head that review run {} reads: {error:#}", latest.id))
-      })?;
-      run.review_start_sha = match latest_head {
-        Some(head) => Some(head),
-        None => continued.review_start_sha,
-      };
+      run.review_start_sha = continued.review_start_sha;
       run.kind = RunKind::Review;
       run.review_of_run_id = latest.review_of_run_id;
       run.backend = latest.backend;

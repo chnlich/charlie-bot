@@ -6,9 +6,10 @@
 //! `landing-error` are landings on main with a terminal CI state. Records are re-read against main here: a `waiting`
 //! record that no queued command observes, and a `landing-error` after its write, because the command that wrote it
 //! ended and nothing else will judge its CI. A `ci-timeout` or `ci-not-started` record is read again by a review run's
-//! completion and by a repeated `land` call (`settle_completed`). A record that names a landing on main, in a landed
-//! or CI state or as an unobserved write, and that main does not hold is written as a `landing-error` that says so, so
-//! no reader reports it as landed. A probe git cannot answer is an error, never a verdict that main lacks the commit.
+//! completion (`settle_completed`) and by a repeated `land` call (`read_back`). A record that names a landing on main,
+//! in a landed or CI state or as an unobserved write, and that main does not hold is written as a `landing-error` that
+//! says so, so no reader reports it as landed. A probe git cannot answer is an error, never a verdict that main lacks
+//! the commit.
 
 use std::path::Path;
 
@@ -189,21 +190,33 @@ pub(crate) async fn wake_reread<R: LandRemote>(
   Ok(record)
 }
 
-/// The record a repeat `land` call returns: the settled record, with the CI verdict read again when the record needs a
-/// judgment (`main_verdict::needs_reread`), so its new failures are the ones the fix round must answer. A `ci-timeout`
-/// or `ci-not-started` on main is read again by the completion's rule first (`settle_completed`).
+/// The record a repeat `land` call returns and stores. A `ci-timeout` or `ci-not-started` record on main is judged by
+/// the completion's rule (`completion_reread::read`). Any other record that needs a judgment
+/// (`main_verdict::needs_reread`) is judged once by the same main verdict and replaced-run notes
+/// (`post_merge::judged_record`), so its new failures are the ones the fix round must answer. Either way the CI is
+/// read once, and the record keeps the notes of its verdict runs.
 pub(crate) async fn read_back<R: LandRemote>(
   remote: &R,
   ctx: &TaskLanding,
   record: LandingRecord,
   armed: Option<&str>,
 ) -> anyhow::Result<LandingRecord> {
-  let standing = settle_completed(remote, ctx, record, armed).await?;
-  if !standing.on_main || !main_verdict::needs_reread(&standing.record) {
+  let standing = settle(remote, ctx, record, armed).await?;
+  if !standing.on_main {
     return Ok(standing.record);
   }
-  let verdict = post_merge::record_verdict(remote, ctx, &standing.record).await?;
-  Ok(main_verdict::with_verdict(standing.record, &verdict))
+  let judged = if completion_reread::applies(&standing.record) {
+    completion_reread::read(remote, ctx, standing.record, false).await?
+  } else if main_verdict::needs_reread(&standing.record) {
+    match post_merge::read_verdict(remote, ctx, &standing.record).await? {
+      Read::Judged { verdict, head, testers } => post_merge::judged_record(standing.record, &head, &testers, &verdict),
+      Read::Pending { detail, .. } => anyhow::bail!("{detail}; read the record again when it settles"),
+    }
+  } else {
+    return Ok(standing.record);
+  };
+  store(ctx, &judged)?;
+  Ok(judged)
 }
 
 /// Writes `settled` over the session's record while that record still names its sha. A newer `land` call that replaced

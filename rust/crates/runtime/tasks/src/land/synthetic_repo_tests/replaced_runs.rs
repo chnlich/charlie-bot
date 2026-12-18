@@ -246,3 +246,148 @@ async fn a_base_whose_push_run_was_cancelled_before_it_started_takes_the_verdict
     super::super::head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
   assert!(matches!(read, super::super::head_gate::BaseRead::Settled(_)), "the base takes the later green verdict");
 }
+
+/// The landing of `sha` wrote main, and its watch ended `ci-not-started` before the later commit's run concluded. Its
+/// push runs were then cancelled before any job started, which GitHub reports for a run that a newer push replaced. A
+/// repeat call re-judges the stored record: the later commit's green run is the verdict, and the record lands with a
+/// note that names that commit. Main is not written again.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_takes_the_later_green_verdict_for_a_stored_ci_not_started_record() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
+  let replaced = replayed_runs(&ctx, &sha, cancelled_before_start_answers()).await;
+  remote.script(&sha, vec![replaced]);
+  let later = advance_main(&outside).await;
+  remote.script(&later, vec![synthetic_runs(&[])]);
+  let stored = LandingRecord {
+    state: STATE_CI_NOT_STARTED.to_string(),
+    base_before: Some(base),
+    pushed_at: Some(seconds_ago(NOT_STARTED_SECS + 100)),
+    ..queue_record(701, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &stored).expect("the record is written");
+  let tip = main_tip(&work).await;
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_LANDED, "{:?}", read.error);
+  assert!(read.error.as_deref().unwrap_or_default().contains(&later), "the note names the later run: {read:?}");
+  let reread = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(reread.state, STATE_LANDED, "the read is stored");
+  assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
+}
+
+/// A stored `ci-not-started` record whose required push check has no run on its commit, and which main has no later
+/// commit to take a verdict from: the repeat call reads the same missing check, so the record stays `ci-not-started`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_keeps_ci_not_started_while_a_required_push_check_has_no_run() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
+  let without_push = synthetic_runs(&[])
+    .into_iter()
+    .filter(|run| !(run.name == "rust-test" && run.event.as_deref() == Some("push")))
+    .collect::<Vec<_>>();
+  remote.script(&sha, vec![without_push]);
+  let stored = LandingRecord {
+    state: STATE_CI_NOT_STARTED.to_string(),
+    base_before: Some(base),
+    pushed_at: Some(seconds_ago(NOT_STARTED_SECS + 100)),
+    ..queue_record(701, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &stored).expect("the record is written");
+  let tip = main_tip(&work).await;
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_CI_NOT_STARTED, "{:?}", read.error);
+  let reread = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(reread.state, STATE_CI_NOT_STARTED, "the stored record stays ci-not-started");
+  assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
+}
+
+/// The landing of `sha` wrote main, and its watch ended `ci-not-started`. Its push runs were then cancelled before any
+/// job started, and the first later commit of main ran the replaced check red. The failure counts against that commit
+/// alone, so the repeat call lands the record with a note that names it, and the record holds no failure of its own.
+/// The head's CI is read once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_lands_on_a_later_red_verdict_that_alone_gets_the_failure() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
+  let replaced = replayed_runs(&ctx, &sha, cancelled_before_start_answers()).await;
+  remote.script(&sha, vec![replaced]);
+  let failing = red("rust-test", "push");
+  let red_commit = advance_main(&outside).await;
+  remote.fails(&red_commit, &failing, &["land::tests::breaks"]);
+  remote.script(&red_commit, vec![synthetic_runs(std::slice::from_ref(&failing))]);
+  let stored = LandingRecord {
+    state: STATE_CI_NOT_STARTED.to_string(),
+    base_before: Some(base),
+    pushed_at: Some(seconds_ago(NOT_STARTED_SECS + 100)),
+    ..queue_record(701, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &stored).expect("the record is written");
+  let tip = main_tip(&work).await;
+  let head_reads = remote.reads_of(&sha);
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_LANDED, "{:?}", read.error);
+  assert!(read.error.as_deref().unwrap_or_default().contains(&red_commit), "the note names the run: {read:?}");
+  assert!(read.new_failures.is_none(), "{read:?}");
+  assert_eq!(remote.reads_of(&sha) - head_reads, 1, "the repeat call reads the head's runs once");
+  assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
+}
+
+/// The landing of `sha` wrote main, and its watch ended `ci-not-started`. Its push `rust-test` was replaced, and its
+/// own `Lint` push run failed. The first later commit of main still fails `Lint` on the same test, so the failure is
+/// the head's: the repeat call ends `ci-failed`, naming it, and reads the head's CI once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_call_ends_ci_failed_when_main_still_holds_a_failure_of_the_head() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, ctx, sha, base, work) = head_task_verdict(root.path()).await;
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  assert_eq!(land_scripted(&home, &ctx, &sha, &remote).await.state, STATE_LANDED);
+  let head_lint = red("Lint", "push");
+  remote.fails(&sha, &head_lint, &["land::tests::breaks"]);
+  remote.script(&sha, vec![synthetic_runs(&[replaced_push("rust-test"), head_lint.clone()])]);
+  let later = advance_main(&outside).await;
+  remote.fails(&later, &head_lint, &["land::tests::breaks"]);
+  remote.script(&later, vec![synthetic_runs(std::slice::from_ref(&head_lint))]);
+  let stored = LandingRecord {
+    state: STATE_CI_NOT_STARTED.to_string(),
+    base_before: Some(base),
+    pushed_at: Some(seconds_ago(NOT_STARTED_SECS + 100)),
+    ..queue_record(701, &sha)
+  };
+  write_landing_record(&ctx.session_dir, &stored).expect("the record is written");
+  let tip = main_tip(&work).await;
+  let head_reads = remote.reads_of(&sha);
+
+  let read = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+    .await
+    .expect("the repeat call returns");
+  assert_eq!(read.state, STATE_CI_FAILED, "{:?}", read.error);
+  let names: Vec<String> = read.new_failures.iter().flatten().filter_map(|failure| failure.test.clone()).collect();
+  assert_eq!(names, ["land::tests::breaks".to_string()], "{read:?}");
+  let reread = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(reread.state, STATE_CI_FAILED, "the stored record is ci-failed");
+  assert_eq!(remote.reads_of(&sha) - head_reads, 1, "the repeat call reads the head's runs once");
+  assert_eq!(main_tip(&work).await, tip, "the repeat call pushes nothing");
+}

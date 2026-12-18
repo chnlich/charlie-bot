@@ -27,8 +27,10 @@ use crate::timestamps::{self, isoformat};
 
 #[cfg(test)]
 pub use crate::state_file::empty_state;
+#[cfg(test)]
+pub(crate) use crate::state_file::save_state;
 pub use crate::state_file::{
-  PROBE_INTERVAL_SEC, RoundSlot, State, load_state, read_state, save_state,
+  PROBE_INTERVAL_SEC, RoundSlot, State, load_state, read_state, update_state,
 };
 
 pub const BLOCKED_BACKOFF_SEC: i64 = 21600;
@@ -95,7 +97,8 @@ pub fn apply_probe_result(
 /// `fold_probe`: apply one probe to the host at `index`. A probe that approves the host records the approval on the
 /// login bound to that host, when `stamp_approval` is set. An ok probe clears that login's stored `broken` status and its
 /// stored link result, since the host answering ok is the login's availability. The records are part of the same state
-/// write.
+/// write. A probe that started before the stored verdict's probe is dropped: a round and a cron gate probe the same host
+/// concurrently, and the earlier answer must not overwrite the later one.
 fn fold_probe(
   state: &mut State,
   logins: &[BrowserLoginConfig],
@@ -105,6 +108,11 @@ fn fold_probe(
   stamp_approval: bool,
 ) -> anyhow::Result<()> {
   let entry = host_entry_mut(state, index)?;
+  if let Some(stored) = opt_str(entry, "last_probe_at")?
+    && timestamps::parse(stored)? > timestamps::parse(probed)?
+  {
+    return Ok(());
+  }
   let alias = alias_of(entry)?.to_string();
   let approved = apply_probe_result(entry, verdict.0, verdict.1, probed);
   if let Some(name) = login_bound_to(logins, &alias) {
@@ -241,26 +249,30 @@ fn read_config_hosts(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
   }
 }
 
-/// `probe_running` held for the whole round. It is set before the probes and released on every path: `release`
-/// saves the finished state, and a drop saves the released claim when the round ends early.
+/// `probe_running` while a round probes. The round sets it in its first locked write, and the round's last write clears it.
+/// A drop clears it too when the round ends early, so a cancelled or failed round never leaves it set.
 struct ProbeClaim<'a> {
   path: &'a Path,
-  state: State,
   released: bool,
 }
 
 impl<'a> ProbeClaim<'a> {
-  fn start(path: &'a Path, mut state: State) -> anyhow::Result<ProbeClaim<'a>> {
-    state.insert("probe_running".to_string(), json!(true));
-    save_state(&state, path)?;
-    Ok(ProbeClaim { path, state, released: false })
+  fn new(path: &'a Path) -> ProbeClaim<'a> {
+    ProbeClaim { path, released: false }
   }
 
-  fn release(mut self) -> anyhow::Result<State> {
-    self.state.insert("probe_running".to_string(), json!(false));
+  /// The round's last write: `change` applies to the fresh state, and the claim is cleared in the same write.
+  fn finish<T>(
+    mut self,
+    change: impl FnOnce(&mut State) -> anyhow::Result<T>,
+  ) -> anyhow::Result<T> {
+    let result = update_state(self.path, |state| {
+      state.insert("probe_running".to_string(), json!(false));
+      let result = change(state)?;
+      Ok((true, result))
+    })?;
     self.released = true;
-    save_state(&self.state, self.path)?;
-    Ok(std::mem::take(&mut self.state))
+    Ok(result)
   }
 }
 
@@ -269,9 +281,13 @@ impl Drop for ProbeClaim<'_> {
     if self.released {
       return;
     }
-    self.state.insert("probe_running".to_string(), json!(false));
-    // `save_state` logs its own failure, and a drop has no way to return one.
-    let _ = save_state(&self.state, self.path);
+    let cleared = update_state(self.path, |state| {
+      state.insert("probe_running".to_string(), json!(false));
+      Ok((true, ()))
+    });
+    if let Err(error) = cleared {
+      tracing::error!(path = %self.path.display(), error = %format!("{error:#}"), "host_auth_probe_claim_clear_failed");
+    }
   }
 }
 
@@ -319,43 +335,50 @@ where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
-  let mut state = load_state(state_path);
   let host_list = read_config_hosts(config_path)?;
-  let due = due_indices(&state, &host_list, force, now)?;
+  // The due set and the claim come from one locked read, so a verdict that a cron gate wrote a moment before is not probed
+  // again on its account.
+  let (due, state) = update_state(state_path, |state| {
+    let due = due_indices(state, &host_list, force, now)?;
+    if due.is_empty() {
+      merge_hosts(state, &host_list)?;
+    }
+    state.insert("probe_running".to_string(), json!(!due.is_empty()));
+    Ok((true, (due, state.clone())))
+  })?;
   if due.is_empty() {
-    merge_hosts(&mut state, &host_list)?;
-    state.insert("probe_running".to_string(), json!(false));
-    save_state(&state, state_path)?;
     tracing::info!(hosts = host_list.len(), probed = 0, forced = force, "host_auth_probe_round");
     return Ok(state);
   }
-  let mut claim = ProbeClaim::start(state_path, state)?;
+  // No write lock is held across the probes: a cron gate's probe writes its verdict while they run.
+  let claim = ProbeClaim::new(state_path);
   let results = join_all(due.iter().map(|&index| borrow.answer(&probe, &host_list[index].0)))
     .await
     .into_iter()
     .collect::<io::Result<Vec<_>>>()?;
-  merge_hosts(&mut claim.state, &host_list)?;
-  let moment = now;
-  let probed = isoformat(moment);
-  for (&index, result) in due.iter().zip(&results) {
-    let Some((returncode, output)) = result else {
-      tailscale_borrow::record_skip(host_entry_mut(&mut claim.state, index)?);
-      continue;
-    };
-    fold_probe(
-      &mut claim.state,
-      logins,
-      index,
-      (classify(*returncode, output), &build_detail(*returncode, output)),
-      &probed,
-      true,
-    )?;
-  }
-  // The header's last probe is the round's time only when a probe ran; a round that only skipped listed hosts keeps it.
-  if results.iter().any(Option::is_some) {
-    claim.state.insert("probed_at".to_string(), json!(probed));
-  }
-  let state = claim.release()?;
+  let probed = isoformat(now);
+  let state = claim.finish(|state| {
+    merge_hosts(state, &host_list)?;
+    for (&index, result) in due.iter().zip(&results) {
+      let Some((returncode, output)) = result else {
+        tailscale_borrow::record_skip(host_entry_mut(state, index)?);
+        continue;
+      };
+      fold_probe(
+        state,
+        logins,
+        index,
+        (classify(*returncode, output), &build_detail(*returncode, output)),
+        &probed,
+        true,
+      )?;
+    }
+    // The header's last probe is the round's time only when a probe ran; a round that only skipped listed hosts keeps it.
+    if results.iter().any(Option::is_some) {
+      state.insert("probed_at".to_string(), json!(probed));
+    }
+    Ok(state.clone())
+  })?;
   tracing::info!(
     hosts = host_list.len(),
     probed = due.len(),
@@ -374,8 +397,8 @@ pub struct ProbeAnswer {
 
 /// `probe_alias_with`: probe one host of the ssh config over a new connection, then write its verdict into the state
 /// and return the host's record. A verdict that approves the host records the approval on the login bound to it in
-/// `logins`. The verdict is written under the round slot, after the state is read there, so a round that holds the
-/// slot cannot publish a state that drops this verdict.
+/// `logins`. The verdict is written under the state's write lock, after the state is read there, so a round that writes
+/// meanwhile cannot publish a state that drops this verdict. No lock is held across the probe.
 pub async fn probe_alias_with<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -405,18 +428,18 @@ impl Display for AliasNotInConfig {
 
 impl std::error::Error for AliasNotInConfig {}
 
-/// Writes the state's host list from `host_list` under the round slot. The state is read after the slot is taken, so a
-/// verdict that a round writes meanwhile is kept.
-async fn sync_hosts(state_path: &Path, host_list: &[(String, String)]) -> anyhow::Result<()> {
-  let _slot = RoundSlot::wait().await;
-  let mut state = read_state(state_path)?;
-  merge_hosts(&mut state, host_list)?;
-  save_state(&state, state_path)
+/// Writes the state's host list from `host_list`. The state is read under the write lock, so a verdict that a round or a
+/// gate writes meanwhile is kept.
+fn sync_hosts(state_path: &Path, host_list: &[(String, String)]) -> anyhow::Result<()> {
+  update_state(state_path, |state| {
+    merge_hosts(state, host_list)?;
+    Ok((true, ()))
+  })
 }
 
 /// The ssh config's host list, and the position of `alias` in it. An alias that the config does not hold syncs the
 /// state's host list from the config, which drops the alias, and fails with [`AliasNotInConfig`]. No connection is made.
-pub(crate) async fn config_host_position(
+pub(crate) fn config_host_position(
   state_path: &Path,
   config_path: &Path,
   alias: &str,
@@ -425,7 +448,7 @@ pub(crate) async fn config_host_position(
   match host_list.iter().position(|(name, _)| name == alias) {
     Some(index) => Ok((host_list, index)),
     None => {
-      sync_hosts(state_path, &host_list).await?;
+      sync_hosts(state_path, &host_list)?;
       Err(AliasNotInConfig { alias: alias.to_string() }.into())
     }
   }
@@ -447,18 +470,19 @@ where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
-  let (host_list, index) = config_host_position(state_path, config_path, alias).await?;
+  let (host_list, index) = config_host_position(state_path, config_path, alias)?;
+  // The probe runs with no lock held. Its verdict is folded into the state read under the write lock.
   let (returncode, output) = probe(alias.to_string()).await?;
   let verdict = classify(returncode, &output);
   let detail = build_detail(returncode, &output);
   let probed = isoformat(timestamps::utc_now());
-  let _slot = RoundSlot::wait().await;
-  let mut state = read_state(state_path)?;
-  merge_hosts(&mut state, &host_list)?;
-  fold_probe(&mut state, logins, index, (verdict, &detail), &probed, stamp_approval)?;
-  let login =
-    host_login(host_entries(&state)?[index])?.context("the probed host holds no verdict")?;
-  save_state(&state, state_path)?;
+  let login = update_state(state_path, |state| {
+    merge_hosts(state, &host_list)?;
+    fold_probe(state, logins, index, (verdict, &detail), &probed, stamp_approval)?;
+    let login =
+      host_login(host_entries(state)?[index])?.context("the probed host holds no verdict")?;
+    Ok((true, login))
+  })?;
   Ok(ProbeAnswer { login, returncode })
 }
 
@@ -851,26 +875,38 @@ mod tests {
     );
   }
 
-  #[tokio::test(start_paused = true)]
-  async fn a_gate_write_waits_for_the_round_that_holds_the_slot() {
-    let _lock = crate::test_support::round_slot_lock().lock().await;
+  #[tokio::test]
+  async fn a_round_keeps_a_gate_verdict_that_landed_during_its_probes() {
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let dir = tempfile::tempdir().expect("a temporary home");
     let config = dir.path().join("ssh_config");
     fs::write(&config, LOGIN_CONFIG).expect("the config writes");
     let state_path = dir.path().join("state.json");
-    let held = RoundSlot::wait().await;
-    let gate_state = state_path.clone();
-    let gate = tokio::spawn(async move {
-      let ok = |_alias: String| async { Ok::<_, io::Error>((0, String::new())) };
-      probe_alias_with(&gate_state, &config, "gpu-box-1", &[], ok).await
-    });
-
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(!gate.is_finished(), "the gate's write waits while a round holds the slot");
-    assert!(!state_path.exists(), "nothing is written while the slot is held");
-    drop(held);
-    let login = gate.await.expect("the gate task joins").expect("the gate write succeeds").login;
-    assert_eq!(login.status, ProbeStatus::Ok.as_str());
+    // The round is stamped an hour back, so the gate's probe, stamped now, is newer than the round's probe of its host.
+    let started = timestamps::utc_now() - time::Duration::hours(1);
+    let probe = |alias: String| {
+      let (state_path, config) = (&state_path, &config);
+      async move {
+        if alias == "gpu-box-1" {
+          let ok = |_alias: String| async { Ok::<_, io::Error>((0, String::new())) };
+          probe_alias_with(state_path, config, "gpu-box-1", &[], ok)
+            .await
+            .expect("the gate's probe writes its verdict");
+        }
+        Ok::<_, io::Error>((255, "ssh: connect to host port 22: Connection timed out".to_string()))
+      }
+    };
+    let state =
+      run_round_with_now(true, &state_path, &config, &[], &Borrow::new(&[]), started, probe)
+        .await
+        .expect("the round runs");
+    let hosts = host_entries(&state).expect("the hosts read");
+    let gate_host = hosts
+      .iter()
+      .find(|entry| entry["alias"] == json!("gpu-box-1"))
+      .expect("the gate's host is listed");
+    assert_eq!(gate_host["status"], json!(ProbeStatus::Ok.as_str()), "the older probe is dropped");
+    assert_eq!(state["probe_running"], json!(false));
   }
 
   #[tokio::test]

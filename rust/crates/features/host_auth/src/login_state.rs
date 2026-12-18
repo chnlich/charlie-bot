@@ -3,8 +3,8 @@
 //! A login bound to a host reads its availability from `hosts[alias]`. Its record keeps the time of its last approval
 //! and its last attempt, and a `broken` status when the login cannot start. A login with no host keeps its check result
 //! as well. `link_match` holds the last link probe or started attempt. A fail marks the row broken only while its check
-//! says a login is needed, and a passing check clears it. Login-only updates go through [`update_state`]: the round
-//! slot, then an atomic save.
+//! says a login is needed, and a passing check clears it. Login-only updates go through
+//! [`state_file::update_state`], which reads, changes and saves under the state's write lock.
 
 use std::path::Path;
 
@@ -14,7 +14,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::attention::{Finding, RowState, classify_row_attention};
-use crate::state_file::{self, RoundSlot, State};
+use crate::state_file::{self, State};
 use crate::timestamps::isoformat;
 
 const LOGINS_KEY: &str = "logins";
@@ -161,31 +161,16 @@ pub fn change_login(
   Ok(())
 }
 
-/// The application of `change` to a login record through [`update_state`].
+/// The application of `change` to a login record through [`state_file::update_state`].
 pub async fn update_login(
   state_path: &Path,
   name: &str,
   change: impl FnOnce(&mut LoginState),
 ) -> anyhow::Result<()> {
-  update_state(state_path, |state| {
+  state_file::update_state(state_path, |state| {
     change_login(state, name, change)?;
     Ok((true, ()))
   })
-  .await
-}
-
-/// The one write path for a login state: under the round slot, read, conditionally change, and save atomically.
-async fn update_state<T>(
-  state_path: &Path,
-  update: impl FnOnce(&mut State) -> anyhow::Result<(bool, T)>,
-) -> anyhow::Result<T> {
-  let _slot = RoundSlot::wait().await;
-  let mut state = state_file::read_state(state_path)?;
-  let (changed, result) = update(&mut state)?;
-  if changed {
-    state_file::save_state(&state, state_path)?;
-  }
-  Ok(result)
 }
 
 /// The approval time of a login, from its exit 0 or from a probe that approves its host.
@@ -207,22 +192,21 @@ pub async fn record_link_match(
   update_login(state_path, name, |record| record.link_match = Some(matched)).await
 }
 
-/// The recording of a link result only while `should_record` still holds under the round slot. The condition and write
-/// share one state read so a passing check cannot race with a stale probe result.
+/// The recording of a link result only while `should_record` still holds under the state's write lock. The condition and
+/// write share one state read so a passing check cannot race with a stale probe result.
 pub async fn record_link_match_if(
   state_path: &Path,
   name: &str,
   matched: LinkMatch,
   should_record: impl FnOnce(&State) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
-  update_state(state_path, |state| {
+  state_file::update_state(state_path, |state| {
     let should_record = should_record(state)?;
     if should_record {
       change_login(state, name, |record| record.link_match = Some(matched))?;
     }
     Ok((should_record, should_record))
   })
-  .await
 }
 
 /// The result of a login's own check: its status, what it said, and when it ran.

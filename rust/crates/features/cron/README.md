@@ -15,6 +15,8 @@ derive.
 - `config::StepConfig`, `config::ScheduledTaskConfig`, `config::ScheduledTaskError`,
   `config::validate_task`, `config::task_from_value`, `config::CREATE_MODEL` and `config::UPDATE_MODEL`
 - `seed::SeedReport`, `seed::seed_default_cron_tasks` and `seed::setup_step`
-- the `scheduler` service and its 60-second tick
+- the `scheduler` service and its 60-second tick, which wakes on the minute grid; each due fire writes one outcome line
+  to the server log, and a late fire's line and session message name its delay and cause (`fire_log.rs`,
+  `fire_timing.rs`, and the prompt-fire admission in `scheduler/admission.rs`)
 - the cron sequence binding, the stale-anchor wake duties, the weekly chat-history recycle and the recovery hooks
 - the scheduled handler registration and lookup

@@ -1,13 +1,14 @@
-//! The persisted host-auth state and the process-wide slot that serializes its writes.
+//! The persisted host-auth state, its write path and the round claim that keeps one probe round running at a time.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use charliebot_core::fsutil;
 use charliebot_core::text_repr::{self, JsonStyle};
 use serde_json::{Map, Value, json};
-use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// The standing probe period. A held host is probed at its own backoff period.
 pub const PROBE_INTERVAL_SEC: i64 = 1620;
@@ -66,8 +67,9 @@ fn parse_state(bytes: &[u8]) -> Result<State, String> {
   }
 }
 
-/// `save_state`: publish the state through a temporary file and a rename. A failed write is logged and returned.
-pub fn save_state(state: &State, path: &Path) -> anyhow::Result<()> {
+/// `save_state`: publish the state through a temporary file and a rename. A failed write is logged and returned. Only
+/// [`update_state`] calls it outside the tests, so every save runs under the write lock.
+pub(crate) fn save_state(state: &State, path: &Path) -> anyhow::Result<()> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent)?;
   }
@@ -79,23 +81,48 @@ pub fn save_state(state: &State, path: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
-/// The process-wide round slot: a manual round, the poller's tick and the cron gate's write-back never change the state
-/// file together. The slot is released when the guard drops, on every path.
-static ROUND_SLOT: Semaphore = Semaphore::const_new(1);
+/// The write lock of the state file. A write is one read, one change and one save under this lock, so two writers never
+/// interleave: the later one reads what the earlier one saved. The lock covers file I/O only. It is never held across a
+/// probe, a DM or an await, so a waiter waits for a write, not for a round.
+static STATE_WRITE: Mutex<()> = Mutex::new(());
 
-/// A held round slot. Dropping it releases the slot.
+/// `update_state`: the one write path for the state file. Under the write lock it reads the state, applies `update`, and
+/// saves the state when `update` reports a change. `update` runs under the lock, so it must not block on a probe.
+pub fn update_state<T>(
+  path: &Path,
+  update: impl FnOnce(&mut State) -> anyhow::Result<(bool, T)>,
+) -> anyhow::Result<T> {
+  let _guard = STATE_WRITE.lock().expect("the state write lock is never poisoned");
+  let mut state = read_state(path)?;
+  let (changed, result) = update(&mut state)?;
+  if changed {
+    save_state(&state, path)?;
+  }
+  Ok(result)
+}
+
+/// The process-wide round claim: one probe round runs at a time, across the poller and a manual round. A round holds it
+/// from its first write to its last, probes and DM step included. A writer never waits on it, so a cron gate's probe
+/// writes its verdict while a round runs. The claim is released when the guard drops, on every path.
+static ROUND_CLAIM: AtomicBool = AtomicBool::new(false);
+
+/// A held round claim. Dropping it releases the claim.
 pub struct RoundSlot {
-  _permit: SemaphorePermit<'static>,
+  _private: (),
 }
 
 impl RoundSlot {
-  /// The slot, or `None` while a round holds it.
+  /// The claim, or `None` while a round holds it.
   pub fn claim() -> Option<RoundSlot> {
-    ROUND_SLOT.try_acquire().ok().map(|permit| RoundSlot { _permit: permit })
+    ROUND_CLAIM
+      .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+      .ok()
+      .map(|_| RoundSlot { _private: () })
   }
+}
 
-  /// The slot, once the round that holds it, if any, has released it.
-  pub async fn wait() -> RoundSlot {
-    RoundSlot { _permit: ROUND_SLOT.acquire().await.expect("the round slot is never closed") }
+impl Drop for RoundSlot {
+  fn drop(&mut self) {
+    ROUND_CLAIM.store(false, Ordering::Release);
   }
 }

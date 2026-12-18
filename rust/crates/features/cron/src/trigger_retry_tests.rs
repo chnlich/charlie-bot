@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use charliebot_agents::quota_ledger::CooldownReason;
 use charliebot_core::event_types;
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::lost_turn::LostTurn;
 use charliebot_store::compact::CompactValue;
@@ -14,6 +15,7 @@ use charliebot_store::{CreateTask, TaskCaller};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 
+use crate::firing::parse_firing_ref;
 use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{auto_manager, feature_context_with_auto, install_execution, write_prompted_task};
@@ -51,9 +53,9 @@ fn task_slot(meta: &SessionMetadata, key: &str) -> Option<Value> {
   meta.extra.get(TASK_SCHEDULE_SLOTS)?.get(TASK)?.get(key).cloned()
 }
 
-/// A manager bound to the one-member pool `auto` on `member-a`, with a prompted task bound to it that never falls due
-/// in these tests (yearly), so only the tests' own fires and retries run.
-async fn bound_task(tasks: &Arc<TaskRuntime>) -> SessionMetadata {
+/// A manager bound to the one-member pool `auto` on `member-a`, with a prompted task bound to it in `timezone` that never
+/// falls due in these tests (yearly), so only the tests' own fires and retries run.
+async fn bound_task(tasks: &Arc<TaskRuntime>, timezone: &str) -> SessionMetadata {
   let features = Arc::clone(&tasks.features);
   let node = auto_manager(&features, "trigger-retry-node", "member-a").await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
@@ -62,7 +64,7 @@ async fn bound_task(tasks: &Arc<TaskRuntime>) -> SessionMetadata {
     TASK,
     &json!({
       "cron": "0 0 1 2 *", "mode": "worker", "enabled": true,
-      "timezone": "UTC", "session_id": node.id,
+      "timezone": timezone, "session_id": node.id,
     }),
   );
   node
@@ -74,6 +76,8 @@ fn utc_whole_second(moment: DateTime<Utc>) -> DateTime<Utc> {
 
 #[tokio::test]
 async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_the_second_failure() {
+  let log = LogCapture::default();
+  let _log_guard = log.install();
   let (_home, tasks) = feature_context_with_auto(&["member-a"]);
   let features = Arc::clone(&tasks.features);
   install_turn_execution(&tasks);
@@ -91,7 +95,7 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
       Some(reset_utc),
     )
     .unwrap();
-  let node = bound_task(&tasks).await;
+  let node = bound_task(&tasks, "America/Los_Angeles").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
 
   // The fire's turn finds no selectable member and ends with the pool's error. Its trigger input is consumed.
@@ -110,11 +114,32 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
   scheduler.tick_at(reset).await.unwrap();
   let retries = retry_inputs(&features, &node.id);
   assert_eq!(retries.len(), 1, "the retry is admitted once: {retries:?}");
-  assert_eq!(
-    retries[0].get("content").and_then(CompactValue::as_str),
-    original[0].get("content").and_then(CompactValue::as_str),
-    "the retry carries the fire's input"
+  // The server log names the admitted retry as delivered, with the fire's due time: the firing its input id names,
+  // without the retry suffix.
+  let (_, retried) = parse_firing_ref(&pending.input_id).unwrap();
+  let due = retried.strip_suffix(trigger_retry::RETRY_SUFFIX).unwrap();
+  let text = log.text();
+  let lines: Vec<&str> = text
+    .lines()
+    .filter(|line| line.contains("scheduled_fire_delivered") && line.contains(&format!("due=\"{due}\"")))
+    .collect();
+  assert_eq!(lines.len(), 1, "{text}");
+  assert!(lines[0].contains(&format!("task=\"{TASK}\"")), "{text}");
+  // The retry carries the fire's input, and the sentence that gives its delay and cause, since it reached the session
+  // more than a minute after its due time.
+  let retry_content = retries[0].get("content").and_then(CompactValue::as_str).unwrap_or_default();
+  let original_content = original[0].get("content").and_then(CompactValue::as_str).unwrap_or_default();
+  assert!(retry_content.starts_with(original_content), "the retry carries the fire's input: {retry_content}");
+  assert!(
+    retry_content.contains("after its due time; its largest cause was a retry held by a quota error ("),
+    "the retry names its delay and cause: {retry_content}"
   );
+  // The retry's line marks it as a retry, and its decided_at is in the task's timezone, not UTC.
+  assert!(lines[0].contains("retry=true"), "{text}");
+  assert!(lines[0].contains("cause=\"a retry held by a quota error\""), "{text}");
+  let decided_at = lines[0].split("decided_at=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+  let offset = DateTime::parse_from_rfc3339(decided_at).unwrap().offset().local_minus_utc();
+  assert!(offset == -8 * 3600 || offset == -7 * 3600, "decided_at is in America/Los_Angeles: {decided_at}");
   assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none());
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("failed")));
@@ -135,11 +160,13 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
 
 #[tokio::test]
 async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried() {
+  let log = LogCapture::default();
+  let _log_guard = log.install();
   let (_home, tasks) = feature_context_with_auto(&["member-a"]);
   let features = Arc::clone(&tasks.features);
   // No executor: the fire's trigger input stays queued, as it does while the turn that claims it has not started.
   install_execution(&tasks).await;
-  let node = bound_task(&tasks).await;
+  let node = bound_task(&tasks, "UTC").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
   let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
@@ -188,6 +215,14 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
   assert_eq!(skips.len(), 1, "the skip reason is recorded: {skips:?}");
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
   assert!(reason.contains("already started after the fire") && reason.contains(&round.id), "{reason}");
+  // The fire was never retried, so its server-log line is not a retry's.
+  let skip_lines: Vec<String> =
+    log.text().lines().filter(|line| line.contains("scheduled_fire_skipped")).map(str::to_string).collect();
+  assert_eq!(skip_lines.len(), 1, "{skip_lines:?}");
+  assert!(
+    skip_lines[0].contains("retry=false"),
+    "a fire superseded before its first turn is not a retry: {skip_lines:?}"
+  );
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("skipped")));
 }
@@ -200,7 +235,7 @@ async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_
   let (_home, tasks) = feature_context_with_auto(&["member-a"]);
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
-  let node = bound_task(&tasks).await;
+  let node = bound_task(&tasks, "UTC").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
   let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");

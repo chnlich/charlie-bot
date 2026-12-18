@@ -3,19 +3,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use charliebot_backend_check::{Hit, Roots, Vocabulary, gate};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceExecutor;
-use charliebot_store::control_events::{self, ACTOR_SYSTEM};
+use charliebot_store::control_events;
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
   TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
 };
-use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef};
+use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use chrono::{DateTime, Utc};
@@ -26,15 +25,18 @@ use tokio::sync::watch::Receiver;
 use crate::boundary::BoundaryNotice;
 use crate::config::ScheduledTaskConfig;
 use crate::error_chain::chain_text;
+use crate::fire_log::{self, HANDLER_BUSY_REASON};
+use crate::fire_timing::{FireDelay, TICK_SECONDS, TickTiming, next_wake, parse_instant, sleep_until, with_sentence};
 use crate::firing::{firing_ref, round_request_id};
 use crate::handler_runs::HandlerRuns;
-use crate::occurrence::{self, AdmittedOccurrence, UNLAUNCHED_STEP_ZERO_ERROR};
+use crate::occurrence;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
-use crate::{host_gate, loader, rounds, session_input, steps, trigger_retry};
+use crate::{loader, rounds, steps, trigger_retry};
 
-const TICK_SECONDS: u64 = 60;
+mod admission;
+
 const AUTO_BIND_PREFIX: &str = "scheduled-node:";
 
 /// The request id of a task's auto-bind node. The node is a root session, and `create_task` gives it the same id on every
@@ -77,24 +79,42 @@ impl CronScheduler {
     self.handler_runs.wait_for_idle().await;
   }
 
+  /// Runs the ticks on the minute grid from the scheduler's start. Each tick's timing names its wake target and its wake.
   pub(super) async fn loop_forever(&self) {
+    let started_at = Utc::now();
+    let mut wake_target = next_wake(None, started_at);
     loop {
-      tokio::time::sleep(Duration::from_secs(TICK_SECONDS)).await;
-      if let Err(error) = self.tick().await {
+      sleep_until(wake_target).await;
+      if let Err(error) = self.tick_woken(TickTiming::woken(wake_target, started_at)).await {
         tracing::error!(error = %chain_text(&self.features, &error), "scheduler_tick_error");
       }
+      wake_target = next_wake(Some(wake_target), Utc::now());
     }
   }
 
-  async fn tick(&self) -> anyhow::Result<()> {
-    // A tick after the stop began fires nothing; the next start's tick sees what is due.
+  /// A tick at its wake. A tick after the stop began fires nothing; the next start's tick sees what is due.
+  async fn tick_woken(&self, timing: TickTiming) -> anyhow::Result<()> {
     if self.features.services.startup_stop.is_cancelled() {
       return Ok(());
     }
-    self.tick_at(Utc::now()).await
+    self.tick_timed(timing).await
   }
 
+  /// A tick at the current clock, with the stop check the loop's tick has.
+  #[cfg(test)]
+  async fn tick(&self) -> anyhow::Result<()> {
+    self.tick_woken(TickTiming::at(Utc::now())).await
+  }
+
+  /// A tick at `now`, for tests that place a tick on a fixed clock.
+  #[cfg(test)]
   pub(crate) async fn tick_at(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
+    self.tick_timed(TickTiming::at(now)).await
+  }
+
+  /// One tick: each task's due fires are decided at the tick's clock, and the timing carries the host-check time the
+  /// tick waits on.
+  async fn tick_timed(&self, mut timing: TickTiming) -> anyhow::Result<()> {
     self.handler_runs.reap_finished().await?;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
@@ -122,10 +142,10 @@ impl CronScheduler {
       if !task.enabled || task.session_id.is_none() {
         continue;
       }
-      if let Err(error) = trigger_retry::admit_due(&self.features, &self.tasks.dispatch, task, now).await {
+      if let Err(error) = trigger_retry::admit_due(&self.features, &self.tasks.dispatch, task, &timing).await {
         tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
       }
-      if let Err(error) = self.maybe_run(task, &cfg, now).await {
+      if let Err(error) = self.maybe_run(task, &cfg, &mut timing).await {
         tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_task_error");
       }
     }
@@ -337,9 +357,9 @@ impl CronScheduler {
     task: ScheduledTaskConfig,
     firing: String,
     cfg: CharlieBotConfig,
-    now: DateTime<Utc>,
     session_id: &str,
     last_run: String,
+    timing: TickTiming,
   ) -> bool {
     let name = task.name.clone();
     let scheduler = self.clone();
@@ -352,7 +372,7 @@ impl CronScheduler {
     self.handler_runs.start(
       task.name.clone(),
       async move {
-        if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, now).await {
+        if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, timing).await {
           tracing::error!(task = %name, error = %chain_text(&scheduler.features, &error), "scheduler_task_error");
         }
       },
@@ -364,11 +384,11 @@ impl CronScheduler {
     &self,
     task: &ScheduledTaskConfig,
     cfg: &CharlieBotConfig,
-    now: DateTime<Utc>,
+    timing: &mut TickTiming,
   ) -> anyhow::Result<()> {
     let session = self.bound_session(task).await?;
     let timezone = task.timezone.parse::<Tz>()?;
-    let now = now.with_timezone(&timezone);
+    let now = timing.woke_at().with_timezone(&timezone);
     let last_cron = task_slot_string(&session, &task.name, LAST_SCHEDULED_CRON);
     if last_cron.as_deref().is_some_and(|previous| previous != task.cron) {
       update_task_slot(
@@ -386,57 +406,61 @@ impl CronScheduler {
         Ok(value) => value.with_timezone(&timezone),
         Err(error) => {
           tracing::warn!(task = %task.name, value, error = %error, "scheduler_bad_last_run");
-          now - chrono::Duration::seconds(TICK_SECONDS as i64)
+          now - chrono::Duration::seconds(TICK_SECONDS)
         }
       },
-      None => now - chrono::Duration::seconds(TICK_SECONDS as i64),
+      None => now - chrono::Duration::seconds(TICK_SECONDS),
     };
     let due = CronExpression::parse(&task.cron)?.next_after(base)?;
     if due > now {
       return Ok(());
     }
     if let Some(reason) = Self::fire_backend_refusal(task, cfg, &session)? {
+      fire_log::refused(&task.name, &isoformat_text(&due)?, &isoformat_text(&now)?, &reason);
       self.refuse_fire(&session, task, now.with_timezone(&Utc), &reason).await?;
       return Ok(());
     }
+    let due_text = isoformat_text(&due)?;
     // An archived binding skips the occurrence in `skip_reason`, so the store's work is resolved only for an open one.
     if self.features.store.task_state(&session.id)? == "open"
-      && let Some(admitted) = occurrence::admitted_occurrence(
-        &self.features,
-        &self.tasks.dispatch,
-        task,
-        &session.id,
-        &isoformat_text(&due)?,
-      )?
+      && let Some(admitted) =
+        occurrence::admitted_occurrence(&self.features, &self.tasks.dispatch, task, &session.id, &due_text)?
     {
-      self.resolve_admitted_occurrence(&session, task, admitted, now.with_timezone(&Utc)).await?;
+      self.resolve_admitted_occurrence(&session, task, &due_text, admitted, *timing).await?;
       return Ok(());
     }
-    if let Some(reason) = self.skip_reason(task, cfg, &session).await? {
-      self.record_skip(&session.id, &task.name, isoformat_text(&now)?, reason).await?;
+    if let Some(reason) = self.skip_reason(task, cfg, &session, &due_text, timing).await? {
+      self.record_skip(&session.id, &task.name, &due_text, isoformat_text(&now)?, reason).await?;
       return Ok(());
     }
     if task.handler.is_some() {
       // A tick that reaches the stop starts no handler. Nothing is recorded, so the occurrence stays due for the next
-      // start; a skip here would consume it.
+      // start; a skip here would consume it. The server log names the deferral.
       if self.features.services.startup_stop.is_cancelled() {
+        fire_log::stopping(
+          &task.name,
+          &due_text,
+          &isoformat_text(&now)?,
+          &FireDelay::decided(due.with_timezone(&Utc), None, timing),
+        );
         return Ok(());
       }
+      // The handler's delivered line is written by `execute_task`, once its refusal check has passed.
       if !self.start_scheduled_handler(
         task.clone(),
         isoformat_text(&due)?,
         cfg.clone(),
-        now.with_timezone(&Utc),
         &session.id,
         isoformat_text(&base)?,
+        *timing,
       ) {
         self
-          .record_skip(&session.id, &task.name, isoformat_text(&now)?, "previous handler still running".to_string())
+          .record_skip(&session.id, &task.name, &due_text, isoformat_text(&now)?, HANDLER_BUSY_REASON.to_string())
           .await?;
       }
       return Ok(());
     }
-    self.execute_task(task.clone(), Some(isoformat_text(&due)?), true, cfg.clone(), now.with_timezone(&Utc)).await?;
+    self.execute_task(task.clone(), Some(isoformat_text(&due)?), true, cfg.clone(), *timing).await?;
     Ok(())
   }
 
@@ -450,6 +474,8 @@ impl CronScheduler {
     task: &ScheduledTaskConfig,
     cfg: &CharlieBotConfig,
     session: &SessionMetadata,
+    due: &str,
+    timing: &mut TickTiming,
   ) -> anyhow::Result<Option<String>> {
     if self.features.store.task_state(&session.id)? != "open" {
       return Ok(Some(rounds::ARCHIVED_BINDING_SKIP.to_string()));
@@ -473,19 +499,21 @@ impl CronScheduler {
     {
       return Ok(Some(format!("requires {}, which this instance does not set", required.config_key())));
     }
-    host_gate::hold_reason(&self.features, task).await
+    fire_log::host_check_hold(&self.features, task, due, timing).await
   }
 
   /// One due fire of `task_name` used up on its bound session, with the reason it did not run recorded.
   /// The slots take the fire as used, so the next due fire is the next occurrence. No worker starts and no session
-  /// is woken.
+  /// is woken. The server log names the skipped fire too, with its task, due time and reason.
   async fn record_skip(
     &self,
     session_id: &str,
     task_name: &str,
+    due: &str,
     skipped_at: String,
     reason: String,
   ) -> anyhow::Result<()> {
+    fire_log::skipped(task_name, due, &skipped_at, false, &reason);
     update_task_slot(
       &self.features,
       session_id,
@@ -515,8 +543,9 @@ impl CronScheduler {
     firing: Option<String>,
     scheduled: bool,
     cfg: CharlieBotConfig,
-    now: DateTime<Utc>,
+    timing: TickTiming,
   ) -> anyhow::Result<TaskRunResult> {
+    let now = timing.woke_at();
     if task.session_id.is_none() {
       let sessions = self.features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
       let mut old_by_task: HashMap<String, Vec<Arc<SessionMetadata>>> = HashMap::new();
@@ -545,13 +574,19 @@ impl CronScheduler {
       }
     };
     if let Some(reason) = refusal.or_else(|| rounds::undeclared_step_refusal(&task)) {
+      fire_log::refused_if(scheduled, &task.name, &firing, &isoformat_text(&now)?, &reason);
       self.refuse_fire(&session, &task, now, &reason).await?;
       return Ok(TaskRunResult { session_id: session.id, thread_id: None });
     }
     if task.is_prompt() {
-      return self.admit_prompt_fire(&task, &session, &firing, now).await;
+      return self.admit_prompt_fire(&session, &task, &firing, scheduled, timing).await;
     }
     if let Some(handler) = task.handler.as_deref() {
+      let delay = if scheduled { Some(FireDelay::decided(parse_instant(&firing)?, None, &timing)) } else { None };
+      if let Some(delay) = &delay {
+        fire_log::delivered(&task.name, &firing, &isoformat_text(&now)?, false, delay);
+      }
+      let late = delay.as_ref().and_then(FireDelay::late_sentence);
       self.record_bound_fire(&session, &task, now, None).await?;
       let handler = self
         .features
@@ -561,11 +596,11 @@ impl CronScheduler {
       let args = task.handler_args.clone().unwrap_or_default();
       let (status, event) = match handler(Arc::clone(&self.features), args).await {
         // An empty summary is a fire with nothing to report, so it posts no row to the bound session.
-        Ok(message) if message.is_empty() => ("success", None),
+        Ok(message) if message.is_empty() && late.is_none() => ("success", None),
         Ok(message) => (
           "success",
           Some(
-            json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_OK, "message": message}),
+            json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_OK, "message": with_sentence(message, late.as_deref())}),
           ),
         ),
         Err(error) => {
@@ -574,7 +609,7 @@ impl CronScheduler {
           (
             "failed",
             Some(
-              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": text}),
+              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": with_sentence(text, late.as_deref())}),
             ),
           )
         }
@@ -595,6 +630,7 @@ impl CronScheduler {
     let option = match steps::select_step_member(&self.tasks.pool, &cfg, &configured_backend, &[], false)? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => {
+        fire_log::refused_if(scheduled, &task.name, &firing, &isoformat_text(&now)?, &message);
         self.post_fire_error(&session, &message, true).await?;
         self.record_bound_fire(&session, &task, now, None).await?;
         return Ok(TaskRunResult { session_id: session.id, thread_id: None });
@@ -606,6 +642,9 @@ impl CronScheduler {
       self.register_steps_work(&task, &session, &firing, session_backend, &backend, model.as_deref()).await?;
     self.record_bound_fire(&session, &task, now, None).await?;
     if scheduled {
+      let delay = FireDelay::decided(parse_instant(&firing)?, None, &timing);
+      fire_log::delivered(&task.name, &firing, &isoformat_text(&now)?, false, &delay);
+      let first_prompt = with_sentence(first_prompt, delay.late_sentence().as_deref());
       let executor = Arc::clone(&executor);
       let leaf_id = leaf.id.clone();
       let run_id = run.id.clone();
@@ -632,76 +671,6 @@ impl CronScheduler {
       executor.launch(&leaf.id, &run.id, Some(first_prompt.as_str())).await?;
     }
     Ok(TaskRunResult { session_id: session.id, thread_id: None })
-  }
-
-  /// A prompt task's fire: its trigger input goes to the bound session, which decides whether and when the round runs.
-  /// A template that cannot be read posts an error to the session and records a skip, and no worker starts.
-  async fn admit_prompt_fire(
-    &self,
-    task: &ScheduledTaskConfig,
-    session: &SessionMetadata,
-    firing: &str,
-    now: DateTime<Utc>,
-  ) -> anyhow::Result<TaskRunResult> {
-    let repo_root = Arc::clone(&self.features.services.repo_root);
-    match session_input::trigger_text(&repo_root, task) {
-      Ok(text) => {
-        let dispatcher = &self.tasks.dispatch;
-        dispatcher
-          .admit_input(
-            &session.id,
-            event_types::SCHEDULED_TRIGGER,
-            &text,
-            ACTOR_SYSTEM,
-            json!({(event_types::INPUT_ID): firing_ref(task, firing)}),
-          )
-          .await?;
-        dispatcher.dispatch_pending(&session.id).await?;
-        self.record_bound_fire(session, task, now, Some("delivered")).await?;
-      }
-      Err(unreadable) => {
-        self
-          .post_fire_error(
-            session,
-            &format!("scheduled task '{}' did not run: {}", task.name, unreadable.message()),
-            false,
-          )
-          .await?;
-        let timezone = task.timezone.parse::<Tz>()?;
-        let skipped_at = isoformat_text(&now.with_timezone(&timezone))?;
-        self.record_skip(&session.id, &task.name, skipped_at, unreadable.reason()).await?;
-      }
-    }
-    Ok(TaskRunResult { session_id: session.id.clone(), thread_id: None })
-  }
-
-  /// Resolves a due occurrence whose work the store already holds (see `occurrence`). The occurrence is recorded as
-  /// delivered or failed, and is not skipped. A queued prompt input is dispatched, not admitted again. A step 0 that
-  /// never launched ends failed with the restart named, so its occurrence starts no second run and the next due fire
-  /// is not held by it.
-  async fn resolve_admitted_occurrence(
-    &self,
-    session: &SessionMetadata,
-    task: &ScheduledTaskConfig,
-    admitted: AdmittedOccurrence,
-    now: DateTime<Utc>,
-  ) -> anyhow::Result<()> {
-    match admitted {
-      AdmittedOccurrence::PromptInput => {
-        self.tasks.dispatch.dispatch_pending(&session.id).await?;
-        self.record_bound_fire(session, task, now, Some("delivered")).await?;
-      }
-      AdmittedOccurrence::StepZeroStarted => self.record_bound_fire(session, task, now, None).await?,
-      AdmittedOccurrence::StepZeroUnlaunched { leaf_id, run_id } => {
-        tracing::warn!(task = %task.name, run = %run_id, "scheduled_step_zero_unlaunched_after_restart");
-        let outcome =
-          RunOutcome { error: Some(UNLAUNCHED_STEP_ZERO_ERROR.to_string()), ..RunOutcome::new(RunOutcomeKind::Failed) };
-        self.tasks.dispatch.finish_run(&leaf_id, &run_id, outcome).await?;
-        self.tasks.completion.archive_unsuccessful_worker(&leaf_id, &run_id, RunOutcomeKind::Failed.as_str()).await?;
-        self.record_bound_fire(session, task, now, Some("failed")).await?;
-      }
-    }
-    Ok(())
   }
 
   /// Post a fire's refusal to the bound session as an error, so the user reads why nothing ran. A quota refusal also
@@ -899,7 +868,7 @@ impl CronScheduler {
     // handler's run are stored before their work ends, and a steps round is launched by the same path.
     let scheduler = self.clone();
     let cfg = cfg.as_ref().clone();
-    let fire = async move { scheduler.execute_task(task, None, false, cfg, Utc::now()).await };
+    let fire = async move { scheduler.execute_task(task, None, false, cfg, TickTiming::at(Utc::now())).await };
     self
       .handler_runs
       .run_detached(&self.features.services.startup_stop, fire)

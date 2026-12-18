@@ -1043,7 +1043,7 @@ async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoin
       {"alias": "host1", "hostname": "host1.example.internal", "status": "router-rejected", "detail": ""},
     ]),
   );
-  host_auth::save_state(&state, &host_auth::default_state_path().expect("the state path"))
+  crate::state_file::save_state(&state, &host_auth::default_state_path().expect("the state path"))
     .expect("the state writes");
   let (status, body) = get_json(home.router.clone(), "/api/host-auth/status").await;
   assert_eq!(status, StatusCode::OK);

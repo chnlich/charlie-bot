@@ -424,6 +424,8 @@ async fn a_queued_trigger_input_of_the_task_skips_the_due_fire_and_another_tasks
 
 #[tokio::test]
 async fn an_open_round_of_the_task_skips_its_due_fire_and_another_tasks_open_round_does_not() {
+  let log = charliebot_core::test_support::LogCapture::default();
+  let _log_guard = log.install();
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
@@ -441,6 +443,12 @@ async fn an_open_round_of_the_task_skips_its_due_fire_and_another_tasks_open_rou
   let inputs: Vec<String> = pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
   assert_eq!(inputs.len(), 1, "{inputs:?}");
   assert!(inputs[0].starts_with(&format!("cron:{}:", idle.name)), "{inputs:?}");
+  // The server log carries the same skip with the fire's task, due time and reason, one line for the one skipped fire.
+  let text = log.text();
+  let lines: Vec<&str> = text.lines().filter(|line| line.contains("scheduled_fire_skipped")).collect();
+  assert_eq!(lines.len(), 1, "{text}");
+  assert!(lines[0].contains("task=\"synthetic-t1-busy\"") && lines[0].contains(" due=\""), "{text}");
+  assert!(lines[0].contains(&format!("reason=\"previous round still running ({busy_leaf})\"")), "{text}");
 }
 
 #[tokio::test]

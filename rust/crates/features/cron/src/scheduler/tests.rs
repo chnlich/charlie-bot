@@ -1,4 +1,5 @@
 use charliebot_core::event_types;
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 use super::CronScheduler;
 use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
+use crate::fire_timing::TickTiming;
 use crate::handler_runs::HandlerRuns;
 use crate::test_support::{
   AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, LOW_DISK_FLOOR_GIB, auto_manager, bound_round_leaf, feature_context,
@@ -386,6 +388,96 @@ async fn a_due_fire_whose_prompt_file_is_clean_queues_its_trigger() {
   assert!(posted_errors(&features, &session_id).iter().all(|error| !error.contains("hardcoded")));
   let events = features.store.load_chat_events_sync(&session_id).unwrap();
   assert!(events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)));
+}
+
+/// A prompt fire decided over a minute after its due time names its delay and cause in the trigger input the session
+/// receives, and in the server log line that writes its outcome. The harness has no dispatch executor, so the input is
+/// admitted and its line is deferred.
+#[tokio::test]
+async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_the_session_and_the_log() {
+  let log = LogCapture::default();
+  let _log_guard = log.install();
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let prompt = home.path().join("late-prompt.md");
+  std::fs::write(&prompt, "Review the diff.\n").unwrap();
+  let session_id = bind_prompt_task(home.path(), &tasks, "late-task", &prompt).await;
+
+  // The fire is due at 08:00 of the test day in the instance zone: the first minute after the last run seeded one minute
+  // before it. Its tick was due to wake one second after that minute and woke 76 s after it: 75 s of runtime lag.
+  let due = due_clock() - chrono::Duration::seconds(30);
+  seed_task_slot(
+    &features,
+    &session_id,
+    "late-task",
+    json!({LAST_SCHEDULED_RUN: (due - chrono::Duration::minutes(1)).to_rfc3339()}),
+  )
+  .await;
+  let timing = TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
+  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_timed(timing).await.unwrap();
+
+  let text = log.text();
+  let line = text
+    .lines()
+    .find(|line| line.contains("scheduled_fire_") && line.contains("task=\"late-task\""))
+    .unwrap_or_default();
+  assert!(line.contains("cause=\"runtime lag\""), "{text}");
+  let events = features.store.load_chat_events_sync(&session_id).unwrap();
+  let trigger = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+    .and_then(|event| event["content"].as_str())
+    .unwrap_or_default();
+  assert!(
+    trigger.ends_with("This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."),
+    "the session message names the delay and cause: {trigger}"
+  );
+}
+
+/// A handler fire decided over a minute after its due time writes its delivered line with the delay and its cause, and
+/// its result row names them after the handler's summary.
+#[tokio::test]
+async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_in_the_row_and_the_log() {
+  let log = LogCapture::default();
+  let _log_guard = log.install();
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "late-handler",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "enabled": true, "timezone": "UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  // The first tick binds the task before it is due. The seeded last run makes the 08:00 fire due at the next tick.
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 7, 0, 0).unwrap()).await.unwrap();
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap().to_string();
+  seed_task_slot(&features, &session_id, "late-handler", json!({LAST_SCHEDULED_RUN: "2026-01-05T07:00:00+00:00"}))
+    .await;
+
+  // The 08:00 fire's tick was due to wake at 08:00:01 and woke at 08:01:16: 75 s of runtime lag.
+  let due = Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 0).unwrap();
+  let timing = TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
+  scheduler.tick_timed(timing).await.unwrap();
+  scheduler.wait_for_handlers().await;
+
+  let text = log.text();
+  let line = text
+    .lines()
+    .find(|line| line.contains("scheduled_fire_delivered") && line.contains("task=\"late-handler\""))
+    .unwrap_or_default();
+  assert!(line.contains("cause=\"runtime lag\""), "{text}");
+  assert!(line.contains("runtime_lag_ms=75000"), "{text}");
+  let events = features.store.load_chat_events_sync(&session_id).unwrap();
+  let row = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(event_types::HANDLER_RESULT))
+    .and_then(|event| event["message"].as_str())
+    .unwrap_or_default();
+  assert!(
+    row.ends_with("This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."),
+    "the result row names the delay and cause: {row}"
+  );
 }
 
 /// A hardcoded backend choice in the profile's machinery refuses every due fire, whatever the task's own prompt says.
@@ -877,7 +969,7 @@ async fn fire_until(
     let scheduler = CronScheduler::new(Arc::clone(tasks), HandlerRuns::default());
     let cfg = (*features.config.get().unwrap()).clone();
     scheduler
-      .execute_task(task, Some("2026-10-21T03:00:00-07:00".to_string()), scheduled, cfg, Utc::now())
+      .execute_task(task, Some("2026-10-21T03:00:00-07:00".to_string()), scheduled, cfg, TickTiming::at(Utc::now()))
       .await
       .unwrap();
     features.store.child_ids(&node_id).unwrap().first().cloned().expect("the fire created a worker leaf")
@@ -1125,6 +1217,8 @@ async fn a_steps_task_launches_its_first_step_prompt_in_either_launch_path() {
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
   for scheduled in [true, false] {
+    let log = LogCapture::default();
+    let _log_guard = log.install();
     let node = manager(&features, &format!("synthetic-step-launch-node-{scheduled}")).await.unwrap();
     let mut task = worker_task("synthetic-step-launch-task", &node.id, None);
     task.prompt = None;
@@ -1153,6 +1247,9 @@ async fn a_steps_task_launches_its_first_step_prompt_in_either_launch_path() {
     let launch = launch_text(&features, &leaf_id, &run);
     assert!(launch.contains("Select candidates."), "{launch}");
     assert!(!launch.contains("Review the diff."), "{launch}");
+    // Only a scheduled fire writes its started outcome to the server log.
+    let delivered = log.text().lines().filter(|line| line.contains("scheduled_fire_delivered")).count();
+    assert_eq!(delivered, usize::from(scheduled), "scheduled = {scheduled}");
   }
 }
 
@@ -1898,12 +1995,18 @@ async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_
   );
   let root_facts = features.store.load_all_facts(&root.id).unwrap().len();
   let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let log = LogCapture::default();
+  let _guard = log.install();
 
   scheduler.tick_at(utc_at(0, 30)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   assert_eq!(skips.len(), 1, "{skips:?}");
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
   assert_eq!(reason, format!("host {GATED_ALIAS} is needs-interactive-auth: {GATED_DETAIL}"));
+  let gate_lines: Vec<String> =
+    log.text().lines().filter(|line| line.contains("scheduled_fire_host_gated")).map(str::to_string).collect();
+  assert_eq!(gate_lines.len(), 1, "one host-check line for the held fire: {gate_lines:?}");
+  assert!(gate_lines[0].contains("task=\"gated\"") && gate_lines[0].contains("held=true"), "{gate_lines:?}");
   assert_eq!(round_count(&features, &node.id), 0, "a held fire starts no worker");
   assert_eq!(host_probe_count(&home, GATED_ALIAS), 1);
   assert_eq!(features.store.load_all_facts(&root.id).unwrap().len(), root_facts, "the holder is not woken");
@@ -1917,6 +2020,9 @@ async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_
   set_host_login(&home, gate_verdict("ok", "2026-06-01T00:02:10+00:00"));
   scheduler.tick_at(utc_at(2, 30)).await.unwrap();
   assert_eq!(skipped_events(&features, &node.id).len(), 2, "the fire that approval unblocks records no skip");
+  let text = log.text();
+  let last_gate_line = text.lines().rfind(|line| line.contains("scheduled_fire_host_gated")).unwrap_or_default();
+  assert!(last_gate_line.contains("held=false"), "{last_gate_line}");
   assert_eq!(round_count(&features, &node.id), 0, "a prompt fire starts no worker");
   let inputs = pending_inputs(&tasks, &node.id);
   assert_eq!(inputs.len(), 1, "the unblocked fire reaches the bound session: {inputs:?}");

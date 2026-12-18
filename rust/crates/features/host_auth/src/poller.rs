@@ -139,7 +139,8 @@ async fn first_round_gate(stop: &StartupStop) -> bool {
   true
 }
 
-/// One scheduled round: claims RoundSlot, probes due hosts, runs the DM step, then saves.
+/// One scheduled round: claims RoundSlot, probes due hosts, runs the DM step, and writes each state change through
+/// `update_state` as it happens.
 pub async fn poller_round(features: &FeatureContext) -> anyhow::Result<()> {
   let (state_path, config_path) = host_auth::default_paths()?;
   poller_round_paths(features, &state_path, &config_path).await
@@ -242,23 +243,23 @@ pub async fn dm_step(
   match send_result {
     Ok(ts) => {
       tracing::info!(ts = %ts, hosts = ?host_aliases, "host_auth_slack_dm_sent");
-      let mut updated_state = state.clone();
-      {
-        let hosts = updated_state
-          .get_mut("hosts")
-          .and_then(Value::as_array_mut)
-          .context("hosts array in state")?;
+      // The mark is written to the state read now, and only on a host whose verdict still holds the status that was sent:
+      // a probe that ran during the send may have changed it, and a stale mark would hide the next approval request.
+      host_auth::update_state(state_path, |current| {
+        let hosts =
+          current.get_mut("hosts").and_then(Value::as_array_mut).context("hosts array in state")?;
         for (alias, status) in &awaiting {
           for entry in hosts.iter_mut() {
             if entry.get("alias").and_then(Value::as_str) == Some(alias.as_str())
               && let Some(obj) = entry.as_object_mut()
+              && obj.get("status").and_then(Value::as_str) == Some(status.as_str())
             {
               obj.insert("dm_status".to_string(), json!(status));
             }
           }
         }
-      }
-      host_auth::save_state(&updated_state, state_path)?;
+        Ok((true, ()))
+      })?;
     }
     Err(error) => {
       tracing::error!(hosts = ?host_aliases, error = %format!("{error:#}"), "host_auth_slack_dm_failed");
@@ -756,6 +757,61 @@ mod tests {
     .unwrap();
 
     assert_eq!(env.sent_dms.lock().unwrap().len(), 1, "no second DM sent on subsequent wake");
+  }
+
+  #[tokio::test]
+  async fn a_cron_gate_probe_finishes_while_a_poller_round_is_probing() {
+    let _lock = test_lock().lock().await;
+    let env = setup_test_env(false, None);
+    std::fs::write(
+      &env.config_path,
+      "Host login-a\n  HostName login-a.example.internal\nHost login-b\n  HostName login-b.example.internal\n",
+    )
+    .unwrap();
+    save_state(&empty_state(), &env.state_path).unwrap();
+
+    // The round's probe of login-a holds the round until the gate has answered for login-b.
+    let release = tokio::sync::Notify::new();
+    let probe = |alias: String| {
+      let release = &release;
+      async move {
+        if alias == "login-a" {
+          release.notified().await;
+        }
+        Ok::<_, std::io::Error>((0, String::new()))
+      }
+    };
+    let round = poller_round_with_now(
+      &env.features,
+      &env.state_path,
+      &env.config_path,
+      timestamps::utc_now(),
+      probe,
+    );
+    let gate = async {
+      // A late gate answer fails here after the timeout, and the round is released either way.
+      let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        host_auth::probe_alias_with(
+          &env.state_path,
+          &env.config_path,
+          "login-b",
+          &[],
+          |_alias| async move { Ok((0, String::new())) },
+        ),
+      )
+      .await;
+      release.notify_one();
+      answer
+    };
+    let (round_result, gate_result) = tokio::join!(round, gate);
+    round_result.unwrap();
+    let answer = gate_result
+      .expect("the gate answers while the round is probing")
+      .expect("the gate's probe writes its verdict");
+    assert_eq!(answer.login.status, ProbeStatus::Ok.as_str());
+    let state = load_state(&env.state_path);
+    assert_eq!(state["probe_running"], json!(false));
   }
 
   #[tokio::test]

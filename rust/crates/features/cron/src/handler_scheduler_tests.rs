@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS};
 use chrono::{TimeZone, Utc};
@@ -290,6 +291,8 @@ async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_stat
 /// session. The handler receives the task's `handler_args`, or it fails.
 #[tokio::test]
 async fn an_empty_summary_fire_passes_its_args_and_posts_no_row() {
+  let log = charliebot_core::test_support::LogCapture::default();
+  let _log_guard = log.install();
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let task_path = write_task(
@@ -311,6 +314,10 @@ async fn an_empty_summary_fire_passes_its_args_and_posts_no_row() {
     events.iter().all(|event| event["type"].as_str() != Some(charliebot_core::event_types::HANDLER_RESULT)),
     "an empty summary posts no handler_result row"
   );
+  // The started fire's outcome is in the server log too, with its task and due time.
+  let text = log.text();
+  let line = text.lines().find(|line| line.contains("scheduled_fire_delivered")).unwrap_or_default();
+  assert!(line.contains("task=\"silent\"") && line.contains("due=\"2026-01-05T09:17:00"), "{text}");
 }
 
 /// A scheduled handler fires while the disk floor refuses every worker run. A handler is no worker run, so no disk check
@@ -334,4 +341,30 @@ async fn a_scheduled_handler_fires_while_the_disk_floor_refuses_worker_runs() {
   let session_id = binding["session_id"].as_str().unwrap();
   wait_for_status(&features, session_id, "silent", "success").await;
   assert!(features.store.list_run_records_sync(session_id).unwrap().is_empty(), "a handler fire records no run");
+}
+
+/// A handler fire that a backend literal in the profile machinery refuses writes one refused line as its outcome: no
+/// delivered line, and the handler does not run.
+#[tokio::test]
+async fn a_handler_fire_refused_by_a_machinery_literal_writes_one_refused_line() {
+  let log = LogCapture::default();
+  let _log_guard = log.install();
+  let (home, tasks) = feature_context();
+  std::fs::create_dir_all(home.path().join("scripts")).unwrap();
+  std::fs::write(home.path().join("scripts/run.sh"), "echo start\nmodel=claude-opus-5-5\n").unwrap();
+  write_task(
+    home.path(),
+    "refused-handler",
+    &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap()).await.unwrap();
+  scheduler.wait_for_handlers().await;
+
+  assert!(!scheduler.handler_is_running("refused-handler"));
+  let text = log.text();
+  let lines: Vec<&str> = text.lines().filter(|line| line.contains("task=\"refused-handler\"")).collect();
+  assert_eq!(lines.iter().filter(|line| line.contains("scheduled_fire_refused")).count(), 1, "{text}");
+  assert_eq!(lines.iter().filter(|line| line.contains("scheduled_fire_delivered")).count(), 0, "{text}");
 }

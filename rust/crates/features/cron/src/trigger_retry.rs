@@ -17,15 +17,20 @@ use charliebot_store::CompactValue;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::{LAST_RUN_STATUS, TASK_SCHEDULE_SLOTS, UtcDateTime};
 use charliebot_tasks::dispatch::Dispatcher;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
+use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use time::{Duration, OffsetDateTime};
+use time::Duration;
 
 use crate::config::ScheduledTaskConfig;
+use crate::fire_log;
+use crate::fire_timing::{FireDelay, TickTiming, parse_instant, with_sentence};
 use crate::firing::parse_firing_ref;
+use crate::loader;
 use crate::rounds::{ARCHIVED_BINDING_SKIP, round_task_of};
+use crate::schedule::isoformat_text;
 use crate::task_slots::update_task_slot;
 
 /// The suffix of a retry's input id. The retry of `cron:<task>:<firing>` is `cron:<task>:<firing>:retry`, which keeps
@@ -54,7 +59,9 @@ pub(crate) fn on_lost_turn<'a>(features: &'a FeatureContext, lost: LostTurn) -> 
       if firing.ends_with(RETRY_SUFFIX) {
         record_failure(features, &lost.session_id, &task, &lost.reason).await?;
       } else if let Some(round) = round_started_since(features, &lost.session_id, &task, fired_at(trigger)?)? {
-        record_skip(features, &lost.session_id, &task, &duplicate_reason(&round)).await?;
+        let skipped_at = task_clock(features, &task)?;
+        let reason = duplicate_reason(&round);
+        record_skip(features, &lost.session_id, &task, &firing, &skipped_at, false, &reason).await?;
       } else {
         schedule(features, &lost, &task, input_id, trigger).await?;
       }
@@ -64,34 +71,43 @@ pub(crate) fn on_lost_turn<'a>(features: &'a FeatureContext, lost: LostTurn) -> 
 }
 
 /// Admit a task's pending retry once its resume time has come, on the bound session. The duplicate check runs first: a
-/// round that started at or after the fire closes the retry as skipped instead. `now` is the scheduler tick's moment.
+/// round that started at or after the fire closes the retry as skipped instead. The tick's timing gives the clock, and
+/// the lines are written in the task's timezone, as the scheduler's lines are.
 pub(crate) async fn admit_due(
   features: &FeatureContext,
   dispatcher: &Dispatcher,
   task: &ScheduledTaskConfig,
-  now: DateTime<Utc>,
+  timing: &TickTiming,
 ) -> anyhow::Result<()> {
   let Some(session_id) = task.session_id.as_deref() else { return Ok(()) };
   let Some(pending) = pending_retry(features, &task.name, session_id)? else { return Ok(()) };
-  let now = UtcDateTime::from(OffsetDateTime::from_unix_timestamp(now.timestamp())?);
-  if pending.resume_at > now {
+  let now = timing.woke_at();
+  let resume_at = parse_instant(&pending.resume_at.to_isoformat_text())?;
+  if resume_at > now {
     return Ok(());
   }
+  let timezone = task.timezone.parse::<Tz>()?;
+  let decided_at = isoformat_text(&now.with_timezone(&timezone))?;
+  let due = retry_due(&pending.input_id)?;
   if let Some(round) = round_started_since(features, session_id, &task.name, pending.fired_at)? {
-    record_skip(features, session_id, &task.name, &duplicate_reason(&round)).await?;
+    let reason = duplicate_reason(&round);
+    record_skip(features, session_id, &task.name, &due, &decided_at, true, &reason).await?;
   } else if features.store.task_state(session_id)? != "open" {
-    record_skip(features, session_id, &task.name, ARCHIVED_BINDING_SKIP).await?;
+    record_skip(features, session_id, &task.name, &due, &decided_at, true, ARCHIVED_BINDING_SKIP).await?;
   } else {
+    let delay = FireDelay::decided(parse_instant(&due)?, Some(resume_at), timing);
+    let content = with_sentence(pending.content.clone(), delay.late_sentence().as_deref());
     dispatcher
       .admit_input(
         session_id,
         event_types::SCHEDULED_TRIGGER,
-        &pending.content,
+        &content,
         ACTOR_SYSTEM,
         json!({(event_types::INPUT_ID): pending.input_id}),
       )
       .await?;
-    dispatcher.dispatch_pending(session_id).await?;
+    let decision = dispatcher.dispatch_pending(session_id).await?;
+    fire_log::dispatched(&task.name, &due, &decided_at, true, &decision, &delay)?;
   }
   update_task_slot(features, session_id, &task.name, json!({PENDING_RETRY: null})).await
 }
@@ -169,8 +185,26 @@ fn round_started_since(
   Ok(None)
 }
 
-/// Record a fire whose retry is skipped, with the reason, as the scheduler records its other skips.
-async fn record_skip(features: &FeatureContext, session_id: &str, task_name: &str, reason: &str) -> anyhow::Result<()> {
+/// The due time of a retry's fire: the firing that its input id names, without the retry suffix.
+fn retry_due(input_id: &str) -> anyhow::Result<String> {
+  let (_, firing) =
+    parse_firing_ref(input_id).ok_or_else(|| anyhow::anyhow!("the retry input {input_id} names no fire"))?;
+  Ok(firing.strip_suffix(RETRY_SUFFIX).unwrap_or(&firing).to_string())
+}
+
+/// Record a fire that is skipped, with the reason, as the scheduler records its other skips. `retry` marks a skip of a
+/// retry's admission; a fire that a round superseded before its first turn is not a retry. `due` is the fire's due
+/// time, and `skipped_at` is the clock in the task's timezone.
+async fn record_skip(
+  features: &FeatureContext,
+  session_id: &str,
+  task_name: &str,
+  due: &str,
+  skipped_at: &str,
+  retry: bool,
+  reason: &str,
+) -> anyhow::Result<()> {
+  fire_log::skipped(task_name, due, skipped_at, retry, reason);
   update_task_slot(features, session_id, task_name, json!({LAST_RUN_STATUS: "skipped"})).await?;
   features
     .store
@@ -179,7 +213,7 @@ async fn record_skip(features: &FeatureContext, session_id: &str, task_name: &st
       json!({
         "type": event_types::SCHEDULED_RUN_SKIPPED,
         "task": task_name,
-        "skipped_at": UtcDateTime::now().to_isoformat_text(),
+        "skipped_at": skipped_at,
         "reason": reason,
       }),
     )
@@ -206,6 +240,20 @@ async fn record_failure(
     )
     .await?;
   Ok(())
+}
+
+/// The clock now, in the task's timezone, as the scheduler's lines write it. A lost turn has no tick, so the task's
+/// timezone comes from the cron tree.
+fn task_clock(features: &FeatureContext, task_name: &str) -> anyhow::Result<String> {
+  let cfg = features.config.get()?;
+  let snapshot = loader::read_snapshot(features, &cfg)?;
+  let task = snapshot
+    .tasks
+    .iter()
+    .find(|task| task.name == task_name)
+    .ok_or_else(|| anyhow::anyhow!("scheduled task '{task_name}' is not in the cron tree"))?;
+  let timezone = task.timezone.parse::<Tz>()?;
+  isoformat_text(&Utc::now().with_timezone(&timezone))
 }
 
 fn duplicate_reason(round: &str) -> String {

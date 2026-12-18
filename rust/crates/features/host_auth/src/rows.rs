@@ -275,7 +275,6 @@ where
       };
       if let Some(alias) = &login.host {
         host_auth::config_host_position(state_path, config_path, alias)
-          .await
           .with_context(|| format!("browser login {name:?}"))?;
       }
       if login.host.as_ref().is_some_and(|host| tailscale_hosts.contains(host)) {
@@ -321,7 +320,7 @@ where
       finding
     }
     RowId::Host(alias) => {
-      host_auth::config_host_position(state_path, config_path, alias).await?;
+      host_auth::config_host_position(state_path, config_path, alias)?;
       if tailscale_hosts.iter().any(|host| host == alias) {
         return Ok(Some((classify_row_attention(Finding::Superseded), Finding::Superseded)));
       }
@@ -361,8 +360,8 @@ pub fn catalog(state: &State, logins: &[BrowserLoginConfig]) -> anyhow::Result<V
 }
 
 /// The link probe of a login whose row shows that it needs approval. A passing check that ends the need during the probe
-/// drops its answer. The final state check and write share the round slot, so a passing check cannot race with a stale
-/// probe result. A row in any other state skips the probe, so a probe never records a link failure for a login that
+/// drops its answer. The final state check and write share one locked read of the state, so a passing check cannot race
+/// with a stale probe result. A row in any other state skips the probe, so a probe never records a link failure for a login that
 /// works. A probe that finds a concurrent wait has no result, and it records nothing. The answer is whether the probe
 /// ran.
 async fn probe_waiting_login(

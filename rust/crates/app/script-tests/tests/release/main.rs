@@ -95,6 +95,20 @@ fn test_preflight_refuses_a_commit_that_is_not_on_origin_main() {
 
 #[test]
 #[ignore = "integration"]
+fn test_preflight_names_both_shas_when_the_checkout_is_diverged_from_origin_main() {
+  let world = World::new();
+  git(&world.env, &world.repo, &["reset", "--hard", "-q", &world.off_main]);
+
+  let run = world.release(&world.off_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("is not origin/main"), "{}", run.describe());
+  assert!(run.stderr.contains(&world.off_main), "{}", run.describe());
+  assert!(run.stderr.contains(&world.on_main), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_preflight_refuses_when_the_checkout_is_behind_origin_main() {
   let world = World::new();
   // A newer commit that origin/main names while the checkout stays on the older one.

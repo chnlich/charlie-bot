@@ -170,9 +170,16 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `POOR_NETWORK_CHROME` | the environment; no default | The Chrome that the poor-network bench drives, as a path on the build host (a wrapper that adds Chrome flags is one such path). A run passes it to the build host when the caller sets it, even when empty, which the bench refuses; unset, the build host's own discovery applies. |
+| `CHARLIEBOT_TEST_CHROME_BIN` | the environment, else the build host; no default | The headless Chrome that the web browser tests (`web/tests`) and the Rust integration tests start, as a path on the build host. A run passes a value the caller sets to the build host by value, even when empty, which the tests refuse. Unset, the build host resolves its own: the newest executable `~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome`, the layout Playwright installs. A host with no such build gets no value, and its browser tests stop at their first launch and name the variable. |
 | `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A closed task's tree does not wait for this age. A positive whole number; the dry run uses the same setting. |
 | `ENABLE_HOURLY_TREE_SWEEP` | the environment; default `1` | `1` or `true` leaves the sweep out of each command's call: the hourly `remote_tree_sweep` handler runs `--sweep` instead (see "The hourly sweep"). `0` or `false` sweeps before each command, as the runner did before the hourly handler; that sweep cleans only for a command that needs room. Any other value stops every run with exit 2. |
 | `server.public_url` | the CharlieBot `config.yaml`, read with `charliebot config get server.public_url` | The address a person reaches the CharlieBot server at. Exit 86 links its `/host-auth` page. It has no default; the host sets it. |
+
+The web browser tests need a headless Chrome on the build host, and `setup.sh` does not install one. A host that holds a
+Playwright Chromium under its home (`npx playwright install chromium`, run as the build host's user) needs nothing more:
+the runner finds it, and `dev/remote-run/run.sh node --test` from `web/` runs the whole web suite there with no variable
+set. The runner reads only the Playwright cache, not a snap or system Chromium, whose DevTools pipe resets under the web
+tests.
 
 Preview the sweep without running a project command:
 

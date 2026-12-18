@@ -109,6 +109,7 @@ fi
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$SCRIPT_DIR/common.sh"
+source "$SCRIPT_DIR/browser.sh"
 source "$SCRIPT_DIR/build-hosts.sh"
 source "$SCRIPT_DIR/build-dirs.sh"
 source "$SCRIPT_DIR/closed-trees.sh"

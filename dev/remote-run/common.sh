@@ -411,20 +411,14 @@ remote_run_remote_payload() {
 }
 
 remote_run_remote_command() {
-  local payload=$1 tree_path=$2 browser_assignment=''
-  # ssh does not forward the local environment, so the command names each variable the build host needs: the base, and
-  # the Chrome variables. IMPROVE_BROWSER is the Chrome that the Node browser tests start; POOR_NETWORK_CHROME is the one
-  # the poor-network bench drives, and an explicitly empty value travels too, since the bench refuses it. Each travels
-  # only when the caller set it.
-  if [[ -n ${IMPROVE_BROWSER+x} ]]; then
-    browser_assignment=$(printf 'IMPROVE_BROWSER=%q ' "$IMPROVE_BROWSER")
-  fi
-  if [[ ${POOR_NETWORK_CHROME+x} ]]; then
-    browser_assignment+=$(printf 'POOR_NETWORK_CHROME=%q ' "$POOR_NETWORK_CHROME")
-  fi
+  local payload=$1 tree_path=$2 prelude browser_assignment
+  # ssh does not forward the local environment, so the command names each variable the build host needs: the base here,
+  # and the Chrome variables, which browser.sh assigns or resolves on the build host.
+  prelude=$(remote_run_browser_prelude)
+  browser_assignment=$(remote_run_browser_assignments)
   # Every build runs at nice 19 on every listed host, which other users share, so their processes get the CPU first.
-  printf 'REMOTE_RUN_NICE=19 %sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
-    "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" \
+  printf '%sREMOTE_RUN_NICE=19 %sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
+    "$prelude" "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" \
     "$REMOTE_RUN_EXEC_NAME" "$tree_path" "$payload"
 }
 

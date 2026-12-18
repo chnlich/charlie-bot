@@ -313,6 +313,9 @@ fn run_env(sandbox: &Sandbox, config: &str) -> Env {
     set_free_kib(sandbox, host, ROOMY_KIB);
   }
   let mut env = sandbox.env();
+  // A run started on a build host exports this variable into its test process (the build-host prelude), so the
+  // inherited value would reach every nested run: each test sets the variable itself when it needs one.
+  env.remove("CHARLIEBOT_TEST_CHROME_BIN");
   env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
   env.insert("FAKE_SSH_LOG".to_string(), sandbox.root().join("ssh.log").display().to_string());
   env.insert("FAKE_PROBE_ROOT".to_string(), sandbox.root().join("probe").display().to_string());
@@ -2762,6 +2765,95 @@ fn the_browser_variables_reach_the_build_host_and_no_other_caller_variable_does(
     "the pinned browsers did not reach the build host: {log}"
   );
   assert!(!log.contains("UNFORWARDED_CALLER_VARIABLE"), "a caller variable reached ssh: {log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_test_chrome_the_caller_sets_travels_by_value_and_the_build_host_resolves_none() {
+  // An explicitly empty value travels too, as an empty assignment: the web tests then name the variable.
+  for (value, assignment) in [
+    ("/home/build/chrome-headless", "CHARLIEBOT_TEST_CHROME_BIN=/home/build/chrome-headless "),
+    ("", "CHARLIEBOT_TEST_CHROME_BIN='' "),
+  ] {
+    let sandbox = Sandbox::new();
+    sandbox.stub("ssh", FAKE_SSH);
+    sandbox.stub("rsync", FAKE_RSYNC);
+    install_cli(&sandbox);
+    let project = project(&sandbox);
+    let mut env = run_env(&sandbox, CONFIG);
+    env.insert("CHARLIEBOT_TEST_CHROME_BIN".to_string(), value.to_string());
+    let run = run_runner(&env, &project, &["echo", "ok"]);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    let log = ssh_log(&sandbox);
+    assert!(
+      log.contains(assignment),
+      "the caller's test Chrome {value:?} did not reach the build host: {log}"
+    );
+    assert!(
+      !log.contains("ms-playwright"),
+      "the build host resolved a Chrome over the caller's value {value:?}: {log}"
+    );
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn without_a_caller_test_chrome_the_build_host_resolves_the_newest_playwright_chromium() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["echo", "ok"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  let exec_line = log
+    .lines()
+    .find(|line| line.contains(" --run-tree "))
+    .unwrap_or_else(|| panic!("the command never reached the build host: {log}"));
+  // The resolving statements run on the build host before the nice step, so the test runs them as the build host's
+  // shell would, against a stand-in home.
+  let start = exec_line
+    .find("c=$(for f in ")
+    .unwrap_or_else(|| panic!("the command resolves no test Chrome: {exec_line}"));
+  let end = exec_line.find("REMOTE_RUN_NICE=19").expect("the command runs at nice 19");
+  let prelude = &exec_line[start..end];
+
+  let build_home = sandbox.dir("build-home");
+  let cache = build_home.join(".cache/ms-playwright");
+  for (build, executable) in [
+    ("chromium-1228/chrome-linux", true),
+    ("chromium-1248/chrome-linux-arm64", true),
+    ("chromium-1300/chrome-linux", false),
+    ("chromium_headless_shell-1400/chrome-linux", true),
+  ] {
+    let path = cache.join(build).join("chrome");
+    fs::create_dir_all(path.parent().expect("a build directory")).expect("the build directory");
+    fs::write(&path, "#!/bin/sh\n").expect("the Chrome file");
+    let mode = if executable { 0o755 } else { 0o644 };
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the Chrome mode");
+  }
+  let empty_home = sandbox.dir("empty-home");
+
+  let resolve = |home: &Path| {
+    // The build host's shell starts without the caller's variables, so the probe starts without an inherited value.
+    let mut shell_env = sandbox.env();
+    shell_env.remove("CHARLIEBOT_TEST_CHROME_BIN");
+    shell_env.insert("HOME".to_string(), home.display().to_string());
+    let script = format!("{prelude}printf '%s' \"${{CHARLIEBOT_TEST_CHROME_BIN-UNSET}}\"");
+    let mut command = harness::command("bash", &shell_env);
+    command.arg("-c").arg(script);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    run.stdout
+  };
+  assert_eq!(
+    resolve(&build_home),
+    cache.join("chromium-1248/chrome-linux-arm64/chrome").display().to_string(),
+    "the newest executable Playwright Chromium is not the one resolved"
+  );
+  assert_eq!(resolve(&empty_home), "UNSET", "a home with no Playwright Chromium resolved one");
 }
 
 /// The build-host base the fake ssh evaluates the sweep and marker commands against: the tree

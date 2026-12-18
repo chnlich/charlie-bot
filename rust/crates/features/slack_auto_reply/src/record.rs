@@ -62,8 +62,11 @@ pub struct Message {
   pub sources: Vec<String>,
   pub state: State,
   pub draft: Option<Draft>,
-  /// Whether the operator marked the message done (`auto_reply_seen`).
+  /// Whether the operator marked the message done: an `auto_reply_seen` under `mark_ts`.
   pub handled: bool,
+  /// The timestamp the row's Done mark is written under: the last message its record's decision covered. A thread row's
+  /// `key.ts` is the thread parent, which every burst in the thread shares, so each burst has a mark of its own.
+  pub mark_ts: String,
   /// The Slack timestamp as seconds since the epoch, which orders the messages and dates them.
   pub slack_ts: f64,
 }
@@ -78,7 +81,16 @@ impl Message {
 /// A message's latest record: a registered reply draft or a skip, whichever came last in the log.
 enum Current {
   Draft { reply_to: ReplyTo, draft_id: String, body: String, thread: Option<String> },
-  Skipped { reason: SkipReason, asker: String, text: String, place: Place },
+  Skipped { reason: SkipReason, asker: String, text: String, place: Place, covered: Vec<String> },
+}
+
+impl Current {
+  fn covered(&self) -> &[String] {
+    match self {
+      Current::Draft { reply_to, .. } => &reply_to.covered,
+      Current::Skipped { covered, .. } => covered,
+    }
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +120,28 @@ fn text_field<'a>(event: &'a Value, field: &str) -> anyhow::Result<&'a str> {
 
 fn event_type(event: &Value) -> &str {
   event.get("type").and_then(Value::as_str).unwrap_or("unknown")
+}
+
+/// The Slack times of the messages a skip's decision covered.
+fn covered_field(event: &Value) -> anyhow::Result<Vec<String>> {
+  let covered = event.get("covered").context("an auto_reply_skipped event has no covered list")?;
+  serde_json::from_value(covered.clone())
+    .context("an auto_reply_skipped event has a malformed covered list")
+}
+
+/// The mark of a record: the latest Slack time among the messages its decision covered. The handler keys the record's
+/// Done mark by that message, so a later burst in the same thread has a mark of its own.
+fn mark_of(covered: &[String]) -> anyhow::Result<String> {
+  let mut latest: Option<(f64, &String)> = None;
+  for ts in covered {
+    let secs = ts
+      .parse::<f64>()
+      .with_context(|| format!("a covered message {ts} has no Slack timestamp"))?;
+    if latest.is_none_or(|(best, _)| secs > best) {
+      latest = Some((secs, ts));
+    }
+  }
+  latest.map(|(_, ts)| ts.clone()).context("a record covers no message")
 }
 
 /// The Slack thread a draft's reply posts into, read from the draft's `target`: the `ts` of the thread parent. A target
@@ -155,7 +189,8 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           .context("an auto_reply_skipped event has no valid place")?;
         let asker = text_field(event, "asker")?.to_string();
         let text = text_field(event, "text")?.to_string();
-        current.insert(key, Current::Skipped { reason, asker, text, place });
+        let covered = covered_field(event)?;
+        current.insert(key, Current::Skipped { reason, asker, text, place, covered });
       }
       event_types::DRAFT_SENT => {
         sent.insert(text_field(event, "draft_id")?.to_string());
@@ -171,7 +206,8 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
   }
   let mut messages = Vec::with_capacity(current.len());
   for (key, record) in current {
-    let handled = seen.contains(&key);
+    let mark_ts = mark_of(record.covered())?;
+    let handled = seen.contains(&MessageKey { channel: key.channel.clone(), ts: mark_ts.clone() });
     let slack_ts = key
       .ts
       .parse::<f64>()
@@ -193,10 +229,11 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           state,
           draft: Some(Draft { draft_id, body, sent: was_sent, thread }),
           handled,
+          mark_ts,
           slack_ts,
         }
       }
-      Current::Skipped { reason, asker, text, place } => {
+      Current::Skipped { reason, asker, text, place, .. } => {
         let state = match reason {
           SkipReason::Sensitive => State::NeedsOperator(NeedsKind::Sensitive),
           SkipReason::External => State::NeedsOperator(NeedsKind::External),
@@ -212,6 +249,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           state,
           draft: None,
           handled,
+          mark_ts,
           slack_ts,
         }
       }
@@ -312,6 +350,34 @@ mod tests {
     assert!(messages[0].handled);
     assert_eq!(messages[0].state, State::NeedsOperator(NeedsKind::NeedsOperator));
     assert!(!messages[0].is_unhandled_needs_you());
+  }
+
+  #[test]
+  fn a_thread_row_is_handled_by_the_mark_of_the_burst_it_lists() {
+    let burst = |draft_id: &str, covered: &str, body: &str| {
+      registered(
+        draft_id,
+        json!({
+          "channel": "D1", "ts": "1000.0", "asker": "Colleague", "text": "a question",
+          "place": "dm", "kind": "answer", "sources": [], "covered": [covered],
+        }),
+        body,
+      )
+    };
+    let first = burst("d1", "1000.5", "[AI auto reply] first");
+    let later = burst("d2", "1000.6", "[AI auto reply] later");
+    let listed = |events: Vec<Value>| derive(&events).unwrap().remove(0);
+
+    let parent_mark = listed(vec![first.clone(), later.clone(), seen("1000.0")]);
+    assert!(!parent_mark.handled, "a mark under the thread parent is no burst's mark");
+
+    let earlier_mark = listed(vec![first.clone(), later.clone(), seen("1000.5")]);
+    assert!(!earlier_mark.handled, "the earlier burst's mark does not mark the listed burst");
+
+    let own_mark = listed(vec![first, later, seen("1000.6")]);
+    assert!(own_mark.handled);
+    assert_eq!(own_mark.key.ts, "1000.0");
+    assert_eq!(own_mark.mark_ts, "1000.6");
   }
 
   #[test]

@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 
 use super::super::ts::SlackTs;
 
-/// A burst's key in the log: its channel, and its record time. A top-level burst's record time is its last message's;
-/// a thread burst's is its thread parent's.
+/// A burst's key in the log: its channel, and the time of its last message. Each burst has its own key, so the bursts of
+/// one thread keep their marks apart. A mark written under the thread parent's time by an earlier build is still read,
+/// and it no longer marks a later burst of that thread.
 pub type Key = (String, SlackTs);
 
 /// One burst's record: the place it was posted in, the messages its decision covered, and what the record holds.
@@ -33,6 +34,11 @@ impl Record {
   pub fn last(&self) -> SlackTs {
     *self.covered.iter().max().expect("a record covers at least one message")
   }
+
+  /// The key of the burst this record decided.
+  pub fn key(&self) -> Key {
+    (self.channel.clone(), self.last())
+  }
 }
 
 #[derive(Clone, Debug)]
@@ -41,9 +47,8 @@ pub enum Outcome {
   Skipped { reason: String },
 }
 
-/// The records of one session, the drafts it sent, the rows it marked seen, and the drafts it marked held. A key may hold
-/// more than one record, since a thread's later burst has its thread's key too: `record` gives the last one of a key, and
-/// `covering` looks at all of them, so an earlier burst keeps its messages covered.
+/// The records of one session, the drafts it sent, the rows it marked seen, and the drafts it marked held. `covering`
+/// finds the record whose decision covers a message, so an earlier burst keeps its messages covered.
 pub struct Log {
   records: Vec<Record>,
   sent: BTreeSet<String>,

@@ -188,7 +188,7 @@ async fn seen(
       "id": uuid::Uuid::new_v4().to_string(),
       ACTOR_FIELD: ACTOR_USER,
       "channel": body.channel,
-      "ts": body.ts,
+      "ts": message.mark_ts,
     });
     if let Err(error) = features.store.persist_and_broadcast(&session_id, event).await {
       return responses::internal_error("RuntimeError", error.to_string());
@@ -466,5 +466,43 @@ mod tests {
       let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
       assert_eq!(answer["detail"], SESSION_NOT_FOUND_DETAIL, "{uri}");
     }
+  }
+
+  #[tokio::test]
+  async fn a_done_mark_on_a_thread_row_is_written_under_the_last_message_its_burst_covered() {
+    instance_zone::install("UTC");
+    let home = TempDir::new().expect("a temporary home");
+    let _home_env = HomeEnv::point_at(home.path());
+    let features = features_at_home(home.path());
+    let pool = build_pool(home.path(), Arc::clone(&features.hooks), false);
+    let session_id = session(&features).await;
+    let registered = json!({
+      "type": event_types::DRAFT_REGISTERED,
+      "draft_id": "d1",
+      "target": {"users": ["U1"]},
+      "body": "[AI auto reply] held",
+      "reply_to": {
+        "channel": "D1", "ts": "1000.0", "asker": "Colleague", "text": "a question",
+        "place": "dm", "kind": "needs_operator", "sources": [], "covered": ["1000.5", "1000.6"],
+      },
+    });
+    features
+      .store
+      .persist_and_broadcast(&session_id, registered)
+      .await
+      .expect("the draft is logged");
+    let request = Request::builder()
+      .method(Method::POST)
+      .uri(paths::seen_link(&session_id))
+      .header(http::header::CONTENT_TYPE, "application/json")
+      .body(Body::from(json!({"channel": "D1", "ts": "1000.0"}).to_string()))
+      .expect("the request builds");
+    let response = routes(&features, &pool).oneshot(request).await.expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let events = session_events(&features.store, &session_id).expect("the log reads");
+    let marks: Vec<&Value> =
+      events.iter().filter(|event| event["type"] == event_types::AUTO_REPLY_SEEN).collect();
+    assert_eq!(marks.len(), 1, "the Done click writes one mark");
+    assert_eq!(marks[0]["ts"], "1000.6", "the mark names the burst's last covered message");
   }
 }

@@ -30,13 +30,15 @@ pub(crate) struct DraftReading {
 }
 
 /// Registers a draft card after its cold read. `platform` names the draft platform, and `target` and `body` are the
-/// validated target and the body. A held body prints its findings and exits 3 without registering.
+/// validated target and the body. `answers` names the message an auto-reply body answers. A held body prints its
+/// findings and exits 3 without registering.
 pub fn register_draft(
   lazy_host: &LazyHost,
   platform: &str,
   target: Value,
   body: String,
   replaces: Option<&str>,
+  answers: Option<&str>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
   let read_needed = read_needed(&session_id, &body)?;
@@ -47,7 +49,7 @@ pub fn register_draft(
     }
     return Err(CliExit::contract(json!({"error": HELD_MESSAGE}), HELD_EXIT_CODE));
   }
-  draft_register::register(platform, target, body, replaces)
+  draft_register::register(platform, target, body, replaces, answers)
 }
 
 /// Whether the server's rounds read this submission: `unread` in the readback of the draft-unread route.

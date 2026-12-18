@@ -179,18 +179,19 @@ pub const DRAFT_REGISTERED: &str = "draft_registered";
 /// A send went out, by the operator's click or by an agent's `[AI auto reply]` send. Only the operator's send wakes the
 /// session that registered the draft.
 pub const DRAFT_SENT: &str = "draft_sent";
-/// A send failed. `outcome` reads `rejected` or `unknown`, and the server never retries it.
+/// A send failed. `outcome` reads `rejected` or `unknown`. The auto-reply handler sends again a draft that it registered
+/// and that is still unsent, within its send window; no other path sends a failed draft again by itself.
 pub const DRAFT_FAILED: &str = "draft_failed";
 /// A Slack message to the operator got no AI reply draft. `reason` reads `sensitive`, `external`, `no_reply` or
 /// `undecided` (no decision could be written within an hour). The event sits in the cron-bound session's log, and its
-/// `ts` names the last message of the burst.
+/// `ts` names the thread parent of a burst that ends in a thread, else the burst's last message.
 pub const AUTO_REPLY_SKIPPED: &str = "auto_reply_skipped";
-/// The operator marked a Slack message to the operator as done on the auto-reply list. Its key is the `channel` and
-/// `ts` of the asking message.
+/// The operator marked a Slack message to the operator as done on the auto-reply list. Its key is the `channel` and the
+/// `ts` of the burst's last message, so each burst has its own mark.
 pub const AUTO_REPLY_SEEN: &str = "auto_reply_seen";
 /// The handler found a draft that Slack can no longer send: its message is gone or changed, or the operator answered
 /// its burst. No run reads Slack for that draft again. The page does not show it, so the open draft keeps its label.
-/// Its key is the `channel` and `ts` of the draft's record.
+/// Its key is the `channel` and the `ts` of the draft's burst's last message.
 pub const AUTO_REPLY_HELD: &str = "auto_reply_held";
 pub const RUNNING_CHANGED: &str = "running_changed";
 pub const UNREAD_CHANGED: &str = "unread_changed";

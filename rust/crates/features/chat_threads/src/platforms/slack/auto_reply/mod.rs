@@ -30,6 +30,8 @@ pub mod sources;
 pub mod ts;
 
 #[cfg(test)]
+mod answer_check_tests;
+#[cfg(test)]
 mod job_fake;
 #[cfg(test)]
 mod tests;

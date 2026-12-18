@@ -101,6 +101,44 @@ pub trait DraftPlatform: Send + Sync {
     target: &'a Value,
     body: &'a str,
   ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>>;
+
+  /// The check an agent's send of a body with the auto-reply prefix passes before the send. `answers` is the message the
+  /// caller says the body answers; `None` when the caller names none. An `Err` refuses the send and names what is
+  /// missing. A platform that the check does not apply to keeps this default and sends as today.
+  fn check_answer<'a>(
+    &'a self,
+    _target: &'a Value,
+    _answers: Option<&'a str>,
+  ) -> BoxFuture<'a, Result<AnswerVerdict, String>> {
+    Box::pin(async { Ok(AnswerVerdict::Send) })
+  }
+}
+
+/// One operator post that holds a send: when it was posted, its link and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorPost {
+  /// The post's time, in RFC 3339.
+  pub at: String,
+  /// The platform's link to the post.
+  pub url: String,
+  pub text: String,
+}
+
+/// A send that stays for the operator's click: the reason, and the operator posts that hold it. `posts` is empty when
+/// the program's automatic check holds the draft, because that check reports only its reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+  pub reason: String,
+  pub posts: Vec<OperatorPost>,
+}
+
+/// The platform's decision on an agent's send that [`DraftPlatform::check_answer`] checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerVerdict {
+  /// The send goes out now.
+  Send,
+  /// The draft stays registered for the operator's click.
+  Held(Held),
 }
 
 /// The constructor of one platform's [`DraftPlatform`] from the live [`DraftContext`].
@@ -133,8 +171,8 @@ pub struct NewDraft {
 /// Who asks for a send, and so what the send path checks before the platform send.
 pub enum Origin<'a> {
   /// An operator or an agent asks through the send route. An agent may send only a body that starts with the shared
-  /// auto-reply prefix.
-  Caller(&'a CallerIdentity),
+  /// auto-reply prefix, and the platform's [`DraftPlatform::check_answer`] decides that send with `answers`.
+  Caller { caller: &'a CallerIdentity, answers: Option<&'a str> },
   /// The program starts the send of a draft that has a `reply_to`. The check decides whether the draft goes out.
   Automatic(&'a dyn AutomaticSendCheck),
 }
@@ -164,6 +202,6 @@ pub enum Verdict {
 pub enum SendOutcome {
   /// `draft_sent` is logged for the draft: it went out now, or the platform already held it.
   Sent(DraftSent),
-  /// The automatic check held the draft. Nothing was posted and nothing was logged.
-  Held(String),
+  /// A check held the draft. Nothing was posted and nothing was logged.
+  Held(Held),
 }

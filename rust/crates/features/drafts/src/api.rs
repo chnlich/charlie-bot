@@ -29,7 +29,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::DraftError;
 use crate::log;
-use charliebot_services::draft::{NewDraft, Origin, SendOutcome};
+use charliebot_services::draft::{Held, NewDraft, Origin, SendOutcome};
 
 use crate::registration::register_draft;
 use crate::send::send_draft;
@@ -110,13 +110,20 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   }
 }
 
+/// The body of a send. An operator's click carries none. An agent's send of an auto-reply names the message it answers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendBody {
+  answers: Option<String>,
+}
+
 async fn send(
   State(features): State<Arc<FeatureContext>>,
   State(dispatch): State<Arc<Dispatcher>>,
   Path((session_id, draft_id)): Path<(String, String)>,
   request: Request<Body>,
 ) -> Response {
-  let (parts, _stream) = request.into_parts();
+  let (parts, stream) = request.into_parts();
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => return error_response(DraftError::SessionMissing),
@@ -126,15 +133,38 @@ async fn send(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  match send_draft(&features, &dispatch, &session_id, &draft_id, Origin::Caller(&caller)).await {
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
+    Err(response) => return *response,
+  };
+  let answers = match json {
+    None => None,
+    Some(value) => match ValidatedJson::<SendBody>::from_json(Some(value)) {
+      Ok(ValidatedJson(body)) => body.answers,
+      Err(response) => return *response,
+    },
+  };
+  let origin = Origin::Caller { caller: &caller, answers: answers.as_deref() };
+  match send_draft(&features, &dispatch, &session_id, &draft_id, origin).await {
     Ok(SendOutcome::Sent(sent)) => {
       responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url}))
     }
-    Ok(SendOutcome::Held(reason)) => {
-      error_response(DraftError::Internal(format!("a caller's send was held: {reason}")))
-    }
+    Ok(SendOutcome::Held(held)) => held_response(held),
     Err(error) => error_response(error),
   }
+}
+
+/// The 200 answer to an agent's send that stays for the operator: the reason and the operator posts that hold it.
+fn held_response(held: Held) -> Response {
+  let posts: Vec<Value> = held
+    .posts
+    .into_iter()
+    .map(|post| json!({"at": post.at, "url": post.url, "text": post.text}))
+    .collect();
+  responses::json(
+    StatusCode::OK,
+    &json!({"outcome": "held", "reason": held.reason, "posts": posts}),
+  )
 }
 
 /// The HTTP response of a draft error.
@@ -619,6 +649,59 @@ mod tests {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(platform.calls().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_held_agent_send_answers_200_with_its_posts_and_a_click_sends_it_once() {
+    let held = charliebot_services::draft::Held {
+      reason: "synthetic hold reason".to_string(),
+      posts: vec![charliebot_services::draft::OperatorPost {
+        at: "2026-12-12T10:00:00Z".to_string(),
+        url: "https://chat.example/archives/C1/p2".to_string(),
+        text: "I will look into it".to_string(),
+      }],
+    };
+    let platform = SyntheticPlatform::holding(held);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "draft-agent-held").await;
+    let authorization = agent_authorization(&features, &session, "run-agent").await;
+    let body = format!("{AI_AUTO_REPLY_PREFIX} Hello");
+    let draft_id = registered_draft(&tasks, &session, &body).await;
+    let agent_send = HttpRequest::builder()
+      .method("POST")
+      .uri(format!("/api/sessions/{session}/drafts/{draft_id}/send"))
+      .header(header::AUTHORIZATION, authorization.as_str())
+      .header(header::CONTENT_TYPE, "application/json")
+      .body(Body::from(json!({"answers": "1700000000.000100"}).to_string()))
+      .unwrap();
+
+    let (status, value) = answer(service(&tasks).oneshot(agent_send).await.unwrap()).await;
+
+    assert_eq!(status, StatusCode::OK, "a held send answers 200 and the card stays");
+    assert_eq!(
+      value,
+      json!({
+        "outcome": "held",
+        "reason": "synthetic hold reason",
+        "posts": [{
+          "at": "2026-12-12T10:00:00Z",
+          "url": "https://chat.example/archives/C1/p2",
+          "text": "I will look into it",
+        }],
+      })
+    );
+    assert_eq!(platform.answer_checks(), vec![Some("1700000000.000100".to_string())]);
+    assert!(platform.calls().is_empty(), "a held draft is not posted");
+    assert!(
+      events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT),
+      "a held draft records no draft_sent"
+    );
+
+    let (status, value) =
+      answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["url"], "https://chat.example/archives/C1/p1");
+    assert_eq!(platform.calls().len(), 1, "the operator's click sends the held draft once");
   }
 
   #[tokio::test]

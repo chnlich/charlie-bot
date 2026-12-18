@@ -617,7 +617,7 @@ async fn serve(router: Router) -> String {
   format!("http://{address}")
 }
 
-async fn serve_slack(world: &Arc<SlackWorld>) -> String {
+pub(super) async fn serve_slack(world: &Arc<SlackWorld>) -> String {
   serve(Router::new().fallback(slack_method).with_state(Arc::clone(world))).await
 }
 

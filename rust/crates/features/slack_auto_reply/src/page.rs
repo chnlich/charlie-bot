@@ -151,6 +151,7 @@ mod tests {
       state,
       draft: None,
       handled,
+      mark_ts: ts.to_string(),
       slack_ts: ts.parse().expect("fixture ts is a number"),
     }
   }

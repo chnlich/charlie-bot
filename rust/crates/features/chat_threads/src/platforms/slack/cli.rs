@@ -9,8 +9,9 @@
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
 //! `draft` registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. A
-//! body starting with `[AI auto reply]` is sent after registration; other bodies wait for the operator's click. The
-//! server sends the body from the operator's own account.
+//! body starting with `[AI auto reply]` names the message it answers with `--answers` and is sent after registration,
+//! unless the operator has posted in that conversation since that message; then the card waits for the operator's
+//! click. Other bodies wait for the click. The server sends the body from the operator's own account.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ use crate::platforms::slack::api::{ACK_PATH, PICTURES, REPLY_PATH, THREAD};
 use crate::platforms::slack::auto_reply::cli::{AutoReplyCommand, auto_reply};
 use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
 use crate::platforms::slack::download;
+use crate::platforms::slack::draft_answers::answers_of;
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::slack_client::USER;
 use crate::platforms::slack::token::{self, TokenKind};
@@ -62,7 +64,7 @@ enum SlackCommand {
   Request(RequestCommand),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
-  /// Register a message in the operator's name; `[AI auto reply]` sends without a click
+  /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers`
   Draft(DraftArgs),
   /// The auto-reply's read-only verbs, such as `backfill`, which records its decisions for past messages
   AutoReply(AutoReplyCommand),
@@ -135,6 +137,10 @@ struct DraftArgs {
   /// Draft id this one replaces, whose card loses its button
   #[arg(long, value_name = "DRAFT_ID")]
   replaces: Option<String>,
+  /// The Slack ts of the earliest message that this text answers. Required when the body
+  /// starts with `[AI auto reply]`
+  #[arg(long, value_name = "TS")]
+  answers: Option<String>,
 }
 
 /// The Slack CLI entry point, which parses the arguments and runs one verb. Parser errors print and exit on their own
@@ -158,7 +164,15 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// target registers nothing. The body's cold read runs before the card registers.
 fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
-  cold_read_draft_card::register_draft(host, "slack", target, body, args.replaces.as_deref())
+  let answers = answers_of(args.answers.as_deref(), &body)?;
+  cold_read_draft_card::register_draft(
+    host,
+    "slack",
+    target,
+    body,
+    args.replaces.as_deref(),
+    answers.as_deref(),
+  )
 }
 
 /// The validated target and the body, with no network call.
@@ -835,6 +849,7 @@ mod tests {
       users: users.map(|users| users.iter().map(|user| user.to_string()).collect()),
       file: file.to_string(),
       replaces: None,
+      answers: None,
     }
   }
 

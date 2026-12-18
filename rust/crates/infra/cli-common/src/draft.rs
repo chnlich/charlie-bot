@@ -26,17 +26,21 @@ pub const REPLY_TO: &str = "reply_to";
 
 /// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///
+/// `answers` names the message that the body answers, and the send carries it. The server holds the send for the
+/// operator's click when the operator has posted there since that message.
+///
 /// The caller validates the target and reads the body first: a failed validation never reaches this call, so an
-/// unparseable target registers nothing. A sent draft prints one readback with its card and message links.
+/// unparseable target registers nothing. A sent or held draft prints one readback with its card and message links.
 pub fn register(
   platform: &str,
   target: Value,
   body: String,
   replaces: Option<&str>,
+  answers: Option<&str>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
   let readback =
-    register_draft(&session_id, platform, target, body, replaces, |endpoint, payload| {
+    register_draft(&session_id, platform, target, body, replaces, answers, |endpoint, payload| {
       client::post(endpoint, payload, None, &[])
     })?;
   print!("{}", json_out::render(&readback, None));
@@ -49,6 +53,7 @@ fn register_draft(
   target: Value,
   body: String,
   replaces: Option<&str>,
+  answers: Option<&str>,
   mut post: impl FnMut(&str, Value) -> Result<Value, CliExit>,
 ) -> Result<Value, CliExit> {
   let auto_send = body.starts_with(AI_AUTO_REPLY_PREFIX);
@@ -67,7 +72,11 @@ fn register_draft(
   let draft_id = registered["draft_id"].as_str().expect("draft registration returns a draft_id");
   let card = registered["card"].as_str().expect("draft registration returns a card link");
   let send_path = route::fill(SEND_PATH, &[session_id, draft_id]);
-  let sent = match post(&send_path, json!({})) {
+  let send_body = match answers {
+    Some(answers) => json!({"answers": answers}),
+    None => json!({}),
+  };
+  let sent = match post(&send_path, send_body) {
     Ok(sent) => sent,
     Err(mut error) => {
       let failure = error.body.as_object_mut().expect("CLI failures carry an object body");
@@ -79,6 +88,17 @@ fn register_draft(
       return Err(error);
     }
   };
+  if sent["outcome"] == "held" {
+    let reason = sent["reason"].as_str().expect("a held send response returns a reason");
+    return Ok(json!({
+      "draft_id": draft_id,
+      "card": card,
+      "outcome": "held",
+      "sent": false,
+      "reason": reason,
+      "posts": sent["posts"],
+    }));
+  }
   let sender = sent["sender"].as_str().expect("draft send response returns a sender");
   let url = sent["url"].as_str().expect("draft send response returns a message link");
   Ok(json!({
@@ -111,6 +131,7 @@ mod tests {
       json!({"channel": "C1"}),
       body.clone(),
       None,
+      Some("1700000000.000100"),
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {
@@ -125,7 +146,7 @@ mod tests {
     assert_eq!(requests[0].0, REGISTER_PATH);
     assert_eq!(requests[0].1["body"], body);
     assert_eq!(requests[1].0, "/api/sessions/session-1/drafts/draft-1/send");
-    assert_eq!(requests[1].1, json!({}));
+    assert_eq!(requests[1].1, json!({"answers": "1700000000.000100"}));
     assert_eq!(
       readback,
       json!({
@@ -147,6 +168,7 @@ mod tests {
       "slack",
       json!({"channel": "C1"}),
       "Hello".to_string(),
+      None,
       None,
       |path, payload| {
         requests.push((path.to_string(), payload));
@@ -170,6 +192,7 @@ mod tests {
       json!({"channel": "C1"}),
       format!("{AI_AUTO_REPLY_PREFIX} Hello"),
       None,
+      Some("1700000000.000100"),
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {
@@ -189,5 +212,47 @@ mod tests {
     assert_eq!(error.body["draft_id"], "draft-1");
     assert_eq!(error.body["card"], "/?session=session-1#draft-draft-1");
     assert_eq!(error.body["effect"], "unknown");
+  }
+
+  #[test]
+  fn a_held_send_reads_back_as_not_sent_with_the_posts_that_hold_it() {
+    let posts = json!([{"at": "2026-12-12T09:00:00Z", "url": "https://chat.example/p1", "text": "I will look"}]);
+    let mut requests = Vec::new();
+
+    let readback = register_draft(
+      "session-1",
+      "slack",
+      json!({"channel": "C1"}),
+      format!("{AI_AUTO_REPLY_PREFIX} Hello"),
+      None,
+      Some("1700000000.000100"),
+      |path, payload| {
+        requests.push((path.to_string(), payload));
+        match path {
+          REGISTER_PATH => Ok(registered()),
+          _ => {
+            Ok(json!({"outcome": "held", "reason": "the operator posted", "posts": posts.clone()}))
+          }
+        }
+      },
+    )
+    .expect("a held draft is registered, so the command succeeds");
+
+    assert_eq!(requests.len(), 2, "the held send is still asked of the server");
+    assert_eq!(
+      requests[1].1["answers"], "1700000000.000100",
+      "the send names the answered message"
+    );
+    assert_eq!(
+      readback,
+      json!({
+        "draft_id": "draft-1",
+        "card": "/?session=session-1#draft-draft-1",
+        "outcome": "held",
+        "sent": false,
+        "reason": "the operator posted",
+        "posts": posts,
+      })
+    );
   }
 }

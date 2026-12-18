@@ -11,8 +11,8 @@ use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
 };
 use charliebot_services::draft::{
-  DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
-  DraftSent,
+  AnswerVerdict, DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory,
+  DraftSendFailure, DraftSent, Held,
 };
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::build_handles;
@@ -67,19 +67,32 @@ pub struct Call {
 }
 
 /// A platform that records every send and answers the scripted replies in order. An unscripted send succeeds.
+/// Its agent-send check gives the held verdict when one is set, and sends otherwise.
 #[derive(Default)]
 pub struct SyntheticPlatform {
   calls: Mutex<Vec<Call>>,
   replies: Mutex<VecDeque<Reply>>,
+  answer: Mutex<Option<Held>>,
+  answer_checks: Mutex<Vec<Option<String>>>,
 }
 
 impl SyntheticPlatform {
   pub fn scripted(replies: Vec<Reply>) -> Arc<Self> {
-    Arc::new(Self { calls: Mutex::new(Vec::new()), replies: Mutex::new(replies.into()) })
+    Arc::new(Self { replies: Mutex::new(replies.into()), ..Self::default() })
+  }
+
+  /// A platform whose agent-send check holds every send with `held`.
+  pub fn holding(held: Held) -> Arc<Self> {
+    Arc::new(Self { answer: Mutex::new(Some(held)), ..Self::default() })
   }
 
   pub fn calls(&self) -> Vec<Call> {
     self.calls.lock().expect("the call log mutex is not poisoned").clone()
+  }
+
+  /// The `answers` that each agent-send check received, in order.
+  pub fn answer_checks(&self) -> Vec<Option<String>> {
+    self.answer_checks.lock().expect("the check log mutex is not poisoned").clone()
   }
 
   fn next_reply(&self) -> Reply {
@@ -106,6 +119,25 @@ impl DraftPlatform for SyntheticPlatform {
 
   fn target_label(&self, target: &Value) -> String {
     format!("Channel {}", target.get("channel").and_then(Value::as_str).unwrap_or_default())
+  }
+
+  fn check_answer<'a>(
+    &'a self,
+    _target: &'a Value,
+    answers: Option<&'a str>,
+  ) -> BoxFuture<'a, Result<AnswerVerdict, String>> {
+    Box::pin(async move {
+      self
+        .answer_checks
+        .lock()
+        .expect("the check log mutex is not poisoned")
+        .push(answers.map(str::to_string));
+      let verdict = match self.answer.lock().expect("the answer mutex is not poisoned").clone() {
+        Some(held) => AnswerVerdict::Held(held),
+        None => AnswerVerdict::Send,
+      };
+      Ok(verdict)
+    })
   }
 
   fn send<'a>(

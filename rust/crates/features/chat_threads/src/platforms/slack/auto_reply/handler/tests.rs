@@ -21,6 +21,7 @@ use charliebot_core::event_types::{
 use charliebot_core::reply_to::Place as ReplyPlace;
 use charliebot_services::test_home::features_over;
 use charliebot_services::{FeatureContext, Late, RuntimeHooks};
+use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{ChatEvent, CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -1522,6 +1523,84 @@ async fn a_second_thread_question_after_a_decided_burst_gets_its_own_decision() 
     0,
     "a run with nothing new reads no conversation"
   );
+}
+
+/// Burst 1 in a thread is answered by the operator before it is decided, so its row is seen. Burst 2 comes later in the
+/// same thread, and its first automatic send fails. The next run sends burst 2's draft; burst 1 stays seen.
+#[tokio::test]
+async fn a_later_thread_burst_whose_first_send_failed_is_sent_by_the_next_run() {
+  let conversation = place(Place::Open, PUBLIC_CHANNEL, Some("test-room"));
+  let root = ts_ago(4000);
+  let first = format!("<@{OPERATOR}> what are the release notes?");
+  let second = format!("<@{OPERATOR}> and when do they ship?");
+  let mut slack = Slack::with_asks(Vec::new());
+  slack.world.get_mut().expect("the world is not poisoned").messages.push(message(
+    PUBLIC_CHANNEL,
+    &root,
+    OTHER_PERSON,
+    "a thread about the release",
+  ));
+  slack.add_ask((
+    thread_reply(PUBLIC_CHANNEL, &ts_ago(1800), &root, COLLEAGUE, &first),
+    search_reply(&conversation, &ts_ago(1800), &root, COLLEAGUE, &first),
+  ));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.slack.world.lock().expect("the world is not poisoned").messages.push(thread_reply(
+    PUBLIC_CHANNEL,
+    &ts_ago(1500),
+    &root,
+    OPERATOR,
+    "I will look into it",
+  ));
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0, "the operator answered the first burst");
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the first burst's row is marked seen");
+
+  harness.slack.add_ask((
+    thread_reply(PUBLIC_CHANNEL, &ts_ago(900), &root, COLLEAGUE, &second),
+    search_reply(&conversation, &ts_ago(900), &root, COLLEAGUE, &second),
+  ));
+  harness.slack.fail_reads_after_register.store(true, Ordering::SeqCst);
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the second burst is decided");
+  assert_eq!(harness.count(DRAFT_SENT), 0, "its first send fails, so the draft stays unsent");
+
+  harness.slack.fail_conversation_reads.store(false, Ordering::SeqCst);
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_SENT), 1, "the next run sends the second burst's draft");
+  assert_eq!(harness.posted().len(), 1);
+  let first_burst: SlackTs = ts_ago(1800).parse().expect("the ts parses");
+  assert!(harness.log().is_seen(&(PUBLIC_CHANNEL.to_string(), first_burst)), "burst 1 stays seen");
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_SENT), 1, "a sent draft is not sent again");
+}
+
+/// A mark that an earlier build wrote under the thread parent's time is still read.
+#[tokio::test]
+async fn a_mark_an_earlier_build_wrote_under_the_thread_parent_is_still_read() {
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(Vec::new())).await;
+  let root = ts_ago(4000);
+  for kind in [AUTO_REPLY_SEEN, AUTO_REPLY_HELD] {
+    harness
+      .features
+      .store
+      .persist_and_broadcast(
+        &harness.slack.session,
+        json!({
+          "type": kind,
+          "id": uuid::Uuid::new_v4().to_string(),
+          ACTOR_FIELD: ACTOR_SYSTEM,
+          "channel": PUBLIC_CHANNEL,
+          "ts": root,
+        }),
+      )
+      .await
+      .expect("the legacy mark writes");
+  }
+  let key = (PUBLIC_CHANNEL.to_string(), root.parse::<SlackTs>().expect("the ts parses"));
+  let log = harness.log();
+  assert!(log.is_seen(&key), "the earlier build's seen mark is read");
+  assert!(log.is_held(&key), "the earlier build's held mark is read");
 }
 
 #[tokio::test]

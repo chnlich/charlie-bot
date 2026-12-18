@@ -9,14 +9,21 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_core::credentials::Credentials;
+use charliebot_core::hot_reload::HotReload;
 use charliebot_services::draft::{
-  DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
+  AnswerVerdict, DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
+  Held,
 };
 use futures_util::future::BoxFuture;
 use http::header;
 use reqwest::Client;
 use serde_json::{Value, json};
 
+use crate::platforms::slack::answer_check;
+use crate::platforms::slack::auto_reply::message::message_url;
+use crate::platforms::slack::auto_reply::reader::SlackReader;
+use crate::platforms::slack::auto_reply::ts::SlackTs;
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::slack_client::{
   API_BASE, AUTH_TEST, CHANNEL, CHAT_POST_MESSAGE, CONVERSATIONS_OPEN, TEXT, THREAD_TS, USERS,
@@ -70,12 +77,16 @@ impl SlackDraftSender {
       .and_then(Value::as_str)
       .filter(|ts| !ts.is_empty())
       .ok_or_else(|| DraftSendFailure::rejected(format!("{CHAT_POST_MESSAGE}: no ts")))?;
-    let url = format!("https://slack.com/archives/{channel}/p{}", ts.replace('.', ""));
-    Ok(DraftSent { sender, url })
+    Ok(DraftSent { sender, url: message_url(&channel, ts) })
+  }
+
+  /// The reader of the conversations this sender posts to, under the same user token.
+  pub(crate) fn reader(&self) -> anyhow::Result<SlackReader> {
+    SlackReader::new(self.api_base.clone(), self.token.clone())
   }
 
   /// The channel a post goes to: the named channel, or the one `conversations.open` resolves for the users.
-  async fn channel(&self, target: &Value) -> Result<String, DraftSendFailure> {
+  pub(crate) async fn channel(&self, target: &Value) -> Result<String, DraftSendFailure> {
     if let Some(channel) = target.get("channel").and_then(Value::as_str) {
       if channel.is_empty() {
         return Err(DraftSendFailure::rejected("the Slack target names no channel"));
@@ -134,6 +145,32 @@ impl SlackDraftSender {
 /// The Slack entry in the registry's draft platforms.
 pub struct SlackDraftPlatform {
   sender: SlackDraftSender,
+  api_base: String,
+  credentials: Arc<HotReload<Credentials>>,
+}
+
+impl SlackDraftPlatform {
+  /// The verdict on a reply to `answered`. A read that fails propagates to the caller, which holds the draft.
+  async fn answer_verdict(
+    &self,
+    target: &Value,
+    thread: Option<SlackTs>,
+    answered: SlackTs,
+  ) -> anyhow::Result<AnswerVerdict> {
+    let reader = self.sender.reader()?;
+    let bot_user = self.bot_user().await?;
+    let channel =
+      self.sender.channel(target).await.map_err(|failure| anyhow::anyhow!(failure.detail))?;
+    answer_check::check(&reader, &bot_user, &channel, thread, answered).await
+  }
+
+  /// The CharlieBot bot's user id: the identity its bot token authenticates as.
+  async fn bot_user(&self) -> anyhow::Result<String> {
+    let credentials = self.credentials.get()?;
+    let token =
+      crate::platforms::slack::config::require_credential(&credentials, TokenKind::Bot.key())?;
+    Ok(SlackReader::new(self.api_base.clone(), token)?.operator().await?.user_id)
+  }
 }
 
 impl DraftPlatform for SlackDraftPlatform {
@@ -156,6 +193,38 @@ impl DraftPlatform for SlackDraftPlatform {
   ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
     Box::pin(async move { self.sender.send(target, body).await })
   }
+
+  /// The operator's posts since the answered message, read with the user token. The answered message is named by its
+  /// timestamp, and a thread reply names its thread in the target. A read that fails holds the draft with its reason.
+  fn check_answer<'a>(
+    &'a self,
+    target: &'a Value,
+    answers: Option<&'a str>,
+  ) -> BoxFuture<'a, Result<AnswerVerdict, String>> {
+    Box::pin(async move {
+      let Some(answers) = answers else {
+        return Err(
+          "a Slack body that starts with [AI auto reply] names the message it answers: send its \
+           timestamp as answers"
+            .to_string(),
+        );
+      };
+      let answered: SlackTs = answers.parse().map_err(|error| format!("answers: {error:#}"))?;
+      let thread = match target.get("thread").and_then(Value::as_str) {
+        Some(thread) => Some(
+          thread.parse::<SlackTs>().map_err(|error| format!("the target's thread: {error:#}"))?,
+        ),
+        None => None,
+      };
+      match self.answer_verdict(target, thread, answered).await {
+        Ok(verdict) => Ok(verdict),
+        Err(error) => Ok(AnswerVerdict::Held(Held {
+          reason: format!("Slack could not be read, so the draft was not sent: {error:#}"),
+          posts: Vec::new(),
+        })),
+      }
+    })
+  }
 }
 
 /// The factory the Slack package registers under the platform name `slack`.
@@ -167,7 +236,11 @@ pub fn platform_factory() -> DraftPlatformFactory {
 pub(crate) fn platform_factory_over(api_base: String) -> DraftPlatformFactory {
   Arc::new(move |context: &DraftContext| {
     let sender = SlackDraftSender::from_context(context, &api_base)?;
-    Ok(Arc::new(SlackDraftPlatform { sender }) as Arc<dyn DraftPlatform>)
+    Ok(Arc::new(SlackDraftPlatform {
+      sender,
+      api_base: api_base.clone(),
+      credentials: Arc::clone(&context.credentials),
+    }) as Arc<dyn DraftPlatform>)
   })
 }
 
@@ -175,10 +248,12 @@ pub(crate) fn platform_factory_over(api_base: String) -> DraftPlatformFactory {
 mod tests {
   use std::io::{Read, Write};
   use std::net::{TcpListener, TcpStream};
+  use std::path::PathBuf;
   use std::sync::{Arc, Mutex};
   use std::thread;
   use std::time::Duration;
 
+  use charliebot_core::config::ConfigError;
   use charliebot_services::draft::DraftFailureOutcome;
 
   use super::*;
@@ -413,8 +488,8 @@ mod tests {
     holder.join().unwrap();
   }
 
-  #[test]
-  fn the_registered_platform_validates_and_labels_the_same_target() {
+  /// The platform of the registry, whose credentials cannot be read: a check that needs them fails with that reason.
+  fn platform_without_credentials() -> SlackDraftPlatform {
     charliebot_cli_common::http::ensure_crypto_provider();
     let sender = SlackDraftSender::with_client(
       reqwest::Client::new(),
@@ -422,12 +497,53 @@ mod tests {
       "synthetic-user-token".to_string(),
       REQUEST_TIMEOUT,
     );
-    let platform = SlackDraftPlatform { sender };
+    let credentials = Arc::new(HotReload::new(
+      PathBuf::from("credentials.yaml"),
+      "credentials_reload_failed",
+      Box::new(|| Err(ConfigError("this test reads no credentials".to_string()))),
+    ));
+    SlackDraftPlatform { sender, api_base: API_BASE.to_string(), credentials }
+  }
+
+  #[test]
+  fn the_registered_platform_validates_and_labels_the_same_target() {
+    let platform = platform_without_credentials();
     assert_eq!(platform.name(), "slack");
     assert_eq!(
       platform.validate_target(&json!({"channel": "C1"})).unwrap(),
       json!({"channel": "C1", "thread": null})
     );
     assert_eq!(platform.target_label(&json!({"users": ["U1"]})), "Slack DM with U1");
+  }
+
+  #[tokio::test]
+  async fn an_auto_reply_check_without_the_answered_message_is_refused() {
+    let platform = platform_without_credentials();
+    let target = json!({"channel": "C1"});
+    let outcome = platform.check_answer(&target, None).await;
+    assert!(outcome.is_err(), "the check needs the answered message: {outcome:?}");
+  }
+
+  #[tokio::test]
+  async fn an_answered_message_that_is_not_a_slack_timestamp_is_refused() {
+    let platform = platform_without_credentials();
+    let target = json!({"channel": "C1"});
+    let outcome = platform.check_answer(&target, Some("yesterday")).await;
+    assert!(outcome.is_err(), "the answered message must be a Slack ts: {outcome:?}");
+  }
+
+  #[tokio::test]
+  async fn a_check_that_cannot_read_slack_holds_the_draft_and_says_why() {
+    let platform = platform_without_credentials();
+    let target = json!({"channel": "C1"});
+    let verdict = platform
+      .check_answer(&target, Some("1765450000.000100"))
+      .await
+      .expect("an unreadable Slack is a hold, not a refusal");
+    let AnswerVerdict::Held(held) = verdict else {
+      panic!("an unreadable Slack sends nothing: {verdict:?}");
+    };
+    assert!(held.posts.is_empty());
+    assert!(held.reason.contains("this test reads no credentials"), "{}", held.reason);
   }
 }

@@ -20,9 +20,8 @@ pub async fn run(run: &Run<'_>) -> Result<Vec<String>> {
   let open: Vec<&Record> = log
     .records()
     .filter(|record| {
-      let key: Key = (record.channel.clone(), record.ts);
       is_open(&log, record)
-        && !log.is_seen(&key)
+        && !log.is_seen(&record.key())
         && run.now.secs_since(record.ts) <= SEEN_WITHIN_SECS
     })
     .collect();
@@ -35,7 +34,7 @@ pub async fn run(run: &Run<'_>) -> Result<Vec<String>> {
     if !may_be_answered(posts, record)? {
       continue;
     }
-    let key: Key = (record.channel.clone(), record.ts);
+    let key: Key = record.key();
     let Some(_claim) = guard::claim(run.session, &key.0, key.1) else {
       continue;
     };
@@ -44,7 +43,7 @@ pub async fn run(run: &Run<'_>) -> Result<Vec<String>> {
       continue;
     }
     log::write_seen(run.features, run.session, &key).await?;
-    news.push(format!("{} {}: seen", key.0, key.1));
+    news.push(format!("{} {}: seen", record.channel, record.ts));
   }
   Ok(news)
 }

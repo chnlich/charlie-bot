@@ -32,7 +32,7 @@ pub(crate) fn sent(draft_id: &str) -> Value {
 pub(crate) fn skipped(ts: &str, reason: &str) -> Value {
   json!({
     "type": event_types::AUTO_REPLY_SKIPPED, "channel": "D1", "ts": ts, "asker": "Colleague",
-    "text": "a question", "place": "dm", "reason": reason,
+    "text": "a question", "place": "dm", "reason": reason, "covered": [ts],
   })
 }
 

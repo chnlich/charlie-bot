@@ -12,7 +12,7 @@ use charliebot_core::event_types;
 use charliebot_core::reply_to::ReplyTo;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::{
-  DraftContext, DraftPlatform, DraftSent, Origin, SendOutcome, Verdict,
+  AnswerVerdict, DraftContext, DraftPlatform, DraftSent, Held, Origin, SendOutcome, Verdict,
 };
 use charliebot_store::StoreError;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
@@ -53,14 +53,22 @@ pub async fn send_draft(
       return Err(DraftError::Replaced(format!("draft {draft_id} was replaced by a later draft")));
     }
   };
+  let platform = platform(features, &draft.platform)?;
   let (verdict, wake) = match origin {
-    Origin::Caller(caller) => {
-      if !caller.is_operator() && !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
-        return Err(DraftError::NotPermitted(format!(
-          "an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}"
-        )));
+    Origin::Caller { caller, answers } => {
+      if caller.is_operator() {
+        (Verdict::Send, true)
+      } else {
+        if !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
+          return Err(DraftError::NotPermitted(format!(
+            "an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}"
+          )));
+        }
+        match platform.check_answer(&draft.target, answers).await.map_err(DraftError::Invalid)? {
+          AnswerVerdict::Send => (Verdict::Send, false),
+          AnswerVerdict::Held(held) => return Ok(SendOutcome::Held(held)),
+        }
       }
-      (Verdict::Send, caller.is_operator())
     }
     Origin::Automatic(check) => {
       let reply_to = automatic_reply_to(&draft)?;
@@ -69,29 +77,28 @@ pub async fn send_draft(
     }
   };
   let sent = match verdict {
-    Verdict::Hold(reason) => return Ok(SendOutcome::Held(reason)),
-    Verdict::AlreadyPosted(sent) => sent,
-    Verdict::Send => {
-      let platform = platform(features, &draft.platform)?;
-      match platform.send(&draft.target, &draft.body).await {
-        Ok(sent) => sent,
-        Err(failure) => {
-          let event = json!({
-            "type": event_types::DRAFT_FAILED,
-            ACTOR_FIELD: ACTOR_SYSTEM,
-            log::DRAFT_ID: draft_id,
-            log::ERROR: failure.detail,
-            log::OUTCOME: failure.outcome.as_str(),
-          });
-          features
-            .store
-            .persist_and_broadcast(session_id, event)
-            .await
-            .map_err(|error| DraftError::Internal(error.to_string()))?;
-          return Err(DraftError::Failed(failure));
-        }
-      }
+    Verdict::Hold(reason) => {
+      return Ok(SendOutcome::Held(Held { reason, posts: Vec::new() }));
     }
+    Verdict::AlreadyPosted(sent) => sent,
+    Verdict::Send => match platform.send(&draft.target, &draft.body).await {
+      Ok(sent) => sent,
+      Err(failure) => {
+        let event = json!({
+          "type": event_types::DRAFT_FAILED,
+          ACTOR_FIELD: ACTOR_SYSTEM,
+          log::DRAFT_ID: draft_id,
+          log::ERROR: failure.detail,
+          log::OUTCOME: failure.outcome.as_str(),
+        });
+        features
+          .store
+          .persist_and_broadcast(session_id, event)
+          .await
+          .map_err(|error| DraftError::Internal(error.to_string()))?;
+        return Err(DraftError::Failed(failure));
+      }
+    },
   };
   record_sent(features, dispatch, session_id, &draft, &sent, wake, guard).await?;
   Ok(SendOutcome::Sent(sent))
@@ -181,12 +188,14 @@ pub fn platform(
 #[cfg(test)]
 mod tests {
   use charliebot_core::reply_to::{Kind, Place};
+  use charliebot_core::run_token::RunTokenClaims;
+  use charliebot_services::caller_identity::CallerIdentity;
   use serde_json::Value;
 
   use super::*;
   use crate::registration::register_draft;
   use crate::test_support::{self, Reply, SyntheticPlatform};
-  use charliebot_services::draft::{AutomaticSendCheck, NewDraft};
+  use charliebot_services::draft::{AutomaticSendCheck, NewDraft, OperatorPost};
   use futures_util::future::BoxFuture;
 
   /// A check that gives the same verdict for every draft.
@@ -217,13 +226,22 @@ mod tests {
   }
 
   async fn register(features: &FeatureContext, session_id: &str, reply: Option<ReplyTo>) -> String {
+    register_text(features, session_id, "the reply", reply).await
+  }
+
+  async fn register_text(
+    features: &FeatureContext,
+    session_id: &str,
+    body: &str,
+    reply: Option<ReplyTo>,
+  ) -> String {
     register_draft(
       features,
       NewDraft {
         session_id: session_id.to_string(),
         platform: "synthetic".to_string(),
         target: json!({"channel": "C1"}),
-        body: "the reply".to_string(),
+        body: body.to_string(),
         replaces: None,
         reply_to: reply,
         actor: ACTOR_SYSTEM,
@@ -283,7 +301,9 @@ mod tests {
         .await
         .expect("the held send is not an error");
 
-    assert!(matches!(outcome, SendOutcome::Held(reason) if reason == "the operator answered"));
+    assert!(
+      matches!(outcome, SendOutcome::Held(held) if held.reason == "the operator answered" && held.posts.is_empty())
+    );
     assert!(platform.calls().is_empty(), "a held draft is not posted");
     assert_eq!(logged(&features, &session).len(), before, "a held draft writes no event");
   }
@@ -310,6 +330,73 @@ mod tests {
     let events = logged(&features, &session);
     let sent = events.iter().find(|event| event["type"] == event_types::DRAFT_SENT).unwrap();
     assert_eq!(sent["url"], "https://example.com/posted");
+  }
+
+  #[tokio::test]
+  async fn a_held_agent_send_waits_for_one_operator_click_and_the_click_sends_it_once() {
+    let held = Held {
+      reason: "the operator posted in this conversation after the message it answers".to_string(),
+      posts: vec![OperatorPost {
+        at: "2026-12-12T09:00:00Z".to_string(),
+        url: "https://chat.example/archives/C1/p1".to_string(),
+        text: "I will review it".to_string(),
+      }],
+    };
+    let platform = SyntheticPlatform::holding(held.clone());
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "agent-hold-click").await;
+    let body = format!("{AI_AUTO_REPLY_PREFIX} the reply");
+    let draft_id = register_text(&features, &session, &body, None).await;
+    let agent = CallerIdentity::Agent {
+      claims: RunTokenClaims {
+        session_id: session.clone(),
+        run_id: "run-1".to_string(),
+        agent: "synthetic".to_string(),
+      },
+    };
+    let answered = "1700000000.000100";
+
+    let outcome = send_draft(
+      &features,
+      &tasks.dispatch,
+      &session,
+      &draft_id,
+      Origin::Caller { caller: &agent, answers: Some(answered) },
+    )
+    .await
+    .expect("the held agent send is not an error");
+
+    assert!(matches!(outcome, SendOutcome::Held(ref got) if *got == held));
+    assert!(platform.calls().is_empty(), "a held agent send posts nothing");
+    assert_eq!(platform.answer_checks(), vec![Some(answered.to_string())]);
+    assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 0);
+
+    let operator = CallerIdentity::Operator { session_id: None };
+    let click = send_draft(
+      &features,
+      &tasks.dispatch,
+      &session,
+      &draft_id,
+      Origin::Caller { caller: &operator, answers: None },
+    )
+    .await
+    .expect("the operator's click sends the held draft");
+
+    assert!(matches!(click, SendOutcome::Sent(_)));
+    assert_eq!(platform.calls().len(), 1, "the click posts the draft once");
+    assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 1);
+
+    let again = send_draft(
+      &features,
+      &tasks.dispatch,
+      &session,
+      &draft_id,
+      Origin::Caller { caller: &operator, answers: None },
+    )
+    .await;
+    assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not clicked again");
+    assert_eq!(platform.calls().len(), 1);
+    assert_eq!(platform.answer_checks().len(), 1, "the click checks no answer");
   }
 
   #[tokio::test]

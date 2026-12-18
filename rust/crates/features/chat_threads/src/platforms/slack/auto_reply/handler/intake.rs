@@ -86,7 +86,7 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
 /// only that send reads Slack. An answered row, a held draft or a row the cap holds has nothing left to decide, so no run
 /// reads its conversation for it.
 async fn covered_retry(run: &Run<'_>, log: &Log, record: &Record) -> Result<Option<String>> {
-  let key = (record.channel.clone(), record.ts);
+  let key = record.key();
   if !matches!(record.outcome, Outcome::Draft { .. })
     || !gate::automatic_allowed(run, record.place)?
     || log.is_seen(&key)
@@ -98,9 +98,10 @@ async fn covered_retry(run: &Run<'_>, log: &Log, record: &Record) -> Result<Opti
   retry_unsent(run, log, record, record.last()).await
 }
 
-/// The key of a burst's record: its channel and its record time.
+/// The key of a burst's marks: its channel and its last message's time, which no other burst has, even in the same
+/// thread.
 fn record_key(burst: &Burst) -> Key {
-  (burst.channel.clone(), record_ts(burst))
+  (burst.channel.clone(), burst.last.ts)
 }
 
 /// A burst's record time: the thread parent's time for a burst that ends in a thread, else its last message's.
@@ -122,10 +123,11 @@ async fn retry_unsent(
   if log.is_sent(draft_id) || run.age_now(burst_last)? > SEND_WITHIN_SECS {
     return Ok(None);
   }
-  let outcome = send(run, draft_id, &(record.channel.clone(), record.ts)).await?;
+  let outcome = send(run, draft_id, &record.key()).await?;
   Ok(match outcome {
     SendOutcome::Sent(_) => Some(format!("{} {}: sent", record.channel, record.ts)),
-    SendOutcome::Held(reason) => {
+    SendOutcome::Held(held) => {
+      let reason = held.reason;
       tracing::info!(event = "slack_auto_reply_held", channel = %record.channel, %reason, "the draft stays for the operator");
       None
     }
@@ -226,7 +228,8 @@ async fn register_and_send(
   }
   Ok(match send(run, &draft_id, &record_key(burst)).await? {
     SendOutcome::Sent(_) => format!("{} {}: sent", burst.channel, record_ts(burst)),
-    SendOutcome::Held(reason) => {
+    SendOutcome::Held(held) => {
+      let reason = held.reason;
       tracing::info!(event = "slack_auto_reply_held", channel = %burst.channel, %reason, "the draft stays for the operator");
       line
     }
@@ -308,7 +311,7 @@ async fn answered_row(run: &Run<'_>, burst: &Burst, place: Place) -> Result<Stri
     covered: &covered_times(burst),
   };
   write_row(run, row, "no_reply").await?;
-  log::write_seen(run.features, run.session, &(burst.channel.clone(), record_ts(burst))).await?;
+  log::write_seen(run.features, run.session, &record_key(burst)).await?;
   Ok(format!("{} {}: answered by the operator", burst.channel, record_ts(burst)))
 }
 

@@ -419,7 +419,8 @@ async fn run_loop(
     .executor()
     .context("task execution adapter is not installed; cannot run an improve sequence")?;
 
-  let wt_path = PathBuf::from(&cfg.paths.worktree_dir).join(work_branch.replace('/', "-"));
+  let wt_path =
+    PathBuf::from(&cfg.paths.worktree_dir).join(git::git_worktree_dir_name(&work_branch));
   let base_branch = match create_worktree(cfg, spec, &state, &resolved_repo, &wt_path).await {
     Ok(canonical) => canonical,
     Err(error) => {

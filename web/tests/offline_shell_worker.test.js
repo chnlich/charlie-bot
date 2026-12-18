@@ -14,8 +14,7 @@ const SHELL_KEY = ORIGIN + '/shell';
 const STORED_AT = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY = 'X-CharlieBot-Network-Only';
 const SESSION = 'session-a';
-const SHELL_FLAG_URL = ORIGIN + '/stale-shell';
-const STALE_NETWORK_CAP_MS = 5000;
+const BUILD_CHECK_CAP_MS = 5000;
 const BOOTSTRAP_URL = ORIGIN + '/api/sessions/' + SESSION + '/bootstrap';
 const LIST_URL = ORIGIN + '/api/sessions/?compact=1&screen=1&active=' + SESSION;
 
@@ -197,15 +196,16 @@ function messageChannel() {
 }
 
 // Answers one fetch event with the response (or the rejection), once the background work it kept has ended.
-async function answer(h, req) {
-  const result = await answerNow(h, req);
+async function answer(h, req, preload) {
+  const result = await answerNow(h, req, preload);
   await Promise.all(result.waits);
   return result;
 }
 
-// Answers one fetch event with the response, leaving the background work the worker kept to the caller.
-async function answerNow(h, req) {
-  const event = h.fire('fetch', {request: req});
+// Answers one fetch event with the response, leaving the background work the worker kept to the caller. The preload is
+// the navigation's preload response: the server's answer to the build check.
+async function answerNow(h, req, preload) {
+  const event = h.fire('fetch', {request: req, preloadResponse: preload});
   if (event.responses.length === 0) return {responded: false, waits: event.waits};
   const response = await event.responses[0];
   return {responded: true, response, waits: event.waits};
@@ -1421,91 +1421,71 @@ test('a navigation that misses the shell opens the gate for an install parked be
       assert.equal(channel.replies[0].fetchHolds.count, 1, 'the wait the gone client\'s request imposed is counted');
     });
 
-// A reload past the stored shell carries the reload parameter; the worker leaves that navigation to the network, so
-// the stored shell never answers it, while a plain navigation still takes the stored shell.
-// A page running this worker's release marks this worker's shell stale: online navigations then go to the network, so
-// a tab's next navigation cannot take that stale shell again. Offline, the stored shell still answers.
-test('after a stale-shell mark a navigation goes to the network; offline the stored shell answers', async () => {
+// The navigation's preload answers with the server's build and no body (the chat route's build check).
+function buildAnswer(build) {
+  return Promise.resolve(new Response(null, {status: 204, headers: {'X-Asset-Version': build}}));
+}
+
+// After a release switch the first navigation's build check names the newer build, so the stored shell of the older
+// build must not answer it: the navigation takes the page of the build the server runs.
+test('a navigation whose build check names a newer build gets that build\'s page, not the stored shell', async () => {
   const h = harness();
   h.state.network = async () => new Response('<html>shell</html>', {status: 200, headers: {ETag: '"s"'}});
   const warm = messageChannel();
   await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [warm.port2]}).waits);
   assert.equal(warm.replies[0].stored, true, 'a shell is stored');
-  assert.equal(warm.replies[0].version, 'v1', 'the warm reply names the release the worker serves');
 
-  const mark = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2]}).waits);
-  assert.equal(mark.replies.length, 1, 'the mark is acknowledged');
+  h.state.network = async () => new Response('<html>v2 page</html>', {status: 200});
+  const newer = await answer(h, request(SHELL_URL, {mode: 'navigate'}), buildAnswer('v2'));
+  assert.equal(await newer.response.text(), '<html>v2 page</html>', 'the navigation takes the page of the newer build');
 
-  h.state.network = async () => new Response('<html>release</html>', {status: 200});
-  const online = await answer(h, request(SHELL_URL, {mode: 'navigate'}));
-  assert.equal(await online.response.text(), '<html>release</html>', 'the navigation takes the network page');
+  const callsBefore = h.state.calls.length;
+  const same = await answer(h, request(SHELL_URL, {mode: 'navigate'}), buildAnswer('v1'));
+  assert.equal(await same.response.text(), '<html>shell</html>', 'a navigation to the stored build takes the stored shell');
+  assert.equal(h.state.calls.length, callsBefore, 'the stored shell answers without a network fetch');
+});
+
+// Offline the build check gets no answer, and the stored shell answers the navigation as the offline open needs. Chromium
+// rejects a navigation preload that fails on the network with a NetworkError DOMException, not a TypeError.
+test('a navigation whose build check fails on the network takes the stored shell', async () => {
+  const h = harness();
+  h.state.network = async () => new Response('<html>shell</html>', {status: 200, headers: {ETag: '"s"'}});
+  const warm = messageChannel();
+  await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [warm.port2]}).waits);
 
   h.state.network = async () => { throw new TypeError('network unreachable'); };
-  const offline = await answer(h, request(SHELL_URL, {mode: 'navigate'}));
+  const failed = Promise.reject(new DOMException('the navigation preload request failed due to a network error', 'NetworkError'));
+  const offline = await answer(h, request(SHELL_URL, {mode: 'navigate'}), failed);
   assert.equal(await offline.response.text(), '<html>shell</html>', 'offline, the stored shell answers');
 });
 
-test('a newer worker keeps its shell current when an older page asks to reload', async () => {
-  const h = harness({version: 'v2'});
-  h.state.network = async () => new Response('<html>v2 shell</html>', {status: 200, headers: {ETag: '"v2"'}});
-  const warm = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [warm.port2]}).waits);
-  assert.equal(warm.replies[0].stored, true);
-  const callsAfterWarm = h.state.calls.length;
-
-  const mark = messageChannel();
-  await Promise.all(h.fire('message', {
-    data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2],
-  }).waits);
-  const current = await answer(h, request(SHELL_URL, {mode: 'navigate'}));
-
-  assert.equal(mark.replies.length, 1, 'the reload request is acknowledged');
-  assert.equal(h.state.calls.length, callsAfterWarm, 'the current shell answers from its cache');
-  assert.equal(await current.response.text(), '<html>v2 shell</html>');
-});
-
-// A blackout holds the stale navigation's network attempt without a fast error: past the deadline the attempt is
-// aborted and the stored shell answers, so the offline view still opens.
-test('a stale navigation whose network attempt hangs past the deadline is answered from the stored shell', async (t) => {
+// A blackout drops the build check without a fast error: past the deadline the stored shell answers, so the offline view
+// still opens.
+test('a navigation whose build check hangs past the deadline takes the stored shell', async (t) => {
   t.mock.timers.enable({apis: ['setTimeout']});
   const h = harness();
   h.state.network = async () => new Response('<html>shell</html>', {status: 200, headers: {ETag: '"s"'}});
   const warm = messageChannel();
   await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [warm.port2]}).waits);
-  const mark = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2]}).waits);
 
-  let aborted = false;
-  h.state.network = (req, init) => new Promise((resolve, reject) => {
-    init.signal.addEventListener('abort', () => {
-      aborted = true;
-      const error = new Error('the attempt was aborted');
-      error.name = 'AbortError';
-      reject(error);
-    });
+  let served = false;
+  const pending = answer(h, request(SHELL_URL, {mode: 'navigate'}), new Promise(() => {})).then((result) => {
+    served = true;
+    return result;
   });
-  const pending = answer(h, request(SHELL_URL, {mode: 'navigate'}));
   await flush();
-  assert.equal(aborted, false, 'the attempt waits for the network until the deadline');
-  t.mock.timers.tick(STALE_NETWORK_CAP_MS);
-  await flush();
-  const served = await pending;
-  assert.equal(aborted, true, 'the deadline aborts the attempt');
-  assert.equal(await served.response.text(), '<html>shell</html>', 'past the deadline the stored shell answers');
+  assert.equal(served, false, 'the navigation waits for the build check until the deadline');
+  t.mock.timers.tick(BUILD_CHECK_CAP_MS);
+  const answered = await pending;
+  assert.equal(await answered.response.text(), '<html>shell</html>', 'past the deadline the stored shell answers');
 });
 
-// The release's activation drops the stale flag an older release's worker set, so the flag never outlives that worker.
-test('activating a release drops the stale flag an older release set', async () => {
-  const cacheStorage = makeCaches();
-  const older = harness({version: 'v1', cacheStorage});
-  await Promise.all(older.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [messageChannel().port2]}).waits);
-  const stateKeys = () => [...(cacheStorage.stores.get('offline-shell-state')?.keys() ?? [])];
-  assert.deepEqual(stateKeys(), [SHELL_FLAG_URL], 'the older release set its flag');
-
-  const newer = harness({version: 'v2', cacheStorage});
-  await Promise.all(newer.fire('activate', {}).waits);
-  assert.deepEqual(stateKeys(), [], 'the newer release\'s activation drops the flag');
+test('a page of the previous release that marks its stale shell gets an answer, so its update reload runs', async () => {
+  const h = harness();
+  const mark = messageChannel();
+  await Promise.all(h.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2]}).waits);
+  assert.equal(mark.replies.length, 1, 'the mark is answered once');
+  assert.equal(mark.replies[0].error, undefined, 'the answer carries no error for the page to throw on');
 });
 
 test('a navigation that carries the reload parameter goes to the network, though a shell is stored', async () => {

@@ -40,7 +40,6 @@ export const WORKER_PATH_FUNCTIONS = new Map([
   ['warmShell', 'warm'],
   ['answerFile', 'answerFile'],
   ['answerShell', 'navigationFallback'],
-  ['fetchStaleNavigation', 'navigationFallback'],
   ['answerCopy', 'refresh'],
   ['networkAnswer', 'refresh'],
   ['refreshCopies', 'refresh'],

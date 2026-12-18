@@ -25,7 +25,7 @@ use charliebot_core::config::{CharlieBotConfig, HomeService};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGlobal};
+use charliebot_services::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
 use charliebot_session_api::api as session_routes;
 use charliebot_session_api::{detail, listing};
 use charliebot_store::StoreError;
@@ -35,6 +35,7 @@ use futures_util::future::join_all;
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
 
+use super::asset_version::stamp_asset_version;
 use super::family::Family;
 
 use crate::gzip;
@@ -320,18 +321,21 @@ impl PageBodyMemo {
 
 static PAGE_BODY_MEMO: LazyLock<Mutex<PageBodyMemo>> = LazyLock::new(|| Mutex::new(PageBodyMemo::default()));
 
-/// The header a navigation preload carries. The offline shell worker answers a navigation from its stored shell and never
-/// reads the preload response, so the chat page answers a preload with no body.
+/// The header a navigation preload carries. The offline shell worker reads the preload answer's `X-Asset-Version` to
+/// learn the server's build before it serves a stored shell, so the chat page answers a preload with no body and that
+/// header.
 const NAVIGATION_PRELOAD: &str = "service-worker-navigation-preload";
 
-/// The body-less answer to a navigation preload, or `None` for any other request.
-fn preload_answer(headers: &HeaderMap) -> Option<Response> {
+/// The body-less answer to a navigation preload, naming the server's build, or `None` for any other request.
+fn preload_answer(headers: &HeaderMap, templating: &Templating) -> Option<Response> {
   headers.contains_key(NAVIGATION_PRELOAD).then(|| {
-    Response::builder()
+    let mut response = Response::builder()
       .status(StatusCode::NO_CONTENT)
       .header(header::CACHE_CONTROL, "no-store")
       .body(Body::empty())
-      .expect("a no-content response is valid")
+      .expect("a no-content response is valid");
+    stamp_asset_version(&mut response, templating);
+    response
   })
 }
 
@@ -435,7 +439,7 @@ static INDEX_ANSWER_MEMO: LazyLock<Mutex<IndexAnswerMemo>> = LazyLock::new(|| Mu
 /// The chat page. The access gate answers a request without the key before this runs, so the session data it renders
 /// reaches an unlocked browser, or any browser when no access key is configured.
 async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
-  if let Some(answer) = preload_answer(&request.headers) {
+  if let Some(answer) = preload_answer(&request.headers, &state.features.services.templating) {
     return answer;
   }
   let cfg = match state.config() {
@@ -1116,6 +1120,7 @@ mod tests {
   use super::*;
   use crate::auth::ACCESS_KEY_COOKIE;
   use crate::composition::composed_app;
+  use crate::routes::asset_version::ASSET_VERSION_HEADER;
   use axum::body::to_bytes;
   use axum::http::{Method, Request};
   use charliebot_compat::compression::gzip_level_one;
@@ -1707,12 +1712,16 @@ mod tests {
   }
 
   #[test]
-  fn a_navigation_preload_gets_no_body_and_a_plain_navigation_gets_no_special_answer() {
+  fn a_navigation_preload_gets_no_body_naming_the_build_and_a_plain_navigation_gets_no_special_answer() {
     let mut preload = HeaderMap::new();
     preload.insert(NAVIGATION_PRELOAD, HeaderValue::from_static("true"));
-    let answer = preload_answer(&preload).expect("a preload is answered without the page");
+    let repo_root = tempfile::tempdir().expect("temporary repo root");
+    let templating = Templating::new(repo_root.path(), repo_root.path(), &[], None);
+    let answer = preload_answer(&preload, &templating).expect("a preload is answered without the page");
     assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-    assert!(preload_answer(&HeaderMap::new()).is_none());
+    let version = templating.static_asset_version().expect("the version reads the empty tree");
+    assert_eq!(answer.headers()[ASSET_VERSION_HEADER], version.as_str());
+    assert!(preload_answer(&HeaderMap::new(), &templating).is_none());
   }
 
   /// The index head script declares `FOR_YOU_RULE` from the context's `for_you_rule`, which `index_answer` sets from the

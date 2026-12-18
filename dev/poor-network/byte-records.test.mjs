@@ -717,7 +717,7 @@ const workerRequest = (fields) => ({
 test('a worker transfer takes the path tag of its outermost product function', () => {
   assert.equal(workerPathOf({ stack: stackOf('installFetch', 'warmShell') }), 'warm');
   assert.equal(workerPathOf({ stack: stackOf('installFetch', 'storeOnDemandFiles') }), 'install');
-  assert.equal(workerPathOf({ stack: stackOf('fetchStaleNavigation', 'answerShell') }), 'navigationFallback');
+  assert.equal(workerPathOf({ stack: stackOf('serverBuildOf', 'answerShell') }), 'navigationFallback');
   assert.equal(workerPathOf({ stack: stackOf('answerFile') }), 'answerFile');
   assert.equal(workerPathOf({ stack: stackOf('networkAnswer', 'answerCopy') }), 'refresh');
 });

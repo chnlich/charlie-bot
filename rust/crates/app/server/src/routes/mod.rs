@@ -5,6 +5,7 @@
 //! every route. WebSocket upgrades never reach these routes: [`websockets::gate`] answers them
 //! first.
 
+mod asset_version;
 pub mod family;
 pub mod pages;
 pub mod system;
@@ -19,12 +20,12 @@ use axum::routing::any;
 use charliebot_compat::responses;
 use charliebot_compat::static_files;
 use charliebot_services::pages::STATIC_URL_PREFIX;
-use charliebot_services::templating::Templating;
-use http::{HeaderName, HeaderValue, StatusCode, header};
+use http::{StatusCode, header};
 
 use crate::connection::ConnectionInfo;
 use crate::request_path;
 use crate::state::AppState;
+use asset_version::stamp_asset_version;
 use family::Family;
 
 /// Every route family, in route order.
@@ -36,18 +37,6 @@ pub(crate) const STATIC_FAMILY: Family = Family {
   routes: static_routes,
   matches: |state, path| state.static_mounts.iter().any(|mount| mount.route_path(path).is_some()),
 };
-
-/// The static asset version every `/static` answer carries, the value the page's own `STATIC_ASSET_VERSION` holds.
-const ASSET_VERSION_HEADER: HeaderName = HeaderName::from_static("x-asset-version");
-
-/// Names the server's current static asset version on a `/static` answer. A feature script's loader compares this
-/// header with the page's own version before it runs the script.
-fn stamp_asset_version(response: &mut Response, templating: &Templating) {
-  let version = templating.static_asset_version().expect("the static asset version reads the served trees");
-  response
-    .headers_mut()
-    .insert(ASSET_VERSION_HEADER, HeaderValue::from_str(&version).expect("a static asset version is a header value"));
-}
 
 fn static_routes() -> Router<Arc<AppState>> {
   let rest = format!("{STATIC_URL_PREFIX}{{*rest}}");
@@ -125,6 +114,8 @@ fn redirect_url(request: &Request, path: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::routes::asset_version::ASSET_VERSION_HEADER;
+  use charliebot_services::templating::Templating;
 
   /// A static answer names the version the server's templating computes, the one a page's own version matches.
   #[test]

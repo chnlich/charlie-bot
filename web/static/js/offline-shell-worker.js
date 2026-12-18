@@ -28,16 +28,17 @@ const FILE_FORMAT = 1;
 const SHELL_CACHE = COPY_PREFIX + 'shell-' + WORKER_CONFIG.version;
 const DATA_CACHE = COPY_PREFIX + 'data-' + COPY_FORMAT;
 const FILE_CACHE = COPY_PREFIX + 'files-' + FILE_FORMAT;
+// The cache of the stale-shell flag that releases before this worker's build kept. No current code writes it.
+const RETIRED_STATE_CACHE = 'offline-shell-state';
 const SHELL_KEY = self.location.origin + '/shell';
 const INDEX_KEY = self.location.origin + '/index';
-// The worker's own state, outside the copy caches so activation keeps it. The stale-shell flag names this worker's
-// release when a page running that release found a newer version (markShellStale).
-const STATE_CACHE = 'offline-shell-state';
-const STALE_SHELL_KEY = self.location.origin + '/stale-shell';
-// The longest a marked release's navigation waits for the network before the stored shell answers. A blackout drops
-// packets without a fast error, so the attempt needs a deadline. A 100 kbit/s page load takes about 8 s, so the
-// deadline sits a little under that: a slow link's marked navigation gives way to the stored shell.
-const STALE_NETWORK_CAP_MS = 5000;
+// The header the chat route names its build on, in the answer to a navigation preload. A navigation takes the stored
+// shell only when that build is the shell's own build.
+const BUILD_HEADER = 'X-Asset-Version';
+// The longest a navigation waits for the server's build before the stored shell answers. A blackout drops packets
+// without a fast error, so the check needs a deadline. The check is a body-less answer, so the deadline only bounds a
+// link that answers nothing.
+const BUILD_CHECK_CAP_MS = 5000;
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
 // The address parameter a reload past the stored shell carries (release-reload.js reloadPastStoredShell). A navigation
@@ -69,11 +70,11 @@ self.addEventListener('activate', (event) => {
 });
 
 async function activateCurrent() {
-  // A stored-shell navigation is answered from this worker's copy. The browser's parallel preload request reaches
-  // the chat route, which answers it with a 204 and no body; this worker never reads the preload response.
+  // A navigation's preload request reaches the chat route, which answers it with its build and no body; the navigation
+  // reads that build (serverBuildOf) before it takes the stored shell.
   await self.registration.navigationPreload.enable();
-  // The state cache holds only the stale flag, which an older release's worker set: this activation drops it.
-  await caches.delete(STATE_CACHE);
+  // Releases before this one kept a stale-shell flag in this cache; activation drops it.
+  await caches.delete(RETIRED_STATE_CACHE);
   const kept = [SHELL_CACHE, DATA_CACHE, FILE_CACHE];
   for (const name of await caches.keys()) {
     if (name.startsWith(COPY_PREFIX) && !kept.includes(name)) await caches.delete(name);
@@ -105,7 +106,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/' && url.searchParams.has('session') && request.mode === 'navigate') {
-    if (!url.searchParams.has(RELOAD_PAST_SHELL_PARAM)) event.respondWith(answerShell(request));
+    if (!url.searchParams.has(RELOAD_PAST_SHELL_PARAM)) event.respondWith(answerShell(event, request));
   } else if (url.pathname.startsWith('/static/')) {
     event.respondWith(answerFile(event, request));
   } else if (isFirstScreenPath(url.pathname) || isSidebarListRequest(url)) {
@@ -125,29 +126,20 @@ function isSidebarListRequest(url) {
     url.searchParams.get('compact') !== 'move';
 }
 
-// A page of this release found another release. A newer worker may already control that old page; it must not mark its
-// own current shell stale just because the old page is updating.
-async function markShellStale(pageVersion) {
-  if (pageVersion !== WORKER_CONFIG.version) return;
-  const cache = await caches.open(STATE_CACHE);
-  await cache.put(STALE_SHELL_KEY, new Response(WORKER_CONFIG.version));
-}
-
-async function shellIsStale() {
-  const cache = await caches.open(STATE_CACHE);
-  const flag = await cache.match(STALE_SHELL_KEY);
-  return flag !== undefined && (await flag.text()) === WORKER_CONFIG.version;
-}
-
-// The network page of a navigation a stale flag sends online. A network failure, or no answer by the deadline, leaves
-// the stored shell to answer, as the offline open needs.
-async function fetchStaleNavigation(request) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), STALE_NETWORK_CAP_MS);
+// The build the server names for a navigation, read from the answer to the navigation's preload. Undefined when no
+// answer comes by the deadline, when the request cannot reach the server, or when the answer names no build; then the
+// stored shell answers, as the offline open needs.
+async function serverBuildOf(event) {
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(undefined), BUILD_CHECK_CAP_MS);
+  });
   try {
-    return await fetch(request, {signal: controller.signal});
+    const preload = await Promise.race([event.preloadResponse, deadline]);
+    return preload?.headers.get(BUILD_HEADER) ?? undefined;
   } catch (error) {
-    if (error.name === 'TypeError' || error.name === 'AbortError') return undefined;
+    // A server that does not answer ends the preload with a fetch's TypeError, or with Chromium's NetworkError.
+    if (error.name === 'TypeError' || error.name === 'NetworkError') return undefined;
     throw error;
   } finally {
     clearTimeout(timer);
@@ -162,16 +154,14 @@ function responseMatchesRequestVersion(url, response) {
   return version === null || response.headers.get('X-Asset-Version') === version;
 }
 
-// The navigation's shell: the stored one, or the network's full page on the first load (no shell stored yet). A worker
-// that just started can match before the cache's disk index has settled, while the same cache answers a moment later,
-// so a miss re-reads twice before it falls back to the network. A miss while a warm is in flight waits for that warm
-// instead (answerWhenWarmed), so the warm's own fetch is the only download of the shell.
-async function answerShell(request) {
-  // A stale shell answers no online navigation while the network page can be had.
-  if (await shellIsStale()) {
-    const page = await fetchStaleNavigation(request);
-    if (page !== undefined) return page;
-  }
+// The navigation's shell: the stored one while the server runs this worker's build, else the network's page. The network
+// page also answers the first load (no shell stored yet). A worker that just started can match before the cache's disk
+// index has settled, while the same cache answers a moment later, so a miss re-reads twice before it falls back to the
+// network. A miss while a warm is in flight waits for that warm instead (answerWhenWarmed), so the warm's own fetch is
+// the only download of the shell.
+async function answerShell(event, request) {
+  const build = await serverBuildOf(event);
+  if (build !== undefined && build !== WORKER_CONFIG.version) return fetch(request);
   const cache = await caches.open(SHELL_CACHE);
   for (let attempt = 0; attempt < 3; attempt++) {
     const shell = await cache.match(SHELL_KEY);
@@ -705,10 +695,6 @@ self.addEventListener('message', (event) => {
     const reply = ({unauthorized, ...result}) => replyTo(event,
         {...result, version: WORKER_CONFIG.version, fetchHolds: {...fetchHolds}});
     event.waitUntil(warming.then(reply, (error) => reply({stored: false, error: String(error)})));
-  } else if (data.type === 'stale-shell') {
-    event.waitUntil(markShellStale(data.pageVersion).then(
-        () => replyTo(event, {}),
-        (error) => replyTo(event, {error: String(error)})));
   } else if (data.type === 'store-files') {
     event.waitUntil(storeOnDemandFiles(data.files).then(
         (result) => replyTo(event, result),
@@ -728,6 +714,10 @@ self.addEventListener('message', (event) => {
     pageRequestEnded(data.id);
   } else if (data.type === 'drop-copies') {
     event.waitUntil(dropCopies());
+  } else if (data.type === 'stale-shell') {
+    // A page of the previous release posts this before its update reload and waits for the answer. This worker keeps
+    // no mark: its navigations ask the server's build (serverBuildOf), so the answer carries nothing.
+    replyTo(event, {});
   } else {
     throw new Error('unknown worker message: ' + data.type);
   }

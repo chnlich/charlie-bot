@@ -51,7 +51,12 @@ status=0
 "${cargo[@]}" fmt --check >"$output" 2>&1 || status=$?
 cat -- "$output"
 if (( status != 0 )); then
-  printf 'pre-land check failed: cargo fmt --check\n' >&2
+  # run.sh prints a sync refusal with a "sync:" or "setup:" prefix before cargo starts, so such a run has no format result.
+  if grep -qE '^(sync|setup): ' "$output"; then
+    printf 'pre-land check failed: the build host sync refused the run; cargo fmt --check did not run\n' >&2
+  else
+    printf 'pre-land check failed: cargo fmt --check\n' >&2
+  fi
   exit "$status"
 fi
 

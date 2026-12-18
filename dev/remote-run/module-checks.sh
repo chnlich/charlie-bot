@@ -7,19 +7,27 @@
 # it. Each check gets: <sync root> <tree commit> <working dir> <command> [args...]. The tree commit is the caller's
 # HEAD, empty when the tree has no origin. The working dir is the caller's directory relative to the sync root, '.' at
 # the root, so a check can resolve a relative command as the remote shell will. A check exits 0 to let the run go on.
-# Any other status stops the run with exit 2, after the check has printed its message on stderr.
+# A check exits 3 to let the run go on and to report that the run holds the bench lock of the first listed build host:
+# REMOTE_RUN_BENCH_LOCK is then 1, and build-hosts.sh names no other host for that run's refusal. Any other status stops
+# the run with exit 2, after the check has printed its message on stderr.
 #
 # Sourced by run.sh after common.sh.
+
+REMOTE_RUN_BENCH_LOCK_STATUS=3
 
 # remote_run_module_checks <sync root> <working dir> <command> [args...]: run each module check on the tree that the
 # sync would upload.
 remote_run_module_checks() {
-  local sync_root=$1 working_dir=$2 check
+  local sync_root=$1 working_dir=$2 check status
   shift 2
   remote_run_read_origin
   for check in "$REMOTE_RUN_SCRIPT_DIR"/../*/remote-run-check.sh; do
-    if ! "$check" "$sync_root" "$REMOTE_RUN_ORIGIN_COMMIT" "$working_dir" "$@"; then
-      exit 2
-    fi
+    status=0
+    "$check" "$sync_root" "$REMOTE_RUN_ORIGIN_COMMIT" "$working_dir" "$@" || status=$?
+    case $status in
+      0) ;;
+      "$REMOTE_RUN_BENCH_LOCK_STATUS") REMOTE_RUN_BENCH_LOCK=1 ;;
+      *) exit 2 ;;
+    esac
   done
 }

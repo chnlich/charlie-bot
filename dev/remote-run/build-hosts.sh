@@ -11,6 +11,9 @@
 # every run to the first listed host, which a bench that holds that host's bench lock needs. The switch is read once by
 # run.sh; REMOTE_RUN_FAILOVER holds 1 or 0 after remote_run_read_failover.
 REMOTE_RUN_FAILOVER=1
+# 1 when a module check (module-checks.sh) reports that the run holds the bench lock of the first listed host. Such a run
+# never moves, so a refused one names no other host.
+REMOTE_RUN_BENCH_LOCK=0
 # The hosts a run skipped, as "host<TAB>reason" lines, and the status the run stops with: 86 when any asked for a login.
 REMOTE_RUN_SKIPPED=()
 REMOTE_RUN_SKIP_STATUS=0
@@ -118,10 +121,11 @@ remote_run_report_skipped() {
 # moves to another host itself: moving one run of a base/head pair would split the pair. So each other listed host is
 # checked the way a run checks it, read-only, and each that can take the run is named with the variable that pins to it;
 # the run then exits 87 without the end-the-run text. A login on the pinned host ends the run with 86 and no other host
-# is checked. With no other host able to take the run, the stop names the skipped hosts.
+# is checked. A bench run (REMOTE_RUN_BENCH_LOCK) is pinned to the first listed host by its bench lock, so it names no
+# other host and no other host is checked for it: its stop names the skipped hosts, as a run with failover on does.
 remote_run_refuse() {
   local reason=$1 needs_room=$2 executable=$3 host status detail named=0 floor=$REMOTE_RUN_MIN_FREE_GIB
-  if (( REMOTE_RUN_FAILOVER || REMOTE_RUN_SKIP_STATUS == REMOTE_RUN_TAILSCALE_STATUS )); then
+  if (( REMOTE_RUN_FAILOVER || REMOTE_RUN_BENCH_LOCK || REMOTE_RUN_SKIP_STATUS == REMOTE_RUN_TAILSCALE_STATUS )); then
     remote_run_report_skipped "$reason"
     exit "$REMOTE_RUN_SKIP_STATUS"
   fi
@@ -254,7 +258,8 @@ remote_run_executable_step() {
 # hosts are tried in order, the host where its tree was used last first, else the first listed host. The first listed
 # host removes build directories to make room; the other hosts only report their free space. The first host with the
 # floor free takes the run. When no host answers, or none has the room, the run stops with 86 when a host asked for a
-# login and 87 otherwise; a pinned run's 87 names each other listed host that can take it (remote_run_refuse).
+# login and 87 otherwise; a pinned run's 87 names each other listed host that can take it, and a bench run's names none
+# (remote_run_refuse).
 remote_run_select_host() {
   local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB needs_room=0
   local -a answered=() last_uses=() order=()
@@ -302,7 +307,7 @@ remote_run_select_host() {
       best=$index
     fi
   done
-  if ! remote_run_command_needs_room "$@"; then
+  if (( needs_room == 0 )); then
     if (( best >= 0 )); then
       REMOTE_RUN_HOST=${answered[best]}
       reason='its tree was used last'
@@ -330,7 +335,11 @@ remote_run_select_host() {
       return 0
     fi
   done
-  remote_run_refuse 'no listed build host can take this build' "$needs_room" ''
+  reason='no listed build host can take this build'
+  if (( REMOTE_RUN_BENCH_LOCK && REMOTE_RUN_SKIP_STATUS != REMOTE_RUN_TAILSCALE_STATUS )); then
+    reason="the bench host $REMOTE_RUN_FIRST_HOST is below its free-space floor, and the bench must run on that host"
+  fi
+  remote_run_refuse "$reason" "$needs_room" ''
 }
 
 # Chooses the build host that a gate run pins, for run.sh --pick-host, into REMOTE_RUN_HOST: the first host of

@@ -62,14 +62,17 @@ host that has no remote base yet is measured at its nearest existing directory. 
 | Any other host | Short | the cleaning host | the cleaning host cleans to the floor, and the run goes there |
 | Every host | Short, not answering, or waiting for a login | none left | the run stops: 86 when a host waits for a login, otherwise 87 |
 
-A run goes to one host alone only when it is pinned: `REMOTE_RUN_BUILD_HOST=<listed alias>` with `ENABLE_BUILD_HOST_FAILOVER=0`,
-both together. `REMOTE_RUN_BUILD_HOST` alone only makes that host the cleaning host; with failover on, the run still goes to
-the host the table above picks. A pinned host is the cleaning host, so it is cleaned to the floor, and the run goes there or
+A run with failover off is pinned, so it goes to one host alone: `ENABLE_BUILD_HOST_FAILOVER=0` alone keeps it on the first
+listed host, and `REMOTE_RUN_BUILD_HOST=<listed alias>` with `ENABLE_BUILD_HOST_FAILOVER=0`, both together, keeps it on that
+alias. `REMOTE_RUN_BUILD_HOST` alone only makes that host the cleaning host; with failover on, the run still goes to the host
+the table above picks. A pinned host is the cleaning host, so it is cleaned to the floor, and the run goes there or
 is refused, and the table's rows do not apply. A refused pinned run does not move itself, because moving one run of a
-base/head timing pair would split the pair. It checks each other listed host the way a run checks a host, read-only, with no
-removal there. Each such host that has the floor is named on its own line with the pin to set,
-`REMOTE_RUN_BUILD_HOST=<alias> ENABLE_BUILD_HOST_FAILOVER=0`, and the run exits 87 without the stop text; the caller reruns the
-command on that host. When no other listed host has the floor, the run stops with the stop text.
+base/head timing pair would split the pair. It checks each other listed host the way a run checks a host, read-only: the probe
+first syncs the runner's remote-exec program to that host, as every make-room request does, then reads its free space and
+writes its row to that host's build directory log, and removes nothing there. Each such host that has the floor is named on
+its own line with the pin to set, `REMOTE_RUN_BUILD_HOST=<alias> ENABLE_BUILD_HOST_FAILOVER=0`, and the run exits 87 without
+the stop text; the caller reruns the command on that host. When no other listed host has the floor, the run stops with the
+stop text. A bench run (see "Benches") is the exception: it names no other host, and its refusal gets the stop text.
 
 `run.sh --pick-host [PATH]` prints one host by the same room rule, for a caller that must pin every later step to one host
 (the gate `dev/opening-coldread/run.sh` does). It tries the listed hosts in their listed order, not the order of
@@ -97,7 +100,7 @@ exits 87 without this stop text.
 `config.yaml`. `0` turns the room steps off: every run then takes the first host that answers, with no probe, no cleaning
 and no room check. With `ENABLE_BUILD_HOST_FAILOVER=0`, the run stays on the first listed host, or on the host that
 `REMOTE_RUN_BUILD_HOST` names, whatever its free space. The other listed hosts are checked only to name a rerun when that
-run is refused (see "Build hosts").
+run is refused, and a bench run names none (see "Build hosts" and "Benches").
 
 ## Cleaning
 
@@ -225,9 +228,10 @@ A module under `dev/` may ship `dev/<module>/remote-run-check.sh` for a command 
 `dev/remote-run/module-checks.sh` runs each such check on the tree the sync would upload, with the sync root, the tree's
 origin commit (empty when it has none), the run's directory relative to the sync root (`.` at the root) and the command.
 The runner names no module: each check decides for itself whether the command is its own, and passes every other
-command. A check that exits non-zero stops the run with exit 2,
-after it prints its message. The checks come from the runner's own checkout, not from the synced tree, so an older tree
-meets the current check.
+command. A check that exits 0 lets the run go on. A check that exits 3 lets it go on too, and marks the run as holding the
+first listed host's bench lock, so a refusal of that run names no other host (see "Benches"). A check that exits with any
+other status stops the run with exit 2, after it prints its message. The checks come from the runner's own checkout, not from
+the synced tree, so an older tree meets the current check.
 
 Two checks run now, one for poor-network and one for remote-wake. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
@@ -332,6 +336,12 @@ refuse a run without it. `dev/opening-coldread/run.sh` picks its host with `--pi
 command. The improve rounds run their checks on the improve host itself, without the runner, so this
 list does not reach them (`dev/improve/landing.md`, Step 4).
 
+A bench run that the runner refuses for disk gets no rerun line. A command with a `cargo` word in it is room-checked, and
+when the bench host stays below its free-space floor after cleaning, the stop text says so: the bench host is below its
+free-space floor and the bench must run on that host. It names no other host, because the bench lock lives on that host
+alone. The runs that hold the bench lock are the poor-network and remote-wake benches, which their module checks mark with
+exit 3. `dev/opening-coldread/run.sh` takes no bench lock, so its pinned runs keep the rerun line.
+
 ### Timing pairs
 
 A base and a head timing run must measure on one host, so the pair picks one host that passes its floor, and both runs
@@ -347,7 +357,8 @@ REMOTE_RUN_BUILD_HOST=$host ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh <
 Do not turn failover off for the whole task: the task's other runs keep moving to a host that has room. If a pinned run
 of the pair is refused, its output names the other listed host that passes its floor. Rerun both the base and the head
 there with the same pin, so the pair stays on one host (see "Build hosts"). The poor-network and remote-wake benches keep
-their own rule: they run on the first listed host only, with its bench lock.
+their own rule even as one side of a pair: they run on the first listed host only, with its bench lock, and a refusal of
+theirs names no other host.
 
 ## The hourly sweep
 
@@ -380,7 +391,7 @@ repository.
 | rsync's own status | An upload (step 5) or a copy-back (step 8) fails with no Tailscale login link. The failure is printed with rsync's output. An upload exits with rsync's status. A copy-back exits with it when the command succeeded; otherwise the command's code comes back. |
 | 2 | The runner refused the run because an argument, configuration, ownership, process inspection, module, pre-sync or removal check failed. It also replaces the command's code, whatever that code was, when a process the command left behind outlives the stop wait. |
 | 86 | No listed build host answered or had room, and at least one showed a Tailscale login link. ssh-guard stopped that check at the link, so the run did not wait. The runner prints a stop text that tells the agent to end the run and report the blocker, with the full `/host-auth` page URL, and names each host and its failure. A login link that stops a step after the host was chosen (the sync, the command, or the copy-back), or the program sync that the host choice makes, also exits 86, with the same stop text and `/host-auth` page. |
-| 87 | No listed build host answered or had room, and none showed a login link: each failed its check, ran past its 60-second limit, or had no room after cleaning. It names each host and its failure, and prints no `/host-auth` URL. With failover on, or when no other listed host passes its floor, the runner tells the agent to end the run and report the blocker without retrying. A pinned run that names another listed host with the floor instead prints the pin to rerun there, and exits 87 without the stop text (see "Build hosts"). |
+| 87 | No listed build host answered or had room, and none showed a login link: each failed its check, ran past its 60-second limit, or had no room after cleaning. It names each host and its failure, and prints no `/host-auth` URL. With failover on, for a bench run, or when no other listed host passes its floor, the runner tells the agent to end the run and report the blocker without retrying. A pinned run that names another listed host with the floor instead prints the pin to rerun there, and exits 87 without the stop text (see "Build hosts"). |
 
 ## Refused toolchains
 

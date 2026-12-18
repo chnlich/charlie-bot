@@ -25,7 +25,7 @@
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
 # when no listed host can take the build and one asked for a Tailscale login, and also when a login link stops the sync,
 # the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise. A pinned run's
-# 87 names each other listed host that can take it (remote_run_refuse in build-hosts.sh).
+# 87 names each other listed host that can take it, and a bench run's names none (remote_run_refuse in build-hosts.sh).
 #
 # -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
 # starts with "-" exits 2 with the usage on stderr, except --dry-run and --sweep given alone, and --pick-host with at most
@@ -69,7 +69,8 @@ Exit codes: the command's own code, unchanged once a build host has answered, 25
 copy-back of its changes fails (a login link that stops the copy-back gives 86 instead); 2 for this script's own
 refusal: an argument, configuration or module check, or a sync check; 86 when no listed build host can take the build
 and one asked for a Tailscale login link, or when a login link stops the sync, the command or the copy-back after the
-host was chosen; 87 when none can take it otherwise, and a pinned run's 87 names the other listed host that can.
+host was chosen; 87 when none can take it otherwise, and a pinned run's 87 names the other listed host that can, and a
+bench run's names none.
 EOF
 }
 

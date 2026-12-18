@@ -4923,6 +4923,42 @@ fn a_remote_wake_bench_run_that_could_move_to_another_host_is_refused_before_any
   assert_eq!(ssh_log(&sandbox), "", "the refused bench run made a remote call");
 }
 
+/// A bench run that host3 refuses for disk after cleaning: it exits 87 with the bench reason and the stop text, prints no
+/// rerun line, and makes no call to host0. The `cargo` word in the command makes the runner check room for it.
+#[test]
+#[ignore = "integration"]
+fn a_bench_run_refused_for_disk_names_no_rerun_host() {
+  let sandbox = Sandbox::new();
+  let current_lock = fs::read_to_string(harness::repo_root().join("dev/poor-network/lock.sh"))
+    .expect("read the poor-network lock file of this checkout");
+  let project = committed_project(&sandbox, &[("dev/poor-network/lock.sh", &current_lock)]);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  let removable = short_host_with_one_removable_build(&sandbox, "build-a");
+  let run = run_runner(
+    &env,
+    &project,
+    &["dev/poor-network/run.sh", "--side", "after", "--build-dir", "cargo-target"],
+  );
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(
+    run.stderr.contains(
+      "the bench host build-a is below its free-space floor, and the bench must run on that host"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    !run.stderr.contains("REMOTE_RUN_BUILD_HOST="),
+    "the refused bench run names a host for the rerun: {}",
+    run.describe()
+  );
+  stop_text_is_printed(&run);
+  host_auth_page_is_not_printed(&run);
+  assert!(!removable.exists(), "build-a was not cleaned before the stop: {}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("build-b"), "the refused bench run reached build-b");
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_poor_network_run_from_a_tree_before_the_run_lock_is_refused_before_any_remote_call() {

@@ -8,7 +8,7 @@
 
 use std::fmt::Display;
 use std::fs::File;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -350,11 +350,11 @@ fn thread_group_of(pid: u32) -> io::Result<u32> {
   let status = proc_identity::read_status_text(pid)
     .map_err(|error| named(format!("read_status_text({pid})"), error))?;
   let group = status.lines().find_map(|line| line.strip_prefix("Tgid:")).ok_or_else(|| {
-    io::Error::new(io::ErrorKind::InvalidData, format!("read_status_text({pid}) has no Tgid line"))
+    io::Error::new(ErrorKind::InvalidData, format!("read_status_text({pid}) has no Tgid line"))
   })?;
   group.trim().parse().map_err(|error| {
     io::Error::new(
-      io::ErrorKind::InvalidData,
+      ErrorKind::InvalidData,
       format!("the Tgid from read_status_text({pid}) is not a pid: {error}"),
     )
   })

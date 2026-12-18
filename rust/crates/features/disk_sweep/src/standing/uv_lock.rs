@@ -4,7 +4,7 @@
 //! without waiting, and reads the file's link count again under it.
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -48,7 +48,7 @@ pub(super) fn admit(cache_root: &Path, path: &Path) -> Result<Admit> {
   // SAFETY: flock reads only the descriptor, and `file` keeps it open for the call.
   if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
     let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::WouldBlock {
+    if error.kind() == ErrorKind::WouldBlock {
       return Ok(Admit::LockHeld);
     }
     return Err(error).with_context(|| format!("locking {}", lock_path.display()));
@@ -67,7 +67,7 @@ pub(super) fn holders(cache_root: &Path) -> Result<Vec<u32>> {
   let lock_path = cache_root.join(LOCK_FILE_NAME);
   let metadata = match fs::metadata(&lock_path) {
     Ok(metadata) => metadata,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", lock_path.display())),
   };
   let table = fs::read_to_string(LOCK_TABLE).with_context(|| format!("reading {LOCK_TABLE}"))?;

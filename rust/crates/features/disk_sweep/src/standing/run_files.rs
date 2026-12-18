@@ -4,7 +4,7 @@
 //! `data/runs/` and are never candidates. Each candidate is removed through the session path removal hook; its tree is
 //! not rechecked against its age at removal, because the close time is read once per session per selection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use charliebot_core::config::sessions_dir_in;
@@ -16,11 +16,12 @@ use charliebot_store::run_conclusion::{
 use charliebot_store::run_records::RUN_METADATA_NAME;
 use chrono::{DateTime, TimeDelta, Utc};
 
+use super::age::TreeScan;
 use super::closed;
 use super::deadline::Deadline;
 use super::roots::{Vanished, children_of};
 use super::types::{Candidate, ClassScan, Inputs};
-use super::{age, guards, keys};
+use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
 
 /// The run files a closed or archived session keeps: the run record, the report and findings the review path reads, and
@@ -73,7 +74,7 @@ pub(super) fn select(
           continue;
         }
         let own = guards::check_entry(&real_root, &entry.path, protected)?;
-        let Some(scan) = age::TreeScan::of(&own)? else {
+        let Some(scan) = TreeScan::of(&own)? else {
           continue;
         };
         if scan.has_ipc_entry() {
@@ -92,7 +93,7 @@ pub(super) fn select(
 }
 
 /// Whether a run entry is one a closed session keeps.
-fn is_kept(path: &std::path::Path) -> bool {
+fn is_kept(path: &Path) -> bool {
   path
     .file_name()
     .and_then(|name| name.to_str())

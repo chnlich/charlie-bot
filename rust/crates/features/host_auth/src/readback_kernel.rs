@@ -6,6 +6,7 @@
 //! carry them. Each call here is a raw syscall or ioctl, or a read of a file the caller owns. The unsafe blocks name what
 //! each one relies on.
 
+use std::fmt::Display;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -248,13 +249,18 @@ pub fn still_held(listener: RawFd, id: u64) -> io::Result<bool> {
   // SAFETY: the id is a live u64 that the request reads.
   if unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &id as *const u64) } < 0 {
     let error = io::Error::last_os_error();
-    return if error.raw_os_error() == Some(libc::ENOENT) { Ok(false) } else { Err(error) };
+    return if error.raw_os_error() == Some(libc::ENOENT) {
+      Ok(false)
+    } else {
+      Err(named("ioctl SECCOMP_IOCTL_NOTIF_ID_VALID", error))
+    };
   }
   Ok(true)
 }
 
 /// The memory of a process that a held call is stopped in. The gate reads a call's arguments from it.
 pub struct TargetMemory {
+  pid: u32,
   file: File,
 }
 
@@ -266,11 +272,15 @@ const PAGE: u64 = 4096;
 
 impl TargetMemory {
   pub fn open(pid: u32) -> io::Result<Self> {
-    Ok(TargetMemory { file: proc_identity::open_memory(pid)? })
+    let file = proc_identity::open_memory(pid)
+      .map_err(|error| named(format!("open /proc/{pid}/mem"), error))?;
+    Ok(TargetMemory { pid, file })
   }
 
   fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {
-    self.file.read_exact_at(buffer, address)
+    self.file.read_exact_at(buffer, address).map_err(|error| {
+      named(format!("read {} bytes at {address:#x} of process {}", buffer.len(), self.pid), error)
+    })
   }
 
   fn word(&self, address: u64) -> io::Result<u64> {
@@ -332,20 +342,40 @@ impl TargetMemory {
   }
 }
 
+/// The thread-group id of a process, which is the pid of its leader. A held call names the thread that made it, and
+/// `pidfd_open` takes only a thread-group leader (the kernel answers ENOENT for any other thread id), so the gate opens
+/// the leader's pidfd. The threads of a group share one descriptor table, so the leader's pidfd reaches the socket.
+fn thread_group_of(pid: u32) -> io::Result<u32> {
+  // Named by call: the owner rule keeps the status path's spelling in infra/core.
+  let status = proc_identity::read_status_text(pid)
+    .map_err(|error| named(format!("read_status_text({pid})"), error))?;
+  let group = status.lines().find_map(|line| line.strip_prefix("Tgid:")).ok_or_else(|| {
+    io::Error::new(io::ErrorKind::InvalidData, format!("read_status_text({pid}) has no Tgid line"))
+  })?;
+  group.trim().parse().map_err(|error| {
+    io::Error::new(
+      io::ErrorKind::InvalidData,
+      format!("the Tgid from read_status_text({pid}) is not a pid: {error}"),
+    )
+  })
+}
+
 /// The socket type of a descriptor the process `pid` holds. The gate duplicates the descriptor with `pidfd_getfd`, so the
 /// type is read from the socket itself.
 pub fn socket_type(pid: u32, descriptor: i32) -> io::Result<i32> {
+  let group = thread_group_of(pid)?;
   // SAFETY: pidfd_open takes a pid and flags and returns a descriptor the caller owns.
-  let pidfd = unsafe { libc::syscall(SYS_PIDFD_OPEN, pid as libc::pid_t, 0u32) };
+  let pidfd = unsafe { libc::syscall(SYS_PIDFD_OPEN, group as libc::pid_t, 0u32) };
   if pidfd < 0 {
-    return Err(io::Error::last_os_error());
+    return Err(named(format!("pidfd_open({group})"), io::Error::last_os_error()));
   }
   // SAFETY: the kernel returned a new descriptor that nothing else owns.
   let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd as RawFd) };
   // SAFETY: pidfd_getfd takes a pidfd, a descriptor number, and flags, and returns a new descriptor.
   let target = unsafe { libc::syscall(SYS_PIDFD_GETFD, pidfd.as_raw_fd(), descriptor, 0u32) };
   if target < 0 {
-    return Err(io::Error::last_os_error());
+    let error = io::Error::last_os_error();
+    return Err(named(format!("pidfd_getfd({descriptor}) of process {group}"), error));
   }
   // SAFETY: the kernel returned a new descriptor that nothing else owns.
   let target = unsafe { OwnedFd::from_raw_fd(target as RawFd) };
@@ -362,9 +392,19 @@ pub fn socket_type(pid: u32, descriptor: i32) -> io::Result<i32> {
     )
   };
   if read < 0 {
-    return Err(io::Error::last_os_error());
+    let error = io::Error::last_os_error();
+    return Err(named(
+      format!("getsockopt SO_TYPE of descriptor {descriptor} of process {group}"),
+      error,
+    ));
   }
   Ok(kind)
+}
+
+/// `named`: the error of a gate read, named by the call or path that failed. The kind is kept and the raw errno is not, so a
+/// caller that matches an errno does so before it names the error.
+pub fn named(what: impl Display, error: io::Error) -> io::Error {
+  io::Error::new(error.kind(), format!("{what}: {error}"))
 }
 
 /// The IPv4 and IPv6 families, the ones a TCP bind names.
@@ -374,7 +414,8 @@ pub fn is_internet_family(family: u16) -> bool {
 
 /// The program a process runs, from its `exe` link.
 pub fn executable_of(pid: u32) -> io::Result<PathBuf> {
-  charliebot_core::proc_identity::read_process_executable(pid)
+  proc_identity::read_process_executable(pid)
+    .map_err(|error| named(format!("read /proc/{pid}/exe"), error))
 }
 
 #[cfg(test)]

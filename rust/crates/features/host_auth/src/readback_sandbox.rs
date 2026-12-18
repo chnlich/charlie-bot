@@ -300,7 +300,7 @@ fn run_gate(listener: &OwnedFd, facts: &RuleFacts, state: &GateState) -> io::Res
     let notif = match kernel::receive(fd) {
       Ok(notif) => notif,
       Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EINTR)) => continue,
-      Err(error) => return Err(error),
+      Err(error) => return Err(kernel::named("ioctl SECCOMP_IOCTL_NOTIF_RECV", error)),
     };
     match judge(facts, fd, &notif)? {
       Judged::Gone => {}
@@ -308,7 +308,8 @@ fn run_gate(listener: &OwnedFd, facts: &RuleFacts, state: &GateState) -> io::Res
       Judged::Refused { refusal, errno } => {
         answer_or_gone(fd, notif.id, Verdict::Deny(errno))?;
         state.refusal.lock().expect("the refusal record is never poisoned").get_or_insert(refusal);
-        process_tree::kill_descendants(std::process::id())?;
+        process_tree::kill_descendants(std::process::id())
+          .map_err(|error| kernel::named("ending the refused readback's processes", error))?;
         return Ok(());
       }
     }
@@ -333,7 +334,12 @@ fn judge(facts: &RuleFacts, listener: RawFd, notif: &libc::seccomp_notif) -> io:
   let call = match read_call(facts, pid, notif) {
     Ok(call) => call,
     Err(error) => {
-      return if kernel::still_held(listener, notif.id)? { Err(error) } else { Ok(Judged::Gone) };
+      return if kernel::still_held(listener, notif.id)? {
+        let what = format!("reading the held {} of process {pid}", held_call_name(notif.data.nr));
+        Err(kernel::named(what, error))
+      } else {
+        Ok(Judged::Gone)
+      };
     }
   };
   if !kernel::still_held(listener, notif.id)? {
@@ -392,9 +398,12 @@ fn read_call(facts: &RuleFacts, pid: u32, notif: &libc::seccomp_notif) -> io::Re
     if !kernel::is_internet_family(family) {
       return Ok(Call::Allowed);
     }
-    let kind = kernel::socket_type(pid, args[0] as i32)?;
     // A bind to the ephemeral port holds no port that a login chose, so only a TCP bind to a fixed port is refused.
-    if kind == libc::SOCK_STREAM && memory.port(args[1])? != kernel::EPHEMERAL_PORT {
+    if memory.port(args[1])? == kernel::EPHEMERAL_PORT {
+      return Ok(Call::Allowed);
+    }
+    let kind = kernel::socket_type(pid, args[0] as i32)?;
+    if kind == libc::SOCK_STREAM {
       let program = kernel::executable_of(pid)?.to_string_lossy().into_owned();
       return Ok(Call::Bind(refusal("port", "binds a TCP port", &program)));
     }
@@ -435,6 +444,7 @@ fn exec_verdict(
 fn process_cwd(pid: u32) -> io::Result<PathBuf> {
   let process = proc_identity::process_dir(pid);
   proc_identity::read_link_target(&process, proc_identity::CWD_LINK)
+    .map_err(|error| kernel::named(format!("read /proc/{pid}/cwd"), error))
 }
 
 fn ssh_program(program: &str) -> bool {
@@ -454,21 +464,32 @@ fn absolute_program(pid: u32, dirfd: Option<i32>, path: &str) -> io::Result<Stri
   if path.starts_with('/') {
     return Ok(path.to_string());
   }
-  let process = proc_identity::process_dir(pid);
   let base = match dirfd {
-    None | Some(AT_FDCWD) => proc_identity::read_link_target(&process, proc_identity::CWD_LINK)?,
+    None | Some(AT_FDCWD) => process_cwd(pid)?,
     Some(fd) => {
-      proc_identity::read_link_target(&process.join(proc_identity::FD_DIR), &fd.to_string())?
+      let fds = proc_identity::process_dir(pid).join(proc_identity::FD_DIR);
+      proc_identity::read_link_target(&fds, &fd.to_string())
+        .map_err(|error| kernel::named(format!("read /proc/{pid}/fd/{fd}"), error))?
     }
   };
   Ok(base.join(path).to_string_lossy().into_owned())
+}
+
+/// The name of a call the filter holds, for the gate's messages.
+fn held_call_name(nr: i32) -> &'static str {
+  match nr as u32 {
+    SYS_EXECVE => "execve",
+    SYS_EXECVEAT => "execveat",
+    SYS_BIND => "bind",
+    _ => "call",
+  }
 }
 
 /// Answer a held call, unless its process has already gone.
 fn answer_or_gone(listener: RawFd, id: u64, verdict: Verdict) -> io::Result<()> {
   match kernel::answer(listener, id, verdict) {
     Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(()),
-    other => other,
+    other => other.map_err(|error| kernel::named("ioctl SECCOMP_IOCTL_NOTIF_SEND", error)),
   }
 }
 
@@ -488,7 +509,7 @@ fn poll_readable(fd: RawFd) -> io::Result<Readiness> {
     return if error.raw_os_error() == Some(libc::EINTR) {
       Ok(Readiness::Idle)
     } else {
-      Err(error)
+      Err(kernel::named("poll of the notification descriptor", error))
     };
   }
   if ready == 0 {
@@ -502,3 +523,6 @@ fn poll_readable(fd: RawFd) -> io::Result<Readiness> {
   }
   Ok(Readiness::Idle)
 }
+
+#[cfg(test)]
+mod tests;

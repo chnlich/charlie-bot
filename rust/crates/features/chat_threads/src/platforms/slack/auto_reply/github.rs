@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
+use charliebot_core::github_rest;
 use chrono::NaiveDate;
 use http::StatusCode;
 use regex::Regex;
@@ -18,7 +19,8 @@ use super::rate_limit;
 use super::sources::link_of;
 use super::ts::SlackTs;
 
-pub const GITHUB_API_BASE: &str = "https://api.github.com/";
+/// The GitHub REST API base that the auto-reply reads: the value of `charliebot_core::github_rest::API_BASE`.
+pub const GITHUB_API_BASE: &str = github_rest::API_BASE;
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const USER_AGENT: &str = "charliebot";
 const ACCEPT_JSON: &str = "application/vnd.github+json";

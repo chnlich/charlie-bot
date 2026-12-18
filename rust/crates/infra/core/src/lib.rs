@@ -13,6 +13,7 @@ pub mod event_types;
 pub mod fsutil;
 pub mod gemini_implicit_cache;
 pub mod git;
+pub mod github_rest;
 pub mod headers;
 pub mod home;
 pub mod home_init;

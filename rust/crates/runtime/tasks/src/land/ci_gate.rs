@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use charliebot_core::github_rest;
 use charliebot_core::text_repr::string_field;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,8 +30,6 @@ pub(crate) const RATE_LIMIT_WAIT: Duration = Duration::from_secs(3600);
 /// The longest total time during which some required check of one watch waits for a runner. Past it, while a check
 /// still waits, the watch ends as `ci-timeout`, and the reason names the checks that never got a runner.
 pub(crate) const QUEUE_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
-/// The API base that GitHub's `jobs_url` values start with; the jobs read takes the path after it.
-const GITHUB_API_URL: &str = "https://api.github.com/";
 
 /// One check run of the landed commit as a landing record stores it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,8 +391,8 @@ fn unstarted_push_jobs(
 /// job's `created_at` is the time it was queued, which the watch's queue clock reads.
 pub(crate) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) -> anyhow::Result<PagedRead> {
   let path = jobs_url
-    .strip_prefix(GITHUB_API_URL)
-    .with_context(|| format!("the jobs URL {jobs_url} is not under {GITHUB_API_URL}"))?;
+    .strip_prefix(github_rest::API_BASE)
+    .with_context(|| format!("the jobs URL {jobs_url} is not under {}", github_rest::API_BASE))?;
   let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
   read_paged(&run, cache, path, Some("jobs")).await
 }

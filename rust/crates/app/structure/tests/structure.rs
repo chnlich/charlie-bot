@@ -2234,6 +2234,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::paths::XDG_DATA_HOME_ENV`; the Devin backend reads it and the OpenCode backend sets it \
            through that const.",
   },
+  OwnerRow {
+    name: "https://api.github.com/",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::API_BASE`, and append the request path to it.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

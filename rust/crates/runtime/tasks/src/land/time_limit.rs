@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::Context as _;
+use charliebot_core::github_rest;
 use regex::Regex;
 use serde_json::Value;
 
@@ -22,8 +23,6 @@ use crate::github_api::{EtagCache, GhOutput, RestOutcome, rest_get};
 /// The failure annotation that GitHub writes on a job whose step exited 124, the status that `timeout` returns when its
 /// limit stops the command.
 const EXIT_124_MESSAGE: &str = "Process completed with exit code 124.";
-/// The prefix of the API URL in a job's `check_run_url`; the check run's annotations sit under the rest of its path.
-const API_PREFIX: &str = "https://api.github.com/";
 /// A `timeout SECONDS` command in a step's script, with the limit that it names.
 static TIMEOUT_COMMAND: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"(?:^|[\s;&|(])timeout\s+(\d+)\s").expect("the timeout pattern compiles"));
@@ -142,8 +141,9 @@ where
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
   let check_run = field(job_json, "check_run_url", job)?;
-  let path =
-    check_run.strip_prefix(API_PREFIX).with_context(|| format!("{check_run} of job {job} is not an API URL"))?;
+  let path = check_run
+    .strip_prefix(github_rest::API_BASE)
+    .with_context(|| format!("{check_run} of job {job} is not an API URL"))?;
   let endpoint = format!("{path}/annotations");
   let annotations = listed(read_paged(gh, &EtagCache::default(), &endpoint, None).await?, &endpoint)?;
   Ok(annotations.iter().any(|annotation| {

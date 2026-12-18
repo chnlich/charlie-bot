@@ -935,6 +935,7 @@ dependencies = [
  "charliebot-agents",
  "charliebot-cli-common",
  "charliebot-compat",
+ "charliebot-core",
  "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-tasks",

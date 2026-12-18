@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_core::github_rest;
 use charliebot_services::draft::{
   DraftContext, DraftPlatform, DraftPlatformFactory, DraftSendFailure, DraftSent,
 };
@@ -20,7 +21,6 @@ use tokio::process::Command;
 
 use crate::target::{self, Target};
 
-const API_BASE: &str = "https://api.github.com/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The GitHub platform: a fresh HTTP client per send request, and the host's token command.
@@ -36,7 +36,7 @@ impl GithubDraftPlatform {
     let config = context.config.get()?;
     let token_command = config.github.user_token_command.clone();
     let http = http_client::client(&Settings::from_env())?;
-    Ok(Self::with_client(http, API_BASE.to_string(), token_command))
+    Ok(Self::with_client(http, github_rest::API_BASE.to_string(), token_command))
   }
 
   /// The platform built over an injected client and base URL.
@@ -403,7 +403,7 @@ mod tests {
 
   #[test]
   fn the_registered_platform_validates_and_labels_the_same_target() {
-    let platform = platform(API_BASE, None);
+    let platform = platform(github_rest::API_BASE, None);
     assert_eq!(platform.name(), "github");
     assert_eq!(
       platform.validate_target(&json!({"repo": "o/r", "number": 3})).unwrap(),

@@ -382,6 +382,9 @@ lab_stage_copy() {
 reset_flow_checkout() {
   git -C "$FLOW" fetch --quiet origin || fail "the flow checkout fetches $ORIGIN"
   git -C "$FLOW" reset --hard --quiet "$FLOW_REF" || fail "the flow checkout moves to $FLOW_REF"
+  # release.sh refuses a checkout whose HEAD is not origin/main, so the lab's origin names the flow ref as its main.
+  git -C "$ORIGIN" update-ref refs/heads/main "$FLOW_REF" \
+    || fail "the lab origin's main moves to $FLOW_REF"
   FLOW_MODEL_STAGES=0
   if grep -q 'CHARLIEBOT_RELEASE_TRIAL' "$FLOW/scripts/release.sh"; then
     FLOW_MODEL_STAGES=1

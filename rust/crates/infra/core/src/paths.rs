@@ -180,6 +180,19 @@ pub fn realpath(path: &Path) -> PathBuf {
   PathBuf::from(OsString::from_vec(resolved))
 }
 
+/// The tmpfs roots a durable CharlieBot input must not name: shared scratch that a reboot or another user clears.
+const TMPFS_ROOTS: [&str; 4] = ["/tmp", "/var/tmp", "/dev/shm", "/run/shm"];
+
+/// Whether `path` resolves under a tmpfs root without lying under one of `allowed`. Both sides resolve symlinks, so
+/// a link into a tmpfs root counts and a test home under `/tmp` still counts as allowed.
+pub fn tmpfs_outside(path: &Path, allowed: &[&Path]) -> bool {
+  let resolved = realpath(path);
+  TMPFS_ROOTS.iter().any(|root| {
+    resolved.starts_with(root)
+      && !allowed.iter().any(|allowed| resolved.starts_with(realpath(allowed)))
+  })
+}
+
 /// Whether `path` is `directory` or lies under it, for two
 /// absolute normalized paths.
 pub fn is_within(path: &Path, directory: &Path) -> bool {

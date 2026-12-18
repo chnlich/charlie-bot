@@ -1,11 +1,11 @@
-//! The ssh expansion guard: refuses an `ssh` call whose remote command words were double-quoted with an unescaped
-//! `$` or backtick.
+//! The ssh expansion guard: refuses an `ssh` call whose remote command words or unquoted heredoc body expands locally.
 //!
 //! Inside double quotes the local shell expands `$VAR`, `${...}`, `$(...)` and backticks before `ssh` runs, so the
 //! remote command differs from the text the guard read — and a backtick or `$(...)` runs locally at all. A
 //! single-quoted payload reaches the remote shell literally and expands there, which the guard's remote reading
-//! already models; an escaped `\$` inside double quotes is literal too. The lexer records the mark per word
-//! (`Command::expansions`), so this guard reads it back on the words after the `ssh` name.
+//! already models; an escaped `\$` inside double quotes is literal too. The lexer records expansions per word and
+//! attached heredoc (`Command::expansions` and `Command::heredoc_expansions`), so this guard reads those marks before
+//! the shell runs.
 
 use crate::commands::shell_lexer::{self, Command};
 
@@ -15,7 +15,7 @@ use super::tmp_env::option_texts;
 /// The refusal for an ssh call whose remote payload expands locally, or `None` when every ssh call's payload is
 /// literal. A command the guard cannot read is refused.
 pub(super) fn refusal(command: &str) -> Option<String> {
-  if !command.contains('"') {
+  if !command.contains('"') && !command.contains("<<") {
     return None;
   }
   match check_text(command) {
@@ -31,6 +31,13 @@ fn refusal_text(word: &str, line: usize) -> String {
      shell expands it before ssh runs and the remote command differs from the text. Pass the remote command in \
      single quotes or send it through a single-quoted heredoc (`<<'EOF'`); if double quotes are required, escape each \
      `$` or backtick."
+  )
+}
+
+fn heredoc_refusal_text(line: usize) -> String {
+  format!(
+    "line {line}: this ssh command has an unquoted heredoc body with an unescaped `$` or backtick, so the local shell \
+     expands it before ssh runs. Quote the heredoc delimiter, for example `<<'EOF'`, to send the body literally."
   )
 }
 
@@ -64,6 +71,7 @@ fn check_command(command: &Command) -> Result<Option<String>, String> {
       expansions: command.expansions[index + 1..].to_vec(),
       redirects: Vec::new(),
       stdin: command.stdin.clone(),
+      heredoc_expansions: command.heredoc_expansions,
       scope: command.scope.clone(),
       line: command.line,
     };
@@ -95,6 +103,9 @@ fn check_ssh(command: &Command) -> Result<Option<String>, String> {
   let Some((_, remote)) = ssh_call(args)? else {
     return Ok(None);
   };
+  if command.heredoc_expansions {
+    return Ok(Some(heredoc_refusal_text(command.line)));
+  }
   let payload = args.len() - remote.len();
   for (offset, word) in args[payload..].iter().enumerate() {
     if command.expansions.get(index + 1 + payload + offset) == Some(&true) {
@@ -140,6 +151,12 @@ mod tests {
     assert!(!refused("ssh host cmd arg"));
     assert!(!refused("ssh -p 22 host 'ls $HOME'"));
     assert!(!refused("ssh host bash -s <<'EOF'\necho $HOME\nEOF"));
+    assert!(!refused("ssh host bash -s <<\"EOF\"\necho $HOME\nEOF"));
+    assert!(!refused("ssh host bash -s <<\\EOF\necho $HOME\nEOF"));
+    assert!(!refused("ssh host bash -s <<EOF\necho hello\nEOF"));
+    assert!(!refused("ssh host bash -s <<EOF\necho \\$HOME\nEOF"));
+    assert!(!refused("ssh host bash -s <<EOF\necho \\`whoami\\`\nEOF"));
+    assert!(!refused("cat <<EOF\necho $HOME `whoami`\nEOF"));
     assert!(!refused("echo \"ssh host \\\"p $X\\\"\""));
     assert!(!refused("parallel -- ssh host 'p $X'"));
     assert!(!refused("ls"));
@@ -151,5 +168,25 @@ mod tests {
     // is read as written.
     assert!(!refused("ssh host rm $DIR/x"));
     assert!(!refused("ssh host 'echo `whoami`'"));
+  }
+
+  #[test]
+  fn expanding_ssh_heredocs_refuse() {
+    assert!(refused("ssh host bash -s <<EOF\necho $HOME\nEOF"));
+    assert!(refused("ssh host bash -s <<EOF\necho ${HOME}\nEOF"));
+    assert!(refused("ssh host bash -s <<EOF\necho $(date)\nEOF"));
+    assert!(refused("ssh host bash -s <<EOF\necho $$\nEOF"));
+    assert!(refused("ssh host bash -s <<EOF\necho $1\nEOF"));
+    assert!(refused("ssh host bash -s <<EOF\necho `whoami`\nEOF"));
+    assert!(refused("ssh host bash -s <<EOF\necho '$HOME'\nEOF"));
+    assert!(refused("ssh host bash -s <<-EOF\n\techo $HOME\n\tEOF"));
+    assert!(!refused("ssh host bash -s <<EOF\necho $ and hello\nEOF"));
+  }
+
+  #[test]
+  fn wrapped_and_nested_ssh_heredocs_refuse() {
+    assert!(refused("timeout 60 ssh host bash -s <<EOF\necho $HOME\nEOF"));
+    assert!(refused("parallel -- ssh host bash -s <<EOF\necho $(date)\nEOF"));
+    assert!(refused("bash -c 'ssh host bash -s <<EOF\necho $HOME\nEOF'"));
   }
 }

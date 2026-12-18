@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 
 use super::command::{self as words, base_name, ssh_call};
 use super::tmp_env::{cd_target, resolve};
-use crate::commands::shell_lexer::Command;
+use crate::commands::shell_lexer::{self, Command};
 
 /// The temporary roots a wildcard delete must not reach.
 const TMPFS_ROOTS: &[&str] = &["/tmp", "/var/tmp"];
@@ -68,7 +68,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
   {
     return Ok(Some(path));
   } else if name == "ssh"
-    && let Some(path) = check_ssh(&argv[1..])?
+    && let Some(path) = check_ssh(&argv[1..], command.stdin.as_deref())?
   {
     return Ok(Some(path));
   }
@@ -80,6 +80,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
       expansions: vec![false; argv.len() - index - 1],
       redirects: Vec::new(),
       stdin: command.stdin.clone(),
+      heredoc_expansions: command.heredoc_expansions,
       scope: command.scope.clone(),
       line: command.line,
     };
@@ -103,11 +104,31 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
 
 /// The remote text of one ssh call, read as the command it runs. The remote home is unknown, so a relative operand
 /// resolves against `~`; an absolute tmpfs operand needs no directory.
-fn check_ssh(args: &[String]) -> Result<Option<String>, String> {
+fn check_ssh(args: &[String], stdin: Option<&str>) -> Result<Option<String>, String> {
   let Some((_, remote)) = ssh_call(args)? else {
     return Ok(None);
   };
-  check_text(&remote.join(" "), HOME_DIR)
+  let mut commands = shell_lexer::commands(&remote.join(" "))?;
+  let mut stdin_attached = false;
+  if stdin.is_some() {
+    for command in commands.iter_mut().rev() {
+      let invocation = words::unwrap(&command.words)?;
+      if invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name))) {
+        command.stdin = stdin.map(str::to_string);
+        stdin_attached = true;
+        break;
+      }
+    }
+  }
+  if let Some(path) = words::each_lexed_command_in_dir(commands, HOME_DIR, |command, dir| {
+    Ok(check_command(command, dir)?.map_or(ControlFlow::Continue(()), ControlFlow::Break))
+  })? {
+    return Ok(Some(path));
+  }
+  match stdin.filter(|_| !stdin_attached) {
+    Some(script) => check_text(script, HOME_DIR),
+    None => Ok(None),
+  }
 }
 
 /// The tmpfs path that `rm`'s operands wildcard-delete, or `None`. Every word after `--`, and every word not shaped
@@ -260,6 +281,9 @@ mod tests {
     assert!(refused("env FOO=1 rm -rf /tmp/*"));
     assert!(refused("nice rm /tmp/a*"));
     assert!(refused("ssh host 'rm -rf /tmp/*'"));
+    assert!(refused("ssh host bash -s <<'EOF'\nrm -rf /tmp/*\nEOF"));
+    assert!(refused("timeout 60 ssh host bash -s <<'EOF'\ncd /tmp\nrm -rf *\nEOF"));
+    assert!(refused("ssh host 'cd /tmp && bash -s' <<'EOF'\nrm -rf *\nEOF"));
     assert!(refused("rm -- -rf /tmp/*"));
     assert!(refused("echo $(rm -rf /tmp/*)"));
     assert!(!refused("echo 'rm -rf /tmp/*'"));

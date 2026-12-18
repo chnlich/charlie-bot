@@ -16,6 +16,7 @@
 //!
 //! The repository's `skills/` directory comes from `CHARLIEBOT_REPO_ROOT`.
 
+use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -29,7 +30,7 @@ use charliebot_core::home;
 use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_regex;
-use charliebot_core::repo_root;
+use charliebot_core::repo_root::{self, RepoRoot};
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
 use charliebot_core::text_repr::str_repr;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
@@ -105,7 +106,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 
 fn run(session: &str, slot: i64) -> Result<(), String> {
   let home = home::charliebot_home_dir().map_err(|error| error.to_string())?;
-  let repo = repo_root::RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
+  let repo = RepoRoot::new(std::env::var_os(repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let session_dir = config::sessions_dir_in(&home).join(session);
   let events_path = layout::chat_events_path(&session_dir);
   let (skills, unresolved) = load_skill_texts(&events_path, &home, &repo)?;
@@ -175,7 +176,7 @@ fn latest_skill_reads(events_path: &Path) -> Result<Vec<SkillRead>, String> {
       }
     }
   }
-  latest.sort_by_key(|read| std::cmp::Reverse((read.read_at, read.order)));
+  latest.sort_by_key(|read| Reverse((read.read_at, read.order)));
   Ok(latest)
 }
 
@@ -568,11 +569,7 @@ fn timedelta_repr(total_seconds: i64, micros: u32) -> String {
 // The skill files and the part split
 // ---------------------------------------------------------------------------
 
-fn load_skill_texts(
-  events_path: &Path,
-  home: &Path,
-  repo: &repo_root::RepoRoot,
-) -> Result<(Vec<SkillText>, Vec<String>), String> {
+fn load_skill_texts(events_path: &Path, home: &Path, repo: &RepoRoot) -> Result<(Vec<SkillText>, Vec<String>), String> {
   let mut skills = Vec::new();
   let mut unresolved = Vec::new();
   for read in latest_skill_reads(events_path)? {
@@ -587,7 +584,7 @@ fn load_skill_texts(
 }
 
 /// The named path first, then the skill's current file in the profile home and the repository.
-fn resolved_skill_path(read: &SkillRead, home: &Path, repo: &repo_root::RepoRoot) -> Option<PathBuf> {
+fn resolved_skill_path(read: &SkillRead, home: &Path, repo: &RepoRoot) -> Option<PathBuf> {
   if let Some(named_path) = &read.named_path {
     let expanded = paths::expanduser(&expandvars(named_path));
     let mut named = PathBuf::from(expanded);

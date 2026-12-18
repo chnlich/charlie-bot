@@ -4,6 +4,7 @@
 // (perf.md).
 import path from 'node:path';
 
+import { MODE } from './navigation-records.mjs';
 import { measureRepetitions } from './repetition-retry.mjs';
 import { repeatVisit } from './shell-wait.mjs';
 
@@ -30,7 +31,7 @@ export async function measureKinds({ kinds, samples, label, page, outDir, url, e
       kind: 'cold',
       file,
       loads: [0],
-      traces: await session(file, async (navigate) => [await navigate(url, expected)]),
+      traces: await session(file, async (navigate) => [await navigate(url, expected, MODE.cold)]),
     }));
   }
   if (kinds.includes('warm')) {
@@ -41,7 +42,9 @@ export async function measureKinds({ kinds, samples, label, page, outDir, url, e
       loads: Array.from({ length: samples.warm }, (_, i) => samples.warmUp + i),
       traces: await session(file, async (navigate) => {
         const traces = [];
-        for (let load = 0; load < warmLoads; load += 1) traces.push(await navigate(url, expected));
+        for (let load = 0; load < warmLoads; load += 1) {
+          traces.push(await navigate(url, expected, load < samples.warmUp ? MODE.warmUp : MODE.warm));
+        }
         return traces;
       }),
     }));

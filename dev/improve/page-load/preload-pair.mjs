@@ -17,6 +17,7 @@
 // gives no value. A leg whose rep has no shell in Cache Storage at navigation start also withholds the row, because a
 // repeat visit's reading means a visit that answers from that shell.
 import { listProfileCache, shellEntriesOf } from './cache-listing.mjs';
+import { MODE } from './navigation-records.mjs';
 import { discardFieldsOf, measureRepetitions } from './repetition-retry.mjs';
 import { waitForStoredShell } from './shell-wait.mjs';
 import { median } from './statistics.mjs';
@@ -156,13 +157,13 @@ export async function measurePreloadLegs({
         const file = fileOf(legLabel, rep, attempt);
         let listing = null;
         const drive = async (navigate, tab) => {
-          const unmeasured = await navigate(url, expected);
+          const unmeasured = await navigate(url, expected, MODE.repeatPrime);
           const primedAt = Date.now();
           const shellWaitMs = await waitForStoredShell(tab, `${legLabel} rep ${rep}`);
           const shellStored = await shellStoredIn(tab);
           const preloadEnabled = await armPreloadLeg(tab, leg);
           const repeatStartedAt = Date.now();
-          const measured = await navigate(url, expected);
+          const measured = await navigate(url, expected, MODE.repeat);
           return {
             traces: [unmeasured, measured],
             shellStored,

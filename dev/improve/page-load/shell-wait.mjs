@@ -4,6 +4,7 @@
 // store on the window. A page that carries no shell stores none, so its wait is null.
 import { reportOnWindow, WARM_REPORT_INIT, warmFailure } from '../../poor-network/open.mjs';
 import { OFFLINE_SHELL_WARM_EVENT } from '../../poor-network/worker-records.mjs';
+import { MODE } from './navigation-records.mjs';
 
 // The bound of the wait: the poor-network warm's bound. A shell that is not stored by then refuses the repetition.
 export const SHELL_WAIT_TIMEOUT_MS = 300000;
@@ -38,9 +39,9 @@ export async function waitForStoredShell(tab, where, timeoutMs = SHELL_WAIT_TIME
 // One repeat row's visits: the unmeasured first visit, the wait for its stored shell, then the measured repeat load.
 // The wait runs outside the measured load; the measured trace carries its time as `shell_wait_ms`.
 export async function repeatVisit({ navigate, tab, url, expected, where, timeoutMs = SHELL_WAIT_TIMEOUT_MS }) {
-  const unmeasured = await navigate(url, expected);
+  const unmeasured = await navigate(url, expected, MODE.repeatPrime);
   const shellWaitMs = await waitForStoredShell(tab, where, timeoutMs);
-  const measured = await navigate(url, expected);
+  const measured = await navigate(url, expected, MODE.repeat);
   return [unmeasured, { ...measured, shell_wait_ms: shellWaitMs }];
 }
 

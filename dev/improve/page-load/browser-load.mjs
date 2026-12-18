@@ -27,6 +27,11 @@ const KEPT_NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent', 'Network.responseReceived', 'Network.loadingFinished', 'Network.dataReceived',
 ]);
 
+// The error of a navigation that did not settle in time. `settleTimeout` marks it for the driver's navigation records.
+function settleTimeoutError(message) {
+  return Object.assign(new Error(message), { settleTimeout: true });
+}
+
 // A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name.
 // The same openssl call as dev/poor-network/bench.mjs's makeCertificate, which that file does not export.
 function makeCertificate(dir) {
@@ -230,13 +235,33 @@ export class NavigationWatch {
     };
   }
 
+  // The navigation's state as it ends: whether its load event fired, and each entry still pending, as { href, state }.
+  // An entry keyed by a request's requestId was answered by that request, which is pending until it finishes. An entry
+  // still keyed by its expected path has no request of its own yet, so the requests of that path from another loader
+  // decide its state: none is not-requested, one that has not finished is requested-not-finished, and all of them
+  // finished without answering the entry is finished-not-matched.
+  endState() {
+    const navigation = this.#navigation;
+    const entries = [...navigation.pending].map(([key, expectedKey]) => {
+      if (key !== expectedKey) return { href: expectedKey, state: 'requested-not-finished' };
+      const answers = (href) => (expectedKey === STATUS_PATH ? isStatusHref(href) : href === expectedKey);
+      const seen = navigation.requests.filter((request) => answers(request.href));
+      if (seen.length === 0) return { href: expectedKey, state: 'not-requested' };
+      const unfinished = seen.some((request) => !request.finished && !request.failed);
+      return { href: expectedKey, state: unfinished ? 'requested-not-finished' : 'finished-not-matched' };
+    });
+    return { loadFired: navigation.loaded, entries };
+  }
+
   settled() {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#wake = null;
         const state = this.#navigation.loaded ? 'fired' : 'not fired';
-        reject(new Error(`the load did not settle within ${NAVIGATION_TIMEOUT_MS} ms: the load event has ${state}, `
-          + `still waiting for ${[...this.#navigation.pending.values()].join(', ') || 'nothing'}`));
+        reject(settleTimeoutError(
+          `the load did not settle within ${NAVIGATION_TIMEOUT_MS} ms: the load event has ${state}, `
+          + `still waiting for ${[...this.#navigation.pending.values()].join(', ') || 'nothing'}`,
+        ));
       }, NAVIGATION_TIMEOUT_MS);
       this.#wake = () => {
         if (this.#navigation.error !== null) {
@@ -301,13 +326,19 @@ export async function openTab(browser, { accessKey, origin, enableCodeBlockTrans
   browser.onMessage((message) => watch.onMessage(message));
   const navigate = async (url, expectedPaths) => {
     watch.begin(new URL(url).href, expectedPaths.map((expected) => new URL(expected, origin).href));
-    const navigation = await page.send('Page.navigate', { url });
-    if (navigation.errorText) {
-      throw new Error(`the navigation to ${url} failed: ${navigation.errorText}`);
+    try {
+      const navigation = await page.send('Page.navigate', { url });
+      if (navigation.errorText) {
+        throw new Error(`the navigation to ${url} failed: ${navigation.errorText}`);
+      }
+      const settled = await watch.settled();
+      if (!enableCodeBlockTransient) return settled;
+      return { ...settled, code_block_transient: await readCodeBlockTransient(page) };
+    } catch (error) {
+      // The end state travels with the error, so the driver's navigation record reads how the navigation ended.
+      error.navigationEnd = watch.endState();
+      throw error;
     }
-    const settled = await watch.settled();
-    if (!enableCodeBlockTransient) return settled;
-    return { ...settled, code_block_transient: await readCodeBlockTransient(page) };
   };
   return { navigate, page };
 }

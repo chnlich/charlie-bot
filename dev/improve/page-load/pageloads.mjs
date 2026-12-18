@@ -47,6 +47,15 @@
 // netlog's pooled median when the navigation has fewer than MIN_CLOCK_PAIRS pairs. Each row carries `kit_revision`,
 // the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id
 // refuses before it reads a capture or starts a browser.
+// Each navigation the driver starts leaves one line in navigation-attempts.jsonl in the out dir, written once its
+// outcome is decided (navigation-records.mjs). The line holds the run (the index of its Chrome session in the page, a
+// retry included), the session's netlog file (its name carries the label, the page and the row), the navigation's index
+// in the session, its mode (cold, warm-up, warm, repeat-prime or repeat), its start time in UTC, its outcome (ok,
+// settle-timeout, clock-gate-failure or other-error), and whether its load event had fired when it ended. Each settle
+// timeout also leaves one line in pending-at-timeout.jsonl: the same run, netlog and navigation, and `pending`, one
+// entry for each expected entry the wait still held, with its kind (static-module, status, voice or other), its path
+// without the query, and its request state (not-requested, requested-not-finished or finished-not-matched). Neither
+// file holds a header, a body, a cookie, a token or a query string.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,6 +68,10 @@ import {
   clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, gateError, MIN_CLOCK_PAIRS, PAIRING_TOLERANCE_MS,
 } from './devtools-netlog-correlation.mjs';
 import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
+import {
+  ATTEMPTS_FILE, appendRecord, applyCheckOutcomes, attemptRecordOf, outcomeOfError, PENDING_FILE, pendingRecordOf,
+  VOICE_PREFETCH_PREFIX,
+} from './navigation-records.mjs';
 import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
@@ -74,8 +87,6 @@ const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
 const KINDS = ['cold', 'warm', 'repeat'];
 // The rows that --only-row names: each page's sample kinds, as page-kind.
 const ROW_NAMES = PAGES.flatMap((page) => KINDS.map((kind) => `${page}-${kind}`));
-// The idle voice prefetch: the voice module's static files, which the page requests after its load event.
-const VOICE_PREFETCH_PREFIX = '/static/features/voice/';
 const KIT_REVISION = /^[0-9a-f]{40}$/;
 const round3 = (value) => Math.round(value * 1000) / 1000;
 
@@ -486,34 +497,89 @@ async function measurePage({
   const counting = { origin: link.origin, documentPath: items[0].path, counted, background };
   const url = new URL(items[0].path, link.origin).href;
   const expected = items.map((item) => item.path);
+  // The navigation attempts of each session, by its NetLog file, until writeAttempts writes them.
+  const attemptsByFile = new Map();
+  let sessionsStarted = 0;
+  // Writes a session's attempt records once their outcomes are decided. `checkError` is the session's clock check
+  // error, or null when the check passed or when no check ran because the session ended with an error.
+  const writeAttempts = (file, checkError) => {
+    const attempts = attemptsByFile.get(file);
+    attemptsByFile.delete(file);
+    applyCheckOutcomes(attempts, checkError);
+    for (const attempt of attempts) appendRecord(outDir, ATTEMPTS_FILE, attempt);
+  };
   // Each navigation's trace carries the host state read when the navigation settled, for its matching-delta rows.
   // `drive` receives the tab's page as its second argument; `afterShutdown` reads the profile before it is removed.
+  // Each navigation's mode comes from the drive that runs it (navigation-records.mjs).
   const session = async (file, drive, afterShutdown = null) => {
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
-    let navigations = 0;
-    return recordSession({
-      link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
-      enableCodeBlockTransient, afterShutdown,
-    }, async (navigate, tab) => drive(async (url, expected) => {
-      const trace = await navigate(url, expected);
-      // The page clock is kept before the check, so a refused check loses no value of the load.
-      if (enableCodeBlockTransient) {
-        keepPageClockThenCheck({
-          outDir, netlogFile: file, navigation: navigations++, trace,
-          check: () => {
-            if (page === 'chat') assertChatBlocksShown(trace, `${label} ${url}`);
-          },
+    const run = sessionsStarted;
+    sessionsStarted += 1;
+    const netlog = path.basename(file);
+    const attempts = [];
+    attemptsByFile.set(file, attempts);
+    try {
+      return await recordSession({
+        link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
+        enableCodeBlockTransient, afterShutdown,
+      }, async (navigate, tab) => drive(async (url, expected, mode) => {
+        const navigation = attempts.length;
+        const startedAt = new Date().toISOString();
+        const attemptOf = (outcome, loadFired) => attemptRecordOf({
+          run, netlog, navigation, mode, startedAt, outcome, loadFired,
         });
-      }
-      return { ...trace, host: readHostState() };
-    }, tab));
+        // A failed attempt is recorded with its outcome; a settle timeout also writes the entries it still waited for.
+        const endAttempt = (error, loadFired) => {
+          attempts.push(attemptOf(outcomeOfError(error), loadFired));
+          if (error.settleTimeout === true) {
+            appendRecord(outDir, PENDING_FILE, pendingRecordOf({
+              run, netlog, navigation, entries: error.navigationEnd.entries,
+            }));
+          }
+        };
+        let trace;
+        try {
+          trace = await navigate(url, expected);
+        } catch (error) {
+          endAttempt(error, error.navigationEnd.loadFired);
+          throw error;
+        }
+        // The page clock is kept before the check, so a refused check loses no value of the load.
+        if (enableCodeBlockTransient) {
+          try {
+            keepPageClockThenCheck({
+              outDir, netlogFile: file, navigation, trace,
+              check: () => {
+                if (page === 'chat') assertChatBlocksShown(trace, `${label} ${url}`);
+              },
+            });
+          } catch (error) {
+            // The navigation resolved, so its load event had fired before the check failed.
+            endAttempt(error, true);
+            throw error;
+          }
+        }
+        attempts.push(attemptOf('ok', true));
+        return { ...trace, host: readHostState() };
+      }, tab));
+    } catch (error) {
+      writeAttempts(file, null);
+      throw error;
+    }
   };
 
   // The clock check of one repetition's run runs right after its session, outside every measured time. Its clock and
-  // excluded-loader rows go to deltaRows whether the check passes or not.
-  const clockCheckOf = (checkLabel) => (run) => verifyClockOffsets([run], {
-    label: checkLabel, page, outDir, counting, deltaRows,
-  });
+  // excluded-loader rows go to deltaRows whether the check passes or not. Its outcome decides the session's attempt
+  // records.
+  const clockCheckOf = (checkLabel) => (run) => {
+    try {
+      verifyClockOffsets([run], { label: checkLabel, page, outDir, counting, deltaRows });
+    } catch (error) {
+      writeAttempts(run.file, error);
+      throw error;
+    }
+    writeAttempts(run.file, null);
+  };
   if (preloadPair) {
     // Each leg as readLeg reads it, so that a match refusal can write the reps read before it (keepingFinishedReps).
     const legsRead = [];

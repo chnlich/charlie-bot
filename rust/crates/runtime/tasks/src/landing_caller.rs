@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::layout;
-use charliebot_store::metadata::{TaskSpec, TaskType, UtcDateTime};
+use charliebot_store::metadata::{MetadataReadError, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_logs::RAW_LOG_NAME;
-use charliebot_store::run_records::RunRecord;
+use charliebot_store::run_records::{self, RunRecord};
 
 use crate::caller_identity;
 
@@ -35,8 +35,8 @@ pub struct ReviewStart {
   pub run_id: String,
   /// The full sha of the task-branch head that the review run read when it started (its `review_start_sha`).
   pub sha: String,
-  /// When the review run started. A commit above `sha` that is dated after it is the review's own
-  /// (`land/final_review.rs`).
+  /// When the review round that read `sha` started (`round_started_at`). A commit above `sha` whose author date is
+  /// after it is the review's own (`land/final_review.rs`).
   pub started_at: Option<UtcDateTime>,
 }
 
@@ -123,7 +123,7 @@ pub fn refuse_land_caller(
 
 /// Raise the refusal of the caller's review record, and return the review start it holds.
 fn refuse_on_record(home: &Path, caller: &caller_identity::CallerIdentity) -> anyhow::Result<Option<ReviewStart>> {
-  let guard = ReviewGuard::of_run(Some(&caller.run));
+  let guard = ReviewGuard::of_run(home, Some(&caller.run))?;
   guard.refuse_landing(&sessions_dir_in(home).join(&caller.claims.session_id))?;
   Ok(guard.start)
 }
@@ -131,12 +131,48 @@ fn refuse_on_record(home: &Path, caller: &caller_identity::CallerIdentity) -> an
 /// The review start of a caller that is a repo review run: `Some` only when its record holds the sha its first
 /// review recorded. Every other caller — a work run, a manager turn, a review of a task without a repository —
 /// carries none, and `landing_refusal` refuses a repo review run whose record lacks the sha.
-fn review_start_of(caller: &RunRecord) -> Option<ReviewStart> {
+fn review_start_of(home: &Path, caller: &RunRecord) -> anyhow::Result<Option<ReviewStart>> {
   if caller.kind != RunKind::Review || caller.repo_path.as_deref().is_none_or(str::is_empty) {
-    return None;
+    return Ok(None);
   }
-  let sha = caller.review_start_sha.clone()?;
-  Some(ReviewStart { run_id: caller.id.clone(), sha, started_at: caller.started_at })
+  let Some(sha) = caller.review_start_sha.clone() else {
+    return Ok(None);
+  };
+  let started_at = round_started_at(home, caller, &sha)?;
+  Ok(Some(ReviewStart { run_id: caller.id.clone(), sha, started_at }))
+}
+
+/// When the review round that `caller` belongs to started: the earliest start among the review runs of its work run
+/// that read `sha`, which are the round's first attempt and its continuations and retries. A continuation starts after
+/// the commits that the first attempt made, so its own start would class them as another run's. The round's first
+/// attempt starts after `sha` existed, so the commits that `sha` holds, and those of the earlier rounds, are dated
+/// before it. `None` when a run of the round holds no start, which the final-review check refuses.
+fn round_started_at(home: &Path, caller: &RunRecord, sha: &str) -> anyhow::Result<Option<UtcDateTime>> {
+  let work_run_id = caller.review_of_run_id.as_deref().unwrap_or_default();
+  let runs_dir = layout::runs_dir(&sessions_dir_in(home).join(&caller.session_id));
+  let entries = std::fs::read_dir(&runs_dir)
+    .map_err(|error| anyhow::anyhow!("listing the runs in {} failed: {error}", runs_dir.display()))?;
+  let mut starts = vec![caller.started_at];
+  for entry in entries {
+    let entry = entry?;
+    if !entry.file_type()?.is_dir() {
+      continue;
+    }
+    let path = entry.path().join(run_records::RUN_METADATA_NAME);
+    let run = match run_records::read_run_record_file(&path) {
+      Ok(run) => run,
+      // A run directory whose record is not written yet has no review start to read.
+      Err(MetadataReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(error) => anyhow::bail!("reading the review run record {}: {error}", path.display()),
+    };
+    if run.kind == RunKind::Review
+      && run.review_of_run_id.as_deref() == Some(work_run_id)
+      && run.review_start_sha.as_deref() == Some(sha)
+    {
+      starts.push(run.started_at);
+    }
+  }
+  Ok(starts.into_iter().collect::<Option<Vec<_>>>().and_then(|starts| starts.into_iter().min()))
 }
 
 /// The review guard of a landing call: the review start a repo review run recorded, and the refusal its record earns.
@@ -151,12 +187,13 @@ pub struct ReviewGuard {
 }
 
 impl ReviewGuard {
-  /// The guard of a call from `run`, the run its token names. A call that no run makes has none.
-  pub fn of_run(run: Option<&RunRecord>) -> Self {
+  /// The guard of a call from `run`, the run its token names, in the profile home `home`. A call that no run makes has
+  /// none.
+  pub fn of_run(home: &Path, run: Option<&RunRecord>) -> anyhow::Result<Self> {
     let Some(run) = run else {
-      return Self::default();
+      return Ok(Self::default());
     };
-    Self { start: review_start_of(run), refusal: landing_refusal(run) }
+    Ok(Self { start: review_start_of(home, run)?, refusal: landing_refusal(run) })
   }
 
   /// Raise the refusal, if the record has one, and name the landing record in `session_dir` that it leaves unchanged.
@@ -436,8 +473,31 @@ mod tests {
     assert_eq!(landing_refusal(&run), None);
   }
 
+  /// Writes a review run `id` of `work_run` under `session_dir`, which read the head `sha` and started at `started`.
+  fn write_review_run(session_dir: &Path, id: &str, work_run: &str, sha: &str, started: Option<&str>) {
+    let run_dir = layout::runs_dir(session_dir).join(id);
+    std::fs::create_dir_all(&run_dir).expect("the run directory is created");
+    std::fs::write(
+      run_dir.join(run_records::RUN_METADATA_NAME),
+      json!({
+        "id": id,
+        "session_id": "task-session",
+        "kind": "review",
+        "review_of_run_id": work_run,
+        "repo_path": "/repo",
+        "review_start_sha": sha,
+        "started_at": started,
+      })
+      .to_string(),
+    )
+    .expect("the review run's record is written");
+  }
+
   #[test]
   fn the_review_start_reaches_only_a_repo_review_run_whose_record_holds_it() {
+    let home = tempfile::tempdir().expect("temporary directory is available");
+    let session_dir = sessions_dir_in(home.path()).join("task-session");
+    write_review_run(&session_dir, "review-run", "work-run", &"c".repeat(40), None);
     let review: RunRecord = serde_json::from_value(json!({
       "id": "review-run",
       "session_id": "task-session",
@@ -449,17 +509,18 @@ mod tests {
     }))
     .expect("the review run record parses");
     assert_eq!(
-      review_start_of(&review),
-      Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40), started_at: None })
+      review_start_of(home.path(), &review).expect("the round's runs are read"),
+      Some(ReviewStart { run_id: "review-run".to_string(), sha: "c".repeat(40), started_at: None }),
+      "a round run that holds no start gives the round none"
     );
 
     let mut no_repo: RunRecord = review.clone();
     no_repo.repo_path = None;
-    assert_eq!(review_start_of(&no_repo), None, "a review without a repository carries no start");
+    assert_eq!(review_start_of(home.path(), &no_repo).expect("no read is needed"), None);
 
     let mut no_sha: RunRecord = review.clone();
     no_sha.review_start_sha = None;
-    assert_eq!(review_start_of(&no_sha), None);
+    assert_eq!(review_start_of(home.path(), &no_sha).expect("no read is needed"), None);
 
     let work: RunRecord = serde_json::from_value(json!({
       "id": "work-run",
@@ -469,12 +530,53 @@ mod tests {
       "review_start_sha": "d".repeat(40),
     }))
     .expect("the work run record parses");
-    assert_eq!(review_start_of(&work), None, "only a review run carries a review start");
+    assert_eq!(
+      review_start_of(home.path(), &work).expect("no read is needed"),
+      None,
+      "only a review run carries a start"
+    );
+  }
+
+  #[test]
+  fn a_continuation_review_takes_the_start_of_its_round_not_its_own() {
+    let home = tempfile::tempdir().expect("temporary directory is available");
+    let session_dir = sessions_dir_in(home.path()).join("task-session");
+    // The round that read `c` started at 07:15:30, and its first attempt is `round-first`. An earlier round read `b`,
+    // and another work run read `c` before the round started: neither is the round.
+    write_review_run(&session_dir, "round-first", "work-run", &"c".repeat(40), Some("2026-12-18T07:15:30.948Z"));
+    write_review_run(&session_dir, "earlier-round", "work-run", &"b".repeat(40), Some("2026-12-18T06:48:59.871Z"));
+    write_review_run(&session_dir, "other-work", "other-work", &"c".repeat(40), Some("2026-12-18T06:00:00.000Z"));
+    let continuation: RunRecord = serde_json::from_value(json!({
+      "id": "continuation-run",
+      "session_id": "task-session",
+      "kind": "review",
+      "review_of_run_id": "work-run",
+      "repo_path": "/repo",
+      "work_commits": 2,
+      "review_start_sha": "c".repeat(40),
+      "started_at": "2026-12-18T07:33:34.648Z",
+    }))
+    .expect("the continuation record parses");
+    let start = review_start_of(home.path(), &continuation)
+      .expect("the round's runs are read")
+      .expect("the continuation holds the review start");
+    assert_eq!(start.run_id, "continuation-run");
+    assert_eq!(start.sha, "c".repeat(40));
+    let round_start = UtcDateTime::parse("2026-12-18T07:15:30.948Z").expect("the instant parses");
+    assert_eq!(start.started_at, Some(round_start), "the commits the round's first attempt made are after its start");
   }
 
   #[test]
   fn a_review_guard_names_the_landing_record_its_refusals_leave_unchanged() {
     let session = tempfile::tempdir().expect("temporary directory is available");
+    let home = tempfile::tempdir().expect("temporary directory is available");
+    write_review_run(
+      &sessions_dir_in(home.path()).join("task-session"),
+      "round-first",
+      "work-run",
+      &"a".repeat(40),
+      Some("2026-12-18T07:15:30.948Z"),
+    );
     let mut review: RunRecord = serde_json::from_value(json!({
       "id": "review-run",
       "session_id": "task-session",
@@ -484,7 +586,8 @@ mod tests {
       "work_commits": 2,
     }))
     .expect("the review run record parses");
-    let refusal = ReviewGuard::of_run(Some(&review))
+    let refusal = ReviewGuard::of_run(home.path(), Some(&review))
+      .expect("a review run without a review start reads no record")
       .refuse_landing(session.path())
       .expect_err("a review run without a review start is refused")
       .to_string();
@@ -492,9 +595,10 @@ mod tests {
     assert!(refusal.ends_with("The session holds no landing record, so none is changed."), "{refusal}");
 
     review.review_start_sha = Some("a".repeat(40));
-    ReviewGuard::of_run(Some(&review))
+    ReviewGuard::of_run(home.path(), Some(&review))
+      .expect("the first attempt is read")
       .refuse_landing(session.path())
       .expect("a review run with its review start passes");
-    assert_eq!(ReviewGuard::of_run(None), ReviewGuard::default());
+    assert_eq!(ReviewGuard::of_run(home.path(), None).expect("no run reads no record"), ReviewGuard::default());
   }
 }

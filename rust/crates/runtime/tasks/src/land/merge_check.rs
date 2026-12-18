@@ -16,8 +16,7 @@ pub(super) struct Merge {
 }
 
 /// Merges `reviewed` onto `head`'s base. The change is `reviewed` merged over its own merge base with `base_ref`, so a
-/// main that moved elsewhere leaves it as it was. The merge runs in the object store, so the worktree and its index stay
-/// as they are.
+/// main that moved elsewhere leaves it as it was.
 pub(super) async fn reviewed_onto_head_base(
   worktree: &Path,
   reviewed: &str,
@@ -26,10 +25,21 @@ pub(super) async fn reviewed_onto_head_base(
 ) -> anyhow::Result<Merge> {
   let reviewed_base = history::merge_base(worktree, reviewed, base_ref).await?;
   let head_base = history::merge_base(worktree, head, base_ref).await?;
-  let base_arg = format!("--merge-base={reviewed_base}");
+  merge_commits(worktree, &reviewed_base, &head_base, reviewed).await
+}
+
+/// Merges `theirs` into `ours` over `merge_base`. The merge runs in the object store, so the worktree and its index stay
+/// as they are.
+pub(super) async fn merge_commits(
+  worktree: &Path,
+  merge_base: &str,
+  ours: &str,
+  theirs: &str,
+) -> anyhow::Result<Merge> {
+  let base_arg = format!("--merge-base={merge_base}");
   let (_, out, err) = git::git_stdout(
     worktree,
-    &["merge-tree", "--write-tree", "--name-only", "--no-messages", base_arg.as_str(), head_base.as_str(), reviewed],
+    &["merge-tree", "--write-tree", "--name-only", "--no-messages", base_arg.as_str(), ours, theirs],
     GIT_READ_TIMEOUT,
     "git merge-tree",
   )
@@ -38,7 +48,7 @@ pub(super) async fn reviewed_onto_head_base(
   let mut lines = out.lines();
   let tree = lines.next().unwrap_or_default().trim().to_string();
   if tree.len() != 40 || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-    anyhow::bail!("merging {reviewed} onto {head_base} failed in {}: {err}", worktree.display());
+    anyhow::bail!("merging {theirs} onto {ours} over {merge_base} failed in {}: {err}", worktree.display());
   }
   let conflicted = lines.filter(|line| !line.is_empty()).map(str::to_string).collect();
   Ok(Merge { tree, conflicted })

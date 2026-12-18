@@ -6,6 +6,7 @@ use std::time::Instant;
 use charliebot_core::github_rest;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_shell_harness::write_executable;
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{layout, run_records};
 
 use super::ci_gate::{ObservedRun, PagedRead, QUEUE_WAIT, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
@@ -2091,8 +2092,10 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_WAITING, sha.as_str()));
   // A repo review run without a review start repeats the call: its refusal is checked after the waiting record returns.
   let review = review_run_without_start(SESSION_REPEAT, &repo);
-  let by_review =
-    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
+  let by_review = LandOptions {
+    review: crate::landing_caller::ReviewGuard::of_run(home, Some(&review)).expect("the review guard reads"),
+    ..LandOptions::default()
+  };
   let repeated_by_review =
     land_in(&ctx, &registry, home, &by_review, &remote).await.expect("the review run's repeat call returns");
   assert_eq!((repeated_by_review.state.as_str(), repeated_by_review.sha.as_str()), (STATE_WAITING, sha.as_str()));
@@ -2310,6 +2313,8 @@ const SESSION_QUEUED_SHA: &str = "00000000-0000-4000-8000-000000000063";
 const SESSION_QUEUED_NO_RECORD: &str = "00000000-0000-4000-8000-000000000064";
 const SESSION_REVIEW_REBASED: &str = "00000000-0000-4000-8000-000000000065";
 const SESSION_REVIEW_CONFLICT: &str = "00000000-0000-4000-8000-000000000066";
+const SESSION_FINAL_REBASED: &str = "00000000-0000-4000-8000-000000000076";
+const SESSION_FINAL_REBASED_EXTRA: &str = "00000000-0000-4000-8000-000000000077";
 
 /// Moves main by one commit that writes `file` as `content`, the way another task's landing moves it.
 async fn push_main_writing(outside: &Path, file: &str, content: &str) {
@@ -2466,6 +2471,116 @@ async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main(
     .expect("a clean rebase of the reviewed change passes the review-start check");
   assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
   assert_eq!(waiting.sha, rebased, "the landing arms the rebased head");
+}
+
+/// Commits `file` with an author date of `author_secs` Unix seconds, as a run made at that time. A rebase keeps author
+/// dates and rewrites committer dates, so a rebased commit still reads as made at that time.
+fn commit_authored_at(repo: &Path, file: &str, content: &str, author_secs: i64) {
+  fs::write(repo.join(file), content).expect("the file is written");
+  git_ok(repo, &["add", "."]);
+  let status = Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
+    .args(["commit", "-q", "-m", file])
+    .env("GIT_AUTHOR_DATE", format!("@{author_secs} +0000"))
+    .status()
+    .expect("git commits");
+  assert!(status.success(), "the commit of {file} failed");
+}
+
+/// The review guard of a repo review run that started at `started` and reviewed the head `sha`.
+fn review_guard_started(sha: &str, started: UtcDateTime) -> crate::landing_caller::ReviewGuard {
+  let start = crate::landing_caller::ReviewStart {
+    run_id: "synthetic-review".to_string(),
+    sha: sha.to_string(),
+    started_at: Some(started),
+  };
+  crate::landing_caller::ReviewGuard { start: Some(start), ..Default::default() }
+}
+
+/// A chain at its last fix round, whose review run repaired the reviewed head after its start and then rebased the
+/// branch onto a main that moved. `extra` adds a commit that another run made before the review started.
+struct RebasedRepair {
+  home: PathBuf,
+  ctx: TaskLanding,
+  work: PathBuf,
+  outside: PathBuf,
+  options: LandOptions,
+  rebased: String,
+}
+
+async fn rebased_last_round_repair(root: &Path, session_id: &str, extra: bool) -> RebasedRepair {
+  let repo = synthetic_queue_repo(root, "main");
+  let origin_url = format!("file://{}", root.join("origin.git").display());
+  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+  let work = task_clone(root, "task");
+  let home = root.join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_task_session(&home, session_id, &repo, &work, "task");
+  let ctx = TaskLanding::load(&home, session_id).await.expect("the task session loads");
+  let reviewed = head(&work);
+  let last_round = LandingRecord {
+    state: STATE_REVIEW_NEEDED.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS,
+    ..queue_record(704, &reviewed)
+  };
+  write_landing_record(&ctx.session_dir, &last_round).expect("the chain's last record is written");
+
+  let started = UtcDateTime::now();
+  let secs = started.into_inner().unix_timestamp();
+  if extra {
+    commit_authored_at(&work, "other.txt", "other\n", secs - 60);
+  }
+  commit_authored_at(&work, "repair.txt", "repair\n", secs + 60);
+  let outside = task_clone(root, "outside");
+  push_main_writing(&outside, "main.txt", "main\n").await;
+  git_ok(&work, &["fetch", "-q", "origin"]);
+  git_ok(&work, &["rebase", "-q", "origin/main"]);
+  let rebased = head(&work);
+  let options = LandOptions { review: review_guard_started(&reviewed, started), ..LandOptions::default() };
+  RebasedRepair { home, ctx, work, outside, options, rebased }
+}
+
+/// The review run's repair of a last-round head, rebased onto a moved main, is the chain's final review: the record is
+/// `final-review-needed` on the rebased head, the run makes no commit, and nothing is pushed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_last_round_repair_rebased_onto_a_moved_main_takes_the_final_review() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repair = rebased_last_round_repair(root.path(), SESSION_FINAL_REBASED, false).await;
+  let remote = QueueRemote::new(&repair.outside);
+  let tip = main_tip(&repair.work).await;
+
+  let review = land_in(&repair.ctx, &RuntimeHooks::new(), &repair.home, &repair.options, &remote)
+    .await
+    .expect("the rebased repair takes the chain's final review");
+  assert_eq!(review.state, STATE_FINAL_REVIEW_NEEDED, "{review:?}");
+  assert_eq!(review.sha, repair.rebased, "the final review reads the rebased head");
+  assert_eq!(review.fix_rounds, MAX_FIX_ROUNDS, "{review:?}");
+  assert!(review.final_step_taken, "{review:?}");
+  assert_eq!(head(&repair.work), repair.rebased, "the final review makes no commit");
+  assert_eq!(main_tip(&repair.work).await, tip, "nothing is pushed");
+  let stored = read_landing_record(&repair.ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(stored, review, "landing.json holds the final review");
+}
+
+/// A commit that another run made before the review started is not the review's move, also after the landing rebases it:
+/// the rebased head is refused past the chain's last fix round, and nothing is pushed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rebased_last_round_head_with_another_runs_commit_is_refused_past_the_fix_rounds() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repair = rebased_last_round_repair(root.path(), SESSION_FINAL_REBASED_EXTRA, true).await;
+  let remote = QueueRemote::new(&repair.outside);
+  let tip = main_tip(&repair.work).await;
+
+  let refused = land_in(&repair.ctx, &RuntimeHooks::new(), &repair.home, &repair.options, &remote)
+    .await
+    .expect_err("a head with another run's commit is refused");
+  let message = format!("{refused:#}");
+  assert!(message.contains("fix rounds are used up"), "{message}");
+  assert_eq!(main_tip(&repair.work).await, tip, "nothing is pushed");
 }
 
 /// A review run that resolves a rebase conflict writes a head whose tree the clean merge does not give. The head is
@@ -3998,8 +4113,10 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_LANDED_NO_CI, landed.sha.as_str()));
   // A repo review run without a review start repeats the call: the landed record returns before its refusal is checked.
   let review = review_run_without_start(SESSION_LANDED_REPEAT, &repo);
-  let by_review =
-    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
+  let by_review = LandOptions {
+    review: crate::landing_caller::ReviewGuard::of_run(home, Some(&review)).expect("the review guard reads"),
+    ..LandOptions::default()
+  };
   let repeated_by_review =
     land_in(&ctx, &registry, home, &by_review, &remote).await.expect("the review run's repeat call returns");
   assert_eq!(

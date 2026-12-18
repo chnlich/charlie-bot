@@ -87,7 +87,7 @@ const TASK_BRANCH: &str = "charliebot/task-1794400000-9a8b7c6d";
 const REVIEW_RUN: &str = "b1c2d3e4-1b2c-4d3e-8f40-516273849500";
 /// The fix-round limit of a chain, as the tasks crate's `MAX_FIX_ROUNDS` sets it.
 const FIX_ROUND_LIMIT: i64 = 2;
-/// When a review run started, and the committer date of a commit that a run made before that start.
+/// When a review run started, and the author date of a commit that a run made before that start.
 const REVIEW_STARTED: &str = "2020-01-01T00:00:00Z";
 const EARLIER_COMMIT_TIME: &str = "2019-01-01T00:00:00Z";
 /// The configured review backend that the review run names in its metadata. A landing reads the record's format from
@@ -134,12 +134,14 @@ fn commit_with_message(dir: &Path, file: &str, subject: &str, body: &str) -> Str
   git(dir, &["rev-parse", "HEAD"])
 }
 
-/// Commits `file` with its committer date set to *committed*, as a commit that a run made at that time carries.
+/// Commits `file` with its author and committer dates set to *committed*, as a commit that a run made at that time
+/// carries. The review's own commits are told apart by the author date, which a rebase keeps.
 fn commit_dated(dir: &Path, file: &str, committed: &str) -> String {
   fs::write(dir.join(file), format!("{file}\n")).expect("the file is written");
   git(dir, &["add", file]);
   let output = git_command(dir)
     .args(["commit", "-q", "-m", file])
+    .env("GIT_AUTHOR_DATE", committed)
     .env("GIT_COMMITTER_DATE", committed)
     .output()
     .expect("git runs");

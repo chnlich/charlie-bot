@@ -58,7 +58,7 @@ pub(crate) async fn check_review_head(
     return Ok(ReviewCheck::Lands { approval: None });
   }
   let last_review_move = if final_review::is_final_candidate(prev, &review.sha) {
-    final_review::moved_only_by_review(&ctx.worktree, review, head).await?
+    final_review::moved_only_by_review(&ctx.worktree, review, head, base_ref).await?
   } else if final_review::is_final_conflict(prev) {
     final_review::resolves_only_conflicts(&ctx.worktree, &review.sha, head, base_ref).await?
   } else {

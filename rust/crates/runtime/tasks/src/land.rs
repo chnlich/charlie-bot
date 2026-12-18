@@ -760,7 +760,7 @@ pub async fn land(
     crate::landing_caller::verify_land_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   let mut options = options.clone();
-  options.review = crate::landing_caller::ReviewGuard::of_run(caller.as_ref().map(|caller| &caller.run));
+  options.review = crate::landing_caller::ReviewGuard::of_run(home, caller.as_ref().map(|caller| &caller.run))?;
   land_in(&ctx, registry, home, &options, &GitHub::default()).await
 }
 

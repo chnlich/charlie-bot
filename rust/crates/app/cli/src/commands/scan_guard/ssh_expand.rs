@@ -15,7 +15,7 @@ use super::tmp_env::option_texts;
 /// The refusal for an ssh call whose remote payload expands locally, or `None` when every ssh call's payload is
 /// literal. A command the guard cannot read is refused.
 pub(super) fn refusal(command: &str) -> Option<String> {
-  if !command.contains("ssh") || !command.contains('"') {
+  if !command.contains('"') {
     return None;
   }
   match check_text(command) {
@@ -29,7 +29,8 @@ fn refusal_text(word: &str, line: usize) -> String {
   format!(
     "line {line}: this ssh argument was double-quoted with an unescaped `$` or backtick ({shown}), so the local \
      shell expands it before ssh runs and the remote command differs from the text. Pass the remote command in \
-     single quotes, or escape each `$` as `\\$`."
+     single quotes or send it through a single-quoted heredoc (`<<'EOF'`); if double quotes are required, escape each \
+     `$` or backtick."
   )
 }
 
@@ -122,6 +123,7 @@ mod tests {
     assert!(refused("timeout 60 ssh -o BatchMode=yes host \"cd $D && run\""));
     assert!(refused("ssh host cmd1 \"p $X\""));
     assert!(refused("FOO=1 ssh host \"p $X\""));
+    assert!(refused("s'sh' host \"p $X\""));
     assert!(refused("bash -c 'ssh host \"p $X\"'"));
     assert!(refused("ssh host \"say \\\"hi $X\\\"\""));
     assert!(refused("ssh host \"a$b\""));
@@ -132,10 +134,12 @@ mod tests {
   fn literal_payloads_pass() {
     assert!(!refused("ssh host 'rm -rf $DIR/*'"));
     assert!(!refused("ssh host \"rm -rf \\$DIR/*\""));
+    assert!(!refused("ssh host \"echo \\`whoami\\`\""));
     assert!(!refused("ssh host \"echo hello\""));
     assert!(!refused("ssh host \"cost is $ \""));
     assert!(!refused("ssh host cmd arg"));
     assert!(!refused("ssh -p 22 host 'ls $HOME'"));
+    assert!(!refused("ssh host bash -s <<'EOF'\necho $HOME\nEOF"));
     assert!(!refused("echo \"ssh host \\\"p $X\\\"\""));
     assert!(!refused("parallel -- ssh host 'p $X'"));
     assert!(!refused("ls"));

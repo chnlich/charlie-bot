@@ -29,6 +29,7 @@ fn source(name: &'static str, error: Option<&'static str>, calls: Arc<AtomicUsiz
   UsageSource {
     name,
     id_prefixes: &[],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: crate::usage::NativeInput::Inclusive,
     native_scope: crate::usage::NativeScope::PerRun,

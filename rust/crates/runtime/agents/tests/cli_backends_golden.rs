@@ -190,6 +190,7 @@ fn register_claude_usage_source(
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &[],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,

@@ -60,6 +60,7 @@ fn register_fixture_sources(registry: &mut RuntimeHooks) -> Result<(), HookError
   registry.usage_source(UsageSource {
     name: "CLC",
     id_prefixes: &["charlie-code-", "clc-"],
+    ids_by_config: false,
     run_logs_only: true,
     native_input: NativeInput::Inclusive,
     native_scope: NativeScope::PerRun,
@@ -70,6 +71,7 @@ fn register_fixture_sources(registry: &mut RuntimeHooks) -> Result<(), HookError
   registry.usage_source(UsageSource {
     name: "Codex",
     id_prefixes: &["codex-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: NativeInput::Inclusive,
     native_scope: NativeScope::PerRun,
@@ -80,6 +82,7 @@ fn register_fixture_sources(registry: &mut RuntimeHooks) -> Result<(), HookError
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &["claude-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: NativeInput::Inclusive,
     native_scope: NativeScope::PerRun,

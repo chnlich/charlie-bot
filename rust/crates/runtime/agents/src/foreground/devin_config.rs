@@ -47,7 +47,13 @@ pub fn devin_session_database() -> io::Result<PathBuf> {
       PathBuf::from(home).join(".local/share")
     }
   };
-  Ok(data_home.join("devin/cli/sessions.db"))
+  Ok(devin_session_database_in(&data_home))
+}
+
+/// The Devin session store under the XDG data directory `data_home`, which a Devin login with its own `XDG_DATA_HOME`
+/// writes to.
+pub fn devin_session_database_in(data_home: &Path) -> PathBuf {
+  data_home.join("devin/cli/sessions.db")
 }
 
 /// The Devin config path in the CharlieBot session directory that owns `run_dir`.

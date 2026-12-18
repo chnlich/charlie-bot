@@ -5,22 +5,15 @@ use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
 use charliebot_services::backend::{BackendTraits, ResumeStyle};
-use charliebot_services::option_model::no_fields;
 use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
-use serde_yaml::Mapping;
 
-use crate::drivers::devin::account_provider::DevinLogin;
+use crate::drivers::devin::account_provider::DevinAccountProvider;
 use crate::drivers::devin::factory::DevinFactory;
-use crate::drivers::devin::usage_quota::{DevinQuotaAccount, DevinQuotaState, DevinUsageSource};
-use crate::shared::accounts::SingleLoginProvider;
-use crate::shared::quota::PanelAccount;
+use crate::drivers::devin::logins::{DevinLogins, check_login_labels};
+use crate::drivers::devin::options;
+use crate::drivers::devin::usage_quota::DevinUsageSource;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
-
-/// The option model of the `devin` type: it has no type-specific field, so every key of its option is refused.
-fn option_model(fields: &Mapping) -> Result<(), String> {
-  no_fields(fields, "devin")
-}
 
 /// The ledger's source value and the usage page's card title for devin's usage.
 pub const USAGE_SOURCE: &str = "Devin";
@@ -35,12 +28,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
-  let state = Arc::new(DevinQuotaState::default());
-  let account = Arc::new(PanelAccount(DevinQuotaAccount::new(
-    Arc::clone(&state),
-    host.home.join(".local/share/devin/credentials.toml"),
-    host.clone(),
-  )));
+  let logins = Arc::new(DevinLogins::new(host.clone()));
   register_type(
     registry,
     TypeRegistration {
@@ -50,46 +38,53 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
         restart_reattach: true,
         ..default_traits(ResumeStyle::NativeId)
       },
-      option_model,
-      schema: &[],
+      option_model: options::option_model,
+      schema: options::SCHEMA,
       factory: Arc::new(DevinFactory::new(host)),
       lifecycle: None,
       translate_fallback: false,
-      account_provider: Some(Arc::new(SingleLoginProvider::new(DevinLogin::new(Arc::clone(
-        &state,
-      ))))),
+      account_provider: Some(Arc::new(DevinAccountProvider::new(Arc::clone(&logins)))),
       usage_resolver: None,
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
         id_prefixes: &["devin-"],
+        // A devin option may take any id: its config id attributes through the type.
+        ids_by_config: true,
         run_logs_only: true,
         native_input: NativeInput::Inclusive,
         native_scope: NativeScope::PerRun,
         native_cache_read: NativeCacheRead::CacheReadInputTokens,
-        implementation: Some(Arc::new(DevinUsageSource::new(account))),
+        implementation: Some(Arc::new(DevinUsageSource::new(logins))),
       }),
     },
-  )
+  )?;
+  registry.config_check("check_login_labels", check_login_labels)
 }
 
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::path::PathBuf;
+  use std::path::{Path, PathBuf};
 
   use super::*;
-
-  #[test]
-  fn an_option_with_no_fields_is_accepted_and_any_field_is_refused() {
-    assert!(option_model(&Mapping::new()).is_ok());
-    let extra: Mapping = serde_yaml::from_str("effort: high\n").unwrap();
-    assert_eq!(option_model(&extra).unwrap_err(), "unknown devin option field \"effort\"");
-  }
 
   /// The Devin registration over a synthetic host. The host path holds no credentials file.
   fn register_synthetic(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     let host = CliHost { path: String::new(), home: PathBuf::from("/synthetic/home") };
     register_with_host(registry, host)
+  }
+
+  /// Load the config whose body is `config` from a fresh directory under `root`.
+  fn load_config(
+    registry: &RuntimeHooks,
+    root: &Path,
+    name: &str,
+    config: &str,
+  ) -> charliebot_core::config::CharlieBotConfig {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("config.yaml"), config).unwrap();
+    registry.load_config(&dir).unwrap()
   }
 
   #[test]
@@ -98,15 +93,13 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry.install_package(PACKAGE, register_synthetic).unwrap();
 
-    let without = root.path().join("without");
-    fs::create_dir_all(&without).unwrap();
-    let cfg = registry.load_config(&without).unwrap();
+    let cfg = load_config(&registry, root.path(), "without", "backends:\n  options: []\n");
     assert!(registry.quota_accounts(&cfg).unwrap().is_empty());
 
-    let with = root.path().join("with");
-    fs::create_dir_all(&with).unwrap();
-    fs::write(
-      with.join("config.yaml"),
+    let cfg = load_config(
+      &registry,
+      root.path(),
+      "with",
       concat!(
         "backends:\n",
         "  options:\n",
@@ -115,11 +108,98 @@ mod tests {
         "      type: devin\n",
         "      model: devin-model\n",
       ),
-    )
-    .unwrap();
-    let cfg = registry.load_config(&with).unwrap();
+    );
     let accounts = registry.quota_accounts(&cfg).unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].provider(), "devin");
+    assert_eq!(accounts[0].label(), "main");
+  }
+
+  #[test]
+  fn two_data_home_options_on_two_logins_are_two_accounts_labelled_by_their_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package(PACKAGE, register_synthetic).unwrap();
+
+    // The ids carry no `devin-` prefix, and each option names its own login directory.
+    let cfg = load_config(
+      &registry,
+      root.path(),
+      "two-logins",
+      concat!(
+        "backends:\n",
+        "  options:\n",
+        "    - id: swe-pro\n",
+        "      label: Devin Pro\n",
+        "      type: devin\n",
+        "      model: swe-2-1-xhigh\n",
+        "      data_home: /synthetic/login-a\n",
+        "    - id: swe-flash\n",
+        "      label: Devin Flash\n",
+        "      type: devin\n",
+        "      model: swe-2-flash-max\n",
+        "      data_home: /synthetic/login-b\n",
+      ),
+    );
+    let labels: Vec<String> = registry
+      .quota_accounts(&cfg)
+      .unwrap()
+      .iter()
+      .map(|account| account.label().to_string())
+      .collect();
+    assert_eq!(labels, ["login-a", "login-b"]);
+  }
+
+  #[test]
+  fn options_may_share_one_login_but_two_logins_may_not_share_a_directory_name() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = RuntimeHooks::new();
+    registry.install_package(PACKAGE, register_synthetic).unwrap();
+
+    let shared = load_config(
+      &registry,
+      root.path(),
+      "shared",
+      concat!(
+        "backends:\n",
+        "  options:\n",
+        "    - id: swe-pro\n",
+        "      label: Devin Pro\n",
+        "      type: devin\n",
+        "      model: swe-2-1-xhigh\n",
+        "      data_home: /synthetic/login-a\n",
+        "    - id: swe-flash\n",
+        "      label: Devin Flash\n",
+        "      type: devin\n",
+        "      model: swe-2-flash-max\n",
+        "      data_home: /synthetic/login-a\n",
+      ),
+    );
+    assert_eq!(registry.quota_accounts(&shared).unwrap().len(), 1);
+
+    let clash = root.path().join("clash");
+    fs::create_dir_all(&clash).unwrap();
+    fs::write(
+      clash.join("config.yaml"),
+      concat!(
+        "backends:\n",
+        "  options:\n",
+        "    - id: swe-pro\n",
+        "      label: Devin Pro\n",
+        "      type: devin\n",
+        "      model: swe-2-1-xhigh\n",
+        "      data_home: /synthetic/a/login\n",
+        "    - id: swe-flash\n",
+        "      label: Devin Flash\n",
+        "      type: devin\n",
+        "      model: swe-2-flash-max\n",
+        "      data_home: /synthetic/b/login\n",
+      ),
+    )
+    .unwrap();
+    match registry.load_config(&clash) {
+      Ok(_) => panic!("two logins with one label must fail the load"),
+      Err(error) => assert!(error.0.contains("both would be labelled \"login\""), "{error}"),
+    }
   }
 }

@@ -7,6 +7,9 @@ mod api;
 mod devin_cli;
 mod export;
 mod factory;
+mod logins;
+mod options;
+mod quota_state;
 mod usage_quota;
 
 pub use api::{PACKAGE, USAGE_SOURCE, register, register_with_host};

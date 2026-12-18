@@ -1,89 +1,152 @@
-//! The Devin login as an account provider. A `billing: subscription` option runs under one login, `main`, the host's own
-//! Devin login. A paid model draws on the login's plan pool, whose daily and weekly windows the status endpoint reports.
-//! A free model has no plan window, so it is held by its own option bucket.
+//! The Devin logins as an account provider. A `billing: subscription` option runs under the login of its `data_home`, or
+//! under the host's own login (`main`) when it names none. A paid model draws on that login's plan pool, whose daily and
+//! weekly windows the status endpoint reports. A free model has no plan window, so it is held by its own option bucket.
 //!
 //! The provider reads the status that the usage source already fetched and starts no request of its own.
 
 use std::sync::Arc;
 
-use charliebot_core::config::{BackendOption, PoolBilling};
+use anyhow::bail;
+use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_services::account_usage::ALL_MODELS;
+use charliebot_services::account_usage::{
+  ALL_MODELS, AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
+};
+use charliebot_services::backend::Env;
 
-use crate::drivers::devin::usage_quota::{DevinQuotaState, model_windows};
-use crate::shared::accounts::{PlanReading, SingleLoginHooks};
+use crate::drivers::devin::logins::{DevinLogin, DevinLogins};
+use crate::drivers::devin::usage_quota::model_windows;
 
-/// The Devin login's hooks, reading the state the usage source and the member reading share.
-pub struct DevinLogin {
-  state: Arc<DevinQuotaState>,
+const PROVIDER_ID: &str = "devin";
+
+/// The account provider of the `devin` type, over the logins that its options run under.
+pub struct DevinAccountProvider {
+  logins: Arc<DevinLogins>,
 }
 
-impl DevinLogin {
-  pub fn new(state: Arc<DevinQuotaState>) -> Self {
-    Self { state }
-  }
-}
-
-impl SingleLoginHooks for DevinLogin {
-  const PROVIDER_ID: &'static str = "devin";
-
-  fn draws_on_login(&self, option: &BackendOption, _now: UtcDateTime) -> anyhow::Result<bool> {
-    Ok(option.billing == Some(PoolBilling::Subscription))
+impl DevinAccountProvider {
+  pub fn new(logins: Arc<DevinLogins>) -> Self {
+    Self { logins }
   }
 
-  /// A paid model's bucket is the login's plan pool. A free model, which the catalog names, is held by its own bucket.
-  fn bucket_scope(
-    &self,
-    option: &BackendOption,
-    now: UtcDateTime,
-  ) -> anyhow::Result<Option<String>> {
-    if !self.draws_on_login(option, now)? || self.state.is_free_model(&option.model) {
-      return Ok(None);
+  /// The login that `option` runs under, which must be the login that `label` names.
+  fn login_named(&self, option: &BackendOption, label: &str) -> anyhow::Result<Arc<DevinLogin>> {
+    let login = self.logins.login_of(option)?;
+    if login.label() != label {
+      bail!("devin option {} runs under login {:?}; got {label:?}", option.id, login.label());
     }
-    Ok(Some(ALL_MODELS.to_string()))
+    Ok(login)
+  }
+}
+
+impl AccountProvider for DevinAccountProvider {
+  fn provider_id(&self) -> &'static str {
+    PROVIDER_ID
   }
 
-  /// The plan windows of the last successful status read. `None` for a free or pay-as-you-go option and before any read.
-  fn last_reading(
+  fn accounts_for_option(
     &self,
+    _cfg: &CharlieBotConfig,
     option: &BackendOption,
-    _now: UtcDateTime,
-  ) -> anyhow::Result<Option<PlanReading>> {
-    let Some((windows, sampled)) = model_windows(&self.state, option)? else { return Ok(None) };
-    Ok(Some(PlanReading { windows, sampled, scope: ALL_MODELS.to_string() }))
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    if option.billing != Some(PoolBilling::Subscription) {
+      return Ok(Vec::new());
+    }
+    let login = self.logins.login_of(option)?;
+    Ok(vec![ProviderAccount { label: login.label().to_string(), config_dir: None }])
+  }
+
+  /// A paid model's bucket is its login's plan pool. A free model, which the catalog names, and a pay-as-you-go option are
+  /// held by their own bucket.
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    let Some(label) = label else { return Ok(option_bucket(option)) };
+    let login = self.login_named(option, label)?;
+    if option.billing != Some(PoolBilling::Subscription)
+      || login.state().is_free_model(&option.model)
+    {
+      return Ok(option_bucket(option));
+    }
+    Ok(vec![QuotaBucketKey::Account {
+      provider: PROVIDER_ID.to_string(),
+      account: label.to_string(),
+      scope: ALL_MODELS.to_string(),
+    }])
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    let login = self.login_named(option, label)?;
+    let Some((windows, sampled)) = model_windows(login.state(), option)? else { return Ok(None) };
+    Ok(Some(AccountUsageReading {
+      sampled_at: Some(sampled),
+      windows: quota_windows(&windows, sampled, now, |_| ALL_MODELS.to_string())?,
+      last_event_at: None,
+      // The reading came from the login itself, so the login was present when it was read.
+      credentials_present: true,
+      token_ttl_seconds: None,
+    }))
+  }
+
+  /// A Devin run's `XDG_DATA_HOME` comes from its option's `data_home` in the driver's environment, so a login adds no
+  /// variable here.
+  fn account_env(&self, cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {
+    if !self.logins.logins_of(cfg)?.iter().any(|login| login.label() == label) {
+      bail!("no devin option of the config runs under login {label:?}");
+    }
+    Ok(Env::new())
   }
 }
 
 #[cfg(test)]
 mod tests {
   use std::collections::HashSet;
+  use std::path::PathBuf;
 
+  use charliebot_agents::cli_base::CliHost;
   use charliebot_core::test_support::synthetic_config;
   use charliebot_services::usage::{
     PANEL_FETCHED_AT, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
   };
-  use serde_json::{Map, json};
+  use serde_json::{Map, Value, json};
 
   use super::*;
-  use crate::shared::accounts::SingleLoginProvider;
-  use crate::shared::test_support::at;
-  use crate::shared::test_support::backend_option;
-  use charliebot_core::config::{BackendOption, PoolBilling};
-  use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_services::account_usage::{AccountProvider, ProviderAccount};
+  use crate::shared::test_support::{at, backend_option};
 
   const FREE_MODEL: &str = "free-model";
   const PAID_MODEL: &str = "paid-model";
+  const SYNTHETIC_HOME: &str = "/synthetic/home";
 
-  fn option(id: &str, model: &str, billing: Option<PoolBilling>) -> BackendOption {
-    backend_option(id, DevinLogin::PROVIDER_ID, model, billing)
+  fn logins() -> Arc<DevinLogins> {
+    Arc::new(DevinLogins::new(CliHost { path: String::new(), home: PathBuf::from(SYNTHETIC_HOME) }))
   }
 
-  /// A provider whose state holds one successful status read, sampled at 08:19 on 2026-11-07. The daily window resets
-  /// at 2026-11-08 and the weekly window reset at 09:00 on 2026-11-07, which passes before the reads below.
-  fn provider_with_reading() -> SingleLoginProvider<DevinLogin> {
-    let state = Arc::new(DevinQuotaState::default());
-    let entry = Map::from_iter([
+  fn option(id: &str, model: &str, billing: Option<PoolBilling>) -> BackendOption {
+    backend_option(id, PROVIDER_ID, model, billing)
+  }
+
+  /// A config whose backend options are `options`.
+  fn config_with(options: Vec<BackendOption>) -> CharlieBotConfig {
+    let mut cfg = synthetic_config(SYNTHETIC_HOME);
+    cfg.backends.options = options;
+    cfg
+  }
+
+  /// A successful status reading sampled at 08:19 on 2026-11-07. The daily window (18% used)
+  /// resets at 2026-11-08 and the weekly window (40% used) at 09:00 on 2026-11-07, which passes
+  /// before the reads below.
+  fn plan_reading() -> Map<String, Value> {
+    Map::from_iter([
       (PANEL_FETCHED_AT.to_string(), json!("2026-11-07T08:19:00Z")),
       (
         PANEL_WINDOWS.to_string(),
@@ -92,19 +155,40 @@ mod tests {
           {PANEL_WINDOW_MINUTES: 10080, PANEL_UTILIZATION: 40.0, PANEL_RESETS_AT: "2026-11-07T09:00:00Z"},
         ]),
       ),
-    ]);
-    state.install_reading(entry, HashSet::from([FREE_MODEL.to_string()]));
-    SingleLoginProvider::new(DevinLogin::new(state))
+    ])
   }
 
-  fn empty_provider() -> SingleLoginProvider<DevinLogin> {
-    SingleLoginProvider::new(DevinLogin::new(Arc::new(DevinQuotaState::default())))
+  /// A provider whose host login holds the [`plan_reading`].
+  fn provider_with_reading() -> DevinAccountProvider {
+    let logins = logins();
+    logins
+      .login(None)
+      .unwrap()
+      .state()
+      .install_reading(plan_reading(), HashSet::from([FREE_MODEL.to_string()]));
+    DevinAccountProvider::new(logins)
+  }
+
+  /// A subscription option that runs under the login at `data_home`.
+  fn option_under(id: &str, data_home: &str) -> BackendOption {
+    let mut option = option(id, PAID_MODEL, Some(PoolBilling::Subscription));
+    option.type_fields = serde_yaml::from_str(&format!("data_home: {data_home}\n")).unwrap();
+    option
+  }
+
+  /// The plan pool bucket of the login labelled `label`.
+  fn account_bucket(label: &str) -> QuotaBucketKey {
+    QuotaBucketKey::Account {
+      provider: PROVIDER_ID.into(),
+      account: label.into(),
+      scope: ALL_MODELS.into(),
+    }
   }
 
   #[test]
-  fn only_a_subscription_option_runs_under_the_main_login() {
-    let cfg = synthetic_config("/synthetic/home");
-    let provider = empty_provider();
+  fn only_a_subscription_option_runs_under_the_host_login() {
+    let cfg = synthetic_config(SYNTHETIC_HOME);
+    let provider = DevinAccountProvider::new(logins());
     assert_eq!(
       provider
         .accounts_for_option(&cfg, &option("sub", PAID_MODEL, Some(PoolBilling::Subscription)))
@@ -120,8 +204,69 @@ mod tests {
   }
 
   #[test]
+  fn a_data_home_option_runs_under_a_login_labelled_by_its_directory() {
+    let cfg = synthetic_config(SYNTHETIC_HOME);
+    let provider = DevinAccountProvider::new(logins());
+    let mut company = option("company", PAID_MODEL, Some(PoolBilling::Subscription));
+    company.type_fields = serde_yaml::from_str("data_home: /synthetic/team-login\n").unwrap();
+    assert_eq!(
+      provider.accounts_for_option(&cfg, &company).unwrap(),
+      [ProviderAccount { label: "team-login".into(), config_dir: None }]
+    );
+    assert_eq!(
+      provider.quota_buckets(&cfg, &company, Some("team-login")).unwrap(),
+      [QuotaBucketKey::Account {
+        provider: "devin".into(),
+        account: "team-login".into(),
+        scope: "*".into()
+      }]
+    );
+    let now = at("2026-11-07T10:00:00Z");
+    assert!(provider.read_usage(&cfg, &company, "main", now).is_err());
+  }
+
+  #[test]
+  fn two_logins_keep_their_own_accounts_buckets_and_readings() {
+    let cfg = synthetic_config(SYNTHETIC_HOME);
+    let logins = logins();
+    logins
+      .login(Some(PathBuf::from("/synthetic/login-a")))
+      .unwrap()
+      .state()
+      .install_reading(plan_reading(), HashSet::new());
+    let provider = DevinAccountProvider::new(logins);
+    let pro = option_under("swe-pro", "/synthetic/login-a");
+    let flash = option_under("swe-flash", "/synthetic/login-b");
+    let now = at("2026-11-07T10:00:00Z");
+
+    assert_eq!(
+      provider.accounts_for_option(&cfg, &pro).unwrap(),
+      [ProviderAccount { label: "login-a".into(), config_dir: None }]
+    );
+    assert_eq!(
+      provider.accounts_for_option(&cfg, &flash).unwrap(),
+      [ProviderAccount { label: "login-b".into(), config_dir: None }]
+    );
+    assert_eq!(
+      provider.quota_buckets(&cfg, &pro, Some("login-a")).unwrap(),
+      [account_bucket("login-a")]
+    );
+    assert_eq!(
+      provider.quota_buckets(&cfg, &flash, Some("login-b")).unwrap(),
+      [account_bucket("login-b")]
+    );
+    // Login-a's reading belongs to login-a alone: login-b has none, and neither option reads
+    // the other's login.
+    let reading = provider.read_usage(&cfg, &pro, "login-a", now).unwrap().unwrap();
+    assert!((reading.windows[0].utilization - 0.18).abs() < 1e-12);
+    assert_eq!(provider.read_usage(&cfg, &flash, "login-b", now).unwrap(), None);
+    assert!(provider.read_usage(&cfg, &flash, "login-a", now).is_err());
+    assert!(provider.read_usage(&cfg, &pro, "login-b", now).is_err());
+  }
+
+  #[test]
   fn a_paid_model_draws_on_the_plan_pool_and_a_free_model_on_its_own_bucket() {
-    let cfg = synthetic_config("/synthetic/home");
+    let cfg = synthetic_config(SYNTHETIC_HOME);
     let provider = provider_with_reading();
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(
@@ -145,7 +290,7 @@ mod tests {
 
   #[test]
   fn the_reading_keeps_the_unexpired_plan_window_and_drops_the_one_that_reset() {
-    let cfg = synthetic_config("/synthetic/home");
+    let cfg = synthetic_config(SYNTHETIC_HOME);
     let provider = provider_with_reading();
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     let reading =
@@ -164,7 +309,7 @@ mod tests {
 
   #[test]
   fn a_free_or_pay_as_you_go_option_reads_no_usage_and_an_unknown_login_fails() {
-    let cfg = synthetic_config("/synthetic/home");
+    let cfg = synthetic_config(SYNTHETIC_HOME);
     let provider = provider_with_reading();
     let now = at("2026-11-07T10:00:00Z");
     let free = option("free", FREE_MODEL, Some(PoolBilling::Subscription));
@@ -177,17 +322,28 @@ mod tests {
 
   #[test]
   fn a_provider_with_no_status_read_has_no_usage_reading() {
-    let cfg = synthetic_config("/synthetic/home");
+    let cfg = synthetic_config(SYNTHETIC_HOME);
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     assert_eq!(
-      empty_provider().read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z")).unwrap(),
+      DevinAccountProvider::new(logins())
+        .read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z"))
+        .unwrap(),
       None
     );
   }
 
   #[test]
+  fn an_account_env_names_only_a_configured_login() {
+    let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
+    let cfg = config_with(vec![paid]);
+    let provider = DevinAccountProvider::new(logins());
+    assert!(provider.account_env(&cfg, "main").unwrap().is_empty());
+    assert!(provider.account_env(&cfg, "ext-1").is_err());
+  }
+
+  #[test]
   fn devin_is_not_hot_relayable_and_takes_no_five_hour_reservation() {
-    let provider = empty_provider();
+    let provider = DevinAccountProvider::new(logins());
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     assert!(!provider.can_hot_relay(&paid, false));
     assert!(!provider.reserves_five_hour_headroom());

@@ -52,6 +52,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
         id_prefixes: &["charlie-code-", "clc-"],
+        ids_by_config: false,
         run_logs_only: true,
         native_input: NativeInput::Inclusive,
         native_scope: NativeScope::PerRun,

@@ -218,6 +218,31 @@ test('renderExtUsage shows a dash for metered credits without a balance', () => 
   assert.equal(_field(summarySeg, 'summary-pct').textContent, 'cr \u2014');
 });
 
+// A Teams login reports its overage balance in USD and no quota windows: the
+// row keeps the balance's cents, and the collapsed summary carries it too.
+test('renderExtUsage shows a USD balance with its cents for a Teams login', () => {
+  const { context, strip } = loadExtUsageScript();
+
+  context.renderExtUsage({
+    providers: {
+      'devin:main': _codexPayload({
+        provider: 'devin',
+        provider_label: 'Devin',
+        windows: [],
+        plan_type: 'Teams',
+        credits: { unlimited: false, balance: 8437.507289, currency: 'USD' },
+      }),
+    },
+  });
+
+  const row = _rowByKey(strip, 'devin:main');
+  assert.equal(_field(row, 'credits-value').textContent, '$8,437.51');
+  assert.equal(_field(row, 'no-cap'), null, 'a balance replaces the no-cap marker');
+
+  const summarySeg = _walk(strip.children[0], _byAttr('data-summary-account', 'devin:main'));
+  assert.equal(_field(summarySeg, 'summary-pct').textContent, 'cr $8,437.51 \u00b7 Teams');
+});
+
 // The collapsed summary merges one segment per provider. The account with the
 // highest percentage keeps the segment and \u00d7N counts the accounts it stands
 // for; segments run tightest percentage first, then readings without one.

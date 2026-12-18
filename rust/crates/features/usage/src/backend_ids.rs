@@ -2,11 +2,12 @@
 //! usage source. The usage page attributes a charlie-bot row's account ids to the CLI that ran the call. A registered
 //! id attributes through its config type, and an id that left the config through the id prefix its source registers. An
 //! id outside every registered prefix would fail the page once it leaves the config, so the server refuses such an
-//! option at start.
+//! option at start. A source that declares `ids_by_config` takes any id, since its config ids attribute through the type.
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::{paths, text_repr};
 use charliebot_services::RuntimeHooks;
+use charliebot_services::usage::UsageSource;
 
 /// `check_backend_ids`: `Err` lists every `backends.options` entry whose id its type's usage source cannot attribute.
 /// One error carries every violation, and each line names the config file, the options index, the id, the type and the
@@ -21,7 +22,7 @@ pub fn check_backend_ids(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Res
         "{config_file}: backends.options[{index}] id '{}' type '{}' attributes to no usage source",
         option.id, option.backend_type
       )),
-      Some(source) if !source.id_prefixes.iter().any(|prefix| option.id.starts_with(prefix)) => problems.push(format!(
+      Some(source) if !accepts_id(source, &option.id) => problems.push(format!(
         "{config_file}: backends.options[{index}] id '{}' type '{}' starts with none of the id prefixes {} \
            registers {}",
         option.id,
@@ -40,6 +41,12 @@ pub fn check_backend_ids(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Res
      (id rule: check_backend_ids in rust/crates/features/usage/src/backend_ids.rs):\n{}",
     problems.iter().map(|problem| format!("  {problem}")).collect::<Vec<_>>().join("\n")
   ))
+}
+
+/// Whether a config id of `source`'s types attributes: a source with `ids_by_config` takes any id, and any other source
+/// takes an id under one of its prefixes.
+fn accepts_id(source: &UsageSource, id: &str) -> bool {
+  source.ids_by_config || source.id_prefixes.iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// The `repr` form of a tuple of strings: each item quoted, and a one-item tuple keeps its trailing comma.
@@ -62,7 +69,7 @@ mod tests {
   use crate::test_support::registry;
 
   const BACKEND_TYPES: &[&str] =
-    &["charlie-code", "codex", "cc-claude", "opencode", "antigravity", "gemini"];
+    &["charlie-code", "codex", "cc-claude", "opencode", "antigravity", "gemini", "devin"];
 
   /// The config of one home, with `options` as its `backends.options` entries, each `(id, type, model)`.
   fn config(home: &Path, options: &[(&str, &str, &str)]) -> CharlieBotConfig {
@@ -126,6 +133,16 @@ mod tests {
       !message.contains("backends.options[0]"),
       "the passing codex entry is not listed: {message}"
     );
+  }
+
+  #[test]
+  fn a_config_typed_source_takes_any_id_of_its_types() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let cfg = config(
+      home.path(),
+      &[("devin-swe2", "devin", "swe-2"), ("dv-pro", "devin", "swe-2-1-xhigh")],
+    );
+    assert_eq!(check_backend_ids(&registry(), &cfg), Ok(()));
   }
 
   #[test]

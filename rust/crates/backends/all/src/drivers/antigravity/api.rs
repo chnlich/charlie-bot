@@ -56,6 +56,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
         id_prefixes: &["antigravity-", "agy-"],
+        ids_by_config: false,
         run_logs_only: true,
         native_input: NativeInput::Exclusive,
         native_scope: NativeScope::Conversation,

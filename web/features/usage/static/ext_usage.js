@@ -292,14 +292,20 @@ function _buildNoCapMarker(row, plan) {
   row.appendChild(marker);
 }
 
-function _formatCreditsBalance(balance) {
+// A USD balance (a team's overage balance) keeps its cents; any other balance
+// is a whole credit count, rounded and thousands-grouped.
+function _formatCreditsBalance(credits) {
+  const balance = credits.balance;
   if (typeof balance !== 'number' || !Number.isFinite(balance)) return '—';
+  if (credits.currency === 'USD') {
+    return new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(balance);
+  }
   return Math.round(balance).toLocaleString('en-US');
 }
 
-// The metered-credits segment: label + rounded, thousands-grouped remaining
-// balance. Empty windows give it the no-cap marker's place. Windows present
-// put it after the buckets and before the state badge.
+// The metered-credits segment: label + the remaining balance. Empty windows
+// give it the no-cap marker's place. Windows present put it after the buckets
+// and before the state badge.
 function _buildCreditsGroup(row, credits) {
   const group = _el('div', 'flex items-center gap-1.5 text-slate-400');
   group.setAttribute('data-field', 'credits');
@@ -308,7 +314,7 @@ function _buildCreditsGroup(row, credits) {
   group.appendChild(label);
   const value = _el('span', '');
   value.setAttribute('data-field', 'credits-value');
-  value.textContent = _formatCreditsBalance(credits.balance);
+  value.textContent = _formatCreditsBalance(credits);
   group.appendChild(value);
   row.appendChild(group);
 }
@@ -501,7 +507,7 @@ function _summaryReading(providerData) {
   const windows = Array.isArray(providerData.windows) ? providerData.windows : [];
   if (windows.length === 0) {
     if (providerData.credits && providerData.credits.unlimited === false) {
-      return { text: 'cr ' + _formatCreditsBalance(providerData.credits.balance) + plan, pct: null };
+      return { text: 'cr ' + _formatCreditsBalance(providerData.credits) + plan, pct: null };
     }
     return { text: 'no cap' + plan, pct: null };
   }

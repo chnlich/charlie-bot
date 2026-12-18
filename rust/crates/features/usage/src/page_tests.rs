@@ -332,6 +332,7 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: CLC,
     id_prefixes: &["charlie-code-", "clc-"],
+    ids_by_config: false,
     run_logs_only: true,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -342,6 +343,7 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: OC,
     id_prefixes: &["opencode-", "oc-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -352,6 +354,7 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: CC,
     id_prefixes: &["claude-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -362,6 +365,7 @@ fn register_reordered(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: CODEX,
     id_prefixes: &["codex-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -1225,7 +1229,7 @@ fn list_price_equivalent_includes_ledger_aliases() {
   ];
   let context = priced_week(last, vec![]);
   assert_eq!(context["ctx"]["week"]["usd_left_out"], "0");
-  assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 73.51, "week total rounded to cents");
+  assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 43.51, "week total rounded to cents");
   let models = week_payload(&context);
   assert_usd(
     models["deepseek-v4-1-flash-1017-max"]["usd"].as_f64().unwrap(),
@@ -1233,8 +1237,8 @@ fn list_price_equivalent_includes_ledger_aliases() {
     "DeepSeek alias",
   );
   assert_usd(models["gemini-4-argon-high"]["usd"].as_f64().unwrap(), 24.0, "Gemini alias");
-  assert_usd(models["swe-2-max"]["usd"].as_f64().unwrap(), 18.0, "SWE alias");
-  assert_usd(models["swe-2-1-max"]["usd"].as_f64().unwrap(), 12.0, "SWE 2.1 alias");
+  assert_usd(models["swe-2-max"]["usd"].as_f64().unwrap(), 0.0, "free SWE alias");
+  assert_usd(models["swe-2-1-max"]["usd"].as_f64().unwrap(), 0.0, "free SWE 2.1 alias");
   assert_usd(models["gemini-4-neon-high"]["usd"].as_f64().unwrap(), 18.0, "Neon high alias");
 }
 

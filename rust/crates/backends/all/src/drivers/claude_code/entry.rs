@@ -80,6 +80,7 @@ pub fn register_with_state(
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
         id_prefixes: &["claude-"],
+        ids_by_config: false,
         run_logs_only: false,
         native_input: NativeInput::Inclusive,
         native_scope: NativeScope::PerRun,

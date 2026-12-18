@@ -93,6 +93,7 @@ pub(crate) fn register_source(
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,
     id_prefixes: &["opencode-", "oc-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: NativeInput::Inclusive,
     native_scope: NativeScope::PerRun,

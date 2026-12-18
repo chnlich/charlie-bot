@@ -242,6 +242,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "CLC",
     id_prefixes: &["charlie-code-", "clc-"],
+    ids_by_config: false,
     run_logs_only: true,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -252,6 +253,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "Devin",
     id_prefixes: &["devin-"],
+    ids_by_config: false,
     run_logs_only: true,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -262,6 +264,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "Antigravity",
     id_prefixes: &["agy-"],
+    ids_by_config: false,
     run_logs_only: true,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
     native_input: charliebot_services::usage::NativeInput::Exclusive,
@@ -272,6 +275,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "External",
     id_prefixes: &["external-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -281,6 +285,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "Codex",
     id_prefixes: &["codex-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -296,6 +301,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &["claude-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -311,6 +317,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "opencode",
     id_prefixes: &["opencode-", "oc-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,
@@ -330,6 +337,7 @@ fn register_claude_source(registry: &mut RuntimeHooks) -> Result<(), HookError> 
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &["claude-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,

@@ -13,17 +13,19 @@ use anyhow::Context;
 use charliebot_agents::cli_base::{CapturedEvents, finished, framed_prompt};
 use charliebot_agents::event_builders::make_error_event;
 use charliebot_agents::foreground::devin_config::{
-  devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
+  devin_session_database, devin_session_database_in, session_devin_config_path,
+  user_devin_config_path, write_devin_config,
 };
 use charliebot_core::str_methods;
 use charliebot_services::backend::{
-  FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
+  Env, FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
 };
 use regex::Regex;
 use serde_json::Value;
 use time::{Date, Month, OffsetDateTime, Time};
 
 use super::export;
+use super::options::login_env;
 use crate::shared::cli_driver::CliDriver;
 
 /// The prompt file of a turn, in the run's log directory.
@@ -56,11 +58,23 @@ pub struct DevinBackend {
   user_config: io::Result<PathBuf>,
   /// The Devin session store the silence rule reads. A test points it at a temporary store.
   session_database: io::Result<PathBuf>,
+  /// The XDG data directory of the Devin login this option runs under. `None` runs the host's own login.
+  data_home: Option<PathBuf>,
 }
 
 impl DevinBackend {
-  /// The backend of one launch. `devin_bin` is the resolved CLI and `model` is the option's model id.
-  pub fn from_launch(devin_bin: String, model: &str, launch: LaunchArgs) -> Self {
+  /// The backend of one launch. `devin_bin` is the resolved CLI, `model` is the option's model id and `data_home` is the
+  /// option's login directory, when it names one.
+  pub fn from_launch(
+    devin_bin: String,
+    model: &str,
+    data_home: Option<PathBuf>,
+    launch: LaunchArgs,
+  ) -> Self {
+    let session_database = match &data_home {
+      Some(dir) => Ok(devin_session_database_in(dir)),
+      None => devin_session_database(),
+    };
     Self {
       devin_bin,
       model: model.to_string(),
@@ -68,20 +82,23 @@ impl DevinBackend {
       resume_session_id: launch.resume_session_id.filter(|id| !id.is_empty()),
       extra_flags: launch.extra_flags,
       user_config: user_devin_config_path(),
-      session_database: devin_session_database(),
+      session_database,
+      data_home,
     }
   }
 
-  /// The print-mode command of one turn. Each value is bound with `=`, so the optional-value flags `--export`,
-  /// `--resume` and `--respect-workspace-trust` cannot take the next argument as their value. `--print` comes last,
-  /// because its optional value would take the argument after it. The prompt comes from the prompt file, and the
-  /// config is the per-launch file in the CharlieBot session directory that carries the foreground cap.
+  /// The print-mode command of one turn. `--export` and `--resume` bind their value with `=`, so the optional-value
+  /// flags cannot take the next argument as their value. `--respect-workspace-trust` takes `false` as the next
+  /// argument, so a fresh worker or session directory runs without a trust refusal. `--print` comes last, because its
+  /// optional value would take the argument after it. The prompt comes from the prompt file, and the config is the
+  /// per-launch file in the CharlieBot session directory that carries the foreground cap.
   fn argv(&self, prompt_file: &Path, export_file: &Path, config_file: &Path) -> Vec<String> {
     let mut command = vec![
       self.devin_bin.clone(),
       format!("--prompt-file={}", prompt_file.display()),
       "--permission-mode=dangerous".to_string(),
-      "--respect-workspace-trust=false".to_string(),
+      "--respect-workspace-trust".to_string(),
+      "false".to_string(),
       format!("--model={}", self.model),
       format!("--config={}", config_file.display()),
     ];
@@ -166,6 +183,13 @@ impl CliDriver for DevinBackend {
 
   fn session_store_model(&self) -> Option<&str> {
     Some(&self.model)
+  }
+
+  /// The process of a login with a `data_home` reads and writes that login's data directory. The host's own login adds
+  /// no variable.
+  fn child_env(&self, mut env: Env) -> anyhow::Result<Env> {
+    env.extend(login_env(self.data_home.as_deref()));
+    Ok(env)
   }
 
   fn finish_final_stdout(
@@ -264,7 +288,7 @@ mod tests {
 
   fn backend(launch: LaunchArgs) -> DevinBackend {
     let mut backend =
-      DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", launch);
+      DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", None, launch);
     backend.session_database = Ok(PathBuf::from("/synthetic/devin/sessions.db"));
     backend
   }
@@ -344,7 +368,7 @@ mod tests {
     let user_config = root.join("home/.config/devin/config.json");
     fs::create_dir_all(user_config.parent().unwrap()).unwrap();
     fs::write(&user_config, "{}\n").unwrap();
-    let mut backend = DevinBackend::from_launch(devin_bin, "swe-2-test", launch.clone());
+    let mut backend = DevinBackend::from_launch(devin_bin, "swe-2-test", None, launch.clone());
     backend.user_config = Ok(user_config);
     backend.session_database = Ok(root.join("devin-sessions.db"));
     let runner =
@@ -385,7 +409,7 @@ mod tests {
   }
 
   #[test]
-  fn the_first_and_resume_turn_argv_bind_every_value_with_an_equals_sign() {
+  fn the_first_and_resume_turn_argv_pass_the_trust_flag_and_bind_the_other_values() {
     let prompt = Path::new("/synthetic/logs/devin_prompt.md");
     let export = Path::new("/synthetic/logs/devin_export.json");
     let config = Path::new("/synthetic/logs/devin_config.json");
@@ -395,7 +419,8 @@ mod tests {
         "/synthetic/bin/devin",
         "--prompt-file=/synthetic/logs/devin_prompt.md",
         "--permission-mode=dangerous",
-        "--respect-workspace-trust=false",
+        "--respect-workspace-trust",
+        "false",
         "--model=swe-2-test",
         "--config=/synthetic/logs/devin_config.json",
         "--export=/synthetic/logs/devin_export.json",
@@ -408,7 +433,8 @@ mod tests {
         "/synthetic/bin/devin",
         "--prompt-file=/synthetic/logs/devin_prompt.md",
         "--permission-mode=dangerous",
-        "--respect-workspace-trust=false",
+        "--respect-workspace-trust",
+        "false",
         "--model=swe-2-test",
         "--config=/synthetic/logs/devin_config.json",
         "--resume=devin-session-7f3a",
@@ -416,6 +442,25 @@ mod tests {
         "--print",
       ]
     );
+  }
+
+  #[test]
+  fn a_data_home_sets_the_process_env_and_the_session_store_of_its_login() {
+    let data_home = PathBuf::from("/synthetic/devin-login");
+    let login = DevinBackend::from_launch(
+      "/synthetic/bin/devin".to_string(),
+      "swe-2-test",
+      Some(data_home.clone()),
+      launch(None, None),
+    );
+    assert_eq!(
+      CliDriver::child_env(&login, Env::new()).unwrap(),
+      Env::from([("XDG_DATA_HOME".to_string(), "/synthetic/devin-login".to_string())])
+    );
+    assert_eq!(login.session_database.as_ref().unwrap(), &data_home.join("devin/cli/sessions.db"));
+
+    let host_login = backend(launch(None, None));
+    assert!(CliDriver::child_env(&host_login, Env::new()).unwrap().is_empty());
   }
 
   #[test]
@@ -477,7 +522,7 @@ mod tests {
     );
     assert_eq!(argv[1], format!("--prompt-file={}", prompt_file.display()));
     assert_eq!(
-      argv[5],
+      argv[6],
       format!(
         "--config={}",
         root.path().join("sessions/synthetic-session/devin_config.json").display()
@@ -507,7 +552,8 @@ mod tests {
       [
         format!("--prompt-file={logs_text}/devin_prompt.md"),
         "--permission-mode=dangerous".to_string(),
-        "--respect-workspace-trust=false".to_string(),
+        "--respect-workspace-trust".to_string(),
+        "false".to_string(),
         "--model=swe-2-test".to_string(),
         format!("--config={}", config_file.display()),
         format!("--export={logs_text}/devin_export.json"),

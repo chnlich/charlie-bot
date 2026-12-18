@@ -180,7 +180,12 @@ pub fn price_models() -> impl Iterator<Item = &'static str> {
 
 // These are model spellings, not prefix rules: a new version or effort name must be verified before it shares a rate.
 const ALIASES: &[(&str, &str)] = &[
-  ("swe-2-max", "swe-2"),
+  ("swe-2-medium", "swe-2-high"),
+  ("swe-2-max", "swe-2-high"),
+  ("swe-2-1-medium", "swe-2-1"),
+  ("swe-2-1-low", "swe-2-1"),
+  ("swe-2-1-high", "swe-2-1"),
+  ("swe-2-1-xhigh", "swe-2-1"),
   ("swe-2-1-max", "swe-2-1"),
   ("gemini-4-argon-high", "gemini-4-argon"),
   ("gemini-4-hydrogen-high", "gemini-4-hydrogen"),
@@ -188,6 +193,7 @@ const ALIASES: &[(&str, &str)] = &[
   ("gemini-3.8-flash-high", "gemini-3.8-flash"),
   ("deepseek-v4-1-flash-1017-max", "deepseek-flash"),
   ("deepseek-v4.1-flash", "deepseek-flash"),
+  ("swe-2-flash-high", "swe-2-flash-medium"),
   ("swe-2-flash-max", "swe-2-flash-medium"),
 ];
 
@@ -748,17 +754,17 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: OPENAI,
     read_on: READ_ON,
   },
-  // SWE-2.1's list rate after its promotional periods. Devin publishes no cache-write rate for SWE-2.1.
+  // SWE-2.1's base-to-max tiers are free in Devin's Teams catalog (read 2026-12-18); lightning and priority are not.
   ListPrice {
     model: "swe-2-1",
-    input: 2.00,
-    cache_read: 0.20,
-    cache_write: None,
+    input: 0.0,
+    cache_read: 0.0,
+    cache_write: Some(0.0),
     cache_write_1h: None,
-    output: 10.00,
+    output: 0.0,
     long_prompt: None,
     source_url: DEVIN,
-    read_on: "2026-12-02",
+    read_on: "2026-12-18",
   },
   // SWE-2's list rate after the free period. Devin publishes no cache-write rate for SWE-2.
   ListPrice {
@@ -772,20 +778,29 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: DEVIN,
     read_on: LAST_READ_ON,
   },
-  // Devin's SWE-2 Flash list rates. Pro, Max and Teams have it free with no set end (page read 2026-12-10); the
-  // Enterprise 25% discount ended 2026-11-18 18:00 UTC. The three SWE-2 Flash variants share these rates, Medium, High
-  // and Max (page read 2026-12-15). The page names no exact model id, so the ledger's `swe-2-flash-max` is an alias of
-  // this row and no High spelling is added.
+  // SWE-2 High, Medium and Max are free in Devin's Teams catalog (read 2026-12-18); bare `swe-2` keeps its paid row.
   ListPrice {
-    model: "swe-2-flash-medium",
-    input: 0.10,
-    cache_read: 0.01,
-    cache_write: Some(0.125),
+    model: "swe-2-high",
+    input: 0.0,
+    cache_read: 0.0,
+    cache_write: Some(0.0),
     cache_write_1h: None,
-    output: 0.50,
+    output: 0.0,
     long_prompt: None,
     source_url: DEVIN,
-    read_on: "2026-12-15",
+    read_on: "2026-12-18",
+  },
+  // SWE-2 Flash Medium, High and Max are free in Devin's Teams catalog (read 2026-12-18).
+  ListPrice {
+    model: "swe-2-flash-medium",
+    input: 0.0,
+    cache_read: 0.0,
+    cache_write: Some(0.0),
+    cache_write_1h: None,
+    output: 0.0,
+    long_prompt: None,
+    source_url: DEVIN,
+    read_on: "2026-12-18",
   },
 ];
 
@@ -961,7 +976,7 @@ mod tests {
     assert_eq!(max.model, medium.model);
     assert_eq!(
       (max.input, max.cache_read, max.cache_write, max.cache_write_1h, max.output),
-      (0.10, 0.01, Some(0.125), None, 0.50)
+      (0.0, 0.0, Some(0.0), None, 0.0)
     );
   }
 
@@ -969,8 +984,6 @@ mod tests {
   fn new_list_prices_use_published_rates() {
     for (name, input, read, write, output) in [
       ("gpt-6.1-terra", 1.0, 0.05, Some(1.25), 5.0),
-      ("swe-2-max", 3.0, 0.30, None, 15.0),
-      ("swe-2-1-max", 2.0, 0.20, None, 10.0),
       ("gemini-4-argon-high", 4.0, 0.20, Some(5.0), 20.0),
       ("gemini-4-neon-high", 3.0, 0.15, Some(3.75), 15.0),
       ("gemini-3.8-flash-high", 1.5, 0.15, None, 7.5),

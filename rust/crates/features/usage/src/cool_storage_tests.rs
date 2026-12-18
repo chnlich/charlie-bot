@@ -80,6 +80,7 @@ fn register_test_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "opencode",
     id_prefixes: &["opencode-", "oc-"],
+    ids_by_config: false,
     run_logs_only: false,
     native_input: charliebot_services::usage::NativeInput::Inclusive,
     native_scope: charliebot_services::usage::NativeScope::PerRun,

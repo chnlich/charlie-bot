@@ -171,11 +171,15 @@ backends:
   #     model: gpt-6-luna
   # Codex reasoning effort is xhigh unless the entry sets model_reasoning_effort.
   # A devin entry runs the Devin CLI headless with every tool approved. Its model is the SWE-2 id
-  # that `devin models list` prints after `devin auth login`; the id must start with `devin-`.
+  # that `devin models list` prints after `devin auth login`; its id is any name you choose.
+  # data_home: <absolute directory> (optional) names the directory whose devin/credentials.toml holds
+  # the login this entry runs under: the CLI runs with XDG_DATA_HOME set to it, and the entry's quota
+  # panel reads that login. Unset, the entry uses the host user's default login.
   #   - id: devin-swe2
   #     label: "Devin · SWE-2"
   #     type: devin
   #     model: <id from devin models list>
+  #     data_home: <absolute directory holding devin/credentials.toml>
   # billing: subscription | payg (optional) says how the entry's account is paid for; a priority pool's
   # member needs it, and every pool that names the entry reads it here.
   # visible: false (optional, default true) keeps the entry out of the web pickers. Its label still renders
@@ -183,7 +187,7 @@ backends:
   # switch target.
   # An id names the model family, never a version: a version bump edits only the
   # entry's model and label (the id rule: usage's startup check in rust/crates/features/usage/src/backend_ids.rs
-  # refuses an id outside the prefixes the backend types register).
+  # refuses an id outside the prefixes the backend types register, except a devin entry's id, which is free).
   # Router program that routes unpinned work (commented out: without this section each call class
   # runs on its configured target). The first item resolves on the server process's
   # PATH; each request starts it once, feeds it one JSON object on stdin ({role, text,

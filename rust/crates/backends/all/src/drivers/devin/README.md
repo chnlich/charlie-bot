@@ -6,20 +6,31 @@ The `devin` backend type: the Devin CLI in print mode, run headless with every t
 ## Public API
 
 - `charliebot_backends::drivers::devin::{register, register_with_host, PACKAGE, USAGE_SOURCE}`. The type's `factory`, `options`,
-  `devin_cli` and `export` modules are private.
+  `logins`, `devin_cli` and `export` modules are private.
 
 ## Option
 
-An option names `type: devin`, an `id` that starts with `devin-`, a `label`, and a `model`: the SWE-2 id that
-`devin models list` prints after login. The type takes no other key.
+An option names `type: devin`, an `id`, a `label`, and a `model`: the SWE-2 id that `devin models list` prints after
+login. The id is free: it need not start with `devin-`, and the usage page attributes it to the Devin source through its
+config type (`ids_by_config`). The type takes one more optional key, `data_home`, an absolute directory.
+
+`data_home` selects the login. When set, the CLI runs with `XDG_DATA_HOME=<data_home>`, and every credentials read for
+the option (the quota panel and the account provider) reads `<data_home>/devin/credentials.toml`. The CLI's session
+store moves with it, to `<data_home>/devin/cli/sessions.db`. Unset, the option uses the host user's default login at
+`~/.local/share/devin/credentials.toml`, byte for byte as before. An option whose `data_home` is not absolute fails its
+load. Options on different logins coexist in one config, each running under its own login, and options that name one
+`data_home` share its login. Two `data_home` values that end in one directory name fail the load, as does a `data_home`
+named `main` beside an option on the host login: each login's label names its quota account, so the labels must differ.
 
 ## One turn
 
 The runner calls `prepare_transport` with the run's log directory. The turn then:
 
 1. writes the framed instructions and the message into `devin_prompt.md` there;
-2. runs `devin --prompt-file=… --permission-mode=dangerous --respect-workspace-trust=false --model=… [--resume=<id>]
-   --export=<log dir>/devin_export.json --print`, with no stdin;
+2. runs `devin --prompt-file=… --permission-mode=dangerous --respect-workspace-trust false --model=… [--resume=<id>]
+   --export=<log dir>/devin_export.json --print`, with no stdin. The CLI 3000.17 refuses print mode in a directory it
+   has not trusted, and worker worktrees and session directories are new, so the driver turns that check off. With
+   `data_home` set, the process also gets `XDG_DATA_HOME=<data_home>`;
 3. on exit 0, reads stdout as the final answer and the export as the events: `session_attached` from `session_id`,
    the steps after the last `user` step or compaction summary, whichever comes later, which are the ones this turn
    added (text, tool calls and tool results), and the usage summed over those steps' `metrics`, with a null cost.
@@ -43,10 +54,23 @@ step has no `metrics` fails the turn and names the export path.
 
 ## Subscription quota
 
-The usage panel reads Devin's daily and weekly plan quota from `GetUserStatus`. The quota poll also reads the CLI's
-model catalog; its `Free` marker excludes those models from a plan member reading without keeping a model-name list in
-this crate. Member selection reads only the state those panel reads last stored. The panel carries the plan's windows
-only; a member's cooling lives in the shared backend-availability record that the pool reads for selection.
+The usage panel reads Devin's plan status from `GetUserStatus`, once per login. Each login (one per distinct
+`data_home`, labelled by that directory's final name, or `main` for the host default) appears as one account, and its
+card shows the plan name that the status reports. A login with no credentials file is logged out: its account reports
+that error, and the other logins' accounts read as before. A usage row's account is its option's id, and each option
+runs under one login, so each login's usage is the rows of its own options. A personal plan reports daily and weekly
+percent windows. A Teams plan (`billingStrategy: BILLING_STRATEGY_QUOTA`) omits
+the percent fields and reports `overageBalanceMicros`, a string of micro-dollars: the panel shows that balance in
+dollars, and shows the quota windows only when the percent fields are present. The poll never logs or renders the API
+key. The quota poll also reads the CLI's model catalog; its `Free` marker excludes those models from a plan member
+reading without keeping a model-name list in this crate. Member selection reads only the state those panel reads last
+stored. The panel carries the plan's windows only; a member's cooling lives in the shared backend-availability record
+that the pool reads for selection.
+
+proto3 omits a zero value, so an exhausted personal plan may omit its percent fields as well; `plan_windows` reads an
+omitted percent as used up. If such a plan also reports an overage balance, the panel shows the balance and no windows,
+because the status shape does not tell the two cases apart. No exhausted personal account was observed while writing
+this.
 
 ## Where the field names live
 

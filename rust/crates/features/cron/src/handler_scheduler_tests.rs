@@ -7,7 +7,7 @@ use charliebot_store::metadata::{LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMet
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
 
-use crate::handler_runs::HandlerRuns;
+use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::scheduler::{CronScheduler, RunError};
 use crate::test_support::{
   LOW_DISK_FLOOR_GIB, aborted_first_handler_started, feature_context, feature_context_with_disk_floor,
@@ -46,7 +46,7 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
     "b-fast-handler",
     &json!({"cron":"0 8 * * *","handler":"waiting_synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let clock = Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap();
 
   scheduler.tick_at(clock).await.unwrap();
@@ -74,12 +74,13 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
 
 #[tokio::test]
 async fn stopping_waits_for_an_active_handler_that_finishes_within_the_grace() {
-  let runs = HandlerRuns::default();
+  let runs = FireRuns::default();
   let started = Arc::new(tokio::sync::Notify::new());
   let finish = Arc::new(tokio::sync::Notify::new());
   let handler_started = Arc::clone(&started);
   let handler_finish = Arc::clone(&finish);
   assert!(runs.start(
+    FireRunKind::Handler,
     "slow-handler".to_string(),
     async move {
       handler_started.notify_one();
@@ -94,10 +95,10 @@ async fn stopping_waits_for_an_active_handler_that_finishes_within_the_grace() {
   tokio::task::yield_now().await;
 
   assert!(!stopping.is_finished());
-  assert!(runs.is_running("slow-handler"));
+  assert!(runs.is_running(FireRunKind::Handler, "slow-handler"));
   finish.notify_one();
   stopping.await.unwrap();
-  assert!(!runs.is_running("slow-handler"));
+  assert!(!runs.is_running(FireRunKind::Handler, "slow-handler"));
 }
 
 fn handler_result_count(features: &FeatureContext, session_id: &str) -> usize {
@@ -122,8 +123,8 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
     "aborted-sweep",
     &json!({"cron":"17 * * * *","handler":"aborted_first_synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let first = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
-  let second = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let first = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  let second = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
   first.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
 
@@ -132,7 +133,7 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
   tokio::time::timeout(Duration::from_secs(5), aborted_first_handler_started()).await.expect("the first fire starts");
 
   // A zero grace aborts the first fire at once, while it still waits in its handler.
-  first.handler_runs().stop(Duration::ZERO).await.unwrap();
+  first.fire_runs().stop(Duration::ZERO).await.unwrap();
   assert!(!first.handler_is_running("aborted-sweep"));
   assert_eq!(handler_result_count(&features, session_id), 0, "an aborted fire posts no row");
   assert!(!capture.text().contains("ERROR"), "an aborted fire adds no error line: {}", capture.text());
@@ -161,7 +162,7 @@ async fn a_failed_handler_logs_and_posts_its_whole_chain() {
     "failing-chain",
     &json!({"cron":"17 * * * *","handler":"failing_chain_synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
   scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
   scheduler.wait_for_handlers().await;
@@ -198,7 +199,7 @@ async fn a_run_now_after_the_stop_began_starts_no_handler() {
     "stopped-run-now",
     &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   features.services.startup_stop.cancel();
 
   let error = scheduler.run_now("stopped-run-now").await.err().expect("a run-now at the stop is refused");
@@ -220,7 +221,7 @@ async fn a_tick_that_reaches_the_stop_starts_no_handler() {
     "stopped-sweep",
     &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   features.services.startup_stop.cancel();
 
   scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
@@ -256,7 +257,7 @@ async fn a_failed_remote_tree_sweep_fire_is_recorded_failed_with_the_runner_stat
     "remote-tree-sweep",
     &json!({"cron":"17 * * * *","handler":"remote_tree_sweep","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
 
   scheduler.tick_at(clock).await.unwrap();
@@ -300,7 +301,7 @@ async fn an_empty_summary_fire_passes_its_args_and_posts_no_row() {
     "silent",
     &json!({"cron":"17 * * * *","handler":"silent_synthetic_handler","handler_args":{"silent":true},"enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
 
   scheduler.tick_at(clock).await.unwrap();
@@ -332,7 +333,7 @@ async fn a_scheduled_handler_fires_while_the_disk_floor_refuses_worker_runs() {
     "silent",
     &json!({"cron":"17 * * * *","handler":"silent_synthetic_handler","handler_args":{"silent":true},"enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let clock = Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap();
 
   scheduler.tick_at(clock).await.unwrap();
@@ -357,7 +358,7 @@ async fn a_handler_fire_refused_by_a_machinery_literal_writes_one_refused_line()
     "refused-handler",
     &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
   scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap()).await.unwrap();
   scheduler.wait_for_handlers().await;

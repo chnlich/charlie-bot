@@ -3,10 +3,10 @@
 //! A fire admits its work and then writes its occurrence to the task's slot. A restart between the two leaves the
 //! occurrence due again while its own trigger input or step 0 run is in the store. Read as a previous round, that work
 //! would skip the occurrence, although it was delivered or registered. This module finds such work for one occurrence,
-//! read from the store only; the scheduler decides what each kind of work means for the occurrence.
+//! read from the store only, through the event-id index: a due fire reads no archive. The scheduler decides what each
+//! kind of work means for the occurrence.
 
 use charliebot_services::FeatureContext;
-use charliebot_store::CompactValue;
 use charliebot_store::control_events::{stable_run_id, stable_task_id};
 use charliebot_store::run_records::terminal_outcome;
 use charliebot_tasks::dispatch::Dispatcher;
@@ -45,9 +45,8 @@ pub(crate) fn admitted_occurrence(
       return Ok(Some(AdmittedOccurrence::PromptInput));
     }
     let retry_id = format!("{input_id}{}", trigger_retry::RETRY_SUFFIX);
-    let facts = features.store.load_all_facts_view_sync(session_id)?;
-    let admitted = facts.iter().any(|event| event.get("id").and_then(CompactValue::as_str) == Some(input_id.as_str()));
-    let retried = facts.iter().any(|event| event.get("id").and_then(CompactValue::as_str) == Some(retry_id.as_str()))
+    let admitted = features.store.contains_event_id_sync(session_id, &input_id)?;
+    let retried = features.store.contains_event_id_sync(session_id, &retry_id)?
       || trigger_retry::pending_retry(features, &task.name, session_id)?.is_some();
     return Ok((admitted && !retried).then_some(AdmittedOccurrence::PromptInput));
   }

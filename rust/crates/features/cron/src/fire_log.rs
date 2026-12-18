@@ -1,7 +1,7 @@
 //! The server-log line of each due scheduled fire's outcome.
 //!
-//! The tick writes one line when it decides a due fire: skipped, refused, deferred behind a run that holds the
-//! session's inputs, or delivered. A skip also reaches the bound session's chat log, but the server log is the record
+//! Each task's tick work writes one line when it decides a due fire: skipped, refused, deferred behind a run holding
+//! the session's inputs, or delivered. A skip also reaches the bound session's chat log; the server log is the record
 //! that names every due fire of every task. `decided_at` is the tick's clock, and the line's own timestamp is the time
 //! the outcome was written, so the gap between `due`, `decided_at` and the line's timestamp shows where a late fire
 //! waited. A fire whose task names an `improve_host` also writes the host check's line before its outcome line: the

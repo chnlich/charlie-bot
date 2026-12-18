@@ -9,7 +9,9 @@
 //! - `boot`: the due time came before the scheduler started, so the fire is a catch-up after boot;
 //! - `cadence`: the due time came before the tick's wake target;
 //! - `runtime lag`: the tick woke after its wake target;
-//! - `host gate` and `tick work`: after the wake, the host checks the tick waited on, and the rest of the tick's work.
+//! - `host gate` and `tick work`: after the wake, the host checks the fire waited on, and the other work before its
+//!   outcome: the tick's binding pass and the fire's own checks. A task's due fire is decided in that task's own tick
+//!   work, so another task's slow work does not appear here.
 
 use std::time::Instant;
 

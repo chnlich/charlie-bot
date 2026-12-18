@@ -18,8 +18,8 @@ use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use crate::config::ScheduledTaskConfig;
+use crate::fire_runs::FireRuns;
 use crate::firing::round_request_id;
-use crate::handler_runs::HandlerRuns;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
@@ -156,7 +156,7 @@ async fn tick(tasks: &Arc<TaskRuntime>) {
 /// minute after its last fire, so two ticks that run in sequence need minutes that differ by one.
 async fn tick_minutes_after_start(tasks: &Arc<TaskRuntime>, minutes: i64) {
   let _features = Arc::clone(&tasks.features);
-  let scheduler = CronScheduler::new(Arc::clone(tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
   scheduler.tick_at(Utc::now() + chrono::Duration::minutes(minutes)).await.unwrap();
   scheduler.wait_for_handlers().await;
 }
@@ -481,7 +481,7 @@ async fn a_round_queued_before_a_restart_skips_the_due_fire_on_a_fresh_scheduler
   let leaf = queued_round(&tasks, &task, &node).await;
 
   // A fresh scheduler holds no state of the first one: the skip reads the persisted round only.
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default())
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default())
     .tick_at(Utc::now() + chrono::Duration::minutes(2))
     .await
     .unwrap();

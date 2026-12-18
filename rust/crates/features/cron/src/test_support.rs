@@ -31,6 +31,8 @@ use serde_yaml::Mapping;
 
 static SLOW_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static SLOW_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+/// The release of `blocking_synthetic_handler`, which no other test waits on.
+static BLOCKING_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static HELD_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static HELD_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 static ABORTED_FIRST_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -310,6 +312,7 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   })?;
   registry.scheduled_handler("slow_synthetic_handler", slow_synthetic_handler)?;
   registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)?;
+  registry.scheduled_handler("blocking_synthetic_handler", blocking_synthetic_handler)?;
   registry.scheduled_handler("silent_synthetic_handler", silent_synthetic_handler)?;
   registry.scheduled_handler("aborted_first_synthetic_handler", aborted_first_synthetic_handler)?;
   registry.scheduled_handler("failing_chain_synthetic_handler", failing_chain_synthetic_handler)?;
@@ -397,6 +400,21 @@ fn slow_synthetic_handler(
 /// it waits keeps a permit, so the call order between the test and the handler does not matter.
 pub(crate) fn release_slow_handler() {
   SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+}
+
+fn blocking_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: serde_json::Map<String, serde_json::Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async {
+    BLOCKING_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
+    Ok("blocking synthetic result".to_string())
+  })
+}
+
+/// Releases the held `blocking_synthetic_handler` fire. A release before the fire waits keeps a permit.
+pub(crate) fn release_blocking_handler() {
+  BLOCKING_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
 }
 
 fn waiting_synthetic_handler(

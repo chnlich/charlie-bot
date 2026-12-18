@@ -174,17 +174,11 @@ pub(crate) fn input_in_flight(
       claiming.push(run);
     }
   }
-  if claiming.is_empty() {
-    return Ok(None);
-  }
-  let events = features.store.load_all_facts(session_id)?;
   for run in claiming {
-    let holds_trigger = run
-      .input_event_ids
-      .iter()
-      .any(|input_id| events.iter().any(|event| event_id(event) == input_id.as_str() && is_input(event_id(event))));
-    if holds_trigger {
-      return Ok(Some(format!("run {}", run.id)));
+    for input_id in &run.input_event_ids {
+      if is_input(input_id.as_str()) && features.store.contains_event_id_sync(session_id, input_id)? {
+        return Ok(Some(format!("run {}", run.id)));
+      }
     }
   }
   Ok(None)

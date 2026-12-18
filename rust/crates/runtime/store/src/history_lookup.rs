@@ -70,6 +70,14 @@ impl Store {
     }
   }
 
+  /// Whether the session's archived and live history holds an event with `event_id`, through the task facts' event-id
+  /// index. The index names every event id, so the answer parses no archive. A caller that needs the event's content
+  /// asks `stored_event_sync`.
+  pub fn contains_event_id_sync(&self, session_id: &str, event_id: &str) -> StoreResult<bool> {
+    let facts = self.node_facts(session_id)?;
+    Ok(facts.task()?.events_by_id.contains_key(event_id))
+  }
+
   /// Visit the session's events of the given types, newest first, and return the first value that `visit` returns. The
   /// walk reads back from the end of the live log, so a recent fact costs only the bytes after it.
   pub fn newest_chat_fact_sync<T>(

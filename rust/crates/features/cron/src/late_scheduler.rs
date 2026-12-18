@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use charliebot_services::Late;
 use charliebot_tasks::task_runtime::TaskRuntime;
 
-use crate::handler_runs::HandlerRuns;
+use crate::fire_runs::FireRuns;
 use crate::scheduler::CronScheduler;
 
 /// One scheduler, shared by the routes, the lifecycle service and the test seams that read it.
@@ -23,6 +23,6 @@ impl LateScheduler {
 
   /// The shared scheduler. The first call builds it over the task objects.
   pub fn get(&self) -> Arc<CronScheduler> {
-    Arc::clone(self.built.get_or_init(|| Arc::new(CronScheduler::new(self.tasks.get(), HandlerRuns::default()))))
+    Arc::clone(self.built.get_or_init(|| Arc::new(CronScheduler::new(self.tasks.get(), FireRuns::default()))))
   }
 }

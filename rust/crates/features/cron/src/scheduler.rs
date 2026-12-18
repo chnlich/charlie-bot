@@ -26,9 +26,9 @@ use crate::boundary::BoundaryNotice;
 use crate::config::ScheduledTaskConfig;
 use crate::error_chain::chain_text;
 use crate::fire_log::{self, HANDLER_BUSY_REASON};
+use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::fire_timing::{FireDelay, TICK_SECONDS, TickTiming, next_wake, parse_instant, sleep_until, with_sentence};
 use crate::firing::{firing_ref, round_request_id};
-use crate::handler_runs::HandlerRuns;
 use crate::occurrence;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::steps::{SEQUENCE_KIND, StepMember};
@@ -50,33 +50,40 @@ pub(crate) fn auto_bind_node_id(name: &str) -> String {
   control_events::stable_task_id(None, &auto_bind_request_id(name))
 }
 
-/// The scheduler: each tick reads the cron tree and drives the task objects the server built. It tracks scheduled
-/// handler tasks while they run; whether a prompt round is in flight is read from persisted runs (`round_in_flight`).
+/// The scheduler: each tick reads the cron tree and starts each task's tick work as a run of its own. It tracks those
+/// runs and the scheduled handler fires they start; whether a prompt round is in flight is read from persisted runs
+/// (`round_in_flight`).
 #[derive(Clone)]
 pub struct CronScheduler {
   features: Arc<FeatureContext>,
   pub(crate) tasks: Arc<TaskRuntime>,
-  handler_runs: HandlerRuns,
+  fire_runs: FireRuns,
 }
 
 impl CronScheduler {
-  pub(super) fn new(tasks: Arc<TaskRuntime>, handler_runs: HandlerRuns) -> Self {
-    Self { features: Arc::clone(&tasks.features), tasks, handler_runs }
+  pub(super) fn new(tasks: Arc<TaskRuntime>, fire_runs: FireRuns) -> Self {
+    Self { features: Arc::clone(&tasks.features), tasks, fire_runs }
   }
 
-  pub(super) fn handler_runs(&self) -> &HandlerRuns {
-    &self.handler_runs
+  pub(super) fn fire_runs(&self) -> &FireRuns {
+    &self.fire_runs
   }
 
   #[cfg(test)]
   pub(super) fn handler_is_running(&self, name: &str) -> bool {
-    self.handler_runs.is_running(name)
+    self.fire_runs.is_running(FireRunKind::Handler, name)
   }
 
-  /// Waits until no scheduled handler task runs, so a test reads the effects of a fire it just ticked.
+  /// Waits until no scheduled handler fire runs, so a test reads the effects of a fire it just ticked.
   #[cfg(test)]
   pub(super) async fn wait_for_handlers(&self) {
-    self.handler_runs.wait_for_idle().await;
+    self.fire_runs.wait_for_idle(FireRunKind::Handler).await;
+  }
+
+  /// Waits until no task's tick work runs. The test ticks wait for it, so a test reads the fires the tick decided.
+  #[cfg(test)]
+  pub(super) async fn wait_for_ticks(&self) {
+    self.fire_runs.wait_for_idle(FireRunKind::Tick).await;
   }
 
   /// Runs the ticks on the minute grid from the scheduler's start. Each tick's timing names its wake target and its wake.
@@ -100,26 +107,37 @@ impl CronScheduler {
     self.tick_timed(timing).await
   }
 
-  /// A tick at the current clock, with the stop check the loop's tick has.
+  /// A tick at the current clock, with the stop check the loop's tick has. It returns once the task work it started ends.
   #[cfg(test)]
   async fn tick(&self) -> anyhow::Result<()> {
-    self.tick_woken(TickTiming::at(Utc::now())).await
+    self.tick_woken(TickTiming::at(Utc::now())).await?;
+    self.wait_for_ticks().await;
+    Ok(())
   }
 
-  /// A tick at `now`, for tests that place a tick on a fixed clock.
+  /// A tick at `now`, for tests that place a tick on a fixed clock. It returns once the task work it started ends; a
+  /// scheduled handler fire may still run.
   #[cfg(test)]
   pub(crate) async fn tick_at(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
-    self.tick_timed(TickTiming::at(now)).await
+    self.tick_timed(TickTiming::at(now)).await?;
+    self.wait_for_ticks().await;
+    Ok(())
   }
 
-  /// One tick: each task's due fires are decided at the tick's clock, and the timing carries the host-check time the
-  /// tick waits on.
-  async fn tick_timed(&self, mut timing: TickTiming) -> anyhow::Result<()> {
-    self.handler_runs.reap_finished().await?;
+  /// One tick: it starts each enabled bound task's tick work as a run of its own, then binds the tasks and starts the
+  /// tasks it bound. A task's due fire is decided at the tick's clock inside that run, so no task waits for the
+  /// binding pass, which lists every session, or for another task's work.
+  async fn tick_timed(&self, timing: TickTiming) -> anyhow::Result<()> {
+    self.fire_runs.reap_finished().await;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
     if snapshot.tasks.is_empty() {
       return Ok(());
+    }
+    let mut tasks = snapshot.tasks;
+    let unbound: Vec<bool> = tasks.iter().map(|task| task.session_id.is_none()).collect();
+    for task in tasks.iter().filter(|task| task.enabled && task.session_id.is_some()) {
+      self.start_task_tick(task.clone(), cfg.clone(), timing);
     }
     let old_sessions = self.features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
     let mut old_by_task: HashMap<String, Vec<Arc<SessionMetadata>>> = HashMap::new();
@@ -128,7 +146,6 @@ impl CronScheduler {
         old_by_task.entry(name.to_string()).or_default().push(session);
       }
     }
-    let mut tasks = snapshot.tasks;
     for task in &mut tasks {
       if task.session_id.is_none() {
         if let Err(error) = self.auto_bind(task, &cfg, &old_by_task).await {
@@ -138,21 +155,35 @@ impl CronScheduler {
         tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_bind_error");
       }
     }
-    for task in &tasks {
-      if !task.enabled || task.session_id.is_none() {
-        continue;
-      }
-      if let Err(error) = trigger_retry::admit_due(&self.features, &self.tasks.dispatch, task, &timing).await {
-        tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
-      }
-      if let Err(error) = self.maybe_run(task, &cfg, &mut timing).await {
-        tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_task_error");
+    for (task, was_unbound) in tasks.iter().zip(unbound) {
+      if was_unbound && task.enabled && task.session_id.is_some() {
+        self.start_task_tick(task.clone(), cfg.clone(), timing);
       }
     }
     for error in snapshot.errors {
       tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
     }
     Ok(())
+  }
+
+  /// Starts a task's tick work as a run of its own: its retry admission, then its due fire. A task whose previous tick
+  /// work still runs is not started. Its due fire stays due, and the first tick that finds the task idle decides it, so
+  /// no occurrence is decided twice and none is dropped.
+  fn start_task_tick(&self, task: ScheduledTaskConfig, cfg: Arc<CharlieBotConfig>, mut timing: TickTiming) {
+    let name = task.name.clone();
+    let scheduler = self.clone();
+    let started = self.fire_runs.start_tick(name.clone(), async move {
+      if let Err(error) = trigger_retry::admit_due(&scheduler.features, &scheduler.tasks.dispatch, &task, &timing).await
+      {
+        tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
+      }
+      if let Err(error) = scheduler.maybe_run(&task, &cfg, &mut timing).await {
+        tracing::error!(task = %task.name, error = %chain_text(&scheduler.features, &error), "scheduler_task_error");
+      }
+    });
+    if !started {
+      tracing::warn!(task = %name, "scheduler_task_tick_not_started");
+    }
   }
 
   async fn auto_bind(
@@ -369,7 +400,8 @@ impl CronScheduler {
       let task_name = task.name.clone();
       async move { update_task_slot(&features, &session_id, &task_name, json!({LAST_SCHEDULED_RUN: last_run})).await }
     };
-    self.handler_runs.start(
+    self.fire_runs.start(
+      FireRunKind::Handler,
       task.name.clone(),
       async move {
         if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, timing).await {
@@ -480,7 +512,7 @@ impl CronScheduler {
     if self.features.store.task_state(&session.id)? != "open" {
       return Ok(Some(rounds::ARCHIVED_BINDING_SKIP.to_string()));
     }
-    if task.handler.is_some() && self.handler_runs.is_running(&task.name) {
+    if task.handler.is_some() && self.fire_runs.is_running(FireRunKind::Handler, &task.name) {
       return Ok(Some("previous handler still running".to_string()));
     }
     if task.is_prompt()
@@ -870,7 +902,7 @@ impl CronScheduler {
     let cfg = cfg.as_ref().clone();
     let fire = async move { scheduler.execute_task(task, None, false, cfg, TickTiming::at(Utc::now())).await };
     self
-      .handler_runs
+      .fire_runs
       .run_detached(&self.features.services.startup_stop, fire)
       .await
       .map_err(|error| RunError::Failed(format!("{error:#}")))

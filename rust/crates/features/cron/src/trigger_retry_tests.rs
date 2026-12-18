@@ -15,8 +15,8 @@ use charliebot_store::{CreateTask, TaskCaller};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 
+use crate::fire_runs::FireRuns;
 use crate::firing::parse_firing_ref;
-use crate::handler_runs::HandlerRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{auto_manager, feature_context_with_auto, install_execution, write_prompted_task};
 use crate::trigger_retry;
@@ -96,7 +96,7 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
     )
     .unwrap();
   let node = bound_task(&tasks, "America/Los_Angeles").await;
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
   // The fire's turn finds no selectable member and ends with the pool's error. Its trigger input is consumed.
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
@@ -167,7 +167,7 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
   // No executor: the fire's trigger input stays queued, as it does while the turn that claims it has not started.
   install_execution(&tasks).await;
   let node = bound_task(&tasks, "UTC").await;
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
   let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
 
@@ -236,7 +236,7 @@ async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
   let node = bound_task(&tasks, "UTC").await;
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
   let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
 

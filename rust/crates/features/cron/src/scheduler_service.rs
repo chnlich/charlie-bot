@@ -9,11 +9,12 @@ use tokio::task::JoinHandle;
 use crate::late_scheduler::LateScheduler;
 use crate::must_schedule;
 
-/// How long a scheduled handler run may finish after the stop begins; a run still going then is aborted.
-const HANDLER_STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a fire run (a scheduled handler run or a task's tick work) may finish after the stop begins; a run still
+/// going then is aborted.
+const FIRE_RUN_STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// The scheduler lifecycle registration (`service` phase `Ready`): it starts the scheduler's tick loop once recovery has
-/// finished, and stops the loop and its handler runs.
+/// finished, and stops the loop and its fire runs.
 pub struct SchedulerService {
   scheduler: LateScheduler,
   task: Mutex<Option<JoinHandle<()>>>,
@@ -61,7 +62,7 @@ impl Service for SchedulerService {
       } else {
         Ok(())
       };
-      let handler_result = self.scheduler.get().handler_runs().stop(HANDLER_STOP_GRACE).await;
+      let handler_result = self.scheduler.get().fire_runs().stop(FIRE_RUN_STOP_GRACE).await;
       scheduler_result?;
       handler_result?;
       tracing::info!("scheduler_stopped");

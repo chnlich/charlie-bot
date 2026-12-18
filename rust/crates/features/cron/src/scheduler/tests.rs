@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use super::CronScheduler;
 use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
+use crate::fire_runs::FireRuns;
 use crate::fire_timing::TickTiming;
-use crate::handler_runs::HandlerRuns;
 use crate::test_support::{
   AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, LOW_DISK_FLOOR_GIB, auto_manager, bound_round_leaf, feature_context,
   feature_context_on_home, feature_context_with_auto, feature_context_with_disk_floor,
   feature_context_with_login_hosts, host_probe_count, install_execution, keyed_child_manager, keyed_manager, manager,
-  repo_root, set_host_login, write_prompted_task, write_task,
+  release_blocking_handler, repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_services::hooks::HostLogin;
 use charliebot_tasks::recovery;
@@ -67,7 +67,7 @@ async fn tick_binds_disabled_tasks_without_projects_once_and_reuses_the_stable_n
     "synthetic-task",
     &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let enabled_path = write_task(
     home.path(),
     "synthetic-enabled-task",
@@ -112,7 +112,7 @@ async fn tick_binds_task_with_mode_and_no_session_id_after_one_tick() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let path = write_prompted_task(home.path(), "proactive-agent", &json!({"cron":"0 7 * * *","mode":"master"}));
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick().await.unwrap();
 
   let bound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -140,7 +140,7 @@ async fn tick_binds_task_with_empty_session_id_after_one_tick() {
   let features = Arc::clone(&tasks.features);
   let path =
     write_prompted_task(home.path(), "proactive-agent", &json!({"cron":"0 7 * * *","mode":"master","session_id":""}));
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick().await.unwrap();
 
   let bound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -166,7 +166,7 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
     "synthetic-handler",
     &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
   // Both ticks run at 08:00:30 of the task's default timezone on a fixed date. No wall clock then decides
   // whether the first tick fires the 0 8 * * * occurrence.
@@ -180,7 +180,7 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
     .await;
 
   scheduler.tick_at(clock).await.unwrap();
-  scheduler.handler_runs.wait_for_idle().await;
+  scheduler.wait_for_handlers().await;
 
   let meta = features.store.get_session(session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "synthetic-handler", LAST_RUN_STATUS), Some(json!("success")));
@@ -213,7 +213,7 @@ async fn bind_prompt_task(home: &Path, tasks: &Arc<TaskRuntime>, name: &str, pro
   let body =
     json!({"cron": "0 8 * * *", "mode": "master", "prompt_file": prompt.display().to_string(), "enabled": false});
   let path = write_task(home, name, &body);
-  let scheduler = CronScheduler::new(Arc::clone(tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
   scheduler.tick_at(due_clock()).await.unwrap();
   let mut binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   binding["enabled"] = json!(true);
@@ -227,7 +227,7 @@ async fn bind_prompt_task(home: &Path, tasks: &Arc<TaskRuntime>, name: &str, pro
 /// the task enabled. Returns the bound session's id.
 async fn fire_prompt_task_at_due_minute(home: &Path, tasks: &Arc<TaskRuntime>, name: &str, prompt: &Path) -> String {
   let session_id = bind_prompt_task(home, tasks, name, prompt).await;
-  CronScheduler::new(Arc::clone(tasks), HandlerRuns::default()).tick_at(due_clock()).await.unwrap();
+  CronScheduler::new(Arc::clone(tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
   session_id
 }
 
@@ -242,7 +242,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_records_the_fire_del
   std::fs::write(&prompt, "Review the diff.\n").unwrap();
   let session_id = bind_prompt_task(home.path(), &tasks, "restart-task", &prompt).await;
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(due_clock()).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
   seed_task_slot(
     &features,
     &session_id,
@@ -251,7 +251,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_records_the_fire_del
   )
   .await;
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(due_clock()).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
 
   let skips = skipped_events(&features, &session_id);
   assert!(skips.is_empty(), "{skips:?}");
@@ -283,7 +283,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
   seed_task_slot(&features, &node.id, "restart-worker-task", json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}))
     .await;
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(due_clock()).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
   let input_id = "cron:restart-worker-task:2026-01-01T08:00:00-08:00";
   let turn_id = charliebot_store::control_events::stable_run_id(&node.id, "restart-worker-turn");
   let turn = RunRecord {
@@ -335,7 +335,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
   )
   .await;
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(due_clock()).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
 
   let skips = skipped_events(&features, &node.id);
   assert!(skips.is_empty(), "{skips:?}");
@@ -414,7 +414,9 @@ async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_
   )
   .await;
   let timing = TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_timed(timing).await.unwrap();
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  scheduler.tick_timed(timing).await.unwrap();
+  scheduler.wait_for_ticks().await;
 
   let text = log.text();
   let line = text
@@ -434,6 +436,74 @@ async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_
   );
 }
 
+/// A handler fire whose work blocks does not hold up a prompt fire due in the same minute: the tick decides and delivers the
+/// prompt fire before it returns, while the handler still runs. The handler is released once the delivery is read.
+#[tokio::test]
+async fn a_blocked_handler_fire_does_not_hold_up_a_prompt_fire_due_in_the_same_tick() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let prompt = home.path().join("same-tick-prompt.md");
+  std::fs::write(&prompt, "Review the diff.\n").unwrap();
+  let handler_path = write_task(
+    home.path(),
+    "a-blocked-handler",
+    &json!({"cron": "0 8 * * *", "handler": "blocking_synthetic_handler", "enabled": false}),
+  );
+  let prompt_session = bind_prompt_task(home.path(), &tasks, "b-prompt", &prompt).await;
+
+  let mut handler_binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&handler_path).unwrap()).unwrap();
+  handler_binding["enabled"] = json!(true);
+  std::fs::write(&handler_path, crate::yaml::dump(&handler_binding).unwrap()).unwrap();
+  let handler_session = handler_binding["session_id"].as_str().unwrap().to_string();
+  seed_task_slot(
+    &features,
+    &handler_session,
+    "a-blocked-handler",
+    json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}),
+  )
+  .await;
+
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  // The timeout bounds a tick that waits on the blocked handler: such a tick fails here rather than never returning.
+  tokio::time::timeout(std::time::Duration::from_secs(5), scheduler.tick_at(due_clock()))
+    .await
+    .expect("the tick returns while the handler fire is blocked")
+    .unwrap();
+
+  assert!(scheduler.handler_is_running("a-blocked-handler"), "the handler fire is still blocked");
+  let prompt_meta = features.store.get_session(&prompt_session).await.unwrap().unwrap();
+  assert_eq!(task_slot(&prompt_meta, "b-prompt", LAST_RUN_STATUS), Some(json!("delivered")));
+  let events = features.store.load_chat_events_sync(&prompt_session).unwrap();
+  assert!(events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)));
+
+  release_blocking_handler();
+  scheduler.wait_for_handlers().await;
+  let handler_meta = features.store.get_session(&handler_session).await.unwrap().unwrap();
+  assert_eq!(task_slot(&handler_meta, "a-blocked-handler", LAST_RUN_STATUS), Some(json!("success")));
+}
+
+/// A task's tick work that panics does not stop the next tick: that tick reaps the panic, and another task's due fire is
+/// still decided and delivered.
+#[tokio::test]
+async fn a_panicked_tick_work_does_not_stop_the_next_tick_from_delivering_a_due_fire() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let prompt = home.path().join("after-panic-prompt.md");
+  std::fs::write(&prompt, "Review the diff.\n").unwrap();
+  let prompt_session = bind_prompt_task(home.path(), &tasks, "b-prompt", &prompt).await;
+
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  assert!(scheduler.fire_runs.start_tick("a-panics".to_string(), async { panic!("the tick work panics") }));
+  while !scheduler.fire_runs.all_finished() {
+    tokio::task::yield_now().await;
+  }
+
+  scheduler.tick_at(due_clock()).await.unwrap();
+
+  let prompt_meta = features.store.get_session(&prompt_session).await.unwrap().unwrap();
+  assert_eq!(task_slot(&prompt_meta, "b-prompt", LAST_RUN_STATUS), Some(json!("delivered")));
+}
+
 /// A handler fire decided over a minute after its due time writes its delivered line with the delay and its cause, and
 /// its result row names them after the handler's summary.
 #[tokio::test]
@@ -447,7 +517,7 @@ async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_i
     "late-handler",
     &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "enabled": true, "timezone": "UTC"}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   // The first tick binds the task before it is due. The seeded last run makes the 08:00 fire due at the next tick.
   scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 7, 0, 0).unwrap()).await.unwrap();
   let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&task_path).unwrap()).unwrap();
@@ -459,6 +529,7 @@ async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_i
   let due = Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 0).unwrap();
   let timing = TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
   scheduler.tick_timed(timing).await.unwrap();
+  scheduler.wait_for_ticks().await;
   scheduler.wait_for_handlers().await;
 
   let text = log.text();
@@ -526,7 +597,7 @@ async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_sess
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   write_task(home.path(), "startup-task", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick_at(due_clock()).await.unwrap();
   let session_id = {
     let binding: Value =
@@ -573,7 +644,7 @@ async fn tick_each_minute(
   for minute in 0..ticks {
     let now = first + chrono::Duration::minutes(minute);
     scheduler.tick_at(now).await.unwrap();
-    scheduler.handler_runs.wait_for_idle().await;
+    scheduler.wait_for_handlers().await;
     let tasks = handler_result_tasks(features, session_id);
     fires.extend(tasks[seen..].iter().map(|task| (task.clone(), now)));
     seen = tasks.len();
@@ -595,7 +666,7 @@ async fn two_tasks_bound_to_one_session_each_fire_at_their_own_due_minutes() {
       &json!({"cron": cron, "handler": "synthetic_handler", "session_id": node.id, "timezone": "UTC", "enabled": true}),
     );
   }
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let day = |hour, minute, second| Utc.with_ymd_and_hms(2026, 1, 5, hour, minute, second).unwrap();
 
   // 07:59:30 to 10:29:30, one tick a minute: each task's due minute is the tick at :30 of that minute.
@@ -648,7 +719,7 @@ async fn a_task_with_only_the_old_session_slot_neither_replays_nor_skips_its_nex
     "synthetic-old-slot",
     &json!({"cron": "0 8 * * *", "handler": "synthetic_handler", "session_id": node.id, "timezone": "UTC", "enabled": true}),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let day = |hour, minute, second| Utc.with_ymd_and_hms(2026, 1, 5, hour, minute, second).unwrap();
 
   let fires = tick_each_minute(&scheduler, &features, &node.id, day(7, 59, 30), 60).await;
@@ -695,7 +766,7 @@ async fn tick_archives_the_old_active_cron_session_when_it_binds_a_new_node() {
   let path =
     write_task(home.path(), "legacy-task", &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}));
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick().await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
   let task: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
   let bound_id = task["session_id"].as_str().unwrap();
@@ -744,7 +815,7 @@ async fn scheduled_step_run_pins_its_configured_prompt() {
     improve_host: None,
     requires: None,
   };
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let (leaf, run, prompt) =
     scheduler.register_steps_work(&task, &parent, "2026-10-21T03:00:00-07:00", None, "synthetic", None).await.unwrap();
 
@@ -814,7 +885,7 @@ async fn auto_bind_replays_each_durable_migration_boundary_to_one_node_and_bindi
       std::fs::write(&path, crate::yaml::dump(&body).unwrap()).unwrap();
     }
 
-    CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick().await.unwrap();
+    CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
     let replayed: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(replayed["session_id"].as_str(), Some(node.id.as_str()), "after {fail_after}");
@@ -859,7 +930,7 @@ async fn scheduler_sweep_archives_a_busy_legacy_cron_session() {
     &json!({"cron":"0 8 * * *","handler":"synthetic_handler","session_id":node.id,"enabled":false}),
   );
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick().await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
   assert_eq!(features.store.get_session(&legacy.id).await.unwrap().unwrap().status, SessionStatus::Archived);
   assert!(features.store.busy_since(&legacy.id).is_some());
@@ -885,7 +956,7 @@ async fn an_upcoming_occurrence_preserves_last_run_and_does_not_catch_up() {
     &json!({"cron":"0 0 1 1 *","handler":"synthetic_handler","session_id":node.id,"enabled":true}),
   );
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick().await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
   let fresh = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&fresh, "synthetic-no-catchup", LAST_SCHEDULED_RUN), Some(json!(last_run)));
@@ -907,7 +978,7 @@ async fn auto_bind_restores_a_status_archived_node_without_a_task_reopened_fact(
   let task_name = "synthetic-legacy-restore";
   let path =
     write_task(home.path(), task_name, &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}));
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick().await.unwrap();
   let first: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let node_id = first["session_id"].as_str().unwrap().to_string();
@@ -966,7 +1037,7 @@ async fn fire_until(
   let features = Arc::clone(&tasks.features);
   let leaf_id = if task.steps.is_some() {
     let node_id = task.session_id.clone().expect("the synthetic task is bound to a node");
-    let scheduler = CronScheduler::new(Arc::clone(tasks), HandlerRuns::default());
+    let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
     let cfg = (*features.config.get().unwrap()).clone();
     scheduler
       .execute_task(task, Some("2026-10-21T03:00:00-07:00".to_string()), scheduled, cfg, TickTiming::at(Utc::now()))
@@ -1467,7 +1538,7 @@ async fn a_due_tick_skips_while_the_previous_round_is_in_flight_and_consumes_the
   install_execution(&tasks).await;
   let (task, node) = held_worker_task(&tasks, "code-health").await;
   let processes = ProcessGroupGuard::new();
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   // The session starts the task's round itself; the due fires below all meet that round in flight.
   bound_round_leaf(&tasks, &task, "").await;
   let (first_round, first_run) = wait_for_running_round(&tasks, &processes, &node.id).await;
@@ -1527,7 +1598,7 @@ async fn a_round_in_flight_in_persisted_state_skips_a_due_tick_on_a_fresh_schedu
   let (round, run) = wait_for_running_round(&tasks, &processes, &node.id).await;
 
   // A restart gives the new scheduler no state of its own: the running round is still in flight in its runs.
-  let restarted = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let restarted = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   restarted.tick_at(utc_at(4, 0)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   assert_eq!(skips.len(), 1, "{skips:?}");
@@ -1559,7 +1630,7 @@ async fn a_steps_round_refuses_a_manual_fire_and_starts_no_run() {
     .into_iter()
     .find(|task| task.name == "code-health")
     .expect("the written task loads");
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let (round, _, _) =
     scheduler.register_steps_work(&task, &node, "2026-06-01T00:00:00+00:00", None, "synthetic", None).await.unwrap();
 
@@ -1580,7 +1651,7 @@ async fn a_manual_fire_queues_its_trigger_input_and_keeps_the_due_tick_from_star
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
   let (_task, node) = held_worker_task(&tasks, "code-health").await;
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   match scheduler.run_now("code-health").await {
     Ok(_) => {}
     Err(super::RunError::Failed(message)) => panic!("the manual fire failed: {message}"),
@@ -1609,7 +1680,7 @@ async fn a_steps_round_stays_in_flight_until_its_chain_settles() {
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
   let cfg = (*features.config.get().unwrap()).clone();
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let firing = "2026-06-01T00:00:00+00:00";
   let steps_task = |node_id: &str| {
     let mut task = worker_task("synthetic-steps-in-flight", node_id, None);
@@ -1693,7 +1764,7 @@ async fn held_steps_round(
   install_execution(tasks).await;
   let node = manager(&features, &format!("{name}-node")).await.unwrap();
   let task = write_steps_task(tasks, name, &node);
-  CronScheduler::new(Arc::clone(tasks), HandlerRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
+  CronScheduler::new(Arc::clone(tasks), FireRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
   let leaf_id = only_round_leaf(&features, &node.id);
   let step0 = step_runs(&features, &leaf_id).first().expect("step 0 is registered").id.clone();
   let key = (leaf_id.clone(), step0.clone());
@@ -1720,7 +1791,7 @@ async fn a_held_first_step_keeps_its_round_busy_and_both_steps_run_in_order_when
     "the held step keeps the round in flight"
   );
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(utc_at(2, 30)).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(utc_at(2, 30)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   let busy = skips.iter().any(|skip| {
     skip
@@ -1870,11 +1941,11 @@ async fn a_rebuilt_scheduler_fails_the_unlaunched_step_zero_it_registered_for_th
   let cfg = (*features.config.get().unwrap()).clone();
   let node = manager(&features, "synthetic-steps-rebuilt-node").await.unwrap();
   let task = write_steps_task(&tasks, "synthetic-steps-rebuilt", &node);
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let firing = "2026-06-01T00:01:00+00:00";
   let (leaf, step0, _) = scheduler.register_steps_work(&task, &node, firing, None, "synthetic", None).await.unwrap();
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   assert!(skips.is_empty(), "{skips:?}");
   assert_eq!(features.store.list_run_records_sync(&leaf.id).unwrap().len(), 1, "no second step 0 is registered");
@@ -1888,7 +1959,7 @@ async fn a_rebuilt_scheduler_fails_the_unlaunched_step_zero_it_registered_for_th
   assert_eq!(features.store.task_state(&leaf.id).unwrap(), "archived");
   assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), None);
 
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(utc_at(2, 30)).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(utc_at(2, 30)).await.unwrap();
   assert!(skipped_events(&features, &node.id).is_empty());
   assert_eq!(round_count(&features, &node.id), 2, "the next due fire starts a new round");
   let next_leaf = features
@@ -1919,9 +1990,9 @@ async fn the_due_fire_ignores_stuck_disk_state_and_a_manual_run_starts_with_no_r
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let (_path, node) = bound_handler_task(&tasks, "code-health").await;
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick_at(utc_at(0, 30)).await.unwrap();
-  scheduler.handler_runs.wait_for_idle().await;
+  scheduler.wait_for_handlers().await;
 
   // Stuck on-disk signals: a thread record whose status says running with a pid that no longer exists, and
   // node bookkeeping stuck at running. No round is in flight, so the due fire proceeds.
@@ -1944,7 +2015,7 @@ async fn the_due_fire_ignores_stuck_disk_state_and_a_manual_run_starts_with_no_r
   )
   .await;
   scheduler.tick_at(utc_at(1, 0)).await.unwrap();
-  scheduler.handler_runs.wait_for_idle().await;
+  scheduler.wait_for_handlers().await;
   assert_eq!(handler_results(&features, &node.id), 2, "the due fire proceeds past the running disk state");
 
   // A manual run with no round in flight starts and records its handler result.
@@ -1994,7 +2065,7 @@ async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_
     }),
   );
   let root_facts = features.store.load_all_facts(&root.id).unwrap().len();
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let log = LogCapture::default();
   let _guard = log.install();
 
@@ -2045,9 +2116,9 @@ async fn an_unreachable_host_runs_the_fire_so_its_failure_reports_as_before() {
       "timezone": "UTC", "session_id": node.id, "improve_host": GATED_ALIAS,
     }),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick_at(utc_at(0, 30)).await.unwrap();
-  scheduler.handler_runs.wait_for_idle().await;
+  scheduler.wait_for_handlers().await;
   assert!(skipped_events(&features, &node.id).is_empty());
   assert_eq!(round_count(&features, &node.id), 0, "a prompt fire starts no worker");
   assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the fire reaches the bound session");
@@ -2069,7 +2140,7 @@ async fn a_probe_that_errors_records_no_skip_and_starts_no_worker() {
     }),
   );
   // No verdict is set, so the stub's probe errors, as the real probe does for an alias the ssh config lacks.
-  CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()).tick_at(utc_at(0, 30)).await.unwrap();
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(utc_at(0, 30)).await.unwrap();
   assert_eq!(host_probe_count(&home, GATED_ALIAS), 1);
   assert!(skipped_events(&features, &node.id).is_empty(), "an errored probe records no skip");
   assert_eq!(round_count(&features, &node.id), 0, "an errored probe starts no worker");
@@ -2093,7 +2164,7 @@ async fn a_task_without_an_improve_host_and_a_handler_task_probe_no_host() {
       "timezone": "UTC", "session_id": handled.id,
     }),
   );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default());
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick_at(utc_at(0, 30)).await.unwrap();
   scheduler.wait_for_handlers().await;
   assert_eq!(host_probe_count(&home, GATED_ALIAS), 0, "no task of these names the host");

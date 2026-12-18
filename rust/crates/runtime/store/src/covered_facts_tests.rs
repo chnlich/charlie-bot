@@ -65,6 +65,22 @@ async fn a_turn_end_parses_no_archive() {
   assert_eq!(archive_reads(&store), parsed, "no archive is parsed");
 }
 
+/// An id presence check answers for archived and live events, and parses no archive. A due fire asks it for its trigger
+/// input on every tick that finds the task due, so an archive read there costs the whole history on each fire.
+#[tokio::test]
+async fn an_id_presence_check_parses_no_archive() {
+  let home = tempfile::tempdir().unwrap();
+  let (store, id) = reopened_with_archive(home.path()).await;
+  let parsed = archive_reads(&store);
+
+  assert!(store.contains_event_id_sync(&id, "archived-ask").unwrap());
+  assert!(store.contains_event_id_sync(&id, "live-ask").unwrap());
+  assert!(!store.contains_event_id_sync(&id, "absent").unwrap());
+  assert_eq!(archive_reads(&store), parsed, "no archive is parsed");
+  let history = store.load_all_facts_shared_sync(&id).unwrap();
+  assert!(history.iter().any(|event| event["id"].as_str() == Some("archived-ask")), "the full history holds it too");
+}
+
 /// The fold that starts from the checkpoint gives the facts of a fold over every event, and the id lookup returns each
 /// event as it was written.
 #[tokio::test]

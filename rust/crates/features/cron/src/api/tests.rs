@@ -38,7 +38,7 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
     assert!(!route_claims.claims(path), "{path} should not be claimed");
   }
 }
-use crate::handler_runs::HandlerRuns;
+use crate::fire_runs::FireRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
   child_manager, feature_context, feature_context_with_login_hosts, held_handler_started, manager,
@@ -232,7 +232,7 @@ async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(&path, crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "held_synthetic_handler"})).unwrap())
     .unwrap();
-  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), HandlerRuns::default()));
+  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), FireRuns::default()));
   let router = routes(&scheduler);
   let caller = tokio::spawn({
     let router = router.clone();
@@ -246,7 +246,7 @@ async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
 
   caller.abort();
   assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
-  let stopping_runs = scheduler.handler_runs().clone();
+  let stopping_runs = scheduler.fire_runs().clone();
   let stopping = tokio::spawn(async move { stopping_runs.stop(Duration::from_secs(5)).await });
   tokio::task::yield_now().await;
   assert!(!stopping.is_finished(), "shutdown waits for a run whose caller disconnected");
@@ -350,7 +350,7 @@ fn keyed_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
 
 /// The scheduler over the task objects, built as the registration builds it once the task objects exist.
 fn scheduler_over(tasks: &Arc<TaskRuntime>) -> Arc<CronScheduler> {
-  Arc::new(CronScheduler::new(Arc::clone(tasks), HandlerRuns::default()))
+  Arc::new(CronScheduler::new(Arc::clone(tasks), FireRuns::default()))
 }
 
 /// The signed run token of one launched run of `session_id`: the credential an agent sends.

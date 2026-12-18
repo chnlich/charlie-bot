@@ -430,3 +430,15 @@ test('a newer list paint drops the rows an earlier search has not appended yet',
 
   assert.deepEqual(rowIds(nav.innerHTML), ['newer'], 'no row of the superseded list appends under the newer one');
 });
+
+test('a search note drops the rows an earlier search has not appended yet', () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const queued = queueTimers(context);
+  const older = Array.from({length: 40}, (_, i) => makeSessionMeta(`older-${i}`));
+
+  context.renderSessionList(older, 'search');
+  context.renderSearchNote('Searching…');
+  runQueuedTimers(queued);
+
+  assert.deepEqual(rowIds(nav.innerHTML), [], 'no row of the superseded search appends under the new note');
+});

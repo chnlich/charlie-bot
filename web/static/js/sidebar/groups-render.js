@@ -10,7 +10,7 @@
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
     registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems, registerGroupMenuItem,
-    renderSearchNote, resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
+    resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
     groupMenuItems, filterPillClass, starButtonOnclick, expandSessionGroup
   } = Sidebar.groupsParts;
 function renderGroupLimitToggle(key, expanded) {
@@ -532,6 +532,17 @@ function renderSessionItem(s, filter, options = {}) {
       : '',
     actions,
   });
+}
+
+// The search overlay's pending and failure notes. They are search paints too,
+// so they set the same marker a result paint does, and the Workspace badge
+// repaint keeps its rows off this view. The note replaces the list, so the rows
+// an earlier search still has to append are dropped (search-rows.js).
+function renderSearchNote(text) {
+  groupsState.searchListPainted = true;
+  cancelSearchRowsPaint();
+  const nav = document.getElementById('session-list');
+  if (nav) nav.innerHTML = renderEmptyNote(text);
 }
 
 function renderSessionList(sessions, filter, options = {}) {

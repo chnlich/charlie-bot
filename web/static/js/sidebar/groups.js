@@ -337,15 +337,6 @@ function renderEmptyNote(text) {
   return `<p class="text-slate-400 text-sm px-3 py-2">${text}</p>`;
 }
 
-// The search overlay's pending and failure notes. They are search paints too,
-// so they set the same marker a result paint does, and the Workspace badge
-// repaint keeps its rows off this view.
-function renderSearchNote(text) {
-  groupsState.searchListPainted = true;
-  const nav = document.getElementById('session-list');
-  if (nav) nav.innerHTML = renderEmptyNote(text);
-}
-
   const groupsState = {
     lastGroupedRenderArgs: null,
     // The preview limit the last paint of the sidebar's list used, and the group count it shared that limit over. The
@@ -419,7 +410,7 @@ function sessionBackendLabel(session) {
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
     registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems, registerGroupMenuItem,
-    renderSearchNote, resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
+    resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
     groupMenuItems, filterPillClass, starButtonOnclick, expandSessionGroup
   };
 })();

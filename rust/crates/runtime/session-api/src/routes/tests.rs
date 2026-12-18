@@ -795,3 +795,66 @@ fn the_status_form_compresses_with_the_memo_unlocked() {
   });
   assert_eq!(form.as_ref(), gzip_memoized_body(&plain).as_slice());
 }
+
+/// A chat file that is a FIFO with no writer, so a read of it waits in `open` until a writer arrives. Dropping the
+/// guard opens that writer without waiting, and only a read parked on the FIFO accepts it.
+struct ParkedChatFile(std::path::PathBuf);
+
+impl Drop for ParkedChatFile {
+  fn drop(&mut self) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let writer =
+      std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.0);
+    match writer {
+      // The parked reader sees end of file once this writer closes.
+      Ok(_) => {}
+      // No read is parked on the FIFO: the search never reached the sweep, so there is nothing to release.
+      Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+      Err(error) => eprintln!("releasing the parked chat file failed: {error}"),
+    }
+  }
+}
+
+/// Replaces the session's chat file with a FIFO that has no writer. A reader of that file waits until the guard drops.
+fn park_chat_file(store: &charliebot_store::Store, session_id: &str) -> ParkedChatFile {
+  let events = store.chat_events_path(session_id);
+  // Creating the task wrote the session's first chat event; the FIFO takes that file's place.
+  std::fs::remove_file(&events).unwrap();
+  let c_path = std::ffi::CString::new(events.as_os_str().as_encoded_bytes()).unwrap();
+  // SAFETY: `c_path` is a NUL-terminated path that lives through the call.
+  let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+  assert_eq!(made, 0, "the chat file FIFO is created");
+  ParkedChatFile(events)
+}
+
+/// A title search answers from the session metadata and the probe snapshots, so it returns while a read of a chat
+/// file is parked. Both the matching session's chat file and an unrelated session's are parked: a title phase that
+/// read the history of its rows, or of any other session, would wait on the FIFO.
+#[tokio::test]
+async fn a_title_search_answers_while_chat_file_reads_are_parked() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let titled =
+    crate::test_support::create_node(&features.store, "zqx-titled", None, TaskProfile::Manager)
+      .await;
+  let _parked_titled = park_chat_file(&features.store, &titled.id);
+  let blocked = crate::test_support::create_node(
+    &features.store,
+    "blocked-session",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  let _parked_blocked = park_chat_file(&features.store, &blocked.id);
+
+  let request =
+    Request::builder().uri("/api/sessions/search?q=zqx&phase=titles").body(Body::empty()).unwrap();
+  let response = tokio::time::timeout(
+    std::time::Duration::from_secs(5),
+    session_search(State(Arc::clone(&features)), request),
+  )
+  .await
+  .expect("the title phase waited on a chat file read");
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  assert!(String::from_utf8_lossy(&body).contains("\"zqx-titled\""));
+}

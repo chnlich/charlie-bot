@@ -40,6 +40,7 @@ use crate::{Handles, SessionRouteState};
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
 mod compressed;
+mod title_search;
 
 use compressed::{search_response, tree_response};
 
@@ -1013,6 +1014,17 @@ async fn session_search(
 ) -> Response {
   let query = Query::new(&request);
   let q = query.get("q").unwrap_or_default().trim().to_string();
+  // `phase=titles` answers the title rows alone, before the chat sweep the full answer waits for.
+  match query.get("phase") {
+    None => {}
+    Some("titles") => return title_search::title_search(&features, request, q).await,
+    Some(phase) => {
+      return responses::json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &json!({"detail": format!("unknown search phase {phase}")}),
+      );
+    }
+  }
   let store = Arc::clone(&features.store);
   let registry = Arc::clone(&features.hooks);
   // Read the generation before the rows, so a state change during this request leaves the body this request keeps

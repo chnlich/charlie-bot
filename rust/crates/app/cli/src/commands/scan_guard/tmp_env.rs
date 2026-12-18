@@ -132,6 +132,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
       expansions: vec![false; argv.len() - index - 1],
       redirects: Vec::new(),
       stdin: command.stdin.clone(),
+      heredoc_expansions: command.heredoc_expansions,
       scope: command.scope.clone(),
       line: command.line,
     };

@@ -427,10 +427,20 @@ pub(super) fn ssh_host(destination: &str) -> &str {
 pub(super) fn each_command_in_dir<T>(
   text: &str,
   dir: &str,
+  visit: impl FnMut(&Command, &mut String) -> Result<ControlFlow<T>, String>,
+) -> Result<Option<T>, String> {
+  each_lexed_command_in_dir(shell_lexer::commands(text)?, dir, visit)
+}
+
+/// Calls `visit` on each lexed command with the directory it runs in. A caller can attach input before walking the
+/// commands, as the tmp-delete guard does for a shell script sent through ssh stdin.
+pub(super) fn each_lexed_command_in_dir<T>(
+  commands: Vec<Command>,
+  dir: &str,
   mut visit: impl FnMut(&Command, &mut String) -> Result<ControlFlow<T>, String>,
 ) -> Result<Option<T>, String> {
   let mut directories = HashMap::from([(Vec::<usize>::new(), dir.to_string())]);
-  for command in shell_lexer::commands(text)? {
+  for command in commands {
     for depth in 1..=command.scope.len() {
       let scope = command.scope[..depth].to_vec();
       if !directories.contains_key(&scope) {

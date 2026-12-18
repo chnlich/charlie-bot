@@ -39,7 +39,7 @@ use crate::task_tree_state::{
 use crate::waiting_clicks::{MAX_CLICKED_WAITING_ITEMS, clicked_from_value, clicked_value};
 
 /// The format version of the checkpoint file. A file of another version is not read.
-const CHECKPOINT_VERSION: u64 = 6;
+const CHECKPOINT_VERSION: u64 = 7;
 /// The bytes of each end of the covered prefix whose digest the checkpoint keeps. A rewrite that leaves both windows
 /// and the length intact would have to reproduce the prefix's ends, which no writer here does.
 pub(crate) const WINDOW_BYTES: usize = 4096;

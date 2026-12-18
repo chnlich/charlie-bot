@@ -39,6 +39,8 @@ pub mod point {
   pub const SESSION_MESSAGE_ADMITTED: &str = "session_message.admitted";
   /// The chat cancel after each run's stop request, with no lock held.
   pub const CHAT_CANCEL_STOPPED: &str = "chat_cancel.stopped";
+  /// A close-request recheck after its snapshot and before it tries to commit a close.
+  pub const CLOSE_REQUESTS_CAPTURED: &str = "close_request.captured";
 }
 
 #[cfg(any(test, feature = "test-interleave"))]

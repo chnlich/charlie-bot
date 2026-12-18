@@ -27,6 +27,7 @@ use crate::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
 use crate::layout;
+use crate::lifecycle_replay::{LIFECYCLE_STATE_TYPES, replays_lifecycle_fact};
 use crate::metadata::{
   EventRef, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD, SUCCESSOR_SESSION_ID, SessionMetadata,
   SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE, TaskApprover, TaskProfile, TaskSpec, UtcDateTime, WORK_STATE,
@@ -53,9 +54,6 @@ use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 pub(crate) const TREE_INDEX_TTL: Duration = Duration::from_secs(2);
 
-// The lifecycle facts that set a node's task state: the walk stops at the newest of these.
-pub(crate) const LIFECYCLE_STATE_TYPES: &[&str] =
-  &[event_types::CLONE_START, event_types::TASK_CLOSED, event_types::TASK_REOPENED];
 // The facts a node's Run verdicts read: terminal outcomes and stop requests.
 const RUN_FACT_TYPES: &[&str] = &[event_types::RUN_FINISHED, event_types::RUN_STOP_REQUESTED];
 // Bound on the non-archived descendants one subtree walk may hold. Archived ones do not count.
@@ -930,10 +928,11 @@ impl Store {
   /// The verdict is memoized by the history identity `(inode, size, mtime)`.
   ///
   /// It equals [`Store::task_state`] when three things hold for the history: no lifecycle fact repeats the id of an
-  /// earlier event; every `task_imported` lists well-formed pending inputs; and the archive files hold exactly the
-  /// events that the metadata's archive offset counts. The full fold skips a repeated id, fails on a malformed import,
-  /// and reads only the events the archive offset counts. This read does none of these: it does not skip repeats, it
-  /// does not read imports, and it walks every archive file. Where one of the three fails, the two can disagree.
+  /// earlier event that is not a lifecycle fact; every `task_imported` lists well-formed pending inputs; and the
+  /// archive files hold exactly the events that the metadata's archive offset counts. The full fold skips a repeated
+  /// id, except a replayed lifecycle fact; it fails on a malformed import; and it reads only the events the archive
+  /// offset counts. This read does none of these: it does not skip repeats, it does not read imports, and it walks
+  /// every archive file. Where one of the three fails, the two can disagree.
   pub fn task_state_fast(&self, session_id: &str) -> StoreResult<TaskState> {
     let identity = self.history_identity(session_id)?;
     self.task_state_at(session_id, identity, false)
@@ -2921,9 +2920,9 @@ fn fold_task_facts_from(
         unnamed.note("event type", name, event.get("id").and_then(CompactValue::as_str));
       }
     }
-    if event.get("id").and_then(CompactValue::as_str).is_some()
-      && !facts.events_by_id.insert(Arc::clone(&events[index]))
-    {
+    let repeated_id = event.get("id").and_then(CompactValue::as_str).is_some()
+      && !facts.events_by_id.insert(Arc::clone(&events[index]));
+    if repeated_id && !replays_lifecycle_fact(&facts.events_by_id, event) {
       continue;
     }
     match event_type {
@@ -3047,6 +3046,8 @@ fn fold_task_facts_from(
         facts.task_state = "open".to_string();
         facts.boundary_index = Some(position);
         facts.boundary_open = true;
+        // A reopen voids every saved request: a second request id could close the session after the first did.
+        facts.close_requests.clear();
       }
       ChatEventType::TaskTriggered => {}
       ChatEventType::Thinking => {}

@@ -675,6 +675,71 @@ async fn user_message_still_reopens_a_finished_manager() {
   assert_eq!(harness.store.task_state(&root.id).unwrap(), "open");
 }
 
+#[tokio::test]
+async fn user_message_reopens_a_manager_after_replayed_closes() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let close = charliebot_store::control_events::build_control_event(
+    event_types::TASK_CLOSED,
+    "user",
+    &root.id,
+    Some(&charliebot_store::control_events::stable_close_event_id(&root.id, "close-root")),
+    None,
+    [
+      (event_types::REQUEST_ID.to_string(), json!("close-root")),
+      ("outcome".to_string(), json!("archived")),
+      ("summary".to_string(), json!("archived by the user")),
+      ("result_refs".to_string(), json!([])),
+      ("run_ids".to_string(), json!([])),
+      ("report_to".to_string(), Value::Null),
+    ],
+  );
+  let guard = harness.store.control_lock().await;
+  harness.store.append_control_fact(&guard, &root.id, close).await.unwrap();
+  drop(guard);
+  let close = harness
+    .store
+    .load_all_facts(&root.id)
+    .unwrap()
+    .into_iter()
+    .find(|event| event["type"] == event_types::TASK_CLOSED)
+    .expect("the manager has its first close fact");
+  harness.dispatcher.reopen_chain_for_input(&root.id, "initial-restore", "sidebar unarchive").await.unwrap();
+
+  let close_line = serde_json::to_string(&close.to_value()).unwrap();
+  let mut log = std::fs::OpenOptions::new().append(true).open(harness.store.chat_events_path(&root.id)).unwrap();
+  for _ in 0..2 {
+    std::io::Write::write_all(&mut log, format!("{close_line}\n").as_bytes()).unwrap();
+  }
+  drop(log);
+  harness.store.clear_chat_events_cache(&root.id);
+  assert_eq!(harness.store.task_state(&root.id).unwrap(), "archived");
+  assert_eq!(harness.store.task_state_fast(&root.id).unwrap(), "archived");
+
+  harness.install_executor(vec![RunOutcomeKind::Success]);
+  harness
+    .dispatcher
+    .admit_input(&root.id, event_types::USER, "continue", "user", json!({"request_id":"user-after-replay"}))
+    .await
+    .unwrap();
+  let decision = harness.dispatcher.dispatch_pending(&root.id).await.unwrap();
+
+  assert_eq!(decision["launch"], true, "the user input launches a manager run");
+  assert_eq!(harness.store.task_state(&root.id).unwrap(), "open");
+  assert_eq!(harness.store.task_state_fast(&root.id).unwrap(), "open");
+  assert_eq!(
+    harness
+      .store
+      .load_all_facts(&root.id)
+      .unwrap()
+      .iter()
+      .filter(|event| event["type"] == event_types::TASK_REOPENED)
+      .count(),
+    2,
+    "the user message records its reopen before launching"
+  );
+}
+
 /// Records the run id each launch names; it reserves nothing.
 #[derive(Default)]
 struct RecordingLaunches(std::sync::Mutex<Vec<Option<String>>>);

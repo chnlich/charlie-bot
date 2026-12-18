@@ -1,5 +1,7 @@
 //! Task close, cancel, reopen, acknowledgement, and completion evidence.
 
+mod close_request_guard;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -73,6 +75,7 @@ struct CloseNowRequest<'a> {
   outcome: &'a str,
   exclude_run_ids: &'a HashSet<String>,
   exclude_input_ids: &'a HashSet<String>,
+  expected_close_request_owner_run_id: Option<&'a str>,
 }
 
 /// One close fact to append plus the parent delivery its caller owns.
@@ -963,7 +966,16 @@ impl TaskCompletion {
     Ok(
       self
         .close_now_inner(
-          CloseNowRequest { session_id, request_id, evidence, actor, outcome, exclude_run_ids, exclude_input_ids },
+          CloseNowRequest {
+            session_id,
+            request_id,
+            evidence,
+            actor,
+            outcome,
+            exclude_run_ids,
+            exclude_input_ids,
+            expected_close_request_owner_run_id: None,
+          },
           None,
         )
         .await?
@@ -971,21 +983,21 @@ impl TaskCompletion {
     )
   }
 
-  async fn close_now_until(
-    &self,
-    request: CloseNowRequest<'_>,
-    stop: &StartupStop,
-  ) -> StoreResult<Option<(usize, Value)>> {
-    self.close_now_inner(request, Some(stop)).await
-  }
-
   async fn close_now_inner(
     &self,
     request: CloseNowRequest<'_>,
     stop: Option<&StartupStop>,
   ) -> StoreResult<Option<(usize, Value)>> {
-    let CloseNowRequest { session_id, request_id, evidence, actor, outcome, exclude_run_ids, exclude_input_ids } =
-      request;
+    let CloseNowRequest {
+      session_id,
+      request_id,
+      evidence,
+      actor,
+      outcome,
+      exclude_run_ids,
+      exclude_input_ids,
+      expected_close_request_owner_run_id,
+    } = request;
     let succeeding_run_ids = (outcome == "archived").then(|| exclude_run_ids.clone());
     let succeeding = succeeding_run_ids.as_ref();
     let (meta, blockers) = {
@@ -1035,6 +1047,12 @@ impl TaskCompletion {
       }
       if self.store().task_state(session_id)? != "open" {
         return Err(StoreError::conflict(vec![format!("task {session_id} is no longer open")]));
+      }
+      if let Some(owner_run_id) = expected_close_request_owner_run_id {
+        let facts = self.store().node_facts(session_id)?;
+        if !close_request_guard::is_pending(facts.task()?, request_id, owner_run_id) {
+          return Ok(Some((200, json!({"session_id": session_id}))));
+        }
       }
       let fresh_meta = self.store().load_task_meta(session_id).await?;
       let mut blockers = match stop {
@@ -1830,6 +1848,7 @@ impl TaskCompletion {
     }
     let close_requests = task.close_requests.clone();
     drop(facts);
+    session_archive::checkpoint(session_archive::point::CLOSE_REQUESTS_CAPTURED, session_id).await;
     // Any later run of the session voids the requests of the earlier runs: a wake starts a run, and that run decides.
     let is_newest = match newest_run_id {
       Some(newest_id) => newest_id == run_id,
@@ -1868,28 +1887,21 @@ impl TaskCompletion {
       let run = self.store().read_run_sync(session_id, run_id)?;
       let claimed = run.map(|run| run.input_event_ids.into_iter().collect()).unwrap_or_default();
       let exclude_run_ids = HashSet::from([run_id.to_string()]);
-      let result = match stop {
-        Some(stop) => match self
-          .close_now_until(
-            CloseNowRequest {
-              session_id,
-              request_id,
-              evidence: &evidence,
-              actor: ACTOR_SYSTEM,
-              outcome: "archived",
-              exclude_run_ids: &exclude_run_ids,
-              exclude_input_ids: &claimed,
-            },
-            stop,
-          )
-          .await?
-        {
-          Some(result) => Ok(result),
-          None => return Ok(None),
-        },
-        None => {
-          self.close_now(session_id, request_id, &evidence, ACTOR_SYSTEM, "archived", &exclude_run_ids, &claimed).await
-        }
+      let close_request = CloseNowRequest {
+        session_id,
+        request_id,
+        evidence: &evidence,
+        actor: ACTOR_SYSTEM,
+        outcome: "archived",
+        exclude_run_ids: &exclude_run_ids,
+        exclude_input_ids: &claimed,
+        expected_close_request_owner_run_id: Some(run_id),
+      };
+      let result = match self.close_now_inner(close_request, stop).await {
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => return Ok(None),
+        Err(error) if stop.is_some() => return Err(error),
+        Err(error) => Err(error),
       };
       match result {
         Ok(_) => {}

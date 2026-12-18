@@ -176,6 +176,64 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_replayed_close_that_repeats_an_earlier_id_closes_the_node_in_every_reader() {
+    // A user reopen followed by replayed closes that repeat the first close's id. The fold and the tail read both apply
+    // the newest close, so the node reads completed, in the fold, in the tail read and after a fresh boot.
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let id = primed_node(&store, "tail-replay").await;
+    let path = store.chat_events_path(&id);
+    fs::write(
+      &path,
+      concat!(
+        "{\"id\":\"close-a\",\"type\":\"task_closed\",\"request_id\":\"r\",\"outcome\":\"completed\"}\n",
+        "{\"id\":\"reopen-a\",\"type\":\"task_reopened\"}\n",
+        "{\"id\":\"close-a\",\"type\":\"task_closed\",\"request_id\":\"r\",\"outcome\":\"completed\"}\n",
+        "{\"id\":\"close-a\",\"type\":\"task_closed\",\"request_id\":\"r\",\"outcome\":\"completed\"}\n",
+      ),
+    )
+    .unwrap();
+    store.clear_chat_events_cache(&id);
+    assert_eq!(store.task_state(&id).unwrap(), "completed");
+    assert_eq!(store.task_state_fast(&id).unwrap(), "completed");
+    assert_eq!(make_store(home.path()).task_state_fast(&id).unwrap(), "completed", "a fresh boot reads the same state");
+  }
+
+  #[tokio::test]
+  async fn an_appended_replayed_close_that_repeats_an_earlier_id_closes_the_node() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let id = primed_node(&store, "tail-replay-append").await;
+    let path = store.chat_events_path(&id);
+    fs::write(
+      &path,
+      concat!(
+        "{\"id\":\"close-a\",\"type\":\"task_closed\",\"request_id\":\"r\",\"outcome\":\"completed\"}\n",
+        "{\"id\":\"reopen-a\",\"type\":\"task_reopened\"}\n",
+      ),
+    )
+    .unwrap();
+    store.clear_chat_events_cache(&id);
+    assert_eq!(store.task_state_fast(&id).unwrap(), "open");
+
+    let mut appended = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    std::io::Write::write_all(
+      &mut appended,
+      b"{\"id\":\"close-a\",\"type\":\"task_closed\",\"request_id\":\"r\",\"outcome\":\"completed\"}\n",
+    )
+    .unwrap();
+    drop(appended);
+    store.clear_chat_events_cache(&id);
+
+    assert_eq!(store.task_state(&id).unwrap(), "completed");
+    assert_eq!(
+      store.task_state_fast(&id).unwrap(),
+      "completed",
+      "the appended replay closes the node as the fold does"
+    );
+  }
+
+  #[tokio::test]
   async fn a_truncated_live_log_falls_back_to_a_full_read() {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());

@@ -30,6 +30,7 @@ use charliebot_tasks::completion::{
 };
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
 use charliebot_tasks::routes;
+use charliebot_tasks::session_archive::{interleave, point};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 use charliebot_tasks::test_support::{FailingPendingTriggers, NoPendingTriggers, task_runtime_with_triggers};
@@ -2706,6 +2707,100 @@ async fn user_approved_archive_waits_for_the_view_and_closes_when_the_view_clear
   h.completion.recheck_after_user_view(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
   assert_eq!(child_report_count(&h, &parent.id), 1);
+}
+
+#[tokio::test]
+async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
+  // Two requests belong to one run. The first closes the task, and the second must not close it after the user restores
+  // the task. A new request made after the restore still closes.
+  let h = CompletionHarness::new();
+  let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  h.register_record(live_run(&manager.id, "owner-run", RunKind::ManagerTurn)).await;
+  h.base.store.mark_unread(&manager.id).await.unwrap();
+  assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "before-reopen").await.0, 202);
+  assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "second-before-reopen").await.0, 202);
+  h.finish(&manager.id, "owner-run", RunOutcomeKind::Success).await;
+  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
+
+  h.completion
+    .restore_task(&manager.id, "reopen", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .await
+    .unwrap();
+  assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
+  let closes_after_reopen = task_closed_count(&h, &manager.id);
+
+  h.base.store.mark_unread(&manager.id).await.unwrap();
+  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.completion.recheck_after_user_view(&manager.id).await.unwrap();
+  assert_eq!(task_closed_count(&h, &manager.id), closes_after_reopen, "the read path writes no close");
+  assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
+
+  h.register_record(live_run(&manager.id, "after-reopen-run", RunKind::ManagerTurn)).await;
+  assert_eq!(archive_from_run(&h, &manager.id, "after-reopen-run", "after-reopen").await.0, 202);
+  h.finish(&manager.id, "after-reopen-run", RunOutcomeKind::Success).await;
+  assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived", "a close request made after the reopen closes");
+}
+
+#[tokio::test]
+async fn a_close_request_snapshot_cannot_close_after_a_user_restore() {
+  let h = CompletionHarness::new();
+  // The session id derives from the request id, and the interleave hold matches by session id. A name that other tests
+  // share would let their recheck take this test's hold, so this request id is unique to the test.
+  let manager = h.base.create_task("snapshot-manager", None, TaskProfile::Manager, "Manager").await;
+  h.register_record(live_run(&manager.id, "owner-run", RunKind::ManagerTurn)).await;
+  assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "before-reopen").await.0, 202);
+  {
+    let guard = h.base.store.control_lock().await;
+    h.base
+      .store
+      .record_finish_locked(&guard, &manager.id, "owner-run", RunOutcome::new(RunOutcomeKind::Success))
+      .await
+      .unwrap();
+  }
+
+  let completion = Arc::clone(&h.completion);
+  let session_id = manager.id.clone();
+  let action_session_id = session_id.clone();
+  interleave::hold(point::CLOSE_REQUESTS_CAPTURED, &session_id, move || {
+    Box::pin(async move {
+      let session_id = action_session_id;
+      assert_eq!(
+        completion
+          .archive_subtree(
+            &session_id,
+            Some("manual-archive"),
+            "archived before the saved request recheck",
+            &[],
+            &[],
+            &ArchiveAuthority::Operator,
+          )
+          .await
+          .unwrap(),
+        vec![session_id.clone()]
+      );
+      let restored = completion
+        .restore_task(&session_id, "restore-race", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+        .await
+        .unwrap();
+      assert_eq!(restored["restored"].as_array().map(Vec::len), Some(1));
+    })
+  });
+
+  h.completion.recheck_close_requests(&manager.id, "owner-run").await.unwrap();
+  assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
+  assert_eq!(task_closed_count(&h, &manager.id), 1, "the stale saved request writes no second close");
+}
+
+fn task_closed_count(h: &CompletionHarness, session_id: &str) -> usize {
+  h.base
+    .store
+    .load_all_facts(session_id)
+    .unwrap()
+    .iter()
+    .filter(|event| event["type"] == event_types::TASK_CLOSED)
+    .count()
 }
 
 #[tokio::test]

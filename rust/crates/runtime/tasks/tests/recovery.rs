@@ -5708,6 +5708,125 @@ async fn boot_replay_rechecks_close_requests_against_the_run_snapshot() -> anyho
   Ok(())
 }
 
+/// A user's reopen voids the completed manager turn's saved close request before the next boot replays it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn boot_replay_does_not_repeat_a_close_voided_by_user_reopen() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("close-manager", None, TaskProfile::Manager, None).await?;
+  stack.register(manager_turn(&manager.id, "owner-run", "2026-10-18T10:00:00Z")).await?;
+  save_close_request(&stack, &manager.id, "archive-owner", "owner-run").await?;
+  save_close_request(&stack, &manager.id, "archive-owner-second", "owner-run").await?;
+  land_finish_alone(&stack, &manager.id, "owner-run").await?;
+  stack.store().mark_unread(&manager.id).await?;
+  stack.completion.recheck_close_requests(&manager.id, "owner-run").await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "open", "the unread session waits for its view");
+  stack.store().mark_read(&manager.id).await?;
+  stack.completion.recheck_after_user_view(&manager.id).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "archived");
+  assert_eq!(closes_of(&stack, &manager.id)?, 1);
+
+  stack
+    .completion
+    .restore_task(&manager.id, "reopen-owner", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "open");
+  let closes_before_boot = closes_of(&stack, &manager.id)?;
+
+  let boot = Stack::start_on_home(
+    Arc::clone(&stack.home),
+    vec![script_option(BACKEND_ID, "exit 0")],
+    vec![BACKEND_ID.to_string()],
+  )
+  .await?;
+  recovery::reconcile_task_tree(&boot.features, &boot.adapter).await?;
+  assert_eq!(boot.store().task_state(&manager.id)?, "open");
+  assert_eq!(closes_of(&boot, &manager.id)?, closes_before_boot, "boot replay writes no second close");
+  Ok(())
+}
+
+/// The order a session log took before the fold applied replayed closes: a close, the user's reopen, then two
+/// replayed closes that repeat the first close's id. Every reader reads the replayed close as the newest close, the
+/// user's restore reopens the session, and the reopened session stays open after a fresh boot until a new close request
+/// closes it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_closes() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("replay-manager", None, TaskProfile::Manager, None).await?;
+  stack.register(manager_turn(&manager.id, "owner-run", "2026-10-18T10:00:00Z")).await?;
+  save_close_request(&stack, &manager.id, "archive-owner", "owner-run").await?;
+  land_finish_alone(&stack, &manager.id, "owner-run").await?;
+  stack.store().mark_unread(&manager.id).await?;
+  stack.completion.recheck_close_requests(&manager.id, "owner-run").await?;
+  stack.store().mark_read(&manager.id).await?;
+  stack.completion.recheck_after_user_view(&manager.id).await?;
+  assert_eq!(stack.store().task_state(&manager.id)?, "archived");
+  let first_close = stack
+    .run_event_values(&manager.id)?
+    .into_iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .expect("the first close is in the log");
+
+  let restored = stack
+    .completion
+    .restore_task(&manager.id, "reopen-owner", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .await?;
+  assert_eq!(restored["restored"].as_array().map(Vec::len), Some(1), "the archived session is reopened");
+  for _ in 0..2 {
+    let mut log = std::fs::OpenOptions::new().append(true).open(stack.store().chat_events_path(&manager.id))?;
+    std::io::Write::write_all(&mut log, format!("{first_close}\n").as_bytes())?;
+  }
+  stack.store().clear_chat_events_cache(&manager.id);
+  assert_state_in_every_reader(&stack, &manager.id, "archived")?;
+
+  let restored = stack
+    .completion
+    .restore_task(&manager.id, "reopen-again", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .await?;
+  assert_eq!(restored["restored"].as_array().map(Vec::len), Some(1), "the replayed close leaves the session archived");
+  assert_state_in_every_reader(&stack, &manager.id, "open")?;
+
+  let boot = Stack::start_on_home(
+    Arc::clone(&stack.home),
+    vec![script_option(BACKEND_ID, "exit 0")],
+    vec![BACKEND_ID.to_string()],
+  )
+  .await?;
+  recovery::reconcile_task_tree(&boot.features, &boot.adapter).await?;
+  assert_state_in_every_reader(&boot, &manager.id, "open")?;
+  let restored_again = boot
+    .completion
+    .restore_task(&manager.id, "reopen-third", "sidebar unarchive", &CallerIdentity::Operator { session_id: None })
+    .await?;
+  assert_eq!(restored_again["restored"], json!([]), "an open session has nothing to reopen");
+
+  boot.register(manager_turn(&manager.id, "after-run", "2026-10-18T11:00:00Z")).await?;
+  save_close_request(&boot, &manager.id, "archive-after", "after-run").await?;
+  land_finish_alone(&boot, &manager.id, "after-run").await?;
+  boot.store().mark_unread(&manager.id).await?;
+  boot.completion.recheck_close_requests(&manager.id, "after-run").await?;
+  boot.store().mark_read(&manager.id).await?;
+  boot.completion.recheck_after_user_view(&manager.id).await?;
+  assert_eq!(boot.store().task_state(&manager.id)?, "archived", "a close request made after the restore closes");
+  Ok(())
+}
+
+/// The session's state is the same in the fold, the tail read and the listing.
+fn assert_state_in_every_reader(stack: &Stack, session_id: &str, expected: &str) -> anyhow::Result<()> {
+  assert_eq!(stack.store().task_state(session_id)?, expected, "the fold reads {expected}");
+  assert_eq!(stack.store().task_state_fast(session_id)?, expected, "the tail read agrees with the fold");
+  let detail = stack.store().session_detail(session_id)?;
+  assert_eq!(detail["task_state"], expected, "the session detail reads {expected}");
+  assert_eq!(detail["archived"], expected != "open", "the session detail shows the same archive state");
+  let snapshot = stack.store().task_tree_snapshot()?;
+  let page = stack.store().task_tree_page(&snapshot, None, true, None, 100)?;
+  let row = page.rows.iter().find(|row| row.session_id == session_id).expect("the session is listed");
+  assert_eq!(row.task_state, expected, "the listing reads the fold's state");
+  assert_eq!(row.archived, expected != "open", "the listing shows the archive the fold reads");
+  Ok(())
+}
+
 /// A close request owned by an ended manager turn waits while a later turn of the session is queued: `close_now` refuses a
 /// session with a run that is live or waits to start (`run_blockers`). The close goes out once that turn can never start.
 #[tokio::test]

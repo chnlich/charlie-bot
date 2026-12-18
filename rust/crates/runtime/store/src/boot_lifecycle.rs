@@ -32,9 +32,10 @@ use crate::boot_proof::{BootLifecyclePass, LifecycleCounts, LifecycleProofRow};
 use crate::event_types::FileIdentity;
 use crate::events::visit_file_facts_between;
 use crate::layout;
+use crate::lifecycle_replay::LIFECYCLE_STATE_TYPES;
 use crate::lock::lock;
 use crate::read_memos::ends_with_newline;
-use crate::task_tree::{LIFECYCLE_STATE_TYPES, lifecycle_state_of};
+use crate::task_tree::lifecycle_state_of;
 use crate::task_tree_state::TaskState;
 use crate::{Store, StoreResult};
 

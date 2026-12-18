@@ -1284,7 +1284,7 @@ mod tests {
     let checkpoint = std::fs::read(writer.fact_checkpoint_path("synthetic")).unwrap();
     let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
     let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
-    assert_eq!(header["version"], json!(6));
+    assert_eq!(header["version"], json!(7));
     let full_scan = {
       std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
       let store = open();
@@ -1297,7 +1297,7 @@ mod tests {
 
   #[test]
   fn an_older_checkpoint_version_runs_a_cold_scan_and_is_rewritten_as_the_current_version() {
-    for old_version in [3, 5] {
+    for old_version in [3, 5, 6] {
       let (home, writer) = make_test_store();
       let log_bytes = write_events(
         &writer,
@@ -1320,7 +1320,7 @@ mod tests {
       let checkpoint = std::fs::read(checkpoint_path).unwrap();
       let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
       let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
-      assert_eq!(header["version"], json!(6));
+      assert_eq!(header["version"], json!(7));
     }
   }
 

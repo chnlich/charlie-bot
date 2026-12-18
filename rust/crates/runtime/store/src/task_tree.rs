@@ -1567,17 +1567,6 @@ impl Store {
     Ok(metadata)
   }
 
-  /// Persist the native anchor provenance under the tree control lock.
-  pub async fn record_native_anchor(
-    &self,
-    session_id: &str,
-    prompt_hash: &str,
-    backend: &str,
-    model: Option<&str>,
-  ) -> StoreResult<()> {
-    self.record_native_anchor_with_reset(session_id, prompt_hash, backend, model, false).await
-  }
-
   /// Persist native anchor provenance and optionally clear a superseded native conversation.
   pub async fn record_native_anchor_with_reset(
     &self,

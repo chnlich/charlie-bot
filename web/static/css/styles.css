@@ -517,15 +517,17 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
    from the row's padding edge right-to-left in reverse DOM order.
    nth-last-of-type keeps non-button trailing spans out of the count. */
 .session-row { position: relative; }
-/* The lead holds the tree chevron, the child count or a worker's icon, on the title line. A row with no lead content
-   takes no room there (T1867: no reserved space on a row without an icon). A row that shows a status mark keeps the
-   30 px slot, so its marks start where they always have. */
+/* The lead holds the tree chevron, the child count or a worker's icon, on the title line. A row whose lead has content,
+   or that shows a status mark, keeps the 30 px slot, so its marks and title start where a chevron row's do. A row with
+   neither has no slot (T1867: no reserved space on a row without an icon), so its title starts at the row's edge. The
+   mark rule is more specific than the empty-lead rule, so it wins for a marked row whose lead is empty. */
 .session-row > .session-lead {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
   flex-shrink: 0; height: 20px; align-self: flex-start;
 }
 .session-row > .session-lead:not(:has(> *)) { display: none; }
-.session-row:has(.session-marks > :not(.hidden)) > .session-lead { min-width: 30px; }
+.session-row > .session-lead:has(> *) { min-width: 30px; }
+.session-row:has(.session-marks > :not(.hidden)) > .session-lead { display: flex; min-width: 30px; }
 /* The status marks (activity, unread, bell, plan, registered badges, waiting) sit right before the name on the title
    line, in render order, so each icon stands beside the name it belongs to. They never shrink or wrap: the title text
    (the name with its active tag and title badges) takes the rest of the line and the name truncates first. A row with

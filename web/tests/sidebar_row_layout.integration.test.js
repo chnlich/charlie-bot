@@ -295,6 +295,42 @@ for (const width of SIDEBAR_WIDTHS) {
     });
 }
 
+// The three row shapes the lead slot decides between: a row with a tree chevron and two marks, a leaf with the same two
+// marks and no chevron, and a bare leaf with neither. The chevron row's child sits collapsed under it.
+function leadShapeRows() {
+  return [
+    session('chevron', {name: 'Chevron row', has_unread: true, has_pending_trigger: true, pending_trigger_count: 1}),
+    session('chevron-child', {task_parent_id: 'chevron', name: 'Chevron child'}),
+    session('leaf', {
+      name: 'Leaf row with marks', has_unread: true, has_pending_trigger: true, pending_trigger_count: 1,
+    }),
+    session('bare', {name: 'Bare row'}),
+  ];
+}
+
+for (const width of SIDEBAR_WIDTHS) {
+  test(`a leaf row with marks and no chevron lines its marks and name up with a chevron row at a ${width} px sidebar`,
+    {timeout: 120000}, async () => {
+      const rows = await measureRows(width, leadShapeRows());
+      const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+      const chevron = byId['session-chevron'];
+      const leaf = byId['session-leaf'];
+      const bare = byId['session-bare'];
+      assert.ok(chevron && leaf && bare, 'all three row shapes paint');
+      assert.equal(chevron.marks.length, 2, 'the chevron row carries its two marks');
+      assert.equal(leaf.marks.length, 2, 'the leaf row carries its two marks');
+      assert.equal(bare.marks.length, 0, 'the bare row carries no mark');
+      assert.ok(chevron.leadKeepRight.length >= 1, 'the chevron row leads with its tree marker');
+      assert.equal(leaf.leadKeepRight.length, 0, 'the leaf row leads with nothing');
+      assert.ok(Math.abs(chevron.marks[0].left - leaf.marks[0].left) <= 2,
+        `first mark: chevron row at ${chevron.marks[0].left}, leaf row at ${leaf.marks[0].left}`);
+      assert.ok(Math.abs(chevron.titleX - leaf.titleX) <= 2,
+        `title x: chevron row at ${chevron.titleX}, leaf row at ${leaf.titleX}`);
+      assert.ok(bare.titleX < leaf.marks[0].left,
+        `the bare row's title at ${bare.titleX} starts past the leaf's first mark at ${leaf.marks[0].left}`);
+    });
+}
+
 // The unread row gets five 18 px marks more than its own. Beside its 8 px dot they leave the 320 px sidebar's name
 // less room than the name's text, so the name truncates, and every mark keeps its place before the name on the line.
 const CROWDED_ROW_MEASURE = `(() => {

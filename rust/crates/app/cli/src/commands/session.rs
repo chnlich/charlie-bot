@@ -232,7 +232,7 @@ struct SendArgs {
   /// fullwidth characters count 2) exits 2; send a short message with the path of the file.
   #[arg(long, group = "source")]
   message: Option<String>,
-  /// Read the message text from this file
+  /// Read the message text from this file; - reads stdin
   #[arg(long, group = "source")]
   file: Option<String>,
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes)
@@ -556,6 +556,7 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let content = match (&args.message, &args.file) {
     (Some(message), _) => message.clone(),
+    (None, Some(file)) if file == "-" => files::read_reply_text(file)?,
     (None, Some(file)) => {
       let home = charliebot_home_or_exit()?;
       let resolved = charliebot_tasks::session_input::check(file, &session_id, &home).map_err(CliExit::error)?;

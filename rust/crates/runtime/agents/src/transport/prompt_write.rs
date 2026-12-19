@@ -4,17 +4,18 @@
 //! a runtime worker, so a stalled runtime can hold it past that wait. This thread writes with `poll` and `write` on the
 //! pipe's descriptor and needs no runtime. The spawn starts it, so the payload is on its way before the spawn returns.
 
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::fd::RawFd;
+use std::thread::Builder;
 
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, Receiver};
 
 use super::pipe_writer::AgentPipeWriter;
 
 /// A write in progress on its thread. `finish` returns the writer when the write kept stdin open, and the write's
 /// result.
 pub struct PromptWrite {
-  done: oneshot::Receiver<(Option<AgentPipeWriter>, io::Result<()>)>,
+  done: Receiver<(Option<AgentPipeWriter>, io::Result<()>)>,
 }
 
 /// Starts writing `payload` into `stdin` on a new thread. With `keep_open`, the thread hands the writer back in
@@ -22,7 +23,7 @@ pub struct PromptWrite {
 pub fn start(stdin: AgentPipeWriter, payload: Vec<u8>, keep_open: bool) -> io::Result<PromptWrite> {
   let fd = stdin.raw_fd().ok_or_else(|| io::Error::other("agent stdin is already closed"))?;
   let (sender, done) = oneshot::channel();
-  std::thread::Builder::new().name("stdin-prompt".to_string()).spawn(move || {
+  Builder::new().name("stdin-prompt".to_string()).spawn(move || {
     let written = write_all(fd, &payload);
     let outcome = (keep_open.then_some(stdin), written);
     if sender.send(outcome).is_err() {
@@ -51,7 +52,7 @@ fn write_all(fd: RawFd, mut payload: &[u8]) -> io::Result<()> {
     // SAFETY: `pollfd` is one valid entry for the length given to the call.
     if unsafe { libc::poll(&mut pollfd, 1, -1) } < 0 {
       let error = io::Error::last_os_error();
-      if error.kind() == io::ErrorKind::Interrupted {
+      if error.kind() == ErrorKind::Interrupted {
         continue;
       }
       return Err(error);
@@ -62,7 +63,7 @@ fn write_all(fd: RawFd, mut payload: &[u8]) -> io::Result<()> {
     if written < 0 {
       let error = io::Error::last_os_error();
       match error.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => continue,
+        ErrorKind::WouldBlock | ErrorKind::Interrupted => continue,
         _ => return Err(error),
       }
     }

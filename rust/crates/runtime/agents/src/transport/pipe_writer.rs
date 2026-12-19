@@ -6,7 +6,7 @@
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::pin::Pin;
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncWrite, Interest};
@@ -31,7 +31,7 @@ impl AgentPipeWriter {
 impl AsyncWrite for AgentPipeWriter {
   fn poll_write(
     self: Pin<&mut Self>,
-    context: &mut std::task::Context<'_>,
+    context: &mut Context<'_>,
     buffer: &[u8],
   ) -> Poll<io::Result<usize>> {
     let this = self.get_mut();
@@ -57,17 +57,11 @@ impl AsyncWrite for AgentPipeWriter {
     }
   }
 
-  fn poll_flush(
-    self: Pin<&mut Self>,
-    _context: &mut std::task::Context<'_>,
-  ) -> Poll<io::Result<()>> {
+  fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
     Poll::Ready(Ok(()))
   }
 
-  fn poll_shutdown(
-    self: Pin<&mut Self>,
-    _context: &mut std::task::Context<'_>,
-  ) -> Poll<io::Result<()>> {
+  fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
     self.get_mut().fd.take();
     Poll::Ready(Ok(()))
   }

@@ -36,6 +36,9 @@ pub const CLAUDE_CONFIG_DIR_NAME: &str = ".claude";
 /// The codex home's directory name under a home directory: `~/.codex` holds the rollouts and the run profiles.
 pub const CODEX_HOME_DIR_NAME: &str = ".codex";
 
+/// The environment variable that names the codex home in place of `~/.codex`.
+pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+
 /// The directory under the codex home that holds the rollout files: `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`.
 pub const CODEX_SESSIONS_DIR_NAME: &str = "sessions";
 
@@ -140,6 +143,15 @@ pub fn default_charliebot_home() -> PathBuf {
 /// The user's home as this process reads it: `HOME`, or the password database's entry when `HOME` is unset.
 pub fn process_home_dir() -> PathBuf {
   PathBuf::from(paths::expanduser("~"))
+}
+
+/// The codex home a Codex process resolves: `codex_home` when the caller read `CODEX_HOME` as set, else the
+/// `.codex` directory under `home`. `None` when neither is given.
+pub fn codex_home_dir(codex_home: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+  match codex_home {
+    Some(dir) => Some(dir.to_path_buf()),
+    None => home.map(|home| home.join(CODEX_HOME_DIR_NAME)),
+  }
 }
 
 /// The profile home when `CHARLIEBOT_HOME` is set and not blank, or `None` when it is not.

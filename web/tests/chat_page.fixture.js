@@ -115,9 +115,10 @@ function chatPageHtml(store) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>${styles}</style>
+<link rel="stylesheet" href="/static/css/chat-page.css">
 <link rel="stylesheet" href="/static/css/tailwind.css">
 </head>
-<body class="dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
+<body class="chat-page dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
 <!-- The sidebar's rows are not in this page. Its resize hook (sidebar/modals.js) binds the two elements it reads. -->
 <div id="sidebar" style="display:none"></div>
 <div id="resize-handle" style="display:none"></div>

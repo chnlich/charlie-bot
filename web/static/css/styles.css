@@ -432,27 +432,6 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   #backend-badge select { width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #usage-indicator, #compact-btn, #events-link, #tab-buttons, main > header .cb-slot { flex-shrink: 0; }
 }
-/* From 769 to 964 px the first header row holds the title, the backend switch and the running badge, and the second
-   row holds the usage cell, Compact, the events link and the tabs. session-header-row.js moves the usage cell and the
-   badge into that order and measures the badge's slot into --badge-slot. The second row may run into the header's
-   right padding, as the approved demo shows; it wraps only where its content would pass the window's right edge.
-   Windows 965 px and wider, and phones, keep the header above. */
-@media (min-width: 769px) and (max-width: 964px) {
-  :root { --split-header-row: 1; }
-  main > header.header-row-split { justify-content: flex-start; }
-  main > header.header-row-split:has(#usage-indicator:not(.hidden)) > .flex-1.min-w-0 { max-width: calc(100% - 3.5rem); }
-  main > header.header-row-split > .flex-1.min-w-0 { flex: 1 1 0; }
-  /* With a switch, the title takes its own width up to a cap, 203 px, and never less than 8 rem. The cap leaves the
-     switch 181 px beside the badge's slot; below that the title shrinks to 8 rem and the switch takes the rest. The
-     switch takes the rest of the first row after the title, so it is wider than 181 px when the title is shorter
-     than its cap. */
-  main > header.header-row-split:has(#backend-badge:not(:empty)) > .flex-1.min-w-0 {
-    flex: 0 1 auto; max-width: clamp(8rem, calc(100% - var(--badge-slot) - 181px), 203px);
-  }
-  main > header.header-row-split > #backend-badge { flex: 1 1 0; max-width: none; }
-  main > header.header-row-split > .cb-slot { margin-left: 0.5rem; }
-  main > header.header-row-split > .header-controls { flex-wrap: wrap; margin-right: -1rem; }
-}
 @media (max-width: 768px) {
   .input-row { flex-wrap: nowrap; }
   .input-buttons { display: flex; gap: 0.5rem; margin-left: auto; }
@@ -471,25 +450,6 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   /* The page toast sits above the open phone drawer (z-index 100), so a result raised in it stays readable. */
   #backend-toast { z-index: 110; }
   .hamburger-btn { display: inline-flex !important; }
-  /* Header on phones: the menu and the platform badge take the first row, where the demo's brand sits; the session
-     name, which wraps so its whole text shows, takes the second. The backend badge and Compact share the third row:
-     the badge grows into the row's remaining width and ellipsizes a label wider than its box, so Compact keeps its
-     own box beside it instead of dropping to a row of its own. The badge's title holds the full label. The tabs, the
-     events link and the concurrency badge take the row after, the concurrency badge at its right end. The controls
-     group is display: contents, so its items lay out as the header's own. The header's ::after item holds a line of
-     its own, so the tabs always start their row. */
-  main > header > .header-controls { display: contents; }
-  main > header > .flex-1.min-w-0 { order: 1; flex-basis: 100%; }
-  main > header > .flex-1.min-w-0 > h2 { white-space: normal; overflow: visible; text-overflow: clip; }
-  main > header::after { content: ''; flex-basis: 100%; order: 98; }
-  #backend-badge, #compact-btn { order: 1; }
-  main > header .cb-slot { order: 101; }
-  #backend-badge { max-width: 100%; min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; }
-  #backend-badge select { width: 100%; }
-  #tab-buttons { width: auto; flex: 1 1 auto; overflow-x: auto; order: 99; -webkit-overflow-scrolling: touch; }
-  #tab-buttons button { white-space: nowrap; }
-  main > header a[title="View JSONL events"] { order: 100; align-self: center; }
-  #usage-indicator { order: 2; flex-basis: 100%; margin: 0 0 4px; }
   .input-buttons button { min-width: 44px; min-height: 44px; }
   /* The message box takes the same 44px as the buttons beside it, so its top and bottom edges sit on the send button's
      edges; at 42px alone it sat 2px below the send button's top. */
@@ -799,10 +759,6 @@ body { overscroll-behavior: none; }
   box-shadow: 0 0 0 5px rgba(255, 196, 0, 0.18);
 }
 
-/* The pending-triggers slot's reservation on a first screen that carries a trigger (chat/triggers-tray.js loader,
-   ended by the module's renderTray). The heights are the collapsed card with the slot's pt-3: one line from sm up
-   (38 px card), and two lines below sm, where the message takes a row of its own (62 px card). */
+/* The pending-triggers slot's desktop reservation on a first screen that carries a trigger. The chat page's compact
+   mobile rule owns the reservation through 964 px. */
 #pending-triggers-tray.tray-reserved { min-height: 50px; }
-@media (max-width: 639.98px) {
-  #pending-triggers-tray.tray-reserved { min-height: 74px; }
-}

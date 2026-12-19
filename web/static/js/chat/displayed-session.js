@@ -59,8 +59,6 @@ function paintDisplayedSession() {
   document.title = displayedSessionName
     ? displayedSessionName + ' · CharlieBot@' + PAGE_HOSTNAME
     : DISPLAYED_WELCOME_TITLE;
-  // The header row places the nodes this paint wrote before anything reads the header's height (session-header-row.js).
-  document.dispatchEvent(new CustomEvent('charliebot:displayed-header-painted'));
 }
 
 // The one writer of the displayed session. A click that moves on resolves the

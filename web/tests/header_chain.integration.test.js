@@ -1,8 +1,7 @@
 // ---------------------------------------------------------------------------
-// The session header's split row at a session's first paint, in a headless Chrome at a phone size (954x730, touch).
+// The compact session header at a session's first paint, in a headless Chrome at 954x730 (touch).
 // The page is the chat page of chat_page.fixture.js, and the session is data/row_shift_11row.json with a listener: the
-// header's listener pill joins the second row beside the usage cell, so the header grows from one row to two after the
-// first frame that shows a row.
+// listener pill stays in the collapsed details drawer while the page opens.
 //
 // Check: from the first frame that shows a row on, the list's top stays within SLACK_PX of its top in that frame, and
 // the list-to-bottom gap (scrollHeight - clientHeight - scrollTop) stays within SLACK_PX in every frame.
@@ -119,7 +118,8 @@ function answer(req, res) {
         assert.equal(text.split(BOOTSTRAP_MARK).length, 2, 'the page has one bootstrap');
         assert.equal(text.split('</body>').length, 2, 'the page has one body end');
         assert.equal(text.split('"switchable_backends":[]').length, 2, 'the bootstrap names no switchable backend');
-        assert.equal(text.split(/<\/div>\s*<\/header>/).length, 2, 'the header ends in its controls group');
+        assert.equal(text.split(/<\/div>\s*<button id="header-details-toggle"/).length, 2,
+          'the header details button follows the controls group');
         out = inlinePageScripts(text)
           // The live sidebar is shown at this width, so the chat column (and the header) is narrower than the window.
           .replace('<div id="sidebar" style="display:none"></div>', '')
@@ -128,7 +128,8 @@ function answer(req, res) {
             + 'flex-shrink:0"></div>')
           .replace('"switchable_backends":[]', `"switchable_backends":${JSON.stringify(SWITCHABLE_BACKENDS)}`)
           .replace(`"name":"Session ${SESSION_ID}"`, `"name":${JSON.stringify(SESSION_NAME)}`)
-          .replace(/<\/div>(\s*<\/header>)/, (_, rest) => `${CONCURRENCY_BADGE}</div>${rest}`)
+          .replace(/<\/div>(\s*<button id="header-details-toggle")/,
+            (_, rest) => `${CONCURRENCY_BADGE}</div>${rest}`)
           .replace(BOOTSTRAP_MARK,
           `const SESSION_BOOTSTRAP = {"usage":${JSON.stringify(BOOTSTRAP_USAGE)},`
           + `"session":{"listener":${JSON.stringify(LISTENER)},"archived":false,"id":`)
@@ -174,8 +175,6 @@ function recordHeaderPerFrame(sampleMs) {
         gap: messages.scrollHeight - messages.clientHeight - messages.scrollTop,
         headerHeight: header.getBoundingClientRect().height,
         pill: document.querySelector('#header-session-platform .listener-pill') !== null,
-        split: header.classList.contains('header-row-split'),
-        splitVar: getComputedStyle(document.documentElement).getPropertyValue('--split-header-row').trim(),
         innerWidth: window.innerWidth,
         children: Array.from(header.querySelectorAll(':scope > *, :scope > * > *')).map((c) => {
           const r = c.getBoundingClientRect();
@@ -264,18 +263,20 @@ test('the header keeps the list top and the bottom gap within 2 px from the firs
       const {first, failures} = headerFailures(samples);
       assert.ok(first >= 0, `no row was rendered in ${samples.length} frames`);
       const KEYS = ['rows', 'domRows', 'scrollTop', 'scrollHeight', 'engine', 'readyState', 'listTop', 'gap',
-        'headerHeight', 'pill', 'split'];
+        'headerHeight', 'pill'];
       const changes = samples.map((s, i) => ({s, i}))
         .filter(({s, i}) => i === 0 || KEYS.some((k) => s[k] !== samples[i - 1][k]))
         .map(({s, i}) => `frame ${i}: rows ${s.rows} dom ${s.domRows} scrollTop ${s.scrollTop}`
           + ` scrollHeight ${s.scrollHeight} engine ${s.engine} ${s.readyState}`
           + ` listTop ${s.listTop.toFixed(1)} gap ${s.gap.toFixed(1)}`
-          + ` header ${s.headerHeight.toFixed(1)} pill ${s.pill} split ${s.split} var ${s.splitVar}`);
+          + ` header ${s.headerHeight.toFixed(1)} pill ${s.pill}`);
       t.diagnostic(`first row at frame ${first} of ${samples.length}; changes:\n  ${changes.join('\n  ')}\n`
         + `first-row frame children: ${samples[first].children}`);
       assert.equal(failures.length, 0,
         `after the first-row frame ${first} (list top ${samples[first].listTop.toFixed(1)} px):\n`
         + failures.join('\n'));
+      assert.ok(samples.every((sample) => Math.abs(sample.headerHeight - 45) <= 1),
+        'the compact header keeps one 44 px row from its first paint');
     } finally {
       await stopChrome(chrome);
       fs.rmSync(profileDir, {recursive: true, force: true});

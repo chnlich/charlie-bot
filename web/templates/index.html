@@ -224,6 +224,10 @@
           </div>
           {% include 'partials/concurrency_badge.html' %}
         </div>
+        <button id="header-details-toggle" type="button" aria-expanded="false" aria-label="Session details"
+                title="Session details">
+          {{ icon('settings', 20, 'block') }}
+        </button>
       </header>
       {% for part in page_parts('below_header') %}{% include part %}{% endfor %}
 

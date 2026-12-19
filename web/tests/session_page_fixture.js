@@ -149,9 +149,10 @@ function sessionPageHtml({ssr = null, holdExtUsage = false} = {}) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>${styles}</style>
+<link rel="stylesheet" href="/static/css/chat-page.css">
 <link rel="stylesheet" href="/static/css/tailwind.css">${usageLink}
 </head>
-<body class="dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
+<body class="chat-page dark bg-slate-900 text-slate-100 overflow-hidden" style="height:var(--app-h,100dvh)">
 <div id="auth-overlay" class="fixed inset-0 z-[9999] bg-slate-900 flex items-center justify-center" style="display:none"></div>
 <div class="flex" style="height:var(--app-h,100dvh)">
 <main class="flex-1 flex flex-col min-w-0">

@@ -44,7 +44,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/release-reload.js",
   "js/reload-state.js",
   "js/release-notice.js",
-  "js/session-header-row.js",
+  "js/mobile-session-details.js",
   "js/sidebar/archived.js",
   "js/sidebar/filters.js",
   "js/sidebar/groups-render.js",

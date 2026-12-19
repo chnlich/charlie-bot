@@ -116,6 +116,23 @@ fn the_token_usage_page_answers_a_version_19_serve_home_and_the_check_reads_it_b
     let entry = entry.expect("a task file is listed");
     fs::copy(entry.path(), cron.join(entry.file_name())).expect("the task file is copied");
   }
+  // The server seeds the repo's default cron tasks into `config.d/cron.d` at its start, and its startup reconcile binds
+  // each unbound default task under the CharlieBot Manager. Those sessions are not in the manifest, so the seeded
+  // defaults are bound here first and disabled, as the trial binds them: the reconcile leaves a disabled bound task alone.
+  let bound = fs::read_dir(&sessions)
+    .expect("the sessions are listed")
+    .next()
+    .expect("the home holds a session")
+    .expect("a session is listed")
+    .file_name()
+    .into_string()
+    .expect("a session id is UTF-8");
+  for name in ["memory-curator", "storage-cool"] {
+    let body = format!(
+      "cron: \"27 6 * * *\"\ntimezone: local\nhandler: cool_storage\nenabled: false\nsession_id: {bound}\n"
+    );
+    fs::write(cron.join(format!("{name}.yaml")), body).expect("the default task file is written");
+  }
 
   let log = root.path().join("server.log");
   let server = Server::start(root.path(), &home, &log, &server_bin, &repo_root, &[]);

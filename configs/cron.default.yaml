@@ -5,9 +5,12 @@
 # bound session owns the backend and the group, so no entry names a task-level
 # backend or a group.
 #
-# The scheduler creates a task's session on the first tick that binds it. The
-# session starts in no group. Agents change task settings through /api/cron,
-# and the session page shows them.
+# The scheduler binds a task's session on the first tick that finds the task
+# unbound. A default task's session sits under the CharlieBot Manager session in
+# the CharlieBot group, which every host with a backend for a new session runs;
+# the manager's startup reconcile also moves an enabled default task's existing
+# open root session under it. Other sessions start in no group. Agents change
+# task settings through /api/cron, and the session page shows them.
 #
 # The prompt source of every task is exactly one of `prompt_file`, `steps`,
 # or `handler`. A `handler` task may set `handler_args`, a map the handler

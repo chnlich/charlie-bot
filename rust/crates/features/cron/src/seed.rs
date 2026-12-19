@@ -1,6 +1,7 @@
 //! The repo-owned default cron tasks, seeded into the host's per-job cron files. The setup command (`charliebot setup`)
 //! runs [`setup_step`] after the home provisioning, in registration order.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::config::CharlieBotConfig;
@@ -51,8 +52,7 @@ pub fn seed_default_cron_tasks(
   repo_root: &RepoRoot,
   dry_run: bool,
 ) -> Result<Vec<SeedReport>, String> {
-  let defaults_data = read_defaults(repo_root.path())?;
-  let default_entries = defaults_data.get(SCHEDULED_TASKS_KEY).and_then(Value::as_array).cloned().unwrap_or_default();
+  let default_entries = default_task_entries(repo_root)?;
 
   // Validate every default entry on a resolved copy before touching the host
   // directory, so a bad repo default fails loudly without any partial write.
@@ -155,6 +155,18 @@ pub fn disable_cron_tasks(cfg: &CharlieBotConfig, repo_root: &RepoRoot) -> Resul
     names.push(path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string());
   }
   Ok(names)
+}
+
+/// The names of the repo's default cron tasks, read from the same list the seed reads. The default manager reconciles
+/// the host's tasks against it, so no other code keeps a copy of the names.
+pub(crate) fn default_task_names(repo_root: &RepoRoot) -> Result<BTreeSet<String>, String> {
+  default_task_entries(repo_root)?.iter().map(|entry| split_entry(entry).map(|(name, _)| name)).collect()
+}
+
+/// The entries of the repo's default cron task list, in document order; a document without the list holds none.
+fn default_task_entries(repo_root: &RepoRoot) -> Result<Vec<Value>, String> {
+  let defaults_data = read_defaults(repo_root.path())?;
+  Ok(defaults_data.get(SCHEDULED_TASKS_KEY).and_then(Value::as_array).cloned().unwrap_or_default())
 }
 
 /// The `requires` list of a default entry that the host config leaves empty, or `None` when the entry needs none or the

@@ -21,7 +21,7 @@ use serde_json::Map;
 use uuid::Uuid;
 
 use crate::config::ScheduledTaskConfig;
-use crate::{loader, scheduler};
+use crate::{auto_bind, default_manager, loader};
 
 /// The refusal for an agent whose session is not a manager: manager sessions create and rebind cron tasks.
 pub(crate) const MANAGER_REFUSAL: &str = "an agent may create or rebind a cron task only as a manager session";
@@ -105,7 +105,10 @@ pub(crate) async fn authorize_run_now(
   if !snapshot.tasks.iter().any(|task| task.name == task_name && task.session_id.is_none()) {
     return Ok(());
   }
-  let node = scheduler::auto_bind_node_id(task_name);
+  let parent = default_manager::parent_for_task(features, &cfg, task_name)
+    .await
+    .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
+  let node = auto_bind::auto_bind_node_id_for_parent(parent.as_deref(), task_name);
   if features.store.get_session(&node).await.map_err(store_error)?.is_none() {
     return Ok(());
   }

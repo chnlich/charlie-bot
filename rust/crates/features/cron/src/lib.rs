@@ -2,11 +2,16 @@
 
 mod agent_binding;
 mod api;
+mod auto_bind;
 pub mod backup;
 pub mod handler_bindings;
 pub use api::TASKS_PATH;
 mod boundary;
 pub mod config;
+mod default_manager;
+#[cfg(test)]
+mod default_manager_tests;
+pub use default_manager::default_manager_session_id;
 mod entry;
 pub use entry::register;
 #[cfg(test)]

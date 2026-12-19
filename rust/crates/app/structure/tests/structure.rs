@@ -1093,6 +1093,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::home::CODEX_HOME_DIR_NAME`.",
   },
+  OwnerRow {
+    name: "SKILL.md",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::SKILL_FILE_NAME`.",
+  },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
   OwnerRow {
     name: ".venv",

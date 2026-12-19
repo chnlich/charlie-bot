@@ -38,7 +38,7 @@ const UV_DIR_OPTIONS: &[&str] = &["--cache-dir", "--target"];
 const PIP_DIR_OPTIONS: &[&str] = &["--cache-dir", "--target", "-t", "--prefix", "--root"];
 
 /// The options of a virtualenv creator that take a separate argument, so the word after one is not a path.
-const VENV_ARG_OPTIONS: &[&str] = &[
+pub(super) const VENV_ARG_OPTIONS: &[&str] = &[
   "-p",
   "--python",
   "--prompt",
@@ -212,7 +212,7 @@ pub(super) fn option_texts(argv: &[String]) -> Vec<&str> {
 }
 
 /// The tool a command runs and its arguments. A Python module names the tool: `python -m pip` runs `pip`.
-fn tool_call(argv: &[String]) -> Option<(&str, &[String])> {
+pub(super) fn tool_call(argv: &[String]) -> Option<(&str, &[String])> {
   if let Some((module, args)) = words::python_module(argv) {
     return Some((module, args));
   }
@@ -464,7 +464,7 @@ fn string_literal(text: &str) -> Option<&str> {
 
 /// The operands of a command's arguments: the words that are not options. The word after each option in `arg_options`
 /// is not an operand, and the words after `--` are.
-fn operands<'a>(args: &'a [String], arg_options: &[&str]) -> Vec<&'a str> {
+pub(super) fn operands<'a>(args: &'a [String], arg_options: &[&str]) -> Vec<&'a str> {
   let mut found = Vec::new();
   let mut options_done = false;
   let mut index = 0;

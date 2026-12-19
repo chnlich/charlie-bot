@@ -3,6 +3,7 @@
 //! `Store::load_all_facts_view_sync` returns.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::ChatEvent;
@@ -25,7 +26,7 @@ pub fn read_session_history(session_dir: &Path) -> StoreResult<Vec<ChatEvent>> {
         }
       }
     }
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    Err(error) if error.kind() == ErrorKind::NotFound => {}
     Err(error) => return Err(path_error(&archives, error)),
   }
   paths.sort();

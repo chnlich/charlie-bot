@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, Builder};
 use std::time::Duration;
 
 use charliebot_core::logging::STORE_LOG_TARGET;
@@ -24,7 +24,7 @@ pub const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Start the thread that refreshes the due checkpoints of `store` once per [`REFRESH_INTERVAL`].
 pub fn spawn(store: Arc<Store>) -> std::io::Result<()> {
-  thread::Builder::new().name("checkpoint-refresh".to_string()).spawn(move || {
+  Builder::new().name("checkpoint-refresh".to_string()).spawn(move || {
     loop {
       thread::sleep(REFRESH_INTERVAL);
       if let Err(error) = store.refresh_due_checkpoints(REFRESH_TAIL_BYTES) {

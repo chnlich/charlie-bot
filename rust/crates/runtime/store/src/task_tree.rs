@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+#[cfg(any(test, feature = "test-hooks"))]
+use std::time::Instant;
 
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
@@ -2309,7 +2311,7 @@ impl Store {
   #[cfg(any(test, feature = "test-hooks"))]
   pub fn expire_tree_index_for_test(&self) {
     if let Some(cached) = self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached.as_mut() {
-      cached.built_at = std::time::Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
+      cached.built_at = Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
     }
   }
 

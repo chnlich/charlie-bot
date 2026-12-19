@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use charliebot_core::instance_zone;
 use charliebot_core::timefmt;
@@ -75,6 +75,12 @@ static TRAY_RELTIME: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r#"(<span class="tray-reltime[^"]*" data-time=")([^"]+)("[^>]*>)([^<]*)(</span>)"#)
     .expect("the tray-reltime pattern compiles")
 });
+/// The whole content of a `.tray-reltime` element is its relative-time label, one of `relativeFireIn`'s forms:
+/// "(due now)", "(in <1m)", "(in Nm)" or "(in Hh Mm)". The serialized DOM escapes the "<" of the second form.
+static TRAY_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^\((?:due now|in (?:&lt;|<)1m|in [0-9]+m|in [0-9]+h [0-9]+m)\)$")
+    .expect("the tray-label pattern compiles")
+});
 /// Any other `data-time` attribute, for the instants the element patterns above do not reach.
 static DATA_TIME: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r#"data-time="([^"]+)""#).expect("the data-time pattern compiles"));
@@ -84,6 +90,11 @@ static TIME_LABEL: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2}), (?:(\d{4}), )?\d{1,2}:\d{2} [AP]M\b")
     .expect("the time-label pattern compiles")
 });
+/// What a wall-clock time label normalizes to: each text node of a `.session-time` row's label and a bare
+/// `Mon D, H:MM AM` label in the page text. Every field of the label — the month, the day, the year, the clock
+/// and the AM/PM mark — is the server's own wall clock, so the whole label becomes this marker while the
+/// element's tags stay.
+const WALL_CLOCK_LABEL: &str = "<time>";
 
 /// How far an instant or a rendered date can sit from the comparison's own clock and still be a value the two servers
 /// stamped from wall time rather than the generated fixture's fixed dates, which are months away.
@@ -101,9 +112,15 @@ fn normalize(text: &str) -> String {
 /// A page's text or DOM with the token page's clocks and the servers' own wall-clock times replaced, so two loads a
 /// few seconds apart compare equal.
 fn without_clocks(page: &str) -> String {
+  without_clocks_at(page, SystemTime::now())
+}
+
+/// [`without_clocks`] with `now` as the comparison's own clock, so a focused case can inject the reference instant
+/// its wall-clock instants and label dates derive from.
+fn without_clocks_at(page: &str, now: SystemTime) -> String {
   let read = READ_TIME.replace_all(page, "Read from the ledger in ${1}T s${2}");
   let generated = GENERATED_AT.replace_all(&read, "generated · T");
-  mask_wall_clock_times(&generated)
+  mask_wall_clock_times_at(&generated, now)
 }
 
 /// Whether `iso` names an instant within WALL_CLOCK_WINDOW_SECS of `now_unix`: a stamp a server writes from its own
@@ -116,19 +133,26 @@ fn wall_clock_instant(iso: &str, now_unix: i64) -> bool {
     .unwrap_or(false)
 }
 
-/// The instance-zone dates a wall-clock label can carry: yesterday, today and tomorrow, so two binds that straddle
-/// midnight still mask. The instance zone is the zone headless Chrome renders the labels in.
-fn wall_clock_dates() -> [String; 3] {
-  let now = SystemTime::now();
+/// The instance-zone dates a wall-clock label can carry around `now`: yesterday, today and tomorrow, so two binds
+/// that straddle midnight still mask. The instance zone is the zone headless Chrome renders the labels in.
+fn wall_clock_dates_of(now: SystemTime) -> [String; 3] {
   [now - Duration::from_secs(DAY_SECS), now, now + Duration::from_secs(DAY_SECS)].map(|instant| {
     instance_zone::day_text_of_stamp(&timefmt::iso_from_system_time(instant))
       .expect("the instance zone resolves")
   })
 }
 
-/// The `YYYY-MM-DD` a TIME_LABEL match names. The label shows its year only outside the current one, so a match
-/// without a year reads as `current_year`.
-fn label_date(caps: &regex::Captures, current_year: &str) -> String {
+/// The instance-zone dates a wall-clock label can carry around the real now: [`wall_clock_dates_of`] at
+/// `SystemTime::now()`.
+fn wall_clock_dates() -> [String; 3] {
+  wall_clock_dates_of(SystemTime::now())
+}
+
+/// Whether a TIME_LABEL match names one of `dates`. The label shows its year only outside the browser's current year,
+/// and that year is the one at render: a label rendered just before a New Year has no year while the comparison already
+/// reads the next year. So a label without a year matches the month and day of a date, and a label with a year must
+/// match the whole date.
+fn label_names_a_date(caps: &regex::Captures, dates: &[String; 3]) -> bool {
   let month = caps.get(1).expect("the pattern captures the month").as_str();
   let month = MONTH_NAMES
     .iter()
@@ -137,48 +161,60 @@ fn label_date(caps: &regex::Captures, current_year: &str) -> String {
     + 1;
   let day: u32 =
     caps.get(2).expect("the pattern captures the day").as_str().parse().expect("the day is digits");
-  let year = caps.get(3).map_or(current_year, |year| year.as_str());
-  format!("{year}-{month:02}-{day:02}")
+  let year = caps.get(3).map(|year| year.as_str());
+  dates.iter().any(|date| {
+    let (date_year, month_day) = date.split_at(4);
+    month_day == format!("-{month:02}-{day:02}") && year.is_none_or(|year| year == date_year)
+  })
 }
 
-/// The wall-clock fields of a page. Each server binds the seeded cron tasks on its own first scheduler tick, and the
-/// sessions it creates carry that server's clock: a `.session-time` or `.tray-reltime` element's `data-time` instant
-/// and the label it renders can differ by a minute between the two loads. The masks fire only on instants within
-/// WALL_CLOCK_WINDOW_SECS of now and on labels dated yesterday, today or tomorrow in the instance zone, so the
-/// generated home's fixed fixture dates and every other value stay exact.
-fn mask_wall_clock_times(page: &str) -> String {
-  let now_unix = UtcDateTime::now().into_inner().unix_timestamp();
-  let mask_spans = |re: &Regex, page: &str| {
-    re.replace_all(page, |caps: &regex::Captures| {
-      if wall_clock_instant(&caps[2], now_unix) {
-        format!(
-          "{}T{}{}{}",
-          &caps[1],
-          &caps[3],
-          DIGITS.replace_all(&caps[4], "<n>").into_owned(),
-          &caps[5]
-        )
-      } else {
-        caps[0].to_string()
-      }
-    })
-    .into_owned()
-  };
-  let spans = mask_spans(&SESSION_TIME, page);
-  let spans = mask_spans(&TRAY_RELTIME, &spans);
-  let attrs = DATA_TIME.replace_all(&spans, |caps: &regex::Captures| {
+/// The wall-clock fields of a page at the comparison's own clock `now`. Each server binds the seeded cron tasks on
+/// its own first scheduler tick, and the sessions it creates carry that server's clock: a `.session-time` or
+/// `.tray-reltime` element's `data-time` instant and the label it renders can differ between the two loads by a
+/// minute, by the AM/PM mark at noon or midnight, by the day at midnight, or by the month and year at a boundary.
+/// The masks fire only on instants within WALL_CLOCK_WINDOW_SECS of `now` and on labels dated yesterday, today or
+/// tomorrow of `now` in the instance zone, so the generated home's fixed fixture dates and every other value stay
+/// exact. A `.tray-reltime` label is masked inside its element only: the page text carries the same countdown
+/// with no `data-time` to gate it, and masking the bare form would reach message text, so it stays exact — the
+/// fixture's pending triggers fire in 2030, outside the window, so no page this check loads renders a
+/// wall-clock one.
+fn mask_wall_clock_times_at(page: &str, now: SystemTime) -> String {
+  let now_unix = timefmt::unix_seconds(now);
+  let session_times = SESSION_TIME.replace_all(page, |caps: &regex::Captures| {
+    if !wall_clock_instant(&caps[2], now_unix) {
+      return caps[0].to_string();
+    }
+    // The label's text nodes are the whole rendered date/time label; its only markup is the `.session-clock`
+    // span, which stays while each text node becomes the marker.
+    let label = if caps[4].contains(r#"<span class="session-clock">"#) {
+      format!("{WALL_CLOCK_LABEL}<span class=\"session-clock\">{WALL_CLOCK_LABEL}</span>")
+    } else {
+      WALL_CLOCK_LABEL.to_string()
+    };
+    format!("{}T{}{}{}", &caps[1], &caps[3], label, &caps[5])
+  });
+  let tray_times = TRAY_RELTIME.replace_all(&session_times, |caps: &regex::Captures| {
+    // The element's whole content is its relative-time label, so a wall-clock instant lets the label's own form
+    // change between the loads — "(in 59m)" reads "(in 1h 0m)", "(in 1m)" reads "(due now)" — and still compare
+    // equal. Content outside the `relativeFireIn` forms is not a relative-time label and stays exact.
+    if wall_clock_instant(&caps[2], now_unix) && TRAY_LABEL.is_match(&caps[4]) {
+      format!("{}T{}{WALL_CLOCK_LABEL}{}", &caps[1], &caps[3], &caps[5])
+    } else {
+      caps[0].to_string()
+    }
+  });
+  let attrs = DATA_TIME.replace_all(&tray_times, |caps: &regex::Captures| {
     if wall_clock_instant(&caps[1], now_unix) {
       "data-time=\"T\"".to_string()
     } else {
       caps[0].to_string()
     }
   });
-  let dates = wall_clock_dates();
-  let current_year = &dates[1][..4];
+  let dates = wall_clock_dates_of(now);
   TIME_LABEL
     .replace_all(&attrs, |caps: &regex::Captures| {
-      if dates.contains(&label_date(caps, current_year)) {
-        DIGITS.replace_all(&caps[0], "<n>").into_owned()
+      if label_names_a_date(caps, &dates) {
+        WALL_CLOCK_LABEL.to_string()
       } else {
         caps[0].to_string()
       }
@@ -516,12 +552,40 @@ fn other_attributes_and_text_compare_exactly() {
   assert_ne!(comparable_dom("<p>one</p>"), comparable_dom("<p>two</p>"));
 }
 
+/// The `SystemTime` of a `YYYY-MM-DDTHH:MM:SSZ` instant, for the reference times the focused cases inject.
+fn instant_at(text: &str) -> SystemTime {
+  let unix =
+    UtcDateTime::parse(text).expect("the reference instant parses").into_inner().unix_timestamp();
+  UNIX_EPOCH
+    + Duration::from_secs(u64::try_from(unix).expect("the reference instant is after 1970"))
+}
+
+/// The first whole-hour instant at or after `from` whose instance-zone day is `date` (`YYYY-MM-DD`): the
+/// reference a boundary case injects so its labels read as the boundary's two loads rendered them.
+fn instant_on(date: &str, from: SystemTime) -> SystemTime {
+  (0u64..40)
+    .map(|hour| from + Duration::from_secs(hour * 3600))
+    .find(|instant| wall_clock_dates_of(*instant)[1].as_str() == date)
+    .unwrap_or_else(|| panic!("no instant within 40 hours lands on {date} in the instance zone"))
+}
+
+/// "Mon D" — the date part of a `formatTimeLabel` label for an instance-zone `YYYY-MM-DD` date text.
+fn month_day_label(date_text: &str) -> String {
+  let month = MONTH_NAMES[date_text[5..7].parse::<usize>().expect("the date text's month") - 1];
+  let day: u32 = date_text[8..10].parse().expect("the date text's day");
+  format!("{month} {day}")
+}
+
+/// The date part of a `formatTimeLabel` label for an instance-zone `YYYY-MM-DD` date: "Mon D", with ", YYYY"
+/// appended when the date's year is not `current_year`, the year `wall_clock_dates_of` names at [1].
+fn time_label_date(date_text: &str, current_year: &str) -> String {
+  let base = month_day_label(date_text);
+  if &date_text[..4] == current_year { base } else { format!("{base}, {}", &date_text[..4]) }
+}
+
 /// The `Mon D` date part of a label for an instant today in the instance zone.
 fn today_date_label() -> String {
-  let today = &wall_clock_dates()[1];
-  let month = MONTH_NAMES[today[5..7].parse::<usize>().unwrap() - 1];
-  let day: u32 = today[8..10].parse().unwrap();
-  format!("{month} {day}")
+  month_day_label(&wall_clock_dates()[1])
 }
 
 /// A `.session-time` element as the sidebar serializes it: the date, then the clock in its own span.
@@ -552,6 +616,162 @@ fn wall_clock_session_times_compare_equal() {
   assert_eq!(without_clocks(&on_text), without_clocks(&off_text));
 }
 
+/// Two captures whose `.session-time` wall-clock labels differ only in the rendered fields — the minute, the
+/// AM/PM mark at noon, the day at midnight — compare equal once normalized, on the DOM and on the page text.
+/// The reference instant is injected, so the case holds at any wall-clock time: the `data-time` instants sit
+/// within WALL_CLOCK_WINDOW_SECS of it and the label dates are the instance-zone days around it.
+#[test]
+fn wall_clock_session_time_turnovers_compare_equal() {
+  let reference = instant_at("2026-06-15T18:30:00Z");
+  let [yesterday, today, tomorrow] = wall_clock_dates_of(reference);
+  let (on_iso, off_iso) = (
+    timefmt::iso_from_system_time(reference + Duration::from_secs(30)),
+    timefmt::iso_from_system_time(reference - Duration::from_secs(30)),
+  );
+  let yesterday_label = time_label_date(&yesterday, &today[..4]);
+  let today_label = time_label_date(&today, &today[..4]);
+  let tomorrow_label = time_label_date(&tomorrow, &today[..4]);
+  let cases = [
+    // An ordinary minute turnover.
+    (today_label.as_str(), "1:52 PM", today_label.as_str(), "1:53 PM"),
+    // The AM/PM mark flips at noon while the day holds.
+    (today_label.as_str(), "11:59 AM", today_label.as_str(), "12:00 PM"),
+    // The day and the AM/PM mark flip together at midnight, in both directions.
+    (yesterday_label.as_str(), "11:59 PM", today_label.as_str(), "12:01 AM"),
+    (today_label.as_str(), "11:59 PM", tomorrow_label.as_str(), "12:01 AM"),
+  ];
+  for (on_date, on_clock, off_date, off_clock) in cases {
+    let on_dom = format!("<div>{}</div>", session_time_row(&on_iso, on_date, on_clock));
+    let off_dom = format!("<div>{}</div>", session_time_row(&off_iso, off_date, off_clock));
+    assert_ne!(on_dom, off_dom);
+    assert_eq!(
+      without_clocks_at(&on_dom, reference),
+      without_clocks_at(&off_dom, reference),
+      "DOM: {on_date} {on_clock} vs {off_date} {off_clock}"
+    );
+    let on_text = format!("rows\nmanager {on_date}, {on_clock}\nend");
+    let off_text = format!("rows\nmanager {off_date}, {off_clock}\nend");
+    assert_ne!(on_text, off_text);
+    assert_eq!(
+      without_clocks_at(&on_text, reference),
+      without_clocks_at(&off_text, reference),
+      "text: {on_date} {on_clock} vs {off_date} {off_clock}"
+    );
+  }
+}
+
+/// The same turnovers at the month and year boundaries. Each reference is an instance-zone day inside the
+/// boundary's two sides, found by `instant_on`, so the labels read as the boundary's two loads rendered them
+/// in any instance zone.
+#[test]
+fn wall_clock_session_time_month_and_year_turnovers_compare_equal() {
+  // "Nov 30" to "Dec 1": the month name changes while the year holds.
+  let month = instant_on("2026-12-01", instant_at("2026-11-30T10:00:00Z"));
+  let [month_eve, month_day, ..] = wall_clock_dates_of(month);
+  let current_year = &month_day[..4];
+  let on_date = time_label_date(&month_eve, current_year);
+  let off_date = time_label_date(&month_day, current_year);
+  let (on_iso, off_iso) = (
+    timefmt::iso_from_system_time(month + Duration::from_secs(30)),
+    timefmt::iso_from_system_time(month - Duration::from_secs(30)),
+  );
+  let on_dom = format!("<div>{}</div>", session_time_row(&on_iso, &on_date, "11:59 PM"));
+  let off_dom = format!("<div>{}</div>", session_time_row(&off_iso, &off_date, "12:01 AM"));
+  assert_ne!(on_dom, off_dom);
+  assert_eq!(without_clocks_at(&on_dom, month), without_clocks_at(&off_dom, month));
+  let on_text = format!("rows\nmanager {on_date}, 11:59 PM\nend");
+  let off_text = format!("rows\nmanager {off_date}, 12:01 AM\nend");
+  assert_ne!(on_text, off_text);
+  assert_eq!(without_clocks_at(&on_text, month), without_clocks_at(&off_text, month));
+
+  // "Dec 31, 2026" to "Jan 1": the month, the day, the year and the AM/PM mark all change. The eve's label
+  // names its year because the instant falls outside the current one; the boundary day's does not.
+  let year = instant_on("2027-01-01", instant_at("2026-12-31T10:00:00Z"));
+  let [year_eve, year_day, ..] = wall_clock_dates_of(year);
+  let current_year = &year_day[..4];
+  let on_date = time_label_date(&year_eve, current_year);
+  let off_date = time_label_date(&year_day, current_year);
+  assert_eq!(on_date, "Dec 31, 2026");
+  assert_eq!(off_date, "Jan 1");
+  let (on_iso, off_iso) = (
+    timefmt::iso_from_system_time(year - Duration::from_secs(30)),
+    timefmt::iso_from_system_time(year + Duration::from_secs(30)),
+  );
+  let on_dom = format!("<div>{}</div>", session_time_row(&on_iso, &on_date, "11:59 PM"));
+  let off_dom = format!("<div>{}</div>", session_time_row(&off_iso, &off_date, "12:01 AM"));
+  assert_ne!(on_dom, off_dom);
+  assert_eq!(without_clocks_at(&on_dom, year), without_clocks_at(&off_dom, year));
+  let on_text = format!("rows\nmanager {on_date}, 11:59 PM\nend");
+  let off_text = format!("rows\nmanager {off_date}, 12:01 AM\nend");
+  assert_ne!(on_text, off_text);
+  assert_eq!(without_clocks_at(&on_text, year), without_clocks_at(&off_text, year));
+}
+
+/// A label rendered just before a New Year has no year, and one rendered after the turnover names the year before. The
+/// comparison reads the new year, so the two page texts compare equal on the month and day the label names. A label
+/// dated outside the window's days, or with a year that is not the window's, stays exact.
+#[test]
+fn wall_clock_session_time_new_year_render_compares_equal() {
+  let turnover = instant_on("2027-01-01", instant_at("2026-12-31T10:00:00Z"));
+  let eve = month_day_label(&wall_clock_dates_of(turnover)[0]);
+  let before = format!("rows\nmanager {eve}, 11:59 PM\nend");
+  let after = format!("rows\nmanager {eve}, 2026, 11:59 PM\nend");
+  assert_ne!(before, after);
+  assert_eq!(without_clocks_at(&before, turnover), without_clocks_at(&after, turnover));
+  assert_ne!(
+    without_clocks_at("rows\nmanager Dec 30, 11:59 PM\nend", turnover),
+    without_clocks_at("rows\nmanager Dec 29, 11:59 PM\nend", turnover)
+  );
+  assert_ne!(
+    without_clocks_at("rows\nmanager Dec 31, 2025, 11:59 PM\nend", turnover),
+    without_clocks_at("rows\nmanager Dec 31, 2026, 11:59 PM\nend", turnover)
+  );
+}
+
+/// The mask keeps a wall-clock `.session-time` row's structure and the non-time content around it exact: the
+/// class set, a non-time attribute, the `.session-clock` span's presence and the words beside the label all
+/// still compare.
+#[test]
+fn wall_clock_session_time_non_time_content_compares_exactly() {
+  let reference = instant_at("2026-06-15T18:30:00Z");
+  let today = month_day_label(&wall_clock_dates_of(reference)[1]);
+  let iso = timefmt::iso_from_system_time(reference);
+  let row = session_time_row(&iso, &today, "1:52 PM");
+  let base = format!("<div>{row}<p>manager</p></div>");
+  for changed in [
+    // A different class set on the element itself.
+    format!(
+      r#"<div><span class="session-time block extra" data-time="{iso}">{today}<span class="session-clock">, 1:52 PM</span></span><p>manager</p></div>"#
+    ),
+    // A non-time attribute on the element.
+    format!(
+      r#"<div><span class="session-time block" data-time="{iso}" data-n="1">{today}<span class="session-clock">, 1:52 PM</span></span><p>manager</p></div>"#
+    ),
+    // The `.session-clock` span missing: the label is one text node, not the split form.
+    format!(
+      r#"<div><span class="session-time block" data-time="{iso}">{today}, 1:52 PM</span><p>manager</p></div>"#
+    ),
+    // A different tag around the row.
+    format!("<section>{row}<p>manager</p></section>"),
+  ] {
+    assert_ne!(
+      without_clocks_at(&base, reference),
+      without_clocks_at(&changed, reference),
+      "{changed}"
+    );
+  }
+
+  // On the page text the label is one string: the mask takes the label and keeps the words around it.
+  assert_eq!(
+    without_clocks_at(&format!("at {today}, 1:52 PM sharp"), reference),
+    without_clocks_at(&format!("at {today}, 1:53 PM sharp"), reference)
+  );
+  assert_ne!(
+    without_clocks_at(&format!("at {today}, 1:52 PM sharp"), reference),
+    without_clocks_at(&format!("at {today}, 1:52 PM dull"), reference)
+  );
+}
+
 /// The same one-minute difference on a `.tray-reltime` element and on a bare `data-time` attribute compares equal.
 #[test]
 fn wall_clock_tray_and_attribute_times_compare_equal() {
@@ -567,6 +787,28 @@ fn wall_clock_tray_and_attribute_times_compare_equal() {
   let on = format!(r#"<div data-time="{later}">x</div>"#);
   let off = format!(r#"<div data-time="{earlier}">x</div>"#);
   assert_eq!(without_clocks(&on), without_clocks(&off));
+}
+
+/// A `.tray-reltime` row's relative-time label changes form as the remaining time crosses an hour, a minute or
+/// the fire moment itself; under the same wall-clock narrowing each `relativeFireIn` form compares equal,
+/// while content that is not one of its forms stays exact.
+#[test]
+fn wall_clock_tray_reltime_label_forms_compare_equal() {
+  let iso = timefmt::iso_from_system_time(SystemTime::now());
+  let row =
+    |content: &str| format!(r#"<span class="tray-reltime" data-time="{iso}">{content}</span>"#);
+  for (on, off) in [
+    ("(in 3h 52m)", "(in 3h 51m)"),
+    ("(in 59m)", "(in 1h 0m)"),
+    ("(in &lt;1m)", "(in 1m)"),
+    ("(due now)", "(in 2h 0m)"),
+  ] {
+    assert_ne!(row(on), row(off));
+    assert_eq!(without_clocks(&row(on)), without_clocks(&row(off)), "{on} vs {off}");
+  }
+  for content in ["(in 3h 52m) extra", "(soon)", ""] {
+    assert_ne!(without_clocks(&row(content)), without_clocks(&row("(in 3h 51m)")), "{content}");
+  }
 }
 
 /// The mask stays narrow: fixture-dated session times, a fixture label, another attribute and another tag all still

@@ -38,7 +38,7 @@ pub(crate) async fn check<R: LandRemote>(
   commit: &str,
 ) -> anyhow::Result<Delivery> {
   let published = review_text::review_published_branch(base_branch);
-  if !matches!(gate_applicability(repo, published).await?, GateApplicability::Applies) {
+  if !matches!(gate_applicability(repo, repo, published, commit).await?, GateApplicability::Applies) {
     return Ok(Delivery::Clear { note: String::new() });
   }
   let Some(record) = record.filter(|record| record.sha == commit) else {

@@ -14,7 +14,7 @@
 use anyhow::Context;
 
 use super::ci_gate::{Expectation, NOT_STARTED_SECS, ObservedRun, TIMEOUT_SECS};
-use super::expectation::{expectation_at, has_required_checks};
+use super::expectation::expectation_at;
 use super::post_merge::{self, Read};
 use super::rate_reread;
 use super::record::{LandingRecord, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_WAITING};
@@ -74,29 +74,17 @@ async fn hold_pending<R: LandRemote>(
   waiting: Option<(String, Vec<ObservedRun>)>,
   from_wake: bool,
 ) -> anyhow::Result<LandingRecord> {
-  // A repository without the list has no expectation to note: its pending checks are the reported runs, which a
-  // missing run leaves empty, as the queue's reported gate reads them.
-  let listed = if has_required_checks(&ctx.worktree, &record.sha).await? {
-    Some(expectation_at(ctx, &record.sha).await?)
-  } else {
-    None
-  };
+  let expectation = expectation_at(ctx, &record.sha).await?;
   let pushed_at = record.pushed_at.as_deref().context("the record names no push time")?;
   // The re-read never waits out a rate limit, so its clock plans no wait: the production poll is the one a watch uses.
   let mut clock = WatchClock::start(pushed_at, Cadence::PRODUCTION.poll)?;
   let sha = record.sha.clone();
-  let noted = match &listed {
-    Some(expectation) => note_pending(remote, ctx, &mut clock, expectation, &sha, head, waiting.as_ref()).await,
-    None => Ok(()),
-  };
+  let noted = note_pending(remote, ctx, &mut clock, &expectation, &sha, head, waiting.as_ref()).await;
   if let Err(error) = noted {
     let expired = error.downcast::<QueueExpired>()?;
     return Ok(post_merge::ci_timeout_end(record, &sha, &expired.to_string(), head));
   }
-  let missing = match &listed {
-    Some(expectation) => !expectation.missing(head).is_empty(),
-    None => head.is_empty(),
-  };
+  let missing = !expectation.missing(head).is_empty();
   match pending_step(clock.ci_elapsed(), missing) {
     Pending::NotStarted => Ok(post_merge::with_checks(record, STATE_CI_NOT_STARTED, head)),
     Pending::TimedOut => {

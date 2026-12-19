@@ -140,14 +140,6 @@ pub(crate) fn replaced_among<'a>(runs: &[ObservedRun], names: impl Iterator<Item
   names.filter(|name| newest_push(runs, name).is_some_and(replaced)).map(str::to_string).collect()
 }
 
-/// The checks of `runs` whose newest push run was replaced. A repository without the required list names no check, so
-/// every push check of `runs` counts.
-pub(crate) fn replaced_checks(runs: &[ObservedRun]) -> Vec<String> {
-  let names: BTreeSet<&str> =
-    runs.iter().filter(|run| run.event.as_deref() == Some("push")).map(|run| run.name.as_str()).collect();
-  replaced_among(runs, names.into_iter())
-}
-
 /// What reading a paged GitHub list came back as.
 pub(crate) enum PagedRead {
   /// Every item of the list, in the order GitHub lists them.

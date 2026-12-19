@@ -114,7 +114,7 @@ impl Cadence {
 }
 
 pub use beat::Beat;
-pub use order::{ENTRY_PREFIX, EntryName, QueueOrder, order_at_front};
+pub use order::{ENTRY_PREFIX, EntryName, QueueOrder, order_at_front, order_now};
 /// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
 /// wake registration.
 pub use owner::{LANDING_WAKE_MAX_WAIT_SECS, Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};

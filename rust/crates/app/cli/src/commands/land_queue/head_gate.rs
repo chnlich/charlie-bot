@@ -22,6 +22,9 @@ pub(super) fn queue_order(
     .block_on(land::pr_head_gate(worktree, repo, base, head, Cadence::from_env(), limit_secs))
     .map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")))?;
   let repairs = match gate {
+    PrHeadGate::NotHeld => {
+      return land_queue::order_now().map_err(|error| CliExit::error(format!("reading PR {pr} failed: {error:#}")));
+    }
     PrHeadGate::Clear { repairs } => repairs,
     PrHeadGate::Refused { new } => {
       let failures: Vec<String> = new
@@ -42,7 +45,7 @@ pub(super) fn queue_order(
         failures.join("; ")
       )));
     }
-    PrHeadGate::Failed { named } | PrHeadGate::Unsettled { named } => {
+    PrHeadGate::Unsettled { named } => {
       return Err(CliExit::error(format!("PR {pr} is not merged: {named}; nothing was merged")));
     }
   };

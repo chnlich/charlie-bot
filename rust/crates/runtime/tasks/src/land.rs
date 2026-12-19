@@ -3,8 +3,9 @@
 //! This module is the one owner of the implement landing. Every call re-reads git and GitHub state
 //! and acts on it, and the landing record (`landing.json`) carries the state the queue's wake resumes,
 //! so a review run that a trigger wake resumes and a later run in the task's own session take the same
-//! path. The gate applies when the base is the repository's default branch and that branch declares a
-//! workflow with a `pull_request` trigger; every other landing records `landed-no-ci`.
+//! path. The gate applies when the base is the repository's default branch, that branch declares a
+//! workflow with a `pull_request` trigger, and the head holds `dev/required-checks.txt`; every other
+//! landing records `landed-no-ci` and reads no check.
 //!
 //! Before any push and before the PR is created, the call checks the commits' messages and diffs, the decompressed
 //! `*.gz` blobs they add or modify, the branch name and the PR's title and body for the exact value of a credential
@@ -133,7 +134,6 @@ mod rate_reread;
 mod rebase_conflict;
 mod record;
 mod replaced;
-mod reported_head;
 mod review_gate;
 #[cfg(test)]
 mod review_gate_tests;
@@ -840,13 +840,16 @@ async fn land_in<R: LandRemote>(
   let FirstCall { views, check: screenshot_check } =
     review_gate::first_call(ctx, home, &base_ref, pr_body, options, registry).await?;
 
-  let gated = matches!(gate_applicability(&ctx.repo_path, published).await?, GateApplicability::Applies);
+  let pre_change_gated = matches!(
+    gate_applicability(&ctx.repo_path, &ctx.worktree, published, &landed_head).await?,
+    GateApplicability::Applies
+  );
   let prev = prev.filter(|record| !is_landed(&record.state));
   let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
   let final_step_taken = prev.as_ref().is_some_and(|record| record.final_step_taken);
   // The checks of the message and PR text run before the first change to the branch: a text they refuse leaves the head
   // where the session pushed it. The checks after the rebase and squash read the head those steps wrote.
-  let pre_change_text = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
+  let pre_change_text = if pre_change_gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
   } else {
     None
@@ -895,6 +898,9 @@ async fn land_in<R: LandRemote>(
   backend_literal_check(registry, home, &ctx.worktree, &base_ref).await?;
   pre_land::check(&ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
+  // The gate judges the head that is written: the rebase or squash may have brought the required list to a stale head.
+  let gated =
+    matches!(gate_applicability(&ctx.repo_path, &ctx.worktree, published, &sha).await?, GateApplicability::Applies);
   // Refused here, before any record or queued command names the head, so no `waiting` record outlives the refusal.
   post_merge::check_before_write(ctx, &sha, gated).await?;
   let head_pushed_at = carried_pushed_at(prev.as_ref(), &sha, &now_rfc3339());
@@ -903,7 +909,15 @@ async fn land_in<R: LandRemote>(
   // be opened for it, so it is armed without one, and the queued landing records the base commit that holds the change.
   // The head the rebase and squash wrote is checked before anything pushes it. Its title and body were checked before the
   // first change, and the head's messages and diffs are the ones the push sends.
-  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, None).await?;
+  // A head that the rebase or squash made gated has its PR text checked here, since it was not gated before the change.
+  let post_change_text =
+    if pre_change_text.is_none() && gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
+      Some(resolve_draft_pr_text(&ctx.worktree, published, options).await?)
+    } else {
+      None
+    };
+  let checked_text = pre_change_text.as_ref().or(post_change_text.as_ref());
+  outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, checked_text).await?;
   let (pr_url, pr_number) = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     let pr_text = resolve_draft_pr_text(&ctx.worktree, published, options).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
@@ -1018,9 +1032,6 @@ pub async fn pr_head_gate(
   limit_secs: i64,
 ) -> anyhow::Result<PrHeadGate> {
   let ctx = TaskLanding::for_pull_request(worktree, repo, base_branch);
-  if gate_applicability(&ctx.repo_path, base_branch).await? == GateApplicability::NotApplicable {
-    return Ok(PrHeadGate::Clear { repairs: false });
-  }
   let since = now_rfc3339();
   head_gate::judge_pr_head(&GitHub::default(), &ctx, sha, Watch { since: &since, cadence, limit_secs }).await
 }
@@ -1127,7 +1138,10 @@ async fn queued_landing_in<R: LandRemote>(
     Some(url) => shared::pr_number_of(url)?,
     None => 0,
   };
-  let gated = matches!(gate_applicability(&ctx.repo_path, &published).await?, GateApplicability::Applies);
+  let gated = matches!(
+    gate_applicability(&ctx.repo_path, &ctx.worktree, &published, start_sha).await?,
+    GateApplicability::Applies
+  );
   let lane = Lane { ctx, registry, home, prev: &prev, gated, cadence, queued: start_sha };
   let site = ctx.queue_site();
   let owner = ctx.queue_owner();
@@ -1352,12 +1366,12 @@ async fn hold_and_publish<R: LandRemote>(
   )
 }
 
-/// The verdict of a landing whose commit is on main, after the turn is released. A landing of a repository without
-/// the CI gate records `landed-no-ci`. A gated landing clears its head's checks before the queue (`head_gate`), then waits
-/// for the CI of the written commit
-/// (`post_merge::observe_or_error`), which records `landed`, `ci-failed` with its new failures, a not-started or timeout
-/// state, or `landing-error` with its cause when the observation itself fails. A newer call that replaced the record
-/// keeps the session's record, and this call still returns the verdict of the commit that main holds.
+/// The verdict of a landing whose commit is on main, after the turn is released. A landing whose head the gate does
+/// not hold records `landed-no-ci`. A gated landing clears its head's checks before the queue (`head_gate`), then waits
+/// for the CI of the written commit (`post_merge::observe_or_error`), which records `landed`, `ci-failed` with its new
+/// failures, a not-started or timeout state, or `landing-error` with its cause when the observation itself fails. A
+/// newer call that replaced the record keeps the session's record, and this call still returns the verdict of the
+/// commit that main holds.
 /// `record_sha` names the sha the record holds: the queued head until this write, then the written commit. Every write
 /// after the `waiting` record names the written commit, because the rebase or squash may have changed the queued head.
 async fn settle_written<R: LandRemote>(

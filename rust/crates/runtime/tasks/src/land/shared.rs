@@ -3,6 +3,7 @@
 //! values here, so neither module imports the other.
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,7 +23,9 @@ use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::junit::JobFailures;
 use crate::git;
 use crate::github_api::run_gh;
-use crate::land_queue;
+use crate::land_queue::merge::QueueWait;
+use crate::land_queue::{self, Owner, Site};
+use crate::landing_caller::ReviewGuard;
 use crate::work_branch::TASK_BRANCH_PREFIX;
 
 pub(super) const GIT_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -42,7 +45,7 @@ pub struct LandOptions {
   /// The review guard of the verified caller: `land` sets it from a repo review run, so the default means the call came
   /// from no repo review run. `land_in` checks its record after a repeat call's settled return. A head that moved past
   /// the review start goes to `review_rebase`, which records it as `review-needed` unless it is the clean rebase.
-  pub review: crate::landing_caller::ReviewGuard,
+  pub review: ReviewGuard,
   /// The caller confirms that a web page change which only adds logging, comments or catch bindings needs no screenshots.
   pub logging_only_confirmed: bool,
 }
@@ -84,7 +87,7 @@ pub(crate) struct TaskLanding {
   /// The program that registers and cancels the queued command's wake.
   pub(crate) queue_program: PathBuf,
   /// The bounds of a queued landing's wait for the turn: `load` gives a wake its own, and a test shortens them.
-  pub(crate) queue_wait: land_queue::merge::QueueWait,
+  pub(crate) queue_wait: QueueWait,
   /// The session cgroup placement of the queued landing's wakes: the cgroup that the session's runs use, under the
   /// server's configured caps. Every caller of a landing passes the configuration of its own process.
   pub(crate) session_cgroup: SessionCgroupConfig,
@@ -108,19 +111,19 @@ impl TaskLanding {
       branch_name: String::new(),
       session_dir: PathBuf::new(),
       queue_program: PathBuf::new(),
-      queue_wait: land_queue::merge::QueueWait::WAKE,
+      queue_wait: QueueWait::WAKE,
       session_cgroup: SessionCgroupConfig::disabled(),
     }
   }
 
   /// The queue's git side: the task's worktree, whose `origin` holds the queue refs.
-  pub(super) fn queue_site(&self) -> land_queue::Site {
-    land_queue::Site::with_read_limit(self.worktree.clone(), self.queue_wait.read_limit)
+  pub(super) fn queue_site(&self) -> Site {
+    Site::with_read_limit(self.worktree.clone(), self.queue_wait.read_limit)
   }
 
   /// The queue's session side: the waiting entries carry this session, and its wakes are its triggers.
-  pub(super) fn queue_owner(&self) -> land_queue::Owner {
-    land_queue::Owner {
+  pub(super) fn queue_owner(&self) -> Owner {
+    Owner {
       session_id: self.session_id.clone(),
       session_dir: self.session_dir.clone(),
       worktree: self.worktree.clone(),
@@ -153,7 +156,7 @@ impl TaskLanding {
       let path = entry.path().join(run_records::RUN_METADATA_NAME);
       match run_records::read_run_record_file(&path) {
         Ok(run) => runs.push(run),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(anyhow::anyhow!("{}: {error}", path.display())),
       }
     }
@@ -240,7 +243,7 @@ impl TaskLanding {
       branch_name: branch_name.to_string(),
       session_dir,
       queue_program: PathBuf::from("charliebot"),
-      queue_wait: land_queue::merge::QueueWait::WAKE,
+      queue_wait: QueueWait::WAKE,
       session_cgroup: session_cgroup.clone(),
     })
   }

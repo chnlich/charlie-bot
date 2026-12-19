@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::ci_gate;
+use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::junit::JobFailures;
 use super::post_merge;
 use super::queue_round::{Lane, Round, keep_turn_alive};
@@ -20,7 +21,7 @@ use super::status_post;
 use super::write_credential::TokenCommands;
 use crate::github_api::EtagCache;
 use crate::land_push::{PushRejection, push_rejection_kind};
-use crate::land_queue::{self, Pushed};
+use crate::land_queue::{Claim, Pushed};
 use crate::review_text;
 
 /// The longest total of pauses that one call waits out before its error is final.
@@ -151,7 +152,7 @@ where
 async fn write_in_turn<Call, Fut>(
   what: &str,
   lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   sha: &str,
   call: Call,
 ) -> anyhow::Result<Option<QueueEnd>>
@@ -169,12 +170,12 @@ pub(super) async fn observed_runs(
   repo: &str,
   sha: &str,
   workflows: &[(String, String)],
-) -> anyhow::Result<ci_gate::RunsRead> {
+) -> anyhow::Result<RunsRead> {
   retry_transient("the check runs", async || ci_gate::observed_runs(workdir, cache, repo, sha, workflows).await).await
 }
 
 /// `ci_gate::run_jobs`, tried again through a server error.
-pub(super) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) -> anyhow::Result<ci_gate::PagedRead> {
+pub(super) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) -> anyhow::Result<PagedRead> {
   retry_transient("the check run jobs", async || ci_gate::run_jobs(workdir, cache, jobs_url).await).await
 }
 
@@ -182,17 +183,13 @@ pub(super) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) 
 pub(super) async fn failing_tests(
   workdir: &Path,
   repo: &str,
-  run: &ci_gate::ObservedRun,
+  run: &ObservedRun,
 ) -> anyhow::Result<Option<JobFailures>> {
   retry_transient("the failing tests", async || post_merge::github_failing_tests(workdir, repo, run).await).await
 }
 
 /// `post_merge::github_failed_steps`, tried again through a server error.
-pub(super) async fn failed_steps(
-  workdir: &Path,
-  repo: &str,
-  run: &ci_gate::ObservedRun,
-) -> anyhow::Result<Vec<String>> {
+pub(super) async fn failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
   retry_transient("the failed steps", async || post_merge::github_failed_steps(workdir, repo, run).await).await
 }
 
@@ -201,7 +198,7 @@ pub(super) async fn failed_steps(
 /// changes nothing, since GitHub reports the newest status per context and that stays `success`.
 pub(super) async fn commit_status(
   lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   commands: &TokenCommands,
   round: &Round,
 ) -> anyhow::Result<Option<QueueEnd>> {
@@ -215,7 +212,7 @@ pub(super) async fn commit_status(
 /// draft state before it marks anything, so a try after a lost answer marks nothing twice.
 pub(super) async fn ready_pr<R: LandRemote>(
   lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   remote: &R,
   round: &Round,
   pr_url: &str,
@@ -230,7 +227,7 @@ pub(super) async fn ready_pr<R: LandRemote>(
 /// main, and the round reads that move, so the push is never sent twice.
 pub(super) async fn push_to_main(
   lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   round: &Round,
   tested_base: &str,
 ) -> anyhow::Result<Result<Pushed, QueueEnd>> {

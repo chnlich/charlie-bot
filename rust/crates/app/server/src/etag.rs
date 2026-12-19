@@ -126,7 +126,8 @@ impl TagMemo {
     if let Some(entry) = self.entries.iter().find(|entry| same_body(&entry.body, body)) {
       return entry.tag.clone();
     }
-    let tag = HeaderValue::from_str(&entity_tag(body)).expect("a quoted hex entity tag is a valid header value");
+    let tag = HeaderValue::from_str(&entity_tag(body))
+      .expect("a quoted hex entity tag is a valid header value");
     if body.len() <= self.max_body_bytes {
       self.entries.push_back(TagEntry { body: body.clone(), tag: tag.clone() });
       while self.entries.len() > MEMO_ENTRIES || self.held_bytes() > MEMO_TOTAL_BYTES {
@@ -225,12 +226,17 @@ mod tests {
       .layer(middleware::from_fn(layer))
   }
 
-  async fn get_with(app: &Router, uri: &str, if_none_match: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+  async fn get_with(
+    app: &Router,
+    uri: &str,
+    if_none_match: Option<&str>,
+  ) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut builder = HttpRequest::builder().method(Method::GET).uri(uri);
     if let Some(tag) = if_none_match {
       builder = builder.header(header::IF_NONE_MATCH, tag);
     }
-    let response = app.clone().oneshot(builder.body(Body::empty()).unwrap()).await.expect("the router answers");
+    let response =
+      app.clone().oneshot(builder.body(Body::empty()).unwrap()).await.expect("the router answers");
     let (parts, body) = response.into_parts();
     (parts.status, parts.headers, to_bytes(body, usize::MAX).await.unwrap().to_vec())
   }
@@ -251,7 +257,11 @@ mod tests {
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert!(body.is_empty());
     assert_eq!(headers[header::ETAG], tag.as_str());
-    assert_eq!(headers[header::VARY], "Accept-Encoding", "the 304 keeps the stored response's representation list");
+    assert_eq!(
+      headers[header::VARY],
+      "Accept-Encoding",
+      "the 304 keeps the stored response's representation list"
+    );
   }
 
   #[tokio::test]
@@ -280,7 +290,11 @@ mod tests {
     let (status, headers, body) = get_with(&app, "/no-store-page", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"<p>page</p>");
-    assert_eq!(headers[header::CACHE_CONTROL], "no-cache", "the marker gives way to the body's tag");
+    assert_eq!(
+      headers[header::CACHE_CONTROL],
+      "no-cache",
+      "the marker gives way to the body's tag"
+    );
     let tag = headers[header::ETAG].to_str().unwrap().to_string();
     assert_eq!(tag, entity_tag(&body));
 
@@ -289,7 +303,11 @@ mod tests {
     assert!(body.is_empty());
     assert_eq!(headers[header::ETAG], tag.as_str());
     assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-    assert_eq!(headers[header::VARY], "Accept-Encoding", "the 304 keeps the stored response's representation list");
+    assert_eq!(
+      headers[header::VARY],
+      "Accept-Encoding",
+      "the 304 keeps the stored response's representation list"
+    );
   }
 
   #[tokio::test]
@@ -313,7 +331,11 @@ mod tests {
     assert_eq!(body, br#"{"n":1}"#);
 
     let (status, headers, body) = get_with(&app, "/api/named", Some("\"handler-1\"")).await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED, "a client that names the handler's tag revalidates");
+    assert_eq!(
+      status,
+      StatusCode::NOT_MODIFIED,
+      "a client that names the handler's tag revalidates"
+    );
     assert_eq!(headers[header::ETAG], "\"handler-1\"");
     assert!(body.is_empty());
   }
@@ -366,12 +388,16 @@ mod tests {
   #[test]
   fn the_memo_drops_the_entry_stored_longest_ago_past_its_count() {
     let mut memo = TagMemo::default();
-    let bodies: Vec<Bytes> = (0..=MEMO_ENTRIES).map(|index| Bytes::from(vec![index as u8; 64])).collect();
+    let bodies: Vec<Bytes> =
+      (0..=MEMO_ENTRIES).map(|index| Bytes::from(vec![index as u8; 64])).collect();
     for body in &bodies {
       memo.tag(body);
     }
     assert_eq!(memo.entries.len(), MEMO_ENTRIES);
-    assert!(!memo.entries.iter().any(|entry| same_body(&entry.body, &bodies[0])), "the oldest entry is dropped");
+    assert!(
+      !memo.entries.iter().any(|entry| same_body(&entry.body, &bodies[0])),
+      "the oldest entry is dropped"
+    );
     assert!(memo.entries.iter().any(|entry| same_body(&entry.body, &bodies[MEMO_ENTRIES])));
   }
 

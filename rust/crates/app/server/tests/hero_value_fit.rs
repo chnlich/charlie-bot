@@ -34,8 +34,14 @@ const WEEK_OVER_WEEK: &str = "+169654.7%";
 const DESKTOP_SIZE: f64 = 34.0;
 const TOUCH_SIZE: f64 = 30.0;
 /// The window sizes of dev/window-sizes.json: width, height and whether the window takes touch input.
-const WINDOWS: [(u32, u32, bool); 6] =
-  [(1920, 955, false), (2560, 955, false), (3840, 955, false), (859, 826, true), (954, 730, true), (411, 830, true)];
+const WINDOWS: [(u32, u32, bool); 6] = [
+  (1920, 955, false),
+  (2560, 955, false),
+  (3840, 955, false),
+  (859, 826, true),
+  (954, 730, true),
+  (411, 830, true),
+];
 /// The tolerance of a geometry comparison, in CSS pixels.
 const EPSILON: f64 = 0.01;
 /// The most a shrunk text may fall short of its content edge. The fit steps the size in hundredths of a pixel.
@@ -90,7 +96,8 @@ const MEASURE: &str = r#"(() => {
 /// touch window the value keeps the touch size, and no fit applies.
 fn card_failures(card: &Value, window: &str, touch: bool) -> Vec<String> {
   let measure = |key: &str| card[key].as_f64().expect("the card's measure is a number");
-  let natural = |key: &str| card["natural"][key].as_f64().expect("the card's CSS measure is a number");
+  let natural =
+    |key: &str| card["natural"][key].as_f64().expect("the card's CSS measure is a number");
   let label = card["label"].as_str().unwrap_or_default();
   let value = card["value"].as_str().unwrap_or_default();
   let name = format!("{window} {label} {value:?}");
@@ -116,18 +123,24 @@ fn card_failures(card: &Value, window: &str, touch: bool) -> Vec<String> {
   }
   if touch {
     if (measure("fontSize") - css).abs() > EPSILON {
-      failures.push(format!("{name}: the touch value shows {:.2} px, not {css} px", measure("fontSize")));
+      failures
+        .push(format!("{name}: the touch value shows {:.2} px, not {css} px", measure("fontSize")));
     }
   } else if natural("width34") <= measure("boxWidth") + EPSILON {
     if (measure("fontSize") - DESKTOP_SIZE).abs() > EPSILON {
-      failures.push(format!("{name}: fits its box at {DESKTOP_SIZE} px but shows {:.2} px", measure("fontSize")));
+      failures.push(format!(
+        "{name}: fits its box at {DESKTOP_SIZE} px but shows {:.2} px",
+        measure("fontSize")
+      ));
     }
   } else {
     if right_gap < -EPSILON {
       failures.push(format!("{name}: its text ends {:.2} px past the content edge", -right_gap));
     }
     if right_gap > MAX_GAP {
-      failures.push(format!("{name}: shrinks further than needed, {right_gap:.2} px short of the content edge"));
+      failures.push(format!(
+        "{name}: shrinks further than needed, {right_gap:.2} px short of the content edge"
+      ));
     }
     if measure("fontSize") >= DESKTOP_SIZE {
       failures.push(format!("{name}: overflows its box at {DESKTOP_SIZE} px and was not shrunk"));
@@ -149,16 +162,33 @@ fn each_hero_value_keeps_34_px_when_it_fits_and_shrinks_only_when_it_overflows()
     .expect("the test directory is created");
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the server home is created");
-  generate(&home.join("sessions"), SESSIONS, SEED, Shape::ServeTaskTree, Language::English, LEDGER_VERSION)
-    .expect("the mock home is generated");
+  generate(
+    &home.join("sessions"),
+    SESSIONS,
+    SEED,
+    Shape::ServeTaskTree,
+    Language::English,
+    LEDGER_VERSION,
+  )
+  .expect("the mock home is generated");
   let ledger = home.join("usage").join("ledger.sqlite3");
-  fs::create_dir_all(ledger.parent().expect("the ledger has a directory")).expect("the usage directory is created");
+  fs::create_dir_all(ledger.parent().expect("the ledger has a directory"))
+    .expect("the usage directory is created");
   copy_seed_ledger(&home.join("sessions"), &ledger).expect("the usage ledger is copied");
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials are written");
-  let server = Server::start(root.path(), &home, &root.path().join("server.log"), &server_bin, &repo_root, &[]);
+  let server = Server::start(
+    root.path(),
+    &home,
+    &root.path().join("server.log"),
+    &server_bin,
+    &repo_root,
+    &[],
+  );
 
-  println!("| window | card | value | font px | text px at 34 px | box px | right gap px | height change px |");
+  println!(
+    "| window | card | value | font px | text px at 34 px | box px | right gap px | height change px |"
+  );
   println!("|---|---|---|---|---|---|---|---|");
   let mut failures = Vec::new();
   for (width, height, touch) in WINDOWS {
@@ -180,5 +210,10 @@ fn each_hero_value_keeps_34_px_when_it_fits_and_shrinks_only_when_it_overflows()
       failures.extend(card_failures(card, &window, touch));
     }
   }
-  assert!(failures.is_empty(), "{} check(s) fail the fit:\n{}", failures.len(), failures.join("\n"));
+  assert!(
+    failures.is_empty(),
+    "{} check(s) fail the fit:\n{}",
+    failures.len(),
+    failures.join("\n")
+  );
 }

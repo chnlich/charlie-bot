@@ -59,7 +59,9 @@ impl Server {
     env: &[(&str, &str)],
     backends: &str,
   ) -> Self {
-    Self::start_with_config(root, home, log, server_bin, repo_root, env, |port| config_text(port, backends))
+    Self::start_with_config(root, home, log, server_bin, repo_root, env, |port| {
+      config_text(port, backends)
+    })
   }
 
   /// [`Server::start`] with the `config.yaml` text that `config` builds from the port this test binds, for a check that
@@ -117,7 +119,10 @@ impl Server {
       if let Some(status) = self.child.try_wait().expect("the server status can be read") {
         panic!("the server exited before it was ready: {status}\n{text}");
       }
-      assert!(Instant::now() < deadline, "the server logged no server_ready within {SERVER_TIMEOUT:?}: {text}");
+      assert!(
+        Instant::now() < deadline,
+        "the server logged no server_ready within {SERVER_TIMEOUT:?}: {text}"
+      );
       thread::sleep(Duration::from_millis(50));
     }
   }

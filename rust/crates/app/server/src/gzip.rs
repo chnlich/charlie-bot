@@ -30,8 +30,8 @@ use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
-  CompressedEncoding, HandlerNegotiated, ResponseEncoding, StreamCompressor, coded_entity_tag, gzip_level_one,
-  gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
+  CompressedEncoding, HandlerNegotiated, ResponseEncoding, StreamCompressor, coded_entity_tag,
+  gzip_level_one, gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
 };
 use charliebot_compat::headers::header_text;
 use charliebot_compat::kept_form;
@@ -63,7 +63,9 @@ pub fn skips_transport_gzip(content_type: &str) -> bool {
 fn passes_through(encoding: ResponseEncoding, headers: &HeaderMap) -> bool {
   let content_type = header_text(headers, &header::CONTENT_TYPE);
   let excluded = match encoding {
-    ResponseEncoding::Gzip | ResponseEncoding::Zstd | ResponseEncoding::Brotli => skips_transport_gzip(&content_type),
+    ResponseEncoding::Gzip | ResponseEncoding::Zstd | ResponseEncoding::Brotli => {
+      skips_transport_gzip(&content_type)
+    }
     ResponseEncoding::Identity => content_type.starts_with(IDENTITY_EXCLUDED_PREFIX),
   };
   headers.contains_key(header::CONTENT_ENCODING) || excluded
@@ -96,14 +98,21 @@ fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
   }
 }
 
-async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, response: Response) -> Response {
+async fn apply(
+  encoding: ResponseEncoding,
+  uri: &Uri,
+  if_none_match: &str,
+  response: Response,
+) -> Response {
   let (mut parts, mut body) = response.into_parts();
   if let Some(tag) = handler_coded_tag(&parts)
     && etag::names(if_none_match, tag)
   {
     return not_modified(tag, &parts.headers);
   }
-  if parts.extensions.get::<HandlerNegotiated>().is_some() || passes_through(encoding, &parts.headers) {
+  if parts.extensions.get::<HandlerNegotiated>().is_some()
+    || passes_through(encoding, &parts.headers)
+  {
     return Response::from_parts(parts, body);
   }
   if let Some(coding) = encoding.compressed()
@@ -117,7 +126,10 @@ async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, respo
   let first = match body.frame().await {
     None => return Response::from_parts(parts, Body::empty()),
     Some(Err(error)) => {
-      return Response::from_parts(parts, Body::from_stream(stream::once(async { Err::<Bytes, _>(error) })));
+      return Response::from_parts(
+        parts,
+        Body::from_stream(stream::once(async { Err::<Bytes, _>(error) })),
+      );
     }
     Some(Ok(frame)) => frame,
   };
@@ -142,15 +154,20 @@ async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, respo
     // A response that names its whole body by ETag and length is one version of one file even when it arrives in
     // several messages, so the memo can answer it: collect the body the length bounds and send it as one compressed
     // message. A body past the memo's cap, and any body without both headers, keeps streaming.
-    (Some(coding), true) if collectable(uri, &parts, coding) => match collect_body(first, body).await {
-      Ok(whole) => {
-        let compressed = compressed_body(uri, &parts, &whole, coding);
-        set_coding(&mut parts, coding);
-        parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
-        Response::from_parts(parts, Body::from(compressed))
+    (Some(coding), true) if collectable(uri, &parts, coding) => {
+      match collect_body(first, body).await {
+        Ok(whole) => {
+          let compressed = compressed_body(uri, &parts, &whole, coding);
+          set_coding(&mut parts, coding);
+          parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+          Response::from_parts(parts, Body::from(compressed))
+        }
+        Err(error) => Response::from_parts(
+          parts,
+          Body::from_stream(stream::once(async { Err::<Bytes, _>(error) })),
+        ),
       }
-      Err(error) => Response::from_parts(parts, Body::from_stream(stream::once(async { Err::<Bytes, _>(error) }))),
-    },
+    }
     (Some(coding), true) => {
       set_coding(&mut parts, coding);
       parts.headers.remove(header::CONTENT_LENGTH);
@@ -162,9 +179,14 @@ async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, respo
 /// Marks `parts` as the `coding` form of its body: the coding, and the response's ETag named for that form. The identity
 /// ETag names the identity body, and each compressed form is a representation of its own (RFC 9110 section 8.8.3).
 fn set_coding(parts: &mut Parts, coding: CompressedEncoding) {
-  parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding.content_encoding()));
+  parts
+    .headers
+    .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding.content_encoding()));
   if let Some(coded) = coded_tag(&parts.headers, coding) {
-    parts.headers.insert(header::ETAG, HeaderValue::from_str(&coded).expect("a coded entity tag is visible ASCII"));
+    parts.headers.insert(
+      header::ETAG,
+      HeaderValue::from_str(&coded).expect("a coded entity tag is visible ASCII"),
+    );
   }
 }
 
@@ -182,7 +204,9 @@ fn handler_coded_tag(parts: &Parts) -> Option<&str> {
 /// key and the coded tag read one value. A server-set entity tag is visible ASCII, so an unreadable one is a server
 /// defect and stops the request rather than reading as a response with no version.
 fn response_etag(headers: &HeaderMap) -> Option<&str> {
-  headers.get(header::ETAG).map(|tag| tag.to_str().expect("a server-set entity tag is visible ASCII"))
+  headers
+    .get(header::ETAG)
+    .map(|tag| tag.to_str().expect("a server-set entity tag is visible ASCII"))
 }
 
 /// The ETag of the `coding` form of the response with these headers, or `None` when the response names no version.
@@ -208,7 +232,8 @@ fn not_modified(tag: &str, headers: &HeaderMap) -> Response {
 /// Whether the memo can answer this response's body: a whole `200` version named by its ETag, whose declared length
 /// fits the memo.
 fn collectable(uri: &Uri, parts: &Parts, encoding: CompressedEncoding) -> bool {
-  body_key(uri, parts, encoding).is_some() && declared_length(parts).is_some_and(|length| length <= MEMO_MAX_BODY_BYTES)
+  body_key(uri, parts, encoding).is_some()
+    && declared_length(parts).is_some_and(|length| length <= MEMO_MAX_BODY_BYTES)
 }
 
 /// The body length the response declares, which bounds how much the memo buffers.
@@ -242,7 +267,9 @@ fn add_vary_accept_encoding(headers: &mut HeaderMap) {
 
 /// A body that yields `first`, then the rest of `body`.
 fn rejoin(first: Frame<Bytes>, body: Body) -> Body {
-  Body::new(StreamBody::new(stream::once(async { Ok::<_, axum::Error>(first) }).chain(BodyStream::new(body))))
+  Body::new(StreamBody::new(
+    stream::once(async { Ok::<_, axum::Error>(first) }).chain(BodyStream::new(body)),
+  ))
 }
 
 /// How many compressed bodies the memo holds.
@@ -306,10 +333,16 @@ fn compressed_body_with_input_limit(
 
 /// The compressed form for one memo key: the bytes `memo` holds under `key`, or `compress`'s output kept under `key`
 /// for the next request. A response with no key is compressed and not kept.
-fn kept_compressed(memo: &Mutex<BodyMemo<BodyKey>>, key: Option<BodyKey>, compress: impl FnOnce() -> Vec<u8>) -> Bytes {
+fn kept_compressed(
+  memo: &Mutex<BodyMemo<BodyKey>>,
+  key: Option<BodyKey>,
+  compress: impl FnOnce() -> Vec<u8>,
+) -> Bytes {
   match key {
     None => Bytes::from(compress()),
-    Some(key) => kept_form::serve(memo, key, |memo, key| memo.get(key), |_| compress(), kept_form::memo_keep),
+    Some(key) => {
+      kept_form::serve(memo, key, |memo, key| memo.get(key), |_| compress(), kept_form::memo_keep)
+    }
   }
 }
 
@@ -369,9 +402,14 @@ mod tests {
     ] {
       assert!(skips_transport_gzip(skipped), "{skipped}");
     }
-    for compressed in
-      ["text/html; charset=utf-8", "application/json", "image/svg+xml", "text/css; charset=utf-8", "text/csv", ""]
-    {
+    for compressed in [
+      "text/html; charset=utf-8",
+      "application/json",
+      "image/svg+xml",
+      "text/css; charset=utf-8",
+      "text/csv",
+      "",
+    ] {
       assert!(!skips_transport_gzip(compressed), "{compressed}");
     }
   }
@@ -411,8 +449,9 @@ mod tests {
       headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
       headers
     };
-    let weight =
-      |value: &'static str| (accepted_weight(&headers(value), "gzip"), accepted_weight(&headers(value), "zstd"));
+    let weight = |value: &'static str| {
+      (accepted_weight(&headers(value), "gzip"), accepted_weight(&headers(value), "zstd"))
+    };
     assert_eq!(weight("gzip"), (Some(1.0), None));
     assert_eq!(weight("GZIP;q=0.5"), (Some(0.5), None));
     assert_eq!(weight("gzip;q=0"), (None, None));
@@ -463,7 +502,8 @@ mod tests {
       builder = builder.header(header::ETAG, etag);
     }
     let response = builder.header(header::CONTENT_TYPE, content_type).body(body).unwrap();
-    let response = apply(encoding, &uri.parse().expect("the test URI parses"), if_none_match, response).await;
+    let response =
+      apply(encoding, &uri.parse().expect("the test URI parses"), if_none_match, response).await;
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
@@ -486,26 +526,64 @@ mod tests {
     // The ETag names one version of a resource, so the memo answers that version instead of deflating again: the same
     // URI and ETag carry the same body, and a moved ETag compresses the new one.
     let first = "a".repeat(MINIMUM_SIZE * 2);
-    let (_, compressed) =
-      run_at("/static/a.js", Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(first)).await;
+    let (_, compressed) = run_at(
+      "/static/a.js",
+      Some("\"v1\""),
+      ResponseEncoding::Gzip,
+      "text/plain",
+      Body::from(first),
+    )
+    .await;
     assert_eq!(inflated(&compressed), "a".repeat(MINIMUM_SIZE * 2));
 
     let changed = "b".repeat(MINIMUM_SIZE * 2);
-    let (_, repeat) =
-      run_at("/static/a.js", Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(changed.clone())).await;
+    let (_, repeat) = run_at(
+      "/static/a.js",
+      Some("\"v1\""),
+      ResponseEncoding::Gzip,
+      "text/plain",
+      Body::from(changed.clone()),
+    )
+    .await;
     assert_eq!(repeat, compressed, "the ETag's version answers a repeat request");
 
-    let (zstd_headers, zstd_first) =
-      run_at("/static/a.js", Some("\"v1\""), ResponseEncoding::Zstd, "text/plain", Body::from(changed.clone())).await;
+    let (zstd_headers, zstd_first) = run_at(
+      "/static/a.js",
+      Some("\"v1\""),
+      ResponseEncoding::Zstd,
+      "text/plain",
+      Body::from(changed.clone()),
+    )
+    .await;
     assert_eq!(zstd_headers[header::CONTENT_ENCODING], "zstd");
-    assert_eq!(zstd_decoded(&zstd_first), changed, "zstd keeps its own memo slot for the same ETag");
+    assert_eq!(
+      zstd_decoded(&zstd_first),
+      changed,
+      "zstd keeps its own memo slot for the same ETag"
+    );
 
-    let (_, moved) =
-      run_at("/static/a.js", Some("\"v2\""), ResponseEncoding::Gzip, "text/plain", Body::from(changed.clone())).await;
-    assert_eq!(inflated(&moved), "b".repeat(MINIMUM_SIZE * 2), "a moved ETag compresses its own bytes");
+    let (_, moved) = run_at(
+      "/static/a.js",
+      Some("\"v2\""),
+      ResponseEncoding::Gzip,
+      "text/plain",
+      Body::from(changed.clone()),
+    )
+    .await;
+    assert_eq!(
+      inflated(&moved),
+      "b".repeat(MINIMUM_SIZE * 2),
+      "a moved ETag compresses its own bytes"
+    );
 
-    let (_, other) =
-      run_at("/static/b.js", Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(changed)).await;
+    let (_, other) = run_at(
+      "/static/b.js",
+      Some("\"v1\""),
+      ResponseEncoding::Gzip,
+      "text/plain",
+      Body::from(changed),
+    )
+    .await;
     assert_eq!(inflated(&other), "b".repeat(MINIMUM_SIZE * 2), "another path is another resource");
   }
 
@@ -517,8 +595,13 @@ mod tests {
     let response = Response::builder().header(header::ETAG, "\"v1\"").body(Body::empty()).unwrap();
     let (parts, _) = response.into_parts();
     let uri = "/static/past-the-cap.js".parse().unwrap();
-    let compressed =
-      compressed_body_with_input_limit(&uri, &parts, body.as_bytes(), CompressedEncoding::Gzip, body.len() - 1);
+    let compressed = compressed_body_with_input_limit(
+      &uri,
+      &parts,
+      body.as_bytes(),
+      CompressedEncoding::Gzip,
+      body.len() - 1,
+    );
     // The gzip header's XFL byte records 4 for a fastest-level deflate and 2 for the memo's maximum-compression form.
     assert_eq!(compressed[8], 4);
     assert_eq!(inflated(&compressed), body);
@@ -572,7 +655,8 @@ mod tests {
     let first = kept_compressed(&memo, Some(key("/static/first.js")), || {
       let (memo, shared, sent) = (Arc::clone(&memo), Arc::clone(&body), sent.clone());
       std::thread::spawn(move || {
-        let second = kept_compressed(&memo, Some(key("/static/second.js")), || gzip_memoized_body(&shared));
+        let second =
+          kept_compressed(&memo, Some(key("/static/second.js")), || gzip_memoized_body(&shared));
         sent.send(second).expect("the first compression waits for the second answer");
       });
       received
@@ -608,7 +692,10 @@ mod tests {
   /// One body split into two messages, as a file past `CHUNK_SIZE` arrives.
   fn split_body(text: String) -> Body {
     let (left, right) = text.split_at(text.len() / 2);
-    let messages = vec![Ok::<_, std::io::Error>(Bytes::from(left.to_string())), Ok(Bytes::from(right.to_string()))];
+    let messages = vec![
+      Ok::<_, std::io::Error>(Bytes::from(left.to_string())),
+      Ok(Bytes::from(right.to_string())),
+    ];
     Body::from_stream(stream::iter(messages))
   }
 
@@ -616,15 +703,30 @@ mod tests {
   async fn a_multi_message_file_is_memoized_by_its_etag_and_length() {
     let length = MINIMUM_SIZE * 2;
     let first = "a".repeat(length);
-    let (headers, compressed) =
-      run_stream("/static/big.js", "\"v1\"", length, ResponseEncoding::Gzip, split_body(first.clone())).await;
+    let (headers, compressed) = run_stream(
+      "/static/big.js",
+      "\"v1\"",
+      length,
+      ResponseEncoding::Gzip,
+      split_body(first.clone()),
+    )
+    .await;
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), &compressed.len().to_string());
     assert_eq!(inflated(&compressed), first);
 
-    let (_, repeat) =
-      run_stream("/static/big.js", "\"v1\"", length, ResponseEncoding::Gzip, split_body("b".repeat(length))).await;
-    assert_eq!(repeat, compressed, "the ETag's version answers a repeat request that arrived in pieces");
+    let (_, repeat) = run_stream(
+      "/static/big.js",
+      "\"v1\"",
+      length,
+      ResponseEncoding::Gzip,
+      split_body("b".repeat(length)),
+    )
+    .await;
+    assert_eq!(
+      repeat, compressed,
+      "the ETag's version answers a repeat request that arrived in pieces"
+    );
   }
 
   #[tokio::test]
@@ -653,7 +755,10 @@ mod tests {
     )
     .await;
     assert_eq!(zstd_headers.get(header::CONTENT_ENCODING).unwrap(), "zstd");
-    assert!(zstd_headers.get(header::CONTENT_LENGTH).is_none(), "a streamed body carries no length");
+    assert!(
+      zstd_headers.get(header::CONTENT_LENGTH).is_none(),
+      "a streamed body carries no length"
+    );
     assert_eq!(zstd_decoded(&zstd_body), text);
   }
 
@@ -662,22 +767,31 @@ mod tests {
     // A `HEAD` of a static file answers its headers with no body and the same ETag, so the memo must not keep that
     // empty body under the version's key.
     let (headers, head) =
-      run_at("/static/c.js", Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::empty()).await;
+      run_at("/static/c.js", Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::empty())
+        .await;
     assert!(head.is_empty());
     assert!(headers.get(header::CONTENT_ENCODING).is_none());
 
     let text = "c".repeat(MINIMUM_SIZE * 2);
-    let (_, get) =
-      run_at("/static/c.js", Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(text.clone())).await;
+    let (_, get) = run_at(
+      "/static/c.js",
+      Some("\"v1\""),
+      ResponseEncoding::Gzip,
+      "text/plain",
+      Body::from(text.clone()),
+    )
+    .await;
     assert_eq!(inflated(&get), text, "the version's body is computed, not the empty one");
   }
 
   #[tokio::test]
   async fn a_response_without_an_etag_is_never_memoized() {
     let first = "a".repeat(MINIMUM_SIZE * 2);
-    let (_, compressed) = run_at("/api/thing", None, ResponseEncoding::Gzip, "text/plain", Body::from(first)).await;
+    let (_, compressed) =
+      run_at("/api/thing", None, ResponseEncoding::Gzip, "text/plain", Body::from(first)).await;
     let changed = "b".repeat(MINIMUM_SIZE * 2);
-    let (_, repeat) = run_at("/api/thing", None, ResponseEncoding::Gzip, "text/plain", Body::from(changed)).await;
+    let (_, repeat) =
+      run_at("/api/thing", None, ResponseEncoding::Gzip, "text/plain", Body::from(changed)).await;
     assert_eq!(inflated(&compressed), "a".repeat(MINIMUM_SIZE * 2));
     assert_eq!(inflated(&repeat), "b".repeat(MINIMUM_SIZE * 2));
   }
@@ -685,38 +799,48 @@ mod tests {
   #[tokio::test]
   async fn the_first_message_decides_vary_and_compression() {
     let small = "x".repeat(MINIMUM_SIZE - 1);
-    let (headers, body) = run(ResponseEncoding::Gzip, "text/plain", Body::from(small.clone())).await;
+    let (headers, body) =
+      run(ResponseEncoding::Gzip, "text/plain", Body::from(small.clone())).await;
     assert!(headers.get(header::VARY).is_none() && headers.get(header::CONTENT_ENCODING).is_none());
     assert_eq!(body, small.as_bytes());
 
     let large = "y".repeat(MINIMUM_SIZE);
-    let (headers, body) = run(ResponseEncoding::Identity, "text/plain", Body::from(large.clone())).await;
+    let (headers, body) =
+      run(ResponseEncoding::Identity, "text/plain", Body::from(large.clone())).await;
     assert_eq!(headers.get(header::VARY).unwrap(), "Accept-Encoding");
     assert!(headers.get(header::CONTENT_ENCODING).is_none());
     assert_eq!(body, large.as_bytes());
 
-    let (headers, body) = run(ResponseEncoding::Gzip, "text/plain", Body::from(large.clone())).await;
+    let (headers, body) =
+      run(ResponseEncoding::Gzip, "text/plain", Body::from(large.clone())).await;
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), &body.len().to_string());
     let mut inflated = String::new();
     flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut inflated).unwrap();
     assert_eq!(inflated, large);
 
-    let (headers, body) = run(ResponseEncoding::Zstd, "text/plain", Body::from(large.clone())).await;
+    let (headers, body) =
+      run(ResponseEncoding::Zstd, "text/plain", Body::from(large.clone())).await;
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "zstd");
     assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), &body.len().to_string());
     assert_eq!(zstd_decoded(&body), large);
 
-    let chunks = stream::iter(["a".repeat(10), "b".repeat(10)].map(|text| Ok::<_, std::io::Error>(Bytes::from(text))));
-    let (headers, body) = run(ResponseEncoding::Gzip, "text/plain", Body::from_stream(chunks)).await;
+    let chunks = stream::iter(
+      ["a".repeat(10), "b".repeat(10)].map(|text| Ok::<_, std::io::Error>(Bytes::from(text))),
+    );
+    let (headers, body) =
+      run(ResponseEncoding::Gzip, "text/plain", Body::from_stream(chunks)).await;
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     assert!(headers.get(header::CONTENT_LENGTH).is_none());
     let mut inflated = String::new();
     flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut inflated).unwrap();
     assert_eq!(inflated, format!("{}{}", "a".repeat(10), "b".repeat(10)));
 
-    let chunks = stream::iter(["a".repeat(10), "b".repeat(10)].map(|text| Ok::<_, std::io::Error>(Bytes::from(text))));
-    let (headers, body) = run(ResponseEncoding::Zstd, "text/plain", Body::from_stream(chunks)).await;
+    let chunks = stream::iter(
+      ["a".repeat(10), "b".repeat(10)].map(|text| Ok::<_, std::io::Error>(Bytes::from(text))),
+    );
+    let (headers, body) =
+      run(ResponseEncoding::Zstd, "text/plain", Body::from_stream(chunks)).await;
     assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "zstd");
     assert!(headers.get(header::CONTENT_LENGTH).is_none());
     assert_eq!(zstd_decoded(&body), format!("{}{}", "a".repeat(10), "b".repeat(10)));
@@ -732,13 +856,29 @@ mod tests {
     let uri = "/static/alternating-codings.js";
     let first = "a".repeat(MINIMUM_SIZE * 2);
     let changed = "b".repeat(MINIMUM_SIZE * 2);
-    let (_, gzip) = run_at(uri, Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(first.clone())).await;
-    let (_, zstd) = run_at(uri, Some("\"v1\""), ResponseEncoding::Zstd, "text/plain", Body::from(first.clone())).await;
+    let (_, gzip) =
+      run_at(uri, Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(first.clone()))
+        .await;
+    let (_, zstd) =
+      run_at(uri, Some("\"v1\""), ResponseEncoding::Zstd, "text/plain", Body::from(first.clone()))
+        .await;
     for _ in 0..2 {
-      let (_, again_gzip) =
-        run_at(uri, Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(changed.clone())).await;
-      let (_, again_zstd) =
-        run_at(uri, Some("\"v1\""), ResponseEncoding::Zstd, "text/plain", Body::from(changed.clone())).await;
+      let (_, again_gzip) = run_at(
+        uri,
+        Some("\"v1\""),
+        ResponseEncoding::Gzip,
+        "text/plain",
+        Body::from(changed.clone()),
+      )
+      .await;
+      let (_, again_zstd) = run_at(
+        uri,
+        Some("\"v1\""),
+        ResponseEncoding::Zstd,
+        "text/plain",
+        Body::from(changed.clone()),
+      )
+      .await;
       assert_eq!(again_gzip, gzip, "the gzip form is kept across the switch");
       assert_eq!(again_zstd, zstd, "the zstd form is kept across the switch");
     }
@@ -754,7 +894,8 @@ mod tests {
     let uri = "/static/coded-etag.js";
     let text = "c".repeat(MINIMUM_SIZE * 2);
     let (headers, _) =
-      run_at(uri, Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(text.clone())).await;
+      run_at(uri, Some("\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(text.clone()))
+        .await;
     assert_eq!(headers[header::ETAG], "\"v1-gzip\"");
 
     let (status, headers, body) = run_conditional(
@@ -771,8 +912,15 @@ mod tests {
     assert_eq!(headers[header::ETAG], "\"v1-gzip\"");
     assert_eq!(headers[header::VARY], "Accept-Encoding");
 
-    let (status, headers, _) =
-      run_conditional(uri, Some("\"v1\""), ResponseEncoding::Zstd, "text/plain", Body::from(text), "\"v1-gzip\"").await;
+    let (status, headers, _) = run_conditional(
+      uri,
+      Some("\"v1\""),
+      ResponseEncoding::Zstd,
+      "text/plain",
+      Body::from(text),
+      "\"v1-gzip\"",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::ETAG], "\"v1-zstd\"");
   }
@@ -783,9 +931,15 @@ mod tests {
     // gets 304, since the weak comparison ignores the prefix that the request and the stored form both carry.
     let uri = "/static/weak-coded-etag.js";
     let text = "c".repeat(MINIMUM_SIZE * 2);
-    let (status, headers, body) =
-      run_conditional(uri, Some("W/\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(text), "W/\"v1-gzip\"")
-        .await;
+    let (status, headers, body) = run_conditional(
+      uri,
+      Some("W/\"v1\""),
+      ResponseEncoding::Gzip,
+      "text/plain",
+      Body::from(text),
+      "W/\"v1-gzip\"",
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert!(body.is_empty());
     assert_eq!(headers[header::ETAG], "W/\"v1-gzip\"");
@@ -797,15 +951,20 @@ mod tests {
     // takes brotli gets brotli, and a tie in weight goes to brotli. `gzip;q=0` and `x-gzip` are identity, and `GZIP`
     // is gzip at level four.
     let home = tempfile::tempdir().expect("a temporary home");
-    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
-      .expect("the credentials file");
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      "charliebot:\n  access_key: synthetic-access-key\n",
+    )
+    .expect("the credentials file");
     let (app, features) = crate::composition::composed_app(home.path());
     // The events route reads the file at the session's path and does not look the session up, so the test writes the
     // file under a fixed id rather than creating a session through the store.
     let session_id = "5e551011-0000-4000-8000-00000000c1c1";
     let events = features.store.chat_events_path(session_id);
-    std::fs::create_dir_all(events.parent().expect("the session directory")).expect("create the session directory");
-    let window = format!("{{\"type\":\"assistant\",\"content\":\"{}\"}}\n", "w".repeat(MINIMUM_SIZE));
+    std::fs::create_dir_all(events.parent().expect("the session directory"))
+      .expect("create the session directory");
+    let window =
+      format!("{{\"type\":\"assistant\",\"content\":\"{}\"}}\n", "w".repeat(MINIMUM_SIZE));
     std::fs::write(&events, format!("{{\"type\":\"user\",\"content\":\"earlier\"}}\n{window}"))
       .expect("the events file");
     let uri = format!("/api/sessions/{session_id}/events.jsonl?tail=1");
@@ -825,14 +984,19 @@ mod tests {
       (Some("GZIP"), Some("gzip")),
     ];
     for (accept, wire) in cases {
-      let mut request = Request::builder().uri(&uri).header(header::AUTHORIZATION, "Bearer synthetic-access-key");
+      let mut request =
+        Request::builder().uri(&uri).header(header::AUTHORIZATION, "Bearer synthetic-access-key");
       if let Some(accept) = accept {
         request = request.header(header::ACCEPT_ENCODING, accept);
       }
-      let response = app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
+      let response =
+        app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
       let response = response.expect("the window answers");
       assert_eq!(response.status(), StatusCode::OK, "Accept-Encoding {accept:?}");
-      let coding = response.headers().get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap().to_string());
+      let coding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .map(|value| value.to_str().unwrap().to_string());
       assert_eq!(coding.as_deref(), wire, "the wire coding for Accept-Encoding {accept:?}");
       let bytes = response.into_body().collect().await.expect("the window body").to_bytes();
       let decoded = match wire {
@@ -844,13 +1008,19 @@ mod tests {
         }
         Some(_) => {
           let mut inflated = Vec::new();
-          flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut inflated).expect("the window inflates");
+          flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_end(&mut inflated)
+            .expect("the window inflates");
           inflated
         }
       };
       assert_eq!(decoded, window.as_bytes(), "the decoded window for Accept-Encoding {accept:?}");
       if accept == Some("GZIP") {
-        assert_eq!(bytes.as_ref(), gzip_level_four(window.as_bytes()), "uppercase GZIP takes gzip level four");
+        assert_eq!(
+          bytes.as_ref(),
+          gzip_level_four(window.as_bytes()),
+          "uppercase GZIP takes gzip level four"
+        );
       }
     }
   }
@@ -860,8 +1030,11 @@ mod tests {
     // The status answer negotiates gzip by the static assets' rule. A zstd-only client gets the identity body, and the
     // transport passes the answer through, so the coding is the handler's alone. `gzip;q=0` and `x-gzip` get identity.
     let home = tempfile::tempdir().expect("a temporary home");
-    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
-      .expect("the credentials file");
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      "charliebot:\n  access_key: synthetic-access-key\n",
+    )
+    .expect("the credentials file");
     let (app, features) = crate::composition::composed_app(home.path());
     features
       .store
@@ -896,10 +1069,14 @@ mod tests {
       if let Some(accept) = accept {
         request = request.header(header::ACCEPT_ENCODING, accept);
       }
-      let response = app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
+      let response =
+        app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
       let response = response.expect("the status answers");
       assert_eq!(response.status(), StatusCode::OK, "Accept-Encoding {accept:?}");
-      let coding = response.headers().get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap().to_string());
+      let coding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .map(|value| value.to_str().unwrap().to_string());
       assert_eq!(coding.as_deref(), wire, "the wire coding for Accept-Encoding {accept:?}");
       assert_eq!(
         response.headers()[header::VARY],
@@ -911,7 +1088,9 @@ mod tests {
         None => bytes.to_vec(),
         Some(_) => {
           let mut inflated = Vec::new();
-          flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut inflated).expect("the status inflates");
+          flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_end(&mut inflated)
+            .expect("the status inflates");
           inflated
         }
       };

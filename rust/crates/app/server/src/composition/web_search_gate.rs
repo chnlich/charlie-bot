@@ -8,19 +8,26 @@ use tower::ServiceExt;
 use super::composed_app;
 
 fn ping(authorization: Option<&str>) -> Request<Body> {
-  let mut request =
-    Request::builder().method(Method::POST).uri("/api/web-search/mcp").header(header::CONTENT_TYPE, "application/json");
+  let mut request = Request::builder()
+    .method(Method::POST)
+    .uri("/api/web-search/mcp")
+    .header(header::CONTENT_TYPE, "application/json");
   if let Some(authorization) = authorization {
     request = request.header(header::AUTHORIZATION, authorization);
   }
-  request.body(Body::from(r#"{"jsonrpc": "2.0", "id": 1, "method": "ping"}"#)).expect("build the request")
+  request
+    .body(Body::from(r#"{"jsonrpc": "2.0", "id": 1, "method": "ping"}"#))
+    .expect("build the request")
 }
 
 #[tokio::test]
 async fn the_mcp_route_refuses_a_request_without_a_valid_bearer() {
   let home = tempfile::tempdir().expect("a temporary home");
-  std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
-    .expect("the credentials file");
+  std::fs::write(
+    home.path().join("credentials.yaml"),
+    "charliebot:\n  access_key: synthetic-access-key\n",
+  )
+  .expect("the credentials file");
   let (service, _) = composed_app(home.path());
 
   for authorization in [None, Some("Bearer not-the-key")] {
@@ -30,7 +37,10 @@ async fn the_mcp_route_refuses_a_request_without_a_valid_bearer() {
     assert_eq!(body.as_ref(), br#"{"detail": "Unauthorized"}"#);
   }
 
-  let response = service.oneshot(ping(Some("Bearer synthetic-access-key"))).await.expect("the gate passes the key");
+  let response = service
+    .oneshot(ping(Some("Bearer synthetic-access-key")))
+    .await
+    .expect("the gate passes the key");
   assert_eq!(response.status(), StatusCode::OK);
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("read the answer");
   let body: serde_json::Value = serde_json::from_slice(&body).expect("the answer is JSON");

@@ -30,7 +30,11 @@ pub fn prepare() -> Result<bool, String> {
 }
 
 /// The listener the server serves at `host` and `port`, or the one handed over on stdin when requested.
-pub async fn listen(host: &str, port: u16, use_inherited_listener: bool) -> Result<TcpListener, String> {
+pub async fn listen(
+  host: &str,
+  port: u16,
+  use_inherited_listener: bool,
+) -> Result<TcpListener, String> {
   let address = configured_address(host, port)?;
   if use_inherited_listener { inherited(address) } else { bind(address).await }
 }
@@ -38,7 +42,9 @@ pub async fn listen(host: &str, port: u16, use_inherited_listener: bool) -> Resu
 /// An IPv6 socket when the host holds a `:`, IPv4 otherwise.
 fn configured_address(host: &str, port: u16) -> Result<SocketAddr, String> {
   if host.contains(':') {
-    let ip: IpAddr = host.parse().map_err(|error| format!("server.host {host:?} is not an IPv6 address: {error}"))?;
+    let ip: IpAddr = host
+      .parse()
+      .map_err(|error| format!("server.host {host:?} is not an IPv6 address: {error}"))?;
     Ok(SocketAddr::new(ip, port))
   } else {
     (host, port)
@@ -64,10 +70,16 @@ fn inherited(address: SocketAddr) -> Result<TcpListener, String> {
     .try_clone_to_owned()
     .map_err(|error| format!("stdin cannot be duplicated for the handed listener: {error}"))?;
   let listener = StdTcpListener::from(owned);
-  let served = listener.local_addr().map_err(|error| format!("stdin is not a listening socket: {error}"))?;
+  let served =
+    listener.local_addr().map_err(|error| format!("stdin is not a listening socket: {error}"))?;
   if served.ip() != address.ip() || (address.port() != 0 && served.port() != address.port()) {
-    return Err(format!("the handed listener serves {served}, not the configured address {address}"));
+    return Err(format!(
+      "the handed listener serves {served}, not the configured address {address}"
+    ));
   }
-  listener.set_nonblocking(true).map_err(|error| format!("the handed listener cannot be non-blocking: {error}"))?;
-  TcpListener::from_std(listener).map_err(|error| format!("the handed listener cannot be served: {error}"))
+  listener
+    .set_nonblocking(true)
+    .map_err(|error| format!("the handed listener cannot be non-blocking: {error}"))?;
+  TcpListener::from_std(listener)
+    .map_err(|error| format!("the handed listener cannot be served: {error}"))
 }

@@ -28,7 +28,9 @@ pub fn build(state: Arc<AppState>) -> BoxCloneSyncService<Request, Response, Inf
     .hooks
     .routers()
     .iter()
-    .fold(routes::router().with_state(state.clone()), |router, route| router.merge((route.build)(&features)))
+    .fold(routes::router().with_state(state.clone()), |router, route| {
+      router.merge((route.build)(&features))
+    })
     .layer(middleware::from_fn(etag::layer))
     .layer(middleware::from_fn(gzip::layer))
     .layer(middleware::from_fn_with_state(state.clone(), auth::layer))

@@ -30,7 +30,8 @@ use oxc_span::SourceType;
 use sha2::{Digest, Sha256};
 
 fn main() {
-  let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+  let manifest =
+    PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
   let web = manifest.join("../../../../web");
   let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
   for tree in ["templates", "static", "features", "backends"] {
@@ -51,9 +52,11 @@ fn main() {
   for name in names {
     let path = resolve(&web, &packages, name);
     let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let source = std::str::from_utf8(&bytes).unwrap_or_else(|error| panic!("{}: not UTF-8: {error}", path.display()));
+    let source = std::str::from_utf8(&bytes)
+      .unwrap_or_else(|error| panic!("{}: not UTF-8: {error}", path.display()));
     let sha256 = hex(&Sha256::digest(&bytes));
-    let minified = if names::COMPRESSED.contains(&name) { Some(minify(&path, source)) } else { None };
+    let minified =
+      if names::COMPRESSED.contains(&name) { Some(minify(&path, source)) } else { None };
     if let Some(text) = &minified
       && serves_module_body(&web, name, &sha256)
     {
@@ -63,8 +66,11 @@ fn main() {
       Some(text) => format!("Some({text:?})"),
       None => "None".to_string(),
     };
-    writeln!(table, "  InlineJsRow {{ name: {name:?}, sha256: {sha256:?}, minified: {minified} }},")
-      .expect("writing to a String cannot fail");
+    writeln!(
+      table,
+      "  InlineJsRow {{ name: {name:?}, sha256: {sha256:?}, minified: {minified} }},"
+    )
+    .expect("writing to a String cannot fail");
   }
   table.push_str("];\n");
   bodies.push_str("];\n");
@@ -79,7 +85,8 @@ fn serves_module_body(web: &Path, name: &str, sha256: &str) -> bool {
   if !static_file.is_file() {
     return false;
   }
-  let bytes = fs::read(&static_file).unwrap_or_else(|error| panic!("{}: {error}", static_file.display()));
+  let bytes =
+    fs::read(&static_file).unwrap_or_else(|error| panic!("{}: {error}", static_file.display()));
   hex(&Sha256::digest(&bytes)) == sha256
 }
 
@@ -97,7 +104,11 @@ fn resolve(web: &Path, packages: &[PathBuf], name: &str) -> PathBuf {
       (None, _) => continue,
       (Some(path), None) => return path,
       (Some(first), Some(second)) => {
-        panic!("{name} is held by two packages of one tree: {} and {}", first.display(), second.display())
+        panic!(
+          "{name} is held by two packages of one tree: {} and {}",
+          first.display(),
+          second.display()
+        )
       }
     }
   }
@@ -132,7 +143,11 @@ fn minify(path: &Path, source: &str) -> String {
   };
   let minified = Minifier::new(options).minify(&allocator, &mut program);
   let code = Codegen::new()
-    .with_options(CodegenOptions { minify: true, comments: CommentOptions::disabled(), ..CodegenOptions::default() })
+    .with_options(CodegenOptions {
+      minify: true,
+      comments: CommentOptions::disabled(),
+      ..CodegenOptions::default()
+    })
     .with_scoping(minified.scoping)
     .build(&program)
     .code;
@@ -151,13 +166,21 @@ fn top_level_names(path: &Path, text: &str) -> BTreeSet<String> {
   let built = SemanticBuilder::new().build(&program);
   let scoping = built.semantic.scoping();
   let root = scoping.root_scope_id();
-  scoping.get_bindings(root).values().map(|symbol| scoping.symbol_name(*symbol).to_string()).collect()
+  scoping
+    .get_bindings(root)
+    .values()
+    .map(|symbol| scoping.symbol_name(*symbol).to_string())
+    .collect()
 }
 
 fn parse<'a>(allocator: &'a Allocator, path: &Path, text: &'a str) -> Program<'a> {
   let parsed = Parser::new(allocator, text, SourceType::default().with_script(true)).parse();
   if !parsed.diagnostics.is_empty() {
-    panic!("{}: does not parse as a classic script: {:?}", path.display(), parsed.diagnostics.first());
+    panic!(
+      "{}: does not parse as a classic script: {:?}",
+      path.display(),
+      parsed.diagnostics.first()
+    );
   }
   parsed.program
 }

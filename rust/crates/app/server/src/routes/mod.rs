@@ -47,7 +47,8 @@ fn static_routes() -> Router<Arc<AppState>> {
 /// startup) takes the router's not-found answer.
 async fn serve(State(state): State<Arc<AppState>>, request: Request) -> Response {
   let path = request_path::of(&request).to_string();
-  let Some(index) = state.static_mounts.iter().position(|mount| mount.route_path(&path).is_some()) else {
+  let Some(index) = state.static_mounts.iter().position(|mount| mount.route_path(&path).is_some())
+  else {
     return not_found(State(state), request).await;
   };
   let method = request.method().clone();
@@ -55,7 +56,8 @@ async fn serve(State(state): State<Arc<AppState>>, request: Request) -> Response
   tokio::task::spawn_blocking(move || {
     let mount = &state.static_mounts[index];
     let below = mount.route_path(&path).expect("the mount matched this path above");
-    let mut response = static_files::serve(&mount.directory, &state.mime_types, below, &method, &headers);
+    let mut response =
+      static_files::serve(&mount.directory, &state.mime_types, below, &method, &headers);
     stamp_asset_version(&mut response, &state.features.services.templating);
     response
   })
@@ -65,7 +67,10 @@ async fn serve(State(state): State<Arc<AppState>>, request: Request) -> Response
 
 /// The HTTP router: every family's routes, then the not-found answer.
 pub fn router() -> Router<Arc<AppState>> {
-  FAMILIES.iter().fold(Router::new(), |router, family| router.merge((family.routes)())).fallback(not_found)
+  FAMILIES
+    .iter()
+    .fold(Router::new(), |router, family| router.merge((family.routes)()))
+    .fallback(not_found)
 }
 
 /// The not-found answer: a 307 to the slash-toggled path when that path matches
@@ -73,7 +78,8 @@ pub fn router() -> Router<Arc<AppState>> {
 pub async fn not_found(State(state): State<Arc<AppState>>, request: Request) -> Response {
   let path = request_path::of(&request);
   if path != "/" {
-    let toggled = if path.ends_with('/') { path.trim_end_matches('/').to_string() } else { format!("{path}/") };
+    let toggled =
+      if path.ends_with('/') { path.trim_end_matches('/').to_string() } else { format!("{path}/") };
     let family_matches = FAMILIES.iter().any(|family| (family.matches)(&state, &toggled));
     let router_matches = state.features.hooks.routers().iter().any(|route| route.claims(&toggled));
     if family_matches || router_matches {
@@ -86,8 +92,10 @@ pub async fn not_found(State(state): State<Arc<AppState>>, request: Request) -> 
 /// The redirect URL with the path replaced: the `Host` header when present, else the
 /// socket's own address; the query string carries over.
 fn redirect_url(request: &Request, path: &str) -> String {
-  let host =
-    request.headers().get(header::HOST).map(|value| value.as_bytes().iter().map(|b| *b as char).collect::<String>());
+  let host = request
+    .headers()
+    .get(header::HOST)
+    .map(|value| value.as_bytes().iter().map(|b| *b as char).collect::<String>());
   let mut url = match host {
     Some(host) => format!("http://{host}{path}"),
     None => {

@@ -49,7 +49,8 @@ pub(crate) fn composed_app_with_mounts(
   let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   let wired = charliebot_wiring::register_all().expect("the listed packages register");
   let features = test_home::features_at(home, &repo_root, Env::new(), Arc::clone(&wired.hooks));
-  charliebot_wiring::build_objects(Arc::clone(&features), &wired.late).expect("the task objects build");
+  charliebot_wiring::build_objects(Arc::clone(&features), &wired.late)
+    .expect("the task objects build");
   let state = Arc::new(AppState {
     features: Arc::clone(&features),
     handles: wired.late.handles.clone(),
@@ -94,11 +95,21 @@ mod tests {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     for package in PAGE_PACKAGES_WITH_FRONTEND_FILES {
       let directory = charliebot_services::pages::package_directory(&repo_root, package);
-      assert!(directory.is_dir(), "{package} resolves to {} which is not a directory", directory.display());
-      let carries_files = ["templates", "static"]
-        .iter()
-        .any(|part| fs::read_dir(directory.join(part)).map(|mut entries| entries.next().is_some()).unwrap_or(false));
-      assert!(carries_files, "{package} resolves to {} which holds no templates or static files", directory.display());
+      assert!(
+        directory.is_dir(),
+        "{package} resolves to {} which is not a directory",
+        directory.display()
+      );
+      let carries_files = ["templates", "static"].iter().any(|part| {
+        fs::read_dir(directory.join(part))
+          .map(|mut entries| entries.next().is_some())
+          .unwrap_or(false)
+      });
+      assert!(
+        carries_files,
+        "{package} resolves to {} which holds no templates or static files",
+        directory.display()
+      );
     }
   }
 
@@ -106,8 +117,11 @@ mod tests {
   fn the_listed_packages_render_the_five_chat_lines() {
     let registry = charliebot_wiring::hooks().expect("the listed packages register");
     let hooks = registry.store_hooks();
-    let renderers =
-      hooks.runtime_events.expect("the runtime event hooks are built").event_renderers().expect("the renderers read");
+    let renderers = hooks
+      .runtime_events
+      .expect("the runtime event hooks are built")
+      .event_renderers()
+      .expect("the renderers read");
     for event_type in [
       "slack_reply",
       "discord_reply",
@@ -118,7 +132,10 @@ mod tests {
       "scheduled_run_skipped",
       "claude_account_login_required",
     ] {
-      assert!(renderers.iter().any(|(known, _)| known == event_type), "no renderer for {event_type}");
+      assert!(
+        renderers.iter().any(|(known, _)| known == event_type),
+        "no renderer for {event_type}"
+      );
     }
     assert!(renderers.iter().all(|(known, _)| known != "assistant"));
     assert!(registry.websocket_match("/ws/sessions/synthetic").is_some());

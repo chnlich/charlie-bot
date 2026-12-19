@@ -39,15 +39,19 @@ const SEEDED_TASKS: [&str; 2] = ["memory-curator", "storage-cool"];
 const SEEDED_TASK_TIMEOUT: Duration = Duration::from_secs(90);
 
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("the UUID pattern compiles")
+  Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    .expect("the UUID pattern compiles")
 });
-static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("the digit pattern compiles"));
-static ANIMATION_DELAY: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r#"animation-delay:[^;"]*;?"#).expect("the animation-delay pattern compiles"));
+static DIGITS: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"\d+").expect("the digit pattern compiles"));
+static ANIMATION_DELAY: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r#"animation-delay:[^;"]*;?"#).expect("the animation-delay pattern compiles")
+});
 /// The token page's read time, in the DOM and in the page text. The template writes a thin space before the unit, so
 /// the pattern takes any one space; the optional bold tags keep the DOM's form.
 static READ_TIME: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"Read from the ledger in (<b>)?[0-9.]+\ss(</b>)?").expect("the read-time pattern compiles")
+  Regex::new(r"Read from the ledger in (<b>)?[0-9.]+\ss(</b>)?")
+    .expect("the read-time pattern compiles")
 });
 /// The token page's generation time, which moves when two loads straddle a minute.
 static GENERATED_AT: LazyLock<Regex> = LazyLock::new(|| {
@@ -90,15 +94,29 @@ fn first_session(sessions: &Path) -> Session {
 
 /// Starts the server on `root/<mode>`, a home generated with the sessions and the access key this check uses.
 /// `minified_switch` sets USE_MINIFIED_INLINE_JS when given. Returns once the seeded tasks have sessions.
-fn start_server(root: &Path, mode: &str, server_bin: &Path, repo_root: &Path, minified_switch: Option<&str>) -> Server {
+fn start_server(
+  root: &Path,
+  mode: &str,
+  server_bin: &Path,
+  repo_root: &Path,
+  minified_switch: Option<&str>,
+) -> Server {
   let home = root.join(mode);
   fs::create_dir_all(&home).expect("the server home is created");
-  generate(&home.join("sessions"), SESSIONS, DEFAULT_SEED, Shape::Default, Language::English, DATA_VERSION)
-    .expect("the mock home is generated");
+  generate(
+    &home.join("sessions"),
+    SESSIONS,
+    DEFAULT_SEED,
+    Shape::Default,
+    Language::English,
+    DATA_VERSION,
+  )
+  .expect("the mock home is generated");
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials are written");
   let log = root.join(format!("{mode}-server.log"));
-  let env: Vec<(&str, &str)> = minified_switch.map(|value| ("USE_MINIFIED_INLINE_JS", value)).into_iter().collect();
+  let env: Vec<(&str, &str)> =
+    minified_switch.map(|value| ("USE_MINIFIED_INLINE_JS", value)).into_iter().collect();
   let server = Server::start(root, &home, &log, server_bin, repo_root, &env);
   wait_for_seeded_task_sessions(&home);
   server
@@ -142,8 +160,8 @@ fn session_names(sessions: &Path) -> BTreeSet<String> {
 fn load_page(browser: &mut Browser, base: &str, path: &str) -> PageView {
   browser.open(base, path, ACCESS_KEY);
   let text = browser.evaluate(PAGE_STATE_SCRIPT);
-  let state: Value =
-    serde_json::from_str(text.as_str().expect("the page state is a string")).expect("the page state is JSON");
+  let state: Value = serde_json::from_str(text.as_str().expect("the page state is a string"))
+    .expect("the page state is JSON");
   PageView::new(browser.events(), browser.session(), base, state)
 }
 
@@ -189,20 +207,28 @@ impl PageView {
     let mut error_classes = BTreeSet::new();
     let mut page_errors = BTreeSet::new();
     let favicon_url = format!("{base}/favicon.ico");
-    let session_events = events.iter().filter(|value| value.get("sessionId").and_then(Value::as_str) == Some(session));
+    let session_events =
+      events.iter().filter(|value| value.get("sessionId").and_then(Value::as_str) == Some(session));
     for event in session_events {
       let params = &event["params"];
       match event["method"].as_str() {
         Some("Runtime.consoleAPICalled") => {
           let kind = params["type"].as_str().unwrap_or_default();
           if matches!(kind, "error" | "warning" | "assert") {
-            let text = params["args"].as_array().into_iter().flatten().map(argument_text).collect::<Vec<_>>().join(" ");
+            let text = params["args"]
+              .as_array()
+              .into_iter()
+              .flatten()
+              .map(argument_text)
+              .collect::<Vec<_>>()
+              .join(" ");
             error_classes.insert(normalize(&format!("console.{kind}: {text}")));
           }
         }
         Some("Runtime.exceptionThrown") => {
           let details = &params["exceptionDetails"];
-          let text = details["exception"]["description"].as_str().or_else(|| details["text"].as_str());
+          let text =
+            details["exception"]["description"].as_str().or_else(|| details["text"].as_str());
           let first_line = text.unwrap_or_default().lines().next().unwrap_or_default();
           page_errors.insert(normalize(first_line));
         }
@@ -212,7 +238,8 @@ impl PageView {
           // Chrome requests `/favicon.ico` on its own when a page names no icon, and the server answers that request
           // with a 404. Whether the 404 lands inside the settle window depends on timing, and no page script makes the
           // request, so this origin's network entry for it is left out of both sides.
-          let favicon = entry["source"].as_str() == Some("network") && entry["url"].as_str() == Some(&favicon_url);
+          let favicon = entry["source"].as_str() == Some("network")
+            && entry["url"].as_str() == Some(&favicon_url);
           if matches!(level, "error" | "warning") && !favicon {
             let text = entry["text"].as_str().unwrap_or_default();
             let url = entry["url"].as_str().unwrap_or_default();
@@ -228,7 +255,10 @@ impl PageView {
     Self {
       error_classes,
       page_errors,
-      inline_scripts: state["scripts"].as_str().expect("the inline scripts are a string").to_owned(),
+      inline_scripts: state["scripts"]
+        .as_str()
+        .expect("the inline scripts are a string")
+        .to_owned(),
       sources: state["sources"].as_str().expect("the script sources are a string").to_owned(),
       title: state["title"].as_str().unwrap_or_default().to_owned(),
       text,
@@ -304,10 +334,20 @@ fn the_minified_inline_scripts_render_each_page_as_the_source_scripts_do() {
       "{name}: the switch changed no inline script ({} bytes on each side)",
       on_scripts.len()
     );
-    assert_eq!(on_view.error_classes, off_view.error_classes, "{name}: console error classes differ");
+    assert_eq!(
+      on_view.error_classes, off_view.error_classes,
+      "{name}: console error classes differ"
+    );
     assert_eq!(on_view.page_errors, off_view.page_errors, "{name}: page errors differ");
-    assert_eq!(on_view.sources, off_view.sources, "{name}: the scripts with a src load different sources");
-    assert!(on_view.dom == off_view.dom, "{name}: the DOM differs {}", first_difference(&on_view.dom, &off_view.dom));
+    assert_eq!(
+      on_view.sources, off_view.sources,
+      "{name}: the scripts with a src load different sources"
+    );
+    assert!(
+      on_view.dom == off_view.dom,
+      "{name}: the DOM differs {}",
+      first_difference(&on_view.dom, &off_view.dom)
+    );
     assert!(
       on_view.text == off_view.text,
       "{name}: the page text differs {}",
@@ -339,15 +379,24 @@ fn a_class_attribute_compares_as_its_set_of_names() {
 #[test]
 fn an_empty_class_or_messages_style_compares_as_none() {
   assert_eq!(comparable_dom(r#"<div class="">x</div>"#), comparable_dom("<div>x</div>"));
-  assert_eq!(comparable_dom(r#"<div id="messages" style="">x</div>"#), comparable_dom(r#"<div id="messages">x</div>"#));
+  assert_eq!(
+    comparable_dom(r#"<div id="messages" style="">x</div>"#),
+    comparable_dom(r#"<div id="messages">x</div>"#)
+  );
   assert_ne!(comparable_dom(r#"<div style="">x</div>"#), comparable_dom("<div>x</div>"));
-  assert_ne!(comparable_dom(r#"<div style="padding-bottom: 80px">x</div>"#), comparable_dom("<div>x</div>"));
+  assert_ne!(
+    comparable_dom(r#"<div style="padding-bottom: 80px">x</div>"#),
+    comparable_dom("<div>x</div>")
+  );
 }
 
 /// Every other attribute and all text compare exactly, so the comparison still catches a real difference.
 #[test]
 fn other_attributes_and_text_compare_exactly() {
-  assert_ne!(comparable_dom(r#"<div data-n="1">x</div>"#), comparable_dom(r#"<div data-n="2">x</div>"#));
+  assert_ne!(
+    comparable_dom(r#"<div data-n="1">x</div>"#),
+    comparable_dom(r#"<div data-n="2">x</div>"#)
+  );
   assert_ne!(comparable_dom("<p>one</p>"), comparable_dom("<p>two</p>"));
 }
 

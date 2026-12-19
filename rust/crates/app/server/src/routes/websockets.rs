@@ -25,10 +25,12 @@ use crate::state::AppState;
 /// The upgrade test: the last `Upgrade` value, lowercased, when the last `Connection` header's
 /// comma-separated tokens include `upgrade`.
 pub fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
-  let last_text =
-    |name: HeaderName| headers.get_all(name).iter().next_back().map(|value| value.as_bytes().to_ascii_lowercase());
-  let connection_upgrade = last_text(header::CONNECTION)
-    .is_some_and(|value| value.split(|byte| *byte == b',').any(|token| token.trim_ascii() == b"upgrade"));
+  let last_text = |name: HeaderName| {
+    headers.get_all(name).iter().next_back().map(|value| value.as_bytes().to_ascii_lowercase())
+  };
+  let connection_upgrade = last_text(header::CONNECTION).is_some_and(|value| {
+    value.split(|byte| *byte == b',').any(|token| token.trim_ascii() == b"upgrade")
+  });
   connection_upgrade && last_text(header::UPGRADE).is_some_and(|value| value == b"websocket")
 }
 
@@ -63,7 +65,11 @@ pub async fn gate(State(state): State<Arc<AppState>>, request: Request, next: Ne
   };
   let handler = registered.handler;
   let query = parts.uri.query().unwrap_or_default().to_string();
-  handler(Arc::clone(&state.features), WebSocketRequest { path, segments: registered.segments, query, upgrade }).await
+  handler(
+    Arc::clone(&state.features),
+    WebSocketRequest { path, segments: registered.segments, query, upgrade },
+  )
+  .await
 }
 
 /// The `websockets` protocol's answer to a close before accept.
@@ -105,7 +111,8 @@ mod tests {
     fn new() -> Self {
       static NEXT_HOME: AtomicU64 = AtomicU64::new(0);
       let sequence = NEXT_HOME.fetch_add(1, Ordering::Relaxed);
-      let path = std::env::temp_dir().join(format!("charliebot-websocket-test-{}-{sequence}", std::process::id()));
+      let path = std::env::temp_dir()
+        .join(format!("charliebot-websocket-test-{}-{sequence}", std::process::id()));
       std::fs::create_dir(&path).expect("create a synthetic home");
       Self(path)
     }
@@ -123,7 +130,10 @@ mod tests {
     }
   }
 
-  fn exchange(features: Arc<FeatureContext>, request: WebSocketRequest) -> BoxFuture<'static, Response> {
+  fn exchange(
+    features: Arc<FeatureContext>,
+    request: WebSocketRequest,
+  ) -> BoxFuture<'static, Response> {
     let WebSocketRequest { path, segments, query, upgrade } = request;
     Box::pin(async move {
       upgrade.on_upgrade(move |mut socket| async move {
@@ -142,8 +152,11 @@ mod tests {
 
   fn app_state(registry: RuntimeHooks) -> (Arc<AppState>, SyntheticHome) {
     let home = SyntheticHome::new();
-    std::fs::write(home.as_ref().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-key\n")
-      .expect("write synthetic credentials");
+    std::fs::write(
+      home.as_ref().join("credentials.yaml"),
+      "charliebot:\n  access_key: synthetic-key\n",
+    )
+    .expect("write synthetic credentials");
     let features = charliebot_services::test_home::features_over(home.as_ref(), Arc::new(registry));
     let state = Arc::new(AppState {
       features,
@@ -159,8 +172,9 @@ mod tests {
   async fn start_server(state: Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback listener");
     let address = listener.local_addr().expect("read the loopback address");
-    let service =
-      axum::ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(crate::app::build(state));
+    let service = axum::ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(
+      crate::app::build(state),
+    );
     let server = tokio::spawn(async move {
       axum::serve(listener, service).await.expect("serve the websocket test app");
     });
@@ -235,7 +249,8 @@ mod tests {
     let (state, _home) = app_state(registry);
     let (address, server) = start_server(state).await;
 
-    let (mut socket, status) = handshake(address, "/ws/test/first?token=synthetic-key&part=raw%20query").await;
+    let (mut socket, status) =
+      handshake(address, "/ws/test/first?token=synthetic-key&part=raw%20query").await;
     assert_eq!(status, 101);
     send_text(&mut socket, "hello").await;
     assert_eq!(

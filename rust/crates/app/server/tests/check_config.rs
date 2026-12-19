@@ -39,7 +39,12 @@ fn write_fake_cli(directory: &Path) {
   fs::set_permissions(&cli, permissions).unwrap();
 }
 
-fn server_command(home: &Path, args: &[&str], include_repo_root: bool, server_bin_dir: &Path) -> Command {
+fn server_command(
+  home: &Path,
+  args: &[&str],
+  include_repo_root: bool,
+  server_bin_dir: &Path,
+) -> Command {
   let synthetic_root = home.parent().expect("the synthetic home has a parent");
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   let mut command = Command::new(server_bin_dir.join("charliebot-server"));
@@ -56,16 +61,28 @@ fn server_command(home: &Path, args: &[&str], include_repo_root: bool, server_bi
   command
 }
 
-fn run_server(home: &Path, args: &[&str], include_repo_root: bool, server_bin_dir: &Path) -> Output {
-  server_command(home, args, include_repo_root, server_bin_dir).output().expect("the server process starts")
+fn run_server(
+  home: &Path,
+  args: &[&str],
+  include_repo_root: bool,
+  server_bin_dir: &Path,
+) -> Output {
+  server_command(home, args, include_repo_root, server_bin_dir)
+    .output()
+    .expect("the server process starts")
 }
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
-  fn visit(root: &Path, directory: &Path, snapshot: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) -> std::io::Result<()> {
+  fn visit(
+    root: &Path,
+    directory: &Path,
+    snapshot: &mut BTreeMap<PathBuf, Option<Vec<u8>>>,
+  ) -> std::io::Result<()> {
     for entry in fs::read_dir(directory)? {
       let entry = entry?;
       let path = entry.path();
-      let relative = path.strip_prefix(root).expect("the entry is under the snapshot root").to_path_buf();
+      let relative =
+        path.strip_prefix(root).expect("the entry is under the snapshot root").to_path_buf();
       if entry.file_type()?.is_dir() {
         snapshot.insert(relative, None);
         visit(root, &path, snapshot)?;
@@ -131,7 +148,9 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   assert_eq!(snapshot_tree(&home), before);
 
   // A retired backends key refuses the load, and the error names the form that replaces it.
-  for retired in ["  pool: [claude-synthetic]\n", "  auto:\n    label: Auto\n    members: [claude-synthetic]\n"] {
+  for retired in
+    ["  pool: [claude-synthetic]\n", "  auto:\n    label: Auto\n    members: [claude-synthetic]\n"]
+  {
     fs::write(
       home.join("config.yaml"),
       format!("backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n{retired}"),
@@ -362,13 +381,19 @@ fn check_config_accepts_the_visibility_field_and_refuses_a_non_boolean() {
 
   fs::write(
     home.join("config.yaml"),
-    VISIBILITY_BACKENDS.replace("billing: subscription, visible: false", "billing: subscription, visible: certainly"),
+    VISIBILITY_BACKENDS.replace(
+      "billing: subscription, visible: false",
+      "billing: subscription, visible: certainly",
+    ),
   )
   .unwrap();
   let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert_eq!(output.status.code(), Some(1), "{stderr}");
-  assert!(stderr.contains("backends.options[0].visible") && stderr.contains("expected a boolean"), "{stderr}");
+  assert!(
+    stderr.contains("backends.options[0].visible") && stderr.contains("expected a boolean"),
+    "{stderr}"
+  );
 }
 
 /// A check-config command whose launch path, `argv[0]`, the test chooses.
@@ -413,16 +438,26 @@ fn check_config_runs_through_a_release_link_and_takes_the_agent_path_entry_from_
   let current = releases.join("current");
   std::os::unix::fs::symlink(&release, &current).unwrap();
 
-  let output =
-    release_server_command(&server, current.join("charliebot-server").as_os_str(), temporary.path()).output().unwrap();
+  let output = release_server_command(
+    &server,
+    current.join("charliebot-server").as_os_str(),
+    temporary.path(),
+  )
+  .output()
+  .unwrap();
   assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
   assert_eq!(output.stdout, b"config ok\n");
 
   // Without a CLI in the release, the refusal names the path through the link: the launch directory, not the
   // resolved release directory, is what the agent environment checks.
   fs::remove_file(release.join("charliebot")).unwrap();
-  let output =
-    release_server_command(&server, current.join("charliebot-server").as_os_str(), temporary.path()).output().unwrap();
+  let output = release_server_command(
+    &server,
+    current.join("charliebot-server").as_os_str(),
+    temporary.path(),
+  )
+  .output()
+  .unwrap();
   assert_eq!(output.status.code(), Some(1));
   let stderr = String::from_utf8_lossy(&output.stderr);
   let through_link = current.join("charliebot");
@@ -430,7 +465,9 @@ fn check_config_runs_through_a_release_link_and_takes_the_agent_path_entry_from_
   assert!(stderr.contains(&through_link.display().to_string()), "{stderr}");
   assert!(!stderr.contains(&resolved.display().to_string()), "{stderr}");
 
-  let output = release_server_command(&server, OsStr::new("charliebot-server"), temporary.path()).output().unwrap();
+  let output = release_server_command(&server, OsStr::new("charliebot-server"), temporary.path())
+    .output()
+    .unwrap();
   assert_eq!(output.status.code(), Some(1));
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(stderr.contains("cannot determine the server launch path"), "{stderr}");

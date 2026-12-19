@@ -70,15 +70,22 @@ fn features_over(home: &Path) -> Arc<FeatureContext> {
   let registry = Arc::clone(&wired.hooks);
   let cfg = registry.load_config(home).expect("the synthetic config loads");
   let checkout = checkout_root();
-  let repo_root = RepoRoot::new(Some(checkout.as_os_str().to_owned())).expect("the repo root is named");
+  let repo_root =
+    RepoRoot::new(Some(checkout.as_os_str().to_owned())).expect("the repo root is named");
   let agent_base = agent_environment::agent_base_environment(
     &agent_cli_stub_dir(home),
     &gh_wrapper::dir_under(&checkout),
     &ssh_guard::dir_under(&checkout),
   )
   .expect("the agent base environment resolves");
-  let templating = Arc::new(Templating::new(repo_root.path(), repo_root.path(), registry.page_packages(), None));
-  let services = RuntimeServices::new(Arc::new(repo_root), templating, Arc::new(agent_base), StartupStop::default());
+  let templating =
+    Arc::new(Templating::new(repo_root.path(), repo_root.path(), registry.page_packages(), None));
+  let services = RuntimeServices::new(
+    Arc::new(repo_root),
+    templating,
+    Arc::new(agent_base),
+    StartupStop::default(),
+  );
   let features = Arc::new(FeatureContext::new(
     crate::state::config_cache(home, Arc::clone(&registry)),
     crate::state::credentials_cache(home),
@@ -86,7 +93,8 @@ fn features_over(home: &Path) -> Arc<FeatureContext> {
     registry,
     services,
   ));
-  charliebot_wiring::build_objects(Arc::clone(&features), &wired.late).expect("the task objects build");
+  charliebot_wiring::build_objects(Arc::clone(&features), &wired.late)
+    .expect("the task objects build");
   features
 }
 
@@ -105,7 +113,11 @@ async fn seed_thread_sessions(features: &FeatureContext) {
       group: None,
       session_id: Some(session_id.to_string()),
     };
-    features.store.create_task(request, TaskCaller::System, slots).await.expect("the thread session is created");
+    features
+      .store
+      .create_task(request, TaskCaller::System, slots)
+      .await
+      .expect("the thread session is created");
   }
 }
 
@@ -122,7 +134,8 @@ fn add_legacy_null_keys(features: &FeatureContext, session_id: &str) {
   for field in LEGACY_NULL_KEYS {
     record.insert(field.to_string(), Value::Null);
   }
-  fs::write(&path, serde_json::to_string_pretty(&record).expect("the record serializes")).expect("the record writes");
+  fs::write(&path, serde_json::to_string_pretty(&record).expect("the record serializes"))
+    .expect("the record writes");
 }
 
 /// Write the listener file of each place, as the older release left it: the place's session and its
@@ -136,13 +149,17 @@ async fn seed_listener_files(features: &FeatureContext) {
       label: format!("session {session_id}"),
       read_points: BTreeMap::from([(thread_ts.to_string(), read_point.to_string())]),
     };
-    listener_files::write_listener(&home, "slack", key, &file, &guard).expect("the listener file writes");
+    listener_files::write_listener(&home, "slack", key, &file, &guard)
+      .expect("the listener file writes");
   }
 }
 
 /// Start the server's lifespan over `features` and return it ready. A startup that stops or fails fails the test.
 async fn start_ready(features: Arc<FeatureContext>) -> Lifespan {
-  match Lifespan::start(features, &mut StartupClock::new(Instant::now())).await.expect("the lifespan starts") {
+  match Lifespan::start(features, &mut StartupClock::new(Instant::now()))
+    .await
+    .expect("the lifespan starts")
+  {
     StartupOutcome::Ready(lifespan) => lifespan,
     StartupOutcome::Stopped(_) => panic!("startup stopped without a stop signal"),
   }
@@ -166,14 +183,33 @@ async fn startup_starts_cleanly_over_listener_files_and_legacy_null_keys() {
   let mut lifespan = start_ready(Arc::clone(&features)).await;
 
   for (session_id, key, thread_ts, read_point) in PLACES {
-    let file = listener_files::read_listener(path, "slack", key).expect("the listener file reads").expect("a file");
+    let file = listener_files::read_listener(path, "slack", key)
+      .expect("the listener file reads")
+      .expect("a file");
     assert_eq!(file.session_id, session_id);
     assert_eq!(file.read_points, BTreeMap::from([(thread_ts.to_string(), read_point.to_string())]));
-    let meta = features.store.load_meta(session_id).await.expect("the record loads").expect("the record exists");
-    assert_eq!(meta.extra("slack_origin").and_then(|origin| origin.get("thread_ts")), Some(&json!(thread_ts)));
+    let meta = features
+      .store
+      .load_meta(session_id)
+      .await
+      .expect("the record loads")
+      .expect("the record exists");
+    assert_eq!(
+      meta.extra("slack_origin").and_then(|origin| origin.get("thread_ts")),
+      Some(&json!(thread_ts))
+    );
   }
-  assert_eq!(fs::read_dir(path.join("listeners").join("slack")).expect("the Slack directory reads").count(), 2);
-  assert!(!path.join("listeners").join("conversion-backup.json").exists(), "startup writes no conversion backup");
+  assert_eq!(
+    fs::read_dir(path.join("listeners").join("slack")).expect("the Slack directory reads").count(),
+    2
+  );
+  assert!(
+    !path.join("listeners").join("conversion-backup.json").exists(),
+    "startup writes no conversion backup"
+  );
   let budget = charliebot_services::lifespan::STOP_BUDGET;
-  assert!(lifespan.shutdown(tokio::time::Instant::now() + budget).await.error.is_none(), "the lifespan stops cleanly");
+  assert!(
+    lifespan.shutdown(tokio::time::Instant::now() + budget).await.error.is_none(),
+    "the lifespan stops cleanly"
+  );
 }

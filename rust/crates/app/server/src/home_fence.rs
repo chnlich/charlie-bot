@@ -66,7 +66,9 @@ impl Display for FenceError {
         write!(f, "{purpose} refused for home {}: {detail}", paths::display(home))
       }
       FenceError::PathRefusal(message) => f.write_str(message),
-      FenceError::Identity(error) => write!(f, "home writer fence identity record could not be written: {error}"),
+      FenceError::Identity(error) => {
+        write!(f, "home writer fence identity record could not be written: {error}")
+      }
     }
   }
 }
@@ -111,12 +113,18 @@ impl Drop for HomeWriterFence {
 ///
 /// The lock file is created if absent. The identity record is written after the lock is held; a failed
 /// write releases the lock before the error returns, so a half-acquired fence never stays behind.
-pub fn acquire_home_writer_fence(home: &Path, purpose: &str) -> Result<HomeWriterFence, FenceError> {
+pub fn acquire_home_writer_fence(
+  home: &Path,
+  purpose: &str,
+) -> Result<HomeWriterFence, FenceError> {
   checked_fence_paths(home)?;
   let lock_path = fence_lock_path(home);
   let state_dir = home.join(STATE_DIR_NAME);
   std::fs::create_dir_all(&state_dir).map_err(|error| {
-    FenceError::PathRefusal(format!("home writer fence lock is not usable at {}: {error}", paths::display(&lock_path)))
+    FenceError::PathRefusal(format!(
+      "home writer fence lock is not usable at {}: {error}",
+      paths::display(&lock_path)
+    ))
   })?;
   let file = OpenOptions::new()
     .read(true)
@@ -181,12 +189,16 @@ pub fn read_fence_holder(home: &Path) -> Option<FenceHolder> {
     return None;
   };
   let pid = match raw.get("pid")? {
-    Value::Number(number) => number.as_i64().or_else(|| number.as_f64().map(|float| float.trunc() as i64))?,
+    Value::Number(number) => {
+      number.as_i64().or_else(|| number.as_f64().map(|float| float.trunc() as i64))?
+    }
     Value::String(text) => text.trim().parse().ok()?,
     Value::Bool(flag) => i64::from(*flag),
     _ => return None,
   };
-  let text_field = |raw: &Map<String, Value>, key: &str| raw.get(key).map_or_else(String::new, text_repr::value_str);
+  let text_field = |raw: &Map<String, Value>, key: &str| {
+    raw.get(key).map_or_else(String::new, text_repr::value_str)
+  };
   Some(FenceHolder {
     pid,
     pid_start: raw.get(proc_identity::PID_START_FIELD).and_then(Value::as_str).map(str::to_string),
@@ -202,10 +214,16 @@ fn checked_fence_paths(home: &Path) -> Result<(), FenceError> {
   let state = home.join(STATE_DIR_NAME);
   let state_metadata = state.symlink_metadata();
   if state_metadata.as_ref().is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-    return Err(FenceError::PathRefusal(format!("home state directory is a symlink: {}", paths::display(&state))));
+    return Err(FenceError::PathRefusal(format!(
+      "home state directory is a symlink: {}",
+      paths::display(&state)
+    )));
   }
   if state.exists() && !state.is_dir() {
-    return Err(FenceError::PathRefusal(format!("home state path is not a directory: {}", paths::display(&state))));
+    return Err(FenceError::PathRefusal(format!(
+      "home state path is not a directory: {}",
+      paths::display(&state)
+    )));
   }
   if !paths::is_within(&paths::realpath(&state), &paths::realpath(home)) {
     return Err(FenceError::PathRefusal(format!(
@@ -215,7 +233,10 @@ fn checked_fence_paths(home: &Path) -> Result<(), FenceError> {
   }
   for path in [fence_lock_path(home), fence_identity_path(home)] {
     if path.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-      return Err(FenceError::PathRefusal(format!("home writer fence path is a symlink: {}", paths::display(&path))));
+      return Err(FenceError::PathRefusal(format!(
+        "home writer fence path is a symlink: {}",
+        paths::display(&path)
+      )));
     }
   }
   Ok(())
@@ -231,7 +252,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let mut first = acquire_home_writer_fence(home.path(), "server startup").unwrap();
     let record: Value =
-      serde_json::from_str(&std::fs::read_to_string(fence_identity_path(home.path())).unwrap()).unwrap();
+      serde_json::from_str(&std::fs::read_to_string(fence_identity_path(home.path())).unwrap())
+        .unwrap();
     assert_eq!(record["pid"], json!(std::process::id()));
     assert_eq!(record["purpose"], json!("server startup"));
     match acquire_home_writer_fence(home.path(), "test") {
@@ -258,7 +280,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), home.path().join(STATE_DIR_NAME)).unwrap();
-    let error = acquire_home_writer_fence(home.path(), "test").err().expect("a symlinked state dir refuses");
+    let error =
+      acquire_home_writer_fence(home.path(), "test").err().expect("a symlinked state dir refuses");
     assert!(error.to_string().starts_with("home state directory is a symlink: "), "{error}");
   }
 }

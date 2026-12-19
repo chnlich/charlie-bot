@@ -23,15 +23,26 @@ static COOKIE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Attribute names that attach to the preceding cookie.
-const RESERVED: &[&str] =
-  &["expires", "path", "comment", "domain", "max-age", "secure", "httponly", "version", "samesite", "partitioned"];
+const RESERVED: &[&str] = &[
+  "expires",
+  "path",
+  "comment",
+  "domain",
+  "max-age",
+  "secure",
+  "httponly",
+  "version",
+  "samesite",
+  "partitioned",
+];
 
 /// Reserved attributes that may appear without a value.
 const FLAGS: &[&str] = &["secure", "httponly", "partitioned"];
 
 /// The characters a cookie name may hold.
 fn is_legal_key(key: &str) -> bool {
-  !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~:".contains(&b))
+  !key.is_empty()
+    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~:".contains(&b))
 }
 
 /// A header the parser rejects as invalid.
@@ -110,9 +121,13 @@ fn unquote(value: &str) -> String {
     if inner[index] == '\\' && index + 1 < inner.len() {
       let octal: String = inner[index + 1..inner.len().min(index + 4)].iter().collect();
       let bytes = octal.as_bytes();
-      if bytes.len() == 3 && (b'0'..=b'3').contains(&bytes[0]) && bytes[1..].iter().all(|b| (b'0'..=b'7').contains(b)) {
+      if bytes.len() == 3
+        && (b'0'..=b'3').contains(&bytes[0])
+        && bytes[1..].iter().all(|b| (b'0'..=b'7').contains(b))
+      {
         out.push(
-          char::from_u32(u32::from_str_radix(&octal, 8).expect("checked octal digits")).expect("a byte is a char"),
+          char::from_u32(u32::from_str_radix(&octal, 8).expect("checked octal digits"))
+            .expect("a byte is a char"),
         );
         index += 4;
       } else {
@@ -135,10 +150,19 @@ mod tests {
 
   #[test]
   fn reads_the_cookie_among_others() {
-    assert_eq!(cookie_value("a=1; charliebot_access_key=k-1; b=2", NAME), Ok(Some("k-1".to_string())));
-    assert_eq!(cookie_value("charliebot_access_key=\"k\\0541\"", NAME), Ok(Some("k,1".to_string())));
+    assert_eq!(
+      cookie_value("a=1; charliebot_access_key=k-1; b=2", NAME),
+      Ok(Some("k-1".to_string()))
+    );
+    assert_eq!(
+      cookie_value("charliebot_access_key=\"k\\0541\"", NAME),
+      Ok(Some("k,1".to_string()))
+    );
     assert_eq!(cookie_value("a=1;b=2", NAME), Ok(None));
-    assert_eq!(cookie_value("charliebot_access_key=old; charliebot_access_key=new", NAME), Ok(Some("new".to_string())));
+    assert_eq!(
+      cookie_value("charliebot_access_key=old; charliebot_access_key=new", NAME),
+      Ok(Some("new".to_string()))
+    );
   }
 
   #[test]

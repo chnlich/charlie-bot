@@ -57,9 +57,9 @@ impl Cdp {
     self.commands.write_all(&bytes).expect("the DevTools call writes");
     let deadline = Instant::now() + PAGE_LOAD_TIMEOUT;
     loop {
-      let value = self
-        .read_until(deadline)
-        .unwrap_or_else(|| panic!("the DevTools call {method} got no answer within {PAGE_LOAD_TIMEOUT:?}"));
+      let value = self.read_until(deadline).unwrap_or_else(|| {
+        panic!("the DevTools call {method} got no answer within {PAGE_LOAD_TIMEOUT:?}")
+      });
       if value.get("id").and_then(Value::as_u64) == Some(id) {
         if let Some(error) = value.get("error") {
           panic!("the DevTools call {method} failed: {error}");
@@ -129,7 +129,13 @@ impl Browser {
       .arg("-c")
       .arg(PIPE_LAUNCHER)
       .arg(chrome)
-      .args(["--headless", "--disable-gpu", "--no-sandbox", "--no-first-run", "--remote-debugging-pipe"])
+      .args([
+        "--headless",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--no-first-run",
+        "--remote-debugging-pipe",
+      ])
       .arg(format!("--user-data-dir={}", profile.display()))
       .arg("about:blank")
       .stdin(Stdio::from(command_read))
@@ -144,21 +150,31 @@ impl Browser {
     let mut cdp = Cdp { commands: command_write, replies, next_id: 1, queued: VecDeque::new() };
     let target = cdp.call(None, "Target.createTarget", json!({"url": "about:blank"}));
     let target_id = target["targetId"].as_str().expect("the target has an id").to_owned();
-    let attached = cdp.call(None, "Target.attachToTarget", json!({"targetId": target_id, "flatten": true}));
-    let session = attached["sessionId"].as_str().expect("the attached target has a session").to_owned();
+    let attached =
+      cdp.call(None, "Target.attachToTarget", json!({"targetId": target_id, "flatten": true}));
+    let session =
+      attached["sessionId"].as_str().expect("the attached target has a session").to_owned();
     for method in ["Page.enable", "Runtime.enable", "Log.enable", "Network.enable"] {
       cdp.call(Some(&session), method, json!({}));
     }
     // The chat page loads its math renderer from this CDN on demand. Blocking it makes each load fail the same way,
     // whatever the network's speed, so the two loads of a page see the same scripts and the same errors.
-    cdp.call(Some(&session), "Network.setBlockedURLs", json!({"urls": ["https://cdn.jsdelivr.net/*"]}));
+    cdp.call(
+      Some(&session),
+      "Network.setBlockedURLs",
+      json!({"urls": ["https://cdn.jsdelivr.net/*"]}),
+    );
     cdp.call(
       Some(&session),
       "Emulation.setDeviceMetricsOverride",
       json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": touch}),
     );
     if touch {
-      cdp.call(Some(&session), "Emulation.setTouchEmulationEnabled", json!({"enabled": true, "maxTouchPoints": 5}));
+      cdp.call(
+        Some(&session),
+        "Emulation.setTouchEmulationEnabled",
+        json!({"enabled": true, "maxTouchPoints": 5}),
+      );
     }
     Self { child, cdp, session }
   }
@@ -187,9 +203,16 @@ impl Browser {
 
   /// The value of `expression` on the loaded page, by value. A page that throws fails the check with the thrown text.
   pub fn evaluate(&mut self, expression: &str) -> Value {
-    let evaluated =
-      self.cdp.call(Some(&self.session), "Runtime.evaluate", json!({"expression": expression, "returnByValue": true}));
-    assert!(evaluated.get("exceptionDetails").is_none(), "reading the page threw: {}", evaluated["exceptionDetails"]);
+    let evaluated = self.cdp.call(
+      Some(&self.session),
+      "Runtime.evaluate",
+      json!({"expression": expression, "returnByValue": true}),
+    );
+    assert!(
+      evaluated.get("exceptionDetails").is_none(),
+      "reading the page threw: {}",
+      evaluated["exceptionDetails"]
+    );
     evaluated["result"]["value"].clone()
   }
 
@@ -208,8 +231,11 @@ impl Browser {
     self.cdp.call(Some(&self.session), "Page.navigate", json!({"url": url}));
     let deadline = Instant::now() + PAGE_LOAD_TIMEOUT;
     loop {
-      if let Some(position) =
-        self.cdp.queued.iter().position(|value| is_event(value, "Page.loadEventFired", &self.session))
+      if let Some(position) = self
+        .cdp
+        .queued
+        .iter()
+        .position(|value| is_event(value, "Page.loadEventFired", &self.session))
       {
         self.cdp.queued.remove(position);
         return;

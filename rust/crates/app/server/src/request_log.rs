@@ -180,7 +180,10 @@ mod tests {
   fn app() -> axum::Router {
     axum::Router::new()
       .route("/probe", get(|| async { "ok" }))
-      .route("/fail", get(|| async { responses::internal_error("TemplateError", RENDER_FAILURE.to_string()) }))
+      .route(
+        "/fail",
+        get(|| async { responses::internal_error("TemplateError", RENDER_FAILURE.to_string()) }),
+      )
       .layer(axum::middleware::from_fn(layer))
       .layer(axum::middleware::from_fn(request_path::layer))
   }
@@ -191,7 +194,8 @@ mod tests {
       server: "127.0.0.1:18498".parse().expect("the server address"),
     }));
     if let Some(value) = forwarded_for {
-      builder = builder.header(&X_FORWARDED_FOR, HeaderValue::from_str(value).expect("the header value"));
+      builder =
+        builder.header(&X_FORWARDED_FOR, HeaderValue::from_str(value).expect("the header value"));
     }
     builder.body(Body::empty()).expect("build the request")
   }
@@ -202,7 +206,9 @@ mod tests {
     let _capture = install_events(Arc::new(Capture(Arc::clone(&events))));
     let app = app();
 
-    for forwarded in [Some("100.84.122.38"), Some("100.84.122.38, 10.1.2.3"), Some(" 100.84.122.38 "), None] {
+    for forwarded in
+      [Some("100.84.122.38"), Some("100.84.122.38, 10.1.2.3"), Some(" 100.84.122.38 "), None]
+    {
       let response = app.clone().oneshot(request(forwarded)).await.expect("the route answers");
       assert_eq!(response.status(), axum::http::StatusCode::OK, "{forwarded:?}");
       drop(response);

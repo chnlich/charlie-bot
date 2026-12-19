@@ -67,9 +67,13 @@ use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{config, event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
-use charliebot_services::lifespan::{CloseTimings, Lifespan, STOP_BUDGET, StartupOutcome, StepTiming};
+use charliebot_services::lifespan::{
+  CloseTimings, Lifespan, STOP_BUDGET, StartupOutcome, StepTiming,
+};
 use charliebot_services::pages::web_templates_directory;
-use charliebot_services::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
+use charliebot_services::service_names::{
+  DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK,
+};
 use charliebot_services::startup_timing::StartupClock;
 use charliebot_services::templating::Templating;
 use charliebot_services::{FeatureContext, RuntimeHooks, RuntimeServices, StartupStop};
@@ -125,7 +129,9 @@ fn stop_sequence(reason: StopReason) -> Vec<StopAction> {
       StopAction::RunLetGo,
       StopAction::ReturnStatus(0),
     ],
-    StopReason::Signal(signal) => unreachable!("the stop handler only receives SIGTERM or SIGINT, got {signal}"),
+    StopReason::Signal(signal) => {
+      unreachable!("the stop handler only receives SIGTERM or SIGINT, got {signal}")
+    }
     StopReason::BindFailure => vec![
       StopAction::Shutdown,
       StopAction::ReleaseWriterFence,
@@ -142,7 +148,10 @@ fn main() -> ExitCode {
   if let Some(code) = charliebot_wiring::helper_entry::run(&args) {
     return ExitCode::from(code);
   }
-  if args.first().is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG) {
+  if args
+    .first()
+    .is_some_and(|arg| arg == charliebot_agents::transport::final_stdout::SUPERVISOR_ARG)
+  {
     return match charliebot_agents::transport::final_stdout::supervise(&args[1..]) {
       Ok(()) => ExitCode::SUCCESS,
       Err(error) => {
@@ -299,21 +308,22 @@ async fn run(
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, None, signal_receiver).await;
   }
-  let mut writer_fence = match home_fence::acquire_home_writer_fence(&cfg.charliebot_home, "server startup") {
-    Ok(writer_fence) => writer_fence,
-    Err(error @ FenceError::Active { .. }) => {
-      tracing::error!(
-        home = %paths::display(&cfg.charliebot_home),
-        error = %error,
-        "server_startup_refused_home_writer_fence"
-      );
-      return ExitCode::from(EXIT_STARTUP);
-    }
-    Err(error) => {
-      tracing::error!(error = %error, "home_writer_fence_failed");
-      return ExitCode::from(EXIT_STARTUP);
-    }
-  };
+  let mut writer_fence =
+    match home_fence::acquire_home_writer_fence(&cfg.charliebot_home, "server startup") {
+      Ok(writer_fence) => writer_fence,
+      Err(error @ FenceError::Active { .. }) => {
+        tracing::error!(
+          home = %paths::display(&cfg.charliebot_home),
+          error = %error,
+          "server_startup_refused_home_writer_fence"
+        );
+        return ExitCode::from(EXIT_STARTUP);
+      }
+      Err(error) => {
+        tracing::error!(error = %error, "home_writer_fence_failed");
+        return ExitCode::from(EXIT_STARTUP);
+      }
+    };
   clock.segment("writer_fence");
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
@@ -332,7 +342,8 @@ async fn run(
   clock.segment("home_init");
   match charliebot_wiring::seed_default_cron_tasks(&cfg, &repo_root) {
     Ok(seeded) => {
-      let created_seeds = seeded.iter().filter(|item| item.status == charliebot_core::home_init::SEED_CREATED);
+      let created_seeds =
+        seeded.iter().filter(|item| item.status == charliebot_core::home_init::SEED_CREATED);
       for item in created_seeds {
         tracing::info!(task = %item.name, "cron_default_task_seeded");
       }
@@ -365,10 +376,18 @@ async fn run(
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
   }
   tracing::info!(path = %paths::display(&cfg.charliebot_home), "charliebot_home_ready");
-  let templating =
-    Arc::new(Templating::new(repo_root.path(), &web_root, registry.page_packages(), Some(inline_js::row)));
-  let services =
-    RuntimeServices::new(Arc::new(repo_root.clone()), templating, Arc::new(agent_base), startup_stop.clone());
+  let templating = Arc::new(Templating::new(
+    repo_root.path(),
+    &web_root,
+    registry.page_packages(),
+    Some(inline_js::row),
+  ));
+  let services = RuntimeServices::new(
+    Arc::new(repo_root.clone()),
+    templating,
+    Arc::new(agent_base),
+    startup_stop.clone(),
+  );
   let features = Arc::new(FeatureContext::new(
     state_parts.config,
     state_parts.credentials,
@@ -421,17 +440,30 @@ async fn run(
   // The listener is bound, or the one handed over on stdin is taken, before `server_ready` is
   // logged, so the line means the server's port answers. A failed bind logs `bind_failed` and stops
   // without `server_ready`.
-  let listener = match listener::listen(&cfg.server.host, cfg.server.port, use_inherited_listener).await {
-    Ok(listener) => listener,
-    Err(message) => {
-      tracing::error!(error = %message, "bind_failed");
-      let deadline = tokio::time::Instant::now() + STOP_BUDGET;
-      return finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), deadline, StopReason::BindFailure).await;
-    }
-  };
+  let listener =
+    match listener::listen(&cfg.server.host, cfg.server.port, use_inherited_listener).await {
+      Ok(listener) => listener,
+      Err(message) => {
+        tracing::error!(error = %message, "bind_failed");
+        let deadline = tokio::time::Instant::now() + STOP_BUDGET;
+        return finish_stop(
+          &mut lifespan,
+          &mut writer_fence,
+          Instant::now(),
+          deadline,
+          StopReason::BindFailure,
+        )
+        .await;
+      }
+    };
   // The socket handshake reports its uptime from this instant, so a watched restart's return point
   // is the readiness.
-  state.features.services.ready_at.set(Instant::now()).expect("the ready clock is set once, at readiness");
+  state
+    .features
+    .services
+    .ready_at
+    .set(Instant::now())
+    .expect("the ready clock is set once, at readiness");
   // Work that waits for the port (the trigger walk, the deferred launches of the boot pass) starts
   // after this line.
   state.features.services.open_port();
@@ -455,7 +487,8 @@ async fn run(
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
   runtime_lag_probe::start(runtime_lag_probe_log);
 
-  let service = ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
+  let service =
+    ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
   let mut server = tokio::spawn(async move {
     axum::serve(listener, service)
@@ -470,8 +503,14 @@ async fn run(
   let _ = stop_sender.send(());
   lifespan.close_sockets(request.deadline).await;
   stop_budget::drain_http(&mut server, request.deadline).await;
-  finish_stop(&mut lifespan, &mut writer_fence, Instant::now(), request.deadline, StopReason::Signal(request.signal))
-    .await
+  finish_stop(
+    &mut lifespan,
+    &mut writer_fence,
+    Instant::now(),
+    request.deadline,
+    StopReason::Signal(request.signal),
+  )
+  .await
 }
 
 async fn finish_stop(
@@ -487,7 +526,11 @@ async fn finish_stop(
       StopAction::Shutdown => closes = Some(stop_lifespan(lifespan, deadline).await),
       StopAction::ReleaseWriterFence => writer_fence.release(),
       StopAction::LogShutdown => {
-        log_shutdown(shutdown_started, closes.take().expect("shutdown runs before its log line"), false);
+        log_shutdown(
+          shutdown_started,
+          closes.take().expect("shutdown runs before its log line"),
+          false,
+        );
       }
       StopAction::RunLetGo => {
         if let Err(error) = lifespan.run_let_go_steps().await {
@@ -525,7 +568,11 @@ async fn finish_boot_stop(
         }
       }
       StopAction::LogShutdown => {
-        log_shutdown(shutdown_started, closes.take().expect("shutdown runs before its log line"), true);
+        log_shutdown(
+          shutdown_started,
+          closes.take().expect("shutdown runs before its log line"),
+          true,
+        );
       }
       StopAction::RunLetGo => {
         if let Some(lifespan) = lifespan.as_deref_mut()
@@ -551,7 +598,8 @@ async fn stop_lifespan(lifespan: &mut Lifespan, deadline: tokio::time::Instant) 
 }
 
 /// The services whose shutdown time the `charliebot_shutdown` line reports.
-const REPORTED_STEPS: [&str; 7] = [DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK];
+const REPORTED_STEPS: [&str; 7] =
+  [DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK];
 
 /// The `charliebot_shutdown` line: the total shutdown time, the reported services' shutdown times
 /// and the shared-client timings. A reported service with no record has no `_ms` field and is named
@@ -562,8 +610,10 @@ const REPORTED_STEPS: [&str; 7] = [DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_
 /// when the last clone drops. A service's time covers only its `stop` call; a task that `stop` does
 /// not await runs until the process exits.
 fn log_shutdown(shutdown_started: Instant, closes: CloseTimings, during_boot: bool) {
-  let missing: Vec<&str> =
-    REPORTED_STEPS.into_iter().filter(|name| step_ms(&closes.step_closes, name).is_none()).collect();
+  let missing: Vec<&str> = REPORTED_STEPS
+    .into_iter()
+    .filter(|name| step_ms(&closes.step_closes, name).is_none())
+    .collect();
   let missing_steps = (!missing.is_empty()).then(|| missing.join(","));
   tracing::info!(
     boot = during_boot.then_some(true),
@@ -590,7 +640,8 @@ fn step_ms(step_closes: &[StepTiming], name: &str) -> Option<u64> {
 /// The signal exit: restore the default disposition and raise the stop signal again.
 fn exit_by_signal(received: Signal) -> ExitCode {
   // SAFETY: SIG_DFL installs no handler code, so no handler can run concurrently with the change.
-  unsafe { nix::sys::signal::signal(received, SigHandler::SigDfl) }.expect("restoring a default disposition succeeds");
+  unsafe { nix::sys::signal::signal(received, SigHandler::SigDfl) }
+    .expect("restoring a default disposition succeeds");
   nix::sys::signal::raise(received).expect("raising a signal at this process succeeds");
   unreachable!("the default {received} disposition terminates the process")
 }
@@ -607,7 +658,8 @@ struct StateParts {
 /// the server, so after a release switch the entry still resolves to the release that serves. Any
 /// error names the input it concerns.
 fn replace_environment() -> Result<(RepoRoot, PathBuf, AgentBaseEnvironment), String> {
-  let repo_root = RepoRoot::new(std::env::var_os(REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
+  let repo_root =
+    RepoRoot::new(std::env::var_os(REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
   let server_bin_dir = launch_bin_dir()?;
   let mut agent_base = agent_environment::agent_base_environment(
     &server_bin_dir,
@@ -626,9 +678,11 @@ fn replace_environment() -> Result<(RepoRoot, PathBuf, AgentBaseEnvironment), St
 /// run the server reattaches after a switch would keep calling the old release's CLI. `argv[0]`
 /// keeps the launch path, so the entry follows the `current` link across switches.
 fn launch_bin_dir() -> Result<PathBuf, String> {
-  let argv0 =
-    std::env::args_os().next().ok_or("cannot determine the server launch path: the process has no argv[0]")?;
-  let cwd = std::env::current_dir().map_err(|error| format!("cannot read the current directory: {error}"))?;
+  let argv0 = std::env::args_os()
+    .next()
+    .ok_or("cannot determine the server launch path: the process has no argv[0]")?;
+  let cwd = std::env::current_dir()
+    .map_err(|error| format!("cannot read the current directory: {error}"))?;
   launch_bin_dir_from(&argv0, &cwd)
 }
 
@@ -657,7 +711,11 @@ fn launch_bin_dir_from(argv0: &OsStr, cwd: &Path) -> Result<PathBuf, String> {
 
 /// The home's loaded files, checked against the checkout and the web root; any error names the
 /// input it concerns.
-fn load_inputs(registry: &Arc<RuntimeHooks>, repo_root: &RepoRoot, web_root: &Path) -> Result<StateParts, String> {
+fn load_inputs(
+  registry: &Arc<RuntimeHooks>,
+  repo_root: &RepoRoot,
+  web_root: &Path,
+) -> Result<StateParts, String> {
   if !web_templates_directory(web_root).is_dir() {
     return Err(format!(
       "the served web root {} holds no web/templates directory; a release directory holds its web tree beside the \
@@ -690,7 +748,10 @@ struct StopSignal {
 
 impl StopSignal {
   fn install() -> std::io::Result<StopSignal> {
-    Ok(StopSignal { terminate: signal(SignalKind::terminate())?, interrupt: signal(SignalKind::interrupt())? })
+    Ok(StopSignal {
+      terminate: signal(SignalKind::terminate())?,
+      interrupt: signal(SignalKind::interrupt())?,
+    })
   }
 
   /// The first stop signal to arrive.
@@ -753,10 +814,15 @@ mod tests {
   #[test]
   fn shutdown_line_has_fields_and_each_close_is_numeric() {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let _capture = charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
-    let step_closes = REPORTED_STEPS.map(|name| StepTiming { name, elapsed: Duration::ZERO }).into();
-    let closes =
-      CloseTimings { step_closes, http_client: Duration::from_millis(3), ws_close: Duration::from_millis(5) };
+    let _capture =
+      charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
+    let step_closes =
+      REPORTED_STEPS.map(|name| StepTiming { name, elapsed: Duration::ZERO }).into();
+    let closes = CloseTimings {
+      step_closes,
+      http_client: Duration::from_millis(3),
+      ws_close: Duration::from_millis(5),
+    };
     log_shutdown(Instant::now(), closes, false);
 
     let events = events.lock().unwrap();
@@ -805,14 +871,18 @@ mod tests {
   #[test]
   fn shutdown_line_omits_a_reported_step_with_no_record_and_names_it() {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let _capture = charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
+    let _capture =
+      charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
     let step_closes = REPORTED_STEPS
       .into_iter()
       .filter(|name| *name != DISCORD)
       .map(|name| StepTiming { name, elapsed: Duration::from_millis(4) })
       .collect();
-    let closes =
-      CloseTimings { step_closes, http_client: Duration::from_millis(3), ws_close: Duration::from_millis(5) };
+    let closes = CloseTimings {
+      step_closes,
+      http_client: Duration::from_millis(3),
+      ws_close: Duration::from_millis(5),
+    };
     log_shutdown(Instant::now(), closes, false);
 
     let events = events.lock().unwrap();
@@ -821,7 +891,8 @@ mod tests {
       fields.iter().all(|(name, _)| name != "discord_ms"),
       "a step with no record must not show a zero field: {fields:?}"
     );
-    let missing = fields.iter().find(|(name, _)| name == "missing_steps").map(|(_, value)| value.as_str());
+    let missing =
+      fields.iter().find(|(name, _)| name == "missing_steps").map(|(_, value)| value.as_str());
     assert_eq!(missing, Some("discord"), "the line names the step with no record: {fields:?}");
     assert_eq!(fields.iter().find(|(name, _)| name == "slack_ms").unwrap().1, "4");
   }
@@ -916,18 +987,26 @@ mod tests {
     fs::create_dir_all(&cwd).unwrap();
 
     let launch_dir =
-      launch_bin_dir_from(OsStr::new(current.join("charliebot-server").to_str().unwrap()), &cwd).unwrap();
+      launch_bin_dir_from(OsStr::new(current.join("charliebot-server").to_str().unwrap()), &cwd)
+        .unwrap();
     assert_eq!(launch_dir, current);
 
     let inherited = Env::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
-    let rewritten =
-      charliebot_agents::agent_environment::agent_environment(&inherited, &launch_dir, &gh_wrapper_dir, &ssh_guard_dir)
-        .unwrap();
+    let rewritten = charliebot_agents::agent_environment::agent_environment(
+      &inherited,
+      &launch_dir,
+      &gh_wrapper_dir,
+      &ssh_guard_dir,
+    )
+    .unwrap();
     let entries: Vec<_> = std::env::split_paths(OsStr::new(&rewritten.values["PATH"])).collect();
     assert_eq!(entries[0], gh_wrapper_dir);
     assert_eq!(entries[1], ssh_guard_dir);
     assert_eq!(entries[2], current);
-    assert!(!entries.contains(&release), "the resolved release directory must not reach agent PATH");
+    assert!(
+      !entries.contains(&release),
+      "the resolved release directory must not reach agent PATH"
+    );
   }
 
   /// A relative launch path with a directory part joins the current directory, and the link
@@ -940,7 +1019,9 @@ mod tests {
     fs::create_dir_all(&cwd).unwrap();
 
     let from_cwd = launch_bin_dir_from(
-      OsStr::new(current.strip_prefix(root.path()).unwrap().join("charliebot-server").to_str().unwrap()),
+      OsStr::new(
+        current.strip_prefix(root.path()).unwrap().join("charliebot-server").to_str().unwrap(),
+      ),
       &cwd,
     )
     .unwrap();
@@ -988,29 +1069,39 @@ mod tests {
     }
   }
 
-  fn slow_stop_package(registry: &mut charliebot_services::RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  fn slow_stop_package(
+    registry: &mut charliebot_services::RuntimeHooks,
+  ) -> Result<(), charliebot_services::HookError> {
     registry.service(Arc::new(SlowStop))
   }
 
   /// The feature context over the synthetic home `home`, assembled as `run` assembles it.
-  fn features_over(home: &Path, registry: Arc<charliebot_services::RuntimeHooks>) -> Arc<FeatureContext> {
+  fn features_over(
+    home: &Path,
+    registry: Arc<charliebot_services::RuntimeHooks>,
+  ) -> Arc<FeatureContext> {
     charliebot_services::test_home::features_over(home, registry)
   }
 
   #[tokio::test]
   async fn boot_stop_shutdown_line_covers_a_slow_service_stop() {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let _capture = charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
+    let _capture =
+      charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
     let home = tempfile::tempdir().expect("the synthetic home is created");
     std::fs::write(home.path().join("config.yaml"), "").expect("the synthetic config is written");
     let mut registry = charliebot_services::RuntimeHooks::new();
-    registry.install_package("features.slow_stop", slow_stop_package).expect("the test service registers");
+    registry
+      .install_package("features.slow_stop", slow_stop_package)
+      .expect("the test service registers");
     let features = features_over(home.path(), Arc::new(registry));
-    let mut lifespan =
-      match Lifespan::start(features, &mut StartupClock::new(Instant::now())).await.expect("the lifespan starts") {
-        StartupOutcome::Ready(lifespan) => lifespan,
-        StartupOutcome::Stopped(_) => panic!("startup stopped without a stop signal"),
-      };
+    let mut lifespan = match Lifespan::start(features, &mut StartupClock::new(Instant::now()))
+      .await
+      .expect("the lifespan starts")
+    {
+      StartupOutcome::Ready(lifespan) => lifespan,
+      StartupOutcome::Stopped(_) => panic!("startup stopped without a stop signal"),
+    };
 
     let (sender, receiver) = tokio::sync::oneshot::channel();
     sender.send(StopRequest::arrived(Signal::SIGINT)).expect("the boot stop receives the signal");
@@ -1019,13 +1110,19 @@ mod tests {
     let events = events.lock().unwrap();
     let shutdown = events
       .iter()
-      .find(|event| event.iter().any(|(name, value)| name == "message" && value == "charliebot_shutdown"))
+      .find(|event| {
+        event.iter().any(|(name, value)| name == "message" && value == "charliebot_shutdown")
+      })
       .expect("the boot stop logs its shutdown line");
     let shutdown_ms = shutdown
       .iter()
       .find_map(|(name, value)| (name == "shutdown_ms").then_some(value))
       .expect("the shutdown line has a shutdown_ms field");
-    let shutdown_ms: u64 = shutdown_ms.parse().expect("shutdown_ms is a whole number of milliseconds");
-    assert!(shutdown_ms >= SLOW_STOP_MS, "shutdown_ms {shutdown_ms} does not cover the {SLOW_STOP_MS} ms stop");
+    let shutdown_ms: u64 =
+      shutdown_ms.parse().expect("shutdown_ms is a whole number of milliseconds");
+    assert!(
+      shutdown_ms >= SLOW_STOP_MS,
+      "shutdown_ms {shutdown_ms} does not cover the {SLOW_STOP_MS} ms stop"
+    );
   }
 }

@@ -48,7 +48,8 @@ fn a_foreground_page_read_is_the_round_the_next_share_counts() {
   write_session(&home, WORKER, "worker");
   write_session(&home, MANAGER, "manager");
   let page = home.join("sessions").join(WORKER).join("artifacts").join(PAGE_NAME);
-  fs::create_dir_all(page.parent().expect("the page has a directory")).expect("the artifacts directory is created");
+  fs::create_dir_all(page.parent().expect("the page has a directory"))
+    .expect("the artifacts directory is created");
   fs::copy(repo_root.join("prompts/sitrep_template.html"), &page).expect("the page is written");
   let page = fs::canonicalize(&page).expect("the page resolves");
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
@@ -82,14 +83,20 @@ fn a_foreground_page_read_is_the_round_the_next_share_counts() {
   assert_check_passed(&check);
   assert_eq!(page_reads(&home).len(), 2, "each foreground check records one read");
   let (status, body) = share(server.port(), &page);
-  assert!(!body.to_string().contains("may not be delivered yet"), "the page still holds the share: {status} {body}");
+  assert!(
+    !body.to_string().contains("may not be delivered yet"),
+    "the page still holds the share: {status} {body}"
+  );
 }
 
 fn write_session(home: &Path, id: &str, profile: &str) {
   let dir = home.join("sessions").join(id);
   fs::create_dir_all(dir.join("data")).expect("the session directory is created");
-  fs::write(dir.join(METADATA_FILE_NAME), json!({"id": id, "name": id, "profile": profile}).to_string())
-    .expect("the session metadata is written");
+  fs::write(
+    dir.join(METADATA_FILE_NAME),
+    json!({"id": id, "name": id, "profile": profile}).to_string(),
+  )
+  .expect("the session metadata is written");
   fs::write(dir.join("data/chat_events.jsonl"), "").expect("the session event log is created");
 }
 
@@ -107,13 +114,24 @@ fn write_fake_codex(bin: &Path) {
     "(8) none",
   ]
   .join("\n");
-  let event = json!({"type": "item.completed", "item": {"type": "agent_message", "text": answer}}).to_string();
+  let event = json!({"type": "item.completed", "item": {"type": "agent_message", "text": answer}})
+    .to_string();
   let codex = bin.join("codex");
-  charliebot_shell_harness::write_executable(&codex, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{event}'\n"));
+  charliebot_shell_harness::write_executable(
+    &codex,
+    format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{event}'\n"),
+  );
 }
 
 /// The foreground check of `page` in the worker's session, through the built CLI.
-fn run_check(cli: &Path, root: &Path, home: &Path, bin: &Path, repo_root: &Path, page: &Path) -> Output {
+fn run_check(
+  cli: &Path,
+  root: &Path,
+  home: &Path,
+  bin: &Path,
+  repo_root: &Path,
+  page: &Path,
+) -> Output {
   Command::new(cli)
     .args(["artifact", "check"])
     .arg(page)
@@ -153,13 +171,17 @@ fn page_reads(home: &Path) -> Vec<Value> {
 /// The share of `page`: the manager's reply that links it. The reply route runs the page gate before it reads or records
 /// the reply.
 fn share(port: u16, page: &Path) -> (u16, Value) {
-  let text = format!("The plan is at [the plan](http://127.0.0.1:{port}/absolute_filepath{})", page.display());
+  let text = format!(
+    "The plan is at [the plan](http://127.0.0.1:{port}/absolute_filepath{})",
+    page.display()
+  );
   post_json(port, REPLY, &json!({"session_id": MANAGER, "text": text}))
 }
 
 fn post_json(port: u16, path: &str, body: &Value) -> (u16, Value) {
   let payload = body.to_string();
-  let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
+  let mut stream =
+    TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
   stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
   write!(
     stream,
@@ -170,6 +192,14 @@ fn post_json(port: u16, path: &str, body: &Value) -> (u16, Value) {
   let mut response = String::new();
   stream.read_to_string(&mut response).expect("the response is read");
   let (head, text) = response.split_once("\r\n\r\n").expect("the response has a head");
-  let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).expect("the status line names a code");
-  (status, serde_json::from_str(text).unwrap_or_else(|error| panic!("the body is not JSON ({error}): {text}")))
+  let status = head
+    .split_whitespace()
+    .nth(1)
+    .and_then(|code| code.parse().ok())
+    .expect("the status line names a code");
+  (
+    status,
+    serde_json::from_str(text)
+      .unwrap_or_else(|error| panic!("the body is not JSON ({error}): {text}")),
+  )
 }

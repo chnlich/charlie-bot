@@ -75,8 +75,11 @@ async fn fixture() -> Fixture {
 /// The hash-count test needs neither the static mount nor a dozen sessions, so it builds the cheaper fixture.
 async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
   let home = tempfile::tempdir().expect("a temporary home");
-  std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("the credentials file");
+  std::fs::write(
+    home.path().join("credentials.yaml"),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("the credentials file");
   std::fs::write(
     home.path().join("config.yaml"),
     "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
@@ -85,7 +88,8 @@ async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
   // The `/static` mount the server's startup gives the web app's static tree (`main.rs`); `composed_app` alone has none,
   // so a `/static` path would answer 404 there.
   let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let static_mounts = if static_mount { StaticMount::app_mounts(&repo_root, &[]) } else { Vec::new() };
+  let static_mounts =
+    if static_mount { StaticMount::app_mounts(&repo_root, &[]) } else { Vec::new() };
   let (app, features) = composed_app_with_mounts(home.path(), static_mounts);
   let mut ids = Vec::new();
   for index in 0..sessions {
@@ -111,9 +115,12 @@ async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
   }
   let session = ids.swap_remove(0);
   let events = features.store.chat_events_path(&session);
-  std::fs::create_dir_all(events.parent().expect("the session directory")).expect("the session directory");
+  std::fs::create_dir_all(events.parent().expect("the session directory"))
+    .expect("the session directory");
   let lines: String = (0..EVENT_LINES)
-    .map(|index| format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60)))
+    .map(|index| {
+      format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60))
+    })
     .collect();
   std::fs::write(&events, lines).expect("the events file");
   let notes = home.path().join("notes.txt");
@@ -148,7 +155,10 @@ async fn answer(app: &App, path: &str, accept: &str) -> Answer {
     .headers()
     .get(header::CONTENT_ENCODING)
     .map(|value| value.to_str().expect("a coding is visible ASCII").to_string());
-  let failure = response.extensions().get::<Failure>().map(|failure| format!("{}: {}", failure.kind, failure.detail));
+  let failure = response
+    .extensions()
+    .get::<Failure>()
+    .map(|failure| format!("{}: {}", failure.kind, failure.detail));
   let body = response.into_body().collect().await.expect("the body reads").to_bytes().to_vec();
   Answer { status, coding, body, failure }
 }
@@ -187,7 +197,10 @@ fn matches(answer: &Answer, expected: Wire) -> bool {
 /// Sends each row's route with both client headers, prints one row per answer, and returns the answers that differ from
 /// the wire their row names.
 async fn check_rows(app: &App, rows: &[(&str, String, Wire, Wire)]) -> Vec<String> {
-  println!("{:<18} {:<26} {:<16} {:<12} result", "route class", "Accept-Encoding", "Content-Encoding", "expected");
+  println!(
+    "{:<18} {:<26} {:<16} {:<12} result",
+    "route class", "Accept-Encoding", "Content-Encoding", "expected"
+  );
   let mut mismatches = Vec::new();
   for (class, path, zstd_only, full_list) in rows {
     for (accept, expected) in [(ZSTD_ONLY, *zstd_only), (FULL_LIST, *full_list)] {
@@ -205,10 +218,15 @@ async fn check_rows(app: &App, rows: &[(&str, String, Wire, Wire)]) -> Vec<Strin
       println!("{class:<18} {accept:<26} {shown:<16} {:<12} {result}", expected.label());
       if !ok {
         let levels = match answer.coding.as_deref() {
-          Some("zstd") => format!("zstd levels that reproduce the body: {:?}", reproducing_levels(&answer.body)),
+          Some("zstd") => {
+            format!("zstd levels that reproduce the body: {:?}", reproducing_levels(&answer.body))
+          }
           _ => "no zstd levels".to_string(),
         };
-        mismatches.push(format!("{class} for {accept}: coding {shown}, {levels}, expected {}", expected.label()));
+        mismatches.push(format!(
+          "{class} for {accept}: coding {shown}, {levels}, expected {}",
+          expected.label()
+        ));
       }
     }
   }
@@ -224,9 +242,24 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
   let fixture = fixture().await;
   let session = &fixture.session;
   let rows = [
-    ("tree", "/api/sessions/tree".to_string(), Wire::Zstd(9), Wire::Brotli(brotli_form::MEMO_QUALITY)),
-    ("search", "/api/sessions/search?q=needle".to_string(), Wire::Zstd(9), Wire::Brotli(brotli_form::MEMO_QUALITY)),
-    ("bootstrap", format!("/api/sessions/{session}/bootstrap"), Wire::Zstd(6), Wire::Brotli(brotli_form::FAST_QUALITY)),
+    (
+      "tree",
+      "/api/sessions/tree".to_string(),
+      Wire::Zstd(9),
+      Wire::Brotli(brotli_form::MEMO_QUALITY),
+    ),
+    (
+      "search",
+      "/api/sessions/search?q=needle".to_string(),
+      Wire::Zstd(9),
+      Wire::Brotli(brotli_form::MEMO_QUALITY),
+    ),
+    (
+      "bootstrap",
+      format!("/api/sessions/{session}/bootstrap"),
+      Wire::Zstd(6),
+      Wire::Brotli(brotli_form::FAST_QUALITY),
+    ),
     (
       "history",
       "/api/concurrency/history?range=7d".to_string(),
@@ -267,8 +300,12 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
 #[ignore = "integration"]
 async fn the_chat_page_answers_its_table_coding_through_the_composed_app() {
   let fixture = fixture().await;
-  let rows =
-    [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Brotli(brotli_form::MEMO_QUALITY))];
+  let rows = [(
+    "chat page",
+    format!("/?session={}", fixture.session),
+    Wire::Zstd(9),
+    Wire::Brotli(brotli_form::MEMO_QUALITY),
+  )];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }
@@ -281,14 +318,16 @@ async fn answer_with_headers(
   accept: Option<&str>,
   if_none_match: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-  let mut request = Request::builder().uri(path).header(header::AUTHORIZATION, format!("Bearer {ACCESS_KEY}"));
+  let mut request =
+    Request::builder().uri(path).header(header::AUTHORIZATION, format!("Bearer {ACCESS_KEY}"));
   if let Some(accept) = accept {
     request = request.header(header::ACCEPT_ENCODING, accept);
   }
   if let Some(tag) = if_none_match {
     request = request.header(header::IF_NONE_MATCH, tag);
   }
-  let response = app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
+  let response =
+    app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
   let response = response.expect("the route answers");
   let status = response.status();
   let headers = response.headers().clone();
@@ -299,7 +338,8 @@ async fn answer_with_headers(
 /// The ETag a `coding` form of the answer named `identity_tag` takes: the identity tag with the coding's name before
 /// its closing quote (RFC 9110 section 8.8.3).
 fn coded_tag_of(identity_tag: &str, coding: &str) -> String {
-  let unquoted = identity_tag.strip_suffix('"').expect("an identity tag ends with its closing quote");
+  let unquoted =
+    identity_tag.strip_suffix('"').expect("an identity tag ends with its closing quote");
   format!("{unquoted}-{coding}\"")
 }
 
@@ -328,7 +368,9 @@ async fn assert_gzip_answer_names_identity_tag(app: &App, class: &str, path: &st
     assert_eq!(status, StatusCode::OK, "{class} answers its gzip form");
     assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{class} names its coding");
     let mut decoded = Vec::new();
-    flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut decoded).expect("the gzip form inflates");
+    flate2::read::GzDecoder::new(&body[..])
+      .read_to_end(&mut decoded)
+      .expect("the gzip form inflates");
     if decoded != identity {
       continue;
     }
@@ -345,7 +387,8 @@ async fn assert_gzip_answer_names_identity_tag(app: &App, class: &str, path: &st
 #[tokio::test]
 async fn the_search_gzip_answer_names_the_identity_tag_with_gzip() {
   let fixture = fixture().await;
-  assert_gzip_answer_names_identity_tag(&fixture.app, "search", "/api/sessions/search?q=needle").await;
+  assert_gzip_answer_names_identity_tag(&fixture.app, "search", "/api/sessions/search?q=needle")
+    .await;
 }
 
 // A 12-session fixture takes over 0.1 s alone on a loaded runner, near the unit gate's 0.15 s
@@ -354,7 +397,12 @@ async fn the_search_gzip_answer_names_the_identity_tag_with_gzip() {
 #[ignore = "integration"]
 async fn the_compact_listing_gzip_answer_names_the_identity_tag_with_gzip() {
   let fixture = fixture().await;
-  assert_gzip_answer_names_identity_tag(&fixture.app, "compact listing", "/api/sessions/?compact=1").await;
+  assert_gzip_answer_names_identity_tag(
+    &fixture.app,
+    "compact listing",
+    "/api/sessions/?compact=1",
+  )
+  .await;
 }
 
 #[tokio::test]
@@ -381,12 +429,14 @@ async fn a_request_naming_the_gzip_tag_gets_304_with_no_body() {
   let (_, gzip_headers, _) = answer_with_headers(&fixture.app, &path, Some("gzip"), None).await;
   let coded_tag = tag_text(&gzip_headers, "full events file");
 
-  let (status, headers, body) = answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&coded_tag)).await;
+  let (status, headers, body) =
+    answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&coded_tag)).await;
   assert_eq!(status, StatusCode::NOT_MODIFIED, "the coded tag answers 304");
   assert!(body.is_empty(), "a 304 carries no body");
   assert_eq!(tag_text(&headers, "full events file"), coded_tag);
 
-  let (status, _, body) = answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&identity_tag)).await;
+  let (status, _, body) =
+    answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&identity_tag)).await;
   assert_eq!(status, StatusCode::OK, "the identity tag does not name the gzip form");
   assert!(!body.is_empty());
 }
@@ -456,5 +506,9 @@ async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_me
       over.push(format!("{class} ({path}) took {calls} hash calls on a repeat request"));
     }
   }
-  assert!(over.is_empty(), "a repeat request hashed where the base served from its memo:\n{}", over.join("\n"));
+  assert!(
+    over.is_empty(),
+    "a repeat request hashed where the base served from its memo:\n{}",
+    over.join("\n")
+  );
 }

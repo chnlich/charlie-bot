@@ -54,7 +54,11 @@ mod tests {
       .events()
       .iter()
       .filter_map(|event| event.get("late_ms"))
-      .map(|value| value.parse::<u64>().unwrap_or_else(|error| panic!("late_ms is numeric, got {value}: {error}")))
+      .map(|value| {
+        value
+          .parse::<u64>()
+          .unwrap_or_else(|error| panic!("late_ms is numeric, got {value}: {error}"))
+      })
       .collect()
   }
 

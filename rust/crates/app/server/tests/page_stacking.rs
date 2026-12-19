@@ -30,11 +30,13 @@ const RECORDINGS: usize = 49;
 /// The Fold 8 Ultra's inner-screen sizes, as dev/window-sizes.json names them.
 const FOLD_SIZES: [(u32, u32); 2] = [(859, 826), (954, 730)];
 /// The pages whose tables stack at these widths, with their paths.
-const PAGES: [(&str, &str); 2] = [("token-usage", "/token-usage"), ("voice-recordings", "/voice-recordings")];
+const PAGES: [(&str, &str); 2] =
+  [("token-usage", "/token-usage"), ("voice-recordings", "/voice-recordings")];
 /// The title of each session that holds voice recordings. The recordings page shows a session's name on one unwrapped
 /// line, which sets the minimum width of the table's first column, and a live session's title runs longer than the
 /// generator's names.
-const RECORDING_TITLE: &str = "Voice input on the Fold 8 Ultra: recordings, transcripts and playback check";
+const RECORDING_TITLE: &str =
+  "Voice input on the Fold 8 Ultra: recordings, transcripts and playback check";
 
 /// The page's sideways scroll, its window's width, its table rows and audio players, the number of its tables that still
 /// show their header (a stacked table hides it), and each visible link, button and audio player that lies past the
@@ -95,20 +97,23 @@ fn add_recordings_to_reach(sessions: &Path, count: usize) {
   assert!(!parts.is_empty(), "the mock home seeds no recordings to copy");
   for (copy, source) in (parts.len()..count).zip(parts.iter().cycle()) {
     let dir = source.parent().expect("a recording's parts have a directory");
-    let stem = source.file_stem().and_then(|stem| stem.to_str()).expect("a recording's stem is UTF-8");
+    let stem =
+      source.file_stem().and_then(|stem| stem.to_str()).expect("a recording's stem is UTF-8");
     let stamp = stem.rsplit_once('_').expect("a recording's stem ends in its run id").0;
     let run_id = format!("{:08x}", 0xf000_0000_u32 + copy as u32);
     let copy_stem = format!("{stamp}_{run_id}");
     for kind in ["wav", "txt"] {
       let from = dir.join(format!("{stem}.{kind}"));
       if from.is_file() {
-        fs::copy(&from, dir.join(format!("{copy_stem}.{kind}"))).expect("the recording's file is copied");
+        fs::copy(&from, dir.join(format!("{copy_stem}.{kind}")))
+          .expect("the recording's file is copied");
       }
     }
     let text = fs::read_to_string(source).expect("the recording's parts are read");
     let mut recording: Value = serde_json::from_str(&text).expect("the recording's parts are JSON");
     recording["run_id"] = Value::String(run_id);
-    fs::write(dir.join(format!("{copy_stem}.json")), recording.to_string()).expect("the recording's parts are written");
+    fs::write(dir.join(format!("{copy_stem}.json")), recording.to_string())
+      .expect("the recording's parts are written");
   }
 }
 
@@ -125,17 +130,32 @@ fn the_usage_and_recordings_tables_stack_within_the_window_at_the_fold_inner_scr
     .expect("the test directory is created");
   let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the server home is created");
-  generate(&home.join("sessions"), SESSIONS, SEED, Shape::ServeTaskTree, Language::English, DATA_VERSION)
-    .expect("the mock home is generated");
+  generate(
+    &home.join("sessions"),
+    SESSIONS,
+    SEED,
+    Shape::ServeTaskTree,
+    Language::English,
+    DATA_VERSION,
+  )
+  .expect("the mock home is generated");
   give_recording_sessions_titles(&home.join("sessions"));
   add_recordings_to_reach(&home.join("sessions"), RECORDINGS);
   // The usage page reads the ledger under the home, where a trial copies the seed's ledger, moved into the last week.
   let ledger = home.join("usage").join("ledger.sqlite3");
-  fs::create_dir_all(ledger.parent().expect("the ledger has a directory")).expect("the usage directory is created");
+  fs::create_dir_all(ledger.parent().expect("the ledger has a directory"))
+    .expect("the usage directory is created");
   copy_seed_ledger(&home.join("sessions"), &ledger).expect("the usage ledger is copied");
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials are written");
-  let server = Server::start(root.path(), &home, &root.path().join("server.log"), &server_bin, &repo_root, &[]);
+  let server = Server::start(
+    root.path(),
+    &home,
+    &root.path().join("server.log"),
+    &server_bin,
+    &repo_root,
+    &[],
+  );
 
   for (width, height) in FOLD_SIZES {
     // Each window has its own Chrome profile, so a window's profile never carries another window's state.

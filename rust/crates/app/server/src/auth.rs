@@ -101,8 +101,11 @@ fn has_access_key(headers: &HeaderMap, key: &str) -> Result<bool, NonAsciiCreden
 
 /// The access-key cookie across every `Cookie` header (joined with `;`), or `""`.
 fn cookie_key(headers: &HeaderMap) -> String {
-  let joined: Vec<String> =
-    headers.get_all(header::COOKIE).iter().map(|value| value.as_bytes().iter().map(|b| *b as char).collect()).collect();
+  let joined: Vec<String> = headers
+    .get_all(header::COOKIE)
+    .iter()
+    .map(|value| value.as_bytes().iter().map(|b| *b as char).collect())
+    .collect();
   if joined.is_empty() {
     return String::new();
   }
@@ -113,14 +116,22 @@ fn cookie_key(headers: &HeaderMap) -> String {
 }
 
 /// The WebSocket check: the `token` query parameter must equal the key.
-pub fn websocket_authorized(query: Option<&str>, key: Option<&str>) -> Result<bool, NonAsciiCredential> {
+pub fn websocket_authorized(
+  query: Option<&str>,
+  key: Option<&str>,
+) -> Result<bool, NonAsciiCredential> {
   let Some(key) = key else {
     return Ok(true);
   };
   // A repeated query parameter's last value is the one read.
   let token = query
     .map(|query| {
-      url_pairs(query).into_iter().rev().find(|(name, _)| name == "token").map(|(_, value)| value).unwrap_or_default()
+      url_pairs(query)
+        .into_iter()
+        .rev()
+        .find(|(name, _)| name == "token")
+        .map(|(_, value)| value)
+        .unwrap_or_default()
     })
     .unwrap_or_default();
   credential_matches(&token, key)
@@ -149,9 +160,10 @@ pub async fn layer(State(state): State<Arc<AppState>>, request: Request, next: N
     Ok(Decision::Pass) => next.run(request).await,
     Ok(Decision::LoginPage) => unauthorized(&mimetypes::with_utf8_charset(TEXT_HTML), LOGIN_PAGE),
     Ok(Decision::JsonUnauthorized) => unauthorized(APPLICATION_JSON, UNAUTHORIZED_JSON),
-    Err(NonAsciiCredential) => {
-      responses::internal_error("TypeError", "comparing strings with non-ASCII characters is not supported".to_string())
-    }
+    Err(NonAsciiCredential) => responses::internal_error(
+      "TypeError",
+      "comparing strings with non-ASCII characters is not supported".to_string(),
+    ),
   }
 }
 
@@ -191,9 +203,11 @@ mod tests {
   #[test]
   fn the_decision_table_matches_auth_middleware() {
     use Decision::*;
-    let run_token =
-      run_token::sign_run_token(&RunTokenClaims { session_id: "s".into(), run_id: "r".into(), agent: "a".into() }, KEY)
-        .unwrap();
+    let run_token = run_token::sign_run_token(
+      &RunTokenClaims { session_id: "s".into(), run_id: "r".into(), agent: "a".into() },
+      KEY,
+    )
+    .unwrap();
     let bearer = |token: &str| format!("Bearer {token}");
     let cases: Vec<Case> = vec![
       ("/", vec![], JsonUnauthorized),
@@ -204,27 +218,50 @@ mod tests {
       ("/static/js/app.js", vec![], Pass),
       ("/static", vec![], JsonUnauthorized),
       ("/api/internal/version", vec![], JsonUnauthorized),
-      ("/api/internal/version", vec![(&header::ACCEPT, "text/html,application/xhtml+xml".into())], LoginPage),
+      (
+        "/api/internal/version",
+        vec![(&header::ACCEPT, "text/html,application/xhtml+xml".into())],
+        LoginPage,
+      ),
       ("/api/internal/version", vec![(&header::AUTHORIZATION, bearer(KEY))], Pass),
       ("/api/internal/version", vec![(&header::AUTHORIZATION, bearer(&run_token))], Pass),
       ("/api/internal/version", vec![(&header::AUTHORIZATION, bearer("wrong"))], JsonUnauthorized),
       // An invalid bearer fails closed even beside a valid cookie.
       (
         "/api/internal/version",
-        vec![(&header::AUTHORIZATION, bearer("wrong")), (&header::COOKIE, format!("charliebot_access_key={KEY}"))],
+        vec![
+          (&header::AUTHORIZATION, bearer("wrong")),
+          (&header::COOKIE, format!("charliebot_access_key={KEY}")),
+        ],
         JsonUnauthorized,
       ),
-      ("/api/internal/version", vec![(&header::COOKIE, format!("charliebot_access_key={KEY}"))], Pass),
-      ("/api/internal/version", vec![(&header::COOKIE, "charliebot_access_key=nope".into())], JsonUnauthorized),
-      ("/api/internal/version", vec![(&header::AUTHORIZATION, format!("bearer {KEY}"))], JsonUnauthorized),
+      (
+        "/api/internal/version",
+        vec![(&header::COOKIE, format!("charliebot_access_key={KEY}"))],
+        Pass,
+      ),
+      (
+        "/api/internal/version",
+        vec![(&header::COOKIE, "charliebot_access_key=nope".into())],
+        JsonUnauthorized,
+      ),
+      (
+        "/api/internal/version",
+        vec![(&header::AUTHORIZATION, format!("bearer {KEY}"))],
+        JsonUnauthorized,
+      ),
     ];
     for (path, pairs, expected) in cases {
-      let pairs: Vec<(&HeaderName, &str)> = pairs.iter().map(|(name, value)| (*name, value.as_str())).collect();
+      let pairs: Vec<(&HeaderName, &str)> =
+        pairs.iter().map(|(name, value)| (*name, value.as_str())).collect();
       assert_eq!(get(path, &pairs), expected, "{path} {pairs:?}");
     }
     // A non-GET HTML request gets the JSON 401; no key configured lets everything through.
     let html = headers(&[(&header::ACCEPT, "text/html")]);
-    assert_eq!(decide(&Method::POST, "/api/x", &html, Some(KEY)).unwrap(), Decision::JsonUnauthorized);
+    assert_eq!(
+      decide(&Method::POST, "/api/x", &html, Some(KEY)).unwrap(),
+      Decision::JsonUnauthorized
+    );
     assert_eq!(decide(&Method::GET, "/api/x", &HeaderMap::new(), None).unwrap(), Decision::Pass);
   }
 

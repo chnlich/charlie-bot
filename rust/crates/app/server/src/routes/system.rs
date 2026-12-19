@@ -15,10 +15,13 @@ use super::family::Family;
 use crate::auth::AUTH_STATUS_PATH;
 use crate::state::AppState;
 
-pub const FAMILY: Family = Family { routes, matches: |_, path| path == AUTH_STATUS_PATH || path == VERSION_PATH };
+pub const FAMILY: Family =
+  Family { routes, matches: |_, path| path == AUTH_STATUS_PATH || path == VERSION_PATH };
 
 fn routes() -> Router<Arc<AppState>> {
-  Router::new().route(AUTH_STATUS_PATH, get_only(auth_status)).route(VERSION_PATH, get_only(version))
+  Router::new()
+    .route(AUTH_STATUS_PATH, get_only(auth_status))
+    .route(VERSION_PATH, get_only(version))
 }
 
 /// Whether access-key auth is on. A public path, so the login page can ask.

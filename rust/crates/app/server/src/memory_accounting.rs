@@ -88,7 +88,10 @@ struct ProcessStatus {
 
 fn read_status() -> io::Result<ProcessStatus> {
   let text = charliebot_core::proc_identity::read_status_text(std::process::id())?;
-  Ok(ProcessStatus { vm_rss_kb: status_kb(&text, "VmRSS:")?, vm_hwm_kb: status_kb(&text, "VmHWM:")? })
+  Ok(ProcessStatus {
+    vm_rss_kb: status_kb(&text, "VmRSS:")?,
+    vm_hwm_kb: status_kb(&text, "VmHWM:")?,
+  })
 }
 
 /// The kB figure on the `/proc/self/status` line that starts with `key`, such as `VmRSS:    14918264 kB`.
@@ -98,7 +101,9 @@ fn status_kb(text: &str, key: &str) -> io::Result<u64> {
     .find_map(|line| line.strip_prefix(key))
     .and_then(|rest| rest.trim().strip_suffix(" kB"))
     .and_then(|kb| kb.parse().ok())
-    .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, format!("{key} with a kB figure is missing")))
+    .ok_or_else(|| {
+      io::Error::new(ErrorKind::InvalidData, format!("{key} with a kB figure is missing"))
+    })
 }
 
 /// The process totals that mimalloc reports, in bytes.
@@ -160,8 +165,12 @@ mod tests {
   ];
 
   #[cfg(feature = "use-mimalloc")]
-  const ALLOCATOR_FIELDS: [&str; 4] =
-    ["mi_current_commit_bytes", "mi_peak_commit_bytes", "mi_current_rss_bytes", "mi_peak_rss_bytes"];
+  const ALLOCATOR_FIELDS: [&str; 4] = [
+    "mi_current_commit_bytes",
+    "mi_peak_commit_bytes",
+    "mi_current_rss_bytes",
+    "mi_peak_rss_bytes",
+  ];
   #[cfg(not(feature = "use-mimalloc"))]
   const ALLOCATOR_FIELDS: [&str; 0] = [];
 
@@ -185,7 +194,9 @@ mod tests {
     let fields = READING_FIELDS.iter().chain(ALLOCATOR_FIELDS.iter());
     for field in fields {
       let value = events[0].get(*field).unwrap_or_else(|| panic!("the reading logs {field}"));
-      value.parse::<u64>().unwrap_or_else(|error| panic!("{field} is numeric, got {value}: {error}"));
+      value
+        .parse::<u64>()
+        .unwrap_or_else(|error| panic!("{field} is numeric, got {value}: {error}"));
     }
   }
 

@@ -50,8 +50,7 @@ fn config_text(port: u16) -> String {
 /// `config_text` with its `claude-fable` option removed, so a default cron entry names a backend
 /// the config lacks.
 fn config_text_without_fable(port: u16) -> String {
-  let fable =
-    "    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
+  let fable = "    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
   let text = config_text(port).replace(fable, "");
   assert!(!text.contains("id: claude-fable"), "the fable option is removed: {text}");
   text
@@ -65,7 +64,8 @@ fn prepare_home_with_config(root: &Path, config: &str) -> PathBuf {
   let home = root.join("home");
   std::fs::create_dir_all(&home).expect("the synthetic home is created");
   std::fs::write(home.join("config.yaml"), config).expect("the synthetic config is written");
-  std::fs::write(home.join("credentials.yaml"), "").expect("the synthetic credentials file is written");
+  std::fs::write(home.join("credentials.yaml"), "")
+    .expect("the synthetic credentials file is written");
   home
 }
 
@@ -78,8 +78,10 @@ fn test_server_binary(root: &Path) -> PathBuf {
   }
   let cli = directory.join("charliebot");
   if !cli.exists() {
-    std::fs::write(&cli, "test fixture; this file is not run\n").expect("the fake CLI file is written");
-    let mut permissions = std::fs::metadata(&cli).expect("the fake CLI metadata is read").permissions();
+    std::fs::write(&cli, "test fixture; this file is not run\n")
+      .expect("the fake CLI file is written");
+    let mut permissions =
+      std::fs::metadata(&cli).expect("the fake CLI metadata is read").permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(&cli, permissions).expect("the fake CLI is executable");
   }
@@ -115,7 +117,10 @@ const DEFAULT_PATH: &str = "/usr/bin:/bin";
 
 /// The checkout this crate builds from.
 fn real_repo_root() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the checkout root exists")
+  PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("../../../..")
+    .canonicalize()
+    .expect("the checkout root exists")
 }
 
 fn start_server(
@@ -217,7 +222,9 @@ fn wait_for_events(
       Ok(Err(error)) => panic!("reading the server log failed: {error}"),
       Err(mpsc::RecvTimeoutError::Timeout) => {
         let status = child.0.try_wait().expect("the server child status can be read");
-        panic!("the server did not log {missing:?} within {timeout:?}; status: {status:?}; output: {lines:?}");
+        panic!(
+          "the server did not log {missing:?} within {timeout:?}; status: {status:?}; output: {lines:?}"
+        );
       }
       Err(mpsc::RecvTimeoutError::Disconnected) => {
         let status = child.0.try_wait().expect("the server child status can be read");
@@ -228,7 +235,8 @@ fn wait_for_events(
 }
 
 fn send_signal(child: &ServerChild, signal_to_send: Signal) {
-  signal::kill(Pid::from_raw(child.0.id() as i32), signal_to_send).expect("the signal reaches the server process");
+  signal::kill(Pid::from_raw(child.0.id() as i32), signal_to_send)
+    .expect("the signal reaches the server process");
 }
 
 fn collect_available(receiver: &Receiver<io::Result<String>>, lines: &mut Vec<String>) {
@@ -254,7 +262,10 @@ fn wait_for_exit(
     if let Some(status) = child.0.try_wait().expect("the server child status can be read") {
       return (status, started.elapsed());
     }
-    assert!(Instant::now() < deadline, "the server did not exit within {timeout:?}; output: {lines:?}");
+    assert!(
+      Instant::now() < deadline,
+      "the server did not exit within {timeout:?}; output: {lines:?}"
+    );
     thread::sleep(Duration::from_millis(10));
   }
 }
@@ -277,7 +288,8 @@ fn assert_boot_signal(signal_to_send: Signal) {
   let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
   let home = prepare_home(temporary.path(), 0);
   let (mut server, receiver) = start_server(temporary.path(), &home, true, Cpus::All);
-  let mut lines = wait_for_event(&mut server, &receiver, "task_tree_recovery_test_gate", Duration::from_secs(20));
+  let mut lines =
+    wait_for_event(&mut server, &receiver, "task_tree_recovery_test_gate", Duration::from_secs(20));
   assert!(
     lines.iter().any(|line| field_of(line, "delay_ms").as_deref() == Some(RECOVERY_GATE_MS)),
     "the test recovery delay is 30 seconds: {lines:?}"
@@ -290,7 +302,8 @@ fn assert_boot_signal(signal_to_send: Signal) {
   println!("{signal_to_send:?} during task recovery exited in {:.3}s", elapsed.as_secs_f64());
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the process took {elapsed:?} to stop");
   assert!(!lines.iter().any(|line| is_event(line, "server_ready")), "{lines:?}");
-  let shutdowns: Vec<&String> = lines.iter().filter(|line| is_event(line, "charliebot_shutdown")).collect();
+  let shutdowns: Vec<&String> =
+    lines.iter().filter(|line| is_event(line, "charliebot_shutdown")).collect();
   assert_eq!(shutdowns.len(), 1, "the boot stop logs one shutdown line: {lines:?}");
   assert_eq!(
     field_of(shutdowns[0], "boot").as_deref(),
@@ -311,7 +324,8 @@ fn assert_boot_signal(signal_to_send: Signal) {
     "the restarted home recovers without a failed node: {restarted_lines:?}"
   );
   send_signal(&restarted, Signal::SIGTERM);
-  let (status, elapsed) = wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
+  let (status, elapsed) =
+    wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
   drain_logs(&restarted_receiver, &mut restarted_lines);
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
@@ -345,7 +359,8 @@ fn startup_seeds_the_missing_default_cron_files() {
   let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
   assert!(
     lines.iter().any(|line| {
-      is_event(line, "cron_default_task_seeded") && field_of(line, "task").as_deref() == Some("storage-cool")
+      is_event(line, "cron_default_task_seeded")
+        && field_of(line, "task").as_deref() == Some("storage-cool")
     }),
     "the start seeds the storage-cool host file: {lines:?}"
   );
@@ -365,7 +380,8 @@ fn startup_seeds_the_missing_default_cron_files() {
     "the restart finds all default files and seeds none: {restarted_lines:?}"
   );
   send_signal(&restarted, Signal::SIGTERM);
-  let (status, elapsed) = wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
+  let (status, elapsed) =
+    wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
   drain_logs(&restarted_receiver, &mut restarted_lines);
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
@@ -389,7 +405,10 @@ fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
     }),
     "the start skips memory-curator and names its missing backend: {lines:?}"
   );
-  assert!(!home.join("config.d/cron.d/memory-curator.yaml").exists(), "memory-curator is not seeded");
+  assert!(
+    !home.join("config.d/cron.d/memory-curator.yaml").exists(),
+    "memory-curator is not seeded"
+  );
   assert!(home.join("config.d/cron.d/storage-cool.yaml").is_file());
 
   send_signal(&server, Signal::SIGTERM);
@@ -402,7 +421,8 @@ fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
   let mut restarted_lines =
     wait_for_event(&mut restarted, &restarted_receiver, "server_ready", Duration::from_secs(30));
   send_signal(&restarted, Signal::SIGTERM);
-  let (status, elapsed) = wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
+  let (status, elapsed) =
+    wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
   drain_logs(&restarted_receiver, &mut restarted_lines);
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
@@ -428,7 +448,10 @@ fn a_failed_bind_logs_an_error_line_and_exits_with_the_config_status() {
   let line = lines.last().expect("the bind failure line");
   let row = logline::parse(line).expect("the bind failure line is a log line");
   assert_eq!(row.event, "bind_failed");
-  assert!(row.location.starts_with("server/main.rs:"), "the location names the call in main.rs: {line}");
+  assert!(
+    row.location.starts_with("server/main.rs:"),
+    "the location names the call in main.rs: {line}"
+  );
   assert!(
     field_of(line, "error").is_some_and(|error| error.contains(&format!("127.0.0.1:{port}"))),
     "the bind error names the address: {line}"
@@ -445,8 +468,12 @@ fn the_ready_boot_logs_one_memory_accounting_reading() {
   let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
   let home = prepare_home(temporary.path(), 0);
   let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::All);
-  let mut lines = wait_for_event(&mut server, &receiver, "memory_accounting", Duration::from_secs(30));
-  let ready = lines.iter().position(|line| is_event(line, "server_ready")).expect("the reading follows server_ready");
+  let mut lines =
+    wait_for_event(&mut server, &receiver, "memory_accounting", Duration::from_secs(30));
+  let ready = lines
+    .iter()
+    .position(|line| is_event(line, "server_ready"))
+    .expect("the reading follows server_ready");
   let reading = lines.last().expect("the reading line");
   assert!(ready < lines.len() - 1, "the reading follows server_ready: {lines:?}");
   let mut fields = vec![
@@ -462,7 +489,12 @@ fn the_ready_boot_logs_one_memory_accounting_reading() {
     "vm_hwm_kb",
   ];
   if cfg!(feature = "use-mimalloc") {
-    fields.extend(["mi_current_commit_bytes", "mi_peak_commit_bytes", "mi_current_rss_bytes", "mi_peak_rss_bytes"]);
+    fields.extend([
+      "mi_current_commit_bytes",
+      "mi_peak_commit_bytes",
+      "mi_current_rss_bytes",
+      "mi_peak_rss_bytes",
+    ]);
   }
   for field in fields {
     assert!(
@@ -498,9 +530,12 @@ const IDLE_COMPACTION_START_LIMIT_MS: u64 = 100;
 
 /// The status line of the server's answer to a GET of `/` on `port`.
 fn first_status_line(port: u16) -> String {
-  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
+  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+    .expect("the server port accepts a connection");
   stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
-  stream.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").expect("the request is sent");
+  stream
+    .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    .expect("the request is sent");
   let mut line = String::new();
   BufReader::new(stream).read_line(&mut line).expect("the server answers the request");
   line.trim_end().to_string()
@@ -520,7 +555,10 @@ fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
   let (mut server, receiver) = start_server_on_handed_listener(temporary.path(), &home, handed);
   let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
   let status_line = first_status_line(port);
-  println!("the first request was answered {:?} after the server process started", started.elapsed());
+  println!(
+    "the first request was answered {:?} after the server process started",
+    started.elapsed()
+  );
 
   assert!(status_line.starts_with("HTTP/1.1 "), "the first request is answered: {status_line:?}");
   let segment = lines
@@ -535,7 +573,10 @@ fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
     .parse()
     .expect("elapsed_ms is a whole number of milliseconds");
   println!("the idle-compaction service start took {service_ms} ms");
-  assert!(service_ms < IDLE_COMPACTION_START_LIMIT_MS, "the service start waits for its scan: {segment}");
+  assert!(
+    service_ms < IDLE_COMPACTION_START_LIMIT_MS,
+    "the service start waits for its scan: {segment}"
+  );
   assert!(!lines.iter().any(|line| is_event(line, "idle_compaction_startup_failed")), "{lines:?}");
 
   send_signal(&server, Signal::SIGTERM);
@@ -567,12 +608,14 @@ fn write_sessions(home: &Path, count: usize) {
     let metadata = serde_json::json!({"id": id, "name": id, "profile": "manager"});
     std::fs::write(sessions.join(&id).join("metadata.json"), metadata.to_string())
       .expect("the synthetic session metadata is written");
-    let mut events = format!("{}\n", serde_json::json!({"id": format!("{id}-created"), "type": "task_created"}));
+    let mut events =
+      format!("{}\n", serde_json::json!({"id": format!("{id}-created"), "type": "task_created"}));
     for event in 0..WALK_EVENTS {
       let inert = serde_json::json!({"id": format!("{id}-event-{event:05}"), "type": event_types::RATE_LIMIT_EVENT});
       writeln!(events, "{inert}").expect("the synthetic chat events are formatted");
     }
-    std::fs::write(data.join("chat_events.jsonl"), events).expect("the synthetic chat events are written");
+    std::fs::write(data.join("chat_events.jsonl"), events)
+      .expect("the synthetic chat events are written");
   }
 }
 
@@ -591,7 +634,8 @@ fn recovery_elapsed_ms(lines: &[String]) -> u64 {
 /// `ready_in_ms` and name the task-tree walk, because the startup rewrite ranks its work by these
 /// segments.
 fn assert_segments_cover_ready(lines: &[String]) {
-  let ready_line = lines.iter().find(|line| is_event(line, "server_ready")).expect("the start logs server_ready");
+  let ready_line =
+    lines.iter().find(|line| is_event(line, "server_ready")).expect("the start logs server_ready");
   let ready_in_ms: u64 = field_of(ready_line, "ready_in_ms")
     .expect("server_ready has ready_in_ms")
     .parse()
@@ -627,7 +671,12 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
   write_sessions(&home, WALK_SESSIONS);
 
   let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::One);
-  let mut lines = wait_for_event(&mut server, &receiver, "task_tree_recovery_walk_started", Duration::from_secs(20));
+  let mut lines = wait_for_event(
+    &mut server,
+    &receiver,
+    "task_tree_recovery_walk_started",
+    Duration::from_secs(20),
+  );
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
   drain_logs(&receiver, &mut lines);
@@ -635,14 +684,18 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the process took {elapsed:?} to stop");
   // A full walk takes at least WALK_MIN_MS, so an exit sooner than that means the stop ended the
   // walk.
-  assert!(elapsed < Duration::from_millis(WALK_MIN_MS), "the stop took {elapsed:?}; the walk ran to its end");
+  assert!(
+    elapsed < Duration::from_millis(WALK_MIN_MS),
+    "the stop took {elapsed:?}; the walk ran to its end"
+  );
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(
     !lines.iter().any(|line| is_event(line, "task_tree_recovery_done")),
     "the walk finished before the stop reached it: {lines:?}"
   );
   assert!(!lines.iter().any(|line| is_event(line, "server_ready")), "{lines:?}");
-  let shutdowns: Vec<&String> = lines.iter().filter(|line| is_event(line, "charliebot_shutdown")).collect();
+  let shutdowns: Vec<&String> =
+    lines.iter().filter(|line| is_event(line, "charliebot_shutdown")).collect();
   assert_eq!(shutdowns.len(), 1, "the boot stop logs one shutdown line: {lines:?}");
   assert_eq!(
     field_of(shutdowns[0], "boot").as_deref(),
@@ -661,14 +714,18 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
   );
   let walk_ms = recovery_elapsed_ms(&restarted_lines);
   println!("the node walk over {WALK_SESSIONS} sessions took {walk_ms} ms");
-  assert!(walk_ms >= WALK_MIN_MS, "the node walk took {walk_ms} ms, under the {WALK_MIN_MS} ms the test needs");
+  assert!(
+    walk_ms >= WALK_MIN_MS,
+    "the node walk took {walk_ms} ms, under the {WALK_MIN_MS} ms the test needs"
+  );
   assert_segments_cover_ready(&restarted_lines);
   assert!(
     !restarted_lines.iter().any(|line| is_event(line, "task_recovery_node_failed")),
     "the restarted home walks every node without a failure: {restarted_lines:?}"
   );
   send_signal(&restarted, Signal::SIGTERM);
-  let (status, elapsed) = wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
+  let (status, elapsed) =
+    wait_for_exit(&mut restarted, &restarted_receiver, &mut restarted_lines, BOOT_STOP_TIMEOUT);
   drain_logs(&restarted_receiver, &mut restarted_lines);
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the restarted server took {elapsed:?} to stop");
@@ -717,7 +774,8 @@ fn link_entries(from: &Path, to: &Path, skip: &str) {
   for entry in std::fs::read_dir(from).expect("the checkout directory is read") {
     let entry = entry.expect("the checkout entry is read");
     if entry.file_name().to_str() != Some(skip) {
-      std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name())).expect("the checkout entry is linked");
+      std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name()))
+        .expect("the checkout entry is linked");
     }
   }
 }
@@ -725,7 +783,8 @@ fn link_entries(from: &Path, to: &Path, skip: &str) {
 /// Opens a session's event stream on `port` through the WebSocket upgrade and holds it open: the
 /// caller reads no frame.
 fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
-  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
+  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+    .expect("the server port accepts a connection");
   stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
   let request = format!(
     "GET /ws/sessions/{session_id}?cursor=0&protocol={WEB_PROTOCOL}&token={STOP_ACCESS_KEY} HTTP/1.1\r\n\
@@ -750,7 +809,8 @@ fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
 /// Starts a POST to `path` whose body is still arriving: the server keeps the request in flight,
 /// and the caller holds the connection until the test ends.
 fn hold_unfinished_post(port: u16, path: &str) -> std::net::TcpStream {
-  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
+  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+    .expect("the server port accepts a connection");
   let head = format!(
     "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {STOP_ACCESS_KEY}\r\n\
      Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"partial\":"
@@ -769,13 +829,17 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   let bin = temporary.path().join("bin");
   std::fs::create_dir_all(&bin).expect("the stub bin directory is created");
   write_executable(&bin.join("claude"), "#!/bin/sh\nsleep 120\n");
-  std::fs::create_dir_all(temporary.path().join("workspace")).expect("the run workspace under HOME is created");
+  std::fs::create_dir_all(temporary.path().join("workspace"))
+    .expect("the run workspace under HOME is created");
   let repo = stub_repo_root(temporary.path(), SLOW_SWEEP_BODY);
   let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the server");
   let port = listener.local_addr().expect("the server address").port();
   let home = prepare_home(temporary.path(), port);
-  std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {STOP_ACCESS_KEY}\n"))
-    .expect("the access key is written");
+  std::fs::write(
+    home.join("credentials.yaml"),
+    format!("charliebot:\n  access_key: {STOP_ACCESS_KEY}\n"),
+  )
+  .expect("the access key is written");
   write_sessions(&home, 1);
   let cron_dir = home.join("config.d/cron.d");
   std::fs::create_dir_all(&cron_dir).expect("the cron directory is created");
@@ -784,13 +848,22 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
     "cron: \"* * * * *\"\nprompt_file: prompts/cron/memory_curator/memory_selector.md\nmode: worker\n",
   )
   .expect("the live-run task is written");
-  std::fs::write(cron_dir.join("remote-tree-sweep.yaml"), "cron: \"* * * * *\"\nhandler: remote_tree_sweep\n")
-    .expect("the sweep task is written");
+  std::fs::write(
+    cron_dir.join("remote-tree-sweep.yaml"),
+    "cron: \"* * * * *\"\nhandler: remote_tree_sweep\n",
+  )
+  .expect("the sweep task is written");
   let path = format!("{}:{DEFAULT_PATH}", bin.display());
 
-  let (mut server, receiver) = spawn_server(temporary.path(), &home, false, Cpus::All, Some(listener), &path, &repo);
+  let (mut server, receiver) =
+    spawn_server(temporary.path(), &home, false, Cpus::All, Some(listener), &path, &repo);
   let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(60));
-  lines.extend(wait_for_event(&mut server, &receiver, "master_cc_spawned", Duration::from_secs(90)));
+  lines.extend(wait_for_event(
+    &mut server,
+    &receiver,
+    "master_cc_spawned",
+    Duration::from_secs(90),
+  ));
   // The sweep starts in the same tick as the live run; a second lets its runner process start.
   thread::sleep(Duration::from_secs(1));
   let streams: Vec<std::net::TcpStream> =
@@ -808,23 +881,33 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   for line in lines.iter().filter(|line| STOP_EVENTS.iter().any(|event| line.contains(event))) {
     println!("STOP_LOG {line}");
   }
-  assert!(elapsed < STOP_BOUND, "the stop took {elapsed:?} (started {stop_started:?}): {status:?}; output: {lines:?}");
-  assert!(lines.iter().any(|line| line.contains("server_stop_started")), "the stop logs its start: {lines:?}");
+  assert!(
+    elapsed < STOP_BOUND,
+    "the stop took {elapsed:?} (started {stop_started:?}): {status:?}; output: {lines:?}"
+  );
+  assert!(
+    lines.iter().any(|line| line.contains("server_stop_started")),
+    "the stop logs its start: {lines:?}"
+  );
   // The live run's agent process outlives the server, so the next server reattaches it.
   let run = Pid::from_raw(spawned_pid(&lines));
   assert!(signal::kill(run, None).is_ok(), "the live run's process {run} is alive after the stop");
 
-  let (mut next, next_receiver) = spawn_server(temporary.path(), &home, false, Cpus::All, None, &path, &repo);
-  let mut next_lines = wait_for_event(&mut next, &next_receiver, "task_recovery_resume", Duration::from_secs(90));
+  let (mut next, next_receiver) =
+    spawn_server(temporary.path(), &home, false, Cpus::All, None, &path, &repo);
+  let mut next_lines =
+    wait_for_event(&mut next, &next_receiver, "task_recovery_resume", Duration::from_secs(90));
   // The next server's own cron firing may spawn an agent of its own; the test ends each one it
   // logged.
   for pid in spawned_pids(&next_lines) {
-    signal::kill(Pid::from_raw(pid), Signal::SIGKILL).expect("the test ends the agent the next server spawned");
+    signal::kill(Pid::from_raw(pid), Signal::SIGKILL)
+      .expect("the test ends the agent the next server spawned");
   }
   signal::kill(run, Signal::SIGKILL).expect("the test ends its live run");
   send_signal(&next, Signal::SIGTERM);
   let next_stop_started = Instant::now();
-  let (next_status, next_elapsed) = wait_for_exit(&mut next, &next_receiver, &mut next_lines, STOP_WAIT);
+  let (next_status, next_elapsed) =
+    wait_for_exit(&mut next, &next_receiver, &mut next_lines, STOP_WAIT);
   drain_logs(&next_receiver, &mut next_lines);
   println!(
     "STOP_REPRO the next start resumed the live run; its SIGTERM stop exited in {:.3}s",

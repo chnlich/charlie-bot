@@ -14,8 +14,11 @@ use super::composed_app;
 async fn ended_run_token_reads_session_detail_but_cannot_change_structure() {
   let home = tempfile::tempdir().expect("a temporary home");
   let key = "synthetic-access-key";
-  std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {key}\n"))
-    .expect("the credentials file");
+  std::fs::write(
+    home.path().join("credentials.yaml"),
+    format!("charliebot:\n  access_key: {key}\n"),
+  )
+  .expect("the credentials file");
   let (app, features) = composed_app(home.path());
   let session = features
     .store
@@ -37,14 +40,19 @@ async fn ended_run_token_reads_session_detail_but_cannot_change_structure() {
     .expect("a synthetic session");
   let run_id = "synthetic-run";
   let run_path = features.store.run_metadata_path(&session.id, run_id);
-  std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("create the run directory");
+  std::fs::create_dir_all(run_path.parent().expect("run directory"))
+    .expect("create the run directory");
   std::fs::write(
     &run_path,
     json!({"id": run_id, "session_id": session.id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"})
       .to_string(),
   )
   .expect("the launched run record");
-  let claims = RunTokenClaims { session_id: session.id.clone(), run_id: run_id.to_string(), agent: "synthetic".into() };
+  let claims = RunTokenClaims {
+    session_id: session.id.clone(),
+    run_id: run_id.to_string(),
+    agent: "synthetic".into(),
+  };
   let token = sign_run_token(&claims, key).expect("sign the run token");
   assert_eq!(features.store.run_identity_refusal(&session.id, run_id).unwrap(), None);
   {

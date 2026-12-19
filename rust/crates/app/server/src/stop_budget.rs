@@ -42,7 +42,10 @@ pub async fn drain_http(server: &mut JoinHandle<io::Result<()>>, deadline: Insta
     Ok(Err(join_error)) => tracing::error!(error = %join_error, "server_failed"),
     Err(_elapsed) => {
       server.abort();
-      tracing::warn!(timeout_s = GRACEFUL_SHUTDOWN_TIMEOUT.as_secs(), "graceful_shutdown_timeout_exceeded");
+      tracing::warn!(
+        timeout_s = GRACEFUL_SHUTDOWN_TIMEOUT.as_secs(),
+        "graceful_shutdown_timeout_exceeded"
+      );
     }
   }
   let drain = drain_started.elapsed();
@@ -71,7 +74,11 @@ mod tests {
     let mut server = tokio::spawn(std::future::pending::<io::Result<()>>());
     let deadline = Instant::now() + Duration::from_millis(20);
     drain_http(&mut server, deadline).await;
-    assert_eq!(Instant::now(), deadline, "the drain ends at its deadline, not at the graceful timeout");
+    assert_eq!(
+      Instant::now(),
+      deadline,
+      "the drain ends at its deadline, not at the graceful timeout"
+    );
     assert!(server.await.expect_err("the server task was aborted").is_cancelled());
   }
 
@@ -126,7 +133,11 @@ mod tests {
     drain_http(&mut server, request.deadline).await;
     let shutdown = lifespan.shutdown(request.deadline).await;
 
-    assert_eq!(Instant::now(), request.deadline, "the socket, the drain and the services share one deadline");
+    assert_eq!(
+      Instant::now(),
+      request.deadline,
+      "the socket, the drain and the services share one deadline"
+    );
     assert!(shutdown.error.is_some(), "the stuck services are an error");
   }
 }

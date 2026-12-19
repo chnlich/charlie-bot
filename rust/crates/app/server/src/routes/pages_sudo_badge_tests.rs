@@ -51,11 +51,16 @@ async fn the_home_card_renders_the_pending_sudo_count() {
     "exit_code": null,
     "output_summary": null
   });
-  std::fs::write(request_dir.join("sr_0123456789ab.json"), record.to_string()).expect("the pending request is written");
+  std::fs::write(request_dir.join("sr_0123456789ab.json"), record.to_string())
+    .expect("the pending request is written");
 
-  let response = app.oneshot(page_request("/home", Some(TEST_ACCESS_KEY))).await.expect("the home page answers");
+  let response =
+    app.oneshot(page_request("/home", Some(TEST_ACCESS_KEY))).await.expect("the home page answers");
   assert_eq!(response.status(), StatusCode::OK);
   let body = body_text(response).await;
-  assert!(body.contains("<span class=\"pending\">1 pending</span>"), "the active request is counted");
+  assert!(
+    body.contains("<span class=\"pending\">1 pending</span>"),
+    "the active request is counted"
+  );
   assert!(body.contains("/host-auth"), "the badge belongs to the host-auth card");
 }

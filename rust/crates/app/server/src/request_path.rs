@@ -55,7 +55,8 @@ pub async fn layer(mut request: Request, next: Next) -> Response {
       Some(query) => format!("{encoded}?{query}"),
       None => encoded,
     };
-    parts.path_and_query = Some(PathAndQuery::try_from(path_and_query).expect("an escaped path is a valid URI path"));
+    parts.path_and_query =
+      Some(PathAndQuery::try_from(path_and_query).expect("an escaped path is a valid URI path"));
     *request.uri_mut() = Uri::from_parts(parts).expect("replacing the path keeps a valid URI");
   }
   request.extensions_mut().insert(RoutePath(decoded));

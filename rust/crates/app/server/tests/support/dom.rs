@@ -19,7 +19,8 @@ const TOAST_SPACE_ID: &str = "messages";
 const ATTRIBUTE: &str = r#"\s+([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#;
 
 static START_TAG: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(&format!(r"<[A-Za-z][^\s/>]*(?:{ATTRIBUTE})*\s*/?>")).expect("the start-tag pattern compiles")
+  Regex::new(&format!(r"<[A-Za-z][^\s/>]*(?:{ATTRIBUTE})*\s*/?>"))
+    .expect("the start-tag pattern compiles")
 });
 static ATTRIBUTE_PATTERN: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(ATTRIBUTE).expect("the attribute pattern compiles"));
@@ -30,7 +31,8 @@ pub fn comparable_dom(dom: &str) -> String {
   START_TAG
     .replace_all(dom, |tag: &Captures| {
       let tag = &tag[0];
-      let on_messages = ATTRIBUTE_PATTERN.captures_iter(tag).any(|attribute| is_messages_id(&attribute));
+      let on_messages =
+        ATTRIBUTE_PATTERN.captures_iter(tag).any(|attribute| is_messages_id(&attribute));
       ATTRIBUTE_PATTERN
         .replace_all(tag, |attribute: &Captures| normalize_attribute(attribute, on_messages))
         .into_owned()

@@ -55,7 +55,7 @@ fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<
       spec
     }
   };
-  charliebot_tasks::expected_outputs::validate(&spec, repo)
+  charliebot_tasks::expected_outputs::validate_with_allowed(&spec, repo, &[loop_dir])
     .map_err(|error| StoreError::invalid(error.to_string()))?;
   Ok(spec)
 }
@@ -66,10 +66,12 @@ mod tests {
 
   #[test]
   fn generated_goal_declares_escaped_iteration_reports() {
-    let path = Path::new("/tmp/loops/[synthetic]");
+    let path = Path::new("/var/lib/charliebot/synthetic/loops/[synthetic]");
     let goal = task_goal_at("Optimize the model.", path, None).unwrap();
     assert!(
-      goal.contains("## Expected Outputs\n- /tmp/loops/[[]synthetic[]]/iter_*.md"),
+      goal.contains(
+        "## Expected Outputs\n- /var/lib/charliebot/synthetic/loops/[[]synthetic[]]/iter_*.md"
+      ),
       "{goal:?}"
     );
     charliebot_tasks::expected_outputs::validate(&goal, None).unwrap();
@@ -77,14 +79,23 @@ mod tests {
 
   #[test]
   fn explicit_goal_declaration_is_preserved_and_validated() {
-    let path = Path::new("/tmp/loops/1");
-    let goal = "Optimize.\n\n## Expected Outputs\n- /tmp/synthetic/result.txt\n";
+    let path = Path::new("/var/lib/charliebot/synthetic/loops/1");
+    let goal = "Optimize.\n\n## Expected Outputs\n- /var/lib/charliebot/synthetic/result.txt\n";
     let spec = task_goal_at(goal, path, None).unwrap();
-    assert!(spec.contains("- /tmp/synthetic/result.txt\n- /tmp/loops/1/iter_*.md"), "{spec:?}");
+    assert!(
+      spec.contains(
+        "- /var/lib/charliebot/synthetic/result.txt\n- /var/lib/charliebot/synthetic/loops/1/iter_*.md"
+      ),
+      "{spec:?}"
+    );
     let none = task_goal_at("Optimize.\n\n## Expected Outputs\n- (none)\n", path, None).unwrap();
-    assert!(none.contains("## Expected Outputs\n- /tmp/loops/1/iter_*.md"), "{none:?}");
+    assert!(
+      none.contains("## Expected Outputs\n- /var/lib/charliebot/synthetic/loops/1/iter_*.md"),
+      "{none:?}"
+    );
     assert!(!none.contains("- (none)"), "{none:?}");
-    let existing = "Optimize.\n\n## Expected Outputs\n- /tmp/loops/1/iter_*.md\n";
+    let existing =
+      "Optimize.\n\n## Expected Outputs\n- /var/lib/charliebot/synthetic/loops/1/iter_*.md\n";
     assert_eq!(task_goal_at(existing, path, None).unwrap(), existing);
     assert!(
       task_goal_at("Optimize.\n\n## Expected Outputs\n- ref:refs/tags/release\n", path, None)
@@ -94,5 +105,24 @@ mod tests {
       task_goal_at("Optimize.\n\n## Expected Outputs\n- artifacts/result.txt\n", path, None)
         .is_err()
     );
+  }
+
+  #[test]
+  fn unrelated_tmpfs_output_in_goal_is_refused() {
+    let loop_dir = tempfile::Builder::new()
+      .prefix("improve-loop-")
+      .tempdir_in("/tmp")
+      .expect("a temporary loop directory");
+    let outside = tempfile::Builder::new()
+      .prefix("improve-outside-")
+      .tempdir_in("/tmp")
+      .expect("an unrelated temporary directory");
+    let output = outside.path().join("other.md");
+    std::fs::write(&output, "outside").unwrap();
+    let goal = format!("Improve the model.\n\n## Expected Outputs\n- {}\n", output.display());
+
+    let error = task_goal_at(&goal, loop_dir.path(), None).unwrap_err().to_string();
+
+    assert!(error.contains("tmpfs root outside the allowed directories"), "{error}");
   }
 }

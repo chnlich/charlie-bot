@@ -182,6 +182,13 @@ async fn scripted_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
   Ok(stack)
 }
 
+async fn scripted_stack_on_home(scripts: &Scripts, home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
+  let stack =
+    Stack::start_on_home(home, vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()]).await?;
+  stack.write_access_key()?;
+  Ok(stack)
+}
+
 /// A worker run record on the synthetic backend, with a repository and base branch when given.
 fn work_run(session_id: &str, run_id: &str, repo: Option<&Path>) -> RunRecord {
   RunRecord {
@@ -1718,7 +1725,11 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
   let mut script_entries = (0..10).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
   script_entries.extend((0..10).map(|_| result_script("report consumed")));
   let scripts = Scripts::new(script_entries);
-  let stack = Stack::start_with_min_free_disk_gib(
+  let test_binary = std::env::current_exe()?;
+  let target_dir = test_binary.parent().context("the test binary has a target directory")?;
+  let home = Arc::new(tempfile::Builder::new().prefix("worker-run-disk-home-").tempdir_in(target_dir)?);
+  let stack = Stack::start_on_home_with_min_free_disk_gib(
+    home,
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
     vec![BACKEND_ID.to_string()],
     LOW_FLOOR_GIB,
@@ -6497,11 +6508,11 @@ fn turn_script(write: Option<&Path>, text: &str) -> String {
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::Result<()> {
-  let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let scripts =
     Scripts::new(vec![turn_script(None, "the report is in my reply"), turn_script(Some(&output), "written")]);
-  let stack = scripted_stack(&scripts).await?;
+  let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
@@ -6525,10 +6536,10 @@ async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_blocked_worker_reports_to_its_manager_without_a_missing_output_handback() -> anyhow::Result<()> {
-  let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let scripts = Scripts::new(vec![turn_script(None, "BLOCKED: the user must approve the server login")]);
-  let stack = scripted_stack(&scripts).await?;
+  let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
@@ -6552,11 +6563,11 @@ async fn a_blocked_worker_reports_to_its_manager_without_a_missing_output_handba
 #[tokio::test]
 #[ignore = "integration"]
 async fn an_output_never_written_ends_after_eight_handbacks_and_closes_blocked() -> anyhow::Result<()> {
-  let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let turns = (0..9).map(|turn| turn_script(None, &format!("turn {turn} ended without the file")));
   let scripts = Scripts::new(turns.collect());
-  let stack = scripted_stack(&scripts).await?;
+  let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;
@@ -6579,10 +6590,10 @@ async fn an_output_never_written_ends_after_eight_handbacks_and_closes_blocked()
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_present_declared_output_is_not_handed_back() -> anyhow::Result<()> {
-  let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let scripts = Scripts::new(vec![turn_script(Some(&output), "written")]);
-  let stack = scripted_stack(&scripts).await?;
+  let stack = scripted_stack_on_home(&scripts, home).await?;
   list_outputs_check(&stack)?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output))).await?;

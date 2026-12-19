@@ -82,7 +82,8 @@ fn script_run_spec() -> TaskSpec {
 #[test]
 #[ignore = "subprocess entry point for durable capture recovery"]
 fn final_stdout_supervisor_subprocess_entry() {
-  charliebot_agents::transport::final_stdout::supervise(&[std::env::var_os("TEST_CAPTURE_DIR").unwrap()]).unwrap();
+  let Some(capture_dir) = std::env::var_os("TEST_CAPTURE_DIR") else { return };
+  charliebot_agents::transport::final_stdout::supervise(&[capture_dir]).unwrap();
 }
 
 async fn captured_run(
@@ -1366,8 +1367,8 @@ async fn a_drained_worker_run_lands_its_result_and_raw_end_time() -> anyhow::Res
 #[ignore = "integration"]
 async fn a_reattached_worker_run_is_handed_its_missing_output_in_the_same_turn() -> anyhow::Result<()> {
   const RUN_ID: &str = "run-reattached";
-  let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
   let result = json!({"type": event_types::RESULT, "subtype": "success", "result": "the report is in my reply"});
   let continuation = format!(
@@ -1376,7 +1377,8 @@ async fn a_reattached_worker_run_is_handed_its_missing_output_in_the_same_turn()
     output.display(),
     events_script(&[init.clone(), result.clone()], 0)
   );
-  let stack = Stack::start(&continuation).await?;
+  let option = script_option(BACKEND_ID, &continuation);
+  let stack = Stack::start_on_home(Arc::clone(&home), vec![option], vec![BACKEND_ID.to_string()]).await?;
   let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
   std::fs::write(list, json!(["expected-outputs"]).to_string())?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
@@ -1452,11 +1454,16 @@ struct RelaunchedRun {
   release: PathBuf,
 }
 
-async fn relaunched_run(dir: &Path, output: &Path, tail: &str) -> anyhow::Result<RelaunchedRun> {
+async fn relaunched_run(
+  dir: &Path,
+  home: Arc<tempfile::TempDir>,
+  output: &Path,
+  tail: &str,
+) -> anyhow::Result<RelaunchedRun> {
   let started = dir.join("started");
   let release = dir.join("release");
   let option = script_option(BACKEND_ID, &relaunch_script(&started, &release, tail));
-  let stack = Stack::start_with(vec![option.clone()], vec![BACKEND_ID.to_string()]).await?;
+  let stack = Stack::start_on_home(Arc::clone(&home), vec![option.clone()], vec![BACKEND_ID.to_string()]).await?;
   let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
   std::fs::write(list, json!(["expected-outputs"]).to_string())?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
@@ -1534,10 +1541,11 @@ fn boot_again(
 #[ignore = "integration"]
 fn a_relaunched_worker_run_records_its_replacement_and_a_restart_follows_it() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let tail = relaunch_success_tail(&output)?;
   let runtime = server_runtime()?;
-  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
   let replacement = runtime.block_on(relaunched_pid(&run.started))?;
   let stack = &run.stack;
   runtime.block_on(settle_until(|| {
@@ -1569,10 +1577,11 @@ fn a_relaunched_worker_run_records_its_replacement_and_a_restart_follows_it() ->
 #[ignore = "integration"]
 fn a_relaunched_worker_run_finishes_once_and_reports_once() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let tail = relaunch_success_tail(&output)?;
   let runtime = server_runtime()?;
-  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
   runtime.block_on(relaunched_pid(&run.started))?;
   restart_server(runtime, &run.stack)?;
 
@@ -1601,10 +1610,11 @@ fn a_relaunched_worker_run_finishes_once_and_reports_once() -> anyhow::Result<()
 #[ignore = "integration"]
 fn an_error_after_a_relaunch_ends_the_replacement_process() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
-  let output = dir.path().join("artifacts").join("report.md");
+  let home = Arc::new(tempfile::tempdir()?);
+  let output = home.path().join("artifacts").join("report.md");
   let tail = format!("printf '%s\\n' '{}'\nwhile :; do sleep 0.05; done", result_429());
   let runtime = server_runtime()?;
-  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
   let replacement = runtime.block_on(relaunched_pid(&run.started))?;
   std::fs::write(&run.release, "")?;
   let stack = &run.stack;

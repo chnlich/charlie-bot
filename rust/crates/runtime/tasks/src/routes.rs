@@ -389,11 +389,16 @@ async fn run_delegation(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let task_spec = delegate_task_spec(&request);
+  let mut allowed = vec![cfg.charliebot_home.as_path()];
+  if let Some(repo_path) = task_spec.repo_path.as_deref() {
+    allowed.push(std::path::Path::new(repo_path));
+  }
   if let Err(error) = crate::expected_outputs::validate_for_task(
     &task_spec.goal,
     task_spec.repo_path.as_deref(),
     request.task_type,
     std::path::Path::new(&cfg.paths.worktree_dir),
+    &allowed,
   ) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
@@ -408,13 +413,18 @@ async fn run_delegation(
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
-  let source_check = match request.repo_path.as_deref() {
-    Some(repo) => delegate_sources::check_source_files(&request.description, std::path::Path::new(repo)),
-    None if request.task_type == TaskType::Implement => {
+  let source_check = delegate_sources::check_source_files(
+    &request.description,
+    request.repo_path.as_deref().map(std::path::Path::new),
+    &[cfg.charliebot_home.as_path()],
+  )
+  .and_then(|()| {
+    if request.repo_path.is_none() && request.task_type == TaskType::Implement {
       delegate_sources::check_repo_less_implement(&request.description, &cfg.paths.workspace_dirs)
+    } else {
+      Ok(())
     }
-    None => Ok(()),
-  };
+  });
   if let Err(error) = source_check {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
   }
@@ -585,9 +595,15 @@ async fn delegate_bound_round(
     ScheduledRoundStart::Ready(round) => round,
     ScheduledRoundStart::Refused(message) => return Err(DelegateError::Refused(StatusCode::CONFLICT, message)),
   };
-  crate::expected_outputs::validate(&round.task_spec.goal, round.task_spec.repo_path.as_deref()).map_err(|error| {
-    DelegateError::Refused(StatusCode::BAD_REQUEST, format!("{error}; declare it in the prompt file or --note"))
-  })?;
+  let cfg = features.config.get().map_err(|error| DelegateError::Internal(error.to_string()))?;
+  let mut allowed = vec![cfg.charliebot_home.as_path()];
+  if let Some(repo_path) = round.task_spec.repo_path.as_deref() {
+    allowed.push(std::path::Path::new(repo_path));
+  }
+  crate::expected_outputs::validate_with_allowed(&round.task_spec.goal, round.task_spec.repo_path.as_deref(), &allowed)
+    .map_err(|error| {
+      DelegateError::Refused(StatusCode::BAD_REQUEST, format!("{error}; declare it in the prompt file or --note"))
+    })?;
   let mut round_spec = round.task_spec.clone();
   round_spec.force_push_branch = request.force_push_branch.clone();
   if let Some(refusal) = crate::force_push_grant::dispatch_refusal(&round_spec).map_err(internal)? {

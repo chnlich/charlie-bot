@@ -135,8 +135,10 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
   {
     let tail = Command {
       words: argv[index + 1..].to_vec(),
+      expansions: vec![false; argv.len() - index - 1],
       redirects: Vec::new(),
       stdin: command.stdin.clone(),
+      heredoc_expansions: command.heredoc_expansions,
       scope: command.scope.clone(),
       line: command.line,
     };
@@ -187,7 +189,7 @@ fn runs_shell(text: &str) -> Result<bool, String> {
 
 /// The directory after `cd` to `target`: home when no target is given, the same directory for `-` (its previous one is
 /// not tracked), and otherwise the target resolved against `dir`.
-fn cd_target(target: Option<&str>, dir: &str) -> String {
+pub(super) fn cd_target(target: Option<&str>, dir: &str) -> String {
   match target {
     None => HOME_DIR.to_string(),
     Some("-") => dir.to_string(),
@@ -196,7 +198,7 @@ fn cd_target(target: Option<&str>, dir: &str) -> String {
 }
 
 /// The shell texts that `--cmd` and `--command` options carry, in their separate and `=` forms.
-fn option_texts(argv: &[String]) -> Vec<&str> {
+pub(super) fn option_texts(argv: &[String]) -> Vec<&str> {
   let mut texts = Vec::new();
   let indexed = argv.iter().enumerate();
   for (index, arg) in indexed {
@@ -486,7 +488,7 @@ fn tmpfs_path(word: &str, dir: &str) -> Option<String> {
 
 /// The normal path that `word` names in `dir`: an absolute or home word as written, and a relative word joined onto
 /// `dir`. A word with an expansion names no known path, so it gives `None`.
-fn resolve(word: &str, dir: &str) -> Option<String> {
+pub(super) fn resolve(word: &str, dir: &str) -> Option<String> {
   if word.is_empty() || word.contains(['$', SUBSTITUTION]) {
     return None;
   }
@@ -495,7 +497,7 @@ fn resolve(word: &str, dir: &str) -> Option<String> {
 }
 
 /// The path with its `.` and `..` parts removed, without touching the file system.
-fn normalize(path: &str) -> String {
+pub(super) fn normalize(path: &str) -> String {
   let absolute = path.starts_with('/');
   let mut parts: Vec<&str> = Vec::new();
   for part in path.split('/') {

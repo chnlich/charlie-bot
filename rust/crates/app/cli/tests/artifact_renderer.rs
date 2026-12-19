@@ -71,7 +71,7 @@ fn run_check(page_source: &str, remove_probe_on_measurement: bool) -> CheckRun {
   let fake_chrome = temporary.path().join("fake-chrome");
   let browser_pid_path = temporary.path().join("browser.pid");
   let profile_path_path = temporary.path().join("profile.path");
-  let page = temporary.path().join("page.html");
+  let page = home.join("page.html");
   fs::write(&page, page_source).unwrap();
   let listener = TcpListener::bind("127.0.0.1:0").unwrap();
   listener.set_nonblocking(true).unwrap();

@@ -53,7 +53,9 @@ fn delegate_refuses_repository_sources_before_posting() {
   }
 
   let tmp = tempfile::tempdir().unwrap();
-  let repo = tmp.path().join("repo");
+  let home = tmp.path().join("home");
+  fs::create_dir(&home).unwrap();
+  let repo = home.join("repo");
   fs::create_dir(&repo).unwrap();
   git(&repo, &["init", "-q"]);
   git(&repo, &["config", "user.name", "Test"]);
@@ -61,23 +63,21 @@ fn delegate_refuses_repository_sources_before_posting() {
   fs::write(repo.join("code.rs"), "code").unwrap();
   git(&repo, &["add", "."]);
   git(&repo, &["commit", "-qm", "initial"]);
-  let clone = tmp.path().join("clone");
+  let clone = home.join("clone");
   git(tmp.path(), &["clone", "-q", repo.to_str().unwrap(), clone.to_str().unwrap()]);
   git(&repo, &["remote", "add", "origin", "git@example.test:owner/repo.git"]);
   git(&clone, &["remote", "set-url", "origin", "https://example.test/owner/repo.git"]);
-  let tree = tmp.path().join("tree");
+  let tree = home.join("tree");
   git(&repo, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
-  let link = tmp.path().join("link");
+  let link = home.join("link");
   symlink(&clone, &link).unwrap();
   let before_trees = git(&repo, &["worktree", "list", "--porcelain"]);
   let before_branches = git(&repo, &["branch", "--list"]);
-  let home = tmp.path().join("home");
-  fs::create_dir(&home).unwrap();
   let responses: [Value; 3] =
     std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
   let stub = start_stub(&responses);
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
-  let spec = tmp.path().join("task.md");
+  let spec = home.join("task.md");
   for (source, copy) in [(tree.join("code.rs"), &tree), (clone.join("code.rs"), &clone), (link.join("code.rs"), &clone)]
   {
     fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {}\n## Required Behavior\nTest\n## Expected Outputs\n- (none)\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n", source.display())).unwrap();
@@ -109,7 +109,7 @@ fn delegate_refuses_repository_sources_before_posting() {
   assert_eq!(git(&repo, &["worktree", "list", "--porcelain"]), before_trees);
   assert_eq!(git(&repo, &["branch", "--list"]), before_branches);
 
-  let host_file = tmp.path().join("LESSONS.md");
+  let host_file = home.join("LESSONS.md");
   fs::write(&host_file, "host reference").unwrap();
   for (source, body, with_repo) in [
     (host_file.display().to_string(), String::new(), true),
@@ -140,17 +140,18 @@ fn delegate_refuses_repo_less_implement_that_names_a_workspace_checkout() {
   }
 
   let tmp = tempfile::tempdir().unwrap();
-  let workspace = tmp.path().join("workspace");
+  let home = tmp.path().join("home");
+  fs::create_dir(&home).unwrap();
+  let workspace = home.join("workspace");
   let repo = workspace.join("repo");
   fs::create_dir_all(repo.join("src")).unwrap();
   git_init(&repo);
   fs::write(repo.join("code.rs"), "code").unwrap();
   fs::write(repo.join("src/code.rs"), "code").unwrap();
   let repo_root = repo.canonicalize().unwrap().display().to_string();
-  let home = tmp.path().join("home");
   let session_dir = home.join("sessions/s1/artifacts");
   fs::create_dir_all(&session_dir).unwrap();
-  let host_file = tmp.path().join("LESSONS.md");
+  let host_file = home.join("LESSONS.md");
   fs::write(&host_file, "host reference").unwrap();
   let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}})]);
   fs::write(
@@ -158,7 +159,7 @@ fn delegate_refuses_repo_less_implement_that_names_a_workspace_checkout() {
     format!("server:\n  port: {}\npaths:\n  workspace_dirs:\n  - {}\n", stub.port, workspace.display()),
   )
   .unwrap();
-  let spec = tmp.path().join("task.md");
+  let spec = home.join("task.md");
   let delegate = |sections: &str| {
     fs::write(
       &spec,
@@ -243,20 +244,20 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   }
 
   let tmp = tempfile::tempdir().unwrap();
-  let repo = tmp.path().join("repo");
+  let home = tmp.path().join("home");
+  fs::create_dir(&home).unwrap();
+  let repo = home.join("repo");
   fs::create_dir(&repo).unwrap();
   git(&repo, &["init", "-q", "-b", "main"]);
   fs::create_dir_all(repo.join("rust/src")).unwrap();
   fs::write(repo.join("rust/src/lib.rs"), "pub fn library() {}\n").unwrap();
   git(&repo, &["add", "."]);
   git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"]);
-  let home = tmp.path().join("home");
-  fs::create_dir(&home).unwrap();
   let responses: [Value; 3] =
     std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
   let stub = start_stub(&responses);
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
-  let spec_file = tmp.path().join("task.md");
+  let spec_file = home.join("task.md");
   let run_delegate = |output_path: &str, with_repo: bool| {
     fs::write(&spec_file, spec(output_path)).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
@@ -288,7 +289,7 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   }
   assert!(stub.requests.lock().unwrap().is_empty());
 
-  let report = tmp.path().join("report.md");
+  let report = home.join("report.md");
   fs::write(&report, "X\n").unwrap();
   for with_repo in [false, true] {
     let output = run_delegate(&report.display().to_string(), with_repo);
@@ -311,21 +312,21 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   use std::fs;
 
   let tmp = tempfile::tempdir().unwrap();
-  let repo = tmp.path().join("repo");
-  fs::create_dir(&repo).unwrap();
   let home = tmp.path().join("home");
   fs::create_dir(&home).unwrap();
+  let repo = home.join("repo");
+  fs::create_dir(&repo).unwrap();
   let responses: [Value; 3] =
     std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
   let stub = start_stub(&responses);
   let configured = format!("server:\n  port: {}\ndelegate:\n  origin_reading_entries: [job-queue submit]\n", stub.port);
   fs::write(home.join("config.yaml"), &configured).unwrap();
 
-  let incident = tmp.path().join("incident.md");
+  let incident = home.join("incident.md");
   fs::write(&incident, include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md")).unwrap();
   // The incident text names no host path, so a repo-less dispatch of it is refused. This copy adds one and is the
   // repo-less case; the origin-reading ban applies only to a dispatch that names a repository.
-  let host_incident = tmp.path().join("host_incident.md");
+  let host_incident = home.join("host_incident.md");
   fs::write(
     &host_incident,
     format!(
@@ -334,7 +335,7 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
     ),
   )
   .unwrap();
-  let positive = tmp.path().join("positive.md");
+  let positive = home.join("positive.md");
   fs::write(
     &positive,
     "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh job-queue submit` and report the job id.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",

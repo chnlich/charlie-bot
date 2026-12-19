@@ -1980,10 +1980,10 @@ async fn sources_outside_the_repository_and_repo_less_script_runs_still_delegate
   let checkout = workspace.join("project");
   std::fs::create_dir_all(checkout.join("src"))?;
   synthetic_git(&checkout, &["init", "-q"])?;
-  let host_file = dir.path().join("LESSONS.md");
-  std::fs::write(&host_file, "reference\n")?;
   let scripts = Scripts::new((0..3).map(|n| result_script(&format!("done {n}"))).collect());
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let host_file = stack.home.path().join("LESSONS.md");
+  std::fs::write(&host_file, "reference\n")?;
   let mut cfg = (*stack.cfg).clone();
   cfg.paths.workspace_dirs = vec![workspace.display().to_string()];
   stack.replace_config(cfg)?;

@@ -18,8 +18,8 @@ use super::shared_world::{git, git_identity, sha256_hex};
 /// The repository slug the stub gh reports for `repo view`.
 pub const SLUG: &str = "example/charlie-bot";
 
-/// One test's throwaway repository, release root, log root, artifact fixture and stub CI behavior. The repository has
-/// one commit on `origin/main` and one commit off it.
+/// One test's throwaway repository, bare origin, release root, log root, artifact fixture and stub CI behavior. The
+/// repository has one commit on `origin/main` and one commit off it.
 pub struct World {
   pub sandbox: Sandbox,
   pub repo: PathBuf,
@@ -60,6 +60,7 @@ impl World {
   pub fn new() -> Self {
     let sandbox = Sandbox::new();
     let repo = sandbox.dir("repo");
+    let origin = sandbox.dir("origin.git");
     let scripts = sandbox.dir("repo/scripts");
     let releases = sandbox.dir("releases");
     let logs = sandbox.root().join("logs");
@@ -171,9 +172,14 @@ impl World {
     git(&env, &repo, &["add", "."]);
     git(&env, &repo, &["commit", "-q", "-m", "the release commit"]);
     let on_main = git(&env, &repo, &["rev-parse", "HEAD"]);
-    git(&env, &repo, &["update-ref", "refs/remotes/origin/main", &on_main]);
+    git(&env, &origin, &["init", "--bare", "-q"]);
+    git(&env, &repo, &["remote", "add", "origin", &origin.display().to_string()]);
+    git(&env, &repo, &["push", "--quiet", "origin", "main"]);
+    git(&env, &repo, &["fetch", "--quiet", "origin"]);
     git(&env, &repo, &["commit", "-q", "--allow-empty", "-m", "a commit off origin/main"]);
     let off_main = git(&env, &repo, &["rev-parse", "HEAD"]);
+    // The checkout sits on origin/main, as a release run requires; the off-main commit stays in the object store.
+    git(&env, &repo, &["reset", "--hard", "-q", &on_main]);
 
     install_artifacts(&artifact);
     let gh = sandbox.bin().join("gh");
@@ -275,6 +281,12 @@ impl World {
     let mut command = harness::command("bash", &self.env);
     command.arg(self.repo.join("scripts/release.sh")).arg(commit);
     harness::run(&mut command)
+  }
+
+  /// Pushes `commit` to the fixture's bare `origin/main` branch.
+  pub fn push_origin_main(&self, commit: &str) {
+    let refspec = format!("{commit}:refs/heads/main");
+    git(&self.env, &self.repo, &["push", "--quiet", "origin", &refspec]);
   }
 
   /// The refusal contract shared by the preflight refusals: exit 2, no release directory, and no log directory.

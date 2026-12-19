@@ -507,11 +507,14 @@ mod tests {
       transcribe(&backend, audio, &mut cancelled, events, &vocabulary, &languages).await
     });
     wait_for_early_completed.await.expect("the server sends a completed event before commit");
+    let mut transcript = Vec::new();
+    let early = received.recv().await.expect("the pre-commit event reaches the session");
+    transcript.push((early.kind, early.text.clone(), early.samples));
+    early.acknowledged.send(()).expect("the session waits for each event");
     assert!(feeder_audio.put(pcm_samples(6_000)).await);
     assert!(feeder_audio.put(pcm_samples(4_000)).await);
     feeder_audio.end(None).await;
 
-    let mut transcript = Vec::new();
     while let Some(event) = received.recv().await {
       transcript.push((event.kind, event.text.clone(), event.samples));
       event.acknowledged.send(()).expect("the session waits for each event");

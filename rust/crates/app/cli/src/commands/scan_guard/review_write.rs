@@ -86,8 +86,10 @@ impl Boundary {
     let session_dir = sessions_dir_in(home).join(&claims.session_id);
     let run_dir = layout::runs_dir(&session_dir).join(&claims.run_id);
     let declaring = declaring_run(&session_dir, run)?;
-    let entries =
-      expected_outputs::declared_entries(&declaring, task).map_err(|error| format!("{error:#}"))?.unwrap_or_default();
+    let allowed = [session_dir.as_path(), home];
+    let entries = expected_outputs::declared_entries(&declaring, task, &allowed)
+      .map_err(|error| format!("{error:#}"))?
+      .unwrap_or_default();
     let outputs = entries.iter().filter(|entry| !entry.starts_with("ref:")).map(|entry| normalize(entry)).collect();
     Ok(Self {
       worktree_text: worktree.to_string(),
@@ -168,7 +170,6 @@ mod tests {
     _home_dir: tempfile::TempDir,
     _worktree_dir: tempfile::TempDir,
     _outside_dir: tempfile::TempDir,
-    _declared_dir: tempfile::TempDir,
     home: PathBuf,
     worktree: PathBuf,
     outside: PathBuf,
@@ -214,12 +215,13 @@ mod tests {
       let (home_dir, home) = scratch("home-");
       let (worktree_dir, worktree_path) = scratch("wt-");
       let (outside_dir, outside) = scratch("out-");
-      let (declared_dir, declared) = scratch("decl-");
       std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n")).unwrap();
       let session_dir = home.join("sessions").join(SESSION);
+      let declared = session_dir.join("declared");
       let runs = session_dir.join("data").join("runs");
       std::fs::create_dir_all(runs.join(WORK_RUN)).unwrap();
       std::fs::create_dir_all(runs.join(REVIEW_RUN)).unwrap();
+      std::fs::create_dir_all(&declared).unwrap();
       let spec = home.join("task-spec.md");
       std::fs::write(&spec, format!("## Goal\nreview fixture\n\n## Expected Outputs\n{outputs}")).unwrap();
       let mut caller_record = json!({"id": REVIEW_RUN, "session_id": SESSION, "kind": kind});
@@ -258,7 +260,6 @@ mod tests {
         _home_dir: home_dir,
         _worktree_dir: worktree_dir,
         _outside_dir: outside_dir,
-        _declared_dir: declared_dir,
         home,
         worktree: worktree_path,
         outside,
@@ -274,6 +275,13 @@ mod tests {
         format!("## Goal\nreview fixture\n\n## Expected Outputs\n{outputs}"),
       )
       .unwrap();
+    }
+
+    /// Set the session task's `repo_path`, the repository whose tmpfs-rooted outputs the boundary admits.
+    fn set_task_repo(&self, repo: &Path) {
+      let metadata =
+        json!({"name": "synthetic", "profile": "worker", "task": {"repo_path": repo.display().to_string()}});
+      std::fs::write(layout::metadata_path(&self.home.join("sessions").join(SESSION)), metadata.to_string()).unwrap();
     }
 
     fn check(&self, event: &Value) -> Result<Option<String>, String> {
@@ -441,5 +449,36 @@ mod tests {
     let event = Fixture::file_event("Write", "file_path", "/synthetic/anywhere");
     assert!(check(&event, &fixture.home, "forged").is_err());
     assert!(Fixture::broken_review().check(&event).is_err());
+  }
+
+  #[test]
+  fn an_unallowed_tmpfs_output_in_the_pinned_spec_fails_the_boundary() {
+    let fixture = Fixture::new("- (none)\n");
+    fixture.declare("- /tmp/unrelated-outside.txt\n");
+    let event = Fixture::file_event("Write", "file_path", "/tmp/unrelated-outside.txt");
+    assert!(fixture.check(&event).is_err(), "an unallowed tmpfs output never enters the write allowlist");
+
+    let home = fixture.home.display();
+    fixture.declare(&format!("- {home}/report.md\n- {}/report.md\n", fixture.declared()));
+    fixture.allowed(&Fixture::file_event("Write", "file_path", &format!("{home}/report.md")));
+    fixture.allowed(&Fixture::file_event("Write", "file_path", &format!("{}/report.md", fixture.declared())));
+  }
+
+  #[test]
+  fn a_tmpfs_output_inside_the_task_repo_path_is_admitted_and_an_unrelated_one_refused() {
+    let repo = tempfile::Builder::new().prefix("repo-").tempdir_in("/tmp").unwrap();
+    let repo_path = std::fs::canonicalize(repo.path()).unwrap();
+    let report = repo_path.join("report.md");
+    let fixture = Fixture::new("- (none)\n");
+    fixture.declare(&format!("- {}\n", report.display()));
+    // Without the task's repo_path the repository's /tmp output is an unallowed tmpfs root.
+    assert!(fixture.check(&Fixture::file_event("Write", "file_path", &report.display().to_string())).is_err());
+
+    fixture.set_task_repo(&repo_path);
+    fixture.allowed(&Fixture::file_event("Write", "file_path", &report.display().to_string()));
+
+    fixture.declare(&format!("- {}\n- /tmp/unrelated-outside.txt\n", report.display()));
+    let event = Fixture::file_event("Write", "file_path", "/tmp/unrelated-outside.txt");
+    assert!(fixture.check(&event).is_err(), "an unrelated /tmp output stays refused beside a repo_path output");
   }
 }

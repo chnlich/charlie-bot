@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, anyhow, bail};
 use glob::Pattern;
 
+use crate::expected_outputs_roots::refuse_tmpfs_entries;
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
@@ -134,11 +135,17 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
 
 /// Require a valid declaration when admitting a new task.
 pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
-  let entries = parse(spec)?.with_context(section_format)?;
-  validate_entries(&entries, repo)
+  validate_with_allowed(spec, repo, &[])
 }
 
-fn validate_entries(entries: &[String], repo: Option<&str>) -> anyhow::Result<()> {
+/// Require a valid declaration. A tmpfs output is admitted only inside `allowed` or the configured repository.
+pub fn validate_with_allowed(spec: &str, repo: Option<&str>, allowed: &[&Path]) -> anyhow::Result<()> {
+  let entries = parse(spec)?.with_context(section_format)?;
+  validate_entries(&entries, repo, allowed)
+}
+
+fn validate_entries(entries: &[String], repo: Option<&str>, allowed: &[&Path]) -> anyhow::Result<()> {
+  refuse_tmpfs_entries(entries, repo, allowed)?;
   for entry in entries {
     refuse_directory(entry)?;
   }
@@ -150,15 +157,18 @@ fn validate_entries(entries: &[String], repo: Option<&str>) -> anyhow::Result<()
 
 /// Require a valid declaration when a task of `task_type` is admitted. The dispatch paths call this. It applies the
 /// task type's own rule on top of `validate`: a verify run is read-only, so it writes no file or ref and declares
-/// `- (none)`. It also refuses a file path under `worktree_dir`, because the worktree is removed when its run ends.
+/// `- (none)`. It also refuses a file path under `worktree_dir`, because the worktree is removed when its run ends,
+/// and a path under a tmpfs root outside `allowed` or the configured repository, because the output would not survive
+/// the run.
 pub fn validate_for_task(
   spec: &str,
   repo: Option<&str>,
   task_type: TaskType,
   worktree_dir: &Path,
+  allowed: &[&Path],
 ) -> anyhow::Result<Vec<String>> {
   let entries = parse(spec)?.with_context(section_format)?;
-  validate_entries(&entries, repo)?;
+  validate_entries(&entries, repo, allowed)?;
   for entry in entries.iter().filter(|entry| !entry.starts_with("ref:")) {
     refuse_worktree_path(entry, worktree_dir)?;
   }
@@ -535,8 +545,12 @@ fn declaring_run(store: &Store, session_id: &str, run: &RunRecord) -> anyhow::Re
 /// The `## Expected Outputs` entries of the spec `run` answers to: the text of its pinned `task_spec_ref` file — a
 /// JSON `TaskSpec`'s `goal` when the file is one — or the session task's goal when the run pins none, parsed the way
 /// the close parses it. `None` when that spec has no section. The close and the review-run write boundary read the
-/// same declaration through this.
-pub fn declared_entries(run: &RunRecord, session_task: Option<&TaskSpec>) -> anyhow::Result<Option<Vec<String>>> {
+/// same declaration through this, and a tmpfs output outside `allowed` or the session task's repository is refused.
+pub fn declared_entries(
+  run: &RunRecord,
+  session_task: Option<&TaskSpec>,
+  allowed: &[&Path],
+) -> anyhow::Result<Option<Vec<String>>> {
   let spec = match &run.task_spec_ref {
     Some(path) => {
       let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
@@ -549,7 +563,11 @@ pub fn declared_entries(run: &RunRecord, session_task: Option<&TaskSpec>) -> any
     }
     None => session_task.map(|task| task.goal.clone()).unwrap_or_default(),
   };
-  parse(&spec)
+  let Some(entries) = parse(&spec)? else {
+    return Ok(None);
+  };
+  refuse_tmpfs_entries(&entries, session_task.and_then(|task| task.repo_path.as_deref()), allowed)?;
+  Ok(Some(entries))
 }
 
 /// Fails when the pinned spec file no longer holds the text the run recorded at creation. The close and the review-run
@@ -580,7 +598,9 @@ pub fn declares_path(entries: &[String], path: &str) -> bool {
 
 async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
   let declaring = declaring_run(store, &meta.id, run)?;
-  let parsed = declared_entries(&declaring, meta.task.as_ref())?;
+  let session_dir = store.session_dir(&meta.id);
+  let allowed = [session_dir.as_path(), store.config().charliebot_home.as_path()];
+  let parsed = declared_entries(&declaring, meta.task.as_ref(), &allowed)?;
   let declaration_missing = parsed.is_none();
   let entries = parsed.unwrap_or_default();
   let repo = declaring.repo_path.as_deref().map(Path::new);
@@ -640,6 +660,9 @@ mod tests {
     std::fs::write(&output, "evidence").unwrap();
     let output = output.to_str().unwrap().to_string();
     let pattern = format!("{}/*.md", glob::Pattern::escape(output_dir.to_str().unwrap()));
+    let validate_in_root = |spec: &str| {
+      validate_for_task(spec, None, TaskType::Implement, Path::new("/synthetic/worktrees"), &[root.path()])
+    };
 
     for item in [
       format!("{output}（中文说明）"),
@@ -648,15 +671,14 @@ mod tests {
       format!("{output}（"),
       format!("{output}）"),
     ] {
-      let error = validate(&format!("## Expected Outputs\n- {item}"), None).unwrap_err().to_string();
+      let error = validate_in_root(&format!("## Expected Outputs\n- {item}")).unwrap_err().to_string();
       assert!(error.contains("full-width parenthesis"), "{error}");
       assert!(error.contains("plain path without inline parenthetical notes"), "{error}");
     }
 
     for entry in [output, pattern] {
       let spec = format!("## Expected Outputs\n- {entry}");
-      validate(&spec, None).unwrap();
-      let entries = parse(&spec).unwrap().unwrap();
+      let entries = validate_in_root(&spec).unwrap();
       assert!(missing(&entries, None).await.unwrap().is_empty());
     }
   }
@@ -683,7 +705,7 @@ mod tests {
 
   #[test]
   fn a_line_with_a_space_is_refused_even_when_it_looks_like_a_path() {
-    for entry in ["/tmp/report with spaces.md", "/tmp/report (draft).md", "ref:refs/heads/main (commit)."] {
+    for entry in ["/synthetic/report with spaces.md", "/synthetic/report (draft).md", "ref:refs/heads/main (commit)."] {
       let error =
         validate(&format!("## Expected Outputs\n- {entry}"), Some("/synthetic/repo")).unwrap_err().to_string();
       assert!(error.contains(&format!("expected output '{entry}' is not an accepted form: it has a space")), "{error}");
@@ -692,12 +714,12 @@ mod tests {
 
   #[test]
   fn paths_globs_refs_and_none_are_accepted() {
-    validate("## Expected Outputs\n- /tmp/report.md", None).unwrap();
-    validate("## Expected Outputs\n- /tmp/loops/*/iter_*.md", None).unwrap();
+    validate("## Expected Outputs\n- /synthetic/report.md", None).unwrap();
+    validate("## Expected Outputs\n- /synthetic/loops/*/iter_*.md", None).unwrap();
     validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
     validate("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo")).unwrap();
     validate("## Expected Outputs\n- (none)", None).unwrap();
-    assert_eq!(parse("## Expected Outputs\n- /tmp/r.md\n").unwrap(), Some(vec!["/tmp/r.md".to_string()]));
+    assert_eq!(parse("## Expected Outputs\n- /synthetic/r.md\n").unwrap(), Some(vec!["/synthetic/r.md".to_string()]));
   }
 
   #[test]
@@ -707,8 +729,8 @@ mod tests {
     assert!(error.contains(ACCEPTED_FORMS), "{error}");
     assert!(parse("## Expected Outputs\n- examplehost:scripts/out.txt").is_err());
     assert_eq!(
-      parse("## Expected Outputs\n- /tmp/examplehost:scripts/out.txt").unwrap(),
-      Some(vec!["/tmp/examplehost:scripts/out.txt".to_string()])
+      parse("## Expected Outputs\n- /synthetic/examplehost:scripts/out.txt").unwrap(),
+      Some(vec!["/synthetic/examplehost:scripts/out.txt".to_string()])
     );
   }
 
@@ -725,11 +747,15 @@ mod tests {
     let noted = format!(
       "## Expected Outputs\n- {output} (finding id -> v2 location, one line each, plus the artifact check result)"
     );
-    let error = validate(&noted, None).unwrap_err().to_string();
+    let validate_in_root = |spec: &str| {
+      validate_for_task(spec, None, TaskType::Implement, Path::new("/synthetic/worktrees"), &[root.path()])
+    };
+    let error = validate_in_root(&noted).unwrap_err().to_string();
     assert!(error.contains("is not an accepted form"), "{error}");
     let bare = format!("## Expected Outputs\n- {output}");
-    validate(&bare, None).unwrap();
-    assert!(missing(&parse(&bare).unwrap().unwrap(), None).await.unwrap().is_empty());
+    validate_in_root(&bare).unwrap();
+    let entries = parse(&bare).unwrap().unwrap();
+    assert!(missing(&entries, None).await.unwrap().is_empty());
   }
 
   #[test]
@@ -753,7 +779,7 @@ mod tests {
   fn verify_file_or_ref_output_is_refused_at_dispatch_and_none_is_accepted() {
     let file = "## Expected Outputs\n- /synthetic/verify/finding.md";
     let worktrees = Path::new("/synthetic/worktrees");
-    let error = validate_for_task(file, None, TaskType::Verify, worktrees).unwrap_err().to_string();
+    let error = validate_for_task(file, None, TaskType::Verify, worktrees, &[]).unwrap_err().to_string();
     assert!(
       error.contains("expected output '/synthetic/verify/finding.md' is refused for --task-type verify"),
       "{error}"
@@ -763,12 +789,13 @@ mod tests {
         "## Expected Outputs\n- ref:refs/heads/main",
         Some("/synthetic/repo"),
         TaskType::Verify,
-        worktrees
+        worktrees,
+        &[]
       )
       .is_err()
     );
-    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees).unwrap();
-    validate_for_task(file, None, TaskType::Implement, worktrees).unwrap();
+    validate_for_task("## Expected Outputs\n- (none)", None, TaskType::Verify, worktrees, &[]).unwrap();
+    validate_for_task(file, None, TaskType::Implement, worktrees, &[]).unwrap();
   }
 
   #[test]
@@ -783,10 +810,11 @@ mod tests {
     let inside = worktrees.join("charliebot-task-one/report.md");
     let run_dir = root.path().join("sessions/s1/data/runs/r1/report.md");
     let spec = |path: &Path| format!("## Expected Outputs\n- {}", path.display());
-    let error = validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees).unwrap_err().to_string();
+    let error =
+      validate_for_task(&spec(&inside), None, TaskType::Implement, &worktrees, &[root.path()]).unwrap_err().to_string();
     assert!(error.contains("is inside the task worktree directory"), "{error}");
     assert!(error.contains("declare a path under the session directory or the run directory"), "{error}");
-    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees).unwrap();
+    validate_for_task(&spec(&run_dir), None, TaskType::Implement, &worktrees, &[root.path()]).unwrap();
   }
 
   /// Only branches can be landed, so every other valid Git namespace is refused at dispatch.
@@ -836,15 +864,18 @@ mod tests {
     let dir = root.path().join("rule415_count");
     std::fs::create_dir(&dir).unwrap();
     let dir = dir.to_str().unwrap();
+    let validate_in_root = |spec: &str| {
+      validate_for_task(spec, None, TaskType::Implement, Path::new("/synthetic/worktrees"), &[root.path()])
+    };
     for bullet in [dir.to_string(), format!("{dir}/")] {
-      let error = validate(&format!("## Expected Outputs\n- {bullet}"), None).unwrap_err().to_string();
+      let error = validate_in_root(&format!("## Expected Outputs\n- {bullet}")).unwrap_err().to_string();
       assert!(error.contains(&format!("expected output '{bullet}' names a directory")), "{error}");
       assert!(
         error.contains(&format!("Expected Outputs takes files: list a file or a glob such as '{dir}/*'")),
         "{error}"
       );
     }
-    validate(&format!("## Expected Outputs\n- {dir}/*"), None).unwrap();
+    validate_in_root(&format!("## Expected Outputs\n- {dir}/*")).unwrap();
   }
 
   /// An output whose literal path holds glob characters passes when the file exists. Matching it as a glob would miss
@@ -920,24 +951,24 @@ mod tests {
     std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/report.md\n- ref:refs/heads/main\n")
       .unwrap();
     assert_eq!(
-      declared_entries(&run(Some(spec.to_str().unwrap())), None).unwrap(),
+      declared_entries(&run(Some(spec.to_str().unwrap())), None, &[]).unwrap(),
       Some(vec!["/synthetic/out/report.md".to_string(), "ref:refs/heads/main".to_string()])
     );
 
     let json_spec = dir.path().join("spec.json");
     std::fs::write(&json_spec, r###"{"goal": "## Expected Outputs\n- /synthetic/out/glob-*.txt"}"###).unwrap();
     assert_eq!(
-      declared_entries(&run(Some(json_spec.to_str().unwrap())), None).unwrap(),
+      declared_entries(&run(Some(json_spec.to_str().unwrap())), None, &[]).unwrap(),
       Some(vec!["/synthetic/out/glob-*.txt".to_string()])
     );
 
     let session_task =
       TaskSpec { goal: "## Expected Outputs\n- /synthetic/out/session.md".to_string(), ..Default::default() };
     assert_eq!(
-      declared_entries(&run(None), Some(&session_task)).unwrap(),
+      declared_entries(&run(None), Some(&session_task), &[]).unwrap(),
       Some(vec!["/synthetic/out/session.md".to_string()])
     );
-    assert_eq!(declared_entries(&run(None), None).unwrap(), None);
+    assert_eq!(declared_entries(&run(None), None, &[]).unwrap(), None);
   }
 
   #[test]
@@ -954,9 +985,9 @@ mod tests {
       .unwrap()
     };
     let recorded = charliebot_core::text_repr::sha256_hex(pinned);
-    assert!(declared_entries(&run(&recorded), None).unwrap().is_some());
+    assert!(declared_entries(&run(&recorded), None, &[]).unwrap().is_some());
     std::fs::write(&spec, "## Goal\nx\n\n## Expected Outputs\n- /synthetic/out/elsewhere.md\n").unwrap();
-    let error = declared_entries(&run(&recorded), None).expect_err("an edited pinned spec fails");
+    let error = declared_entries(&run(&recorded), None, &[]).expect_err("an edited pinned spec fails");
     assert!(error.to_string().contains("does not match the hash"), "{error}");
   }
 }

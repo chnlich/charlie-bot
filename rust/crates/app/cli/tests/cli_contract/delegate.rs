@@ -42,9 +42,9 @@ fn test_main_posts_task_spec_file_to_delegate_endpoint() {
   let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
   sandbox.configure(stub.port, "");
   let task_spec = SPEC.replace("## Expected Outputs\n- (none)", "## Expected Outputs\n- /synthetic/task-output.md");
-  sandbox.write("task_spec.md", &task_spec);
-  let repo = sandbox.directory("repo");
-  let spec = sandbox.root().join("task_spec.md");
+  sandbox.write("home/task_spec.md", &task_spec);
+  let repo = sandbox.directory("home/repo");
+  let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[
     "delegate",
@@ -82,10 +82,10 @@ fn test_main_prints_readback_ids_when_the_response_is_lost() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);
   sandbox.configure(stub.port, "");
-  sandbox.write("task_spec.md", SPEC);
+  sandbox.write("home/task_spec.md", SPEC);
   sandbox.write(&format!("home/sessions/{CHILD}/metadata.json"), &child_metadata(CHILD, "worker", SPEC, "implement"));
   sandbox.write(&format!("home/sessions/{CHILD}/data/runs/{WORK_RUN}/metadata.json"), "{}");
-  let spec = sandbox.root().join("task_spec.md");
+  let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[
     "delegate",
@@ -110,13 +110,13 @@ fn test_readback_returns_none_without_the_bound_child() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);
   sandbox.configure(stub.port, "");
-  sandbox.write("task_spec.md", "## Goal\nA delegation that never landed\n\n## Source Files\n- (none)\n\n## Required Behavior\nDo work.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nCheck it.\n\n## Reviewer Checklist\nReview it.\n\n## Out of Scope\nNone.\n");
+  sandbox.write("home/task_spec.md", "## Goal\nA delegation that never landed\n\n## Source Files\n- (none)\n\n## Required Behavior\nDo work.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nCheck it.\n\n## Reviewer Checklist\nReview it.\n\n## Out of Scope\nNone.\n");
   // A child of the same session with another goal: the request's own child does not exist.
   sandbox.write(
     "home/sessions/6bfc9146-a6a8-5cf8-893e-193d353340a8/metadata.json",
     &child_metadata("6bfc9146-a6a8-5cf8-893e-193d353340a8", "other", "a different spec entirely", "quick-edit"),
   );
-  let spec = sandbox.root().join("task_spec.md");
+  let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[
     "delegate",
@@ -146,10 +146,10 @@ fn test_readback_returns_outcome_unknown_without_work_run() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);
   sandbox.configure(stub.port, "");
-  sandbox.write("task_spec.md", SPEC);
+  sandbox.write("home/task_spec.md", SPEC);
   // The request's own child exists, with the spec as its goal, but has started no work run.
   sandbox.write(&format!("home/sessions/{CHILD}/metadata.json"), &child_metadata(CHILD, "worker", SPEC, "implement"));
-  let spec = sandbox.root().join("task_spec.md");
+  let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[
     "delegate",
@@ -183,7 +183,7 @@ fn test_two_same_spec_siblings_readback_binds_to_request_identity() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);
   sandbox.configure(stub.port, "");
-  sandbox.write("task_spec.md", SPEC_TWICE);
+  sandbox.write("home/task_spec.md", SPEC_TWICE);
   // Both siblings carry the same spec; the request's identity names the second one.
   sandbox.write(
     &format!("home/sessions/{SIBLING_ONE}/metadata.json"),
@@ -194,7 +194,7 @@ fn test_two_same_spec_siblings_readback_binds_to_request_identity() {
     &child_metadata(SIBLING_TWO, "sibling two", SPEC_TWICE, "quick-edit"),
   );
   sandbox.write(&format!("home/sessions/{SIBLING_TWO}/data/runs/{SIBLING_TWO_RUN}/metadata.json"), "{}");
-  let spec = sandbox.root().join("task_spec.md");
+  let spec = sandbox.home().join("task_spec.md");
 
   let finished = run(&mut sandbox.charliebot(&[
     "delegate",
@@ -223,11 +223,11 @@ fn test_main_rejects_explicit_session_against_session_env() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[]);
   sandbox.configure(stub.port, "");
-  sandbox.write("task_spec.md", SPEC);
-  sandbox.directory("repo");
+  sandbox.write("home/task_spec.md", SPEC);
+  sandbox.directory("home/repo");
   let live = sandbox.directory("home/sessions/live-session");
-  let spec = sandbox.root().join("task_spec.md");
-  let repo = sandbox.root().join("repo");
+  let spec = sandbox.home().join("task_spec.md");
+  let repo = sandbox.home().join("repo");
 
   let finished = run(
     sandbox

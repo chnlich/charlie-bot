@@ -8,12 +8,12 @@ use super::support::{Sandbox, run};
 #[ignore = "integration"]
 fn test_arguments_after_double_dash_reach_the_program_unchanged() {
   let sandbox = Sandbox::new();
-  let page = sandbox.root().join("page.html");
-  let publisher = sandbox.root().join("bin/publisher");
-  sandbox.write("page.html", "<p>hello</p>");
+  let page = sandbox.home().join("page.html");
+  let publisher = sandbox.home().join("bin/publisher");
+  sandbox.write("home/page.html", "<p>hello</p>");
   // The program exits 9 unless it receives exactly the page, then `--reader <addr>`, then `--`, then `--group staff`.
   sandbox.write_executable(
-    "bin/publisher",
+    "home/bin/publisher",
     &format!(
       "#!/bin/sh\n[ \"$#\" -eq 6 ] || exit 9\n[ \"$1\" = \"{page}\" ] || exit 9\n[ \"$2\" = \"--reader\" ] || exit 9\n\
        [ \"$3\" = \"reader@example.com\" ] || exit 9\n[ \"$4\" = \"--\" ] || exit 9\n[ \"$5\" = \"--group\" ] || exit 9\n\
@@ -44,8 +44,8 @@ fn test_home_without_a_publish_section_exits_one_naming_publish_dir() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[]);
   sandbox.configure(stub.port, "");
-  sandbox.write("page.html", "<p>hello</p>");
-  let page = sandbox.root().join("page.html");
+  sandbox.write("home/page.html", "<p>hello</p>");
+  let page = sandbox.home().join("page.html");
 
   let finished = run(&mut sandbox.charliebot(&["publish", page.to_str().expect("a UTF-8 path")]));
 

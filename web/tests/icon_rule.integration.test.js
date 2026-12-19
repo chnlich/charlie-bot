@@ -174,7 +174,7 @@ const EXCEPTIONS = [
     ['assert_eq!(decided(visible, &[], &["先做"]).0, ["先做…后看"]);', PROSE_REASON],
   ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_view.rs', [
-    [' = inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],
+    ['inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],
     ['ns(r#"window.__cbcServerSessionId="\\u8ba1\\u5212\\ud83d\\ude00";"#));', TEST_DATA_REASON],
   ]),
   ...byFile('rust/crates/features/cron/src/alert.rs', [

@@ -60,6 +60,7 @@ const PRIOR_SWITCH_END: &str = "2025-01-01 00:00:09.000";
 pub const PROBE_WAIT: &str = "CHARLIEBOT_SWITCH_PROBE_WAIT_S";
 pub const PROBE_CANCEL_WAIT: &str = "CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S";
 pub const DELEGATION_WAIT: &str = "CHARLIEBOT_SWITCH_DELEGATION_WAIT_S";
+pub const OUTCOME_WAIT: &str = "CHARLIEBOT_SWITCH_OUTCOME_WAIT_S";
 /// The length of a check wait that a test lets run out. The steps inside the wait before the step that never ends
 /// must fit in it, and their curl and helper runs slow with the runner's load: on two cores beside eight busy loops,
 /// the archive's steps up to a follow-up run's stop took up to 1.1 s, and on a busy CI runner the delegate request,
@@ -228,6 +229,7 @@ impl World {
     copy_repo_file("scripts/switch/target-tree.sh", &scripts.join("switch/target-tree.sh"));
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
+    copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
     copy_repo_file("scripts/switch/cleanup.sh", &scripts.join("switch/cleanup.sh"));
@@ -400,6 +402,9 @@ impl World {
     env.insert("CHARLIEBOT_TMUX_SOCKET".to_string(), socket.clone());
     env.insert("CHARLIEBOT_SWITCH_STOP_WAIT_S".to_string(), "3".to_string());
     env.insert("CHARLIEBOT_SWITCH_READY_WAIT_S".to_string(), "30".to_string());
+    // A run with no outcome is waited for this long before the readback calls it died; a test that needs a longer wait
+    // sets the variable itself.
+    env.insert(OUTCOME_WAIT.to_string(), "2".to_string());
     // The disk preflight reads these instead of the live disk, cgroup tree and /proc. Its sample window is zero and
     // its counters do not move, so a switch that does not inject a sampler sees a quiet disk at once.
     env.insert("CHARLIEBOT_SWITCH_DISKSTATS".to_string(), diskstats.display().to_string());

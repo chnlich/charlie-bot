@@ -1227,6 +1227,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "release/lock.sh",
     "release/executor.sh",
     "switch/live-runs.sh",
+    "switch/readback.sh",
     "switch/config.sh",
     "switch/delegation-removal.sh",
     "switch/check-request.sh",
@@ -1950,6 +1951,19 @@ fn resume_line(run_id: &str) -> String {
   )
 }
 
+/// A worker_spawned record for the worker whose thread is `run_id`, as the launch's log holds it when the new server
+/// relaunches that run.
+fn spawned_line(run_id: &str) -> String {
+  let fields = [("thread".to_string(), json!(run_id)), ("pid".to_string(), json!(4242))];
+  logline::render(
+    "2026-10-26 02:15:04.400Z",
+    "info",
+    "tasks/worker.rs:721",
+    "worker_spawned",
+    &fields,
+  )
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_the_next_check_a_accounts_for_it()
@@ -2125,6 +2139,93 @@ fn test_adoption_names_a_run_that_failed_over_on_its_quota_end_and_does_not_coun
   let named = "readback: run run-failover ended on its own failure during the switch: outcome failed, \
     failure kind quota, successor run run-retry";
   assert!(run.stdout.contains(named), "{}", run.describe());
+  assert!(!run.stdout.contains("died during the switch"), "{}", run.describe());
+}
+
+// ---- the readback's wait for the outcome of a run that ended during the switch ------------------------------------
+
+/// Seeds a worker run, scans it while its process still runs, and kills the process, so the run ended with no outcome
+/// recorded. Returns the runs file the scan wrote.
+fn ended_run_without_outcome(world: &mut World, run_id: &str) -> PathBuf {
+  world.seed_live_run(run_id, Some("claude-opus"));
+  let runs_file = world.scanned_runs_file();
+  world.live[0].kill().expect("kill the run's process");
+  world.live[0].wait().expect("reap the run's process");
+  runs_file
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_readback_waits_for_an_outcome_recorded_after_the_readback_starts() {
+  let mut world = World::new();
+  let run_id = "run-late";
+  let runs_file = ended_run_without_outcome(&mut world, run_id);
+  world.env.insert(world::OUTCOME_WAIT.to_string(), "15".to_string());
+
+  let (done_tx, done_rx) = mpsc::channel();
+  let home = world.home.clone();
+  thread::spawn(move || {
+    // The new server writes the outcome after the readback has read the run and found none.
+    thread::sleep(Duration::from_secs(1));
+    world::record_outcome(&home, run_id, "success");
+    done_tx.send(()).expect("the test waits for the writer");
+  });
+  let run = world.adopted(&runs_file, "");
+
+  assert!(
+    done_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+    "the outcome writer did not finish"
+  );
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let waited = format!("readback: run {run_id} waited ");
+  assert!(run.stdout.contains(&waited), "{}", run.describe());
+  assert!(run.stdout.contains("for its outcome: recorded"), "{}", run.describe());
+  let ended = format!("readback: run {run_id} ended during the switch: outcome success");
+  assert!(run.stdout.contains(&ended), "{}", run.describe());
+  assert!(!run.stdout.contains("died during the switch"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_readback_judges_a_run_with_no_outcome_died_after_the_bound() {
+  let mut world = World::new();
+  let run_id = "run-silent";
+  let runs_file = ended_run_without_outcome(&mut world, run_id);
+  // World::new sets the bound to 2 s, and the wait runs from the readback's start.
+  let started = Instant::now();
+
+  let run = world.adopted(&runs_file, "");
+
+  let elapsed = started.elapsed();
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    elapsed >= Duration::from_secs(2),
+    "the readback returned after {elapsed:?}, before its bound"
+  );
+  assert!(elapsed < Duration::from_secs(60), "the readback ran {elapsed:?}, past its bound");
+  assert!(run.stdout.contains("none within 2s; recovery drained it: no"), "{}", run.describe());
+  let died = format!("readback: run {run_id} died during the switch: outcome none recorded");
+  assert!(run.stdout.contains(&died), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_readback_does_not_judge_a_run_the_new_server_relaunched() {
+  let mut world = World::new();
+  let run_id = "run-relaunch";
+  let runs_file = ended_run_without_outcome(&mut world, run_id);
+
+  let launch = format!("{}\n", spawned_line(run_id));
+  let run = world.adopted(&runs_file, &launch);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let relaunched = format!("readback: run {run_id} waited ");
+  assert!(run.stdout.contains(&relaunched), "{}", run.describe());
+  assert!(
+    run.stdout.contains("relaunched by the new server, so it is not judged"),
+    "{}",
+    run.describe()
+  );
   assert!(!run.stdout.contains("died during the switch"), "{}", run.describe());
 }
 

@@ -139,7 +139,8 @@
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
 # CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits.
 # CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 150 s delegation wait. The tests shorten the stop, ready, probe and
-# delegation waits. CHARLIEBOT_SWITCH_DISK_QUIET_MB, CHARLIEBOT_SWITCH_DISK_WAIT_S and
+# delegation waits. CHARLIEBOT_SWITCH_OUTCOME_WAIT_S replaces the 180 s readback wait for a run's outcome.
+# CHARLIEBOT_SWITCH_DISK_QUIET_MB, CHARLIEBOT_SWITCH_DISK_WAIT_S and
 # CHARLIEBOT_SWITCH_DISK_SAMPLE_S replace the disk preflight's 40 MB/s threshold, 15 min bound and 10 s sample window;
 # CHARLIEBOT_SWITCH_DISKSTATS, CHARLIEBOT_SWITCH_MOUNTINFO, CHARLIEBOT_SWITCH_CGROUP_ROOT and CHARLIEBOT_SWITCH_PROC
 # replace the /proc and /sys/fs/cgroup paths the disk preflight reads, so its tests inject their own.
@@ -194,6 +195,8 @@ fi
 # reads the switch's globals and calls the target release's `switch-helper` for its file and git steps.
 . "$SCRIPT_DIR/switch/config.sh" || { echo "cannot load $SCRIPT_DIR/switch/config.sh" >&2; exit 1; }
 . "$SCRIPT_DIR/switch/live-runs.sh"
+# The readback's adoption of the runs the stop left, which waits for each one's outcome within OUTCOME_WAIT_S.
+. "$SCRIPT_DIR/switch/readback.sh"
 . "$SCRIPT_DIR/switch/delegation-removal.sh"
 # The checks' requests (check_api retries an unanswered one until the check's limit) and their cleanup after their
 # verdicts: each step is retried, and a leftover is named for the final line.
@@ -229,6 +232,10 @@ SESSION_ERROR_WAIT_S=1
 # longest run 38 s of room. With the probe's bound, a release whose checks both hang is switched back about 4 minutes
 # after server_ready: 90 s + 150 s of waits and the switch back's stop, start and readback.
 DELEGATION_WAIT_S="${CHARLIEBOT_SWITCH_DELEGATION_WAIT_S:-150}"
+# The readback's wait, from its start, for the outcome of each run that ended during the switch with none recorded yet.
+# The new server records those outcomes in its post-port launch pass, which can run after the readback. The wait ends at
+# the first outcome, at a relaunch of the run, or at this bound (scripts/switch/readback.sh).
+OUTCOME_WAIT_S="${CHARLIEBOT_SWITCH_OUTCOME_WAIT_S:-180}"
 # The bootstrap read after a run's success runs to the wait's end or this many seconds from its own start, whichever
 # is later. A success just before a wait's end still needs its read, and a read with time left keeps the wait's end.
 OUTPUTS_READ_S=5
@@ -549,66 +556,11 @@ wait_ready() {
   done
 }
 
-# run_process_ended PID PID_START: the process instance the run recorded has ended, so its pid may be free or belong to
-# another process now.
-run_process_ended() {
-  [ "$(home_helper alive "$1" "$2")" = ended ]
-}
-
 # own_failure SESSION RUN: `quota SUCCESSOR` when the run ended failed on its own quota end and its session continued in
 # the run the server started for it, as `home-helper own-failure` states the rule; empty for any other run. The readback
 # and check A both call it, so the two apply one rule.
 own_failure() {
   home_helper own-failure "$1" "$2"
-}
-
-# adopted: every live run recorded before the stop is accounted for by this launch's recovery. A run whose process still
-# runs must have a task_recovery_resume line. A run whose process has ended needs its recorded outcome: a run's process
-# survives a server stop by design, so an ended run is accounted for when it completed, when a cancel closed it before
-# the stop (cancelled-before-stop), or when it failed on its own quota end and its session continued in the run the
-# server started for it (own_failure). Any other ended run died during the switch. A death is logged and counted in
-# DIED_RUNS without failing the readback: no switch back can adopt an ended run, so switch_forward keeps the new server
-# and exits 4.
-adopted() {
-  local run_id pid pid_start session_id outcome facts kind successor cancelled
-  while IFS=$'\t' read -r _ session_id run_id _ pid pid_start; do
-    if launch_has task_recovery_resume "run_id=$run_id"; then
-      continue
-    fi
-    if run_process_ended "$pid" "$pid_start"; then
-      outcome="$(home_helper outcome "$session_id" "$run_id")" || {
-        log "readback: cannot read the outcome of run $run_id"
-        return 1
-      }
-      if [ "$outcome" = success ]; then
-        log "readback: run $run_id ended during the switch: outcome success"
-        continue
-      fi
-      cancelled="$(home_helper cancelled-before-stop "$session_id" "$run_id" "$LOG")" || {
-        log "readback: cannot read the records of run $run_id"
-        return 1
-      }
-      if [ "$cancelled" = cancelled ]; then
-        log "readback: run $run_id was cancelled before the old server stopped: outcome $outcome"
-        continue
-      fi
-      facts="$(own_failure "$session_id" "$run_id")" || {
-        log "readback: cannot read the records of run $run_id"
-        return 1
-      }
-      if [ -n "$facts" ]; then
-        read -r kind successor <<< "$facts"
-        log "readback: run $run_id ended on its own failure during the switch: outcome $outcome, failure kind $kind," \
-          "successor run $successor"
-        continue
-      fi
-      log "readback: run $run_id died during the switch: outcome ${outcome:-none recorded}"
-      DIED_RUNS=$((DIED_RUNS + 1))
-      continue
-    fi
-    log "readback: run $run_id was not adopted"
-    return 1
-  done < "$RUNS_FILE"
 }
 
 # serving IMPL: the listener on the port is IMPL and answers /api/internal/version with the key.

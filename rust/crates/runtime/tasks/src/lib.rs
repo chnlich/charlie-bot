@@ -18,6 +18,7 @@ mod cold_read_context;
 pub mod cold_read_draft;
 pub mod cold_read_draft_card;
 mod cold_read_format;
+pub mod cold_read_glossed_run;
 mod cold_read_identifier;
 mod cold_read_input;
 pub mod cold_read_judge_vote;

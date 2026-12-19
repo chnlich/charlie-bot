@@ -469,7 +469,7 @@ pub async fn record_item_check(
     waiting_kind::require_judged_kind(answer)?;
   }
   let known = reader_vocabulary::known_terms_of_server(features).map_err(WebReplyError::Failed)?;
-  let findings = ask_rounds::recorded_findings(name, answer, &known).map_err(WebReplyError::Failed)?;
+  let findings = ask_rounds::recorded_findings(name, raw_item, answer, &known).map_err(WebReplyError::Failed)?;
   cold_read_record::record(
     features,
     session_id,

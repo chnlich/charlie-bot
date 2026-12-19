@@ -19,7 +19,7 @@ use anyhow::Context;
 use charliebot_core::event_types::{self, COLD_READ_CHECK, USER, WEB_STATUS, WEB_STATUS_CHANGED};
 use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
-use charliebot_tasks::{cold_read, cold_read_advice, cold_read_shorthand};
+use charliebot_tasks::{cold_read, cold_read_advice, cold_read_glossed_run, cold_read_shorthand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -168,24 +168,51 @@ pub(crate) fn now_round(log: &AskLog, digest: &str) -> NowRound {
   }
 }
 
-/// The hold lines of an item's read: one for each code that its CODES line lists, other than the reader's known terms.
+/// The texts that explain an item's terms: its text, and its context when the item has one.
+fn item_texts(item: &Value) -> anyhow::Result<Vec<&str>> {
+  let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
+  let mut texts = vec![text];
+  if let Some(context) = item.get("context").filter(|context| !context.is_null()) {
+    texts.push(context.as_str().context("a waiting item's context is not text")?);
+  }
+  Ok(texts)
+}
+
+/// The codes of an ask read that the item does not explain: the codes that `unknown_codes_of`
+/// keeps, less those that a glossed run of the item's texts ends with (`cold_read_glossed_run`).
+fn unexplained_codes(item: &Value, answer: &str, known: &[String]) -> anyhow::Result<Vec<String>> {
+  let texts = item_texts(item)?;
+  Ok(
+    cold_read_shorthand::unknown_codes_of(answer, known)?
+      .into_iter()
+      .filter(|code| !cold_read_glossed_run::ends_a_glossed_run(code, &texts))
+      .collect(),
+  )
+}
+
+/// The hold lines of an item's read: one for each unexplained code that its CODES line lists.
 pub(crate) fn holds(item: &Value, answer: &str, known: &[String]) -> anyhow::Result<Vec<String>> {
   let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
   Ok(
-    cold_read_shorthand::unknown_codes_of(answer, known)?
+    unexplained_codes(item, answer, known)?
       .iter()
       .map(|code| format!("FAIL Waiting on you ({text}): {}", cold_read_advice::finding_of(code)))
       .collect(),
   )
 }
 
-/// The findings an item read records: the finding of each code that an ask read's CODES line lists, other than the
-/// reader's known terms. Other reads record none.
-pub(crate) fn recorded_findings(name: &str, answer: &str, known: &[String]) -> anyhow::Result<Option<Vec<String>>> {
+/// The findings an item read records: the finding of each unexplained code that an ask read's
+/// CODES line lists. Other reads record none.
+pub(crate) fn recorded_findings(
+  name: &str,
+  item: &Value,
+  answer: &str,
+  known: &[String],
+) -> anyhow::Result<Option<Vec<String>>> {
   if name != cold_read::ASK {
     return Ok(None);
   }
-  let codes = cold_read_shorthand::unknown_codes_of(answer, known)?;
+  let codes = unexplained_codes(item, answer, known)?;
   Ok(Some(codes.iter().map(|code| cold_read_advice::finding_of(code)).collect()))
 }
 

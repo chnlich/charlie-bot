@@ -8,6 +8,7 @@
 //! and is never replaced. The releases root is the one that [`releases_dir`] names.
 
 use std::io;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +31,7 @@ fn current_binary_in(releases: &Path) -> PathBuf {
 pub fn replaced_binary_in(releases: &Path, exe: &Path) -> io::Result<Option<PathBuf>> {
   let root = match releases.canonicalize() {
     Ok(root) => root,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error),
   };
   // The link names the file that the process runs, with a " (deleted)" suffix once a prune has unlinked it.

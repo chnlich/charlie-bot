@@ -1,6 +1,6 @@
 //! The required-file reads: a `--file` argument or stdin. File reads carry text-mode line endings.
 
-use std::io::Read as _;
+use std::io::Read;
 use std::path::Path;
 
 use charliebot_core::str_methods::universal_newlines;
@@ -36,7 +36,7 @@ pub fn read_reply_text(file_arg: &str) -> Result<String, CliExit> {
   read_reply_text_from(file_arg, &mut std::io::stdin().lock())
 }
 
-fn read_reply_text_from(file_arg: &str, stdin: &mut impl std::io::Read) -> Result<String, CliExit> {
+fn read_reply_text_from(file_arg: &str, stdin: &mut impl Read) -> Result<String, CliExit> {
   if file_arg == "-" {
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(|error| CliExit::error(error.to_string()))?;

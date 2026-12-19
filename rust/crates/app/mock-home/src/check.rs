@@ -86,10 +86,11 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
 }
 
 /// The mismatches between a served session list and the manifest. The trial binds each default task to a session of the
-/// home before its server starts, so the scheduler creates no session and the list holds exactly the manifest's
-/// sessions. Each manifest session that the list lacks and each listed session that the manifest lacks is named, and
-/// the count of the list must match the manifest's session list, which a version 18 home extends past its planned
-/// count. `listed_ids` holds no archived match set: `read_back` takes those out first.
+/// home before its server starts, so the scheduler binds no task session; the trial server creates the deterministic
+/// CharlieBot Manager session, which `read_back` filters out when the manifest does not list it. The list then holds
+/// exactly the manifest's sessions. Each manifest session that the list lacks and each listed session that the manifest
+/// lacks is named, and the count of the list must match the manifest's session list, which a version 18 home extends
+/// past its planned count. `listed_ids` holds no archived match set: `read_back` takes those out first.
 fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<String> {
   let manifest_ids: HashSet<&str> =
     manifest.sessions.iter().map(|session| session.id.as_str()).collect();
@@ -116,6 +117,16 @@ fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<S
     ));
   }
   failures
+}
+
+/// The listed ids without the default CharlieBot Manager session, which the server creates at its start. The session is
+/// taken out only when the manifest does not list it, so a manifest that names it still counts it.
+fn without_unlisted_default_manager(manifest: &Manifest, listed_ids: Vec<String>) -> Vec<String> {
+  let manager_id = charliebot_cron::default_manager_session_id();
+  if manifest.sessions.iter().any(|session| session.id == manager_id) {
+    return listed_ids;
+  }
+  listed_ids.into_iter().filter(|id| *id != manager_id).collect()
 }
 
 /// Whether the manifest's `session_count` equals the session directories that remain once the search match sets are
@@ -283,6 +294,7 @@ async fn read_back(
       .await?
       .into_iter()
       .partition(|id| match_sets.contains(id));
+  let listed_ids = without_unlisted_default_manager(manifest, listed_ids);
   let tasks = get_json(&client, &format!("{base}{TASKS_PATH}"), headers).await?;
   let listed_tasks = tasks.as_array().context("the scheduled task list is not a JSON array")?;
   failures.extend(session_count_mismatches(manifest, &listed_ids));
@@ -375,6 +387,24 @@ mod tests {
   use crate::manifest::ManifestCronTask;
   use crate::task_tree;
   use crate::{DATA_VERSION, DataVersion, Language, Shape};
+
+  #[test]
+  fn the_default_manager_is_filtered_only_when_the_manifest_does_not_list_it() {
+    let manager = charliebot_cron::default_manager_session_id();
+    let listed = vec!["a".to_string(), manager.clone()];
+    assert_eq!(
+      without_unlisted_default_manager(&manifest(), listed.clone()),
+      vec!["a".to_string()]
+    );
+
+    let mut listing_manifest = manifest();
+    listing_manifest.sessions.push(ManifestSession {
+      id: manager,
+      event_log_bytes: 1,
+      last_message: None,
+    });
+    assert_eq!(without_unlisted_default_manager(&listing_manifest, listed.clone()), listed);
+  }
 
   /// A manifest of two sessions, `a` and `b`, that binds the fixture task `fixture` to `a`.
   fn manifest() -> Manifest {

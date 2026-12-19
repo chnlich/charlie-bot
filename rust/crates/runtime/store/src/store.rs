@@ -386,6 +386,7 @@ impl Store {
 /// Session metadata and event-log persistence for one configured CharlieBot home.
 pub struct Store {
   pub(crate) cfg: CharlieBotConfig,
+  new_session_backend: StdMutex<Option<String>>,
   /// The open sessions directory that anchors each history-identity read to a shorter path walk.
   sessions_dir: OnceLock<Arc<File>>,
   pub(crate) slots: Vec<MetadataSlot>,
@@ -520,9 +521,11 @@ impl Store {
     let sequence_binding_mover =
       hooks.sequence_binding_mover.ok_or_else(|| StoreError::new("store requires sequence binding mover"))?;
     validate_slots(&slots)?;
+    let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
     Ok(Self {
       cfg,
+      new_session_backend: StdMutex::new(new_session_backend),
       sessions_dir: OnceLock::new(),
       slots,
       account_labels,
@@ -627,6 +630,15 @@ impl Store {
   /// The typed configuration this store was built from.
   pub fn config(&self) -> &CharlieBotConfig {
     &self.cfg
+  }
+
+  /// Refreshes the default backend used when a new task node does not name one.
+  pub fn refresh_new_session_backend(&self, backend: Option<String>) {
+    *self.new_session_backend.lock().expect("new-session backend mutex is not poisoned") = backend;
+  }
+
+  pub(crate) fn new_session_backend(&self) -> Option<String> {
+    self.new_session_backend.lock().expect("new-session backend mutex is not poisoned").clone()
   }
 
   pub(crate) fn next_events_cache_generation(&self) -> u64 {

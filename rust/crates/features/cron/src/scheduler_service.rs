@@ -38,6 +38,7 @@ impl Service for SchedulerService {
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       ctx.recovery_done.await;
+      self.scheduler.get().reconcile_default_manager().await?;
       self.scheduler.get().report_machinery_literals().await;
       must_schedule::report_at_start(&self.scheduler.get(), &ctx.features).await;
       let run_scheduler = self.scheduler.get();

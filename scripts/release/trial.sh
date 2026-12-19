@@ -58,8 +58,9 @@
 # fires no scheduled task: before its server starts, `release-helper disable-cron-tasks` seeds the commit's default cron
 # tasks and sets `enabled: false` on every cron task file of the trial home, copied seed tasks included. With a seed
 # home, the trial then binds each seeded default to the seed's first bound session, so the scheduler binds no task at
-# its first tick and the trial home gains no session. Once the server is ready, the trial reads its task list back and
-# fails the side unless every task reads disabled.
+# its first tick. The trial server still creates the deterministic CharlieBot Manager session, a session the trial home
+# does not list: `mock-home check` filters it out of the served session list when the manifest does not list it. Once
+# the server is ready, the trial reads its task list back and fails the side unless every task reads disabled.
 # CHARLIEBOT_TRIAL_CGROUP_ROOT replaces /sys/fs/cgroup, the root the agents slice path is built on, so the tests point
 # it at a sandbox.
 #

@@ -1,6 +1,6 @@
 //! The scheduled-task service and its croniter-compatible five-field scan.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,10 +9,9 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceExecutor;
-use charliebot_store::control_events;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
-  TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
+  LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover,
+  TaskProfile, TaskSpec, UtcDateTime,
 };
 use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
@@ -33,30 +32,17 @@ use crate::occurrence;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
-use crate::{loader, rounds, steps, trigger_retry};
+use crate::{auto_bind, default_manager, loader, rounds, steps, trigger_retry};
 
 mod admission;
 mod handler_run;
-
-const AUTO_BIND_PREFIX: &str = "scheduled-node:";
-
-/// The request id of a task's auto-bind node. The node is a root session, and `create_task` gives it the same id on every
-/// call, so the id names the node a task without a binding fires on.
-pub(crate) fn auto_bind_request_id(name: &str) -> String {
-  format!("{AUTO_BIND_PREFIX}{name}")
-}
-
-/// The id of a task's auto-bind node.
-pub(crate) fn auto_bind_node_id(name: &str) -> String {
-  control_events::stable_task_id(None, &auto_bind_request_id(name))
-}
 
 /// The scheduler: each tick reads the cron tree and starts each task's tick work as a run of its own. It tracks those
 /// runs and the scheduled handler fires they start; whether a prompt round is in flight is read from persisted runs
 /// (`round_in_flight`).
 #[derive(Clone)]
 pub struct CronScheduler {
-  features: Arc<FeatureContext>,
+  pub(crate) features: Arc<FeatureContext>,
   pub(crate) tasks: Arc<TaskRuntime>,
   fire_runs: FireRuns,
 }
@@ -133,6 +119,9 @@ impl CronScheduler {
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
     if snapshot.tasks.is_empty() {
+      if default_manager::tick_needs_reconcile(&self.features, &cfg, &snapshot.tasks).await? {
+        self.reconcile_default_manager().await?;
+      }
       return Ok(());
     }
     let mut tasks = snapshot.tasks;
@@ -140,19 +129,13 @@ impl CronScheduler {
     for task in tasks.iter().filter(|task| task.enabled && task.session_id.is_some()) {
       self.start_task_tick(task.clone(), cfg.clone(), timing);
     }
-    let old_sessions = self.features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
-    let mut old_by_task: HashMap<String, Vec<Arc<SessionMetadata>>> = HashMap::new();
-    for session in old_sessions {
-      if let Some(name) = session.extra.get(SCHEDULED_TASK).and_then(Value::as_str) {
-        old_by_task.entry(name.to_string()).or_default().push(session);
-      }
-    }
+    let old_by_task = auto_bind::old_sessions_by_task(&self.features)?;
     for task in &mut tasks {
       if task.session_id.is_none() {
-        if let Err(error) = self.auto_bind(task, &cfg, &old_by_task).await {
+        if let Err(error) = default_manager::bind_task(&self.tasks, task, &cfg, &old_by_task).await {
           tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_bind_error");
         }
-      } else if let Err(error) = self.archive_legacy(&task.name, &old_by_task).await {
+      } else if let Err(error) = auto_bind::archive_legacy(&self.features, &task.name, &old_by_task).await {
         tracing::error!(task = %task.name, error = %chain_text(&self.features, &error), "scheduler_bind_error");
       }
     }
@@ -161,10 +144,18 @@ impl CronScheduler {
         self.start_task_tick(task.clone(), cfg.clone(), timing);
       }
     }
+    if default_manager::tick_needs_reconcile(&self.features, &cfg, &tasks).await? {
+      self.reconcile_default_manager().await?;
+    }
     for error in snapshot.errors {
       tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
     }
     Ok(())
+  }
+
+  /// Reconciles the host's default manager and default tasks (see `default_manager`).
+  pub(super) async fn reconcile_default_manager(&self) -> anyhow::Result<()> {
+    default_manager::reconcile(&self.tasks).await
   }
 
   /// Starts a task's tick work as a run of its own: its retry admission, then its due fire. A task whose previous tick
@@ -186,73 +177,6 @@ impl CronScheduler {
     if !started {
       tracing::warn!(task = %name, "scheduler_task_tick_not_started");
     }
-  }
-
-  async fn auto_bind(
-    &self,
-    task: &mut ScheduledTaskConfig,
-    cfg: &CharlieBotConfig,
-    old_by_task: &HashMap<String, Vec<Arc<SessionMetadata>>>,
-  ) -> anyhow::Result<()> {
-    let node = self
-      .features
-      .store
-      .create_task(
-        CreateTask {
-          request_id: auto_bind_request_id(&task.name),
-          task_parent_id: None,
-          profile: TaskProfile::Manager,
-          task: None,
-          name: Some(task.name.clone()),
-          backend: None,
-          group: None,
-          session_id: None,
-        },
-        TaskCaller::System,
-        Map::new(),
-      )
-      .await?;
-    let mut node = node;
-    if node.status == SessionStatus::Archived {
-      node =
-        self.features.store.unarchive_session(&node.id).await?.ok_or_else(|| {
-          anyhow::anyhow!("scheduled task '{}' node {} vanished during unarchive", task.name, node.id)
-        })?;
-    }
-    if self.features.store.task_state(&node.id)? != "open" {
-      let completion = Arc::clone(&self.tasks.completion);
-      let request_id = format!("{AUTO_BIND_PREFIX}{}:restore", task.name);
-      let restored = completion.restore_chain(&node.id, &request_id, "cron auto-bind").await?;
-      if restored.is_empty() {
-        anyhow::bail!("scheduled task '{}' node {} stayed archived during auto-bind", task.name, node.id);
-      }
-      node = self
-        .features
-        .store
-        .load_meta(&node.id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("scheduled task '{}' node {} vanished after restore", task.name, node.id))?;
-    }
-    loader::write_task_key(&cfg.charliebot_home, &task.name, "session_id", Value::String(node.id.clone()))?;
-    task.session_id = Some(node.id.clone());
-    self.archive_legacy(&task.name, old_by_task).await?;
-    tracing::info!(task = %task.name, session = %node.id, "scheduled_task_auto_bound");
-    Ok(())
-  }
-
-  async fn archive_legacy(
-    &self,
-    task_name: &str,
-    old_by_task: &HashMap<String, Vec<Arc<SessionMetadata>>>,
-  ) -> anyhow::Result<()> {
-    if let Some(sessions) = old_by_task.get(task_name) {
-      for session in sessions {
-        if session.status == SessionStatus::Active {
-          self.features.store.archive_session(&session.id).await?;
-        }
-      }
-    }
-    Ok(())
   }
 
   /// The reason the bound session's backend cannot take a fire of `task`, or `None`. A task that takes no session backend
@@ -586,14 +510,8 @@ impl CronScheduler {
   ) -> anyhow::Result<TaskRunResult> {
     let now = timing.woke_at();
     if task.session_id.is_none() {
-      let sessions = self.features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
-      let mut old_by_task: HashMap<String, Vec<Arc<SessionMetadata>>> = HashMap::new();
-      for session in sessions {
-        if let Some(name) = session.extra.get(SCHEDULED_TASK).and_then(Value::as_str) {
-          old_by_task.entry(name.to_string()).or_default().push(session);
-        }
-      }
-      self.auto_bind(&mut task, &cfg, &old_by_task).await?;
+      let old_by_task = auto_bind::old_sessions_by_task(&self.features)?;
+      default_manager::bind_task(&self.tasks, &mut task, &cfg, &old_by_task).await?;
     }
     let session = self.fireable_binding(&task).await?;
     let firing = match firing {

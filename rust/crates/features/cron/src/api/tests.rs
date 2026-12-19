@@ -1014,7 +1014,7 @@ async fn an_agent_run_now_of_an_unbound_task_refuses_its_user_archived_auto_bind
     .store
     .create_task(
       CreateTask {
-        request_id: crate::scheduler::auto_bind_request_id("unbound-task"),
+        request_id: crate::auto_bind::auto_bind_request_id("unbound-task"),
         task_parent_id: None,
         profile: TaskProfile::Manager,
         task: None,
@@ -1028,7 +1028,7 @@ async fn an_agent_run_now_of_an_unbound_task_refuses_its_user_archived_auto_bind
     )
     .await
     .unwrap();
-  assert_eq!(node.id, crate::scheduler::auto_bind_node_id("unbound-task"));
+  assert_eq!(node.id, crate::auto_bind::auto_bind_node_id_for_parent(None, "unbound-task"));
   archive_for(&tasks, &node.id, &ArchiveAuthority::Operator).await;
   let path = write_task(home.path(), "unbound-task", &json!({"cron": "0 8 * * *", "handler": "synthetic_handler"}));
   let before = std::fs::read_to_string(&path).unwrap();

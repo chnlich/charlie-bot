@@ -645,7 +645,8 @@ function appendMessageObject(msg, sessionId, forceScroll) {
   _appendRenderedMessage(globalThis.renderMessage(msg, sessionId || SESSION_ID), follow);
 }
 
-function appendMessage(role, content, inputMode, timestamp, uploadedFiles, requestId) {
+// The message object an outgoing message shows before the server holds it. Its request id keys the delivery marker.
+function outgoingMessage(role, content, inputMode, timestamp, uploadedFiles, requestId) {
   const msg = {
     role: role,
     content: content || '',
@@ -658,6 +659,11 @@ function appendMessage(role, content, inputMode, timestamp, uploadedFiles, reque
     msg.request_id = requestId;
     msg.delivery_status = 'Sending…';
   }
+  return msg;
+}
+
+function appendMessage(role, content, inputMode, timestamp, uploadedFiles, requestId) {
+  const msg = outgoingMessage(role, content, inputMode, timestamp, uploadedFiles, requestId);
   if (!ingestLiveMessage(msg, SESSION_ID, role === 'user')) {
     _appendRenderedMessage(globalThis.renderMessage(msg, SESSION_ID), role === 'user');
   }
@@ -688,6 +694,7 @@ const GLOBALS = {
   renderMessagesToDetachedContainer,
   appendMessageObject,
   appendMessage,
+  outgoingMessage,
   setMessageDeliveryStatus,
   applyTurnOutline,
 };

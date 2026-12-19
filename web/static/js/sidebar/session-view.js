@@ -334,6 +334,9 @@ function applyTranscriptUpdate(data) {
           restoreReadingPosition(container, reading);
         }
       }
+      // The repaint replaced the view: the page's sends still in flight are drawn again (chat/input.js).
+      document.dispatchEvent(new CustomEvent('charliebot:transcript-repainted',
+          {detail: {sessionId: SESSION_ID, messages: data.messages || []}}));
     } else if ((data.messages || []).length) {
       for (const msg of data.messages) appendMessageObject(msg);
     }

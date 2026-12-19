@@ -21,10 +21,10 @@ const SWITCH_CLOCK_MS = 1000;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const flush = async () => { await tick(); await tick(); };
 
-// Core announces each switch phase as a page event, and the diag package's
-// listener posts it. The harness document calls each listener of an event's
-// type in registration order, as the page's document does.
-function loadSwitchTelemetry(context) {
+// The harness document calls each listener of an event's type in registration order, as the page's document does. It is
+// installed before the page's scripts load, so the listeners a script registers at load (chat/input.js reconciles the
+// pending sends at each render) are live.
+function recordDocumentListeners(context) {
   const listeners = new Map();
   context.document.addEventListener = (type, listener) => {
     if (!listeners.has(type)) listeners.set(type, []);
@@ -34,6 +34,11 @@ function loadSwitchTelemetry(context) {
     for (const listener of listeners.get(event.type) || []) listener(event);
     return true;
   };
+}
+
+// Core announces each switch phase as a page event, and the diag package's
+// listener posts it.
+function loadSwitchTelemetry(context) {
   // The Resource Timing entries the switch listener reads the bootstrap's
   // timing from; a test sets resourceEntries to land one on the page. Every
   // phase reads the same clock, so an entry's startTime places it before or
@@ -74,7 +79,7 @@ function buildSwitchHarness() {
   const abortBodies = new Set();  // sessions whose bootstrap body read a newer click aborts
   const signals = [];          // every fetch's {url, signal}, in fetch order
   const retryWaits = [];       // the bootstrap retry backoffs, fired by runWaits
-  const knobs = {failTelemetry: false, failChatOnce: false};
+  const knobs = {failTelemetry: false, failChatOnce: false, holdChat: false};
   const payloads = {
     'session-a': bootstrapPayload('session-a', 0, false),
     'session-b': bootstrapPayload('session-b', 0, false),
@@ -131,6 +136,7 @@ function buildSwitchHarness() {
       const body = JSON.parse(opts.body);
       chatPosts.push({sessionId: chatMatch[1], content: body.content, requestId: body.request_id});
       sequence.push('chat:' + chatMatch[1]);
+      if (knobs.holdChat) return new Promise(() => {});
       if (knobs.failChatOnce) {
         knobs.failChatOnce = false;
         throw new Error('chat POST down');
@@ -201,20 +207,33 @@ function buildSwitchHarness() {
   // fires the waits a test has reached, so a retry's second fetch is observable.
   context.setTimeout = (fn, ms) => { retryWaits.push({fn, ms}); return retryWaits.length; };
 
+  recordDocumentListeners(context);
+  // The renders that replace the view, logged when the event is dispatched: registered before the page's scripts, so
+  // a marker lands ahead of the redraw that a page listener makes on the same event.
+  context.document.addEventListener('charliebot:session-rendered', () => sequence.push('render'));
+  context.document.addEventListener('charliebot:transcript-repainted', () => sequence.push('repaint'));
   createChatSidebarContext(context);
   // config.js and file-upload.js ride the page ahead of the module list's
   // runtime calls. The real saveDraftNow and showToast replace the base stubs,
   // and the upload gate answers the send path.
   loadScripts(context, ['config.js', 'file-upload.js']);
   const resourceEntries = loadSwitchTelemetry(context);
-  // The optimistic bubble's one observable: appendMessage records the bubble
-  // it renders, so a test asserts which view the bubble was appended against
-  // through the sequence markers.
+  // The optimistic bubble's one observable: every user bubble the page draws is recorded with the delivery status it
+  // shows, so a test asserts when the bubble appears and which view it lands in through the sequence markers.
   const appendedMessages = [];
+  const recordBubble = (msg) => {
+    appendedMessages.push({role: msg.role, content: msg.content, requestId: msg.request_id, status: msg.delivery_status});
+    sequence.push('append:' + (msg.content || ''));
+  };
   context.appendMessage = (role, content, inputMode, timestamp, files, requestId) => {
-    appendedMessages.push({role, content, requestId});
-    sequence.push('append:' + (content || ''));
-    return {role, content, request_id: requestId, delivery_status: 'Sending…'};
+    const msg = {role, content, request_id: requestId, delivery_status: 'Sending…'};
+    recordBubble(msg);
+    return msg;
+  };
+  const renderMessageObject = context.appendMessageObject;
+  context.appendMessageObject = (msg, sessionId, forceScroll) => {
+    if (msg.role === 'user' && msg.request_id) return recordBubble(msg);
+    return renderMessageObject(msg, sessionId, forceScroll);
   };
   return {
     context,
@@ -868,7 +887,7 @@ function assertDisplayedAgreement(h, expectedName, label) {
   assert.equal(h.context.document.title, expectedName + ' · CharlieBot@localhost:8000', 'title at ' + label);
 }
 
-test('a send pressed inside the switch window posts to the session the header names', async () => {
+test('a send pressed inside the switch window shows its bubble at once, pending, and posts to the session the header names', async () => {
   const h = buildSwitchHarness();
   h.context.renderSessionView(h.payloadFor('session-a'));
 
@@ -877,6 +896,8 @@ test('a send pressed inside the switch window posts to the session the header na
   input.value = 'held words';
   await h.context.sendMessage();
 
+  assert.deepEqual(h.appendedMessages.map((bubble) => [bubble.content, bubble.status]), [['held words', 'Sending…']],
+      'the bubble shows at press, pending, while S2 still loads');
   assert.deepEqual(h.chatPosts, [], 'the send must wait for the switch to land');
   h.resolveLastSwitch();
   await click;
@@ -885,11 +906,72 @@ test('a send pressed inside the switch window posts to the session the header na
   assert.deepEqual(h.chatPosts.map((post) => post.sessionId), ['session-b'],
       'the message lands in the session the header named at press');
   assert.equal(h.chatPosts[0].content, 'held words');
+  const requestId = h.chatPosts[0].requestId;
   assert.deepEqual(h.appendedMessages, [
-    {role: 'user', content: 'held words', requestId: h.chatPosts[0].requestId},
-  ], 'the message shows in S2’s rendered view');
-  assert.ok(h.sequence.indexOf('append:held words') > h.sequence.indexOf('telemetry:completed'),
-      'the bubble is appended against the freshly rendered S2 view');
+    {role: 'user', content: 'held words', requestId, status: 'Sending…'},
+    {role: 'user', content: 'held words', requestId, status: 'Sending…'},
+  ], 'the landing render draws the bubble again, still pending, in S2’s rendered view');
+  assert.ok(h.sequence.indexOf('append:held words') < h.sequence.indexOf('telemetry:completed'),
+      'the press bubble is appended before the switch lands');
+  assert.ok(h.sequence.lastIndexOf('render') < h.sequence.lastIndexOf('append:held words'),
+      'the redraw follows the render that replaced the view');
+  assert.ok(h.sequence.lastIndexOf('append:held words') < h.sequence.indexOf('telemetry:completed'),
+      'the redraw lands before the switch completes');
+  assert.ok(h.sequence.lastIndexOf('append:held words') < h.sequence.indexOf('chat:session-b'),
+      'the POST follows the redraw');
+});
+
+test('a send in flight keeps its bubble through a transcript reset that repaints the view', async () => {
+  const h = buildSwitchHarness();
+  const pollTicks = [];
+  h.context.setInterval = (fn) => {
+    pollTicks.push(fn);
+    return 1;
+  };
+  const worker = h.payloadFor('session-b');
+  worker.session.profile = 'worker';
+  worker.worker_summary = {task_state: 'open', runs: [], closing: {}};
+  // The first transcript answer after the load is a reset with the committed history, which lacks the send. The send's
+  // POST stays unanswered, so the bubble is still in flight when the repaint lands.
+  const transcriptAnswers = [];
+  const baseFetch = h.context.fetch;
+  h.context.fetch = (url, opts = {}) => {
+    if (!url.includes('/transcript?')) return baseFetch(url, opts);
+    return new Promise((resolve) => transcriptAnswers.push(resolve));
+  };
+
+  const click = h.context.switchSession('session-b');
+  h.resolveLastSwitch();
+  await click;
+  h.knobs.holdChat = true;
+  h.elements.get('msg-input').value = 'reset words';
+  // The held POST never settles, so the send's promise stays open: the test does not wait on it.
+  h.context.sendMessage();
+  await flush();
+  assert.deepEqual(h.appendedMessages.map((bubble) => bubble.content), ['reset words'], 'the bubble shows at press');
+
+  const poll = pollTicks[0]();
+  await flush();
+  assert.equal(transcriptAnswers.length, 1, 'the first transcript poll is in flight');
+  transcriptAnswers[0]({
+    ok: true,
+    json: async () => ({
+      reset: true,
+      messages: [{role: 'assistant', content: 'history row', event_index: 5}],
+      revision: 'r1',
+      total: 1,
+      summary: {task_state: 'open', runs: [], closing: {}},
+    }),
+  });
+  await poll;
+  await flush();
+
+  assert.deepEqual(h.appendedMessages.map((bubble) => [bubble.content, bubble.status]),
+      [['reset words', 'Sending…'], ['reset words', 'Sending…']],
+      'the repaint draws the bubble again, still pending');
+  assert.ok(h.sequence.includes('repaint'), 'the reset repainted the view');
+  assert.ok(h.sequence.lastIndexOf('append:reset words') > h.sequence.lastIndexOf('repaint'),
+      'the redraw follows the repaint that replaced the bubble');
 });
 
 test('a send superseded by a newer click posts to the session it bound, and the new draft is untouched', async () => {

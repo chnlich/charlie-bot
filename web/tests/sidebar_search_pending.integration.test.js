@@ -92,6 +92,28 @@ test('a keystroke inside the debounce window waits for the window to close', () 
   assert.ok(pending[1].url.includes('q=sidebar'), 'the request names the newest text');
 });
 
+test('a first keystroke sends its title request before the list tears down', async () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+  const {clock} = holdSearchTimers(context);
+  context.handleSidebarSearch('old');
+  await answer(pending, 0, [makeSessionMeta('old')]);
+  await answer(pending, 1, [makeSessionMeta('old')]);
+  assert.deepEqual(rowIds(nav.innerHTML), ['old'], 'the previous query shows its rows');
+
+  // The teardown of those rows runs after the request leaves, so the server answer overlaps it.
+  const listAtRequest = [];
+  const sendRequest = context.fetch;
+  context.fetch = (url, options) => {
+    listAtRequest.push(rowIds(nav.innerHTML));
+    return sendRequest(url, options);
+  };
+  clock.now += 1000;
+  context.handleSidebarSearch('sidebar');
+  assert.deepEqual(listAtRequest, [['old']], 'the request leaves while the previous rows are still on screen');
+  assert.deepEqual(rowIds(nav.innerHTML), [], 'the note replaces the rows once the request is on its way');
+});
+
 test('a superseded query response does not replace the newer query rows', async () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
   const pending = deferredFetches(context);

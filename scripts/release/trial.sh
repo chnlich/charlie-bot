@@ -7,7 +7,10 @@
 # The commit is extracted from --source-repo (this checkout by default) into an isolated tree with its own home, private
 # tmux server and a port in 18650-18669, and the server starts on it. The command then runs with CHARLIEBOT_SERVE_URL,
 # CHARLIEBOT_SERVE_AUTH_HEADER (one line `Authorization: Bearer <key>`), CHARLIEBOT_SERVE_PID, and
-# CHARLIEBOT_SERVE_PID_FILE in its environment. A command that restarts the server updates the pid file, which the
+# CHARLIEBOT_SERVE_PID_FILE in its environment. When an executable mock-home sits beside the server binary, the
+# command's PATH leads with a one-entry directory of the trial tree holding a symlink to it, so a bare mock-home in the
+# command is the release under test's; every other name, bare charliebot included, resolves as the caller's PATH
+# defines it. A command that restarts the server updates the pid file, which the
 # trial follows until every run ends and it stops the current server.
 # The server runs inside a systemd user scope with MemoryMax=16G, so a measurement cannot push the live server into
 # swap, and with ManagedOOMPreference=avoid, so systemd-oomd selects it only when no other cgroup is viable. A server
@@ -88,7 +91,8 @@
 # host, the live profile home or plain text: xattr, endpoint-option, session-weights, credential-key, free-port,
 # redact-stdin, and `config get`. The charliebot beside <server binary> runs the server and each verb that reads or
 # writes a format of the release under test (`--help`, stand-in-options, disable-cron-tasks, serve-on-free-port,
-# created-cgroups, sweep-check, run-page), and it supplies the mock-home (copy-usage-ledger). A kit change to that
+# created-cgroups, sweep-check, run-page), and it supplies the mock-home (copy-usage-ledger, and the command's bare
+# mock-home through the PATH entry above). A kit change to that
 # tree-role interface (a tree verb, a config template key or an HTTP route) raises the floor check in trial-side-cli.sh.
 #
 # Exit: the command's exit code; 1 a sweep removal outside the session prefix, a remaining child process, a cleanup
@@ -114,6 +118,7 @@ source "$SCRIPT_DIR/trial-seed-ledger.sh"
 source "$SCRIPT_DIR/trial-synthetic-rewrap.sh"
 source "$SCRIPT_DIR/trial-serve-memory.sh"
 source "$SCRIPT_DIR/trial-oomd.sh"
+source "$SCRIPT_DIR/trial-command-path.sh"
 source "$SCRIPT_DIR/free-floor.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
@@ -1613,7 +1618,7 @@ run_serve_mode() {
   # One caller command. The exit code is the command's, demoted to 1 by a sweep removal outside the session prefix
   # (sweep-check) or any cleanup failure.
   local cmd_rc=0 sweep_failed=0 cleanup_failed=0
-  local wait_started server_pid server_state server_status state stray_pids disabled_tasks
+  local wait_started server_pid server_state server_status state stray_pids disabled_tasks command_path
   local stray_pid child_wait_started child_wait_now stray_list
   SERVE_UNIT="charliebot-release-trial-serve-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   SERVER_PID_FILE="$TREE/server.pid"
@@ -1659,8 +1664,20 @@ run_serve_mode() {
   if [[ -n $SEED_HOME ]]; then
     export IMPROVE_MOCK_HOME=$SEED_HOME
   fi
+  # The command's bare mock-home is the executable beside the server binary under test: the pair directory of the
+  # trial tree holds its symlink and alone leads the command's PATH, so a bare charliebot keeps the caller's
+  # resolution.
+  if ! command_path=$(trial_command_path "$TREE" "$BINARY"); then
+    printf 'FAIL serve CommandPath: the mock-home pair of the serve command was not set up\n'
+    printf 'CAUSE serve: a step of the pairing inside the trial tree failed; its stderr names the step\n'
+    return 1
+  fi
   printf 'SERVE command start: %s\n' "${COMMAND[*]}"
-  "${COMMAND[@]}"
+  if [[ -n $command_path ]]; then
+    PATH="$command_path:$PATH" "${COMMAND[@]}"
+  else
+    "${COMMAND[@]}"
+  fi
   cmd_rc=$?
   unset CHARLIEBOT_SERVE_URL CHARLIEBOT_SERVE_AUTH_HEADER CHARLIEBOT_SERVE_PID CHARLIEBOT_SERVE_PID_FILE
   printf 'SERVE command exit=%s\n' "$cmd_rc"

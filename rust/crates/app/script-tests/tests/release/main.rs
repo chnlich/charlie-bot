@@ -1733,6 +1733,7 @@ fn copy_trial_scripts(repo: &Path) {
     "trial-synthetic-rewrap.sh",
     "trial-serve-memory.sh",
     "trial-oomd.sh",
+    "trial-command-path.sh",
     "free-floor.sh",
   ] {
     harness::copy_file(
@@ -2562,6 +2563,60 @@ fn test_trial_serve_seeded_home_passes_the_mock_home_check() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("check passed: 30 sessions"), "{}", run.describe());
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
+}
+
+/// The serve command's PATH pairing probe: it prints how each bare name resolves inside the command, and where the
+/// mock-home link lands. Decoys stand first on the caller's PATH, so the command's own resolution shows which rule won.
+const RESOLVE_SERVE_NAMES: &str = "m=$(command -v mock-home); t=$(readlink -f \"$m\"); \
+  c=$(command -v charliebot); \
+  printf 'mock-home=%s\\nmock-home-target=%s\\ncharliebot=%s\\n' \"$m\" \"$t\" \"$c\"";
+
+/// A serve command's bare mock-home is the executable beside the server binary under test, while its bare charliebot
+/// keeps the caller's PATH resolution: the trial puts a one-entry directory of its tree, holding a mock-home symlink
+/// to that sibling, first on the command's PATH only. Decoys stand first on the caller's PATH, so a command that
+/// resolved either name the old way fails here.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_command_pairs_mock_home_but_keeps_the_callers_charliebot() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "30");
+  let tree_root = world.tree_root();
+  let stub_release = world.sandbox.dir("stub-release");
+  symlink(harness::built_binary("serve-hold-stub"), stub_release.join("charliebot-server"))
+    .expect("the stub link");
+  symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
+  symlink(world.release.join("mock-home"), stub_release.join("mock-home"))
+    .expect("the mock-home link");
+  world.sandbox.stub("mock-home", "printf 'decoy mock-home\\n'\n");
+  world.sandbox.stub("charliebot", "printf 'decoy charliebot\\n'\n");
+
+  let mut trial = harness::command("bash", &world.env);
+  trial.args(world.serve_arguments(
+    tree_root,
+    &seed,
+    &stub_release.join("charliebot-server"),
+    &["sh", "-c", RESOLVE_SERVE_NAMES],
+  ));
+  let run = harness::run(&mut trial);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let tree = tree_root.join(format!("trial-{}", &world.commit[..12]));
+  let paired = tree.join("command-path").join("mock-home");
+  assert!(run.stdout.contains(&format!("mock-home={}\n", paired.display())), "{}", run.describe());
+  let target = run
+    .stdout
+    .lines()
+    .find_map(|line| line.strip_prefix("mock-home-target="))
+    .expect("the command prints the mock-home target");
+  let built = fs::canonicalize(mock_home()).expect("the built mock-home");
+  assert_eq!(Path::new(target), built.as_path(), "{}", run.describe());
+  let cli = run
+    .stdout
+    .lines()
+    .find_map(|line| line.strip_prefix("charliebot="))
+    .expect("the command prints the charliebot resolution");
+  assert_eq!(cli, format!("{}/charliebot", world.sandbox.bin().display()), "{}", run.describe());
 }
 
 /// The command of a trial side's driver stand-in: it prints the IMPROVE_MOCK_HOME that the trial exported to it.

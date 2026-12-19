@@ -12,7 +12,8 @@
 #
 # Each size writes chat-<label>-<WIDTH>x<HEIGHT>.png into the evidence directory. ux-shot.mjs applies each size's profile
 # from ux-input-profile.mjs and checks it on the loaded page before that size's capture. A run whose check fails writes
-# no PNG and exits 1. `mock-home` comes from PATH.
+# no PNG and exits 1. The serve trial puts the mock-home beside the server binary first on the command's PATH; the
+# round's PATH supplies `charliebot`.
 set -uo pipefail
 
 LABEL=$1

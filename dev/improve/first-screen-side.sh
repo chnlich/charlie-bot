@@ -14,7 +14,8 @@
 #
 # The check's exit status is the side's: 0 when every size settles with no finding (ux-first-screen-judge.mjs), 1 when a
 # size is a finding, 2 when the check could not run. A run without IMPROVE_SIDE_OUTPUT stops with an error naming it.
-# `mock-home` comes from PATH.
+# The serve trial puts the mock-home beside the server binary first on the command's PATH; the round's PATH supplies
+# `charliebot`.
 set -uo pipefail
 
 if [[ $# -ne 2 ]]; then

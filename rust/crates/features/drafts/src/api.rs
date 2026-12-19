@@ -410,6 +410,30 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_reply_to_with_an_unknown_field_registers_nothing() {
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let session = test_support::create_session(&features, "draft-reply-to-unknown").await;
+    let reply_to = json!({
+      "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "hi",
+      "place": "dm", "kind": "answer", "sources": [], "covered": ["1700000000.000100"],
+      "future_field": true,
+    });
+
+    let (status, value) = answer(
+      service(&tasks).oneshot(register_request_with_reply_to(&session, reply_to)).await.unwrap(),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(value["detail"][0]["type"], "extra_forbidden", "{value}");
+    assert!(
+      events(&features, &session)
+        .iter()
+        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
+    );
+  }
+
+  #[tokio::test]
   async fn an_empty_body_registers_nothing() {
     let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     let session = test_support::create_session(&features, "draft-empty-body").await;

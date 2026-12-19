@@ -61,7 +61,7 @@ impl PromptSnapshot {
     let blocks = parse_blocks(data)
       .map_err(|reason| TaskPromptError::new(format!("malformed stored prompt snapshot: {reason}")))?;
     let snapshot = Self { blocks };
-    let computed_hash = snapshot.prompt_hash();
+    let computed_hash = stored_content_hash(data);
     let stored_hash = data.get("prompt_hash");
     if stored_hash.and_then(Value::as_str) != Some(computed_hash.as_str()) {
       return Err(TaskPromptError::new(format!(
@@ -200,6 +200,28 @@ fn block_label(block: &PromptBlock) -> String {
   }
 }
 
+/// The SHA-256 of the blocks as they are stored, over the keys the writer writes and any key a newer release wrote into
+/// a block or a source. The stored hash covers what its writer wrote, so a reader that drops an unknown key could not
+/// verify it. A source without `source_session_id` hashes with the default the reader builds it with, None.
+fn stored_content_hash(data: &Value) -> String {
+  let blocks: Vec<Value> = data
+    .get("blocks")
+    .and_then(Value::as_array)
+    .into_iter()
+    .flatten()
+    .map(|block| {
+      let mut block = block.clone();
+      if let Some(sources) = block.get_mut("sources").and_then(Value::as_array_mut) {
+        for source in sources.iter_mut().filter_map(Value::as_object_mut) {
+          source.entry(SOURCE_SESSION_ID_FIELD).or_insert(Value::Null);
+        }
+      }
+      block
+    })
+    .collect();
+  sha256_hex(&json_dumps(&json!({"blocks": blocks}), &HASH_STYLE))
+}
+
 /// The blocks stored in the snapshot data. A missing key reports the key quoted, and a value of the wrong shape names
 /// its type.
 fn parse_blocks(data: &Value) -> Result<Vec<PromptBlock>, String> {
@@ -222,17 +244,13 @@ fn parse_block(value: &Value) -> Result<PromptBlock, String> {
   Ok(PromptBlock { sources, body_ref, delivery, text })
 }
 
-/// One source, built the way `PromptSource(**s)` builds it: `scope` and `source_ref` are required, and
-/// `source_session_id` defaults to None.
+/// One source: `scope` and `source_ref` are required, and `source_session_id` defaults to None.
+/// A key the reader does not name is read past, since a newer release may write one and a
+/// rolled-back reader must still read the snapshot.
 fn parse_source(value: &Value) -> Result<PromptSource, String> {
   let members: &Map<String, Value> = value
     .as_object()
     .ok_or_else(|| format!("PromptSource.__init__() argument after ** must be a mapping, not {}", type_name(value)))?;
-  if let Some(unexpected) =
-    members.keys().find(|key| !matches!(key.as_str(), "scope" | "source_ref" | SOURCE_SESSION_ID_FIELD))
-  {
-    return Err(format!("PromptSource.__init__() got an unexpected keyword argument {}", str_repr(unexpected)));
-  }
   let missing: Vec<&str> = ["scope", "source_ref"].into_iter().filter(|key| !members.contains_key(*key)).collect();
   match missing.as_slice() {
     [] => {}
@@ -360,6 +378,43 @@ mod tests {
     assert_eq!(snapshot.char_count(), "回答\n\né".chars().count());
     let rebuilt = PromptSnapshot::from_json_dict(&snapshot.to_json_dict()).expect("a fresh snapshot round-trips");
     assert_eq!(rebuilt, snapshot);
+  }
+
+  #[test]
+  fn a_stored_source_with_a_key_a_newer_release_wrote_and_hashed_still_reads() {
+    // A newer release writes its key into the source, and its stored hash covers the key with the rest of the block.
+    let segments = [segment("Manage the greeter.", vec![source("base", "prompts/a.md", None)])];
+    let snapshot = assemble_snapshot(&segments);
+    let mut data = snapshot.to_json_dict();
+    data["blocks"][0]["sources"][0]["future_field"] = json!(true);
+    data["prompt_hash"] = json!(sha256_hex(&json_dumps(&json!({"blocks": data["blocks"].clone()}), &HASH_STYLE)));
+    assert_eq!(PromptSnapshot::from_json_dict(&data).expect("the stored snapshot reads"), snapshot);
+  }
+
+  #[test]
+  fn a_stored_block_with_a_key_a_newer_release_wrote_and_hashed_still_reads() {
+    // A newer release writes its key into the block, and its stored hash covers the key with the rest of the block.
+    let segments = [segment("Manage the greeter.", vec![source("base", "prompts/a.md", None)])];
+    let snapshot = assemble_snapshot(&segments);
+    let mut data = snapshot.to_json_dict();
+    data["blocks"][0]["future_field"] = json!(true);
+    data["prompt_hash"] = json!(sha256_hex(&json_dumps(&json!({"blocks": data["blocks"].clone()}), &HASH_STYLE)));
+    let read = PromptSnapshot::from_json_dict(&data).expect("the stored snapshot reads");
+    assert_eq!(read, snapshot);
+
+    // The known fields round-trip through a write and a second read; the unknown key is not written back.
+    let written = read.to_json_dict();
+    assert!(written["blocks"][0].get("future_field").is_none(), "{written}");
+    assert_eq!(PromptSnapshot::from_json_dict(&written).expect("the written snapshot reads"), snapshot);
+  }
+
+  #[test]
+  fn a_source_key_the_stored_hash_does_not_cover_is_refused() {
+    let segments = [segment("Manage the greeter.", vec![source("base", "prompts/a.md", None)])];
+    let mut data = assemble_snapshot(&segments).to_json_dict();
+    data["blocks"][0]["sources"][0]["future_field"] = json!(true);
+    let error = PromptSnapshot::from_json_dict(&data).expect_err("an edit the stored hash does not cover is refused");
+    assert!(error.to_string().contains("hash mismatch"), "{error}");
   }
 
   /// The hash is the SHA-256 of the exact canonical bytes and every stored snapshot rechecks it, so the canonical

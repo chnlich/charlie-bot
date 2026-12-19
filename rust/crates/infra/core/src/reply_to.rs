@@ -79,6 +79,21 @@ pub fn event_value(reply_to: Option<ReplyTo>) -> Result<Value, String> {
   serde_json::to_value(&reply_to).map_err(|error| error.to_string())
 }
 
+/// The fields of a stored `reply_to`, the ones [`ReplyTo`] names.
+const STORED_FIELDS: &[&str] =
+  &["channel", "ts", "asker", "text", "place", "kind", "sources", "covered"];
+
+/// Reads a `reply_to` that a draft event or a draft record stores. A newer release may write a field this reader does not
+/// name, and a rolled-back server must still read the draft, so such a field is dropped before the strict parse. The
+/// register route parses with [`ReplyTo`] itself, which still refuses an unknown field.
+pub fn from_stored(value: &Value) -> Result<ReplyTo, serde_json::Error> {
+  let mut known = value.clone();
+  if let Value::Object(members) = &mut known {
+    members.retain(|key, _| STORED_FIELDS.contains(&key.as_str()));
+  }
+  serde_json::from_value(known)
+}
+
 #[cfg(test)]
 mod tests {
   use serde_json::json;
@@ -114,5 +129,51 @@ mod tests {
       "kind": "answer", "sources": [], "covered": ["1.2"],
     });
     assert!(serde_json::from_value::<ReplyTo>(value).is_err());
+  }
+
+  #[test]
+  fn a_stored_reply_to_with_fields_a_newer_release_wrote_still_reads() {
+    // The field is persisted in draft_registered events; a newer release may add fields the reader does not know.
+    let value = json!({
+      "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "dm",
+      "kind": "answer", "sources": [], "covered": ["1.2"], "future_field": {"nested": true},
+    });
+    let reply_to = from_stored(&value).unwrap();
+    reply_to.validate().unwrap();
+    // The known fields round-trip through a write and a second read; the unknown field is not written back.
+    let written = serde_json::to_value(&reply_to).unwrap();
+    assert!(written.get("future_field").is_none());
+    assert_eq!(written["channel"], "C1");
+    assert_eq!(written["covered"], json!(["1.2"]));
+    assert_eq!(serde_json::from_value::<ReplyTo>(written).unwrap(), reply_to);
+  }
+
+  #[test]
+  fn the_register_route_schema_still_refuses_an_unknown_field() {
+    let value = json!({
+      "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "dm",
+      "kind": "answer", "sources": [], "covered": ["1.2"], "future_field": 1,
+    });
+    assert!(serde_json::from_value::<ReplyTo>(value).is_err());
+  }
+
+  #[test]
+  fn the_stored_field_list_names_every_field_of_reply_to() {
+    let reply_to = ReplyTo {
+      channel: "C1".to_string(),
+      ts: "1.2".to_string(),
+      asker: "Colleague A".to_string(),
+      text: "hi".to_string(),
+      place: Place::Dm,
+      kind: Kind::Answer,
+      sources: Vec::new(),
+      covered: vec!["1.2".to_string()],
+    };
+    let value = serde_json::to_value(&reply_to).unwrap();
+    let mut written: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+    written.sort_unstable();
+    let mut listed = STORED_FIELDS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(written, listed);
   }
 }

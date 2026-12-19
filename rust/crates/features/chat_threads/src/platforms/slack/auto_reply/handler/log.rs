@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types;
-use charliebot_core::reply_to::{Kind, Place, ReplyTo};
+use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
 use charliebot_services::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
@@ -105,8 +105,7 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
         if reply.is_null() {
           continue;
         }
-        let reply: ReplyTo =
-          serde_json::from_value(reply).context("a draft's reply_to is unreadable")?;
+        let reply: ReplyTo = from_stored(&reply).context("a draft's reply_to is unreadable")?;
         let record = Record {
           channel: reply.channel.clone(),
           ts: reply.ts.parse()?,

@@ -125,7 +125,6 @@ pub struct LedgerEntry {
 
 /// The ledger file's shape: a version and the buckets, keyed by their canonical text.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct LedgerFile {
   version: u32,
   buckets: BTreeMap<QuotaBucketKey, LedgerEntry>,
@@ -368,6 +367,32 @@ mod tests {
 
   fn ledger_path(home: &Path) -> PathBuf {
     home::quota_ledger_path(home)
+  }
+
+  #[test]
+  fn a_ledger_file_with_fields_a_newer_release_wrote_still_reads() {
+    let home = tempfile::tempdir().unwrap();
+    let path = ledger_path(home.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+      &path,
+      r#"{"version":1,"future_field":{"nested":true},"buckets":{"account:claude:t0:*":{
+          "out_until":"2026-12-04T19:00:00Z","reason":"quota_error","detail":"rate limit",
+          "recorded_at":"2026-12-04T10:00:00Z","future_nested":1}}}"#,
+    )
+    .unwrap();
+    let buckets = parse(&path).unwrap();
+    let entry = buckets.get(&bucket(0)).expect("the written bucket reads");
+    assert_eq!(entry.out_until, at("2026-12-04T19:00:00Z"));
+    assert_eq!(entry.reason, CooldownReason::QuotaError);
+
+    // The known fields round-trip through a write and a second read; the unknown fields are not written back.
+    QuotaLedger::open(home.path()).write(buckets.clone()).unwrap();
+    let written: serde_json::Value =
+      serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(written.get("future_field").is_none(), "{written}");
+    assert!(written["buckets"]["account:claude:t0:*"].get("future_nested").is_none(), "{written}");
+    assert_eq!(parse(&path).unwrap(), buckets);
   }
 
   #[test]

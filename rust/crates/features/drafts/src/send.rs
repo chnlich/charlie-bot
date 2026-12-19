@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 use charliebot_core::event_types;
-use charliebot_core::reply_to::ReplyTo;
+use charliebot_core::reply_to::{ReplyTo, from_stored};
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftPlatform, DraftSent, Held, Origin, SendOutcome, Verdict,
@@ -112,7 +112,7 @@ fn automatic_reply_to(draft: &RegisteredDraft) -> Result<ReplyTo, DraftError> {
       draft.draft_id
     )));
   };
-  serde_json::from_value(value).map_err(|error| {
+  from_stored(&value).map_err(|error| {
     DraftError::Internal(format!("draft {} has an unreadable reply_to: {error}", draft.draft_id))
   })
 }

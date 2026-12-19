@@ -8,7 +8,7 @@ use anyhow::Context as _;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot};
 use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::text_repr::{self, JsonStyle};
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -401,7 +401,6 @@ impl<'de> Deserialize<'de> for RoundRatings {
 
 /// Cold-read task payload.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ColdReadSpec {
   pub page_path: String,
   pub genre: String,
@@ -410,7 +409,6 @@ pub struct ColdReadSpec {
 
 /// Task body carried by a v2 session.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct TaskSpec {
   #[serde(default)]
   pub goal: String,
@@ -442,7 +440,6 @@ impl<'de> Deserialize<'de> for TaskSpec {
     D: Deserializer<'de>,
   {
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Fields {
       #[serde(default)]
       goal: String,
@@ -462,16 +459,6 @@ impl<'de> Deserialize<'de> for TaskSpec {
       improve_host: Option<String>,
       #[serde(default)]
       force_push_branch: Option<String>,
-      // The retired context-work flag. Sessions written while it existed still carry it. The read
-      // accepts it and drops it.
-      #[serde(default, rename = "context_work")]
-      _retired_context_work: Option<bool>,
-      // The retired acceptance and context-refs lists. Their Goal text replaced them. The read accepts
-      // them and drops them, so the next save omits them.
-      #[serde(default, rename = "acceptance")]
-      _retired_acceptance: Option<IgnoredAny>,
-      #[serde(default, rename = "context_refs")]
-      _retired_context_refs: Option<IgnoredAny>,
     }
     let fields = Fields::deserialize(deserializer)?;
     if fields.task_type == Some(TaskType::ColdRead) && fields.cold_read.is_none() {
@@ -509,7 +496,6 @@ pub fn requester_words_heading_line(task_spec: &str) -> Option<usize> {
 
 /// Provenance pointer to a chat event.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct EventRef {
   pub session_id: String,
   #[serde(default)]
@@ -1326,6 +1312,32 @@ mod tests {
       )
       .is_ok()
     );
+  }
+
+  #[test]
+  fn task_spec_nested_records_tolerate_fields_a_newer_release_wrote() {
+    // A newer release may add fields to the stored task record; the read drops them and keeps the known fields.
+    let spec: TaskSpec = serde_json::from_str(
+      r#"{"goal":"check","task_type":"cold-read","future_field":1,
+          "cold_read":{"page_path":"p","genre":"g","trigger":"t","future_nested":2}}"#,
+    )
+    .unwrap();
+    assert_eq!(spec.goal, "check");
+    let cold_read = spec.cold_read.as_ref().unwrap();
+    assert_eq!(cold_read.page_path, "p");
+
+    let event_ref: EventRef = serde_json::from_str(r#"{"session_id":"s","event_id":"e","future_field":3}"#).unwrap();
+    assert_eq!(event_ref.event_id.as_deref(), Some("e"));
+
+    // The known fields round-trip through a write and a second read; the unknown fields are not written back.
+    let written = serde_json::to_value(&spec).unwrap();
+    assert!(written.get("future_field").is_none());
+    assert!(written["cold_read"].get("future_nested").is_none());
+    assert_eq!(serde_json::from_value::<TaskSpec>(written).unwrap(), spec);
+
+    let event_written = serde_json::to_value(&event_ref).unwrap();
+    assert!(event_written.get("future_field").is_none());
+    assert_eq!(serde_json::from_value::<EventRef>(event_written).unwrap(), event_ref);
   }
 
   #[test]

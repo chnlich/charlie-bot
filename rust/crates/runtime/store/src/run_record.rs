@@ -9,7 +9,6 @@ use crate::metadata::UtcDateTime;
 
 /// The sequence that owns a scheduled run.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct SequenceRef {
   pub kind: String,
   pub owner_ref: String,
@@ -18,7 +17,6 @@ pub struct SequenceRef {
 
 /// One run's persisted identity and evidence, in model field order.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct RunRecord {
   pub id: String,
   pub session_id: String,

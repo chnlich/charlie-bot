@@ -1375,6 +1375,8 @@ mod tests {
 
   use crate::store::test_support::make_test_store;
 
+  mod unknown_fields;
+
   /// A held listing answers the session's run-record reads without a file read. It answers until a run-record write
   /// drops it. The end of the hold sends every read back to disk.
   #[tokio::test]
@@ -1546,7 +1548,7 @@ mod tests {
   }
 
   #[test]
-  fn run_record_rejects_extra_fields_and_keeps_field_order() {
+  fn run_record_ignores_extra_fields_and_keeps_field_order() {
     let record = RunRecord {
       charliebot_home: None,
       id: "run-a".to_string(),
@@ -1616,11 +1618,13 @@ mod tests {
       ]
     );
     assert!(rendered.starts_with("{\n  \"id\": \"run-a\",\n  \"session_id\": \"session-a\",\n  \"kind\": \"work\""));
-    assert!(
+    // A field a newer release wrote reads as absent, so a rolled-back server keeps every run's record.
+    assert_eq!(
       serde_json::from_str::<RunRecord>(
         &rendered.replace("\"result_ref\": null", "\"result_ref\": null,\n  \"extra\": true")
       )
-      .is_err()
+      .unwrap(),
+      record
     );
   }
 

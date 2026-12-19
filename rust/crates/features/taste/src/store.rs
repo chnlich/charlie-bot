@@ -321,7 +321,8 @@ pub fn load_store(taste_dir: &Path) -> anyhow::Result<Store> {
   Ok(store)
 }
 
-/// One stored record parsed from its JSON value, every field validated.
+/// One stored record parsed from its JSON value. Every field the reader names is validated; a field it does not name is
+/// read past, since a newer release may write one and a rolled-back reader must still load the store.
 pub fn parse_record(value: &Value) -> Result<Record, FieldError> {
   let object =
     value.as_object().ok_or_else(|| FieldError::new("record", "expected a JSON object"))?;
@@ -349,6 +350,10 @@ fn parse_input_row(value: &Value) -> Result<Row, FieldError> {
     Some(other) => return Err(FieldError::new("type", format!("expected \"row\", got {other}"))),
   }
   reject_unknown(object, ROW_FIELDS)?;
+  if let Some(source) = object.get("source").and_then(Value::as_object) {
+    reject_unknown(source, SOURCE_FIELDS)
+      .map_err(|error| source_error(&error.field, error.detail))?;
+  }
   if object.contains_key("id") {
     return Err(FieldError::new("id", "assigned by `charliebot taste add`; omit it"));
   }
@@ -357,7 +362,6 @@ fn parse_input_row(value: &Value) -> Result<Row, FieldError> {
 
 /// A row parsed from its stored object, with the id the CLI assigned.
 fn parse_stored_row(object: &Map<String, Value>) -> Result<Row, FieldError> {
-  reject_unknown(object, ROW_FIELDS)?;
   let id = required_string(object, "id")?;
   if id.strip_prefix('T').and_then(|number| number.parse::<u64>().ok()).is_none() {
     return Err(FieldError::new("id", format!("expected T<n>, got {id:?}")));
@@ -381,6 +385,8 @@ const ROW_FIELDS: &[&str] = &[
   "source",
   "supersedes",
 ];
+
+const SOURCE_FIELDS: &[&str] = &["session_id", "url", "event_id", "plan_version", "comment_item"];
 
 /// The row parsed from a record's content fields. The returned row has no id.
 fn parse_row_body(object: &Map<String, Value>) -> Result<Row, FieldError> {
@@ -415,7 +421,6 @@ fn parse_row_body(object: &Map<String, Value>) -> Result<Row, FieldError> {
 }
 
 fn parse_mark(object: &Map<String, Value>) -> Result<Mark, FieldError> {
-  reject_unknown(object, &["type", "row", "status", "entry", "reason"])?;
   let row = required_string(object, "row")?;
   let status = required_string(object, "status")?;
   match status.as_str() {
@@ -491,8 +496,6 @@ fn parse_source(value: Option<&Value>) -> Result<Source, FieldError> {
   let object = value
     .and_then(Value::as_object)
     .ok_or_else(|| FieldError::new("source", "expected an object"))?;
-  reject_unknown(object, &["session_id", "url", "event_id", "plan_version", "comment_item"])
-    .map_err(|error| source_error(&error.field, error.detail))?;
   let session_id = required_string(object, "session_id")
     .map_err(|error| source_error(&error.field, error.detail))?;
   let url =
@@ -737,6 +740,60 @@ mod tests {
     let mut no_type = valid_row("work/code-review", "evt-4", "2026-10-16T12:00:00+00:00");
     no_type.as_object_mut().unwrap().remove("type");
     assert_eq!(add_row(dir.path(), &no_type).expect("a row file may omit type"), "T1");
+  }
+
+  #[test]
+  fn a_stored_row_and_mark_with_fields_a_newer_release_wrote_still_load() {
+    let dir = empty_dir();
+    let mut row = valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00");
+    row["id"] = json!("T1");
+    row["future_field"] = json!(3);
+    row["source"]["future_source_field"] = json!("x");
+    let mark = json!({
+      "type": "mark",
+      "row": "T1",
+      "status": "retracted",
+      "reason": "misread",
+      "future_field": 3
+    });
+    std::fs::write(dir.path().join(ROWS_FILENAME), format!("{row}\n{mark}\n")).unwrap();
+    let store = load_store(dir.path()).expect("a store a newer release wrote loads");
+    assert_eq!(store.records.len(), 2);
+    let Record::Row(stored) = &store.records[0] else { panic!("the first record is the row") };
+    assert_eq!(stored.id, "T1");
+    assert_eq!(stored.chosen, "write it as a known limitation");
+    assert_eq!(
+      store.records[1],
+      Record::Mark(Mark {
+        row: "T1".to_string(),
+        status: MarkStatus::Retracted("misread".to_string()),
+      })
+    );
+
+    // The known fields round-trip through the writer's values and a second load; the unknown fields are not written
+    // back.
+    let reread_dir = empty_dir();
+    for record in &store.records {
+      let value = match record {
+        Record::Row(row) => row_value(row),
+        Record::Mark(mark) => mark_value(mark),
+      };
+      append_record(reread_dir.path(), &value).unwrap();
+    }
+    let written = fs::read_to_string(reread_dir.path().join(ROWS_FILENAME)).unwrap();
+    assert!(!written.contains("future_field"), "{written}");
+    assert!(!written.contains("future_source_field"), "{written}");
+    assert_eq!(load_store(reread_dir.path()).unwrap(), store);
+  }
+
+  #[test]
+  fn add_still_refuses_an_unknown_source_field() {
+    let dir = empty_dir();
+    let mut row = valid_row("work/code-review", "evt-1", "2026-10-16T12:00:00+00:00");
+    row["source"]["future_source_field"] = json!("x");
+    let error =
+      add_row(dir.path(), &row).expect_err("the input boundary refuses an unknown source key");
+    assert!(error.to_string().contains("source.future_source_field"), "{error}");
   }
 
   #[test]

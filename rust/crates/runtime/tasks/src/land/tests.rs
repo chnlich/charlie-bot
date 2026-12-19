@@ -1457,6 +1457,133 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
   assert_eq!(conditional.get(), 2 * WATCHES * (POLLS - 1), "the later polls are conditional reads");
 }
 
+/// The pull_request check of one head commit as its wait reads it: queued until `done_at` on the tokio clock, then
+/// concluded. Each read goes through `join_runs` with the fake's own ETag cache, and each `gh` call is counted by whether
+/// GitHub answered it in full (`answered`) or with a 304 (`conditional`).
+struct OneHeadCheck {
+  done_at: tokio::time::Instant,
+  cache: EtagCache,
+  reads: std::cell::RefCell<Vec<tokio::time::Instant>>,
+  answered: std::cell::Cell<usize>,
+  conditional: std::cell::Cell<usize>,
+}
+
+impl LandRemote for OneHeadCheck {
+  async fn observed_runs(&self, _ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
+    self.reads.borrow_mut().push(tokio::time::Instant::now());
+    let done = tokio::time::Instant::now() >= self.done_at;
+    let run = |args: Vec<String>| {
+      let (output, conditional) = head_check_answer(&args, done);
+      let counter = if conditional { &self.conditional } else { &self.answered };
+      counter.set(counter.get() + 1);
+      std::future::ready(Ok(output))
+    };
+    join_runs(&run, &self.cache, "acme/widgets", sha, &[]).await
+  }
+
+  async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<PagedRead> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn failing_tests(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Option<JobFailures>> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn failed_steps(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<Vec<String>> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn ready_pr(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<()> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn rerun_job(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<()> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<super::shared::ResolvedPrText> {
+    unreachable!("the wait reads only the check runs")
+  }
+}
+
+/// GitHub's answer to a read of a head's check list or workflow runs, in the state the check is in. A read that sends the
+/// ETag of that state gets a 304; the flag says which answer this is.
+fn head_check_answer(args: &[String], done: bool) -> (GhOutput, bool) {
+  let (name, body) = if args.iter().any(|arg| arg.contains("check-runs")) {
+    ("check-runs", head_check_list(done))
+  } else {
+    ("actions/runs", head_workflow_list(done))
+  };
+  let etag = format!("\"{name}-{done}\"");
+  let sent = args.windows(2).find(|pair| pair[0] == "-H").map(|pair| pair[1].as_str());
+  if sent == Some(format!("If-None-Match: {etag}").as_str()) {
+    let stdout = format!("HTTP/2.0 304 Not Modified\r\netag: {etag}\r\n\r\n").into_bytes();
+    return (GhOutput { success: false, stdout, stderr: String::new() }, true);
+  }
+  let stdout = format!("HTTP/2.0 200 OK\r\netag: {etag}\r\n\r\n{body}").into_bytes();
+  (GhOutput { success: true, stdout, stderr: String::new() }, false)
+}
+
+/// The check list of a head with one `rust-test` check, which concludes once `done`.
+fn head_check_list(done: bool) -> String {
+  let (status, conclusion, completed_at) = if done {
+    ("completed", json!("success"), json!("2026-12-16T00:30:00Z"))
+  } else {
+    ("in_progress", Value::Null, Value::Null)
+  };
+  json!({ "check_runs": [{
+    "id": 21, "name": "rust-test", "status": status, "conclusion": conclusion, "completed_at": completed_at,
+    "html_url": "https://runs/rust-test", "started_at": "2026-12-16T00:00:00Z", "check_suite": { "id": 11 }
+  }] })
+  .to_string()
+}
+
+/// The workflow run of that check, which concludes with it.
+fn head_workflow_list(done: bool) -> String {
+  let conclusion = if done { json!("success") } else { Value::Null };
+  json!({ "workflow_runs": [{
+    "id": 100, "check_suite_id": 11, "event": "pull_request", "conclusion": conclusion,
+    "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs"
+  }] })
+  .to_string()
+}
+
+/// A head's wait for its checks reads them every `check_poll`, which is 30 s in production. Each read after the first
+/// sends the ETag of the state it saw, so GitHub answers 304 while the checks do not change, and that answer costs no
+/// rate limit. The wait ends on the read that sees the check concluded.
+#[tokio::test(start_paused = true)]
+async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() {
+  let sha = "0123456789abcdef0123456789abcdef01234567";
+  let remote = OneHeadCheck {
+    done_at: tokio::time::Instant::now() + Duration::from_secs(5 * 60),
+    cache: EtagCache::default(),
+    reads: std::cell::RefCell::new(Vec::new()),
+    answered: std::cell::Cell::new(0),
+    conditional: std::cell::Cell::new(0),
+  };
+  let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
+  let since = super::shared::now_rfc3339();
+  let watch = super::main_verdict::Watch {
+    since: &since,
+    cadence: crate::land_queue::Cadence::PRODUCTION,
+    limit_secs: super::ci_gate::TIMEOUT_SECS,
+  };
+  let gate = super::reported_head::await_reported(&remote, &ctx, sha, watch, super::reported_head::ReplacedRuns::Count)
+    .await
+    .expect("the checks read");
+  assert!(matches!(gate, super::reported_head::ReportedGate::Clear { .. }), "the check passed, so the head is clear");
+  let reads = remote.reads.into_inner();
+  let gaps: Vec<Duration> = reads.windows(2).map(|pair| pair[1] - pair[0]).collect();
+  assert_eq!(gaps, vec![Duration::from_secs(30); 10], "the wait reads every 30 s");
+  // The two lists are read on each poll. Both are answered in full at the first poll and at the poll that sees the
+  // check concluded, and both are answered with a 304 at each of the polls between them.
+  assert_eq!((remote.answered.get(), remote.conditional.get()), (4, 18), "answered and conditional reads");
+}
+
 /// A commit with no check run still reads its workflow runs: a push run that GitHub replaced before
 /// any job started holds no check run, and only its workflow run shows it. With neither kind of
 /// run, each read is one `gh` process.

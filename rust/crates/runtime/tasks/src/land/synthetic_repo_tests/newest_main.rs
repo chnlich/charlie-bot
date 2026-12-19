@@ -302,8 +302,8 @@ async fn a_pinned_tip_whose_check_a_later_push_replaces_moves_the_watch_to_that_
 
 /// The pinned tip's push check is replaced, as in the test above, and the watch reads the commit that replaced it only
 /// after one `check_poll` has passed since the round that found the replacement began. The record still lands on that
-/// commit's verdict, and does not end as `ci-timeout`. The production `check_poll` is 120 s; this test shortens it to one
-/// second, since a 120 s wait would make the test two minutes long.
+/// commit's verdict, and does not end as `ci-timeout`. The production `check_poll` is 30 s; this test shortens it to one
+/// second, since a 30 s wait would make the test half a minute long.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_replaced_tip_is_read_again_one_check_poll_after_the_round_that_found_it() {

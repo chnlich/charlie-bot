@@ -95,7 +95,7 @@ pub struct Cadence {
 
 impl Cadence {
   pub const PRODUCTION: Cadence =
-    Cadence { poll: Duration::from_secs(30), check_poll: Duration::from_secs(120), beat: Duration::from_secs(60) };
+    Cadence { poll: Duration::from_secs(30), check_poll: Duration::from_secs(30), beat: Duration::from_secs(60) };
 
   /// The production cadence, with each interval shortened when a test override names it: the environment variables are
   /// the round-case tests' override, and no production caller sets them.

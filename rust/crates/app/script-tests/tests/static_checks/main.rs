@@ -73,11 +73,12 @@ fn an_after_tests_guard_and_a_commented_line_pass() {
   assert_eq!(run.code, 0, "{}", run.describe());
 }
 
-// The pre-land check: `dev/check-pre-land.sh` runs in a checkout whose static steps and cargo runners are stubs. Each
-// stub appends its call to the file that PRE_LAND_CALLS names, so a test reads which cargo runner the script chose.
+// The pre-land check: `dev/check-pre-land.sh` runs in a checkout whose static steps and cargo
+// runners are stubs. Each stub appends its call to the file that PRE_LAND_CALLS names, so a test
+// reads which cargo runner the script chose.
 
-/// A checkout with the pre-land script, a stub `dev/check-static.sh`, a stub `dev/remote-run/cargo-slot.sh`, and a stub
-/// `cargo` in the sandbox's stub directory.
+/// A checkout with the pre-land script, a stub `dev/check-static.sh`, a stub
+/// `dev/remote-run/cargo-slot.sh`, and a stub `cargo` in the sandbox's stub directory.
 fn pre_land_checkout(sandbox: &Sandbox) -> PathBuf {
   let checkout = sandbox.dir("checkout");
   let remote_run = sandbox.dir("checkout/dev/remote-run");
@@ -117,7 +118,8 @@ fn calls_file(sandbox: &Sandbox) -> PathBuf {
   sandbox.root().join("calls.log")
 }
 
-/// Runs the pre-land script of `checkout` with `env`, and returns the run with the calls its stubs recorded, in order.
+/// Runs the pre-land script of `checkout` with `env`, and returns the run with the calls its stubs
+/// recorded, in order.
 fn run_pre_land(sandbox: &Sandbox, checkout: &Path, mut env: Env) -> (Run, Vec<String>) {
   env.insert("PRE_LAND_CALLS".to_string(), calls_file(sandbox).display().to_string());
   let mut command = harness::command("bash", &env);
@@ -136,7 +138,8 @@ fn run_pre_land(sandbox: &Sandbox, checkout: &Path, mut env: Env) -> (Run, Vec<S
   (run, calls)
 }
 
-/// The cargo calls of a passing pre-land run through `runner`: the format gate, then the structure tests.
+/// The cargo calls of a passing pre-land run through `runner`: the format gate, then
+/// the structure tests.
 fn passing_calls(runner: &str) -> Vec<String> {
   vec![
     format!("{runner} fmt --check"),
@@ -144,8 +147,8 @@ fn passing_calls(runner: &str) -> Vec<String> {
   ]
 }
 
-/// A directory that links the named tools found on the test's PATH and no other program. A PATH of this directory and
-/// the stub directory runs the script with no charliebot CLI.
+/// A directory that links the named tools found on the test's PATH and no other program. A PATH of
+/// this directory and the stub directory runs the script with no charliebot CLI.
 fn link_tools(sandbox: &Sandbox, names: &[&str]) -> PathBuf {
   let dir = sandbox.dir("tools");
   let inherited = env::var_os("PATH").expect("PATH is set");

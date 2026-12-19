@@ -487,6 +487,18 @@ fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &RepoRoot, n
   Ok(())
 }
 
+/// The files of the task's prompt pointers: its `prompt_file` and each step's, resolved against the served tree of
+/// `repo`.
+pub(crate) fn task_prompt_paths(task: &ScheduledTaskConfig, repo: &RepoRoot) -> anyhow::Result<Vec<PathBuf>> {
+  task
+    .prompt_file
+    .iter()
+    .chain(task.steps.iter().flatten().filter_map(|step| step.prompt_file.as_ref()))
+    .filter(|pointer| !pointer.is_empty())
+    .map(|pointer| resolve_path(pointer, repo).map_err(anyhow::Error::msg))
+    .collect()
+}
+
 /// The file a `prompt_file` pointer names: `~` expands to the home, and a relative pointer resolves in the served tree
 /// of `repo` (`RepoRoot::served_path`), so a release that holds its directory serves the file.
 pub(crate) fn resolve_path(pointer: &str, repo: &RepoRoot) -> Result<PathBuf, String> {

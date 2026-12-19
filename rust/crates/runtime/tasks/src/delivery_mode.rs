@@ -26,6 +26,8 @@
 use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};
 
+use crate::delivery_mode_merge;
+
 /// The spec heading that declares the delivery.
 pub const DELIVERY_HEADING: &str = "Delivery";
 /// The declared value of a task whose review run lands on the base branch. A spec without the section means this.
@@ -102,6 +104,16 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch
     return Err(format!(
       "## {DELIVERY_HEADING} declares `- {BRANCH}`, which publishes the reviewed branch through `{LAND_COMMAND}`, and \
        this line forbids `{LAND_COMMAND}`: `{line}`. Remove that line; the section stays"
+    ));
+  }
+  if task_type == TaskType::Implement
+    && declared(spec)? != Some(Delivery::Branch)
+    && let Some(line) = delivery_mode_merge::script_landing_line(spec)
+  {
+    return Err(format!(
+      "the task spec routes landing or merging through a repository merge script, `{line}`, but ## {DELIVERY_HEADING} \
+       does not declare `- {BRANCH}`. Add `## {DELIVERY_HEADING}` with `- {BRANCH}` so `charliebot` routes the review \
+       run through the repository's own landing script"
     ));
   }
   Ok(())

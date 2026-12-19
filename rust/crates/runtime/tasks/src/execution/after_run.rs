@@ -683,8 +683,7 @@ impl TaskExecutionAdapter {
       let ref_prefix = if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
       result_refs.push(format!("{ref_prefix}{branch}@{commit}"));
       // The delivery summary carries the landing record's evidence: the draft PR and the CI page
-      // that gated the push, or the no-CI note of a repository whose base declares no pull_request
-      // workflow.
+      // that gated the push, or the no-CI note of a landing the CI gate does not hold.
       let landing_record = crate::land::read_landing_record(&session_dir)?;
       let mut summary = format!(
         "work run {} delivered after review {} landed {} on {branch}",
@@ -704,7 +703,10 @@ impl TaskExecutionAdapter {
             }
           }
           crate::land::STATE_LANDED_NO_CI => {
-            summary.push_str(" (no CI: the repository declares no pull_request workflow)");
+            summary.push_str(
+              " (no CI gate: the base is not the default branch, declares no pull_request workflow, \
+               or the head holds no dev/required-checks.txt)",
+            );
           }
           _ => {}
         }

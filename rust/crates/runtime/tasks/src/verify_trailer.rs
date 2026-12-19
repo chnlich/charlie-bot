@@ -3,13 +3,14 @@
 
 use std::sync::LazyLock;
 
+use regex::Regex;
+
 /// The trailer as a regular expression, in source form.
 pub const VERIFY_RESULT_TRAILER_PATTERN: &str = r"RESULT: (?:clean|[1-9][0-9]* mismatch(?:es)? \([0-9]+ approval\))";
 
 /// The trailer as a whole-line match.
-static TRAILER_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
-  regex::Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$"))
-    .expect("the verify trailer pattern is a valid regex")
+static TRAILER_LINE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$")).expect("the verify trailer pattern is a valid regex")
 });
 
 /// Whether a verify report carries the trailer on one of its lines.

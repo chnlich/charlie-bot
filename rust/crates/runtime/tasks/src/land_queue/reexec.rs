@@ -9,7 +9,7 @@
 //! A step that holds the turn never reaches a checkpoint, so a landing in the middle of its push or merge finishes on
 //! the binary that started it.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -23,8 +23,8 @@ pub struct ReleaseReplaced {
   pub program: PathBuf,
 }
 
-impl fmt::Display for ReleaseReplaced {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ReleaseReplaced {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     write!(f, "this process runs a replaced release binary; re-executing {}", self.program.display())
   }
 }

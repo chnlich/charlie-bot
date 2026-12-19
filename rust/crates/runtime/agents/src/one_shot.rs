@@ -1,5 +1,6 @@
 //! Tool-capable single-prompt agent execution.
 
+use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -86,8 +87,8 @@ impl NativeOneShotError {
   }
 }
 
-impl std::fmt::Display for NativeOneShotError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for NativeOneShotError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.message)
   }
 }

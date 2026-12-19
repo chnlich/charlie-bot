@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use nix::unistd::User;
 
@@ -208,13 +208,13 @@ fn absolute_normalized(path: &Path) -> PathBuf {
   let mut absolute = PathBuf::new();
   for component in path.components() {
     match component {
-      std::path::Component::Prefix(prefix) => absolute.push(prefix.as_os_str()),
-      std::path::Component::RootDir => absolute.push("/"),
-      std::path::Component::CurDir => {}
-      std::path::Component::ParentDir => {
+      Component::Prefix(prefix) => absolute.push(prefix.as_os_str()),
+      Component::RootDir => absolute.push("/"),
+      Component::CurDir => {}
+      Component::ParentDir => {
         absolute.pop();
       }
-      std::path::Component::Normal(name) => absolute.push(name),
+      Component::Normal(name) => absolute.push(name),
     }
   }
   absolute

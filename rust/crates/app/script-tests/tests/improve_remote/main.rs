@@ -2685,9 +2685,10 @@ fn evidence_listing_calls(world: &World) -> usize {
   world.ssh_arguments().matches("-printf \"%y\\0%s").count()
 }
 
-/// The evidence transfers that the launcher's ssh calls made, each one a tar stream of the names it sends.
+/// The evidence transfers that the launcher's ssh calls made: each one runs rsync's sending server, which takes
+/// `--sender`.
 fn evidence_transfer_calls(world: &World) -> usize {
-  world.ssh_arguments().matches("--no-recursion -T -").count()
+  world.ssh_arguments().lines().filter(|line| *line == "--sender").count()
 }
 
 #[test]
@@ -2737,7 +2738,7 @@ fn an_evidence_copy_whose_ssh_always_fails_stops_after_three_attempts_with_statu
   assert!(
     stderr(&run).contains(
       "improve launch: the evidence copy stopped (status 255) while listing the evidence root: ssh exited 255; \
-       the next launch copies the rest"
+       left: unknown, the evidence root is not listed; the next launch copies the rest"
     ),
     "the stopped copy did not report its status:\n{}",
     run.describe()
@@ -3105,7 +3106,7 @@ fn a_round_whose_transfer_was_killed_is_caught_up_by_the_next_launch_and_then_se
 
   // The transfers hang and the copy's bound kills each one: nothing arrives, and no round is settled.
   let mut hung = world.env();
-  hung.insert("SSH_HANG_TAR".to_string(), "1".to_string());
+  hung.insert("SSH_HANG_TRANSFER".to_string(), "1".to_string());
   hung.insert("IMPROVE_EVIDENCE_COPY_SECONDS".to_string(), "2".to_string());
   let killed = world.run(&hung);
   assert_eq!(killed.code, 0, "{}", killed.describe());
@@ -3933,7 +3934,7 @@ fn the_forwarded_variables_reach_the_round_and_the_run_token_and_this_hosts_conf
 fn an_evidence_copy_past_its_limit_stops_and_the_round_still_exits_with_claudes_code() {
   let world = World::new();
   let mut env = world.env();
-  env.insert("SSH_HANG_TAR".to_string(), "1".to_string());
+  env.insert("SSH_HANG_TRANSFER".to_string(), "1".to_string());
   env.insert("IMPROVE_EVIDENCE_COPY_SECONDS".to_string(), "1".to_string());
   let start = Instant::now();
   let run = world.run(&env);

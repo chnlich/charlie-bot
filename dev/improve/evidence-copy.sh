@@ -6,32 +6,39 @@
 # EVIDENCE_SSH_PAUSE_SECONDS and evidence_age_hours (evidence-age.sh). The copy's remote work runs in a `bash -c` that
 # sources this file and evidence-age.sh, so every function below is defined there too.
 #
-# The host's evidence root is listed one level deep, and each directory there is a round. A settled round costs nothing
-# on a later copy: no listing, no transfer and no age check. A round is settled by its name on one line in the index on
-# this host, $HOME_DIR/improve/<direction>/evidence/.copy-state. The copy writes that line after the local copy matches
-# the host's listing, or after the age line (evidence-age.sh) excludes the round.
-# An unsettled round is listed in its own call, newest first, and the entries that its local copy lacks transfer in the
-# round's own call. A round settles after the age line excludes it or its comparison finds no missing entries after any
-# needed transfer succeeds. A bound that stops the copy leaves each earlier round settled. A transfer that a bound or a
-# dropped connection stops writes no line for its round, so the next copy lists and transfers what is still missing; the
-# files that arrived already match the host's sizes and do not transfer again. A top-level file of the root is compared
-# by size on every copy.
+# The host's evidence root is listed one level deep, and each directory there is a round. Each copy lists the root,
+# runs the rounds newest first, and then compares and sends the root's top-level files, so the rounds take the copy's
+# bound before any archive does. A settled round costs nothing on a later copy: no listing, no transfer, no age check.
+# A round is settled by its name on one line in the index on this host:
+# $HOME_DIR/improve/<direction>/evidence/.copy-state.
+# The copy writes that line after the local copy matches the host's listing, or after the age line (evidence-age.sh)
+# excludes the round. An unsettled round is listed in its own call, and the entries that its local copy lacks transfer
+# in the round's own call. A bound that stops the copy leaves each earlier round settled. A transfer that a bound or a
+# dropped connection stops writes no line for its round, so the next copy lists and transfers what is still missing.
 #
-# The newest round, the greatest start stamp (YYYYMMDDTHHMMZ), gets no line: a round of this direction may still run,
-# and the newest is the round that runs or ran last. Every copy lists and transfers it.
+# Which size match is the completeness test. A size match records a file as complete only where the host no longer
+# writes that file. Two cases qualify: a top-level file of the root (an archive, which each copy compares by size), and
+# every file of a round that is closed. A round is closed once its launch-steps.log is in the evidence directory: the
+# runner keeps the round's facts after the round's scope has ended, and keep_round_fact renames each fact into place
+# only once it is whole. A round older than the newest start stamp (YYYYMMDDTHHMMZ) is settled on a size match, as the
+# copy did before this change. The newest round may still run, so it is settled only once it is closed. Until then a
+# size match decides only what the copy transfers, and no line records the round as complete.
+#
+# A transfer is one rsync over ssh (evidence_send). A file that the local copy holds short resumes from its current
+# size: rsync compares the local part with the host's before it appends, so a part that differs is sent again whole.
 #
 # The disk sweep removes a round from this host at its age line, and the index keeps the round's line, so a copy does
 # not bring the round back. To copy a round again, delete its line from the index.
 
 # copy_evidence <limit seconds>: copy the direction's evidence within the limit. A stop by the limit or a failed call
-# ends the copy with its status; the message names the step that was running and the status's cause. The launch goes on
-# with its round.
+# ends the copy with its status; the message names the step that was running, the status's cause and what is left (see
+# evidence_left_summary). The launch goes on with its round.
 copy_evidence() {
   local limit=$1
   local local_evidence="$HOME_DIR/improve/$direction/evidence"
   mkdir -p -- "$local_evidence"
   local remote_evidence='$HOME/improve/'"$direction"'/evidence'
-  local work step cause status=0
+  local work step cause left status=0
   work=$(mktemp -d "$TEMP_ROOT/improve-evidence.XXXXXXXX") || fail 1 'cannot make the evidence copy directory'
   printf '%s' 'starting the copy' >"$work/step"
   set +e
@@ -53,25 +60,28 @@ copy_evidence() {
       255) cause='ssh exited 255' ;;
       *) cause="the command exited $status" ;;
     esac
-    printf '%s the evidence copy stopped (status %s) while %s: %s; the next launch copies the rest\n' \
-      "$STDERR_PREFIX" "$status" "$step" "$cause" >&2
+    left=$(evidence_left_summary "$work" "$local_evidence")
+    printf '%s the evidence copy stopped (status %s) while %s: %s; left: %s; the next launch copies the rest\n' \
+      "$STDERR_PREFIX" "$status" "$step" "$cause" "$left" >&2
   fi
   rm -rf -- "$work"
 }
 
 # evidence_copy_run <host> <remote root> <local root> <work> <ssh attempts> <ssh pause> <age hours>: the copy itself,
 # run by copy_evidence in its timed shell. A failed step ends the shell with its status. Before each step the shell
-# writes the step's name to <work>/step, which copy_evidence reads when the copy stops.
+# writes the step's name to <work>/step, which copy_evidence reads when the copy stops. Each completed listing is kept
+# under <work>/listed, as the entries the copy holds to match, for evidence_left_summary.
 evidence_copy_run() {
   local host=$1 remote=$2 root=$3 work=$4 attempts=$5 pause=$6 age_hours=$7
   # Names compare in the C collation, where a stamp's digits order as their dates do.
   local LC_COLLATE=C
   # A round's start stamp: the date and the UTC minute, as side-env.sh names it (YYYYMMDDTHHMMZ); a second may follow.
   local stamp_pattern='^[0-9]{8}T[0-9]{4}([0-9]{2})?Z$'
-  local index="$root/.copy-state" name newest= round entries
+  local index="$root/.copy-state" name newest= round entries closed
   local -a units=()
   local -A settled=()
   local now_seconds now_nanoseconds cutoff_seconds
+  mkdir -p -- "$work/listed"
   if [[ -n $age_hours ]]; then
     read -r now_seconds now_nanoseconds <<<"$(date +'%s %N')"
     cutoff_seconds=$(( now_seconds - age_hours * 3600 ))
@@ -84,12 +94,7 @@ evidence_copy_run() {
 
   printf '%s' 'listing the evidence root' >"$work/step"
   evidence_retry "$attempts" "$pause" evidence_list_root "$host" "$remote" "$work/root.list"
-  evidence_list_root_local "$root" "$work/root.local"
-  evidence_missing "$work/root.list" "$work/root.local" "$work/root.transfer" skip
-  if [[ -s $work/root.transfer ]]; then
-    printf '%s' "sending the root's files" >"$work/step"
-    evidence_retry "$attempts" "$pause" evidence_send "$host" "$remote" "$root" "$work/root.transfer"
-  fi
+  cp -- "$work/root.list" "$work/listed/root"
 
   # The directories in descending C-locale order: the stamped rounds come newest first. The newest stamp compares
   # without its Z, so a name that carries a second sorts after the minute it follows.
@@ -107,25 +112,38 @@ evidence_copy_run() {
     printf '%s' "listing round $round" >"$work/step"
     evidence_retry "$attempts" "$pause" evidence_list_round "$host" "$remote" "$round" "$work/round.list"
     evidence_split_round "$work/round.list" "$work/round.ages" "$work/round.entries"
+    closed=0
+    if evidence_round_closed "$work/round.entries" "$round"; then
+      closed=1
+    fi
     entries=$work/round.entries
     if [[ -n $age_hours ]]; then
       filter_rounds_within_line "$work/round.ages" "$work/round.entries" "$cutoff_seconds" "$now_nanoseconds" \
         >"$work/round.kept"
       entries=$work/round.kept
     fi
-    if [[ ! -s $entries ]]; then
-      [[ $round == "$newest" ]] || evidence_settle "$index" "$round"
-      continue
+    cp -- "$entries" "$work/listed/$round"
+    if [[ -s $entries ]]; then
+      printf '%s' "comparing round $round" >"$work/step"
+      evidence_list_local "$root" "$round" "$work/local.entries"
+      evidence_missing "$entries" "$work/local.entries" "$work/transfer" compare
+      if [[ -s $work/transfer ]]; then
+        printf '%s' "sending round $round" >"$work/step"
+        evidence_retry "$attempts" "$pause" evidence_send "$host" "$remote" "$root" "$work/transfer"
+      fi
     fi
-    printf '%s' "comparing round $round" >"$work/step"
-    evidence_list_local "$root" "$round" "$work/local.entries"
-    evidence_missing "$entries" "$work/local.entries" "$work/transfer" compare
-    if [[ -s $work/transfer ]]; then
-      printf '%s' "sending round $round" >"$work/step"
-      evidence_retry "$attempts" "$pause" evidence_send "$host" "$remote" "$root" "$work/transfer"
+    if [[ $round != "$newest" || $closed == 1 ]]; then
+      evidence_settle "$index" "$round"
     fi
-    [[ $round == "$newest" ]] || evidence_settle "$index" "$round"
   done
+
+  printf '%s' 'comparing the evidence root' >"$work/step"
+  evidence_list_root_local "$root" "$work/root.local"
+  evidence_missing "$work/root.list" "$work/root.local" "$work/root.transfer" skip
+  if [[ -s $work/root.transfer ]]; then
+    printf '%s' "sending the root's files" >"$work/step"
+    evidence_retry "$attempts" "$pause" evidence_send "$host" "$remote" "$root" "$work/root.transfer"
+  fi
 }
 
 # evidence_retry <attempts> <pause> <command...>: run the command, and run it again while it exits 255, which ssh uses
@@ -240,16 +258,97 @@ evidence_missing() {
   ' "$2" "$1" >"$3"
 }
 
-# evidence_send <host> <remote root> <local root> <names>: transfer the names from the remote root into the local root,
-# as one tar stream. The status is the one of ssh when ssh failed: tar fails on the cut stream of a dropped ssh, and the
-# pipeline status would name tar.
+# evidence_send <host> <remote root> <local root> <names>: transfer the names from the remote root into the local
+# root, in one rsync over ssh. --partial keeps a file that a stop leaves short, and --append-verify resumes it from its
+# size after rsync checks the local part against the host's, so a part that differs is sent whole. --size-only skips a
+# file of the host's size, as evidence_missing decides. rsync exits 12 when its ssh fails before or during the transfer,
+# where ssh itself exits 255; the send returns 255 for it, so evidence_retry retries the transport failure as it did
+# with ssh. The remote root is passed relative to the login home, where the host's command starts: rsync does not expand
+# a ~ or a $HOME in a remote path, so the root's $HOME/ prefix is dropped.
 evidence_send() {
-  local host=$1 remote=$2 root=$3 names=$4 statuses
-  ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$host" \
-    "tar -C \"$remote\" -cf - --null --no-recursion -T -" <"$names" | tar -C "$root" -xf -
-  statuses=("${PIPESTATUS[@]}")
-  (( statuses[0] == 0 )) || return "${statuses[0]}"
-  return "${statuses[1]}"
+  local host=$1 remote=$2 root=$3 names=$4 status=0 path
+  path=${remote#\$HOME/}
+  rsync --from0 --files-from="$names" --dirs --links --perms --times --partial --append-verify --size-only \
+    -e 'ssh -T -o BatchMode=yes -o ConnectTimeout=10' "$host:$path/" "$root/" || status=$?
+  (( status != 12 )) || status=255
+  return "$status"
+}
+
+# evidence_round_closed <entries> <round>: succeed when the round's entries hold its launch-steps.log. The runner keeps
+# that fact last of the mandatory facts, after the round's scope has ended (keep_round_facts in remote-runner.sh).
+evidence_round_closed() {
+  grep -qzxF -- "$2/launch-steps.log" "$1"
+}
+
+# evidence_left <remote entries> <local entries>: print `files bytes`, what the local copy still lacks of the remote
+# entries. A file the local copy lacks or holds at another size counts; its bytes are the host's size, less the local
+# part when the local copy holds a shorter file (a resume sends only the rest). Any other kind of entry except a
+# directory counts as one file with no bytes, because evidence_missing sends it on every copy. Both listings hold kind,
+# size and path records.
+evidence_left() {
+  gawk -v RS='\0' -v local_entries="$2" '
+    FILENAME == local_entries {
+      slot = (FNR - 1) % 3
+      local_field[slot] = $0
+      if (slot == 2 && local_field[0] == "f") {
+        local_size[local_field[2]] = local_field[1] + 0
+      }
+      next
+    }
+    {
+      slot = (FNR - 1) % 3
+      field[slot] = $0
+      if (slot != 2 || field[0] == "d") {
+        next
+      }
+      if (field[0] != "f") {
+        files++
+      } else if (!(field[2] in local_size) || local_size[field[2]] != field[1] + 0) {
+        files++
+        if ((field[2] in local_size) && local_size[field[2]] < field[1] + 0) {
+          bytes += field[1] + 0 - local_size[field[2]]
+        } else {
+          bytes += field[1] + 0
+        }
+      }
+    }
+    END { print files + 0, bytes + 0 }
+  ' "$2" "$1"
+}
+
+# evidence_left_summary <work> <local root>: the copy's remaining work, for the message of a stop, as `F files, B bytes`
+# over the completed listings in <work>/listed, read against the local root as it stands. A round that a listing did not
+# reach and that is not settled counts as `R rounds not listed`. Without the root's listing the copy names no round, so
+# the summary says so.
+evidence_left_summary() {
+  local work=$1 root=$2 name files=0 bytes=0 unlisted=0 entry_files entry_bytes
+  local -a units=()
+  if [[ ! -f $work/listed/root ]]; then
+    printf '%s' 'unknown, the evidence root is not listed'
+    return 0
+  fi
+  mapfile -d '' -t units < <(evidence_directories "$work/listed/root")
+  evidence_list_root_local "$root" "$work/left.local"
+  read -r entry_files entry_bytes < <(evidence_left "$work/listed/root" "$work/left.local")
+  files=$(( files + entry_files ))
+  bytes=$(( bytes + entry_bytes ))
+  for name in "${units[@]}"; do
+    if grep -qxF -- "$name" "$root/.copy-state" 2>/dev/null; then
+      continue
+    fi
+    if [[ ! -f $work/listed/$name ]]; then
+      unlisted=$(( unlisted + 1 ))
+      continue
+    fi
+    evidence_list_local "$root" "$name" "$work/left.local"
+    read -r entry_files entry_bytes < <(evidence_left "$work/listed/$name" "$work/left.local")
+    files=$(( files + entry_files ))
+    bytes=$(( bytes + entry_bytes ))
+  done
+  printf '%s files, %s bytes' "$files" "$bytes"
+  if (( unlisted > 0 )); then
+    printf '; %s rounds not listed' "$unlisted"
+  fi
 }
 
 # evidence_settle <index> <round>: record a round in the index after it is settled.

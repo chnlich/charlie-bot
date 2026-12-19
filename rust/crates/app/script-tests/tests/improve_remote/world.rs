@@ -114,6 +114,16 @@ remote=
 for last in "$@"; do
   remote=$last
 done
+# rsync's server comes as separate arguments after the host, which a real ssh joins with spaces.
+serving=0
+for argument in "$@"; do
+  if (( serving )); then
+    remote+=" $argument"
+  elif [[ $argument == rsync ]]; then
+    serving=1
+    remote=$argument
+  fi
+done
 if [[ -n ${SSH_APPROVAL_FILE:-} && -e $SSH_APPROVAL_FILE ]]; then
   printf 'To authenticate, visit: https://login.tailscale.com/a/synthetic-approval\n' >&2
   sleep 30
@@ -143,16 +153,22 @@ if [[ -n ${SSH_EVIDENCE_LISTING_FAILURES:-} && $remote == *'-printf "%y\0%s'* ]]
     exit 255
   fi
 fi
-# The same for the evidence transfer: its tar stream, which carries the names of the files to send.
-if [[ -n ${SSH_EVIDENCE_TRANSFER_FAILURES:-} && $remote == *'--no-recursion -T -'* ]]; then
-  transfers=$(grep -cF -- '--no-recursion -T -' "$SSH_ARG_LOG")
+# The same for the evidence transfer: rsync's sending server, which takes `--sender`. A failure exits 255, as ssh does.
+if [[ -n ${SSH_EVIDENCE_TRANSFER_FAILURES:-} && $serving == 1 && $remote == *' --sender '* ]]; then
+  transfers=$(grep -cxF -- '--sender' "$SSH_ARG_LOG")
   if (( transfers <= SSH_EVIDENCE_TRANSFER_FAILURES )); then
     printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
     exit 255
   fi
 fi
-if [[ ${SSH_HANG_TAR:-0} == 1 && $remote == *'tar '*'-cf -'* ]]; then
-  sleep 30
+# rsync's server runs in the remote home, where a login session starts, and reads its transfer from standard input.
+# SSH_HANG_TRANSFER holds a sending server open, so the copy's limit ends it.
+if (( serving )); then
+  cd -- "$SSH_REMOTE_HOME"
+  if [[ ${SSH_HANG_TRANSFER:-0} == 1 && $remote == *' --sender '* ]]; then
+    sleep 30
+  fi
+  exec env -i "HOME=$SSH_REMOTE_HOME" "PATH=$SSH_REMOTE_PATH" bash -c "$remote"
 fi
 if [[ ${FAKE_SSH_PAUSE_MAIN_RUN:-0} == 1 && $remote == *'remote-runner.sh '* && $remote != *'--prepare '* ]]; then
   : >"$FAKE_SSH_MAIN_RUN_READY"

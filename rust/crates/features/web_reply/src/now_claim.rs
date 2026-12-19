@@ -8,6 +8,7 @@
 //! records and the Pending triggers through the session routes and keeps no state. A read that fails stops the
 //! command with an error.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -210,7 +211,7 @@ fn named_spans<'a>(claim: &str, rows: &'a [ChildRow]) -> Vec<(usize, usize, &'a 
       spans.push((start, start + found.len(), row));
     }
   }
-  spans.sort_by_key(|&(start, end, _)| std::cmp::Reverse(end - start));
+  spans.sort_by_key(|&(start, end, _)| Reverse(end - start));
   let mut taken: Vec<(usize, usize)> = Vec::new();
   let mut kept: Vec<(usize, usize, &'a ChildRow)> = Vec::new();
   for (start, end, row) in spans {

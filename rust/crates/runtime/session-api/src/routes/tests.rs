@@ -1033,3 +1033,28 @@ async fn a_full_answer_probes_its_title_rows_for_the_next_title_phase() {
     "the full answer's probe stores the waiting state for the next title phase"
   );
 }
+
+/// A title state token names the process that issued it. Before the boot id a token was the counter alone, and a server
+/// that restarted holds that counter for whichever search it answers first. A full answer that names the bare counter
+/// is refused, not read from the state this process holds under it.
+#[tokio::test]
+async fn a_full_answer_refuses_a_title_state_token_without_this_boot() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  crate::test_support::create_node(&features.store, "zqx-boot-state", None, TaskProfile::Manager)
+    .await;
+  let (_, state) =
+    search_answer_with_state(&features, "/api/sessions/search?q=zqx-boot&phase=titles").await;
+  let state = state.expect("the title phase names its state");
+  let counter = state.rsplit_once('-').map_or(state.as_str(), |(_, counter)| counter);
+  let request = Request::builder()
+    .uri(format!("/api/sessions/search?q=zqx-boot&title_state={counter}"))
+    .body(Body::empty())
+    .unwrap();
+  let response = session_search(State(Arc::clone(&features)), request).await;
+  assert_eq!(
+    response.status(),
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "a counter without this process's boot id names no title state"
+  );
+}

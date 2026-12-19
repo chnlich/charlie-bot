@@ -40,7 +40,7 @@ pub(super) async fn title_search(
   match listing::search_columns_text(&features.store, &rows, &derived, &sequence_fields) {
     Ok(text) => {
       let mut response = search_response(&request, text.into_bytes());
-      let value = HeaderValue::from_str(&token.to_string()).expect("a token is a decimal number");
+      let value = HeaderValue::from_str(&token).expect("a token is hex, a hyphen and digits");
       response.headers_mut().insert(title_state::TITLE_STATE_HEADER, value);
       response
     }

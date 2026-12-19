@@ -1,7 +1,9 @@
 //! Session and thread metadata models with the stored key ordering, and the `metadata.json` file rules every
 //! reader and writer of the file kind shares.
 
-use std::fmt;
+use std::collections::HashSet;
+use std::fmt::{self, Display, Formatter};
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context as _;
@@ -12,6 +14,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use crate::non_finite_constants::non_finite_constant;
 use crate::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
@@ -379,7 +382,7 @@ impl<'de> Deserialize<'de> for RoundRatings {
     impl<'de> Visitor<'de> for RoundRatingsVisitor {
       type Value = RoundRatings;
 
-      fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter.write_str("a map of round identifiers to ratings")
       }
 
@@ -709,7 +712,7 @@ pub struct SessionMetadata {
 }
 
 fn fresh_uuid() -> String {
-  uuid::Uuid::new_v4().to_string()
+  Uuid::new_v4().to_string()
 }
 
 fn schema_version() -> u8 {
@@ -893,18 +896,18 @@ pub enum MetadataReadError {
 
 impl MetadataReadError {
   /// The I/O kind of the failure. A value that is not JSON is `InvalidData`, as a read that rejects bytes reports.
-  pub fn kind(&self) -> std::io::ErrorKind {
+  pub fn kind(&self) -> ErrorKind {
     match self {
       Self::Io(error) => error.kind(),
-      Self::Json(_) => std::io::ErrorKind::InvalidData,
+      Self::Json(_) => ErrorKind::InvalidData,
     }
   }
 }
 
-impl fmt::Display for MetadataReadError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for MetadataReadError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Io(error) => fmt::Display::fmt(error, f),
+      Self::Io(error) => Display::fmt(error, f),
       Self::Json(message) => f.write_str(message),
     }
   }
@@ -942,7 +945,7 @@ pub fn read_metadata_object(path: &Path) -> Result<Option<Map<String, Value>>, M
 pub fn read_session_metadata(path: &Path) -> Result<Option<SessionMetadata>, MetadataReadError> {
   let text = match read_metadata_text(path) {
     Ok(text) => text,
-    Err(MetadataReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error),
   };
   if text.trim().is_empty() {
@@ -993,7 +996,7 @@ fn finish_metadata(
   on: MetadataFile,
 ) -> String {
   let mut output = Map::new();
-  let mut placed_slots = std::collections::HashSet::new();
+  let mut placed_slots = HashSet::new();
   for (name, value) in fields {
     output.insert(name.to_string(), value);
     let slots_after_name = slots.iter().enumerate().filter(|(_, slot)| slot.on == on && slot.after == Some(name));
@@ -1009,7 +1012,7 @@ fn finish_metadata(
       placed_slots.insert(index);
     }
   }
-  let owned: std::collections::HashSet<&str> =
+  let owned: HashSet<&str> =
     slots.iter().filter(|slot| slot.on == on).flat_map(|slot| slot.fields.iter().map(|field| field.name)).collect();
   for (name, value) in extras {
     if !owned.contains(name.as_str()) {

@@ -19,6 +19,8 @@ use std::time::Duration;
 
 use crate::completion::TaskCompletion;
 use charliebot_agents::backend_pool::BackendPool;
+#[cfg(feature = "test-hooks")]
+use tokio::sync::Notify;
 use tokio::sync::watch::Sender;
 use tokio::task::JoinHandle;
 
@@ -81,8 +83,8 @@ pub enum RunEndPoint {
 #[cfg(feature = "test-hooks")]
 #[derive(Default)]
 pub struct RunEndGate {
-  pub reached: tokio::sync::Notify,
-  pub released: tokio::sync::Notify,
+  pub reached: Notify,
+  pub released: Notify,
 }
 
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.

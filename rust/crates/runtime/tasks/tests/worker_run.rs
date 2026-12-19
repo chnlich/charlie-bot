@@ -6638,6 +6638,29 @@ async fn launched_pid(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::
   Ok(run.and_then(|run| run.pid).expect("the launched run records its pid"))
 }
 
+/// Waits until the run's raw log holds the init event that names `native_id` as the run's
+/// conversation — the line the run's finish reads for its native session id, so a stop sent after
+/// this wait leaves the continuation a conversation to resume.
+async fn native_session_in_raw_log(
+  stack: &Stack,
+  session_id: &str,
+  run_id: &str,
+  native_id: &str,
+) -> anyhow::Result<()> {
+  let raw_log = stack.store().run_dir(session_id, run_id).join(run_records::RAW_LOG_NAME);
+  settle_until(|| {
+    let Ok(log) = std::fs::read_to_string(&raw_log) else { return Ok(false) };
+    Ok(log.lines().any(|line| {
+      serde_json::from_str::<Value>(line).is_ok_and(|event| {
+        event.get("type").and_then(Value::as_str) == Some("system")
+          && event.get("subtype").and_then(Value::as_str) == Some("init")
+          && event.get("session_id").and_then(Value::as_str) == Some(native_id)
+      })
+    }))
+  })
+  .await
+}
+
 /// The continuation of a stopped run: the run whose record names it in `retry_of_run_id`.
 fn continuation_of(stack: &Stack, session_id: &str, stopped: &str) -> anyhow::Result<Option<RunRecord>> {
   Ok(
@@ -6676,6 +6699,7 @@ async fn a_worker_run_stopped_from_outside_continues_once_in_its_task() -> anyho
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
+  native_session_in_raw_log(&stack, &worker.id, "run-work", "native-1").await?;
   sigterm_from_outside(pid);
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
@@ -7107,6 +7131,7 @@ async fn a_review_run_stopped_from_outside_continues_once() -> anyhow::Result<()
   stack.dispatch.dispatch_pending(&worker.id).await?;
   let pid = launched_pid(&stack, &worker.id, &review_id).await?;
   guard.track_run(&worker.id, &review_id).await?;
+  native_session_in_raw_log(&stack, &worker.id, &review_id, "native-review").await?;
   sigterm_from_outside(pid);
   assert_eq!(stack.wait_terminal(&worker.id, &review_id).await?, RunOutcomeKind::Failed);
 

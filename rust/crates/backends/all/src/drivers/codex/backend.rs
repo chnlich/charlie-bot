@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
-use charliebot_core::home::CODEX_HOME_DIR_NAME;
+use charliebot_core::home::{CODEX_HOME_ENV, codex_home_dir};
 use charliebot_core::paths::HOME_ENV;
 use charliebot_core::proc_status;
 use charliebot_core::str_methods;
@@ -421,13 +421,8 @@ pub fn toml_string_value(text: &str) -> String {
 
 /// The Codex home the child reads profiles from, following its CODEX_HOME then HOME/.codex resolution.
 fn codex_home(env: &Env) -> anyhow::Result<PathBuf> {
-  match env.get("CODEX_HOME") {
-    Some(home) => Ok(PathBuf::from(home)),
-    None => env
-      .get(HOME_ENV)
-      .map(|home| Path::new(home).join(CODEX_HOME_DIR_NAME))
-      .context("the Codex child environment has neither CODEX_HOME nor HOME"),
-  }
+  codex_home_dir(env.get(CODEX_HOME_ENV).map(Path::new), env.get(HOME_ENV).map(Path::new))
+    .context("the Codex child environment has neither CODEX_HOME nor HOME")
 }
 
 /// A per-run Codex profile, removed when its backend is dropped.

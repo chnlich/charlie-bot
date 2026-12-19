@@ -25,14 +25,18 @@ use charliebot_store::metadata::{
   COLD_READ_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_PAGE_PATH_FIELD, COLD_READ_TRIGGER_FIELD,
   TASK_TYPE_FIELD, TaskProfile, TaskType,
 };
-use charliebot_tasks::cold_read;
-use charliebot_tasks::cold_read_reread;
+use charliebot_tasks::cold_read::{self, ColdReadOutcome};
+use charliebot_tasks::cold_read_reread::{self, ReadBudget};
 use charliebot_tasks::routes as task_routes;
 use charliebot_tasks::{cold_read_shorthand, reader_vocabulary};
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use tokio::runtime::{Builder, Runtime};
 
 use super::kept_read::{self, ProbeResult};
+use super::wrap::WrapArgs;
+use crate::artifact_check::Genre;
 use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
@@ -51,7 +55,7 @@ enum ArtifactCommand {
   /// records the kept read without a cold read.
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
-  Wrap(super::wrap::WrapArgs),
+  Wrap(WrapArgs),
 }
 
 #[derive(Args)]
@@ -60,7 +64,7 @@ struct CheckArgs {
   file: String,
   /// Genre the page claims to follow
   #[arg(long, value_enum)]
-  genre: artifact_check::Genre,
+  genre: Genre,
   /// Chat message that triggered the page (question 6 verbatim). Required unless --assertions-only, except for a
   /// waiting page, whose cold read runs at `web status set`
   #[arg(long)]
@@ -123,11 +127,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// The `artifact wrap` verb's dispatch: the fragment it reads and the page it writes are durable files, so neither
 /// may sit on shared tmpfs scratch outside the profile home. Then the fragment is assembled and the written path
 /// printed.
-fn run_wrap(
-  matches: &ArgMatches,
-  args: &super::wrap::WrapArgs,
-  argv: &[OsString],
-) -> Result<(), CliExit> {
+fn run_wrap(matches: &ArgMatches, args: &WrapArgs, argv: &[OsString]) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   refuse_wrap_tmpfs(matches, home.as_path())?;
   print!("{}", super::wrap::run(args, argv)?);
@@ -175,7 +175,7 @@ const WAITING_COLD_READ_NOTE: &str = "cold read not run: a waiting page's cold r
 
 /// Whether a check of these arguments runs the cold read here. A waiting page's cold read runs at `web status set`.
 fn runs_cold_read(args: &CheckArgs) -> bool {
-  !args.assertions_only && args.genre != artifact_check::Genre::Waiting
+  !args.assertions_only && args.genre != Genre::Waiting
 }
 
 /// The assertion lines, then the cold read the session's shape selects.
@@ -224,7 +224,7 @@ fn check_with_host(
   host: &CliHost,
   inputs: &CheckInputs,
 ) -> Result<CheckOutcome, CliExit> {
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("could not start the assertion runtime: {error}")))?;
@@ -307,11 +307,11 @@ fn finish_read(
     &read.page_sha256,
     &read.attempts,
     match &read.backend_id {
-      Some(backend_id) => cold_read::ColdReadOutcome::Answered {
+      Some(backend_id) => ColdReadOutcome::Answered {
         backend_id,
         answer: read.answer.as_deref().expect("an answered probe carries its answer"),
       },
-      None => cold_read::ColdReadOutcome::AllFailed,
+      None => ColdReadOutcome::AllFailed,
     },
   ));
   stdout.push('\n');
@@ -416,7 +416,7 @@ fn delegate_cold_read(
 ) -> Result<String, CliExit> {
   let page_bytes = std::fs::read(artifact).map_err(|error| CliExit::error(error.to_string()))?;
   let digest = text_repr::sha256_bytes_hex(&page_bytes);
-  let timestamp = format!("{}Z", timefmt::compact_utc(time::OffsetDateTime::now_utc()));
+  let timestamp = format!("{}Z", timefmt::compact_utc(OffsetDateTime::now_utc()));
   let request_id = format!("cold-read:{session_id}:{}:{timestamp}", &digest[..12]);
   let description = cold_read_description(artifact);
   let payload = json!({
@@ -459,7 +459,7 @@ fn delegate_cold_read(
 /// total limit. A reader fault is a fault of the reader's format, so it is read again and never fails the page. After
 /// the last read it is an error that names the fault; the page gets no verdict then.
 fn read_until_readable(
-  read: impl FnMut(&cold_read_reread::ReadBudget) -> Result<ProbeResult, CliExit>,
+  read: impl FnMut(&ReadBudget) -> Result<ProbeResult, CliExit>,
 ) -> Result<ProbeResult, CliExit> {
   cold_read_reread::read_until_readable(
     cold_read::COLD_READ_TOTAL_TIMEOUT,
@@ -475,11 +475,11 @@ fn read_until_readable(
 
 /// The page text and the eight questions to the light backends in rotation order.
 fn run_probe(
-  runtime: &tokio::runtime::Runtime,
+  runtime: &Runtime,
   host: &CliHost,
   artifact: &Path,
   trigger: &str,
-  budget: &cold_read_reread::ReadBudget,
+  budget: &ReadBudget,
 ) -> Result<ProbeResult, CliExit> {
   let checkout = host.repo_root.clone();
   let (system_prompt, questions) =

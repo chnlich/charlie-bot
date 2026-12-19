@@ -24,7 +24,7 @@ async fn a_capture_with_a_mismatched_run_fails_the_handler_and_names_the_run() {
   fs::create_dir_all(&directory).unwrap();
   fs::write(
     directory.join("metadata.json"),
-    r#"{"backend": "claude-main", "model": "vendor/claude-model", "started_at": "2026-01-10T08:00:00+00:00", "native_session_id": "native-1"}"#,
+    r#"{"backend": "claude-main", "model": "vendor/claude-model", "started_at": "2026-01-10T08:00:00+00:00", "ended_at": "2026-01-10T09:00:00+00:00", "native_session_id": "native-1"}"#,
   )
   .unwrap();
   fs::write(directory.join("agent.raw.ndjson"), MISMATCHED_RUN).unwrap();

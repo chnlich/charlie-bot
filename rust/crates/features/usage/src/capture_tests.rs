@@ -479,8 +479,9 @@ fn write_run(
   let model = model.map_or(String::new(), |model| format!(", \"model\": \"{model}\""));
   let native =
     native_session_id.map_or(String::new(), |id| format!(", \"native_session_id\": \"{id}\""));
-  let metadata =
-    format!("{{\"backend\": \"{backend}\", \"started_at\": \"{TS_A}\"{model}{native}}}");
+  let metadata = format!(
+    "{{\"backend\": \"{backend}\", \"started_at\": \"{TS_A}\", \"ended_at\": \"{TS_A}\"{model}{native}}}"
+  );
   write_run_json(home, session, id, &metadata, events)
 }
 
@@ -1645,7 +1646,7 @@ const CONVERSATION_SNAPSHOTS: [[i64; 3]; 21] = [
 fn write_conversation_run(home: &Path, index: usize, snapshot: [i64; 3]) -> PathBuf {
   let id = format!("run-{index:02}");
   let metadata = format!(
-    r#"{{"backend":"agy-model","model":"gemini","native_session_id":"conversation","started_at":"2026-11-{day:02}T00:00:00Z"}}"#,
+    r#"{{"backend":"agy-model","model":"gemini","native_session_id":"conversation","started_at":"2026-11-{day:02}T00:00:00Z","ended_at":"2026-11-{day:02}T01:00:00Z"}}"#,
     day = index + 1,
   );
   let events = format!(
@@ -1711,7 +1712,7 @@ fn cumulative_conversation_skips_an_errored_run_without_a_snapshot() {
     &home,
     "s1",
     "run-01",
-    r#"{"backend":"agy-model","model":"gemini","native_session_id":"conversation","started_at":"2026-11-02T00:00:00Z"}"#,
+    r#"{"backend":"agy-model","model":"gemini","native_session_id":"conversation","started_at":"2026-11-02T00:00:00Z","ended_at":"2026-11-02T01:00:00Z"}"#,
     b"{\"type\":\"session_attached\",\"session_id\":\"conversation\"}\n{\"type\":\"error\",\"message\":\"print timeout\"}\n",
   );
   write_conversation_run(&home, 2, [15, 25, 35]);
@@ -1943,14 +1944,14 @@ fn capture_runs_writes_no_record_for_a_resultless_run_and_recaptures_nothing() {
     &home,
     "s1",
     "r-lost",
-    r#"{"backend": "charlie-code-glm53-flash", "model": "openai/zai-org/GLM-5.3-Flash", "started_at": "2026-09-29T01:18:11.966557Z"}"#,
+    r#"{"backend": "charlie-code-glm53-flash", "model": "openai/zai-org/GLM-5.3-Flash", "started_at": "2026-09-29T01:18:11.966557Z", "ended_at": "2026-09-29T02:18:11.966557Z"}"#,
     events(&[r#"{"type": "system", "subtype": "init", "session_id": "cl-sess-9"}"#]).as_slice(),
   );
   let done = write_run_json(
     &home,
     "s1",
     "r-done",
-    r#"{"backend": "charlie-code-glm53-flash", "model": "openai/zai-org/GLM-5.3-Flash", "started_at": "2026-09-29T01:20:00.000000Z"}"#,
+    r#"{"backend": "charlie-code-glm53-flash", "model": "openai/zai-org/GLM-5.3-Flash", "started_at": "2026-09-29T01:20:00.000000Z", "ended_at": "2026-09-29T02:20:00.000000Z"}"#,
     events(&[r#"{"type": "result", "usage": {"input_tokens": 30, "cached_tokens": 10, "output_tokens": 2}}"#])
       .as_slice(),
   );
@@ -1964,6 +1965,45 @@ fn capture_runs_writes_no_record_for_a_resultless_run_and_recaptures_nothing() {
     [lost, done].iter().map(|path| path.to_string_lossy().into_owned()).collect::<BTreeSet<_>>();
   assert_eq!(captured, expected); // the resultless file is marked captured too: never re-parsed
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
+}
+
+/// A run whose record has no end time is still writing its log, so the capture skips it without an error and
+/// marks nothing captured. Once the record carries `ended_at` and the log's last result line lands, the next
+/// capture records the run.
+#[test]
+fn a_run_that_has_not_ended_is_skipped_until_its_record_ends() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  // Turn 1 is complete and turn 2's message is written but its result is not, so the messages do not add up
+  // to the results: a read of this log would fail the split.
+  let partial: String = CLAUDE_TURNS.lines().take(3).map(|line| format!("{line}\n")).collect();
+  let raw = write_run_json(
+    &home,
+    "s1",
+    "r1",
+    r#"{"backend": "claude-main", "model": "vendor/claude-model", "started_at": "2026-01-10T08:00:00+00:00", "ended_at": null, "native_session_id": "native-1"}"#,
+    partial.as_bytes(),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(ledger_path.clone()).unwrap();
+
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
+  assert!(record_ids(&ledger_path).is_empty());
+  assert!(
+    !ledger.captured_sigs(HOST).unwrap().contains_key(raw.to_string_lossy().as_ref()),
+    "a run that has not ended is not marked captured"
+  );
+
+  // The run ends and its last result line lands: the next capture records it.
+  fs::write(
+    raw.with_file_name("metadata.json"),
+    r#"{"backend": "claude-main", "model": "vendor/claude-model", "started_at": "2026-01-10T08:00:00+00:00", "ended_at": "2026-01-10T09:00:00+00:00", "native_session_id": "native-1"}"#,
+  )
+  .unwrap();
+  fs::write(&raw, CLAUDE_TURNS.as_bytes()).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1", "call:r1/m2"]);
 }
 
 #[test]
@@ -2295,7 +2335,7 @@ fn malformed_type_shapes_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-type",
-    r#"{"backend": "codex-main", "model": "vendor/gpt-run", "started_at": "2026-09-11T20:00:00+00:00"}"#,
+    r#"{"backend": "codex-main", "model": "vendor/gpt-run", "started_at": "2026-09-11T20:00:00+00:00", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[
       r#"{"type": ["turn.completed"], "usage": {"input_tokens": 999, "cached_input_tokens": 0, "output_tokens": 9}}"#,
       r#"{"type": "turn.completed", "usage": {"input_tokens": 60, "cached_input_tokens": 20, "output_tokens": 8}}"#,
@@ -2397,7 +2437,7 @@ fn malformed_session_shapes_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-sid",
-    r#"{"backend": "codex-main", "model": "vendor/gpt-run", "started_at": "2026-09-11T20:00:00+00:00", "native_session_id": 7}"#,
+    r#"{"backend": "codex-main", "model": "vendor/gpt-run", "started_at": "2026-09-11T20:00:00+00:00", "native_session_id": 7, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[
       r#"{"type": "turn.completed", "usage": {"input_tokens": 60, "cached_input_tokens": 20, "output_tokens": 8}}"#,
       r#"{"type": "thread.started", "thread_id": 5}"#,
@@ -2410,7 +2450,7 @@ fn malformed_session_shapes_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-sid-none",
-    r#"{"backend": "claude-main", "model": null, "started_at": "2026-09-11T20:00:00+00:00", "native_session_id": ""}"#,
+    r#"{"backend": "claude-main", "model": null, "started_at": "2026-09-11T20:00:00+00:00", "native_session_id": "", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[SHAPE_RUN_RESULT, r#"{"session_id": null}"#]),
   );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
@@ -2450,21 +2490,21 @@ fn malformed_backend_shapes_capture_nothing_and_mark_every_file() {
     &home,
     "run-session",
     "run-false",
-    r#"{"backend": false, "started_at": "2026-09-11T20:00:00+00:00"}"#,
+    r#"{"backend": false, "started_at": "2026-09-11T20:00:00+00:00", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &run_usage,
   );
   write_run_json(
     &home,
     "run-session",
     "run-zero",
-    r#"{"backend": 0, "started_at": "2026-09-11T20:00:00+00:00"}"#,
+    r#"{"backend": 0, "started_at": "2026-09-11T20:00:00+00:00", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &run_usage,
   );
   write_run_json(
     &home,
     "run-session",
     "run-null",
-    r#"{"backend": null, "started_at": "2026-09-11T20:00:00+00:00"}"#,
+    r#"{"backend": null, "started_at": "2026-09-11T20:00:00+00:00", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &run_usage,
   );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
@@ -2503,7 +2543,7 @@ fn malformed_falsy_values_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-values",
-    r#"{"backend": "claude-main", "model": 0, "started_at": false}"#,
+    r#"{"backend": "claude-main", "model": 0, "started_at": false, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[
       r#"{"type": "result", "usage": {"input_tokens": 13, "cache_read_input_tokens": false, "output_tokens": 6}}"#,
       r#"{"session_id": "claude-run"}"#,
@@ -2599,7 +2639,7 @@ fn malformed_count_shapes_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-claude",
-    r#"{"backend": "claude-main", "model": "vendor/claude-run-count", "started_at": "2026-09-11T20:00:00+00:00", "native_session_id": "claude-run-count"}"#,
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-count", "started_at": "2026-09-11T20:00:00+00:00", "native_session_id": "claude-run-count", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[
       r#"{"type": "result", "usage": {"input_tokens": 1.5, "cache_creation_input_tokens": false, "cache_read_input_tokens": 0.5, "output_tokens": true}}"#,
     ]),
@@ -2608,7 +2648,7 @@ fn malformed_count_shapes_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-clc",
-    r#"{"backend": "charlie-code-native", "model": "vendor/native-run-count", "started_at": "2026-09-11T20:00:00+00:00"}"#,
+    r#"{"backend": "charlie-code-native", "model": "vendor/native-run-count", "started_at": "2026-09-11T20:00:00+00:00", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[
       r#"{"type": "result", "usage": {"input_tokens": true, "cached_tokens": 1.5, "output_tokens": 4}}"#,
     ]),
@@ -2617,7 +2657,7 @@ fn malformed_count_shapes_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-codex",
-    r#"{"backend": "codex-main", "model": "vendor/gpt-run-count", "started_at": "2026-09-11T20:00:00+00:00"}"#,
+    r#"{"backend": "codex-main", "model": "vendor/gpt-run-count", "started_at": "2026-09-11T20:00:00+00:00", "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &events(&[
       r#"{"type": "turn.completed", "usage": {"input_tokens": 1.5, "cached_input_tokens": 0.5, "output_tokens": true}}"#,
       r#"{"type": "thread.started", "thread_id": "codex-count-run"}"#,
@@ -2779,28 +2819,28 @@ fn malformed_timestamp_scalars_capture_the_recorded_rows() {
     &home,
     "run-session",
     "run-int",
-    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": 7}"#,
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": 7, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &run_usage,
   );
   write_run_json(
     &home,
     "run-session",
     "run-float",
-    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": 1.5}"#,
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": 1.5, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &run_usage,
   );
   write_run_json(
     &home,
     "run-session",
     "run-bool",
-    r#"{"backend": "charlie-code-native", "model": "vendor/native-run-ts", "started_at": true}"#,
+    r#"{"backend": "charlie-code-native", "model": "vendor/native-run-ts", "started_at": true, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &clc_usage,
   );
   write_run_json(
     &home,
     "run-session",
     "run-zero",
-    r#"{"backend": "charlie-code-native", "model": "vendor/native-run-ts", "started_at": 0}"#,
+    r#"{"backend": "charlie-code-native", "model": "vendor/native-run-ts", "started_at": 0, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
     &clc_usage,
   );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
@@ -2863,14 +2903,14 @@ fn a_thread_map_timestamp_fails_capture() {
 #[test]
 fn a_run_array_started_at_fails_capture() {
   assert_run_started_at_fails(
-    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": [1]}"#,
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": [1], "ended_at": "2026-09-11T21:00:00+00:00"}"#,
   );
 }
 
 #[test]
 fn a_run_map_started_at_fails_capture() {
   assert_run_started_at_fails(
-    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": {"a": 1}}"#,
+    r#"{"backend": "claude-main", "model": "vendor/claude-run-ts", "started_at": {"a": 1}, "ended_at": "2026-09-11T21:00:00+00:00"}"#,
   );
 }
 

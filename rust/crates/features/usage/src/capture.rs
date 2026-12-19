@@ -23,7 +23,7 @@ use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_object;
 use charliebot_store::run_logs as run_log_files;
 use charliebot_store::run_records::{
-  RAW_LOG_NAME, RUN_EVENTS_NAME, RUN_METADATA_NAME, STARTED_AT_FIELD,
+  ENDED_AT_FIELD, RAW_LOG_NAME, RUN_EVENTS_NAME, RUN_METADATA_NAME, STARTED_AT_FIELD,
 };
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
@@ -169,11 +169,18 @@ pub fn capture_runs(
         continue;
       }
     }
-    // A run that cannot be read stays uncaptured, so a later capture reads it again. The other runs are still
-    // recorded, and the capture fails at the end, naming each run that it could not read.
-    let read = run_file_records(&path, config, registry, &mut live, &mut conversations, ledger);
+    // A run whose record has no end time is still writing its log: the capture leaves it uncaptured without an
+    // error, and a later fire records it once the record carries ended_at. A run that cannot be read stays
+    // uncaptured the same way, but the capture fails at the end, naming each run that it could not read.
+    let read = run_metadata(&path).and_then(|metadata| {
+      if truthy_string(&metadata, ENDED_AT_FIELD)?.is_none() {
+        return Ok(None);
+      }
+      run_file_records(&path, config, registry, &mut live, &mut conversations, ledger).map(Some)
+    });
     let records = match read {
-      Ok(records) => records,
+      Ok(Some(records)) => records,
+      Ok(None) => continue,
       Err(error) => {
         let run = run_id(&path).unwrap_or("unknown");
         let error = error.context(format!("capturing run {run}"));

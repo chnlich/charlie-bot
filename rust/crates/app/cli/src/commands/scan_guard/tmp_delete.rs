@@ -11,6 +11,8 @@
 
 use std::ops::ControlFlow;
 
+use charliebot_core::ssh::SSH_PROGRAM;
+
 use super::command::{self as words, base_name, ssh_call};
 use super::tmp_env::{cd_target, resolve};
 use crate::commands::shell_lexer::{self, Command};
@@ -67,7 +69,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
     && let Some(path) = deleting_find(&argv[1..], &command_dir)
   {
     return Ok(Some(path));
-  } else if name == "ssh"
+  } else if name == SSH_PROGRAM
     && let Some(path) = check_ssh(&argv[1..], command.stdin.as_deref())?
   {
     return Ok(Some(path));

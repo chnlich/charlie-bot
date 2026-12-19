@@ -11,6 +11,8 @@
 
 use std::mem;
 
+use charliebot_core::ssh::SSH_PROGRAM;
+
 /// Stands in for a command substitution inside a word. The shell fills in the word's value only when it runs the text.
 pub const SUBSTITUTION: char = '\u{2}';
 
@@ -101,7 +103,7 @@ pub fn is_assignment(text: &str) -> bool {
 
 /// Whether a command runs the text it is given as a script: a shell, or `ssh`, which hands its input to a remote shell.
 fn runs_script(words: &[String]) -> bool {
-  let runner = |word: &str| SHELLS.contains(&base_name(word)) || base_name(word) == "ssh";
+  let runner = |word: &str| SHELLS.contains(&base_name(word)) || base_name(word) == SSH_PROGRAM;
   let Some(start) = command_start(words) else {
     return false;
   };

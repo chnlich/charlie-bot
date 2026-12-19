@@ -7,6 +7,8 @@
 //! attached heredoc (`Command::expansions` and `Command::heredoc_expansions`), so this guard reads those marks before
 //! the shell runs.
 
+use charliebot_core::ssh::SSH_PROGRAM;
+
 use crate::commands::shell_lexer::{self, Command};
 
 use super::command::{self as words, base_name, ssh_call};
@@ -56,7 +58,7 @@ fn check_text(text: &str) -> Result<Option<String>, String> {
 fn check_command(command: &Command) -> Result<Option<String>, String> {
   let invocation = words::unwrap(&command.words)?;
   let argv = invocation.argv.as_slice();
-  if argv.first().is_some_and(|word| base_name(word) == "ssh")
+  if argv.first().is_some_and(|word| base_name(word) == SSH_PROGRAM)
     && let Some(reason) = check_ssh(command)?
   {
     return Ok(Some(reason));
@@ -96,7 +98,7 @@ fn check_command(command: &Command) -> Result<Option<String>, String> {
 /// `ssh_call` reads the options and the destination off the words after the `ssh` name, so the remote words are the
 /// suffix of that slice of the same length.
 fn check_ssh(command: &Command) -> Result<Option<String>, String> {
-  let Some(index) = command.words.iter().position(|word| base_name(word) == "ssh") else {
+  let Some(index) = command.words.iter().position(|word| base_name(word) == SSH_PROGRAM) else {
     return Ok(None);
   };
   let args = &command.words[index + 1..];

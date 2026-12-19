@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_core::{event_types, text_repr};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::startup_timing::SlowBootStep;
@@ -76,7 +77,7 @@ impl TriggerManager {
   }
 
   pub fn new(features: Arc<FeatureContext>, dispatcher: Arc<Dispatcher>) -> TriggerManager {
-    let probe_programs = ProbePrograms { ssh: "ssh".to_string(), sacct: "sacct".to_string() };
+    let probe_programs = ProbePrograms { ssh: SSH_PROGRAM.to_string(), sacct: "sacct".to_string() };
     TriggerManager {
       features,
       dispatcher,

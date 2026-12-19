@@ -15,6 +15,7 @@ use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::tool_less_pool::ToolLessCall;
 use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::home::SLACK_AUTO_REPLY_FILE_NAME;
+use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::Env;
 use charliebot_tasks::land::write_credential::host_token;
@@ -30,7 +31,7 @@ use super::found_files::FoundFiles;
 use super::github::{
   GITHUB_API_BASE, GithubReader, Hit, README, RepoFile, Repository, linked_issues, owner,
 };
-use super::job_source::{JOB_SSH_PROGRAM, JobSource, JobTime};
+use super::job_source::{JobSource, JobTime};
 use super::material::{self, Item, Material, Rendered};
 use super::message::{self, MessageRef};
 use super::passages;
@@ -146,7 +147,7 @@ impl<'a> Pipeline<'a> {
       github_token,
       orgs,
       job_hosts: slack_cfg.auto_reply_job_hosts.clone(),
-      job_ssh: JOB_SSH_PROGRAM.to_string(),
+      job_ssh: SSH_PROGRAM.to_string(),
     };
     let operator_name = cfg
       .ui

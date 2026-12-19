@@ -41,7 +41,11 @@ pub struct Borrow {
 impl Borrow {
   /// The rule for `hosts`, the aliases of the listed hosts.
   pub fn new(hosts: &[String]) -> Self {
-    Borrow { hosts: hosts.to_vec(), program: "ssh".to_string(), control_dir: ssh::control_dir() }
+    Borrow {
+      hosts: hosts.to_vec(),
+      program: ssh::SSH_PROGRAM.to_string(),
+      control_dir: ssh::control_dir(),
+    }
   }
 
   /// `answer`: the probe answer of `alias`. A listed host answers from its open master, and `None` when no master is open,
@@ -133,7 +137,7 @@ async fn master_open(probe: &[String]) -> io::Result<bool> {
 /// options, then `-O check` and the destination.
 fn master_probe_argv(argv: &[String], facts: &RuleFacts) -> Option<Vec<String>> {
   let (name, args) = readback_rule::program_and_args(argv);
-  if name != "ssh" {
+  if name != ssh::SSH_PROGRAM {
     return None;
   }
   let index = readback_rule::ssh_destination_index(args);

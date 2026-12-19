@@ -20,8 +20,6 @@ use super::job_remote::{
 use super::material::{Item, MAX_ITEM_CHARS};
 use super::ts::SlackTs;
 
-/// The ssh program the pipeline runs.
-pub const JOB_SSH_PROGRAM: &str = "ssh";
 /// The longest one ssh run may take, from its start to its output. The remote open ends within its
 /// own limit before it.
 const SSH_TIMEOUT: Duration = Duration::from_secs(30);

@@ -10,6 +10,7 @@
 use std::ops::ControlFlow;
 
 use charliebot_core::paths::{VENV_DIR_NAME, XDG_CACHE_HOME_ENV};
+use charliebot_core::ssh::SSH_PROGRAM;
 
 #[cfg(test)]
 mod tests;
@@ -118,7 +119,7 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
     *dir = cd_target(argv.get(1).map(String::as_str), &here);
     return Ok(None);
   }
-  if name == "ssh" {
+  if name == SSH_PROGRAM {
     return check_ssh(&argv[1..], command.stdin.as_deref());
   }
   if let Some(path) = creates_venv(argv, &command_dir)

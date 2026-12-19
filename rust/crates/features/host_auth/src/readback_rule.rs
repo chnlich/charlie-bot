@@ -28,6 +28,7 @@ use std::process::{Command, Stdio};
 
 use charliebot_core::config::{BrowserLoginConfig, CharlieBotConfig};
 use charliebot_core::paths::HOME_ENV;
+use charliebot_core::ssh::SSH_PROGRAM;
 use serde::{Deserialize, Serialize};
 
 use crate::config::browser_logins;
@@ -240,7 +241,7 @@ fn judge_one(
   }
   if let Scope::Local(view) = scope {
     match name {
-      "ssh" | "scp" | "sftp" => {
+      SSH_PROGRAM | "scp" | "sftp" => {
         let text = ssh_config_text(program, name, args, view, env, cwd).map_err(|error| {
           refusal("R1", format!("{name} whose options cannot be read ({error})"), program)
         })?;
@@ -259,7 +260,7 @@ fn judge_one(
       _ => {}
     }
   }
-  if name == "ssh" {
+  if name == SSH_PROGRAM {
     let remote = ssh_command_words(args);
     if !remote.is_empty() {
       walk_script(facts, &remote.join(" "), &[], Scope::Remote)?;
@@ -440,12 +441,12 @@ fn ssh_config_text(
   env: &[(String, String)],
   cwd: Option<&Path>,
 ) -> Result<String, String> {
-  let ssh = if name == "ssh" {
+  let ssh = if name == SSH_PROGRAM {
     program.to_string()
   } else if program.contains('/') {
-    Path::new(program).with_file_name("ssh").to_string_lossy().into_owned()
+    Path::new(program).with_file_name(SSH_PROGRAM).to_string_lossy().into_owned()
   } else {
-    "ssh".to_string()
+    SSH_PROGRAM.to_string()
   };
   let mut command = Command::new(&ssh);
   command.arg("-G");
@@ -493,7 +494,7 @@ fn tailscale_reuse_refusal(
   text: &str,
   hosts: &[String],
 ) -> Option<String> {
-  if name == "ssh" {
+  if name == SSH_PROGRAM {
     let host = ssh_destination(args)
       .map(strip_user)
       .filter(|host| hosts.iter().any(|known| known == host))?;

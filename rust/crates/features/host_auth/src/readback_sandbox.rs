@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use charliebot_core::proc_identity;
+use charliebot_core::ssh::SSH_PROGRAM;
 
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX, SUPERVISOR_ARG};
 use crate::readback_kernel::{
@@ -450,7 +451,7 @@ fn process_cwd(pid: u32) -> io::Result<PathBuf> {
 fn ssh_program(program: &str) -> bool {
   matches!(
     PathBuf::from(program).file_name().and_then(|name| name.to_str()),
-    Some("ssh" | "scp" | "sftp")
+    Some(SSH_PROGRAM | "scp" | "sftp")
   )
 }
 

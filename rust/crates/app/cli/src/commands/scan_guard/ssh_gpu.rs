@@ -19,6 +19,7 @@ use std::path::Path;
 
 use charliebot_core::config_section::load_section;
 use charliebot_core::home::explicit_charliebot_home;
+use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_tasks::ssh_gpu_guard::{self, CONFIG_SECTION, SshGpuGuardConfig};
 
 use super::command::{self as words, Invocation, base_name, ssh_call, ssh_host};
@@ -37,7 +38,7 @@ pub fn refusal(command: &str) -> Option<String> {
 /// The verdict for `command` under the profile home that `CHARLIEBOT_HOME` names. A command without ssh is not
 /// inspected, so it reads no config.
 fn check(command: &str) -> Result<Option<String>, String> {
-  if !command.contains("ssh") {
+  if !command.contains(SSH_PROGRAM) {
     return Ok(None);
   }
   let Some(home) = explicit_charliebot_home().map_err(|error| error.to_string())? else {
@@ -116,7 +117,7 @@ impl Guard<'_> {
     inherited_env: &[(String, String)],
   ) -> Result<Option<Found>, String> {
     let invocation = words::unwrap(&command.words)?;
-    if invocation.argv.first().is_some_and(|name| base_name(name) == "ssh") {
+    if invocation.argv.first().is_some_and(|name| base_name(name) == SSH_PROGRAM) {
       return self.check_ssh(&invocation.argv[1..], command.stdin.as_deref());
     }
     let mut child_env = inherited_env.to_vec();

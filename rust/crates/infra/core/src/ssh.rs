@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 
 use crate::paths;
 
+/// The ssh executable's name, which the argv builders run and the agent guard and the probes match or name.
+pub const SSH_PROGRAM: &str = "ssh";
+
+/// The URL scheme of an ssh remote, as in `ssh://host/path`.
+pub const SSH_SCHEME: &str = "ssh";
+
 /// The ssh `ConnectTimeout`, in seconds.
 pub const CONNECT_TIMEOUT_SECONDS: u32 = 10;
 
@@ -55,7 +61,7 @@ pub fn argv(host: &str, remote_argv: &[&str], control_dir: &Path) -> Vec<String>
     format!("ControlPath={}/%C", paths::display(control_dir)),
     format!("ControlPersist={CONTROL_PERSIST_SECONDS}"),
   ];
-  let mut argv = vec!["ssh".to_string()];
+  let mut argv = vec![SSH_PROGRAM.to_string()];
   for option in options {
     argv.push("-o".to_string());
     argv.push(option);
@@ -85,7 +91,7 @@ pub fn ssh_cmd(host: &str, remote_argv: &[&str]) -> io::Result<Vec<String>> {
 /// `known_hosts` as strictly as before.
 pub fn fresh_argv(host: &str, remote_argv: &[&str]) -> Vec<String> {
   let mut argv = vec![
-    "ssh".to_string(),
+    SSH_PROGRAM.to_string(),
     "-T".to_string(),
     "-o".to_string(),
     "BatchMode=yes".to_string(),

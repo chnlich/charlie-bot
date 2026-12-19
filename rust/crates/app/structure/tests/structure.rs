@@ -2321,6 +2321,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::cron_handler::SLACK_AUTO_REPLY`, the handler name that the cron task files bind to.",
   },
+  OwnerRow {
+    name: "ssh",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::ssh::SSH_PROGRAM`, or `SSH_SCHEME` for the ssh URL scheme.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

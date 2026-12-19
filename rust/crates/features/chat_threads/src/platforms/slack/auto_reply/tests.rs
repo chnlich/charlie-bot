@@ -17,6 +17,7 @@ use charliebot_agents::test_scripted::{
   Responder, ScriptedCall, ScriptedHost, TOOL_CAPABLE_TYPE, TOOL_LESS_TYPE, scripted_host,
 };
 use charliebot_core::config::CallClass;
+use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_tasks::prompts::{
   SLACK_AUTO_REPLY_CHECK, SLACK_AUTO_REPLY_CLASSIFY, SLACK_AUTO_REPLY_WRITE,
 };
@@ -27,7 +28,6 @@ use super::backfill::{BackfillSummary, Range, write_lines};
 use super::cli::exit_of;
 use super::decision::{Decision, Kind, SkipReason, SourceKind};
 use super::fixed_text::{self, Language};
-use super::job_source::JOB_SSH_PROGRAM;
 use super::message::MessageRef;
 use super::pipeline::{Backends, Pipeline, Reads, Timing};
 use super::rate_limit;
@@ -730,7 +730,7 @@ async fn connect<'a>(
   github_base: &str,
   orgs: &[&str],
 ) -> Pipeline<'a> {
-  connect_with_jobs(host, slack_base, github_base, orgs, &[], JOB_SSH_PROGRAM).await
+  connect_with_jobs(host, slack_base, github_base, orgs, &[], SSH_PROGRAM).await
 }
 
 /// Connects with the job source over `job_hosts`, each run through the `job_ssh` program.

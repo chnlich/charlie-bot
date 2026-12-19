@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_core::ssh::SSH_PROGRAM;
 use time::OffsetDateTime;
 
 use super::fire_log::{end_reading_or_warn, seen_gone_only};
@@ -90,7 +91,7 @@ impl TriggerManager {
       "remote_ssh_started"
     );
     let started = SystemTime::now();
-    let result = run_probe_command(command, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), "ssh").await;
+    let result = run_probe_command(command, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), SSH_PROGRAM).await;
     let local_mid_ns = end_record::local_midpoint_ns(started, SystemTime::now());
     SshRun { result, local_mid_ns }
   }

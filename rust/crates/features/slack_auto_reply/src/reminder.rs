@@ -15,7 +15,7 @@ use crate::paths::page_link;
 use crate::record::{Message, derive};
 
 /// The handler that the cron task files bind a session to.
-pub const HANDLER: &str = "slack_auto_reply";
+pub const HANDLER: &str = charliebot_core::cron_handler::SLACK_AUTO_REPLY;
 
 /// The key the reminder reader registers under.
 pub const READER_KEY: &str = "slack_auto_reply_reminder";

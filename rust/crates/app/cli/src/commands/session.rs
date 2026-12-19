@@ -45,7 +45,7 @@ use charliebot_store::{control_events, layout, run_records::RunRecord};
 use charliebot_tasks::completion::{FAILURES_FIELD, STOPPED_RUNS_FIELD};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
-use clap::{ArgGroup, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
 /// Exit code when the server refuses the send (over-limit message): the usage-error exit code,
@@ -228,13 +228,10 @@ struct SetApproverArgs {
 struct SendArgs {
   /// Target session id
   target: String,
-  /// Message text; long content belongs in a file. A message over 4000 weighted characters (CJK characters and
-  /// fullwidth characters count 2) exits 2; send a short message with the path of the file.
-  #[arg(long, group = "source")]
-  message: Option<String>,
-  /// Read the message text from this file; - reads stdin
-  #[arg(long, group = "source")]
-  file: Option<String>,
+  /// Read the message text from this file; - reads stdin. A message over 4000 weighted characters (CJK characters
+  /// and fullwidth characters count 2) exits 2.
+  #[arg(long)]
+  file: String,
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes)
   #[arg(long)]
   session: Option<String>,
@@ -274,7 +271,7 @@ pub(super) struct ConclusionArgs {
 /// ([`session_trigger::command`]) and rides the same `session` parse, so its registration logic
 /// stays in one place.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
-  let command = send_source_group(with_infer_long_args(SessionCli::command().subcommand(session_trigger::command())));
+  let command = with_infer_long_args(SessionCli::command().subcommand(session_trigger::command()));
   let argv = std::iter::once(OsString::from("charliebot session")).chain(args.iter().cloned());
   let matches = match command.try_get_matches_from(argv) {
     Ok(matches) => matches,
@@ -300,16 +297,6 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     SessionCommand::ConclusionBackfill => session_conclusion_backfill::run(),
     SessionCommand::PendingTriggers(args) => session_pending_triggers::run(&args),
   }
-}
-
-/// The `send` source group: `--message` or `--file`, exactly one.
-fn send_source_group(command: Command) -> Command {
-  let mut command = command;
-  if let Some(send) = command.find_subcommand_mut("send") {
-    let group = ArgGroup::new("source").required(true).multiple(false).args(["message", "file"]);
-    *send = send.clone().group(group);
-  }
-  command
 }
 
 fn parse_json(flag_name: &str, text: &str) -> Result<Value, CliExit> {
@@ -554,18 +541,12 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
   // The server takes the sender from the verified caller, so the resolved session is not sent. The resolution still
   // runs, so a mismatched or ambiguous `--session` is refused here as before.
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
-  let content = match (&args.message, &args.file) {
-    (Some(message), _) => message.clone(),
-    (None, Some(file)) if file == "-" => files::read_reply_text(file)?,
-    (None, Some(file)) => {
-      let home = charliebot_home_or_exit()?;
-      let resolved = charliebot_tasks::session_input::check(file, &session_id, &home).map_err(CliExit::error)?;
-      files::read_required_text_path("--file", &resolved)?
-    }
-    (None, None) => {
-      // The clap source group makes one of the two required; the branch mirrors it.
-      return Err(CliExit::usage("one of --message or --file is required"));
-    }
+  let content = if args.file == "-" {
+    files::read_reply_text(&args.file)?
+  } else {
+    let home = charliebot_home_or_exit()?;
+    let resolved = charliebot_tasks::session_input::check(&args.file, &session_id, &home).map_err(CliExit::error)?;
+    files::read_required_text_path("--file", &resolved)?
   };
   let request = SendRequest { target_session_id: &args.target, content: &content, no_wake: args.no_wake };
   let result: Value =

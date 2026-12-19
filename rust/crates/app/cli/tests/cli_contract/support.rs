@@ -5,7 +5,7 @@
 //! it, so no test reaches a live server or the host's home.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -100,10 +100,31 @@ impl Finished {
   }
 }
 
+/// Write `text` as the message file of `session`, under `home/sessions/<session>` where `session send --file` reads it
+/// from, and return its absolute path: the `--file` value of a send from that session.
+pub fn session_message_file(sandbox: &Sandbox, session: &str, text: &str) -> String {
+  let relative = format!("home/sessions/{session}/message.txt");
+  sandbox.write(&relative, text);
+  sandbox.root().join(relative).to_str().expect("a UTF-8 path").to_string()
+}
+
 /// Run a command to completion within `PROCESS_TIMEOUT`. A process that runs past it is killed and the test fails.
 pub fn run(command: &mut Command) -> Finished {
-  command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+  run_with_input(command, None)
+}
+
+/// Run a command to completion with `text` written to its stdin, then closed.
+pub fn run_with_stdin(command: &mut Command, text: &str) -> Finished {
+  run_with_input(command, Some(text))
+}
+
+fn run_with_input(command: &mut Command, input: Option<&str>) -> Finished {
+  let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+  command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
   let mut child = command.spawn().expect("the CLI process starts");
+  if let Some(text) = input {
+    child.stdin.take().expect("stdin is piped").write_all(text.as_bytes()).expect("the stdin text is written");
+  }
   let status = wait_bounded(&mut child)
     .unwrap_or_else(|| panic!("the CLI process ran past {} s and was killed", PROCESS_TIMEOUT.as_secs()));
   let mut stdout = String::new();

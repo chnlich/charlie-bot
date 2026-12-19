@@ -1986,7 +1986,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
       ("charliebot web reply --file x", Some("write_outcome")),
       ("charliebot web status set --file x", Some("write_outcome")),
       ("charliebot web status confirm", Some("write_outcome")),
-      ("charliebot session send --session s --message hi", Some("write_outcome")),
+      ("charliebot session send --session s --file x", Some("write_outcome")),
       ("charliebot session trigger --max-wait 600 --message done", Some("write_outcome")),
       ("charliebot session trigger cancel trig_1", Some("write_outcome")),
       ("charliebot delegate --spec task.md", Some("write_outcome")),

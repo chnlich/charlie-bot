@@ -81,7 +81,7 @@ fn row(session_id: &str, message: &Message, zone: &TimeZone) -> anyhow::Result<V
     "text": message.text,
     "tag": tag(message.state).map(|(label, class)| json!({"label": label, "class": class})),
     "handled": message.handled,
-    "slack_link": slack_link(&message.key.channel, &message.key.ts),
+    "slack_link": charliebot_core::slack_permalink::message_link(&message.key.channel, &message.key.ts),
     "draft": draft,
     "sources": message.sources,
     "send": message.state == State::DraftToSend,
@@ -125,11 +125,6 @@ fn place_plural(place: Place) -> &'static str {
 /// `ts`, which starts a thread of its own when the draft names no thread or the row has no draft.
 fn correction_thread(message: &Message) -> &str {
   message.draft.as_ref().and_then(|draft| draft.thread.as_deref()).unwrap_or(&message.key.ts)
-}
-
-/// The Slack permalink of a message: its channel and its timestamp without the dot.
-fn slack_link(channel: &str, ts: &str) -> String {
-  format!("https://slack.com/archives/{channel}/p{}", ts.replace('.', ""))
 }
 
 #[cfg(test)]

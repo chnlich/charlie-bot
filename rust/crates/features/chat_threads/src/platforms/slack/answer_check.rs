@@ -7,7 +7,7 @@ use charliebot_services::draft::{AnswerVerdict, Held, OperatorPost};
 use chrono::Utc;
 use serde_json::Value;
 
-use super::auto_reply::message::{self, message_url};
+use super::auto_reply::message;
 use super::auto_reply::reader::SlackReader;
 use super::auto_reply::ts::SlackTs;
 
@@ -55,7 +55,7 @@ pub async fn check(
     }
     let post = OperatorPost {
       at: ts.rfc3339()?,
-      url: message_url(channel, &ts.to_string()),
+      url: charliebot_core::slack_permalink::message_link(channel, &ts.to_string()),
       text: text.to_string(),
     };
     posts.push((ts, post));

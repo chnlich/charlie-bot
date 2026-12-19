@@ -16,11 +16,6 @@ pub struct MessageRef {
   pub thread_ts: Option<SlackTs>,
 }
 
-/// The link to one Slack message: `ts` is the message's timestamp as Slack writes it, with its dot.
-pub(crate) fn message_url(channel: &str, ts: &str) -> String {
-  format!("https://slack.com/archives/{channel}/p{}", ts.replace('.', ""))
-}
-
 /// The message's time.
 pub fn ts(message: &Value) -> Result<SlackTs> {
   message.get("ts").and_then(Value::as_str).context("Slack message has no ts")?.parse()

@@ -56,6 +56,7 @@ pub mod running_release;
 pub mod runtime_signal;
 pub mod served_tree;
 pub mod session_memo;
+pub mod slack_permalink;
 pub mod slot;
 pub mod ssh;
 pub mod step_laps;

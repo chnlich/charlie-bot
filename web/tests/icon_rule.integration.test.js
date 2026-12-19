@@ -164,6 +164,10 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/tasks/src/cold_read_probe_tests.rs', [
     ['"⚠ Individual quota reached. Please upgrade', PROVIDER_WARNING_REASON],
   ]),
+  ...byFile('rust/crates/runtime/agents/src/provider_refusal.rs', [
+    ['answer.strip_prefix("⚠️")', PROVIDER_WARNING_REASON],
+    ['bare_answer_refusal("⚠️ your account has been banned")', PROVIDER_WARNING_REASON],
+  ]),
   ...byFile('rust/crates/runtime/tasks/src/cold_read_opening_terms.rs', [
     ['const ELLIPSES: [&str; 2] = ["…", "..."];', PROSE_REASON],
     ['let visible = "「先做…后看」是页面的话";', PROSE_REASON],

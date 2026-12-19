@@ -16,6 +16,8 @@ use crate::spawner_prompt;
 use crate::work_landing::WorkLanding;
 use crate::worker_idle_compaction;
 use anyhow::{Context, anyhow};
+use charliebot_agents::provider_refusal;
+use charliebot_agents::quota_ledger::CooldownReason;
 use charliebot_agents::slot_failure;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::config::CallClass;
@@ -206,6 +208,11 @@ impl TaskExecutionAdapter {
     {
       return Ok(());
     }
+    // A verify run that ends with no RESULT trailer records its backend fault whether it exited 0 or failed, before
+    // any delivery branch reads the run.
+    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed)) {
+      self.record_empty_verify_verdict(meta, run).await?;
+    }
     if run.kind == RunKind::Review {
       return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false, source).await;
     }
@@ -251,6 +258,40 @@ impl TaskExecutionAdapter {
       }
       self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
     }
+    Ok(())
+  }
+
+  /// A verify run that ended, by exit 0 or by failure, with no `RESULT:` trailer in its report produced an empty
+  /// verdict: the member that produced it records a failure — a bare provider refusal sorts by the shared classifier with its stated reset
+  /// time, anything else is an iteration failure — so the pool cools it instead of picking it again. A report that
+  /// carries the trailer, a non-verify task, and a run with no recorded backend record nothing.
+  async fn record_empty_verify_verdict(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<()> {
+    if meta.task.as_ref().and_then(|task| task.task_type) != Some(TaskType::Verify) {
+      return Ok(());
+    }
+    let Some(backend) = run.backend.as_deref().filter(|backend| !backend.is_empty()) else {
+      return Ok(());
+    };
+    let events_log = self.features.store.run_dir(&meta.id, &run.id).join(run_records::RUN_EVENTS_NAME);
+    let report = read_worker_summary_file(&events_log).await?.unwrap_or_default();
+    if crate::verify_trailer::report_has_result_trailer(&report) {
+      return Ok(());
+    }
+    let now = UtcDateTime::now();
+    let (reason, resets_at, detail) = match provider_refusal::bare_answer_refusal(&report) {
+      Some(refusal) => (
+        refusal.failure.availability_reason().expect("a bare refusal records a reason"),
+        refusal.resets_at,
+        format!("verify run {} returned a provider refusal with no RESULT trailer", run.id),
+      ),
+      None => {
+        (CooldownReason::IterationFailure.event_reason(), None, format!("verify run {} left no RESULT trailer", run.id))
+      }
+    };
+    let cfg = self.features.config.get()?;
+    let selector = self.pool.selector(&cfg);
+    let failed = spawner_backends::failed_run_backend_id(&cfg, &self.pool, meta, run, backend)?;
+    slot_failure::record_session_failure(&selector, meta, &failed, None, reason, &detail, resets_at, now)?;
     Ok(())
   }
 

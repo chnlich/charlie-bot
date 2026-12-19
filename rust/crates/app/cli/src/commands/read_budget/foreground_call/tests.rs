@@ -1,7 +1,7 @@
 use charliebot_agents::foreground::call_command;
 use serde_json::json;
 
-use super::super::tests::{RunHome, bash_event, decision_of, run_event};
+use super::super::tests::{RunHome, bash_event, run_event};
 use super::super::{BUDGET_CHARS, exempt_class};
 use super::judged_input;
 
@@ -31,8 +31,9 @@ fn a_lone_charliebot_write_or_status_read_passes_whole_in_both_forms() {
   assert!(home.state().withheld.is_empty());
 }
 
-/// A compound that names a CharlieBot write counts and is withheld in the rewritten form, as in the original form:
-/// the call line decodes to the whole compound, which is judged as one command.
+/// A compound that names a CharlieBot write counts and fails the hook with exit 2 in the rewritten form, as in the
+/// original form: the call line decodes to the whole compound, which is judged as one command, and a withheld write
+/// receipt never leaves the call looking like an exit-0 success.
 #[test]
 fn a_compound_with_a_charliebot_write_counts_in_the_rewritten_form() {
   let home = RunHome::new();
@@ -41,10 +42,10 @@ fn a_compound_with_a_charliebot_write_counts_in_the_rewritten_form() {
     ["cat a && charliebot web status set --file x.json", "charliebot web status set --file x.json; cat big.txt"];
   for command in compounds {
     let (result, output) = run_event(&home, &bash_event(call_command(command), "b".repeat(3_000)));
-    result.unwrap();
-    let decision = decision_of(&output);
-    let replaced = decision["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap();
-    assert!(replaced.starts_with("Output withheld: 3000 characters"), "{command}");
+    let error = result.expect_err("a withheld MixedWrite fails the hook");
+    assert_eq!(error.code, 2, "{command}");
+    assert!(error.body["error"].as_str().unwrap().contains("write's receipt"), "{command}: {error:?}");
+    assert!(output.is_empty(), "{command}");
   }
   assert_eq!(home.state().counted, BUDGET_CHARS);
   assert_eq!(home.state().withheld.len(), compounds.len());

@@ -21,7 +21,7 @@ use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
-use charliebot_store::{ClickRecord, Store};
+use charliebot_store::{ClickRecord, SESSION_NOT_FOUND_DETAIL, Store};
 use charliebot_tasks::{cold_read, reader_vocabulary, session_turn};
 use charliebot_user_text_checks as user_text_checks;
 use serde_json::{Map, Value, json};
@@ -727,7 +727,7 @@ async fn remaining_missing(
 /// `remaining_missing`; a refusal stores and records nothing.
 pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str) -> Result<Value, WebReplyError> {
   let scan_context = reply::file_link_scan_context(features, session_id)?;
-  let meta = reply::require_manager_session(features, session_id).await?;
+  reply::require_manager_session(features, session_id).await?;
   let patch = parse_patch(text)?;
   if matches!(patch.goal, Some(None)) {
     return Err(WebReplyError::refused(
@@ -735,6 +735,12 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
       "A manager's Goal cannot be cleared: give goal a text value",
     ));
   }
+  // The read, merge, validation and write run under the store's control lock, so no set merges onto a stale status.
+  let guard = features.store.control_lock().await;
+  let meta = features
+    .store
+    .read_metadata_fresh(session_id)?
+    .ok_or_else(|| WebReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))?;
   let stored = stored_status(&meta)?;
   shorthand_gloss::refuse_unglossed_status(features, &patch, stored.as_ref())?;
   refuse_parent_approved_waiting(&meta, &patch)?;
@@ -844,11 +850,10 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   status.confirmed_at = Some(now);
   let missing = remaining_missing(features, &meta, &status).await?;
   let payload = payload_of(&status);
-  {
-    let guard = features.store.control_lock().await;
-    let values = Map::from_iter([(STATUS_FIELD.to_string(), payload.clone())]);
-    features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;
-  }
+  let values = Map::from_iter([(STATUS_FIELD.to_string(), payload.clone())]);
+  let written = features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;
+  require_stored_readback(&written, &payload, session_id)?;
+  drop(guard);
   let labels = changed.iter().map(|item| label(item)).collect::<Vec<_>>();
   features
     .store
@@ -875,6 +880,16 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   result.insert("now_over_budget".to_string(), json!(now_chars > NOW_BUDGET_CHARS));
   result.insert("remaining_missing".to_string(), json!(missing));
   Ok(Value::Object(result))
+}
+
+/// The status `meta` stores must equal `payload`, the full status table the set wrote.
+fn require_stored_readback(meta: &SessionMetadata, payload: &Value, session_id: &str) -> Result<(), WebReplyError> {
+  if meta.extra(STATUS_FIELD) != Some(payload) {
+    return Err(WebReplyError::Failed(anyhow::anyhow!(
+      "session {session_id} stores a status that diverges from the write"
+    )));
+  }
+  Ok(())
 }
 
 /// Confirm that the stored status needs no change and return it, with `remaining_missing`.

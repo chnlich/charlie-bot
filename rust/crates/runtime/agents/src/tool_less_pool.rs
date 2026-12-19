@@ -17,6 +17,7 @@ use charliebot_store::metadata::UtcDateTime;
 use crate::backend_pool::{self, BackendPool};
 use crate::backend_types;
 use crate::one_shot::{NativeOneShotError, native_one_shot_text};
+use crate::provider_refusal;
 use crate::slot_environment;
 use crate::slot_failure;
 use crate::slot_selector::Choice;
@@ -84,12 +85,12 @@ fn record_member_failure(
   choice: &Choice,
   error: &NativeOneShotError,
 ) -> anyhow::Result<()> {
+  let now = UtcDateTime::now();
+  let refusal = provider_refusal::classify(&error.to_string(), None, now);
   let reason = if error.timed_out() {
     QUOTA_REASON_TIMEOUT
   } else {
-    let Some(reason) =
-      backend_pool::classify_member_failure(&error.to_string(), None).availability_reason()
-    else {
+    let Some(reason) = refusal.failure.availability_reason() else {
       return Ok(());
     };
     reason
@@ -100,8 +101,8 @@ fn record_member_failure(
     &choice.slot,
     reason,
     &error.to_string(),
-    None,
-    UtcDateTime::now(),
+    refusal.resets_at,
+    now,
   )?;
   Ok(())
 }

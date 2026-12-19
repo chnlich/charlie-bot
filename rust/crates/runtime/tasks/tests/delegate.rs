@@ -421,7 +421,8 @@ async fn open_manager_launches_verify_and_repo_without_user_message_and_closed_r
 {
   let dir = tempfile::tempdir()?;
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
-  let scripts = Scripts::new(vec![result_script("verdict: no"), result_script("leaf done")]);
+  let scripts =
+    Scripts::new(vec![result_script("verdict: no\nRESULT: 1 mismatch (0 approval)"), result_script("leaf done")]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let root = node(&stack, "root", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&root.id), TaskProfile::Manager, BACKEND_ID).await?;

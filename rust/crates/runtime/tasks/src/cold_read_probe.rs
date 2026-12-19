@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::bail;
 use charliebot_agents::backend_pool;
 use charliebot_agents::cli_host::CliHost;
+use charliebot_agents::provider_refusal;
 use charliebot_agents::slot_environment;
 use charliebot_agents::slot_failure;
 use charliebot_agents::{backend_types, one_shot_text};
@@ -105,15 +106,20 @@ async fn probe_members(
       Ok(answer) if cold_read_probe_failure::is_standalone_quota_error(&answer) => {
         ("RuntimeError", format!("provider returned a quota error as the final answer: {answer}"))
       }
+      // A provider refusal returned as the final answer (exit 0) is a backend fault, not reader material: it records
+      // the member's failure below like any other refusal text.
+      Ok(answer) if provider_refusal::bare_answer_refusal(&answer).is_some() => {
+        ("RuntimeError", format!("provider returned a refusal as the final answer: {answer}"))
+      }
       Ok(answer) => {
         return Ok(LightProbe { attempts, backend_id: Some(option.id), answer: Some(answer) });
       }
       Err(error) => (error_type, format!("{error:#}")),
     };
-    if let Some(reason) = backend_pool::classify_member_failure(&message, None).availability_reason() {
-      let now = UtcDateTime::now();
-      let resets_at = cold_read_probe_failure::resets_at(&message, now);
-      slot_failure::record_slot_failure(&selector, &choice.slot, reason, &message, resets_at, now)?;
+    let now = UtcDateTime::now();
+    let refusal = provider_refusal::classify(&message, None, now);
+    if let Some(reason) = refusal.failure.availability_reason() {
+      slot_failure::record_slot_failure(&selector, &choice.slot, reason, &message, refusal.resets_at, now)?;
     }
     attempts.push((option.id, format!("{error_type}: {message}")));
     if let Some(budget) = budget {

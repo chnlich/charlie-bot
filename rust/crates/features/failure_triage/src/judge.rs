@@ -17,6 +17,7 @@ use std::time::Duration;
 use charliebot_agents::backend_pool::{self, BackendPool};
 use charliebot_agents::backend_types;
 use charliebot_agents::one_shot::native_one_shot_text;
+use charliebot_agents::provider_refusal;
 use charliebot_agents::slot_environment;
 use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::{Choice, SelectionContext};
@@ -248,21 +249,21 @@ fn record_member_failure(
   slot: &Slot,
   error: &JudgeError,
 ) -> Result<(), JudgeError> {
-  let reason = match error {
-    JudgeError::Timeout(_) => QUOTA_REASON_TIMEOUT,
+  let now = UtcDateTime::now();
+  let (reason, resets_at) = match error {
+    JudgeError::Timeout(_) => (QUOTA_REASON_TIMEOUT, None),
     JudgeError::Call(_) => {
-      let Some(reason) =
-        backend_pool::classify_member_failure(&error.to_string(), None).availability_reason()
-      else {
+      let refusal = provider_refusal::classify(&error.to_string(), None, now);
+      let Some(reason) = refusal.failure.availability_reason() else {
         return Ok(());
       };
-      reason
+      (reason, refusal.resets_at)
     }
     JudgeError::Response(_) | JudgeError::Assertion(_) => return Ok(()),
   };
   let detail = error.to_string();
   let selector = backends.pool.selector(backends.cfg);
-  slot_failure::record_slot_failure(&selector, slot, reason, &detail, None, UtcDateTime::now())
+  slot_failure::record_slot_failure(&selector, slot, reason, &detail, resets_at, now)
     .map_err(|error| JudgeError::Call(format!("{error:#}")))?;
   Ok(())
 }

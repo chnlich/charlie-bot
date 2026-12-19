@@ -66,6 +66,7 @@ use serde_json::{Map, Value, json};
 mod foreground_call;
 use foreground_call::judged_input;
 mod material;
+mod mixed_write;
 mod small_output;
 use super::hook_io;
 use super::remaining_reminder;
@@ -300,7 +301,13 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
       .ok_or_else(|| CliExit::usage("PostToolUse hook input must include an object tool_response"))?
   };
 
+  let command = judged.get("command").and_then(Value::as_str);
+  let mixed_write = mixed_write::is_mixed_write(!failure, tool_name, command, |command| {
+    charlie_calls(command) == CharlieCalls::MixedWrite
+  });
+
   let mut decision = None;
+  let mut mixed_withheld = None;
   update_state(run_dir, |state| {
     let persisted_path = persisted_output_path(tool_name, response);
     if let Some(path) = &persisted_path {
@@ -330,8 +337,12 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
           tool_name: tool_name.to_string(),
           chars: size,
         });
-        let notice = withhold_notice(size, state.counted, agent_tool, can_delegate);
-        decision = Some(withhold_decision(tool_name, response, &notice));
+        if mixed_write {
+          mixed_withheld = Some(mixed_write::withheld_failure(lead_handoff(agent_tool, can_delegate)));
+        } else {
+          let notice = withhold_notice(size, state.counted, agent_tool, can_delegate);
+          decision = Some(withhold_decision(tool_name, response, &notice));
+        }
         return;
       }
       state.notices += 1;
@@ -345,6 +356,9 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     }
     state.counted += size;
   })?;
+  if let Some(failure) = mixed_withheld {
+    return Err(failure);
+  }
   Ok(remaining_reminder::with_reminder(decision, reminder, hook_event))
 }
 
@@ -1008,6 +1022,7 @@ hook_pattern!(decision_name_pattern, DECISION_NAME);
 mod tests {
   mod atomic_write_tests;
   mod material_tests;
+  mod mixed_write_tests;
 
   use std::io::Cursor;
   use std::path::PathBuf;
@@ -1940,21 +1955,6 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     }
     assert_eq!(home.state().counted, BUDGET_CHARS);
     assert!(home.state().withheld.is_empty());
-  }
-
-  /// A write that shares its call with a read is counted, and a large output of it is withheld with the budget spent.
-  #[test]
-  fn a_charliebot_write_chained_with_a_read_is_counted_and_withheld() {
-    let home = RunHome::new();
-    home.seed_counted(BUDGET_CHARS);
-    let command = "charliebot web status set --file x; cat big.txt";
-    let (result, output) = run_event(&home, &bash_event(command, "b".repeat(3_000)));
-    result.unwrap();
-    let decision = decision_of(&output);
-    let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 3000 characters"));
-    assert_eq!(home.state().counted, BUDGET_CHARS);
-    assert_eq!(home.state().withheld.len(), 1);
   }
 
   /// A `session dialog` read counts as before: it counts while the budget has room, and a large one is withheld once

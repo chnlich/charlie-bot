@@ -8,6 +8,7 @@ use anyhow::Context;
 use charliebot_agents::agent_environment;
 use charliebot_agents::backend_pool::{self, BackendPool};
 use charliebot_agents::backend_types;
+use charliebot_agents::provider_refusal;
 use charliebot_agents::slot_selector::Choice;
 use charliebot_agents::{slot_environment, slot_failure};
 use charliebot_core::config::{CallClass, CharlieBotConfig};
@@ -153,9 +154,11 @@ where
       Err(error) => {
         let detail = error.to_string();
         tracing::warn!(target: "charliebot_tasks", session_id, error = %detail, "autonamer_failed");
-        if let Some(reason) = backend_pool::classify_member_failure(&detail, None).availability_reason() {
+        let now = UtcDateTime::now();
+        let refusal = provider_refusal::classify(&detail, None, now);
+        if let Some(reason) = refusal.failure.availability_reason() {
           let selector = pool.selector(cfg);
-          slot_failure::record_slot_failure(&selector, &slot, reason, &detail, None, UtcDateTime::now())?;
+          slot_failure::record_slot_failure(&selector, &slot, reason, &detail, refusal.resets_at, now)?;
         }
       }
     }

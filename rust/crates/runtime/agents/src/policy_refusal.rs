@@ -1,11 +1,9 @@
 //! The policy refusal of a model route. A route that rejects a request under its terms of use and policies answers
 //! with a line that opens "Failed to authenticate", so the text reads as a login failure. This module names the
 //! refusal by its own text: a turn reports it as its own error, and a run sorts it apart from an authentication failure.
+//! The phrase itself lives in the shared [`crate::provider_refusal`] classifier.
 
 use charliebot_services::backend::MemberFailure;
-
-/// The phrase that a model route's policy refusal carries. Matching ignores case.
-const POLICY_REFUSAL_PHRASE: &str = "terms of use and policies";
 
 /// The error a turn reports for a policy refusal. It names the refusal and carries no authentication wording.
 pub const POLICY_REFUSAL_REPORT: &str =
@@ -13,7 +11,7 @@ pub const POLICY_REFUSAL_REPORT: &str =
 
 /// Whether an error text is a model route's policy refusal.
 pub fn is_policy_refusal_error(text: &str) -> bool {
-  text.to_lowercase().contains(POLICY_REFUSAL_PHRASE)
+  crate::provider_refusal::is_policy_refusal_error(text)
 }
 
 /// The error and the failure that a turn records when its process exits with an error text. A policy refusal reports

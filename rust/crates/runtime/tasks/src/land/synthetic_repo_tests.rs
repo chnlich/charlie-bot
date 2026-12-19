@@ -27,6 +27,7 @@ mod job_rerun;
 mod newest_main;
 mod replaced_runs;
 mod unlisted_head;
+mod unstarted_jobs;
 
 /// One synthetic repository with a bare `origin.git` beside it, on branch *branch*.
 fn synthetic_repo(root: &Path, branch: &str) -> std::path::PathBuf {

@@ -3,8 +3,8 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
-  Expectation, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs, newest_pull_request_runs,
-  read_check_runs, workflow_jobs,
+  Expectation, NO_CHECK_RUN, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs,
+  newest_pull_request_runs, read_check_runs, workflow_jobs,
 };
 use super::delivery::ignored_note;
 use super::expectation::parse_required_checks;
@@ -1704,6 +1704,114 @@ async fn a_cancelled_push_run_of_a_workflow_the_commit_lacks_is_an_error() {
   ] });
   let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
   assert!(join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &[]).await.is_err());
+}
+
+/// A pull_request run in progress whose `rust-test` job has registered, while its `Lint` job waits for an upstream job and
+/// has no check run yet. `Lint` joins as a row of that run with no conclusion, so the head counts it as running, not as
+/// missing.
+#[tokio::test]
+async fn an_in_progress_pull_request_run_stands_for_each_job_it_has_not_started() {
+  let checks = json!({ "check_runs": [
+    { "id": 32, "name": "rust-test", "status": "in_progress", "started_at": "2026-12-17T17:15:47Z",
+      "check_suite": { "id": 23 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 51, "check_suite_id": 23, "event": "pull_request", "conclusion": null,
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/51/jobs" },
+  ] });
+  let workflows = replay_workflows();
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let waiting = observed.iter().find(|run| run.name == "Lint").expect("the waiting job joins");
+  assert_eq!((waiting.id, waiting.event.as_deref(), waiting.run_id), (NO_CHECK_RUN, Some("pull_request"), Some(51)));
+  assert!(waiting.conclusion.is_none(), "{waiting:?}");
+  let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
+  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+    .expect("the required checks have pull_request workflows");
+  assert!(expectation.head_missing(&observed).is_empty(), "a waiting job is not missing: {observed:?}");
+  assert_eq!(expectation.head_running(&observed), ["rust-test (pull_request)", "Lint (pull_request)"]);
+}
+
+/// A pull_request run that has registered no job gives no row: its required checks stay missing, so the head's
+/// `NOT_STARTED_SECS` bound ends them as not started.
+#[tokio::test]
+async fn a_pull_request_run_with_no_registered_job_gives_no_row() {
+  let checks = json!({ "check_runs": [] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 51, "check_suite_id": 23, "event": "pull_request", "conclusion": null,
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/51/jobs" },
+  ] });
+  let workflows = replay_workflows();
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  assert!(observed.is_empty(), "{observed:?}");
+  let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
+  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+    .expect("the required checks have pull_request workflows");
+  assert_eq!(expectation.head_missing(&observed), ["Lint (pull_request)", "rust-test (pull_request)"]);
+}
+
+/// A pull_request run that concluded without registering `Lint` gives no row for it: the job will not register, so the
+/// missing check ends at `NOT_STARTED_SECS`, not at `TIMEOUT_SECS`.
+#[tokio::test]
+async fn a_concluded_pull_request_run_gives_no_row_for_a_job_it_never_registered() {
+  let checks = json!({ "check_runs": [
+    { "id": 32, "name": "rust-test", "status": "completed", "conclusion": "success",
+      "completed_at": "2026-12-17T17:20:00Z", "check_suite": { "id": 23 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 51, "check_suite_id": 23, "event": "pull_request", "conclusion": "failure",
+      "path": ".github/workflows/ci.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/51/jobs" },
+  ] });
+  let workflows = replay_workflows();
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let names: Vec<&str> = observed.iter().map(|run| run.name.as_str()).collect();
+  assert_eq!(names, ["rust-test"], "{observed:?}");
+  let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
+  let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
+    .expect("the required checks have pull_request workflows");
+  assert_eq!(expectation.head_missing(&observed), ["Lint (pull_request)"]);
+  assert!(expectation.head_running(&observed).is_empty(), "{observed:?}");
+}
+
+/// A run of a workflow file that the commit does not hold, such as a dynamic workflow, declares no job, so it gives no row
+/// and no error: the commit's other runs still join.
+#[tokio::test]
+async fn an_in_progress_run_of_a_workflow_the_commit_lacks_gives_no_row() {
+  let checks = json!({ "check_runs": [
+    { "id": 32, "name": "rust-test", "status": "in_progress", "started_at": "2026-12-17T17:15:47Z",
+      "check_suite": { "id": 23 } },
+  ] });
+  let workflow_runs = json!({ "workflow_runs": [
+    { "id": 51, "check_suite_id": 23, "event": "pull_request", "conclusion": null,
+      "path": ".github/workflows/codeql.yml",
+      "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/51/jobs" },
+  ] });
+  let workflows = replay_workflows();
+  let run = scripted_gh(vec![("check-runs", checks), ("actions/runs", workflow_runs)]);
+  let RunsRead::Runs(observed) =
+    join_runs(&run, &EtagCache::default(), "acme/widgets", "79ac", &workflows).await.expect("the runs read")
+  else {
+    panic!("the limit is not spent");
+  };
+  let names: Vec<&str> = observed.iter().map(|run| run.name.as_str()).collect();
+  assert_eq!(names, ["rust-test"], "{observed:?}");
 }
 
 /// A git that cannot read the revision is an error that names it, so no caller reads it as a repository without

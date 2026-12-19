@@ -18,10 +18,11 @@ use serde_json::Value;
 
 use crate::github_api::{CachedRead, EtagCache, GhOutput, cached_get, run_gh};
 
-/// A required check still unregistered this many counted seconds after its commit was written is `ci-not-started`.
-/// Counted seconds are the watch clock's (`watch_clock`): the time that a rate limit holds the reads and the time that
-/// a required check waits for a runner are left out. The completion's re-read (`completion_reread`) counts them
-/// the same way.
+/// A required check with no run this many counted seconds after its commit was written is `ci-not-started`. A
+/// pull_request job of an in-progress run that has registered another job is not missing: `unstarted_pull_request_jobs`
+/// lists it as running, and `TIMEOUT_SECS` bounds it. Counted seconds are the watch clock's (`watch_clock`): the time
+/// that a rate limit holds the reads and the time that a required check waits for a runner are left out. The
+/// completion's re-read (`completion_reread`) counts them the same way.
 pub const NOT_STARTED_SECS: i64 = 600;
 /// Required checks still unfinished this many counted seconds after their commit was written are `ci-timeout`. The
 /// time that a required check waits for a runner is not counted: that wait has its own bound, `QUEUE_WAIT`.
@@ -94,7 +95,8 @@ const GREEN: [&str; 3] = ["success", "skipped", "neutral"];
 pub(crate) const NOT_RUN: &str = "not-run";
 
 /// The id of a row that stands for a job with no check run, since GitHub has created none for it: a row with the
-/// `NOT_RUN` conclusion and each row of `unstarted_push_jobs`. No check run has this id.
+/// `NOT_RUN` conclusion and each row of `unstarted_push_jobs` and `unstarted_pull_request_jobs`. No check run has this
+/// id.
 pub(crate) const NO_CHECK_RUN: i64 = 0;
 
 /// Whether a conclusion passes a check.
@@ -268,7 +270,8 @@ struct SuiteRun {
 
 /// `observed_runs` over any `gh api` runner: the check runs of `sha`, each joined to the workflow
 /// run of its suite, with each pull_request check's newest run only
-/// (`newest_pull_request_runs`). `workflows` are the workflow files at `sha`.
+/// (`newest_pull_request_runs`), and a row for each pull_request job that an in-progress run has
+/// not started (`unstarted_pull_request_jobs`). `workflows` are the workflow files at `sha`.
 pub(crate) async fn join_runs<Run, Fut>(
   run: &Run,
   cache: &EtagCache,
@@ -345,7 +348,10 @@ where
     });
   }
   observed.extend(unstarted_push_jobs(&by_suite, &checked, workflows, sha)?);
-  Ok(RunsRead::Runs(newest_pull_request_runs(observed)))
+  let mut runs = newest_pull_request_runs(observed);
+  let unstarted = unstarted_pull_request_jobs(&by_suite, &checked, workflows, &runs)?;
+  runs.extend(unstarted);
+  Ok(RunsRead::Runs(runs))
 }
 
 /// The push jobs that have no check run because their run has not started them: a push run that
@@ -391,6 +397,63 @@ fn unstarted_push_jobs(
         completed_at: None,
         event: Some("push".to_string()),
         run_conclusion: run.run_conclusion.clone(),
+        run_id: Some(run.id),
+        jobs_url: Some(run.jobs_url.clone()),
+        queued: false,
+        started_at: None,
+        rerun: false,
+      });
+    }
+  }
+  Ok(rows)
+}
+
+/// The pull_request jobs that an in-progress workflow run has not started yet. A job that `needs` an upstream job
+/// gets no check run until its upstream jobs finish, while the run's other jobs are registered. Each job that the
+/// run's workflow file declares, and that no pull_request row of `newest` names, is a row with the run's id and jobs
+/// URL and no conclusion, so the gate counts it as running until its run concludes (`TIMEOUT_SECS` bounds it). A run
+/// that registered no job gets no row, so its jobs stay missing and `NOT_STARTED_SECS` bounds them. A concluded run
+/// gets no row either: a job it never registered will not be registered, so the missing check ends at
+/// `NOT_STARTED_SECS`. A run whose workflow file the commit does not hold is a dynamic workflow, which declares no job,
+/// so it gets no row.
+fn unstarted_pull_request_jobs(
+  by_suite: &HashMap<i64, SuiteRun>,
+  checked: &HashMap<i64, BTreeSet<String>>,
+  workflows: &[(String, String)],
+  newest: &[ObservedRun],
+) -> anyhow::Result<Vec<ObservedRun>> {
+  let mut running: Vec<(&i64, &SuiteRun)> = by_suite
+    .iter()
+    .filter(|(suite, run)| {
+      run.event == "pull_request"
+        && run.run_conclusion.is_none()
+        && checked.get(*suite).is_some_and(|names| !names.is_empty())
+    })
+    .collect();
+  if running.is_empty() {
+    return Ok(Vec::new());
+  }
+  running.sort_by_key(|(suite, _)| **suite);
+  let declared = workflow_jobs(workflows)?;
+  let mut named: BTreeSet<String> =
+    newest.iter().filter(|run| run.event.as_deref() == Some("pull_request")).map(|run| run.name.clone()).collect();
+  let mut rows = Vec::new();
+  for (_, run) in running {
+    let Some(workflow) = declared.iter().find(|workflow| Some(workflow.path.as_str()) == run.path.as_deref()) else {
+      continue;
+    };
+    for job in &workflow.jobs {
+      if !named.insert(job.clone()) {
+        continue;
+      }
+      rows.push(ObservedRun {
+        id: NO_CHECK_RUN,
+        name: job.clone(),
+        conclusion: None,
+        url: None,
+        completed_at: None,
+        event: Some("pull_request".to_string()),
+        run_conclusion: None,
         run_id: Some(run.id),
         jobs_url: Some(run.jobs_url.clone()),
         queued: false,

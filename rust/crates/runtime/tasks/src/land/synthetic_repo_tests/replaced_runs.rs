@@ -172,7 +172,7 @@ async fn a_required_push_check_with_no_run_on_the_head_ends_ci_not_started() {
 
 /// The head's runs as `join_runs` reads GitHub's `(check runs, workflow runs)` answers for it, with
 /// the workflow files of the head's own commit.
-async fn replayed_runs(ctx: &TaskLanding, sha: &str, answers: (Value, Value)) -> Vec<ObservedRun> {
+pub(super) async fn replayed_runs(ctx: &TaskLanding, sha: &str, answers: (Value, Value)) -> Vec<ObservedRun> {
   let workflows = workflow_files_at(&ctx.worktree, sha).await.expect("the head's workflow files read");
   let gh = scripted_gh(vec![("check-runs", answers.0), ("actions/runs", answers.1)]);
   let joined =

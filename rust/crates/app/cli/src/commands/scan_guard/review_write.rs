@@ -163,13 +163,18 @@ mod tests {
   const WORK_RUN: &str = "r1";
   const REVIEW_RUN: &str = "r2";
 
-  /// One synthetic profile home plus the directories around it. The fixture directories live under `/var/tmp`,
-  /// outside `/tmp`, so the boundary's `/tmp` allowance cannot mask a denial; each path is canonicalized so the
-  /// realpath checks agree with the strings the tests build.
+  /// One synthetic profile home plus the directories around it. The worktree root comes from `tempfile::tempdir()`,
+  /// so it lands under the process temporary directory, inside an improve round's write boundary, and each path is
+  /// canonicalized so the realpath checks agree with the strings the tests build. The home sits on `/dev/shm`: the
+  /// boundary allows every write under `/tmp`, and refused targets live under the home, so the home must resolve
+  /// outside `/tmp`; `/dev/shm` is the tmpfs the round's boundary opens as a device path, where `/var/tmp` stays
+  /// closed. The "outside" target is a symlink inside the fixture root — a sibling of the worktree — pointing at a
+  /// unique path under `/var/tmp` the test never creates or writes: a write target through it resolves outside
+  /// `/tmp` and outside the worktree, so the boundary's `/tmp` allowance cannot mask a denial, while the only setup
+  /// write — the symlink — stays inside the temporary directory.
   struct Fixture {
     _home_dir: tempfile::TempDir,
-    _worktree_dir: tempfile::TempDir,
-    _outside_dir: tempfile::TempDir,
+    _root_dir: tempfile::TempDir,
     home: PathBuf,
     worktree: PathBuf,
     outside: PathBuf,
@@ -207,14 +212,20 @@ mod tests {
     /// The fixture skeleton. `kind` shapes the caller's run record, `review_of` its `review_of_run_id`, `worktree`
     /// whether the record names one, and `outputs` fills the work run's pinned spec's Expected Outputs section.
     fn build(kind: &str, review_of: Option<&str>, worktree: bool, outputs: &str) -> Fixture {
-      let scratch = |prefix: &str| {
-        let dir = tempfile::Builder::new().prefix(prefix).tempdir_in("/var/tmp").unwrap();
-        let path = std::fs::canonicalize(dir.path()).unwrap();
-        (dir, path)
-      };
-      let (home_dir, home) = scratch("home-");
-      let (worktree_dir, worktree_path) = scratch("wt-");
-      let (outside_dir, outside) = scratch("out-");
+      // The home must resolve outside /tmp — the boundary allows every /tmp write, and this fixture's refused
+      // targets live under the home. /dev/shm is the tmpfs an improve round's write boundary opens as a device
+      // path; /var/tmp stays closed there, so the fixture could not be built under it.
+      let home_dir = tempfile::Builder::new().prefix("home-").tempdir_in("/dev/shm").unwrap();
+      let home = std::fs::canonicalize(home_dir.path()).unwrap();
+      let root_dir = tempfile::Builder::new().prefix("root-").tempdir().unwrap();
+      let root = std::fs::canonicalize(root_dir.path()).unwrap();
+      let worktree_path = root.join("wt");
+      std::fs::create_dir(&worktree_path).unwrap();
+      // The negative target resolves under /var/tmp through a symlink that stays a sibling of the worktree under
+      // the fixture root, so `..` and in-worktree link escapes still land on it. The /var/tmp path is never created.
+      let outside = root.join("out");
+      let dangling = Path::new("/var/tmp").join(root.file_name().unwrap());
+      std::os::unix::fs::symlink(&dangling, &outside).unwrap();
       std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n")).unwrap();
       let session_dir = home.join("sessions").join(SESSION);
       let declared = session_dir.join("declared");
@@ -256,16 +267,7 @@ mod tests {
         KEY,
       )
       .unwrap();
-      Fixture {
-        _home_dir: home_dir,
-        _worktree_dir: worktree_dir,
-        _outside_dir: outside_dir,
-        home,
-        worktree: worktree_path,
-        outside,
-        declared,
-        token,
-      }
+      Fixture { _home_dir: home_dir, _root_dir: root_dir, home, worktree: worktree_path, outside, declared, token }
     }
 
     /// Rewrite the work run's pinned spec, which `declared_entries` reads on each check.
@@ -466,12 +468,13 @@ mod tests {
 
   #[test]
   fn a_tmpfs_output_inside_the_task_repo_path_is_admitted_and_an_unrelated_one_refused() {
-    let repo = tempfile::Builder::new().prefix("repo-").tempdir_in("/tmp").unwrap();
+    let repo = tempfile::Builder::new().prefix("repo-").tempdir().unwrap();
+    assert!(paths::tmpfs_outside(repo.path(), &[]), "TMPDIR must resolve under a tmpfs root");
     let repo_path = std::fs::canonicalize(repo.path()).unwrap();
     let report = repo_path.join("report.md");
     let fixture = Fixture::new("- (none)\n");
     fixture.declare(&format!("- {}\n", report.display()));
-    // Without the task's repo_path the repository's /tmp output is an unallowed tmpfs root.
+    // Without the task's repo_path the repository's tmpfs output is an unallowed tmpfs root.
     assert!(fixture.check(&Fixture::file_event("Write", "file_path", &report.display().to_string())).is_err());
 
     fixture.set_task_repo(&repo_path);

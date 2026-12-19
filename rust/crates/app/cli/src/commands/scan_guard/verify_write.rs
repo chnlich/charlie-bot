@@ -122,8 +122,12 @@ mod tests {
   const SESSION: &str = "s1";
   const RUN: &str = "r1";
 
-  /// A synthetic profile home whose session runs one task of `task_type`. The directories live under `/var/tmp`,
-  /// outside `/tmp`, so the boundary's `/tmp` allowance cannot mask a refusal.
+  /// A synthetic profile home whose session runs one task of `task_type`. The fixture directories come from
+  /// `tempfile::tempdir()`, so they land under the process temporary directory, inside an improve round's write
+  /// boundary. The "outside" target is a symlink inside that temporary directory pointing at a unique path under
+  /// `/var/tmp` the test never creates or writes: a write target through it resolves outside `/tmp`, so the
+  /// boundary's `/tmp` allowance cannot mask a refusal, while the only setup write — the symlink — stays inside
+  /// the temporary directory.
   struct Fixture {
     _home_dir: tempfile::TempDir,
     _outside_dir: tempfile::TempDir,
@@ -142,13 +146,15 @@ mod tests {
     }
 
     fn build(task_type: Option<TaskType>) -> Fixture {
-      let scratch = |prefix: &str| {
-        let dir = tempfile::Builder::new().prefix(prefix).tempdir_in("/var/tmp").unwrap();
-        let path = std::fs::canonicalize(dir.path()).unwrap();
-        (dir, path)
-      };
-      let (home_dir, home) = scratch("home-");
-      let (outside_dir, outside) = scratch("out-");
+      let home_dir = tempfile::Builder::new().prefix("home-").tempdir().unwrap();
+      let home = std::fs::canonicalize(home_dir.path()).unwrap();
+      let outside_dir = tempfile::Builder::new().prefix("out-").tempdir().unwrap();
+      let outside_root = std::fs::canonicalize(outside_dir.path()).unwrap();
+      // The negative target resolves under /var/tmp — outside the boundary's /tmp allowance — through a symlink
+      // whose only setup write stays inside the temporary directory. The /var/tmp path itself is never created.
+      let dangling = Path::new("/var/tmp").join(outside_root.file_name().unwrap());
+      let outside = outside_root.join("out");
+      std::os::unix::fs::symlink(&dangling, &outside).unwrap();
       std::fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {KEY}\n")).unwrap();
       let session_dir = home.join("sessions").join(SESSION);
       let run_dir = layout::runs_dir(&session_dir).join(RUN);

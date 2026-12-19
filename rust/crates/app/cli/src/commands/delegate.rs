@@ -742,7 +742,8 @@ mod tests {
   #[test]
   fn a_task_spec_file_outside_the_profile_home_on_tmpfs_is_refused() {
     let home = tempfile::tempdir().unwrap();
-    let outside = tempfile::Builder::new().prefix("task-spec-").tempdir_in("/tmp").unwrap();
+    let outside = tempfile::Builder::new().prefix("task-spec-").tempdir().unwrap();
+    assert!(charliebot_core::paths::tmpfs_outside(outside.path(), &[]), "TMPDIR must resolve under a tmpfs root");
     let inside_path = home.path().join("sessions/s1/task.md");
     let outside_path = outside.path().join("task.md");
 

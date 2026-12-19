@@ -33,6 +33,10 @@ pub fn display_dir(relative: &str) -> String {
 /// `CLAUDE_CONFIG_DIR` names a path in place of, and an excluded name wherever a profile backup meets one.
 pub const CLAUDE_CONFIG_DIR_NAME: &str = ".claude";
 
+/// The file that holds a skill's header and body, one per skill directory under a `skills` directory: the repository's,
+/// the profile home's and the synced global skills'. The skill catalog and the compaction hook read it by this name.
+pub const SKILL_FILE_NAME: &str = "SKILL.md";
+
 /// The codex home's directory name under a home directory: `~/.codex` holds the rollouts and the run profiles.
 pub const CODEX_HOME_DIR_NAME: &str = ".codex";
 

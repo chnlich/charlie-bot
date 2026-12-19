@@ -192,7 +192,7 @@ fn reads_from_tool(tool_use: ToolUse) -> Vec<(String, Option<String>, Option<Pat
   match tool_use {
     ToolUse::Skill(skill_name) => vec![(skill_name, None, None)],
     ToolUse::Read(file_path) => {
-      if posix_name(&file_path) != "SKILL.md" {
+      if posix_name(&file_path) != home::SKILL_FILE_NAME {
         return Vec::new();
       }
       skill_locations(&file_path)
@@ -201,7 +201,7 @@ fn reads_from_tool(tool_use: ToolUse) -> Vec<(String, Option<String>, Option<Pat
         .collect()
     }
     ToolUse::Shell(command) => {
-      if !command.contains("SKILL.md") {
+      if !command.contains(home::SKILL_FILE_NAME) {
         return Vec::new();
       }
       let cwd = command_cwd(&command);
@@ -215,7 +215,7 @@ fn reads_from_tool(tool_use: ToolUse) -> Vec<(String, Option<String>, Option<Pat
 
 /// `f"{directory}/SKILL.md"` — the concrete skill file the Read or Bash event named.
 fn named_path(directory: &str) -> String {
-  format!("{directory}/SKILL.md")
+  format!("{directory}/{}", home::SKILL_FILE_NAME)
 }
 
 /// The final path component, with `\` read as `/`.
@@ -596,7 +596,7 @@ fn resolved_skill_path(read: &SkillRead, home: &Path, repo: &RepoRoot) -> Option
     }
   }
   for root in [home.join("skills"), repo.served_root("skills").join("skills")] {
-    let candidate = root.join(&read.name).join("SKILL.md");
+    let candidate = root.join(&read.name).join(home::SKILL_FILE_NAME);
     if is_file(&candidate) {
       return Some(candidate);
     }

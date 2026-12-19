@@ -30,9 +30,9 @@ use charliebot_store::metadata::{
   REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType,
 };
 use charliebot_store::run_records::RunOutcomeKind;
-use charliebot_store::{CreateTask, SESSION_NOT_FOUND_DETAIL, StoreError};
+use charliebot_store::{CreateTask, RunKind, RunRecord, SESSION_NOT_FOUND_DETAIL, StoreError};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::chat_cancel;
@@ -43,6 +43,7 @@ use crate::detached_run;
 use crate::dispatch;
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use crate::session_relay;
+use crate::session_relay::SessionMessageRequest;
 use crate::spawner_backends::SubagentBackend;
 use crate::task_runtime::{TaskRouteState, TaskRuntime};
 use crate::task_sessions;
@@ -541,7 +542,7 @@ fn delegate_error_response(error: DelegateError) -> Response {
 }
 
 enum DelegateError {
-  Task(charliebot_store::StoreError),
+  Task(StoreError),
   Internal(String),
   /// A delegation the server refuses, with its status and the detail it answers.
   Refused(StatusCode, String),
@@ -633,15 +634,15 @@ async fn delegate_bound_round(
     .await?;
   let created_at = Instant::now();
   if round.session_backend.is_some() {
-    let member = serde_json::Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(round.run_backend))]);
+    let member = Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(round.run_backend))]);
     features.store.update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member).await?;
   }
   let run_id = control_events::stable_run_id(&child.id, &format!("{}:work", round.request_id));
-  let record = charliebot_store::RunRecord {
+  let record = RunRecord {
     charliebot_home: None,
     id: run_id.clone(),
     session_id: child.id.clone(),
-    kind: charliebot_store::RunKind::Work,
+    kind: RunKind::Work,
     input_event_ids: Vec::new(),
     task_spec_hash: None,
     task_spec_ref: None,
@@ -707,8 +708,8 @@ fn round_in_flight_refusal(bound_task: &str, worker: &str) -> DelegateError {
   )
 }
 
-impl From<charliebot_store::StoreError> for DelegateError {
-  fn from(error: charliebot_store::StoreError) -> Self {
+impl From<StoreError> for DelegateError {
+  fn from(error: StoreError) -> Self {
     Self::Task(error)
   }
 }
@@ -775,17 +776,17 @@ async fn delegate_task_tree(
   let existing = features.store.read_run_sync(&child.id, &run_id)?;
   if existing.is_none() {
     if let Some(route) = route {
-      let slot_fields = serde_json::Map::from_iter([("route".to_string(), json!(route))]);
+      let slot_fields = Map::from_iter([("route".to_string(), json!(route))]);
       features
         .store
         .update_task_slot_fields_locked(&guard, &child.id, charliebot_agents::backend_pool::METADATA_OWNER, slot_fields)
         .await?;
     }
-    let record = charliebot_store::RunRecord {
+    let record = RunRecord {
       charliebot_home: None,
       id: run_id.clone(),
       session_id: child.id.clone(),
-      kind: charliebot_store::RunKind::Work,
+      kind: RunKind::Work,
       input_event_ids: Vec::new(),
       task_spec_hash: None,
       task_spec_ref: None,
@@ -819,8 +820,7 @@ async fn delegate_task_tree(
       .map_err(|error| DelegateError::Internal(error.to_string()))?;
     // A child that keeps a pool id records the member its work run launches on, under the lock that registers that run.
     if subagent.session_backend != subagent.run_backend {
-      let member =
-        serde_json::Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(subagent.run_backend))]);
+      let member = Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(subagent.run_backend))]);
       features.store.update_task_slot_fields_locked(&guard, &child.id, model_pool::OWNER, member).await?;
     }
     features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
@@ -986,7 +986,7 @@ async fn session_message(State(runtime): State<Arc<TaskRuntime>>, request: axum:
     Ok(json) => json,
     Err(response) => return *response,
   };
-  let ValidatedJson(request) = match ValidatedJson::<session_relay::SessionMessageRequest>::from_json(json) {
+  let ValidatedJson(request) = match ValidatedJson::<SessionMessageRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
   };

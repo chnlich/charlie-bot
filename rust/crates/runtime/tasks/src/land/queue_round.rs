@@ -1,16 +1,18 @@
 //! The landing facts shared by the head gate and the queued write.
 
+use std::path::Path;
+
 use charliebot_services::RuntimeHooks;
 
 use super::record::{LandingRecord, QueueEnd, superseded};
 use super::shared::TaskLanding;
-use crate::land_queue::{self, Cadence};
+use crate::land_queue::{Cadence, Claim, Renewal};
 
 /// The context one queued landing shares across its phases.
 pub(super) struct Lane<'a> {
   pub(super) ctx: &'a TaskLanding,
   pub(super) registry: &'a RuntimeHooks,
-  pub(super) home: &'a std::path::Path,
+  pub(super) home: &'a Path,
   /// The landing record `land` wrote for the head: the repository, base and PR of the task.
   pub(super) prev: &'a LandingRecord,
   pub(super) gated: bool,
@@ -30,12 +32,8 @@ pub(super) struct Round {
 /// sha this landing wrote, as `Claim::renew_on` reads them. Otherwise the refs are gone or moved: when a newer landing
 /// call replaced the queued landing, the landing is superseded and the turn is released; otherwise the refs were
 /// removed under the holder and that is an error.
-pub(super) async fn keep_turn_alive(
-  lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
-  sha: &str,
-) -> anyhow::Result<Option<QueueEnd>> {
-  let land_queue::Renewal::Removed(err) = claim.renew_if_due(lane.cadence).await? else {
+pub(super) async fn keep_turn_alive(lane: &Lane<'_>, claim: &mut Claim, sha: &str) -> anyhow::Result<Option<QueueEnd>> {
+  let Renewal::Removed(err) = claim.renew_if_due(lane.cadence).await? else {
     return Ok(None);
   };
   claim.release().await?;

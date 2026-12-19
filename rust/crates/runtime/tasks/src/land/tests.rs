@@ -3,18 +3,19 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
-  Expectation, NO_CHECK_RUN, NOT_RUN, ObservedRun, PagedRead, RunsRead, ci_passed_at, join_runs,
+  Expectation, NO_CHECK_RUN, NOT_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at, join_runs,
   newest_pull_request_runs, read_check_runs, workflow_jobs,
 };
 use super::delivery::ignored_note;
 use super::expectation::parse_required_checks;
 use super::failure_key::failure_details;
+use super::job_rerun::Reruns;
 use super::junit::{JobFailures, TestId, failing_tests};
 use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, failure_names, needs_reread};
 use super::post_merge::github_failing_tests_with;
 use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
-use super::watch_clock::RateLimited;
+use super::watch_clock::{RateLimited, WatchClock};
 use super::*;
 use crate::github_api::{EtagCache, GhOutput};
 use serde_json::json;
@@ -1566,16 +1567,26 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
     conditional: std::cell::Cell::new(0),
   };
   let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
+  let expectation = Expectation::of(
+    &["rust-test".to_string()],
+    &[WorkflowJobs {
+      path: ".github/workflows/ci.yml".to_string(),
+      events: vec!["pull_request".to_string()],
+      jobs: vec!["rust-test".to_string()],
+    }],
+  )
+  .expect("the expectation");
   let since = super::shared::now_rfc3339();
   let watch = super::main_verdict::Watch {
     since: &since,
     cadence: crate::land_queue::Cadence::PRODUCTION,
     limit_secs: super::ci_gate::TIMEOUT_SECS,
   };
-  let gate = super::reported_head::await_reported(&remote, &ctx, sha, watch, super::reported_head::ReplacedRuns::Count)
+  let mut clock = WatchClock::start(watch.since, watch.cadence.poll).expect("the clock");
+  let outcome = super::head_gate::await_head_runs(&remote, &ctx, sha, &expectation, &Reruns::new(), &mut clock, watch)
     .await
-    .expect("the checks read");
-  assert!(matches!(gate, super::reported_head::ReportedGate::Clear { .. }), "the check passed, so the head is clear");
+    .expect("the head's checks read");
+  assert!(outcome.is_ok(), "the check concluded, so the head's wait returns its runs");
   let reads = remote.reads.into_inner();
   let gaps: Vec<Duration> = reads.windows(2).map(|pair| pair[1] - pair[0]).collect();
   assert_eq!(gaps, vec![Duration::from_secs(30); 10], "the wait reads every 30 s");

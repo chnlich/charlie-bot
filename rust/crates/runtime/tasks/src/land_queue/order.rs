@@ -1,6 +1,7 @@
 //! The names and order of landing-queue entries.
 
 use anyhow::Context as _;
+use time::OffsetDateTime;
 
 use super::beat::Beat;
 
@@ -79,6 +80,11 @@ impl EntryName {
 /// The queue order of a repair. Time zero sorts ahead of every timed entry; an active turn still holds the write.
 pub fn order_at_front() -> QueueOrder {
   QueueOrder::Front
+}
+
+/// The ordinary queue order of an entry that no check holds: its time is the moment it queues.
+pub fn order_now() -> anyhow::Result<QueueOrder> {
+  Ok(QueueOrder::Timed(u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?))
 }
 
 /// Sorts the live entries with a turn holder first, then repairs, then timed entries.

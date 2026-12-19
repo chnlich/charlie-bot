@@ -1,7 +1,7 @@
 //! The CI verdict of a landing that writes main first.
 //!
 //! A queued landing pushes the reviewed commit to main, releases the turn, and then observes the commit's CI here. In a
-//! repository with `dev/required-checks.txt`, the observation waits until each required check has a push run on the
+//! commit with `dev/required-checks.txt`, the observation waits until each required check has a push run on the
 //! commit and every run still going has concluded. After a merge no pull request run can still arrive, so the watch
 //! does not wait for one; a check that runs only on pull requests and has no live run is recorded as `not-run`
 //! (`Expectation::with_not_run`). It judges the red runs with `main_verdict`: a failure counts against the commit only
@@ -11,16 +11,12 @@
 //! verdict when it clears the failures; otherwise the tip of main is pinned and waited for within the land watch time
 //! limit.
 //!
-//! A repository without that list is observed through the checks that GitHub reports for the commit
-//! (`observe_reported`), by the rules that `reported_head` gives the queue's gate. The newest run of each check decides
-//! the commit, so a failed check records `ci-failed` at once: the reference and newest-main reads above do not apply to
-//! it.
+//! A check that GitHub replaced before it started has no verdict on its commit. The record waits for the run of the
+//! first later commit of main whose run of the check was not replaced (`replaced::settle`), names that run in `error`,
+//! and does not count a failure of that run against the replaced commit: the later commit's own landing judges it.
 //!
-//! A check that GitHub replaced before it started has no verdict on its commit, in either repository. The record waits
-//! for the run of the first later commit of main whose run of the check was not replaced
-//! (`replaced::settle_checks`, which the listed and the reported watch share), names that run in `error`, and does not
-//! count a failure of that run against the replaced commit: the later commit's own landing judges it. A repository
-//! without the list reads main for a replaced check alone.
+//! A commit without `dev/required-checks.txt` is not observed: a landing of it is not held by the gate
+//! (`applicability`) and records `landed-no-ci`.
 //!
 //! A rate limit on a read is waited out to its reset, and the time it holds the reads is not counted against that limit
 //! (`watch_clock`). A limit past the watch's allowance ends the watch as `ci-timeout`, with the commit named as merged.
@@ -45,15 +41,14 @@ use charliebot_core::text_repr::string_field;
 use serde_json::Value;
 
 use super::ci_gate::{self, Expectation, NOT_STARTED_SECS, ObservedRun, PagedRead, TIMEOUT_SECS, read_paged};
-use super::expectation::{expectation_at, has_required_checks};
+use super::expectation::expectation_at;
 use super::junit::{self, JobFailures};
-use super::main_verdict::{self, NewestMain, Reds, Verdict, Watch};
+use super::main_verdict::{self, NewestMain, Reds, Verdict};
 use super::record::{
   LandingRecord, QueueEnd, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDING_ERROR, STATE_WAITING,
   read_landing_record, write_queued_record,
 };
 use super::replaced::{self, Reference, Settle, Tester};
-use super::reported_head::{self, ReplacedRuns, ReportedGate};
 use super::shared::{LandRemote, TaskLanding};
 use super::time_limit;
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
@@ -78,9 +73,6 @@ pub(crate) async fn observe<R: LandRemote>(
 ) -> anyhow::Result<LandingRecord> {
   let sha = written.sha.clone();
   let pushed_at = written.pushed_at.clone().context("a record written to main names no push time")?;
-  if !has_required_checks(&ctx.worktree, &sha).await? {
-    return observe_reported(remote, ctx, written, &pushed_at, cadence).await;
-  }
   let mut clock = WatchClock::start(&pushed_at, cadence.poll)?;
   let mut last = Vec::new();
   let mut pinned = None;
@@ -99,31 +91,6 @@ pub(crate) async fn observe<R: LandRemote>(
       }
     }
   }
-}
-
-/// The observation of a commit in a repository without the required-checks list. The checks that GitHub reports for the
-/// commit decide it, by the rules that `reported_head` gives the queue's gate. Main is read only to settle a check that
-/// GitHub replaced before it started, as the listed watch settles it: a failed check records `ci-failed` with its
-/// failures, and an unsettled one ends on the same bound as a listed watch.
-async fn observe_reported<R: LandRemote>(
-  remote: &R,
-  ctx: &TaskLanding,
-  written: LandingRecord,
-  pushed_at: &str,
-  cadence: Cadence,
-) -> anyhow::Result<LandingRecord> {
-  let sha = written.sha.clone();
-  let watch = Watch { since: pushed_at, cadence, limit_secs: TIMEOUT_SECS };
-  Ok(match reported_head::await_reported(remote, ctx, &sha, watch, ReplacedRuns::Settle).await? {
-    ReportedGate::Clear { runs, testers } | ReportedGate::Failed { runs, testers, .. } => {
-      let verdict = Verdict { new: reported_head::failures(&runs), ..Default::default() };
-      judged_record(written, &runs, &testers, &verdict)
-    }
-    ReportedGate::Unsettled { runs, not_started, named } => {
-      let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
-      bound_end(written, &sha, state, &named, &runs)
-    }
-  })
 }
 
 /// One pass of the observation, read from its start: the head's checks and the verdict runs of its replaced checks
@@ -284,13 +251,11 @@ fn inherits_from(record: &LandingRecord, reference: Option<&str>) -> bool {
   record.prior_write.is_none() || record.prior_write.as_deref() != reference
 }
 
-/// Checks, before a commit is written to main, that its required checks can be read at the commit: the required list
-/// names checks, and each one is the job of a push or pull_request workflow. The observation after the write reads the
-/// same things, so a failure here refuses the write. A repository without the list has no list to read before the
-/// write: its reported checks are read after it, as `observe` reads them. A repository without the CI gate has no
-/// checks to read.
+/// Checks, before a gated commit is written to main, that its required checks can be read at the commit: the required
+/// list names checks, and each one is the job of a push or pull_request workflow. The observation after the write reads
+/// the same things, so a failure here refuses the write. A commit that the gate does not hold has no checks to read.
 pub(crate) async fn check_before_write(ctx: &TaskLanding, sha: &str, gated: bool) -> anyhow::Result<()> {
-  if !gated || !has_required_checks(&ctx.worktree, sha).await? {
+  if !gated {
     return Ok(());
   }
   expectation_at(ctx, sha).await.map(|_| ())
@@ -369,9 +334,6 @@ pub(super) async fn read_verdict<R: LandRemote>(
   ctx: &TaskLanding,
   record: &LandingRecord,
 ) -> anyhow::Result<Read> {
-  if !has_required_checks(&ctx.worktree, &record.sha).await? {
-    return read_reported(remote, ctx, &record.sha).await;
-  }
   let base = record.base_before.as_deref().context("the record names no base before its write")?;
   let expectation = expectation_at(ctx, &record.sha).await?;
   let head = expectation.with_not_run(&runs_once(remote, ctx, &record.sha).await?);
@@ -411,35 +373,6 @@ pub(super) async fn read_verdict<R: LandRemote>(
       head,
       waiting: Some((tip, runs)),
     }),
-  }
-}
-
-/// The verdict of a commit in a repository without the list, read once: the newest reported run of each check decides
-/// it, a replaced check takes the verdict of a later commit of main (`replaced::settle_checks`), and a check that has
-/// not finished, or a commit that GitHub reports no check for, makes the read `Pending`. A pending read keeps every run
-/// of the commit in `head`, replaced ones included, since a commit whose runs were all replaced has started.
-async fn read_reported<R: LandRemote>(remote: &R, ctx: &TaskLanding, sha: &str) -> anyhow::Result<Read> {
-  let observed = runs_once(remote, ctx, sha).await?;
-  if observed.is_empty() {
-    let detail = format!("GitHub reports no check of {sha} yet");
-    return Ok(Read::Pending { detail, head: Vec::new(), waiting: None });
-  }
-  let all = reported_head::newest_by_name(observed.clone());
-  let (head, checks) = reported_head::split(observed, ReplacedRuns::Settle);
-  let pending = reported_head::pending_names(&head);
-  if !pending.is_empty() {
-    let detail = format!("the CI of {sha} is not complete: {}", pending.join(", "));
-    return Ok(Read::Pending { detail, head: all, waiting: None });
-  }
-  match replaced::settle_checks(remote, ctx, sha, &checks).await? {
-    Settle::Settled(testers) => {
-      let verdict = Verdict { new: reported_head::failures(&head), ..Default::default() };
-      Ok(Read::Judged { verdict, head, testers })
-    }
-    Settle::Waiting { pending, waiting_on } => {
-      let detail = format!("the verdict of the replaced checks of {sha} is not settled: {}", pending.join(", "));
-      Ok(Read::Pending { detail, head: all, waiting: waiting_on })
-    }
   }
 }
 

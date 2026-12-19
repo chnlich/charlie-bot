@@ -868,11 +868,14 @@ async fn a_squash_whose_base_moves_after_the_rebase_decision_keeps_main_change()
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_gate_reads_the_default_branch_workflows() {
+async fn the_gate_reads_the_default_branch_workflows_and_the_heads_list() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = synthetic_repo(root.path(), "main");
   // No workflows at all: the no-CI repository case.
-  assert!(matches!(gate_applicability(&repo, "main").await.unwrap(), GateApplicability::NotApplicable));
+  assert!(matches!(
+    gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(),
+    GateApplicability::NotApplicable
+  ));
   // A workflow without a pull_request trigger stays outside the gate.
   fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
   fs::write(repo.join(".github/workflows/nightly.yml"), "on:\n  schedule:\n    - cron: '0 3 * * *'\njobs: {}\n")
@@ -880,8 +883,11 @@ async fn the_gate_reads_the_default_branch_workflows() {
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
   assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "nightly"]).status().unwrap().success());
   assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
-  assert!(matches!(gate_applicability(&repo, "main").await.unwrap(), GateApplicability::NotApplicable));
-  // A pull_request workflow on the default branch applies the gate; a non-default base does not.
+  assert!(matches!(
+    gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(),
+    GateApplicability::NotApplicable
+  ));
+  // A pull_request workflow on the default branch alone does not hold a head that lacks the required list.
   fs::write(
     repo.join(".github/workflows/ci.yml"),
     "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs: {}\n",
@@ -890,8 +896,21 @@ async fn the_gate_reads_the_default_branch_workflows() {
   assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
   assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "ci"]).status().unwrap().success());
   assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
-  assert!(matches!(gate_applicability(&repo, "main").await.unwrap(), GateApplicability::Applies));
-  assert!(matches!(gate_applicability(&repo, "other").await.unwrap(), GateApplicability::NotApplicable));
+  assert!(matches!(
+    gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(),
+    GateApplicability::NotApplicable
+  ));
+  // The head that holds the list is held by the gate on the default branch; a non-default base is not.
+  fs::create_dir_all(repo.join("dev")).expect("the dev directory is created");
+  fs::write(repo.join("dev/required-checks.txt"), "rust-test\n").expect("the required list is written");
+  assert!(Command::new("git").arg("-C").arg(&repo).args(["add", "."]).status().unwrap().success());
+  assert!(Command::new("git").arg("-C").arg(&repo).args(["commit", "-q", "-m", "list"]).status().unwrap().success());
+  assert!(Command::new("git").arg("-C").arg(&repo).args(["push", "-q", "origin", "main"]).status().unwrap().success());
+  assert!(matches!(gate_applicability(&repo, &repo, "main", &head(&repo)).await.unwrap(), GateApplicability::Applies));
+  assert!(matches!(
+    gate_applicability(&repo, &repo, "other", &head(&repo)).await.unwrap(),
+    GateApplicability::NotApplicable
+  ));
 }
 
 // ---- the declared-scanner checks: the base ref's own tree decides ----

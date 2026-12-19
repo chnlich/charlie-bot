@@ -197,6 +197,15 @@ fn real_git() -> PathBuf {
     .expect("git is on PATH")
 }
 
+/// What main declares for the CI gate: nothing, a pull_request workflow alone, or that workflow with the
+/// required-checks list. The gate holds a landing only when the head holds the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GateDeclaration {
+  None,
+  WorkflowOnly,
+  WorkflowAndList,
+}
+
 /// One landing venue: a bare origin, the main checkout, and a task worktree with one commit on the task branch.
 /// The venue also holds the task's session in a synthetic profile home and the gh stand-in's state. Each `charliebot`
 /// process of the venue names the main checkout as `CHARLIEBOT_REPO_ROOT`, whose GitHub origin is the venue's own
@@ -229,6 +238,12 @@ impl Venue {
 
   /// *origin_url* is the URL the repository names for origin; the bare origin stands in for its host.
   fn with_origin(origin_url: &str, with_ci: bool, file: &str, subject: &str, body: &str) -> Venue {
+    let declaration = if with_ci { GateDeclaration::WorkflowAndList } else { GateDeclaration::None };
+    Self::with_declaration(origin_url, declaration, file, subject, body)
+  }
+
+  /// *declaration* is what the base commit declares for the CI gate, with the repository's origin at *origin_url*.
+  fn with_declaration(origin_url: &str, declaration: GateDeclaration, file: &str, subject: &str, body: &str) -> Venue {
     let root = tempfile::tempdir().expect("a temporary directory");
     let origin = root.path().join("owner").join("repo.git");
     fs::create_dir_all(&origin).expect("the origin directory is created");
@@ -239,13 +254,16 @@ impl Venue {
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.name", "Synthetic"]);
     git(&repo, &["config", "user.email", "synthetic@example.test"]);
-    if with_ci {
+    if declaration != GateDeclaration::None {
       fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
       fs::write(repo.join(".github/workflows/ci.yml"), "on:\n  pull_request:\njobs:\n  rust-test: {}\n")
         .expect("the workflow is written");
+      git(&repo, &["add", ".github"]);
+    }
+    if declaration == GateDeclaration::WorkflowAndList {
       fs::create_dir(repo.join("dev")).expect("the dev directory is created");
       fs::write(repo.join("dev/required-checks.txt"), "rust-test\n").expect("the required checks are written");
-      git(&repo, &["add", ".github", "dev"]);
+      git(&repo, &["add", "dev"]);
     }
     commit(&repo, "base.txt");
     git(&repo, &["remote", "add", "origin", origin_url]);
@@ -1152,6 +1170,37 @@ fn ungated_landing_accepts_but_does_not_use_explicit_pr_text() {
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed-no-ci");
   assert!(!venue.gh_calls().contains("pr create"));
+}
+
+/// A main that declares a pull_request workflow and no required-checks list is not held by the CI gate: the landing
+/// records `landed-no-ci` and reads no check run.
+#[test]
+#[ignore = "integration"]
+fn a_landing_in_a_repo_with_a_workflow_and_no_required_list_reads_no_check_run() {
+  let venue = Venue::with_declaration(GITHUB_ORIGIN, GateDeclaration::WorkflowOnly, "feature.txt", "feature.txt", "");
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed-no-ci");
+  assert!(!venue.gh_calls().contains("check-runs"), "no check run is read: {}", venue.gh_calls());
+}
+
+/// The same repository's PR merges with no check wait: the merge reads no check run, and the merge command runs.
+#[test]
+#[ignore = "integration"]
+fn a_pr_merge_in_a_repo_with_a_workflow_and_no_required_list_reads_no_check_run() {
+  let venue = Venue::with_declaration(GITHUB_ORIGIN, GateDeclaration::WorkflowOnly, "feature.txt", "feature.txt", "");
+  let head = venue.open_worker_pr();
+  let marker = venue.home.join("merged");
+  let merge_cmd = format!("touch {}", marker.display());
+
+  let merged =
+    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]);
+
+  assert_eq!(merged.status.code(), Some(0), "the PR merges: {}", String::from_utf8_lossy(&merged.stderr));
+  assert!(marker.exists(), "the merge command ran");
+  assert!(!venue.gh_calls().contains("check-runs"), "no check run is read: {}", venue.gh_calls());
 }
 
 /// Writes the demo file a passing body names into the evidence directory `shots`, and returns its file name.

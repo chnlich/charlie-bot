@@ -31,7 +31,8 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      of that head. When the fix rounds are used up and the moved head holds only the review's own repair, or \
      only the resolution of a rebase conflict at the last round, it records final-review-needed (exit 10) and \
      the server queues one final review of that head, which makes no commit. Where the CI gate applies (the default \
-     branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and queue the \
+     branch, when it declares a pull_request workflow and the head holds dev/required-checks.txt), push the task \
+     branch, keep one draft PR, and queue the \
      write of the commit to the base. The queued command first waits, \
      with no queue entry or turn, for the pull_request checks of the \
      head. A green head enters the queue at once. While no commit of main's last 10 has concluded its runs, a failure \

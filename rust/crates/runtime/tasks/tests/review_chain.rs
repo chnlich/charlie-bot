@@ -2171,7 +2171,11 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
   let branch = "task/review-hand-push";
   let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
   repo.add_worktree(&worktree, branch)?;
-  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
+  // The gate applies to a head that holds the required-checks list, so the work commit holds one.
+  fs::create_dir_all(worktree.join("dev"))?;
+  fs::write(worktree.join("dev/required-checks.txt"), "rust-test\n")?;
+  git(&worktree, &["add", "dev/required-checks.txt"])?;
+  git(&worktree, &["commit", "-m", "synthetic work commit"])?;
   let commit = git(&worktree, &["rev-parse", "HEAD"])?;
   // The commit reaches main without a landing record: a hand push that bypasses the gate.
   repo.publish_worktree(&worktree)?;

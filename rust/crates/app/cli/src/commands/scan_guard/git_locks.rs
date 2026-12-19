@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::git::{
-  GIT_DIR_ENV, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_WORK_TREE_ENV, READ_ONLY_SUBCOMMANDS,
+  GIT_DIR_ENV, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_PROGRAM, GIT_WORK_TREE_ENV, READ_ONLY_SUBCOMMANDS,
 };
 
 use super::checkouts::{self, Roots, absolute, repository_path};
@@ -43,7 +43,7 @@ fn check(
   process_env: &dyn Fn(&str) -> Option<OsString>,
   roots: impl FnOnce() -> Result<Roots, String>,
 ) -> Result<Option<String>, String> {
-  if !command.contains("git") {
+  if !command.contains(GIT_PROGRAM) {
     return Ok(None);
   }
   let mut locations: Vec<(PathBuf, String)> = Vec::new();

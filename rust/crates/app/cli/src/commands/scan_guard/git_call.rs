@@ -1,6 +1,8 @@
 //! One `git` invocation's working directory, explicit repository paths, lock option, and subcommand. The rules that
 //! read git calls share it.
 
+use charliebot_core::git::GIT_PROGRAM;
+
 use super::command::base_name;
 use super::tmp_env;
 
@@ -26,7 +28,7 @@ pub(super) struct GitCall {
 
 /// The git call that `argv` makes when it runs in `dir`, or `None` when `argv` is not a git subcommand.
 pub(super) fn git_call(argv: &[String], dir: &str) -> Option<GitCall> {
-  if base_name(argv.first()?) != "git" {
+  if base_name(argv.first()?) != GIT_PROGRAM {
     return None;
   }
   let mut dir = dir.to_string();

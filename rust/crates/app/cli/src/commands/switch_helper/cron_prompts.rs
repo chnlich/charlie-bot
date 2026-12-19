@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result};
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::paths;
 use regex::Regex;
 
@@ -63,7 +64,7 @@ fn missing_prompt_files(dir: &Path, clone: &Path, commit: &str) -> Result<Vec<St
 
 /// Whether `commit` holds `path`, as git spells it, in the clone.
 fn commit_has_path(clone: &Path, commit: &str, path: &str) -> Result<bool> {
-  let status = Command::new("git")
+  let status = Command::new(GIT_PROGRAM)
     .arg("-C")
     .arg(clone)
     .args(["cat-file", "-e"])

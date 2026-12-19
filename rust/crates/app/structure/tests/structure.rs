@@ -2326,6 +2326,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::ssh::SSH_PROGRAM`, or `SSH_SCHEME` for the ssh URL scheme.",
   },
+  OwnerRow {
+    name: "git",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::GIT_PROGRAM`, or `GIT_SCHEME` for the git URL scheme.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

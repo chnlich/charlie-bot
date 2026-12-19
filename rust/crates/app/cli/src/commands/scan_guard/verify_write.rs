@@ -8,6 +8,7 @@ mod git;
 use std::env::VarError;
 use std::path::Path;
 
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, explicit_charliebot_home};
 use charliebot_core::paths::{self, realpath};
 use charliebot_core::run_token::RUN_TOKEN_ENV;
@@ -92,7 +93,7 @@ fn git_refusal(text: &str, depth: usize) -> Result<Option<String>, String> {
     let Some(first) = invocation.argv.first() else {
       continue;
     };
-    if base_name(first) == "git" {
+    if base_name(first) == GIT_PROGRAM {
       if let Some(subcommand) = git::writing_subcommand(&invocation.argv[1..]) {
         return Ok(Some(format!(
           "scan-guard refuses this git command: a verify run is read-only, and `git {subcommand}` changes the \

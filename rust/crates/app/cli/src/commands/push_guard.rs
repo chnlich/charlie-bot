@@ -15,6 +15,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, MEMORY_DIR_NAME, explicit_charliebot_home};
 use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
@@ -168,7 +169,7 @@ fn is_wrapper(hook: &Path, wrapper: &Path) -> anyhow::Result<bool> {
 
 /// The repository's local value of `key`, or `None` when its configuration does not set it.
 fn local_config(key: &str) -> anyhow::Result<Option<String>> {
-  let output = Command::new("git")
+  let output = Command::new(GIT_PROGRAM)
     .args(["config", "--local", "--get", key])
     .output()
     .map_err(|error| anyhow::anyhow!("running git config --local --get {key}: {error}"))?;
@@ -183,7 +184,7 @@ fn local_config(key: &str) -> anyhow::Result<Option<String>> {
 
 /// The working tree's root, or the common Git directory when the repository is bare.
 fn repo_top_level() -> anyhow::Result<PathBuf> {
-  let output = Command::new("git")
+  let output = Command::new(GIT_PROGRAM)
     .args(["rev-parse", "--show-toplevel"])
     .output()
     .map_err(|error| anyhow::anyhow!("running git rev-parse --show-toplevel: {error}"))?;
@@ -195,7 +196,7 @@ fn repo_top_level() -> anyhow::Result<PathBuf> {
 
 /// The repository's common Git directory, resolved against the hook's directory when Git prints it relative.
 fn git_common_dir() -> anyhow::Result<PathBuf> {
-  let output = Command::new("git")
+  let output = Command::new(GIT_PROGRAM)
     .args(["rev-parse", "--git-common-dir"])
     .output()
     .map_err(|error| anyhow::anyhow!("running git rev-parse --git-common-dir: {error}"))?;

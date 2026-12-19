@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::fsutil;
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use tempfile::Builder;
@@ -44,7 +45,7 @@ fn check_config(repo: &str, commit: &str, home: &Path, binary: &str) -> Result<(
 
 /// Unpacks COMMIT's tree of REPO into TREE: `git archive | tar -x`, both steps required.
 fn export_commit(repo: &str, commit: &str, tree: &Path) -> Result<()> {
-  let mut archive = Command::new("git")
+  let mut archive = Command::new(GIT_PROGRAM)
     .args(["-C", repo, "archive", "--format=tar", commit])
     .stdout(Stdio::piped())
     .spawn()

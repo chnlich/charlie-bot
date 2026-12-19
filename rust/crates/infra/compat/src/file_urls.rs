@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use charliebot_core::git::GIT_SCHEME;
 use charliebot_core::paths;
 use percent_encoding::{AsciiSet, percent_decode_str, percent_encode};
 use regex::Regex;
@@ -74,7 +75,7 @@ const DECIMAL_DIGIT_ZEROES: &[u32] = &[
 const USES_NETLOC: [&str; 26] = [
   "file",
   "ftp",
-  "git",
+  GIT_SCHEME,
   "git+ssh",
   "gopher",
   "http",

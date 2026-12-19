@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use charliebot_core::git::{GIT_DIR_ENV, GIT_DIR_NAME, GIT_WORK_TREE_ENV, REMOTE_NAME};
+use charliebot_core::git::{GIT_DIR_ENV, GIT_DIR_NAME, GIT_PROGRAM, GIT_WORK_TREE_ENV, REMOTE_NAME};
 use charliebot_core::repo_root::RepoRoot;
 
 use crate::config::ScheduledTaskConfig;
@@ -100,7 +100,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 
 /// The output of a git command run in `root`, whatever its exit status. An error means git did not run.
 fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
-  Command::new("git")
+  Command::new(GIT_PROGRAM)
     .arg("-C")
     .arg(root)
     .args(args)

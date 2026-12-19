@@ -23,6 +23,7 @@ use charliebot_core::config;
 use charliebot_core::config::CallClass;
 use charliebot_core::credentials::{self, CredentialValue};
 use charliebot_core::event_types;
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::logline::{self, Row};
 use charliebot_core::paging;
 use charliebot_core::repo_root::RepoRoot;
@@ -176,7 +177,11 @@ fn strings_in<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
 }
 
 fn timeout_error_line(text: &str) -> Option<String> {
-  text.lines().map(str::trim).find(|line| line.contains("timed out after") && line.contains("git")).map(str::to_string)
+  text
+    .lines()
+    .map(str::trim)
+    .find(|line| line.contains("timed out after") && line.contains(GIT_PROGRAM))
+    .map(str::to_string)
 }
 
 /// The chat event logs a delegation's error can be in: the manager's, then each session's, in name order.

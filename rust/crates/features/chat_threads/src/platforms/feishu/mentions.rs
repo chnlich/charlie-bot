@@ -2,6 +2,7 @@
 //! `<at user_id="...">name</at>` tag. Already-formed tags, `@all`, emails and partial names stay as written, and a
 //! name two members share is never rewritten.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::platforms::feishu::members::ChatMember;
@@ -88,12 +89,12 @@ fn candidates(members: &[ChatMember], allowed: &BTreeMap<String, String>) -> Vec
     for candidate in &out {
       let key = ambiguity_key(&candidate.key);
       match owners.entry(key.clone()) {
-        std::collections::hash_map::Entry::Occupied(entry) => {
+        Entry::Occupied(entry) => {
           if *entry.get() != candidate.open_id {
             ambiguous.insert(key);
           }
         }
-        std::collections::hash_map::Entry::Vacant(entry) => {
+        Entry::Vacant(entry) => {
           entry.insert(candidate.open_id.as_str());
         }
       }

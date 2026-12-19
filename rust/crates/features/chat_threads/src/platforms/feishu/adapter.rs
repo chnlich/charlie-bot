@@ -35,7 +35,7 @@ use crate::platforms::feishu::event::{self, Message};
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, THREAD_ID,
 };
-use crate::platforms::feishu::members::{self, LabelContext};
+use crate::platforms::feishu::members::{self, GroupDirectory, LabelContext};
 use crate::platforms::feishu::mentions;
 use crate::platforms::feishu::metadata::{FEISHU_ORIGIN, FeishuOrigin};
 use crate::platforms::feishu::owners;
@@ -115,7 +115,7 @@ impl Bot {
     client: &FeishuClient,
     chat_id: &str,
     allowed: &'a BTreeMap<String, String>,
-  ) -> Result<members::GroupDirectory<'a>, ThreadReplyError> {
+  ) -> Result<GroupDirectory<'a>, ThreadReplyError> {
     let app_id = self.app_id().map_err(ThreadReplyError::failure)?;
     Ok(members::directory(client, chat_id, allowed, app_id).await)
   }

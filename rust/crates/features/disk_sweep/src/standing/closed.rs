@@ -58,7 +58,9 @@ impl ClosedSessions {
   }
 }
 
-/// The latest lifecycle event of the session at `session_dir`, read through its archives and live log.
+/// The latest lifecycle event of the session at `session_dir`, read through its archives and live log. A line that is
+/// not JSON is reported as `disk_sweep_chat_event_skipped` and skipped, so one torn line does not stop the scan of the
+/// lines after it. A line that decodes to something other than an object still fails the scan.
 fn latest_lifecycle(session_dir: &Path) -> Result<Option<Value>> {
   let event_paths = chat_events::session_log_paths(session_dir).with_context(|| {
     format!("reading directory {}", layout::archives_dir(session_dir).display())
@@ -75,9 +77,18 @@ fn latest_lifecycle(session_dir: &Path) -> Result<Option<Value>> {
         }
         Err(error) => return Err(error.into()),
       };
-      let event: Value = line.decode().with_context(|| {
-        format!("invalid chat event at {}:{}", event_path.display(), line.number)
-      })?;
+      let event: Value = match line.decode() {
+        Ok(event) => event,
+        Err(error) => {
+          tracing::warn!(
+            path = %event_path.display(),
+            line = line.number,
+            error = %error,
+            "disk_sweep_chat_event_skipped"
+          );
+          continue;
+        }
+      };
       event.as_object().with_context(|| {
         format!("chat event at {}:{} is not an object", event_path.display(), line.number)
       })?;

@@ -839,6 +839,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tracing",
  "walkdir",
 ]
 

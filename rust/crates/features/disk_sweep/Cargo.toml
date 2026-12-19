@@ -19,6 +19,7 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 tar.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]

@@ -778,6 +778,51 @@ fn test_bare_chat_events_archive_name_does_not_change_close_time() {
   );
 }
 
+/// The live log of a session holding `contents`, in a fresh sessions root.
+fn session_with_chat_events(contents: &str) -> (tempfile::TempDir, PathBuf) {
+  let root = tempdir().unwrap();
+  let session = root.path().join("sessions").join("sess");
+  let data = session.join("data");
+  fs::create_dir_all(&data).unwrap();
+  fs::write(data.join("chat_events.jsonl"), contents).unwrap();
+  (root, session)
+}
+
+/// The error text that the live log's torn line carried.
+const TORN_ERROR: &str = "invalid chat event: expected `,` or `}` at line 1 column 64";
+
+/// A line that is valid UTF-8 but not one JSON value: a truncated error object, then a complete copy of it.
+fn torn_line() -> String {
+  format!(r#"{{"error":"{TORN_ERROR}"{{"error": "{TORN_ERROR}"}}"#)
+}
+
+#[test]
+fn test_a_torn_chat_line_is_skipped_and_the_close_after_it_still_counts() {
+  let (_root, session) = session_with_chat_events(&format!(
+    "{}\n{{\"type\": \"task_closed\", \"timestamp\": \"2026-02-09T00:00:00Z\"}}\n",
+    torn_line()
+  ));
+  assert_eq!(
+    crate::standing::latest_closed_at(&session).unwrap(),
+    Some(utc("2026-02-09T00:00:00Z"))
+  );
+}
+
+#[test]
+fn test_a_session_whose_only_close_line_is_torn_is_not_closed() {
+  let (_root, session) = session_with_chat_events(&format!("{}\n", torn_line()));
+  assert_eq!(crate::standing::latest_closed_at(&session).unwrap(), None);
+}
+
+#[test]
+fn test_a_chat_line_that_is_json_but_not_an_object_still_fails_the_close_scan() {
+  let (_root, session) = session_with_chat_events(
+    "[1, 2]\n{\"type\": \"task_closed\", \"timestamp\": \"2026-02-09T00:00:00Z\"}\n",
+  );
+  let error = crate::standing::latest_closed_at(&session).unwrap_err();
+  assert!(format!("{error:#}").contains("is not an object"), "{error:#}");
+}
+
 /// A worktree named `name` on its own branch, owned by a session closed on 2026-01-01.
 fn closed_worktree(roots: &SweepRoots, repo: &Path, name: &str) -> PathBuf {
   let (worktree, branch) = create_worktree(roots, repo, name);

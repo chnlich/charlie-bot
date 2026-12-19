@@ -1083,6 +1083,11 @@ async fn queued_landing<R: LandRemote>(
     _ = terminate.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGTERM")),
     _ = interrupt.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGINT")),
   };
+  // A queue step found this process on a replaced binary. The re-executed command resumes the entry that `held` names,
+  // so this end writes no record and releases nothing; the scratch worktree drops on return.
+  if end.as_ref().is_err_and(|error| error.is::<land_queue::reexec::ReleaseReplaced>()) {
+    return end;
+  }
   let end = match held.claim.as_mut() {
     Some(claim) => claim.release_on_end(end).await,
     None => match held.entering.take() {
@@ -1146,6 +1151,7 @@ async fn queued_landing_in<R: LandRemote>(
   // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
   let started = Instant::now();
   let entered = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
+    land_queue::reexec::checkpoint()?;
     Claim::enter_or_resume(&site, &name, &round.sha).await.map(Some)
   })
   .await?;
@@ -1156,6 +1162,7 @@ async fn queued_landing_in<R: LandRemote>(
     return Ok(QueueEnd::Superseded);
   }
   let turned = land_queue::merge::poll_within(started, ctx.queue_wait.bound, cadence, async || {
+    land_queue::reexec::checkpoint()?;
     if superseded(&ctx.session_dir, start_sha)? {
       return Ok(Some(false));
     }

@@ -52,6 +52,7 @@ pub mod reply_to;
 pub mod repo_root;
 pub mod run_kind;
 pub mod run_token;
+pub mod running_release;
 pub mod runtime_signal;
 pub mod served_tree;
 pub mod session_memo;

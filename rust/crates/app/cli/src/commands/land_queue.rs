@@ -209,38 +209,49 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
   refuse_caller(Some(&session_id))?;
   let owner = owner_of(session_id, &worktree)?;
   let site = Site::new(worktree);
-  let code = runtime()?
-    .block_on(land_queue::merge::run_pr_merge_queued(
-      &site,
-      &owner,
-      repo,
-      pr,
-      merge_cmd,
-      GitHubDraftState,
-      Cadence::PRODUCTION,
-      Duration::from_secs(WAKE_MAX_WAIT_SECS.unsigned_abs()),
-    ))
-    .map_err(|error| CliExit::error(format!("queued merge of PR {pr} failed: {error:#}")))?;
+  let outcome = runtime()?.block_on(land_queue::merge::run_pr_merge_queued(
+    &site,
+    &owner,
+    repo,
+    pr,
+    merge_cmd,
+    GitHubDraftState,
+    Cadence::PRODUCTION,
+    Duration::from_secs(WAKE_MAX_WAIT_SECS.unsigned_abs()),
+  ));
+  let code = outcome.map_err(|error| queue_error(error, &format!("queued merge of PR {pr} failed")))?;
   if code != 0 {
     std::process::exit(code);
   }
   Ok(())
 }
 
+/// The CLI error of a queued command that failed. A queue step that found this process on a replaced release binary
+/// re-executes the release that `current` names, with the same arguments: the queue entry keeps its place, and the
+/// process keeps its pid under the wake's `timeout`. `exec` returns only when the re-execution fails.
+fn queue_error(error: anyhow::Error, what: &str) -> CliExit {
+  match error.downcast::<charliebot_tasks::land_queue::reexec::ReleaseReplaced>() {
+    Ok(replaced) => {
+      let failure = replaced.exec();
+      CliExit::error(format!("re-executing {} failed: {failure}", replaced.program.display()))
+    }
+    Err(error) => CliExit::error(format!("{what}: {error:#}")),
+  }
+}
+
 fn run_landing(session_id: &str, sha: &str) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let caller = caller_run_token()?;
   let registry = charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let end = runtime()?
-    .block_on(charliebot_tasks::land::run_queued(
-      &registry,
-      &home,
-      session_id,
-      sha,
-      caller.as_deref(),
-      Cadence::PRODUCTION,
-    ))
-    .map_err(|error| CliExit::error(format!("landing queue failed: {error:#}")))?;
+  let outcome = runtime()?.block_on(charliebot_tasks::land::run_queued(
+    &registry,
+    &home,
+    session_id,
+    sha,
+    caller.as_deref(),
+    Cadence::PRODUCTION,
+  ));
+  let end = outcome.map_err(|error| queue_error(error, "landing queue failed"))?;
   match end {
     QueueEnd::Record(record) => {
       let exit_code = LandState::try_from(record.state.as_str())

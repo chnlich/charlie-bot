@@ -15,7 +15,7 @@ use tokio::process::Command;
 use super::read::TransientRead;
 use super::{
   Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder, Renewal, Site, Step, TURN_ENV, Take,
-  WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd, turn_belongs_to, turn_step,
+  WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd, reexec, turn_belongs_to, turn_step,
 };
 
 /// The bounds of a queued landing's wait for the turn: the wait's total time, and the limit of each read of the queue
@@ -145,8 +145,11 @@ pub async fn run_pr_merge_queued<R: DraftState>(
 ) -> anyhow::Result<i32> {
   let started = Instant::now();
   let token = owner.token()?;
-  let mut claim =
-    poll_within(started, bound, cadence, async || claim_of_entry(site, &token, pr).await.map(Some)).await?;
+  let mut claim = poll_within(started, bound, cadence, async || {
+    reexec::checkpoint()?;
+    claim_of_entry(site, &token, pr).await.map(Some)
+  })
+  .await?;
   match wait_for_turn(&mut claim, cadence, started, bound).await {
     Ok(()) => {
       let result = async {
@@ -157,6 +160,8 @@ pub async fn run_pr_merge_queued<R: DraftState>(
       .await;
       claim.release_on_end(result).await
     }
+    // The entry keeps its place for the command that re-executes on the release that `current` names.
+    Err(error) if error.is::<reexec::ReleaseReplaced>() => Err(error),
     Err(error) => claim.release_on_end(Err(error)).await,
   }
 }
@@ -186,6 +191,7 @@ pub async fn poll_within<T>(
 /// Polls the claim until it holds the turn, within `bound` of `started`, with the failed-read rules of `poll_within`.
 async fn wait_for_turn(claim: &mut Claim, cadence: Cadence, started: Instant, bound: Duration) -> anyhow::Result<()> {
   poll_within(started, bound, cadence, async || {
+    reexec::checkpoint()?;
     let step = turn_step(claim, cadence).await?;
     Ok((step == Step::Held).then_some(()))
   })

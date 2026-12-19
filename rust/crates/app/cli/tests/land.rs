@@ -4,10 +4,12 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use charliebot_core::release_start::RELEASES_DIR_ENV;
 use charliebot_core::run_token::{self, RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata};
@@ -631,7 +633,12 @@ impl Venue {
   }
 
   fn caller_command(&self, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+    self.command_for(Path::new(env!("CARGO_BIN_EXE_charliebot")), args)
+  }
+
+  /// The calling run's command to *program* with *args* in the task worktree, under the venue's environment.
+  fn command_for(&self, program: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
     command
       .args(args)
       .current_dir(&self.worktree)
@@ -1939,6 +1946,109 @@ fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
   let calls = venue.gh_calls();
   let draft_reads = calls.lines().filter(|call| call.starts_with("pr view 2 ") && call.contains("isDraft")).count();
   assert!(draft_reads >= 2, "the draft state is read at queue entry and wake: {calls}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_current_names() {
+  let venue = Venue::new(false);
+  let head = venue.open_worker_pr();
+  venue.open_worker_pr();
+  // Two releases, each a binary file of its own as a release directory holds one. `current` names the first when the
+  // queued run starts, and a switch then moves it to the second while the run waits for the turn.
+  let releases = venue.home.join("releases");
+  let first = install_release(&releases, "first");
+  let second = install_release(&releases, "second");
+  let first_exe = first.canonicalize().expect("the first release binary resolves");
+  let second_exe = second.canonicalize().expect("the second release binary resolves");
+  let current = releases.join("current");
+  symlink("first", &current).expect("current names the first release");
+
+  let holder_started = venue.home.join("holder-started");
+  let release_holder = venue.home.join("release-holder");
+  let holder_finished = venue.home.join("holder-finished");
+  // The holder keeps its turn until the test releases it, for longer than the switch wait below, so a run that does not
+  // re-execute fails at that wait and not when the holder gives up.
+  let holder_command = format!(
+    "touch {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 15000 ]; do i=$((i + 1)); sleep 0.01; done; [ -e {} ] || exit 1; touch {}",
+    holder_started.display(),
+    release_holder.display(),
+    release_holder.display(),
+    holder_finished.display()
+  );
+  let holder_args = ["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &holder_command];
+  let mut holder = venue.caller_command(&holder_args).spawn().expect("the holder command starts");
+  let started_by = Instant::now() + Duration::from_secs(10);
+  while !holder_started.exists() {
+    if let Some(status) = holder.try_wait().expect("the holder status reads") {
+      panic!("the turn holder exited before its command started: {status}");
+    }
+    assert!(Instant::now() < started_by, "the holder command starts under the turn");
+    std::thread::sleep(Duration::from_millis(10));
+  }
+
+  let queued_command = format!("touch {}", venue.home.join("queued-merge-ran").display());
+  let queued_args = ["land", "queue", "pr-merge", "--pr", "2", "--sha", &head, "--merge-cmd", &queued_command];
+  let queued = venue.run_as_caller(&queued_args);
+  assert_eq!(
+    queued.status.code(),
+    Some(75),
+    "the second PR waits for its turn: {}",
+    String::from_utf8_lossy(&queued.stderr)
+  );
+
+  // The run that the queue's wake starts, launched from the release that `current` names.
+  let wait_args = ["land", "queue", "run", "--pr-merge", "2", "--repo", "owner/repo", "--merge-cmd", &queued_command];
+  let mut waiter = venue
+    .command_for(&current.join("charliebot"), &wait_args)
+    .env(RELEASES_DIR_ENV, &releases)
+    .spawn()
+    .expect("the queued run starts");
+  let pid = waiter.id();
+  assert_eq!(exe_of(pid), first_exe, "the queued run starts on the first release");
+
+  // The switch: the new link is staged and renamed over `current`, as `set_current` does, while the run waits.
+  let staged = releases.join("current.next");
+  symlink("second", &staged).expect("the new link is staged");
+  fs::rename(&staged, &current).expect("current moves to the second release");
+  let switched_by = Instant::now() + Duration::from_secs(120);
+  while exe_of(pid) != second_exe {
+    assert!(waiter.try_wait().expect("the queued run's status reads").is_none(), "the queued run is still alive");
+    assert!(Instant::now() < switched_by, "the queued run re-executes on the second release: {:?}", exe_of(pid));
+    std::thread::sleep(Duration::from_millis(100));
+  }
+  assert_eq!(pid, waiter.id(), "the re-execution keeps the pid that the wake's timeout bounds");
+
+  fs::write(&release_holder, "release").expect("the turn holder is released");
+  assert!(holder.wait().expect("the holder exits").success(), "the earlier merge completes");
+  let finished_by = Instant::now() + Duration::from_secs(120);
+  let status = loop {
+    if let Some(status) = waiter.try_wait().expect("the queued run's status reads") {
+      break status;
+    }
+    assert!(Instant::now() < finished_by, "the queued run takes the turn and ends");
+    std::thread::sleep(Duration::from_millis(100));
+  };
+
+  assert!(status.success(), "the queued run completes after the switch: {status}");
+  assert!(holder_finished.exists(), "the earlier merge released its turn");
+  assert!(venue.home.join("queued-merge-ran").exists(), "the queued merge command runs on the second release");
+  assert_eq!(venue.origin_land_queue_refs(), "", "the completed merge releases its queued entry");
+}
+
+/// Installs a copy of the built binary as the release *name* under *releases*, a binary file of its own as each release
+/// directory holds one. Returns the path of that binary.
+fn install_release(releases: &Path, name: &str) -> PathBuf {
+  let directory = releases.join(name);
+  fs::create_dir_all(&directory).expect("the release directory is created");
+  let binary = directory.join("charliebot");
+  fs::copy(env!("CARGO_BIN_EXE_charliebot"), &binary).expect("the release binary is copied");
+  binary
+}
+
+/// The executable that the process *pid* runs, as the kernel names it.
+fn exe_of(pid: u32) -> PathBuf {
+  fs::read_link(format!("/proc/{pid}/exe")).expect("the process's executable reads")
 }
 
 #[test]

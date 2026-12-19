@@ -19,7 +19,7 @@ use crate::home::{process_home_dir, releases_home_dir_for};
 pub const RELEASES_DIR_ENV: &str = "CHARLIEBOT_RELEASES_DIR";
 
 /// The name of the link that points at the running release.
-const CURRENT_LINK_NAME: &str = "current";
+pub(crate) const CURRENT_LINK_NAME: &str = "current";
 
 /// The raw `CHARLIEBOT_RELEASES_DIR` value, or `""` when the variable is unset.
 fn raw_env_value() -> String {

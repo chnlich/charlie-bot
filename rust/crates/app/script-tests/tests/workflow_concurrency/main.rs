@@ -401,30 +401,32 @@ fn a_closed_pull_request_starts_no_job_and_every_other_event_starts_each_job() {
   }
 }
 
-/// The aggregate `rust-integration` job of the Integration workflow is the required check: it must not start while
-/// its run is cancelled — a merge or a newer head cancels the run — or its `Check the shards` step would read the
-/// cancelled shards and conclude the commit red. `!cancelled()` refuses that start; `always()` still runs it, and
-/// fails it, after a shard of a run that is not cancelled.
+/// The aggregate jobs of the Integration workflow are the required checks: they must not start while their run is
+/// cancelled — a merge or a newer head cancels the run — or their check steps would read the cancelled jobs and
+/// conclude the commit red. `!cancelled()` refuses that start; `always()` still runs them, and fails them, after a
+/// job of a run that is not cancelled.
 #[test]
-fn the_aggregate_integration_job_does_not_start_on_a_cancelled_run() {
+fn the_aggregate_integration_jobs_do_not_start_on_a_cancelled_run() {
   let (path, doc) = pull_request_workflows()
     .into_iter()
     .find(|(path, _)| path.ends_with("integration.yml"))
     .expect("the Integration workflow");
   let workflow = name_of(&path, &doc);
-  let condition = doc["jobs"]["rust-integration"]["if"]
-    .as_str()
-    .unwrap_or_else(|| panic!("{path} job rust-integration has no if condition"));
   let head = Event::pull_request("synchronize", 42, 1);
 
-  assert!(
-    !evaluate(condition, &head.cancelled_run().context(&workflow)).truthy(),
-    "{path} job rust-integration starts on a cancelled run"
-  );
-  assert!(
-    evaluate(condition, &head.context(&workflow)).truthy(),
-    "{path} job rust-integration skips a head whose run is not cancelled"
-  );
+  for job in ["rust-integration", "node-integration"] {
+    let condition = doc["jobs"][job]["if"]
+      .as_str()
+      .unwrap_or_else(|| panic!("{path} job {job} has no if condition"));
+    assert!(
+      !evaluate(condition, &head.cancelled_run().context(&workflow)).truthy(),
+      "{path} job {job} starts on a cancelled run"
+    );
+    assert!(
+      evaluate(condition, &head.context(&workflow)).truthy(),
+      "{path} job {job} skips a head whose run is not cancelled"
+    );
+  }
 }
 
 /// The closed event triggers each pull request workflow, so a merge or a close cancels the head's runs at all.

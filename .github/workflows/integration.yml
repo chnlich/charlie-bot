@@ -441,13 +441,15 @@ jobs:
           if-no-files-found: error
 
   # The required check. It merges the split jobs' JUnit reports into the node-integration-junit artifact that the land
-  # path reads, then fails unless both split jobs succeeded. An empty selection runs no suite and uploads no report, so
-  # the download and the upload are skipped then.
+  # path reads, then fails unless both split jobs succeeded. `!cancelled()` keeps the job from starting while its run
+  # is cancelled — a merge or a newer head cancels the run — where its `Check the split jobs` step would read the
+  # cancelled split jobs and conclude the commit red. A split job cancelled while the run is not cancelled still fails
+  # the job. An empty selection runs no suite and uploads no report, so the download and the upload are skipped then.
   node-integration:
     needs:
       - node-integration-selected
       - node-integration-support
-    if: always() && github.event.action != 'closed'
+    if: always() && github.event.action != 'closed' && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

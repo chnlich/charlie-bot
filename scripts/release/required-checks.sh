@@ -5,14 +5,18 @@
 #     0  every required check has a run on COMMIT that passed (success, skipped or neutral, the set the landing verdict
 #        counts as green), and no run of a required check failed;
 #     1  a required check has a run that failed, was cancelled, timed out or was not run (its run URL is printed; a
-#        check with no passing run once every check of COMMIT concluded names the commit's checks page), or the
-#        checks are still running after RELEASE_CHECK_WAIT_SECS;
+#        check with no passing run once every workflow run of COMMIT completed names the commit's checks page), or
+#        the checks are still running after RELEASE_CHECK_WAIT_SECS;
 #     3  a gh call failed, or the names cannot be read at COMMIT: gh's or git's own error is on stderr.
 #
 # The required names are the lines of dev/required-checks.txt at COMMIT, without blanks and `#` comments. A check run
 # is matched by its name; gh api pages through the check runs of the commit. A run still queued or in progress is
 # waited for, one poll every RELEASE_CHECK_POLL_SECS (default 120 seconds, because the agents on one account share a
 # quota of 5,000 REST calls an hour). The gate never retries a red run: a flake is handled outside this script.
+#
+# A required check with no row on the commit is pending while its rows can still arrive — while any workflow run of
+# the commit is queued or in progress, and before the commit's first run exists, the push event landing before its
+# runs do — and missing once every workflow run of the commit has completed.
 #
 # A check run whose workflow run concluded cancelled is superseded noise: a merge or a newer head cancelled the run,
 # and its rows keep no verdict of the commit, whatever each row concluded and whatever the run's event. The gate skips
@@ -34,9 +38,10 @@ required_check_names() {
 
 # judge_check_runs NAMES RUNS EVENTS: NAMES holds the required names and RUNS the check runs, one per line, as name,
 # status, conclusion, URL and check suite id, tab-separated. EVENTS holds the workflow runs of the commit, one per
-# line, as check suite id, event and conclusion. Prints one line per red run, "red <name> <conclusion> <url>"; then
-# "pending" while a required run is not completed, or else one "missing <name>" line for each required name with no
-# passing run.
+# line, as check suite id, event, status and conclusion. Prints one line per red run, "red <name> <conclusion> <url>";
+# then "pending" while a required run is not completed, or a required name has no passing run while the commit's
+# workflow runs can still bring its rows (any run not completed, or none yet), or else one "missing <name>" line for
+# each required name with no passing run.
 judge_check_runs() {
   awk -F '\t' -v names="$1" -v events="$3" '
     BEGIN {
@@ -45,12 +50,20 @@ judge_check_runs() {
         required[list[i]] = 1
         order[i] = list[i]
       }
+      missing_count = 0
       listed = split(events, pairs, "\n")
+      runs = 0
       for (i = 1; i <= listed; i++) {
+        if (pairs[i] == "") continue
         split(pairs[i], pair, "\t")
+        runs++
         event_of[pair[1]] = pair[2]
-        if (pair[3] == "cancelled") cancelled[pair[1]] = 1
+        if (pair[4] == "cancelled") cancelled[pair[1]] = 1
+        if (pair[3] != "completed") open_run = 1
       }
+      # The rows of a check can still arrive while a workflow run of the commit is open, and before the commit has a
+      # run at all.
+      evidence_open = open_run || runs == 0
     }
     NF == 5 && ($1 in required) {
       if (cancelled[$5]) next
@@ -65,13 +78,19 @@ judge_check_runs() {
       }
     }
     END {
+      for (i = 1; i <= count; i++) {
+        if (order[i] in green) continue
+        if (evidence_open) {
+          pending = 1
+        } else {
+          missing[++missing_count] = order[i]
+        }
+      }
       if (pending) {
         print "pending"
         exit
       }
-      for (i = 1; i <= count; i++) {
-        if (!(order[i] in green)) print "missing " order[i]
-      }
+      for (i = 1; i <= missing_count; i++) print "missing " missing[i]
     }
   ' <<< "$2"
 }
@@ -89,7 +108,8 @@ required_checks_gate() {
         --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.html_url // ""),
           (.check_suite.id | tostring)] | @tsv')" || return 3
     events="$(gh api --paginate "repos/$repo/actions/runs?head_sha=$commit&per_page=100" \
-        --jq '.workflow_runs[] | [(.check_suite_id | tostring), .event, (.conclusion // "")] | @tsv')" || return 3
+        --jq '.workflow_runs[] | [(.check_suite_id | tostring), .event, .status, (.conclusion // "")] | @tsv')" \
+      || return 3
     verdict="$(judge_check_runs "$names" "$runs" "$events")"
     line="$(printf '%s\n' "$verdict" | grep '^red ' | head -n 1)"
     if [ -n "$line" ]; then

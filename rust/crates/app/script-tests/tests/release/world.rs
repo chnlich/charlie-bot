@@ -50,7 +50,8 @@ pub struct GhBehavior {
   pub jobs: BTreeMap<String, String>,
   pub check_runs: Vec<String>,
   pub check_runs_error: Option<String>,
-  /// The JSON answer of the commit's workflow-runs list, each run with its check suite id and event.
+  /// The JSON answer of the commit's workflow-runs list, each run with its check suite id, event, status and
+  /// conclusion.
   pub workflow_runs: String,
   pub download_ok: bool,
   pub artifact_dir: PathBuf,
@@ -234,7 +235,8 @@ impl World {
           .collect(),
       )],
       check_runs_error: None,
-      workflow_runs: workflow_runs_json(&[]),
+      // The commit's push run already completed, as a release's does minutes after the merge.
+      workflow_runs: workflow_runs_json(&[(1, "push", "completed", Some("success"))]),
       download_ok: true,
       artifact_dir: self.artifact.clone(),
     }
@@ -414,14 +416,20 @@ pub fn synthetic_check_in_suite(name: &str, conclusion: &str, suite: i64) -> ser
   check
 }
 
-/// The JSON answer of the workflow-runs list of a commit: each run as its check suite id, its event and its
-/// conclusion.
-pub fn workflow_runs_json(runs: &[(i64, &str, &str)]) -> String {
+/// The JSON answer of the workflow-runs list of a commit: each run as its check suite id, its event, its status and
+/// its conclusion (`None` while the run is open).
+pub fn workflow_runs_json(runs: &[(i64, &str, &str, Option<&str>)]) -> String {
   let runs: Vec<serde_json::Value> = runs
     .iter()
     .enumerate()
-    .map(|(index, (suite, event, conclusion))| {
-      json!({"id": index + 1, "check_suite_id": suite, "event": event, "conclusion": conclusion})
+    .map(|(index, (suite, event, status, conclusion))| {
+      json!({
+        "id": index + 1,
+        "check_suite_id": suite,
+        "event": event,
+        "status": status,
+        "conclusion": conclusion,
+      })
     })
     .collect();
   json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()

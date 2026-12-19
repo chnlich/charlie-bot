@@ -24,10 +24,11 @@
 # The preflight reads the commit's CI before any stage. The ci.yml push run must have release-build green: it holds the
 # artifact the download stage reads. Every required check that dev/required-checks.txt names at the commit must have a
 # passing run on it (success, skipped or neutral), and no run of a required check may have failed. The gate in
-# scripts/release/required-checks.sh waits for a check still running, and refuses a commit whose required check is red,
-# cancelled, timed out or has no run, naming the check and its URL. A check run of a workflow run that GitHub
-# cancelled is superseded and not counted. A commit that the required list does not cover, or that no check run
-# reaches, is refused.
+# scripts/release/required-checks.sh waits for a check still running and for a check whose rows have not appeared
+# while the commit's workflow runs can still bring them, and refuses a commit whose required check is red,
+# cancelled, timed out or has no run once every workflow run completed, naming the check and its URL. A check run of
+# a workflow run that GitHub cancelled is superseded and not counted. A commit that the required list does not cover,
+# or that no check run reaches, is refused.
 #
 # The stages run in order:
 #   download   gh downloads the charliebot-server-<commit> artifact into a temporary directory outside the log

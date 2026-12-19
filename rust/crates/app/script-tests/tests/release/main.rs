@@ -435,9 +435,9 @@ fn test_a_superseded_pull_request_run_does_not_refuse_the_release() {
   checks.push(synthetic_check_in_suite("rust-lint", "skipped", 3));
   behavior.check_runs = vec![check_runs_json(checks)];
   behavior.workflow_runs = workflow_runs_json(&[
-    (1, "pull_request", "cancelled"),
-    (2, "push", "success"),
-    (3, "pull_request", "success"),
+    (1, "pull_request", "completed", Some("cancelled")),
+    (2, "push", "completed", Some("success")),
+    (3, "pull_request", "completed", Some("success")),
   ]);
   world.write_gh(&behavior);
 
@@ -462,8 +462,10 @@ fn test_a_cancelled_row_of_a_completed_pull_request_run_does_not_refuse_the_rele
     .collect();
   checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 1));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs =
-    workflow_runs_json(&[(1, "pull_request", "failure"), (2, "push", "success")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (1, "pull_request", "completed", Some("failure")),
+    (2, "push", "completed", Some("success")),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -486,8 +488,10 @@ fn test_a_cancelled_row_of_a_completed_push_run_refuses_the_release_beside_a_ski
   checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 2));
   checks.push(synthetic_check_in_suite("rust-lint", "skipped", 3));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs =
-    workflow_runs_json(&[(2, "push", "failure"), (3, "pull_request", "success")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (2, "push", "completed", Some("failure")),
+    (3, "pull_request", "completed", Some("success")),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -517,8 +521,10 @@ fn test_a_failure_row_of_a_cancelled_pull_request_run_leaves_the_check_missing()
     .collect();
   checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs =
-    workflow_runs_json(&[(1, "pull_request", "cancelled"), (2, "push", "success")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (1, "pull_request", "completed", Some("cancelled")),
+    (2, "push", "completed", Some("success")),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -545,7 +551,10 @@ fn test_a_failure_row_of_a_cancelled_push_run_leaves_the_check_missing() {
     .collect();
   checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "cancelled"), (2, "push", "success")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (1, "push", "completed", Some("cancelled")),
+    (2, "push", "completed", Some("success")),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -569,8 +578,10 @@ fn test_a_passing_run_beside_a_cancelled_runs_failure_passes_the_gate() {
     .collect();
   checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs =
-    workflow_runs_json(&[(1, "pull_request", "cancelled"), (2, "push", "success")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (1, "pull_request", "completed", Some("cancelled")),
+    (2, "push", "completed", Some("success")),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -598,7 +609,10 @@ fn test_a_failure_row_of_a_completed_run_refuses_the_release_and_names_its_url()
     .collect();
   checks.push(synthetic_check_in_suite("rust-integration", "success", 2));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "failure"), (2, "push", "success")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (1, "push", "completed", Some("failure")),
+    (2, "push", "completed", Some("success")),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -612,8 +626,8 @@ fn test_a_failure_row_of_a_completed_run_refuses_the_release_and_names_its_url()
   assert!(run.stderr.contains(&expected), "{}", run.describe());
 }
 
-/// A required check with no run on the commit refuses the release once the other checks concluded, and the message
-/// names the check and the commit's checks page.
+/// A required check with no run on the commit refuses the release once every workflow run of the commit completed,
+/// and the message names the check and the commit's checks page.
 #[test]
 #[ignore = "integration"]
 fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
@@ -625,6 +639,7 @@ fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
     .map(|name| synthetic_check(name, "completed", Some("success")))
     .collect();
   behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "completed", Some("success"))]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -639,6 +654,124 @@ fn test_a_required_check_with_no_run_refuses_and_names_the_checks_page() {
     run.describe()
   );
   assert!(run.stderr.contains(&page), "{}", run.describe());
+}
+
+/// A required check whose rows have not appeared yet is pending, not missing, while a workflow run of the commit is
+/// still open: the gate waits for the rows, and the release passes once they arrive green.
+#[test]
+#[ignore = "integration"]
+fn test_absent_rows_are_pending_while_a_workflow_run_is_open() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let names = required_check_names();
+  let waiting: Vec<serde_json::Value> = names
+    .iter()
+    .filter(|name| name.as_str() != "contract-check")
+    .map(|name| synthetic_check(name, "completed", Some("success")))
+    .collect();
+  let arrived: Vec<serde_json::Value> =
+    names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect();
+  behavior.check_runs = vec![check_runs_json(waiting), check_runs_json(arrived)];
+  behavior.workflow_runs =
+    workflow_runs_json(&[(1, "push", "in_progress", None), (2, "push", "queued", None)]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+  let calls =
+    fs::read_to_string(world.bin().join("gh_behavior/api_calls")).expect("the call count reads");
+  assert!(
+    calls.trim().parse::<u32>().expect("a count") >= 2,
+    "the gate read the checks again: {calls}"
+  );
+}
+
+/// Before the commit's first workflow run exists — the push event lands before its runs do — absent rows are pending
+/// the same way, and the release passes once they arrive green.
+#[test]
+#[ignore = "integration"]
+fn test_absent_rows_are_pending_before_the_first_workflow_run() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let names = required_check_names();
+  let waiting: Vec<serde_json::Value> = names
+    .iter()
+    .filter(|name| name.as_str() != "contract-check")
+    .map(|name| synthetic_check(name, "completed", Some("success")))
+    .collect();
+  let arrived: Vec<serde_json::Value> =
+    names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect();
+  behavior.check_runs = vec![check_runs_json(waiting), check_runs_json(arrived)];
+  behavior.workflow_runs = workflow_runs_json(&[]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+  let calls =
+    fs::read_to_string(world.bin().join("gh_behavior/api_calls")).expect("the call count reads");
+  assert!(
+    calls.trim().parse::<u32>().expect("a count") >= 2,
+    "the gate read the checks again: {calls}"
+  );
+}
+
+/// A red row refuses at once even while another check's rows have not appeared and a workflow run is still open: the
+/// gate reads the checks once, and the all-green answer of a second poll never gets read.
+#[test]
+#[ignore = "integration"]
+fn test_a_red_row_refuses_at_once_while_rows_are_pending() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let names = required_check_names();
+  let red: Vec<serde_json::Value> = names
+    .iter()
+    .filter(|name| name.as_str() != "contract-check")
+    .map(|name| {
+      if name.as_str() == "rust-lint" {
+        synthetic_check(name, "completed", Some("failure"))
+      } else {
+        synthetic_check(name, "completed", Some("success"))
+      }
+    })
+    .collect();
+  let arrived: Vec<serde_json::Value> =
+    names.iter().map(|name| synthetic_check(name, "completed", Some("success"))).collect();
+  behavior.check_runs = vec![check_runs_json(red), check_runs_json(arrived)];
+  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "in_progress", None)]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  let expected = format!(
+    "required check rust-lint concluded failure on {}: {}",
+    world.on_main,
+    check_url("rust-lint")
+  );
+  assert!(run.stderr.contains(&expected), "{}", run.describe());
+  let calls =
+    fs::read_to_string(world.bin().join("gh_behavior/api_calls")).expect("the call count reads");
+  assert_eq!(calls.trim(), "1", "the gate refused on the first read: {calls}");
+}
+
+/// Every required check green passes the gate even while a workflow run of the commit is still open: the wait covers
+/// only a check with no passing and no red row.
+#[test]
+#[ignore = "integration"]
+fn test_passing_rows_pass_the_gate_while_a_workflow_run_is_open() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "in_progress", None)]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
 }
 
 #[test]

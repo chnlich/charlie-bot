@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
+use charliebot_core::git::{GIT_DIR_ENV, GIT_DIR_NAME, GIT_WORK_TREE_ENV, REMOTE_NAME};
 use charliebot_core::repo_root::RepoRoot;
 
 use crate::config::ScheduledTaskConfig;
@@ -105,8 +105,8 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
     .arg(root)
     .args(args)
     .env("GIT_TERMINAL_PROMPT", "0")
-    .env_remove("GIT_DIR")
-    .env_remove("GIT_WORK_TREE")
+    .env_remove(GIT_DIR_ENV)
+    .env_remove(GIT_WORK_TREE_ENV)
     .output()
     .map_err(|error| format!("run git {} in {}: {error}", args.join(" "), root.display()))
 }

@@ -9,23 +9,15 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::git::READ_ONLY_SUBCOMMANDS;
+use charliebot_core::git::{
+  GIT_DIR_ENV, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_WORK_TREE_ENV, READ_ONLY_SUBCOMMANDS,
+};
 
 use super::checkouts::{self, Roots, absolute, repository_path};
 use super::git_call::{GitCall, git_call};
 
 #[cfg(test)]
 mod tests;
-
-/// The environment variable that turns the optional locks off.
-const GIT_OPTIONAL_LOCKS_ENV: &str = "GIT_OPTIONAL_LOCKS";
-/// Its value that turns them off.
-const LOCKS_OFF: &str = "0";
-
-/// The variable that names a repository's git directory, which `--git-dir` replaces.
-const GIT_DIR_ENV: &str = "GIT_DIR";
-/// The variable that names a repository's work tree, which `--work-tree` replaces.
-const GIT_WORK_TREE_ENV: &str = "GIT_WORK_TREE";
 
 /// The `git` ref commands that the rule covers beside the read-only subcommands of `charliebot_core::git`: `branch` and
 /// `tag` list refs when run without a write option.
@@ -86,7 +78,7 @@ fn check(
 /// Whether the command turns the optional locks off: its last `GIT_OPTIONAL_LOCKS` assignment, or else the process's.
 fn locks_off(env: &[(String, String)], process_env: &dyn Fn(&str) -> Option<OsString>) -> bool {
   let set = env.iter().rev().find(|(name, _)| name == GIT_OPTIONAL_LOCKS_ENV).map(|(_, value)| OsString::from(value));
-  set.or_else(|| process_env(GIT_OPTIONAL_LOCKS_ENV)).is_some_and(|value| value == LOCKS_OFF)
+  set.or_else(|| process_env(GIT_OPTIONAL_LOCKS_ENV)).is_some_and(|value| value == GIT_OPTIONAL_LOCKS_OFF)
 }
 
 /// The locations that a git call reads: its working directory, explicit repository paths, and each repository

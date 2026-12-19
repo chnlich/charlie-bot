@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, bail};
-use charliebot_core::git::HEADS_REF_PREFIX;
+use charliebot_core::git::{GIT_DIR_ENV, GIT_WORK_TREE_ENV, HEADS_REF_PREFIX};
 
 /// The `file://` scheme that a remote URL may carry before a local path.
 const FILE_URL_PREFIX: &str = "file://";
@@ -27,8 +27,8 @@ pub fn checked_out_branches(repo: &Path) -> anyhow::Result<Vec<String>> {
     .arg("-C")
     .arg(repo)
     .args(["worktree", "list", "--porcelain"])
-    .env_remove("GIT_DIR")
-    .env_remove("GIT_WORK_TREE")
+    .env_remove(GIT_DIR_ENV)
+    .env_remove(GIT_WORK_TREE_ENV)
     .output()
     .with_context(|| format!("run git worktree list in {}", repo.display()))?;
   if !output.status.success() {
@@ -79,8 +79,8 @@ pub fn head_branch(dir: &Path) -> anyhow::Result<Option<String>> {
     .arg("-C")
     .arg(dir)
     .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
-    .env_remove("GIT_DIR")
-    .env_remove("GIT_WORK_TREE")
+    .env_remove(GIT_DIR_ENV)
+    .env_remove(GIT_WORK_TREE_ENV)
     .output()
     .with_context(|| format!("run git symbolic-ref in {}", dir.display()))?;
   match output.status.code() {

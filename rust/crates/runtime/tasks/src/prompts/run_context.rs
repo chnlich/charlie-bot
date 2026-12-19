@@ -1,6 +1,6 @@
 //! The historical run context: one run's stored snapshot and its pinned evidence references.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 
 use charliebot_core::event_types;
@@ -31,8 +31,8 @@ impl ContextReadError {
   }
 }
 
-impl fmt::Display for ContextReadError {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ContextReadError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     formatter.write_str(&self.detail)
   }
 }

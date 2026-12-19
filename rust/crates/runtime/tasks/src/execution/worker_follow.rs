@@ -13,7 +13,7 @@ use charliebot_services::hooks::ReattachHold;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{self, OBSERVATION_NATIVE_SESSION_ID, RunRecord};
 use serde_json::{Map, json};
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, Receiver, Sender};
 use tokio::task::JoinHandle;
 
 use super::process_identity;
@@ -136,7 +136,7 @@ impl TaskExecutionAdapter {
 
 /// Waits for the follow to start, or for the follow task to end before it starts. The start is checked first: a follow
 /// that fails after it started reaches its own end handling, not the pass.
-async fn settle_follow(started: oneshot::Receiver<()>, follow: JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
+async fn settle_follow(started: Receiver<()>, follow: JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
   let mut follow = follow;
   tokio::select! {
     biased;
@@ -156,7 +156,7 @@ async fn follow_worker_run(
   worker: Worker,
   resume: WorkerResume,
   hold: ReattachHold,
-  started: oneshot::Sender<()>,
+  started: Sender<()>,
 ) -> anyhow::Result<()> {
   let session_id = resume.meta.id.clone();
   let run_id = resume.run.id.clone();

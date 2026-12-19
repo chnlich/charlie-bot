@@ -839,10 +839,7 @@ pub type StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), Str
 /// posts nothing to the task's bound session, and an `Err` posts its message there as a failure. A handler may capture
 /// the runtime it reads through a `Late`, as the cron rounds do.
 pub type ScheduledHandlerFn = Arc<
-  dyn Fn(
-      Arc<FeatureContext>,
-      serde_json::Map<String, serde_json::Value>,
-    ) -> BoxFuture<'static, anyhow::Result<String>>
+  dyn Fn(Arc<FeatureContext>, Map<String, Value>) -> BoxFuture<'static, anyhow::Result<String>>
     + Send
     + Sync,
 >;

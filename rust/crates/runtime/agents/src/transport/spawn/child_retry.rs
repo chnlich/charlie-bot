@@ -5,7 +5,7 @@
 //! this module names nothing from its parent. The parent-side attach recreates its cgroup in `move_process_to_cgroup`.
 
 use std::future::Future;
-use std::io;
+use std::io::{self, ErrorKind};
 
 use crate::transport::cgroup::SessionCgroup;
 
@@ -25,7 +25,7 @@ where
   match spawn_once(cgroup.clone()).await {
     Err(error)
       if child_side
-        && error.kind() == io::ErrorKind::NotFound
+        && error.kind() == ErrorKind::NotFound
         && cgroup.as_ref().is_some_and(|cgroup| !cgroup.path.is_dir()) =>
     {
       spawn_once(prepare_cgroup()?).await

@@ -17,7 +17,7 @@ use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
-  ResumeStyle, Translate, TransportKind,
+  ResumeStyle, ReviewImageReads, Translate, TransportKind,
 };
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -166,7 +166,7 @@ fn registration(type_name: &'static str, factory: ScriptedFactory) -> BackendTyp
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(factory),

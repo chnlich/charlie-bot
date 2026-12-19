@@ -4,7 +4,7 @@
 //! checkout with no `origin`, or with none of those references, has nothing to be stale against, and its fire runs.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
 use charliebot_core::repo_root::RepoRoot;
@@ -99,7 +99,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// The output of a git command run in `root`, whatever its exit status. An error means git did not run.
-fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
   Command::new("git")
     .arg("-C")
     .arg(root)

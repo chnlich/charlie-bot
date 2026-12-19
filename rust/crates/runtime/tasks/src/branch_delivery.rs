@@ -30,6 +30,7 @@ use charliebot_store::run_records::RunRecord;
 
 use crate::delivery_mode::{self, Delivery};
 use crate::git;
+use crate::land::review_rebase::ReviewCheck;
 use crate::land::{self, LandOptions, LandingRecord, TaskLanding};
 use crate::landing_caller::ReviewStart;
 use crate::review_text;
@@ -100,11 +101,11 @@ pub(crate) async fn publish(
   )
   .await?
   {
-    land::review_rebase::ReviewCheck::Moved(record) => {
+    ReviewCheck::Moved(record) => {
       land::write_landing_record(&ctx.session_dir, &record)?;
       return Ok(*record);
     }
-    land::review_rebase::ReviewCheck::Lands { approval } => approval,
+    ReviewCheck::Lands { approval } => approval,
   };
   land::push_task_branch(ctx, &ctx.branch_name).await?;
   let record = LandingRecord {

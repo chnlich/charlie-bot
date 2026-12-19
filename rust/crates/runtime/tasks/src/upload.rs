@@ -5,12 +5,13 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::extract;
 use charliebot_compat::responses;
 use charliebot_services::task_errors::task_http_error;
+use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncWriteExt, BufReader};
 
 use crate::task_runtime::TaskRuntime;
@@ -19,7 +20,7 @@ use crate::task_runtime::TaskRuntime;
 pub async fn upload_file(
   State(runtime): State<Arc<TaskRuntime>>,
   AxumPath(session_id): AxumPath<String>,
-  request: axum::extract::Request,
+  request: Request,
 ) -> Response {
   let features = Arc::clone(&runtime.features);
   let form = match extract::read_form(request).await {
@@ -82,9 +83,8 @@ pub async fn upload_file(
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
 async fn save_file(source: &Path, destination: &Path) -> std::io::Result<u64> {
-  let mut source_file = BufReader::with_capacity(COPY_BUFFER_BYTES, tokio::fs::File::open(source).await?);
-  let mut destination_file =
-    tokio::fs::OpenOptions::new().create(true).truncate(true).write(true).open(destination).await?;
+  let mut source_file = BufReader::with_capacity(COPY_BUFFER_BYTES, File::open(source).await?);
+  let mut destination_file = OpenOptions::new().create(true).truncate(true).write(true).open(destination).await?;
   let size = tokio::io::copy_buf(&mut source_file, &mut destination_file).await?;
   destination_file.flush().await?;
   Ok(size)

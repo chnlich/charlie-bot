@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +21,7 @@ use charliebot_core::text_repr;
 use charliebot_services::worktree_removal::WorktreeRemoval;
 use futures_util::future::BoxFuture;
 use ignore::WalkBuilder;
+use serde_json::{Map, Value};
 
 mod landed;
 pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
@@ -143,8 +145,8 @@ impl BaseBranchResolutionError {
   }
 }
 
-impl std::fmt::Display for BaseBranchResolutionError {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for BaseBranchResolutionError {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.message)
   }
 }
@@ -887,7 +889,7 @@ pub async fn git_worktree_remove_reporting(
   owner_id: &str,
   worktree_parent: &Path,
   run_dir: &Path,
-  log_fields: &serde_json::Map<String, serde_json::Value>,
+  log_fields: &Map<String, Value>,
   label: &str,
   fail_event: &str,
   remove_failed_event: &str,

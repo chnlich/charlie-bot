@@ -13,7 +13,8 @@ use super::github_retry;
 use super::queue_round::{Lane, keep_turn_alive};
 use super::record::QueueEnd;
 use super::shared::{GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, TaskLanding, head_sha};
-use crate::{git, land_push, land_queue};
+use crate::land_queue::Claim;
+use crate::{git, land_push};
 
 /// The work a try repeats, as the retry names it in its messages.
 const WHAT: &str = "the task branch push";
@@ -27,7 +28,7 @@ pub(crate) async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow:
 /// lost ends the landing with its end, which the caller returns.
 pub(super) async fn push_task_branch_in_turn(
   lane: &Lane<'_>,
-  claim: &mut land_queue::Claim,
+  claim: &mut Claim,
   sha: &str,
   branch: &str,
 ) -> anyhow::Result<Option<QueueEnd>> {

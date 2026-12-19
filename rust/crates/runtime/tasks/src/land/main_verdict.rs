@@ -18,6 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use tokio::time::Instant;
+
 use super::ci_gate::{Expectation, ObservedRun, TIMEOUT_SECS, is_failure, is_green};
 use super::expectation::{expectation_at, has_required_checks};
 use super::history;
@@ -440,7 +442,7 @@ pub(crate) async fn newest_main<R: LandRemote>(
     }
   };
   loop {
-    let round = tokio::time::Instant::now();
+    let round = Instant::now();
     let runs = watch_clock::runs_of(remote.observed_runs(ctx, &tip).await?, &tip)?;
     if let Some((clock, _)) = watch.as_mut() {
       clock.note(|url| async move { remote.run_jobs(ctx, &url).await }, expectation, &tip, &runs).await?;

@@ -22,8 +22,6 @@ const EXCLUDED_DIR_NAMES: [&str; 5] = [".uv-cache", ".pixi-cache", ".pixi", "tar
 /// The entries of a root `.venv` that make up the installed environment, rebuilt from the lock. The rest of `.venv`
 /// (for example evidence a run wrote there) is archived.
 const VENV_INSTALL_DIR_NAMES: [&str; 5] = ["bin", "lib", "lib64", "include", "share"];
-/// The root virtual environment's lock-generated configuration file.
-const VENV_CONFIG_FILE_NAME: &str = "pyvenv.cfg";
 
 /// Archive the untracked and ignored files of the worktree at `wt_path` into `run_dir`. Nothing is written when no
 /// file qualifies. An error means the archive is incomplete and the worktree must be kept.
@@ -90,7 +88,7 @@ fn is_archivable(relative: &Path) -> bool {
     return false;
   }
   let root_venv = names.first().is_some_and(|name| *name == Some(paths::VENV_DIR_NAME));
-  let config_file = names.len() == 2 && names.get(1).is_some_and(|name| *name == Some(VENV_CONFIG_FILE_NAME));
+  let config_file = names.len() == 2 && names.get(1).is_some_and(|name| *name == Some(paths::PYVENV_CFG_NAME));
   let installed_directory =
     names.len() >= 3 && names.get(1).and_then(|name| *name).is_some_and(|name| VENV_INSTALL_DIR_NAMES.contains(&name));
   !(root_venv && (config_file || installed_directory))

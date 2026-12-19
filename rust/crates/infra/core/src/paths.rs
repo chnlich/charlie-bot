@@ -21,6 +21,10 @@ pub const DEFAULT_PATH: &str = "/bin:/usr/bin";
 /// The name of a checkout's Python virtual environment directory, as `uv venv` and `python -m venv` create it.
 pub const VENV_DIR_NAME: &str = ".venv";
 
+/// The name of the file that makes its directory a Python virtual environment, as `uv venv` and
+/// `python -m venv` write it.
+pub const PYVENV_CFG_NAME: &str = "pyvenv.cfg";
+
 /// The environment variable that names a home directory. This process reads it through `process_home`, and the
 /// backends read or set it in a child's environment map.
 pub const HOME_ENV: &str = "HOME";

@@ -1099,6 +1099,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::paths::VENV_DIR_NAME`.",
   },
+  OwnerRow {
+    name: "pyvenv.cfg",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::PYVENV_CFG_NAME`.",
+  },
   OwnerRow { name: ".ssh", owner: "infra/core", hint: "Use `charliebot_core::ssh::ssh_dir`." },
   OwnerRow {
     name: "PreToolUse",

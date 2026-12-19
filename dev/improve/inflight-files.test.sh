@@ -704,6 +704,74 @@ parallel_err=$(bash -c '
 (( serial_refusal != 0 && parallel_refusal != 0 )) || fail "a form read an unreadable repository"
 [[ $serial_err == "$parallel_err" ]] || fail "the refusals differ: $serial_err / $parallel_err"
 
+# A commit with no patch id keeps its claim, and a commit that lands on the branch between the reads of the list is in
+# none of them. The git stub answers the reads of a branch of one commit, TIP, and of LATE, a commit that lands after
+# the patch-id read. Mode no-id gives TIP no patch id. Mode race gives TIP one, and LATE none. A read that names
+# the branch by name sees the branch's head, LATE included; a read that names the sha branch_local_only resolved sees
+# TIP only.
+# Both forms print TIP's path with the branch, and no read leaves the list with an error.
+CASE_NAME=direct-without-patch-id
+direct_stub_err=$TMP_ROOT/stub-err
+direct_stub_out=$(bash -c '
+  set -euo pipefail
+  source "$1"
+  STUB_TIP=tipsha STUB_LATE=latesha STUB_BRANCH=charliebot/task-stub
+  git() {
+    if [[ $1 == -C ]]; then
+      shift 2
+    fi
+    case $1 in
+      diff)
+        printf "committed.txt\n"
+        ;;
+      patch-id)
+        cat >/dev/null
+        if [[ $STUB_MODE == race ]]; then
+          printf "idtip %s\n" "$STUB_TIP"
+        fi
+        ;;
+      log)
+        [[ " $* " == *" --name-only "* ]] || return 0
+        [[ " $* " == *" --no-merges "* ]] || printf "name-only read without --no-merges\n" >&2
+        printf "\001%s\n\ncommitted.txt\n" "$STUB_TIP"
+        if [[ $STUB_MODE == race && ${@: -1} == *"..$STUB_BRANCH" ]]; then
+          printf "\001%s\n\nlate.txt\n" "$STUB_LATE"
+        fi
+        ;;
+      *)
+        printf "git stub: unexpected call: %s\n" "$*" >&2
+        return 2
+        ;;
+    esac
+  }
+  branch_local_only() {
+    branch_tip=$STUB_TIP
+    branch_is_local_only=no
+  }
+  print_claim() {
+    printf "%s\t%s\n" "$2" "$3"
+  }
+  parallel_print_claims() {
+    local path
+    while IFS= read -r path; do
+      [[ -n $path ]] || continue
+      printf "%s\t%s\n" "$path" "$2"
+    done
+  }
+  for STUB_MODE in no-id race; do
+    printf "%s serial\n" "$STUB_MODE"
+    list_committed_paths /repo main "$STUB_BRANCH"
+    printf "%s parallel\n" "$STUB_MODE"
+    parallel_list_committed_paths /repo main "$STUB_BRANCH"
+  done
+' _ "$KIT_DIR/inflight-files.sh" 2>"$direct_stub_err") \
+  || fail "the lists stopped with an error: $(cat -- "$direct_stub_err")"
+[[ ! -s $direct_stub_err ]] || fail "a read broke the list's rules: $(cat -- "$direct_stub_err")"
+direct_stub_want=$(printf "%s\n" "no-id serial" $'committed.txt\tcharliebot/task-stub' "no-id parallel" \
+  $'committed.txt\tcharliebot/task-stub' "race serial" $'committed.txt\tcharliebot/task-stub' "race parallel" \
+  $'committed.txt\tcharliebot/task-stub')
+[[ $direct_stub_out == "$direct_stub_want" ]] || fail "the lists print: $direct_stub_out"
+
 # worktree_process_state answers yes for a target that is the worktree or a path inside it, and no for a sibling whose
 # name only starts with the worktree's name. The readlink stand-in names two process directories.
 direct_state=$(bash -c '

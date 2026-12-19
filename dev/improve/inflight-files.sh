@@ -333,25 +333,28 @@ branch_local_only() {
 }
 
 # Print every path changed by one branch since its merge base, as `path<TAB>branch`. A commit whose
-# patch id the shared main map holds is patch-equivalent on main; a commit whose id the map does
-# not hold is an unmerged commit, and every path it touches prints with the branch. A path that only
-# patch-equivalent commits touch prints nothing. A changed path that no listed commit touches, such as
-# a merge's own resolution, prints with the branch, because no commit on main explains it.
-# read_main_patch_ids must have run for a base at or before this branch's merge base.
+# patch id the shared main map holds is patch-equivalent on main; a commit with no patch id, or whose
+# id the map does not hold, is an unmerged commit, and every path it touches prints with the branch. A
+# path that only patch-equivalent commits touch prints nothing. A changed path that no listed commit
+# touches, such as a merge's own resolution, prints with the branch, because no commit on main explains
+# it. read_main_patch_ids must have run for a base at or before this branch's merge base.
 list_committed_paths() {
   local root=$1
   local merge_base=$2
   local branch=$3
-  local line sha path id patch_ids log changed_paths
+  local line sha path id patch_ids log changed_paths tip
   local -A carried=() landed=() commit_patch_id=()
 
   branch_local_only "$root" "$branch"
-  if ! changed_paths=$(git -C "$root" diff --name-only "$merge_base" "$branch"); then
+  # branch_local_only resolved the branch to one commit; every read below names that commit, so a
+  # commit that lands on the branch during the reads is in none of them.
+  tip=$branch_tip
+  if ! changed_paths=$(git -C "$root" diff --name-only "$merge_base" "$tip"); then
     printf 'cannot read changed paths of %s in %s\n' "$branch" "$root" >&2
     exit 1
   fi
 
-  if ! patch_ids=$(git -C "$root" log --no-merges -p --format=%H "$merge_base..$branch" | git patch-id --stable); then
+  if ! patch_ids=$(git -C "$root" log --no-merges -p --format=%H "$merge_base..$tip" | git patch-id --stable); then
     printf 'cannot read the patch ids of %s in %s\n' "$branch" "$root" >&2
     exit 1
   fi
@@ -360,16 +363,17 @@ list_committed_paths() {
     commit_patch_id["$sha"]="$id"
   done <<<"$patch_ids"
 
-  log=$(git -C "$root" log --format=$'\001%H' --name-only "$merge_base..$branch")
+  # --no-merges keeps the commit set of the patch-id read, so every commit here has an id or none.
+  log=$(git -C "$root" log --no-merges --format=$'\001%H' --name-only "$merge_base..$tip")
   sha=
   while IFS= read -r line; do
     if [[ $line == $'\001'* ]]; then
       sha=${line:1}
     elif [[ -n $line && -n $sha ]]; then
-      if [[ -z ${main_patch_ids[${commit_patch_id["$sha"]:-}]:-} ]]; then
-        carried["$line"]=1
-      else
+      if [[ -n ${commit_patch_id["$sha"]:-} && -n ${main_patch_ids[${commit_patch_id["$sha"]:-}]:-} ]]; then
         landed["$line"]=1
+      else
+        carried["$line"]=1
       fi
     fi
   done <<<"$log"
@@ -377,7 +381,7 @@ list_committed_paths() {
   while IFS= read -r path; do
     [[ -n $path ]] || continue
     if [[ -n ${carried["$path"]:-} || -z ${landed["$path"]:-} ]]; then
-      print_claim "$root" "$path" "$branch" "$branch_is_local_only" "$branch_tip"
+      print_claim "$root" "$path" "$branch" "$branch_is_local_only" "$tip"
     fi
   done <<<"$changed_paths"
 }

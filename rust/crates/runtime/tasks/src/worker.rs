@@ -84,6 +84,8 @@ const TEMPORARY_MESSAGE_FALLBACK: &str = "Backend temporarily unavailable";
 pub type SessionEventFn = Arc<dyn Fn(Value) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 /// Receives the task node after its process spawns, with `pid` and `pid_start` set (`Worker._on_spawn`).
 pub type SpawnedFn = Arc<dyn Fn(ThreadMetadata) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+/// Builds the environment of a run's processes when one of them spawns (`Worker::set_run_env`).
+pub type RunEnvFn = Arc<dyn Fn() -> anyhow::Result<Env> + Send + Sync>;
 
 /// The run's backend failed on its member: a spent quota, a refusal of authentication or model access, or a token
 /// shortage. `resets_at` is when a spent quota's member recovers, `None` when the backend names no time. A token
@@ -175,6 +177,7 @@ pub struct Worker {
   task_description: String,
   backend_option: Option<BackendOption>,
   extra_env: Env,
+  run_env: Option<RunEnvFn>,
   on_spawned: Option<SpawnedFn>,
   instructions_content: Option<String>,
   session_meta: Option<Arc<Mutex<SessionMetadata>>>,
@@ -214,6 +217,7 @@ impl Worker {
       task_description: spec.task_description,
       backend_option: spec.backend_option,
       extra_env: spec.extra_env,
+      run_env: None,
       on_spawned: spec.on_spawned,
       instructions_content: spec.instructions_content,
       session_meta: spec.session_meta.map(|meta| Arc::new(Mutex::new(meta))),
@@ -235,6 +239,12 @@ impl Worker {
     self.on_session_event = Some(hook);
   }
 
+  /// Builds each process's environment when the process spawns, in place of `WorkerSpec.extra_env`. A run whose
+  /// processes never spawn builds none, so following a live process needs no run-token key.
+  pub fn set_run_env(&mut self, build: RunEnvFn) {
+    self.run_env = Some(build);
+  }
+
   /// Shortens the follow after a result and the cleanup that follows it, so a run whose process outlives its result
   /// reaches the hang path within a test.
   #[cfg(feature = "test-hooks")]
@@ -253,7 +263,7 @@ impl Worker {
   /// the last process (`Worker.run`).
   pub async fn run(&self) -> anyhow::Result<i32> {
     let sink = self.open_sink()?;
-    let mut process = WorkerProcess::new(self, Arc::clone(&sink), self.process_env()?);
+    let mut process = WorkerProcess::new(self, Arc::clone(&sink));
     match self.backend_option.as_ref() {
       None => {
         let launch = Launch {
@@ -343,7 +353,7 @@ impl Worker {
       worker: self,
       sink: Arc::clone(&sink),
       follow: Some(follow),
-      spawn: WorkerProcess::new(self, Arc::clone(&sink), self.process_env()?),
+      spawn: WorkerProcess::new(self, Arc::clone(&sink)),
     };
     match self.backend_option.as_ref() {
       Some(option) if self.held_native_id.is_some() && self.improve_host().is_none() => {
@@ -574,7 +584,10 @@ impl Worker {
     let checkout = self.features.services.repo_root.clone();
     let guard_dir = checkout.path().join(GIT_STASH_GUARD_DIR);
     let gh_wrapper_dir = gh_wrapper::dir_under(checkout.path());
-    let mut env = self.extra_env.clone();
+    let mut env = match &self.run_env {
+      Some(build) => build()?,
+      None => self.extra_env.clone(),
+    };
     let inherited = env.get("PATH").or_else(|| base_env.values.get("PATH")).cloned();
     // The gh wrapper leads the agent PATH (agent_environment puts it there); the stash guard never displaces it.
     let mut entries: Vec<PathBuf> = inherited.map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
@@ -760,7 +773,7 @@ impl Worker {
       Arc::clone(&self.features.hooks),
     );
     request.environment_overlay = env.clone();
-    request.session_id = self.extra_env.get(launch_loop::SESSION_ID_ENV).cloned();
+    request.session_id = env.get(launch_loop::SESSION_ID_ENV).cloned();
     request.post_result_timeout = self.post_result_timeout;
     request.cleanup_timeout = self.cleanup_timeout;
     request.on_event = on_event;
@@ -928,13 +941,12 @@ impl Worker {
 struct WorkerProcess<'a> {
   worker: &'a Worker,
   sink: Arc<RunSink>,
-  env: Env,
   retries: RetryCounters,
 }
 
 impl<'a> WorkerProcess<'a> {
-  fn new(worker: &'a Worker, sink: Arc<RunSink>, env: Env) -> Self {
-    Self { worker, sink, env, retries: Default::default() }
+  fn new(worker: &'a Worker, sink: Arc<RunSink>) -> Self {
+    Self { worker, sink, retries: Default::default() }
   }
 }
 
@@ -948,9 +960,10 @@ impl RunProcess for WorkerProcess<'_> {
     Box::pin(async move {
       let mut watch = watch;
       let mut launch = launch.clone();
+      let env = self.worker.process_env()?;
       loop {
         backend_retry::reset_worker_attempt(&self.sink.produced_output, &self.sink.failure_messages);
-        let result = self.worker.run_process(&self.sink, &self.env, &launch, watch.as_deref_mut(), relays).await;
+        let result = self.worker.run_process(&self.sink, &env, &launch, watch.as_deref_mut(), relays).await;
         // The improve launcher marks its token-life exit before it starts the round. Match both the code and marker,
         // because a remote agent can exit with the same numeric code during an ordinary run.
         let result = match result {

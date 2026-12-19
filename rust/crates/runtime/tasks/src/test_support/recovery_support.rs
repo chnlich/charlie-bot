@@ -789,6 +789,8 @@ impl Stack {
     runtime_events: Arc<dyn charliebot_store::RuntimeEventHooks>,
     startup: charliebot_services::StartupStop,
   ) -> anyhow::Result<Stack> {
+    // Run-token signing reads the access key, and every agent launch of a stack signs one, so each stack has it.
+    super::write_access_key_file(&cfg)?;
     let cfg = Arc::new(cfg);
     let hooks = Arc::new(TestHooks);
     let account_labels = registry.store_hooks().account_labels;
@@ -912,10 +914,10 @@ impl Stack {
     *self.free_gib.lock().expect("free disk reading is not poisoned") = Some(gib);
   }
 
-  /// The operator's access key on disk: run-token signing reads it, so a stack that launches agent processes needs it.
+  /// Rewrites the operator's access key on disk. Every stack writes it at start; this rewrites it for a test that
+  /// changes the home's credentials file.
   pub fn write_access_key(&self) -> anyhow::Result<()> {
-    std::fs::write(self.cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")?;
-    Ok(())
+    super::write_access_key_file(&self.cfg)
   }
 
   pub fn store(&self) -> &Store {

@@ -522,6 +522,8 @@ impl Setup {
     fs::create_dir_all(&home)?;
     fs::write(home.join("config.yaml"), config)?;
     let cfg = registry.load_config(&home)?;
+    // A resumed worker run signs its run token from the access key, the same as a fresh run.
+    charliebot_tasks::test_support::write_access_key_file(&cfg)?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
       .ancestors()
       .nth(4)
@@ -1091,7 +1093,8 @@ fn spent_quota_result() -> Value {
 
 /// Drains a pool run whose process ended while the server was down. The run records `run_backend`, its session records
 /// `recorded` as the member it runs on, and the process ran on `process_login` and wrote `events` to the raw log. The
-/// restart finds the process dead, so the run drains. Returns the session as the drain left it.
+/// restart finds the process dead, so the run drains. Returns the session once the drained run's end, and the failover
+/// launch that end registers, have finished.
 async fn drain_pool_run(
   setup: &Setup,
   root: &Root,
@@ -1150,7 +1153,12 @@ async fn drain_pool_run(
 
   let mut counters = PassCounters::default();
   recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None).await?;
-  settle_until(|| Ok(store.run_has_terminal_outcome(&session_id, "t1")?)).await?;
+  // The drain returns once the run's follow has started, so the drained run's end runs after this call. The end books
+  // the refusal, then fails the session over: the retry is registered and launched on the next login, and that launch
+  // sets the session's account. The session stays driven until the follow and the retry's launch have both finished,
+  // so the settle ends there, and the assertions read the account after the failover.
+  settle_until(|| Ok(!setup.tasks.adapter.drives_a_run_of_for_test(&session_id))).await?;
+  anyhow::ensure!(store.run_has_terminal_outcome(&session_id, "t1")?, "the drained run has no terminal outcome");
   store.load_meta(&session_id).await?.context("the session is still stored")
 }
 
@@ -1160,8 +1168,9 @@ fn login_marks(setup: &Setup, label: &str) -> anyhow::Result<usize> {
   Ok(pool.ledger().active_for_account("claude", label, UtcDateTime::now())?.len())
 }
 
-/// A drained run whose session and run name `ext-1`, with a quota refusal in its output, books its account and its
-/// quota mark to `ext-1`, the login its process used, not to the pool's present pick `main`.
+/// A drained run whose session and run name `ext-1`, with a quota refusal in its output, books its quota mark to
+/// `ext-1`, the login its process used, not to the pool's present pick `main`. The refusal then fails the session over
+/// to `main`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
@@ -1183,14 +1192,19 @@ async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorde
   )
   .await?;
 
-  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  assert_eq!(
+    claude_metadata::account_of(&meta).as_deref(),
+    Some("main"),
+    "the failover's retry runs on the next login"
+  );
   assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
   assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
   Ok(())
 }
 
 /// A drained run whose record names the pool `POOLED`, with its session recording `ext-1` and a quota refusal in its
-/// output, books its account and its quota mark to `ext-1`, not to the pool's present pick `main`.
+/// output, books its quota mark to `ext-1`, not to the pool's present pick `main`. The refusal then fails the session
+/// over to `main`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
@@ -1212,7 +1226,11 @@ async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_
   )
   .await?;
 
-  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  assert_eq!(
+    claude_metadata::account_of(&meta).as_deref(),
+    Some("main"),
+    "the failover's retry runs on the next login"
+  );
   assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
   assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
   Ok(())

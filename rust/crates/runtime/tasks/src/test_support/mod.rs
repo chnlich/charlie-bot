@@ -86,3 +86,11 @@ pub fn served_checkout(repo: &Path, home: &Path) -> anyhow::Result<PathBuf> {
   std::fs::write(checkout.join("hooks/turn_end.json"), "[]")?;
   Ok(checkout)
 }
+
+/// Writes the synthetic operator's access key to the home's credentials file. Run-token signing reads
+/// it, and every agent environment is built from a run token: a fresh run and a relaunched worker run
+/// both need it, so each test stack writes it before its first launch.
+pub fn write_access_key_file(cfg: &charliebot_core::config::CharlieBotConfig) -> anyhow::Result<()> {
+  std::fs::write(cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")?;
+  Ok(())
+}

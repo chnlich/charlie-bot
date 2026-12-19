@@ -31,7 +31,7 @@ use charliebot_store::{PromptScope, StoreError};
 use futures_util::future::BoxFuture;
 
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
-use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
+use crate::execution::{ResumeWait, TaskExecutionAdapter, is_out_of_space_error};
 use crate::master_state::ResumeLiveness;
 
 pub use crate::execution::{RUN_END_LANDING_RETRY_INTERVAL, closed_task_stop_request_id};
@@ -151,11 +151,11 @@ impl TaskExecutionAdapter {
 /// The adapter operations the recovery owns, as instance accessors: the launch and after-run paths
 /// reach them through the adapter they hold, without naming this module.
 impl TaskExecutionAdapter {
-  /// Re-attach one launched run, or drain it when its process is dead. A manager turn re-enters the
-  /// per-session queue; the follow is tracked and this call returns before it ends. `hold` is the
-  /// login reservation a reattach took for the run; the follow holds it until the run's follow
-  /// ends. A run whose backend or model does not resolve closes failed instead, and its parent
-  /// hears why (`land_resume_refusal`).
+  /// Re-attach one launched run, a live one that the pass follows. The call returns once the run's
+  /// follow has ended; a manager turn is the exception, and its call returns once the turn is queued.
+  /// `hold` is the login reservation the reattach took for the run; the follow holds it until the
+  /// run's follow ends. A run whose backend or model does not resolve closes failed instead, and its
+  /// parent hears why (`land_resume_refusal`).
   pub async fn resume_run(
     &self,
     session_id: &str,
@@ -163,17 +163,37 @@ impl TaskExecutionAdapter {
     is_alive: Option<ResumeLiveness>,
     hold: ReattachHold,
   ) -> anyhow::Result<()> {
+    self.resume_run_waiting(session_id, run_id, is_alive, hold, ResumeWait::UntilFollowEnds).await
+  }
+
+  /// Drain one dead run for the after-port pass: its process ended unseen, so the resume lands the
+  /// run's end from its raw log. A worker run's call returns once its follow has started, and the
+  /// follow records the end when the relaunched turn ends. The pass never waits for an agent turn.
+  pub async fn resume_drained_run(&self, session_id: &str, run_id: &str) -> anyhow::Result<()> {
+    let ended = Arc::new(|| false) as ResumeLiveness;
+    self.resume_run_waiting(session_id, run_id, Some(ended), ReattachHold::none(), ResumeWait::UntilFollowStarts).await
+  }
+
+  /// The checks, the resume and the release of the registered pair, with the worker run's `wait`.
+  async fn resume_run_waiting(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    is_alive: Option<ResumeLiveness>,
+    hold: ReattachHold,
+    wait: ResumeWait,
+  ) -> anyhow::Result<()> {
     let key = (session_id.to_string(), run_id.to_string());
     if self.skip_refused_resume(session_id, run_id) {
       return Ok(());
     }
     self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").insert(key.clone());
-    let result = resume_run_checked(self, session_id, run_id, is_alive, hold).await;
+    let result = resume_run_checked(self, session_id, run_id, is_alive, hold, wait).await;
     if let Err(error) = &result {
       self.record_resume_refusal(session_id, run_id, error);
     }
-    // Ownership passes to the manager follow's tracker only on success; every other exit releases
-    // the pair here.
+    // Ownership passes to a follow task (the manager follow's tracker, or a worker follow that the
+    // call returned before) only on success; every other exit releases the pair here.
     if !matches!(result, Ok(true)) {
       self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").remove(&key);
     }

@@ -24,6 +24,7 @@ mod start_refusal;
 mod support;
 mod wake;
 mod worker_finalize;
+mod worker_follow;
 
 pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub(crate) use model::{DeferredLanding, ReviewSpawnOutcome};
 pub use model::{RUN_END_LANDING_RETRY_INTERVAL, TaskExecutionAdapter, closed_task_stop_request_id};
 pub(crate) use support::canonical_task_spec_text;
 use support::*;
+pub(crate) use worker_follow::{ResumeWait, WorkerResume};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -74,14 +76,12 @@ use crate::dispatch::{DispatchExecutor, Dispatcher};
 use crate::git;
 use crate::handoff::{self};
 use crate::kept_worktree_detach;
-use crate::later_run::EndSource;
 use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn};
 use crate::master_state::TaskFinishCallback;
 use crate::push_guard_env;
 use crate::run_error;
 use crate::spawner_backends;
 use crate::turn_merge;
-use crate::worker::{Worker, WorkerSpec};
 use crate::worker_idle_compaction::DrivesFn;
 
 /// Whether the let-go has begun, with every launch aborted (`let_go_launches`). Integration tests release a held launch
@@ -411,85 +411,6 @@ impl TaskExecutionAdapter {
     )
     .await;
     Ok(())
-  }
-
-  pub(crate) async fn resume_worker_run(
-    &self,
-    meta: &SessionMetadata,
-    run: &RunRecord,
-    option: &BackendOption,
-    is_alive: Arc<dyn Fn() -> bool + Send + Sync>,
-    ended_at: Option<UtcDateTime>,
-    source: EndSource,
-  ) -> anyhow::Result<()> {
-    let session_id = meta.id.as_str();
-    let run_id = run.id.as_str();
-    let run_dir = self.features.store.run_dir(session_id, run_id);
-    let held_native_id = match run.native_session_id.as_deref() {
-      Some(native_id) => Some(native_id.to_string()),
-      None => {
-        crate::native_session::native_session_id(&self.features, &run_dir.join(run_records::RAW_LOG_NAME), option)
-          .await?
-      }
-    };
-    if run.native_session_id.is_none()
-      && let Some(native_id) = held_native_id.as_deref()
-    {
-      self
-        .features
-        .store
-        .record_observation(
-          session_id,
-          run_id,
-          Map::from_iter([(OBSERVATION_NATIVE_SESSION_ID.to_string(), json!(native_id))]),
-        )
-        .await?;
-    }
-    let mut thread = worker_binding(run_id, session_id, run);
-    let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
-    lifecycle.assign_thread_native_id(&mut thread, held_native_id.as_deref());
-    let mut worker = Worker::new(
-      Arc::clone(&self.features),
-      WorkerSpec {
-        thread,
-        working_dir: run.worktree_path.as_deref().map_or_else(|| run_dir.clone(), PathBuf::from),
-        events_log: run_dir.join(run_records::RUN_EVENTS_NAME),
-        task_description: String::new(),
-        cfg: self.features.config.get()?,
-        backend_option: Some(option.clone()),
-        extra_env: Env::new(),
-        on_spawned: Some(process_identity::record_spawned_process(
-          Arc::clone(&self.features),
-          session_id.to_string(),
-          run_id.to_string(),
-        )),
-        instructions_content: None,
-        session_meta: Some(meta.clone()),
-        held_native_id,
-        run_kind: run.kind,
-        completion: Arc::clone(&self.completion),
-      },
-    )?;
-    let store = Arc::clone(&self.features.store);
-    let session_id_owned = session_id.to_string();
-    worker.set_on_session_event(Arc::new(move |event| {
-      let store = Arc::clone(&store);
-      let session_id = session_id_owned.clone();
-      Box::pin(async move {
-        store.deliver_to_successor(&session_id, event).await?;
-        Ok(())
-      })
-    }));
-    let process_result = worker.resume(Arc::clone(&is_alive)).await;
-    if self.features.store.run_has_terminal_outcome(session_id, run_id)? {
-      return Ok(());
-    }
-    if process_result.is_err() {
-      // A re-attached process, or a relay that replaced it, can outlive the error that ended the run; the end handling
-      // must not leave the newest process running.
-      process_identity::terminate_latest_process(&self.features, session_id, run_id).await?;
-    }
-    self.end_worker_run(meta, run, option, process_result, ended_at, source).await
   }
 
   /// The session callbacks of a manager turn, with the task-tree activity read the queue consults.

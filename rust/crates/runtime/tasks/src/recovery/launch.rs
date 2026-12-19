@@ -15,14 +15,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use charliebot_services::StartupStop;
-use charliebot_services::hooks::{FeatureContext, ReattachHold};
+use charliebot_services::hooks::FeatureContext;
 use charliebot_store::boot_proof::{BootProof, SkipProofRow};
 use charliebot_store::metadata::UtcDateTime;
 
 use super::replay::replay_followups_with_records;
 use super::shared::{NodePassTimer, PassCounters, PassSteps, StepTotals, blocking_batch};
 use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
-use crate::master_state::ResumeLiveness;
 
 /// A node whose launch steps wait for the port: the walk ran its state steps and found the node's
 /// pass open. `dead_runs` are the node's runs whose process ended unseen; the launch drains each
@@ -254,9 +253,11 @@ pub(crate) async fn reconcile_node_launch(
 }
 
 /// Drains one dead run: its process ended unseen, so the resume lands the run's outcome from its
-/// raw log. The resume returns once the manager follow is queued, and it returns false without a
-/// second follow when the run already has a terminal outcome. A stop before this step leaves the
-/// marker unwritten, so the next boot finds the run dead again.
+/// raw log. `resume_drained_run` returns once the run's follow has started: a manager follow is
+/// queued on the session queue, and a worker follow runs in its own task, which the resume waits on
+/// only until it has begun. Either way the drain never waits for an agent turn to end. A run that
+/// already has a terminal outcome takes no second follow. A stop before this step leaves the marker
+/// unwritten, so the next boot finds the run dead again.
 async fn drain_dead_run(
   adapter: &TaskExecutionAdapter,
   session_id: &str,
@@ -266,9 +267,8 @@ async fn drain_dead_run(
 ) -> anyhow::Result<()> {
   counters.drained += 1;
   tracing::warn!(target: "charliebot_tasks", session_id, run_id, "task_recovery_drain");
-  let ended = Arc::new(|| false) as ResumeLiveness;
   let drain_started = Instant::now();
-  adapter.resume_run(session_id, run_id, Some(ended), ReattachHold::none()).await?;
+  adapter.resume_drained_run(session_id, run_id).await?;
   let elapsed_ms = drain_started.elapsed().as_millis() as u64;
   tracing::info!(target: "charliebot_tasks", session_id, run_id, elapsed_ms, "task_recovery_drained");
   steps.end("drain_resume_run");

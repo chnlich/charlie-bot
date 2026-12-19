@@ -459,6 +459,30 @@ test('a title row keeps its marks and title position when the full answer replac
   assert.equal(rowMarkup(nav.innerHTML, 'p'), titlePlain, 'the plain row paints the same marks and title position');
 });
 
+// The server refuses a full answer whose title state it no longer holds with 422. The client then runs the full search
+// once without the token, so the rows still paint and the list shows no failure.
+function refuseSearch(pending, index, status, detail) {
+  pending[index].resolve({ok: false, status, headers: {get: () => null}, json: async () => ({detail})});
+}
+
+test('a full answer whose title state the server dropped runs once without the token', async () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+  context.handleSidebarSearch('power-savings');
+  await answer(pending, 0, [makeSessionMeta('w', {has_waiting_items: true})], 'title-state-a');
+
+  refuseSearch(pending, 1, 422, 'unknown title state 7');
+  await flush();
+  assert.equal(pending.length, 3, 'the refused full answer is followed by one full search');
+  assert.match(pending[1].url, /[?&]title_state=title-state-a(&|$)/, 'the refused answer named the title state');
+  assert.doesNotMatch(pending[2].url, /title_state=/, 'the retry names no title state');
+  assert.match(pending[2].url, /[?&]q=power-savings(&|$)/, 'the retry asks for the same query');
+
+  await answer(pending, 2, [makeSessionMeta('w', {has_waiting_items: true}), makeSessionMeta('b')]);
+  assert.doesNotMatch(nav.innerHTML, /Message search failed/, 'the list shows no failure');
+  assert.deepEqual(rowIds(nav.innerHTML), ['w', 'b'], 'the retry paints its rows');
+});
+
 // ---------------------------------------------------------------------------
 // The search box and the list paints that disagree with it. The page's input holds the text the list reads, so the
 // harness gives the box a value of its own.

@@ -553,10 +553,31 @@ function fetchSearchAnswer(text, phase, signal, titleState = null) {
   const cache = phase === 'titles' ? 'no-store' : 'default';
   return fetch('/api/sessions/search?q=' + encodeURIComponent(text) + phaseParam + stateParam, {signal, cache})
     .then(async (res) => {
-      if (!res.ok) throw new Error('search answer failed with status ' + res.status);
+      if (!res.ok) {
+        const err = new Error('search answer failed with status ' + res.status);
+        err.status = res.status;
+        throw err;
+      }
       const state = phase === 'titles' ? res.headers.get(TITLE_STATE_HEADER) : null;
       return {payload: await res.json(), titleState: state};
     });
+}
+
+// The full answer that follows a title phase, with the fact sequence its request was sent at. The server refuses a
+// title state it no longer holds with 422. The full search then runs once more without the token: its rows still
+// paint, and its title rows read the stored state.
+async function fetchFullAnswer(text, signal, titleState) {
+  const seq = factSeqAtRequest();
+  try {
+    const {payload} = await fetchSearchAnswer(text, null, signal, titleState);
+    return {payload, seq};
+  } catch (err) {
+    if (!titleState || err.status !== 422) throw err;
+    console.warn('The title state the full search named is no longer held; the search runs again without it.', err);
+    const retrySeq = factSeqAtRequest();
+    const {payload} = await fetchSearchAnswer(text, null, signal);
+    return {payload, seq: retrySeq};
+  }
 }
 
 // Paints a search answer's rows, with the loading line under them while the message-text matches load. An answer
@@ -596,15 +617,14 @@ async function sendSearchRequest() {
     }
     // The full answer keeps the title rows at the title phase's state. A broadcast that came during the title request
     // stays due: the request's end sends it without a title state, so it reads the state that broadcast reports.
-    const fullSeq = factSeqAtRequest();
-    const answer = await fetchSearchAnswer(text, null, signal, titleState);
+    const answer = await fetchFullAnswer(text, signal, titleState);
     if (generation !== searchGeneration) {
       globalThis.sidebarSearchCounters.discard += 1;
       return;
     }
     shownSearchQuery = text;
     searchBodyPending = false;
-    paintSearchAnswer(answer.payload, listingRows(answer.payload, fullSeq), false);
+    paintSearchAnswer(answer.payload, listingRows(answer.payload, answer.seq), false);
   } catch (err) {
     if (generation !== searchGeneration) {
       globalThis.sidebarSearchCounters.discard += 1;

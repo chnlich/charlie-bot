@@ -200,11 +200,11 @@ async fn a_continuation_that_adds_no_commit_delivers_the_inherited_commit_the_re
   assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
 }
 
-/// A branch from main that adds no commit is refused even when main holds a landing record: a record never makes an
-/// empty branch delivered.
+/// A branch from main that adds no commit is delivered by a landing record that main holds: the record decides, and the
+/// branch's own commits do not count against it.
 #[ignore = "integration"]
 #[tokio::test]
-async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_is_recorded() {
+async fn a_branch_from_main_that_adds_no_commit_is_delivered_by_a_landed_record_on_main() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = github_repo(root.path());
   publish(&repo, &[]);
@@ -217,8 +217,49 @@ async fn a_branch_from_main_that_adds_no_commit_is_refused_even_when_a_landing_i
 
   let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
 
-  assert_eq!(landing.delivered, None);
-  assert!(landing.reason.contains("made no commit on charliebot/task-empty"), "the refusal: {}", landing.reason);
+  assert_eq!(
+    landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
+    Some(main.as_str()),
+    "the recorded commit is delivered: {}",
+    landing.reason
+  );
+}
+
+/// A landing that rebased the work branch and put the run's commit on main: the landing reset the branch onto its own
+/// rebased commit, so the run's commit drops out of the branch's reflog and the branch tip is a commit the run did not
+/// make. The record names the commit main holds, and that record delivers the work whatever the tip is.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_landed_record_delivers_a_work_branch_that_a_landing_reset_onto_a_rebased_commit() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  publish(&repo, &[]);
+  git(&repo, &["switch", "-q", "-c", "charliebot/task-rebased"]);
+  commit(&repo, "run.txt", "run\n");
+  let run_commit = git(&repo, &["rev-parse", "HEAD"]);
+  git(&repo, &["switch", "-q", "-c", "landing-rebase", "main"]);
+  commit(&repo, "run.txt", "run, rebased\n");
+  let rebased = git(&repo, &["rev-parse", "HEAD"]);
+  git(&repo, &["switch", "-q", "charliebot/task-rebased"]);
+  git(&repo, &["reset", "-q", "--hard", &rebased]);
+  git(&repo, &["switch", "-q", "main"]);
+  git(&repo, &["cherry-pick", &run_commit]);
+  let landed = git(&repo, &["rev-parse", "HEAD"]);
+  publish(&repo, &["charliebot/task-rebased"]);
+  let work = work_run_on(&repo, "charliebot/task-rebased");
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+  write_landing_record(&session_dir, &landed_record(&landed)).expect("the landing record is written");
+
+  let landing = landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+
+  assert_eq!(
+    landing.delivered.as_ref().map(|(_, commit, _)| commit.as_str()),
+    Some(landed.as_str()),
+    "the recorded commit is delivered: {}",
+    landing.reason
+  );
+  assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
 }
 
 /// A continuation whose inherited commit the review never landed is refused: the work is not on main, so it is not

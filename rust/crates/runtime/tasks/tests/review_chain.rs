@@ -2118,6 +2118,45 @@ async fn a_work_branch_reset_onto_a_newer_main_commit_reports_no_commit_not_land
   Ok(())
 }
 
+/// A landing put the run's change on main as its own commit and reset the work branch onto it, so the branch tip is a
+/// commit the run did not make. The landing record names the commit main holds, and it decides: the report completes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landed_record_completes_a_work_branch_that_a_landing_reset_onto_main() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  stack.dispatch.set_executor(None);
+  let branch = "task/review-landed-reset";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
+  repo.add_worktree(&worktree, branch)?;
+  std::fs::write(worktree.join("marker.txt"), "run\n")?;
+  git(&worktree, &["add", "marker.txt"])?;
+  git(&worktree, &["commit", "-m", "run commit"])?;
+  let run_commit = git(&worktree, &["rev-parse", "HEAD"])?;
+  git(&repo.repo, &["cherry-pick", &run_commit])?;
+  git(&repo.repo, &["push", "origin", "HEAD:main"])?;
+  let landed = git(&repo.repo, &["rev-parse", "HEAD"])?;
+  git(&worktree, &["reset", "--hard", &landed])?;
+  write_landed_record(&stack, &worker.id, &repo, &landed)?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+
+  stack.node_pass(&worker.id).await?;
+  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("completion reports to parent")?;
+  assert_eq!(report["outcome"], "completed");
+  let refs = report["result_refs"].as_array().context("completed report carries result refs")?;
+  let landed_ref = format!("landed:origin/main@{landed}");
+  assert!(
+    refs.iter().any(|value| value.as_str() == Some(landed_ref.as_str())),
+    "the report names the landed commit: {refs:?}"
+  );
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate() -> anyhow::Result<()> {

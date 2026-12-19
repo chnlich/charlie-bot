@@ -4,6 +4,9 @@
 //! a sha other than the branch tip, so the recorded commit is the one verified. Without such a record, the branch tip
 //! must reach that ref. Whether main holds the commit is decided by the landing owner (`land::standing`), and the
 //! report of a work run that main holds reads it as landed.
+//!
+//! The record is read before the branch. A landing rebases the work branch one or more times and leaves the branch in
+//! whatever shape its reflog gives, so a record that main holds decides the delivery whatever the branch tip is.
 
 use std::path::Path;
 
@@ -34,16 +37,10 @@ impl WorkLanding {
 
 /// The landing a work run delivers, or the reason it is not delivered.
 ///
-/// The branch must have made a commit of its own (see `work_branch::own_commits`), or be a branch started from a task
-/// branch that no reset dropped, whose inherited commits the review's landing put on the base. A branch that a reset or
-/// a rebase moved onto a base commit holds that commit's history, so counting its commits past the creation point would
-/// count the base's commits as its own.
-///
 /// The session's landing record is settled against main first. When main holds the record's commit, that commit is the
-/// landed commit. A branch that made no commit of its own has no commit left to verify once its landing put the
-/// inherited commits on the base, so its delivery is that record alone. Otherwise each commit the branch adds past its
-/// creation point must reach the base's ref, by ancestry or as a patch-equivalent commit (a rebasing merge gives new
-/// shas), and the landed commit is the one that holds the branch's tip. A refusal names the fact that failed.
+/// landed commit, whatever the branch tip is: a landing that rebased the branch one or more times leaves a tip the run
+/// did not make, and the record still decides. Only when main does not hold the record's commit, or the session has no
+/// record, is the branch judged (see `branch_commit`), and a refusal then names the fact that failed.
 pub(crate) async fn landing_for_work(
   work_run: &RunRecord,
   session_dir: &Path,
@@ -61,28 +58,7 @@ pub(crate) async fn landing_for_work(
     )));
   };
   let repo = Path::new(repo_path);
-  let Some(tip) = git::git_rev_parse(repo, branch_name).await else {
-    return Ok(WorkLanding::refused(format!("branch {branch_name} does not resolve in {repo_path}")));
-  };
-  let creation = match git::git_branch_creation_point(repo, branch_name).await {
-    Ok(creation) => creation,
-    Err(error) => {
-      return Ok(WorkLanding::refused(format!(
-        "the creation point of work branch {branch_name} cannot be read: {error:#}"
-      )));
-    }
-  };
   let target = review_text::review_landing_target(base_branch);
-  let own = match work_branch::own_commits(repo, branch_name, &tip, &target).await {
-    Ok(own) => own,
-    Err(error) => {
-      return Ok(WorkLanding::refused(format!("counting the commits of work branch {branch_name} failed: {error:#}")));
-    }
-  };
-  if own.count == 0 && (own.reset || !work_branch::created_from_task_branch(repo, branch_name).await?) {
-    let reason = work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?;
-    return Ok(WorkLanding::refused(reason));
-  }
   let (settled, landing_ctx) = match land::read_landing_record(session_dir)? {
     Some(record) => {
       let ctx = TaskLanding::for_work(work_run, session_dir, session_cgroup).await?;
@@ -91,27 +67,14 @@ pub(crate) async fn landing_for_work(
     }
     None => (None, None),
   };
-  let recorded = settled.as_ref().filter(|standing| standing.on_main).map(|standing| standing.record.sha.clone());
-  let commit = match recorded {
-    Some(sha) => sha,
-    None if own.count == 0 => {
-      let fact = record_fact(settled.as_ref().map(|standing| &standing.record));
-      return Ok(WorkLanding::refused(format!(
-        "{fact}, and work branch {branch_name} adds no commit of its own, so only a landing that {target} holds can \
-         deliver it"
-      )));
-    }
-    None => match git::git_verify_branch_landed(repo, &target, branch_name, &tip, &creation).await {
-      Ok(landed_commit) => landed_commit,
-      Err(reason) => {
-        let fact = record_fact(settled.as_ref().map(|standing| &standing.record));
-        return Ok(WorkLanding::refused(format!(
-          "{fact}, and the branch tip {tip} does not verify on {target}: {reason}"
-        )));
-      }
+  let record = settled.as_ref().map(|standing| &standing.record);
+  let commit = match settled.as_ref().filter(|standing| standing.on_main) {
+    Some(standing) => standing.record.sha.clone(),
+    None => match branch_commit(repo_path, branch_name, worktree_path, &target, record).await? {
+      Ok(commit) => commit,
+      Err(refusal) => return Ok(WorkLanding::refused(refusal)),
     },
   };
-  let record = settled.as_ref().map(|standing| &standing.record);
   match land::delivery::check(&GitHub::default(), landing_ctx.as_ref(), repo, base_branch, record, &commit).await {
     Ok(Delivery::Clear { note }) => Ok(WorkLanding {
       delivered: Some((target, commit.clone(), repo_path.to_string())),
@@ -124,6 +87,57 @@ pub(crate) async fn landing_for_work(
       on_main: Some(commit),
       reason: format!("the landing gate check failed: {error:#}"),
     }),
+  }
+}
+
+/// The commit that the work branch delivers to `target`, or the refusal that names why it delivers none. Reached only
+/// when main does not hold the record's commit, or the session has no record, so the record's state, when there is one,
+/// is the fact named.
+///
+/// The branch must have made a commit of its own (see `work_branch::own_commits`). A branch that made none is refused:
+/// as making no commit when a reset dropped its commits or it was not started from a task branch, and otherwise as
+/// adding none of its own, which only a landing that the base holds can deliver. A branch that a reset or a rebase
+/// moved onto a base commit holds that commit's history, so counting its commits past the creation point would count
+/// the base's commits as its own. Otherwise each commit the branch adds past its creation point must reach the base's
+/// ref, by ancestry or as a patch-equivalent commit (a rebasing merge gives new shas), and the landed commit is the one
+/// that holds the branch's tip.
+async fn branch_commit(
+  repo_path: &str,
+  branch_name: &str,
+  worktree_path: &str,
+  target: &str,
+  record: Option<&LandingRecord>,
+) -> anyhow::Result<Result<String, String>> {
+  let repo = Path::new(repo_path);
+  let Some(tip) = git::git_rev_parse(repo, branch_name).await else {
+    return Ok(Err(format!("branch {branch_name} does not resolve in {repo_path}")));
+  };
+  let creation = match git::git_branch_creation_point(repo, branch_name).await {
+    Ok(creation) => creation,
+    Err(error) => {
+      return Ok(Err(format!("the creation point of work branch {branch_name} cannot be read: {error:#}")));
+    }
+  };
+  let own = match work_branch::own_commits(repo, branch_name, &tip, target).await {
+    Ok(own) => own,
+    Err(error) => return Ok(Err(format!("counting the commits of work branch {branch_name} failed: {error:#}"))),
+  };
+  if own.count == 0 {
+    if own.reset || !work_branch::created_from_task_branch(repo, branch_name).await? {
+      return Ok(Err(work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation).await?));
+    }
+    let fact = record_fact(record);
+    return Ok(Err(format!(
+      "{fact}, and work branch {branch_name} adds no commit of its own, so only a landing that {target} holds can \
+       deliver it"
+    )));
+  }
+  match git::git_verify_branch_landed(repo, target, branch_name, &tip, &creation).await {
+    Ok(landed_commit) => Ok(Ok(landed_commit)),
+    Err(reason) => {
+      let fact = record_fact(record);
+      Ok(Err(format!("{fact}, and the branch tip {tip} does not verify on {target}: {reason}")))
+    }
   }
 }
 

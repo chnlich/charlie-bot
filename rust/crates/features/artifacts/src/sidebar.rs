@@ -26,7 +26,8 @@ impl SidebarContribution for ArtifactsSidebar {
   }
 
   fn row_flags(&self, store: &Store, session_id: &str) -> Vec<(&'static str, bool)> {
-    let pending = pending_plan_approval(&store.session_dir(session_id).join(PLANS_FILE), session_id);
+    let pending =
+      pending_plan_approval(&store.session_dir(session_id).join(PLANS_FILE), session_id);
     vec![(sidebar_state::HAS_PENDING_PLAN_APPROVAL, pending)]
   }
 
@@ -48,7 +49,9 @@ fn pending_plan_approval(plans_path: &Path, session_id: &str) -> bool {
   for entry in &read.errors {
     tracing::warn!(session_id, error = %entry.error, "plan_registry_read_failed");
   }
-  read.plans.iter().any(|plan| plan.get("state").and_then(Value::as_str) == Some(PlanState::AwaitingApproval.as_str()))
+  read.plans.iter().any(|plan| {
+    plan.get("state").and_then(Value::as_str) == Some(PlanState::AwaitingApproval.as_str())
+  })
 }
 
 /// The copy of the parent's `plans.json` and every artifact it references into the child session.
@@ -64,13 +67,19 @@ pub(crate) fn copy_plans_to_child(parent_dir: &Path, child_dir: &Path) -> anyhow
   copy_plans_sync(&parent_plans_path, &parent_dir, &paths::realpath(child_dir))
 }
 
-fn copy_plans_sync(parent_plans_path: &Path, parent_dir: &Path, child_dir: &Path) -> anyhow::Result<()> {
+fn copy_plans_sync(
+  parent_plans_path: &Path,
+  parent_dir: &Path,
+  child_dir: &Path,
+) -> anyhow::Result<()> {
   let mut data = plans::load_registry(parent_plans_path).map_err(|text| anyhow::anyhow!(text))?;
   let references = plan_references(&data, parent_dir)?;
   // Every in-parent path is reserved before any outside-parent fallback is chosen, so a fallback can never alias an
   // artifact that a later version copies.
   let mut reserved: HashSet<String> = HashSet::from([PLANS_FILE.to_string()]);
-  reserved.extend(references.iter().filter_map(|reference| reference.relative.as_deref()).map(paths::display));
+  reserved.extend(
+    references.iter().filter_map(|reference| reference.relative.as_deref()).map(paths::display),
+  );
 
   for reference in &references {
     let (file, inside_parent) = match &reference.relative {
@@ -80,7 +89,9 @@ fn copy_plans_sync(parent_plans_path: &Path, parent_dir: &Path, child_dir: &Path
         let fallback_name = fallback.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut file = fallback.clone();
         let mut suffix_number = 1;
-        while reserved.contains(&paths::display(&file)) || plan_paths::exists(&child_dir.join(&file))? {
+        while reserved.contains(&paths::display(&file))
+          || plan_paths::exists(&child_dir.join(&file))?
+        {
           file = fallback.with_file_name(format!("{fallback_name}.outside-{suffix_number}"));
           suffix_number += 1;
         }
@@ -179,14 +190,16 @@ fn attribute_dict(value: &Value) -> anyhow::Result<&Map<String, Value>> {
 
 /// The `file` setter for the version a reference names.
 fn set_version_file(data: &mut Value, reference: &Reference, file: &str) {
-  data["plans"][reference.plan_index]["versions"][reference.version_index]["file"] = Value::String(file.to_string());
+  data["plans"][reference.plan_index]["versions"][reference.version_index]["file"] =
+    Value::String(file.to_string());
 }
 
 /// The copy of the content, the permission bits, and the access and modification times.
 fn copy2(source: &Path, destination: &Path) -> io::Result<()> {
   fs::copy(source, destination)?;
   let metadata = fs::metadata(source)?;
-  let times = FileTimes::new().set_accessed(metadata.accessed()?).set_modified(metadata.modified()?);
+  let times =
+    FileTimes::new().set_accessed(metadata.accessed()?).set_modified(metadata.modified()?);
   fs::OpenOptions::new().write(true).open(destination)?.set_times(times)
 }
 
@@ -215,12 +228,14 @@ mod tests {
 
     fn write_parent(&self, relative: &str, text: &str) {
       let path = self.parent.join(relative);
-      fs::create_dir_all(path.parent().expect("a parent file has a directory")).expect("the directory is created");
+      fs::create_dir_all(path.parent().expect("a parent file has a directory"))
+        .expect("the directory is created");
       fs::write(path, text).expect("the parent file is written");
     }
 
     fn child_registry(&self) -> Value {
-      let text = fs::read_to_string(self.child.join(PLANS_FILE)).expect("the child registry is written");
+      let text =
+        fs::read_to_string(self.child.join(PLANS_FILE)).expect("the child registry is written");
       serde_json::from_str(&text).expect("the child registry parses")
     }
   }
@@ -235,8 +250,11 @@ mod tests {
     let store = &features.store;
     let awaiting = store.session_dir("awaiting");
     fs::create_dir_all(&awaiting).expect("the session directory is created");
-    fs::write(awaiting.join(PLANS_FILE), json!({"plans": [{"id": 1, "versions": [version(1, "a.html")]}]}).to_string())
-      .expect("the registry is written");
+    fs::write(
+      awaiting.join(PLANS_FILE),
+      json!({"plans": [{"id": 1, "versions": [version(1, "a.html")]}]}).to_string(),
+    )
+    .expect("the registry is written");
     let approved = store.session_dir("approved");
     fs::create_dir_all(&approved).expect("the session directory is created");
     fs::write(
@@ -267,13 +285,15 @@ mod tests {
       "takeoff": null,
       "closed": null,
     }]});
-    fs::write(sessions.parent.join(PLANS_FILE), registry.to_string()).expect("the registry is written");
+    fs::write(sessions.parent.join(PLANS_FILE), registry.to_string())
+      .expect("the registry is written");
 
     copy_plans_to_child(&sessions.parent, &sessions.child).expect("the fork copies the registry");
 
     assert_eq!(sessions.child_registry(), registry);
     assert_eq!(
-      fs::read_to_string(sessions.child.join("artifacts/plan_01.html")).expect("the artifact is copied"),
+      fs::read_to_string(sessions.child.join("artifacts/plan_01.html"))
+        .expect("the artifact is copied"),
       "<html>v1</html>"
     );
     assert!(sessions.child.join("artifacts/plan_02.html").exists());
@@ -287,7 +307,8 @@ mod tests {
       "id": 1,
       "versions": [version(1, "artifacts/plan_01.html"), version(2, "artifacts/plan_02.html")],
     }]});
-    fs::write(sessions.parent.join(PLANS_FILE), registry.to_string()).expect("the registry is written");
+    fs::write(sessions.parent.join(PLANS_FILE), registry.to_string())
+      .expect("the registry is written");
 
     copy_plans_to_child(&sessions.parent, &sessions.child).expect("the fork copies the registry");
 
@@ -304,8 +325,9 @@ mod tests {
 
   #[test]
   fn a_fork_with_an_outside_parent_artifact_writes_the_registry_bytes() {
-    let provenance: Value = serde_json::from_str(include_str!("../tests/data/fork_fixture_source.json"))
-      .expect("fixture provenance is valid");
+    let provenance: Value =
+      serde_json::from_str(include_str!("../tests/data/fork_fixture_source.json"))
+        .expect("fixture provenance is valid");
     assert_eq!(provenance["source"], "rust/crates/features/artifacts/tests/plans_fork_fixture.py");
     assert_eq!(provenance["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
     assert_eq!(provenance["fixtures"], json!(["fork_parent_plans.json", "fork_child_plans.json"]));

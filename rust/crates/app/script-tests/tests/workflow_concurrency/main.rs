@@ -185,7 +185,16 @@ impl Eval<'_> {
             assert!(self.eat(&Token::Close), "always( takes no argument");
             return Val::Bool(true);
           }
-          assert_eq!(name, "format", "only always() and format() are evaluated");
+          if name == "cancelled" {
+            // GitHub's cancelled() holds while the run is being cancelled.
+            assert!(self.eat(&Token::Close), "cancelled( takes no argument");
+            return self
+              .context
+              .get("cancelled")
+              .cloned()
+              .unwrap_or_else(|| panic!("the cancelled state is not modelled"));
+          }
+          assert_eq!(name, "format", "only always(), cancelled() and format() are evaluated");
           let mut args = vec![self.or()];
           while self.eat(&Token::Comma) {
             args.push(self.or());
@@ -229,13 +238,15 @@ fn evaluate(source: &str, context: &Context) -> Val {
   value
 }
 
-/// One run as its context names it: the event, the action, the pull request number, and the run id.
+/// One run as its context names it: the event, the action, the pull request number, the run id, and whether GitHub
+/// is cancelling the run.
 #[derive(Clone, Copy)]
 struct Event {
   name: &'static str,
   action: Option<&'static str>,
   pull_request: Option<i64>,
   run_id: i64,
+  cancelled: bool,
 }
 
 impl Event {
@@ -248,15 +259,28 @@ impl Event {
       ("github.event.pull_request.number", number),
       ("github.run_id", Val::Text(self.run_id.to_string())),
       ("github.workflow", Val::Text(workflow.to_string())),
+      ("cancelled", Val::Bool(self.cancelled)),
     ])
   }
 
   fn pull_request(action: &'static str, number: i64, run_id: i64) -> Self {
-    Event { name: "pull_request", action: Some(action), pull_request: Some(number), run_id }
+    Event {
+      name: "pull_request",
+      action: Some(action),
+      pull_request: Some(number),
+      run_id,
+      cancelled: false,
+    }
   }
 
   fn plain(name: &'static str, run_id: i64) -> Self {
-    Event { name, action: None, pull_request: None, run_id }
+    Event { name, action: None, pull_request: None, run_id, cancelled: false }
+  }
+
+  /// The same run while GitHub cancels it.
+  fn cancelled_run(mut self) -> Self {
+    self.cancelled = true;
+    self
   }
 }
 
@@ -375,6 +399,32 @@ fn a_closed_pull_request_starts_no_job_and_every_other_event_starts_each_job() {
       assert!(runs(Event::plain("workflow_dispatch", 101)), "{path} job {key} skips a manual run");
     }
   }
+}
+
+/// The aggregate `rust-integration` job of the Integration workflow is the required check: it must not start while
+/// its run is cancelled — a merge or a newer head cancels the run — or its `Check the shards` step would read the
+/// cancelled shards and conclude the commit red. `!cancelled()` refuses that start; `always()` still runs it, and
+/// fails it, after a shard of a run that is not cancelled.
+#[test]
+fn the_aggregate_integration_job_does_not_start_on_a_cancelled_run() {
+  let (path, doc) = pull_request_workflows()
+    .into_iter()
+    .find(|(path, _)| path.ends_with("integration.yml"))
+    .expect("the Integration workflow");
+  let workflow = name_of(&path, &doc);
+  let condition = doc["jobs"]["rust-integration"]["if"]
+    .as_str()
+    .unwrap_or_else(|| panic!("{path} job rust-integration has no if condition"));
+  let head = Event::pull_request("synchronize", 42, 1);
+
+  assert!(
+    !evaluate(condition, &head.cancelled_run().context(&workflow)).truthy(),
+    "{path} job rust-integration starts on a cancelled run"
+  );
+  assert!(
+    evaluate(condition, &head.context(&workflow)).truthy(),
+    "{path} job rust-integration skips a head whose run is not cancelled"
+  );
 }
 
 /// The closed event triggers each pull request workflow, so a merge or a close cancels the head's runs at all.

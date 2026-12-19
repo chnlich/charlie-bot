@@ -414,14 +414,15 @@ pub fn synthetic_check_in_suite(name: &str, conclusion: &str, suite: i64) -> ser
   check
 }
 
-/// The JSON answer of the workflow-runs list of a commit: each run as its check suite id and its event.
-pub fn workflow_runs_json(runs: &[(i64, &str)]) -> String {
+/// The JSON answer of the workflow-runs list of a commit: each run as its check suite id, its event and its
+/// conclusion.
+pub fn workflow_runs_json(runs: &[(i64, &str, &str)]) -> String {
   let runs: Vec<serde_json::Value> = runs
     .iter()
     .enumerate()
-    .map(
-      |(index, (suite, event))| json!({"id": index + 1, "check_suite_id": suite, "event": event}),
-    )
+    .map(|(index, (suite, event, conclusion))| {
+      json!({"id": index + 1, "check_suite_id": suite, "event": event, "conclusion": conclusion})
+    })
     .collect();
   json!({"total_count": runs.len(), "workflow_runs": runs}).to_string()
 }

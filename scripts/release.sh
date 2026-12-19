@@ -25,7 +25,7 @@
 # artifact the download stage reads. Every required check that dev/required-checks.txt names at the commit must have a
 # passing run on it (success, skipped or neutral), and no run of a required check may have failed. The gate in
 # scripts/release/required-checks.sh waits for a check still running, and refuses a commit whose required check is red,
-# cancelled, timed out or has no run, naming the check and its URL. A pull request run that a newer head or the merge
+# cancelled, timed out or has no run, naming the check and its URL. A check run of a workflow run that GitHub
 # cancelled is superseded and not counted. A commit that the required list does not cover, or that no check run
 # reaches, is refused.
 #

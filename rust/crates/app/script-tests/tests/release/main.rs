@@ -434,8 +434,11 @@ fn test_a_superseded_pull_request_run_does_not_refuse_the_release() {
   checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 1));
   checks.push(synthetic_check_in_suite("rust-lint", "skipped", 3));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs =
-    workflow_runs_json(&[(1, "pull_request"), (2, "push"), (3, "pull_request")]);
+  behavior.workflow_runs = workflow_runs_json(&[
+    (1, "pull_request", "cancelled"),
+    (2, "push", "success"),
+    (3, "pull_request", "success"),
+  ]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -444,11 +447,36 @@ fn test_a_superseded_pull_request_run_does_not_refuse_the_release() {
   assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
 }
 
-/// A cancelled run of a push is not superseded: the release refuses it, and a skipped run of the closed event beside it
-/// does not change that.
+/// A cancelled check row of a pull request run that completed is still superseded: the release passes on the push
+/// run's green rows, and the cancelled row neither goes red nor counts as a pass.
 #[test]
 #[ignore = "integration"]
-fn test_a_cancelled_push_run_refuses_the_release_beside_a_skipped_closed_run() {
+fn test_a_cancelled_row_of_a_completed_pull_request_run_does_not_refuse_the_release() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  // Suite 1 is a pull request run that concluded failure while its rust-lint job was cancelled; suite 2 is the push
+  // run whose green rows carry the release.
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .map(|name| synthetic_check_in_suite(name, "success", 2))
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 1));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs =
+    workflow_runs_json(&[(1, "pull_request", "failure"), (2, "push", "success")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+/// A cancelled check row of a push run that completed is not superseded: the release refuses it, and a skipped run of
+/// the closed event beside it does not change that.
+#[test]
+#[ignore = "integration"]
+fn test_a_cancelled_row_of_a_completed_push_run_refuses_the_release_beside_a_skipped_closed_run() {
   let world = World::new();
   let mut behavior = world.gh_defaults();
   let mut checks: Vec<serde_json::Value> = required_check_names()
@@ -458,7 +486,8 @@ fn test_a_cancelled_push_run_refuses_the_release_beside_a_skipped_closed_run() {
   checks.push(synthetic_check_in_suite("rust-lint", "cancelled", 2));
   checks.push(synthetic_check_in_suite("rust-lint", "skipped", 3));
   behavior.check_runs = vec![check_runs_json(checks)];
-  behavior.workflow_runs = workflow_runs_json(&[(2, "push"), (3, "pull_request")]);
+  behavior.workflow_runs =
+    workflow_runs_json(&[(2, "push", "failure"), (3, "pull_request", "success")]);
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
@@ -468,6 +497,117 @@ fn test_a_cancelled_push_run_refuses_the_release_beside_a_skipped_closed_run() {
     "required check rust-lint concluded cancelled on {}: {}",
     world.on_main,
     check_url("rust-lint")
+  );
+  assert!(run.stderr.contains(&expected), "{}", run.describe());
+}
+
+/// The rows of a workflow run that concluded cancelled are superseded noise whatever each row concluded and whatever
+/// the run's event: a failure row of rust-integration inside the cancelled pull_request run is neither red nor a pass,
+/// so with no other evidence of the check the release refuses on the missing verdict, not the red one.
+#[test]
+#[ignore = "integration"]
+fn test_a_failure_row_of_a_cancelled_pull_request_run_leaves_the_check_missing() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  // Suite 1 is the pull request run the merge cancelled; suite 2 is the push run that carries every other check.
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .filter(|name| name.as_str() != "rust-integration")
+    .map(|name| synthetic_check_in_suite(name, "success", 2))
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs =
+    workflow_runs_json(&[(1, "pull_request", "cancelled"), (2, "push", "success")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  let expected = format!("required check rust-integration has no passing run on {}", world.on_main);
+  let page = format!("https://github.com/{SLUG}/commit/{}/checks", world.on_main);
+  assert!(run.stderr.contains(&expected), "{}", run.describe());
+  assert!(run.stderr.contains(&page), "{}", run.describe());
+  assert!(!run.stderr.contains("concluded failure"), "{}", run.describe());
+}
+
+/// The same noise rule holds on a push event: a failure row of rust-integration inside a cancelled push run is neither
+/// red nor a pass, so the release refuses on the missing verdict.
+#[test]
+#[ignore = "integration"]
+fn test_a_failure_row_of_a_cancelled_push_run_leaves_the_check_missing() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .filter(|name| name.as_str() != "rust-integration")
+    .map(|name| synthetic_check_in_suite(name, "success", 2))
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "cancelled"), (2, "push", "success")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  let expected = format!("required check rust-integration has no passing run on {}", world.on_main);
+  assert!(run.stderr.contains(&expected), "{}", run.describe());
+  assert!(!run.stderr.contains("concluded failure"), "{}", run.describe());
+}
+
+/// The cancelled-run rows beside a passing run of the same check in a completed run verdict green: the release
+/// passes.
+#[test]
+#[ignore = "integration"]
+fn test_a_passing_run_beside_a_cancelled_runs_failure_passes_the_gate() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .map(|name| synthetic_check_in_suite(name, "success", 2))
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs =
+    workflow_runs_json(&[(1, "pull_request", "cancelled"), (2, "push", "success")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+/// A failure row inside a workflow run that completed keeps today's treatment: the release refuses it and names the
+/// run's URL.
+#[test]
+#[ignore = "integration"]
+fn test_a_failure_row_of_a_completed_run_refuses_the_release_and_names_its_url() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let mut checks: Vec<serde_json::Value> = required_check_names()
+    .iter()
+    .map(|name| {
+      if name == "rust-integration" {
+        synthetic_check_in_suite(name, "failure", 1)
+      } else {
+        synthetic_check_in_suite(name, "success", 2)
+      }
+    })
+    .collect();
+  checks.push(synthetic_check_in_suite("rust-integration", "success", 2));
+  behavior.check_runs = vec![check_runs_json(checks)];
+  behavior.workflow_runs = workflow_runs_json(&[(1, "push", "failure"), (2, "push", "success")]);
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  let expected = format!(
+    "required check rust-integration concluded failure on {}: {}",
+    world.on_main,
+    check_url("rust-integration")
   );
   assert!(run.stderr.contains(&expected), "{}", run.describe());
 }

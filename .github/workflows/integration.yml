@@ -152,10 +152,12 @@ jobs:
 
   # The required check. It merges the shard reports into the rust-integration-junit artifact that the land path reads,
   # then fails unless every shard succeeded. A shard that failed or was cancelled still gets its report merged, so the
-  # land path can name the failing tests.
+  # land path can name the failing tests. `!cancelled()` keeps the job from starting while its run is cancelled — a
+  # merge or a newer head cancels the run — where its `Check the shards` step would read the cancelled shards and
+  # conclude the commit red. A shard cancelled while the run is not cancelled still fails the job.
   rust-integration:
     needs: rust-integration-shard
-    if: always() && github.event.action != 'closed'
+    if: always() && github.event.action != 'closed' && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

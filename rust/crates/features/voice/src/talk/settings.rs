@@ -15,6 +15,12 @@ pub fn talk_configured(cfg: &CharlieBotConfig) -> bool {
   cfg.section::<VoiceSettings>(VOICE_SECTION_KEY).talk.is_some()
 }
 
+/// The template global that shows the chat page's Talk link: the same gate as the talk home card, so the two cannot drift.
+pub(crate) fn talk_enabled_global(features: &FeatureContext) -> Result<Value, String> {
+  let cfg = features.config.get().map_err(|error| error.to_string())?;
+  Ok(Value::from(talk_configured(&cfg)))
+}
+
 /// The template global that carries the talk page's words to its document: the parts of the set that `voice.languages`
 /// picks which the page uses. The model's rules stay on the server.
 pub(crate) fn talk_table_global(features: &FeatureContext) -> Result<Value, String> {

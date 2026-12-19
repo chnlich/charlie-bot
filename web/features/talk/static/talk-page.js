@@ -1,8 +1,11 @@
 // The talk page: binds the controller to the screen, the microphone, the speaker, the browser's storage and the page's
-// visibility. The start screen holds the chief picker, the parked-car notice and the start button. A page opened from
-// the home card (`?from=home`) with the microphone already allowed and the parked test confirmed starts by itself.
+// visibility. The start screen holds the chief picker, the parked-car notice and the start button. A page opened by a
+// tap on the home card (`?from=home`) or on the sidebar's Talk link (`?from=sidebar`) with the microphone already
+// allowed and the parked test confirmed starts by itself.
 const TALK_CHIEF_KEY = 'charliebot-talk-chief';
 const TALK_PARKED_KEY = 'charliebot-talk-parked-confirmed';
+// The `from` values that mark a tap: the page starts by itself when one of them opened it.
+const TALK_TAP_SOURCES = ['home', 'sidebar'];
 // The browser storage name of the access key, as config.js names it. The talk page does not load config.js.
 const TALK_ACCESS_KEY_NAME = 'charliebot_access_key';
 // The page's timer checks the poll and the reading start at this interval, so
@@ -194,7 +197,8 @@ const TALK_TICK_MS = 250;
     reportError(error);
     showNotice(talkFormat(text.notice.listFailed, {reason: error.message}));
   });
-  if (new URLSearchParams(location.search).get('from') === 'home' && localStorage.getItem(TALK_PARKED_KEY) === '1') {
+  const tapSource = new URLSearchParams(location.search).get('from');
+  if (TALK_TAP_SOURCES.includes(tapSource) && localStorage.getItem(TALK_PARKED_KEY) === '1') {
     choicesLoaded
       .then(() => navigator.permissions.query({name: 'microphone'}))
       .then((status) => (status.state === 'granted' ? start() : null))

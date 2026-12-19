@@ -35,14 +35,25 @@ body.chat-page #tab-buttons .tab-btn.bg-blue-600\/20 {
   background: #334155; color: #93c5fd; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
-/* Sidebar: Search and New sit at the top (index.html orders them); the Workspace, Threads, Later and Archive pills form
-   one segmented control. The active pill takes the selected fill and the blue label. */
+/* Sidebar: Search and New sit at the top (index.html orders them); the tab row follows, its Talk link (when the voice
+   feature offers it) leading the Workspace, Threads, Later and Archive pills. The pills form one segmented control. The
+   active pill takes the selected fill and the blue label. */
 body.chat-page #sidebar-search::placeholder { color: #94a3b8; }
 
+body.chat-page .sidebar-tab-row {
+  display: flex; align-items: center; gap: 6px; margin: 0.5rem 0.75rem 0.25rem;
+}
 body.chat-page #sidebar-filter-pills {
-  gap: 2px; margin: 0.5rem 0.75rem 0.25rem; padding: 2px; border: 1px solid #334155; border-radius: 0.5rem;
+  flex: 1 1 auto; min-width: 0;
+  gap: 2px; padding: 2px; border: 1px solid #334155; border-radius: 0.5rem;
   background: #1e293b;
 }
+body.chat-page .sidebar-talk {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.3125rem; white-space: nowrap;
+  padding: 0.25rem 0.5rem; font-size: 0.8125rem; line-height: 1.25rem; border-radius: 0.5rem;
+  border: 1px solid #334155; background: #1e293b; color: #93c5fd;
+}
+body.chat-page .sidebar-talk:hover { background: #334155; color: #bfdbfe; }
 body.chat-page #sidebar-filter-pills .filter-pill {
   flex: 1 1 auto; justify-content: center; padding: 0.25rem 0.375rem; font-size: 0.8125rem;
   line-height: 1.25rem; border-radius: 6px; white-space: nowrap; color: #94a3b8;

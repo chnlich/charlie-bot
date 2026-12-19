@@ -22,6 +22,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.config_section(config::section())?;
   registry.startup_check("voice_talk", talk::check_talk_credential)?;
   registry.template_global("talk_table", talk::talk_table_global)?;
+  registry.template_global_stable("talk_enabled", talk::talk_enabled_global)?;
   registry.home_card_gated(
     HomeCard {
       name: "Talk to the chief",
@@ -63,6 +64,42 @@ mod tests {
     {
       assert!(registry.services_in(phase).iter().all(|service| service.name() != "speech"));
     }
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn the_sidebar_talk_link_renders_only_when_the_talk_block_is_configured() {
+    use std::path::Path;
+
+    use axum::http::Request;
+    use charliebot_services::child_env::Env;
+    use charliebot_services::test_home;
+    use serde_json::json;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let render = |config: &str| {
+      let home = tempfile::tempdir().expect("a temporary home");
+      std::fs::write(home.path().join("config.yaml"), config).expect("write the config");
+      let mut hooks = RuntimeHooks::new();
+      hooks.install_package("features.voice", register).expect("register voice");
+      let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
+      let (request, ()) = Request::new(()).into_parts();
+      features
+        .services
+        .templating
+        .render_page_html(&features, "voice/page_sidebar_tabs.html", &json!({}), &request, &[])
+        .expect("the sidebar part renders")
+    };
+
+    let configured = render(
+      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n",
+    );
+    assert!(configured.contains("href=\"/talk?from=sidebar\""), "{configured}");
+    let plain = render("");
+    assert!(
+      !plain.contains("sidebar-talk"),
+      "a host without the talk block shows no link: {plain:?}"
+    );
   }
 
   #[test]

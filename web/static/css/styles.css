@@ -266,6 +266,19 @@ body.resizing { cursor: col-resize; user-select: none; }
 #new-session-btn { flex: 0 0 auto; }
 #new-session-btn:only-child { flex: 1 1 auto; }
 #new-session-backend { max-width: none !important; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The sidebar tab row is a container too. With the Talk word the row needs 334 px beside the view pills, so below
+   334 px the Talk link shows its icon alone. Where the Talk link leads the row, the pills take 3 px side padding below
+   304 px, which lets the icon sit beside them at the sidebar's 310 px minimum; a row without the link keeps the pills'
+   6 px padding at every width. The Talk link's accessible name stays "Talk" (index.html's sidebar_tabs part). */
+.sidebar-tab-row { container-type: inline-size; }
+@container (max-width: 333.99px) {
+  .sidebar-talk-word { display: none; }
+}
+@container (max-width: 303.99px) {
+  body.chat-page #sidebar-tab-row:has(#sidebar-talk) #sidebar-filter-pills .filter-pill {
+    padding-left: 0.1875rem; padding-right: 0.1875rem;
+  }
+}
 /* The session search's clear control (index.html): the field's 14 px × in a 24 px box at its right
    end, the pointer floor the sidebar's other controls hold. The glyph is the control's only mark, so
    it takes slate-400, which draws 5.71:1 on the field's slate-800 and stays the tone the field's

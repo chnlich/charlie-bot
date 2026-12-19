@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2154,SC2034
 # Run one improve round on the remote host.
 #
 #   remote-runner.sh <launch id> <direction> <CLI commit> <member kind> <member version> <review kind> <review version>
@@ -196,7 +197,7 @@ if [[ $mode == run || $mode == in_scope ]]; then
   [[ $direction =~ ^[a-z][a-z0-9_]*$ ]] || fail 1 "not an improve direction: $direction"
 fi
 
-readonly SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd); readonly SCRIPT_DIR
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly LAUNCH_DIR="$HOME_DIR/improve/launch/$launch_id"
@@ -233,8 +234,8 @@ case $mode in
   *)
     [[ -r $SCRIPT_DIR/side-env.sh ]] || fail 1 "the side environment module is missing: $SCRIPT_DIR/side-env.sh"
     source "$SCRIPT_DIR/side-env.sh" || fail 1 "cannot read the side environment module: $SCRIPT_DIR/side-env.sh"
-    readonly ROUND_HOME=$(side_env_round_home "$HOME_DIR")
-    readonly RUNNER_ROOT=$(side_env_runner_root "$HOME_DIR")
+    ROUND_HOME=$(side_env_round_home "$HOME_DIR"); readonly ROUND_HOME
+    RUNNER_ROOT=$(side_env_runner_root "$HOME_DIR"); readonly RUNNER_ROOT
     ;;
 esac
 # The login records of this launch: the member's record and the review's record that `--prepare` wrote, each `NAME=value`
@@ -283,7 +284,7 @@ read_launch_env() {
 # Each record is selected by its name, and the records arrive on standard input so no key or token reaches a command
 # line. Neither record joins the round environment.
 prepare_credentials() {
-  local record name member_record= review_record=
+  local record name member_record='' review_record=''
   umask 077
   : >"$MEMBER_CREDENTIAL"
   while IFS= read -r -d '' record; do
@@ -870,7 +871,7 @@ export_round_credentials() {
   if member_key=$(member_record_value ANTHROPIC_AUTH_TOKEN); then
     export ANTHROPIC_AUTH_TOKEN=$member_key
   else
-    export CLAUDE_CODE_OAUTH_TOKEN=$(member_record_value CLAUDE_CODE_OAUTH_TOKEN)
+    CLAUDE_CODE_OAUTH_TOKEN=$(member_record_value CLAUDE_CODE_OAUTH_TOKEN); export CLAUDE_CODE_OAUTH_TOKEN
   fi
 }
 
@@ -1222,19 +1223,21 @@ keep_round_fact() {
 }
 
 # keep_round_facts: copy the round's facts into the round's evidence directory, which outlives the launch directory. A
-# merge outside the round reads these copies: the in-flight list, the event log at the round's end, the kit revision, the
-# repository (the GitHub repository the merge's gh calls act on), the review's launch record (review/option.json), the
-# cleanup record and the launch's step stamps (launch-steps.log). The live sessions record is kept when the launch sent
-# one; a launch whose read failed sends none.
+# merge outside the round reads these copies: the in-flight list, the event log at the round's end, the kit revision,
+# the repository (the GitHub repository the merge's gh calls act on), the review's launch record (review/option.json),
+# the cleanup record and the live sessions record. The live sessions record is kept when the launch sent one; a launch
+# whose read failed sends none. launch-steps.log, the launch's step stamps, is kept last: the evidence copy settles a
+# round once that file is in the evidence directory (evidence_round_closed in evidence-copy.sh), so every other fact
+# must already be there when it appears.
 keep_round_facts() {
   local fact
-  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt review/option.json \
-    launch-steps.log; do
+  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt review/option.json; do
     keep_round_fact "$fact" || return 1
   done
   if [[ -e $LAUNCH_DIR/live-sessions.tsv ]]; then
     keep_round_fact live-sessions.tsv || return 1
   fi
+  keep_round_fact launch-steps.log || return 1
 }
 
 # release_launch_dir: remove the launch directory once its facts are kept. A launch that started keeps the directory

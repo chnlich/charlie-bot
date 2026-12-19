@@ -33,6 +33,7 @@ for name in round_evidence_dir keep_round_fact keep_round_facts release_launch_d
   printf '%s\n' "$body" >>"$FUNCTIONS"
 done
 # The runner's globals that these functions read.
+# shellcheck disable=SC2034
 STDERR_PREFIX='improve runner:'
 HOME_DIR=$TMP_ROOT/home
 ROUND_ROOT=$HOME_DIR/improve/code_style
@@ -114,5 +115,24 @@ set -e
 [[ $MERGE_STATUS -eq 2 ]] || fail "case 2: pr-merge exited $MERGE_STATUS, not 2"
 grep -qF -- "$EVIDENCE/kit-revision" "$MERGE_ERR" || fail "case 2: the merge refusal does not name $EVIDENCE/kit-revision"
 [[ ! -e $GH_LOG ]] || fail "case 2: pr-merge called gh after the refusal"
+
+# Case 3: the launch sent a live sessions record, and keep_round_facts keeps it before launch-steps.log, which goes
+# last. The evidence copy settles a round once launch-steps.log is in the evidence directory, so every other fact must
+# be in place before that file appears. The real copy runs; each fact is logged once its copy succeeds, so the log holds
+# the order in which the facts reached the evidence directory.
+make_launch
+eval "real_$(declare -f keep_round_fact)"
+KEPT_ORDER=$TMP_ROOT/case3.order
+: >"$KEPT_ORDER"
+keep_round_fact() {
+  real_keep_round_fact "$1" || return 1
+  printf '%s\n' "$1" >>"$KEPT_ORDER"
+}
+keep_round_facts || fail "case 3: keep_round_facts failed"
+EXPECTED_ORDER=$TMP_ROOT/case3.expected
+printf '%s\n' inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt review/option.json \
+  live-sessions.tsv launch-steps.log >"$EXPECTED_ORDER"
+cmp -s -- "$EXPECTED_ORDER" "$KEPT_ORDER" \
+  || fail "case 3: the facts were kept in another order: $(tr '\n' ' ' <"$KEPT_ORDER")"
 
 printf 'round-facts test: all cases pass\n'

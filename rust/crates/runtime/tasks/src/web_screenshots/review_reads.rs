@@ -14,7 +14,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
   IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
 };
-use charliebot_core::home::{CODEX_HOME_DIR_NAME, CODEX_SESSIONS_DIR_NAME, process_home_dir};
+use charliebot_core::home::{CODEX_HOME_ENV, CODEX_SESSIONS_DIR_NAME, codex_home_dir, process_home_dir};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::ReviewImageReads;
@@ -101,10 +101,10 @@ fn read_paths_in(format: ReviewImageReads, record: &Path, codex_home: &Path) -> 
 
 /// The Codex home: `CODEX_HOME` when it is set, else `~/.codex`, as the Codex child process resolves it.
 fn codex_home() -> anyhow::Result<PathBuf> {
-  match std::env::var_os("CODEX_HOME") {
-    Some(home) => Ok(PathBuf::from(home)),
-    None => Ok(process_home_dir().join(CODEX_HOME_DIR_NAME)),
-  }
+  let codex_home = std::env::var_os(CODEX_HOME_ENV).map(PathBuf::from);
+  let home = process_home_dir();
+  codex_home_dir(codex_home.as_deref(), Some(home.as_path()))
+    .context("neither CODEX_HOME nor a home directory names the Codex home")
 }
 
 /// The `Read` calls of a raw event stream whose result was not an error. A call with no result, or with an error result,

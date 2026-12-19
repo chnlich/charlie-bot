@@ -3259,12 +3259,17 @@ fn amend_head_workflow(work: &Path, file: &str, workflow: &str, required: &str) 
 }
 
 /// Adds the Integration jobs to a task's head on both landing events, in their own workflow, and in the required list
-/// the head carries. `gated_repo`'s CI declares neither.
+/// the head carries. `gated_repo`'s CI declares neither. The workflow declares the jobs the real one does: the shard
+/// and split jobs the required aggregates `need`, so the gate's dependency recovery sees the same closure, and
+/// `nightly-report`, a job no required check needs.
 fn add_integration_job(work: &Path) {
   amend_head_workflow(
     work,
     "integration.yml",
-    "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  rust-integration: {}\n  node-integration: {}\n",
+    "on:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  \
+     rust-integration-shard: {}\n  rust-integration:\n    needs: rust-integration-shard\n  \
+     node-integration-selected: {}\n  node-integration-support: {}\n  node-integration:\n    \
+     needs: [node-integration-selected, node-integration-support]\n  nightly-report: {}\n",
     "rust-test\nLint\nrust-integration\nnode-integration\n",
   );
 }
@@ -3313,6 +3318,14 @@ fn integration_runs(set: &[ObservedRun]) -> Vec<ObservedRun> {
       runs.push(run);
     }
   }
+  runs
+}
+
+/// `integration_runs` with `extra` runs appended: the dependency jobs' runs that the aggregates' `needs` makes the
+/// gate watch. `set` replaces required checks' runs as `integration_runs` does.
+fn integration_with(set: &[ObservedRun], extra: &[ObservedRun]) -> Vec<ObservedRun> {
+  let mut runs = integration_runs(set);
+  runs.extend(extra.iter().cloned());
   runs
 }
 

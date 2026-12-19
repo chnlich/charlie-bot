@@ -1,6 +1,9 @@
-//! The rerun that a head's gate makes of a required job GitHub cancelled from outside, on the synthetic repository. A
+//! The rerun that a head's gate makes of a job GitHub cancelled from outside, on the synthetic repository. A
 //! cancelled job is rerun once when no failure of the head counts; a rerun cancelled again ends the head unsettled; a
 //! counting failure ends the head with no rerun; and a rerun GitHub has not listed holds the head only to the bound.
+//! A cancelled job that a required check `needs` — a shard or a split job — is rerun for its aggregate the same way:
+//! GitHub reruns the aggregate's job with it, so the aggregate's cancelled or failed result is provisional until the
+//! dependency's replacement run concludes.
 
 use super::*;
 
@@ -8,6 +11,22 @@ use super::*;
 const SESSION_RERUN_LANDS: &str = "00000000-0000-4000-8000-000000000067";
 /// The session of the gate whose cancelled integration job sits beside a counting failure.
 const SESSION_RERUN_COUNTED: &str = "00000000-0000-4000-8000-000000000068";
+/// The session of the landing whose cancelled split job is rerun and lands on the green replacement.
+const SESSION_DEP_RERUN_LANDS: &str = "00000000-0000-4000-8000-000000000080";
+/// The session of the gate whose cancelled matrix shard is rerun for `rust-integration`.
+const SESSION_DEP_RERUN_SHARD: &str = "00000000-0000-4000-8000-000000000081";
+/// The session of the gate whose cancelled split job sits beside its aggregate's failure.
+const SESSION_DEP_RERUN_FAILED_AGGREGATE: &str = "00000000-0000-4000-8000-000000000082";
+/// The session of the gate whose whole cancelled workflow run starts no recovery.
+const SESSION_DEP_RUN_CANCELLED: &str = "00000000-0000-4000-8000-000000000083";
+/// The session of the gate whose cancelled-again dependency rerun ends the head unsettled.
+const SESSION_DEP_RERUN_AGAIN: &str = "00000000-0000-4000-8000-000000000084";
+/// The session of the gate whose failed aggregate beside a verdict-less dependency is provisional, not a refusal.
+const SESSION_DEP_PROVISIONAL_FAILURE: &str = "00000000-0000-4000-8000-000000000085";
+/// The session of the gate whose failed dependency keeps the failure judgment and is not rerun.
+const SESSION_DEP_FAILED: &str = "00000000-0000-4000-8000-000000000086";
+/// The session of the landing whose cancelled job outside every dependency closure changes nothing.
+const SESSION_DEP_OUTSIDE: &str = "00000000-0000-4000-8000-000000000087";
 
 /// A cancelled integration job is rerun once, and the landing lands on the green rerun: the cancelled run holds no verdict,
 /// so the gate reruns it, and the run that GitHub lists after the rerun is what the landing judges.
@@ -111,4 +130,254 @@ async fn a_rerun_github_has_not_listed_holds_the_head_only_to_the_bound() {
     "the result names the rerun: {named}"
   );
   assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["rust-test"], "the job is rerun once");
+}
+
+/// A cancelled split job is rerun once for its aggregate: the aggregate's cancelled result is provisional while the
+/// dependency's rerun runs, and the head lands on the green replacement runs GitHub lists.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancelled_split_job_is_rerun_once_and_the_head_lands_on_the_green_replacement() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_RERUN_LANDS).await;
+  let ctx =
+    TaskLanding::load(&home, SESSION_DEP_RERUN_LANDS, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  // The dependency and its aggregate are cancelled while the workflow run itself goes on. The first read reruns the
+  // dependency; the next shows its rerun and the aggregate's replacement still running; the last shows both green.
+  let dep_cancelled = synthetic_run("node-integration-support", "pull_request", Some("cancelled"));
+  let agg_cancelled = synthetic_run("node-integration", "pull_request", Some("cancelled"));
+  let first = integration_with(&[agg_cancelled], std::slice::from_ref(&dep_cancelled));
+  let running = integration_with(
+    &[ObservedRun { id: 2, ..synthetic_run("node-integration", "pull_request", None) }],
+    &[dep_cancelled.clone(), ObservedRun { id: 2, ..synthetic_run("node-integration-support", "pull_request", None) }],
+  );
+  let green = integration_with(
+    &[ObservedRun { id: 2, ..synthetic_run("node-integration", "pull_request", Some("success")) }],
+    &[
+      dep_cancelled,
+      ObservedRun { id: 2, ..synthetic_run("node-integration-support", "pull_request", Some("success")) },
+    ],
+  );
+  remote.script(&sha, vec![first, running, green]);
+
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+
+  assert_eq!(record.state, STATE_LANDED, "the replacement runs pass, so the head lands");
+  assert_eq!(
+    *remote.reruns.lock().expect("the reruns lock"),
+    ["node-integration-support"],
+    "the dependency is rerun once, not the aggregate"
+  );
+  assert_eq!(main_tip(&outside).await, sha, "the head reached main");
+}
+
+/// A cancelled matrix shard is rerun by its expanded name for `rust-integration`: the gate waits for the replacement
+/// runs and clears the head on them.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancelled_matrix_shard_is_rerun_by_name_and_the_gate_clears_on_the_replacement() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_RERUN_SHARD).await;
+  let ctx =
+    TaskLanding::load(&home, SESSION_DEP_RERUN_SHARD, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let shard = "rust-integration-shard (2)";
+  let dep_cancelled = synthetic_run(shard, "pull_request", Some("cancelled"));
+  let agg_cancelled = synthetic_run("rust-integration", "pull_request", Some("cancelled"));
+  let first = integration_with(&[agg_cancelled], std::slice::from_ref(&dep_cancelled));
+  let green = integration_with(
+    &[ObservedRun { id: 2, ..synthetic_run("rust-integration", "pull_request", Some("success")) }],
+    &[dep_cancelled, ObservedRun { id: 2, ..synthetic_run(shard, "pull_request", Some("success")) }],
+  );
+  remote.script(&sha, vec![first, green]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the replacement runs clear the head");
+  assert_eq!(*remote.reruns.lock().expect("the reruns lock"), [shard], "the matrix shard is rerun once by name");
+}
+
+/// The aggregate's failure beside a cancelled dependency is provisional: the gate reruns the dependency and clears
+/// the head on the green replacement, never judging the pre-rerun failure.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_aggregate_beside_a_cancelled_dependency_is_provisional() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_RERUN_FAILED_AGGREGATE).await;
+  let ctx = TaskLanding::load(&home, SESSION_DEP_RERUN_FAILED_AGGREGATE, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let dep_cancelled = synthetic_run("node-integration-selected", "pull_request", Some("cancelled"));
+  let agg_failed = synthetic_run("node-integration", "pull_request", Some("failure"));
+  let first = integration_with(&[agg_failed], std::slice::from_ref(&dep_cancelled));
+  let green = integration_with(
+    &[ObservedRun { id: 2, ..synthetic_run("node-integration", "pull_request", Some("success")) }],
+    &[
+      dep_cancelled,
+      ObservedRun { id: 2, ..synthetic_run("node-integration-selected", "pull_request", Some("success")) },
+    ],
+  );
+  remote.script(&sha, vec![first, green]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the pre-rerun failure is never judged");
+  assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["node-integration-selected"]);
+}
+
+/// A workflow run GitHub cancelled as a whole starts no recovery: the gate reruns nothing and ends unsettled naming
+/// the jobs that hold no verdict.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_workflow_run_cancelled_as_a_whole_reruns_no_dependency() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_RUN_CANCELLED).await;
+  let ctx =
+    TaskLanding::load(&home, SESSION_DEP_RUN_CANCELLED, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let dep = ObservedRun {
+    run_conclusion: Some("cancelled".to_string()),
+    ..synthetic_run("node-integration-support", "pull_request", Some("cancelled"))
+  };
+  let agg = ObservedRun {
+    run_conclusion: Some("cancelled".to_string()),
+    ..synthetic_run("node-integration", "pull_request", Some("cancelled"))
+  };
+  remote.script(&sha, vec![integration_with(&[agg], &[dep])]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+    panic!("a whole-run cancellation holds no verdict");
+  };
+  assert!(named.contains("ended with no verdict"), "the result names the verdict-less jobs: {named}");
+  assert!(named.contains("node-integration-support"), "the dependency is named: {named}");
+  assert!(remote.reruns.lock().expect("the reruns lock").is_empty(), "no job of a cancelled run is rerun");
+}
+
+/// A dependency whose rerun is cancelled again is not rerun a second time: the head ends unsettled with no verdict,
+/// as the required-job rule does.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dependency_rerun_cancelled_again_ends_the_head_unsettled_without_a_second_rerun() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_RERUN_AGAIN).await;
+  let ctx =
+    TaskLanding::load(&home, SESSION_DEP_RERUN_AGAIN, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let dep_first = synthetic_run("node-integration-support", "pull_request", Some("cancelled"));
+  let agg_first = synthetic_run("node-integration", "pull_request", Some("cancelled"));
+  let first = integration_with(std::slice::from_ref(&agg_first), std::slice::from_ref(&dep_first));
+  // The rerun is cancelled too: each job's newest run is its second cancelled run, marked as a rerun, and the
+  // aggregate's cancelled result is provisional beside the dependency's verdict-less one.
+  let dep_again = ObservedRun { id: 2, ..synthetic_run("node-integration-support", "pull_request", Some("cancelled")) };
+  let agg_again = ObservedRun { id: 2, ..synthetic_run("node-integration", "pull_request", Some("cancelled")) };
+  let again = integration_with(&[agg_again], &[dep_first, dep_again, agg_first]);
+  remote.script(&sha, vec![first, again]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+    panic!("a dependency cancelled again holds no verdict");
+  };
+  assert!(
+    named.contains("node-integration-support (pull_request) cancelled after its rerun"),
+    "the result names the dependency's rerun: {named}"
+  );
+  assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["node-integration-support"], "rerun once, never twice");
+}
+
+/// A failed aggregate beside a dependency whose rerun was cancelled again is provisional, not a refusal: the
+/// dependency's verdict-less run makes the aggregate's result wait, so the head ends unsettled rather than refused.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_aggregate_beside_a_verdictless_dependency_is_provisional_not_a_refusal() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_PROVISIONAL_FAILURE).await;
+  let ctx = TaskLanding::load(&home, SESSION_DEP_PROVISIONAL_FAILURE, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let dep_first = synthetic_run("rust-integration-shard (1)", "pull_request", Some("cancelled"));
+  let agg_first = synthetic_run("rust-integration", "pull_request", Some("cancelled"));
+  let first = integration_with(std::slice::from_ref(&agg_first), std::slice::from_ref(&dep_first));
+  let dep_again =
+    ObservedRun { id: 2, ..synthetic_run("rust-integration-shard (1)", "pull_request", Some("cancelled")) };
+  let agg_failed = ObservedRun { id: 2, ..synthetic_run("rust-integration", "pull_request", Some("failure")) };
+  let again = integration_with(&[agg_failed], &[dep_first, dep_again, agg_first]);
+  remote.script(&sha, vec![first, again]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+    panic!(
+      "a verdict-less dependency makes the aggregate's failure provisional, so the head is unsettled, not refused"
+    );
+  };
+  assert!(named.contains("rust-integration-shard (1)"), "the dependency is named: {named}");
+  assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["rust-integration-shard (1)"]);
+}
+
+/// A dependency that failed keeps the failure judgment: it is not a cancellation, so nothing is rerun and the
+/// aggregate's failure refuses the head as before.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_dependency_is_not_rerun_and_its_aggregate_failure_refuses_the_head() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_FAILED).await;
+  let ctx = TaskLanding::load(&home, SESSION_DEP_FAILED, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let dep_failed = synthetic_run("node-integration-support", "pull_request", Some("failure"));
+  let agg_failed = synthetic_run("node-integration", "pull_request", Some("failure"));
+  remote.fails(&sha, &agg_failed, &["node suite fails"]);
+  remote.script(&sha, vec![integration_with(&[agg_failed], &[dep_failed])]);
+  let since = now_rfc3339();
+  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+
+  let gate = head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
+
+  let head_gate::HeadGate::Refused { new, .. } = gate else {
+    panic!("a failed dependency's aggregate failure is judged, not rerun");
+  };
+  let names: Vec<(String, Option<String>)> = new.into_iter().map(|failure| (failure.check, failure.test)).collect();
+  assert_eq!(names, [named("node-integration", Some("node suite fails"))]);
+  assert!(remote.reruns.lock().expect("the reruns lock").is_empty(), "a failed dependency is not rerun");
+}
+
+/// A cancelled job outside every required check's dependency closure is invisible to the recovery: the head lands on
+/// the green checks and nothing is rerun.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancelled_job_outside_the_dependency_closure_is_not_rerun() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, sha) = integration_task(root.path(), SESSION_DEP_OUTSIDE).await;
+  let ctx = TaskLanding::load(&home, SESSION_DEP_OUTSIDE, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let remote = QueueRemote::new(&outside);
+  let outside_closure = synthetic_run("nightly-report", "pull_request", Some("cancelled"));
+  remote.script(&sha, vec![integration_with(&[], &[outside_closure])]);
+
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+
+  assert_eq!(record.state, STATE_LANDED, "a job no required check needs does not hold the head");
+  assert!(remote.reruns.lock().expect("the reruns lock").is_empty(), "nothing outside the closure is rerun");
+  assert_eq!(main_tip(&outside).await, sha, "the head reached main");
 }

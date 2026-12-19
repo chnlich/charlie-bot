@@ -94,12 +94,12 @@ jobs:
       # workflow runs. The glob is the single source, so a suite file that lands runs here without a registration
       # edit. The dev/ unit suites run in the same process set, so their tests report their times too. A dev/improve
       # suite is listed here only when each of its cases stays under the 0.15 s unit gate; the others run in the
-      # node-integration job of integration.yml. The JUnit report feeds the unit-test time check; the spec output
+      # node-integration split jobs of integration.yml. The JUnit report feeds the unit-test time check; the spec output
       # is the log.
       # The bound turns a hung runner into a step failure instead of a CI hang.
       # Every dev/improve/page-load test file runs here except repeat-visit, which needs IMPROVE_SIDE_OUTPUT and runs
-      # in no workflow, and five that integration.yml's node-integration job runs (page-load, perf-side, cache-listing,
-      # preload-pair, setup-check). page-load and preload-pair hold tests over 0.15 s alone.
+      # in no workflow, and five that integration.yml's node-integration-support job runs (page-load, perf-side,
+      # cache-listing, preload-pair, setup-check). page-load and preload-pair hold tests over 0.15 s alone.
       - name: Test
         working-directory: web
         env:

@@ -11,7 +11,11 @@
 //! (`replaced::settle`). A check that does not start or does not end within its bound ends the wait with a result that
 //! names it. A newest run that GitHub cancelled from outside is judged with the rest of the head first: a head that is
 //! still clear then has that job rerun once (`job_rerun`) and waits for the rerun; a job that is cancelled again, or a
-//! run that is skipped, holds no verdict and ends the wait. A result that cannot be read is never a pass.
+//! run that is skipped, holds no verdict and ends the wait. A job that a required check `needs` makes the check's own
+//! result provisional while the dependency holds no verdict — cancelled from outside, or ended with no verdict after
+//! its rerun — so the head is judged without that result; a clear head then reruns the cancelled dependency once,
+//! since GitHub reruns the check's job with it, and a dependency cancelled again ends the wait unsettled the same
+//! way. A result that cannot be read is never a pass.
 
 use anyhow::Context as _;
 
@@ -70,8 +74,25 @@ pub(crate) async fn await_head<R: LandRemote>(
       Ok(runs) => runs,
       Err(gate) => return Ok(gate),
     };
+    // A cancelled job that a required check needs, and a needed job that ended with no verdict, make the check's own
+    // result provisional: GitHub reruns the check's job with the dependency's, so the failure or cancellation the
+    // check shows meanwhile is not the head's verdict. The head is judged without those checks' runs.
+    let dep_candidates = job_rerun::dependency_candidates(&expectation, &runs, &reruns);
+    let ended_deps = job_rerun::dependencies_ended_without_verdict(&expectation, &runs);
+    let provisional: Vec<&ObservedRun> = dep_candidates.iter().chain(ended_deps.iter()).collect();
+    let judged_storage: Vec<ObservedRun>;
+    let judged: &[ObservedRun] = if provisional.is_empty() {
+      &runs
+    } else {
+      judged_storage = runs
+        .iter()
+        .filter(|run| !provisional.iter().any(|dep| expectation.depends_on(&run.name, &dep.name)))
+        .cloned()
+        .collect();
+      &judged_storage
+    };
     let gate = loop {
-      match judge_head(remote, ctx, sha, &expectation, &runs, &mut clock, watch).await {
+      match judge_head(remote, ctx, sha, &expectation, judged, &mut clock, watch).await {
         Ok(gate) => break gate,
         Err(error) => {
           let limited = error.downcast::<RateLimited>()?;
@@ -82,13 +103,33 @@ pub(crate) async fn await_head<R: LandRemote>(
         }
       }
     };
+    // The judgment saw `judged`, which leaves out the checks a provisional dependency makes wait; the gate still
+    // reports every run the head showed.
+    let gate = match gate {
+      HeadGate::Unsettled { not_started, named, .. } => HeadGate::Unsettled { runs: runs.clone(), not_started, named },
+      HeadGate::Refused { new, base, .. } => HeadGate::Refused { runs: runs.clone(), new, base },
+      clear => clear,
+    };
     // A failure that counts ends the head here, so no cancelled job is rerun past it.
     if !matches!(gate, HeadGate::Clear { .. }) {
       return Ok(gate);
     }
+    // A clear head reruns each cancelled dependency once; GitHub reruns the checks that need them with it, so their
+    // provisional results are replaced rather than judged.
+    if !dep_candidates.is_empty() {
+      if let Err(error) = job_rerun::rerun_jobs(remote, ctx, &dep_candidates, &mut reruns).await {
+        let limited = error.downcast::<RateLimited>()?;
+        if !clock.wait_out(limited.reset).await {
+          let named = format!("the jobs of {sha} could not be rerun: {}", watch_clock::reason(&limited));
+          return Ok(HeadGate::Unsettled { runs, not_started: false, named });
+        }
+      }
+      continue;
+    }
     let candidates = job_rerun::rerun_candidates(&expectation, &runs, &reruns);
     if candidates.is_empty() {
-      let ended = expectation.head_ended_without_verdict(&runs);
+      let mut ended = expectation.head_ended_without_verdict(&runs);
+      ended.extend(ended_deps.iter().filter_map(ci_gate::ended_without_verdict));
       if ended.is_empty() {
         return Ok(gate);
       }
@@ -135,7 +176,8 @@ pub(super) async fn await_head_runs<R: LandRemote>(
     let missing = expectation.head_missing(&runs);
     let running = expectation.head_running(&runs);
     let rerunning = job_rerun::rerun_pending(&runs, reruns);
-    if missing.is_empty() && running.is_empty() && rerunning.is_empty() {
+    let dependencies = job_rerun::dependencies_running(expectation, &runs);
+    if missing.is_empty() && running.is_empty() && rerunning.is_empty() && dependencies.is_empty() {
       return Ok(Ok(runs));
     }
     if !missing.is_empty() && elapsed > NOT_STARTED_SECS {
@@ -144,7 +186,8 @@ pub(super) async fn await_head_runs<R: LandRemote>(
       return Ok(Err(HeadGate::Unsettled { runs, not_started: true, named }));
     }
     if elapsed > watch.limit_secs {
-      let awaited = missing.into_iter().chain(running).chain(rerunning).collect::<Vec<_>>().join(", ");
+      let awaited =
+        missing.into_iter().chain(running).chain(rerunning).chain(dependencies).collect::<Vec<_>>().join(", ");
       let named = format!("the checks of {sha} have not finished within {} s: {awaited}", watch.limit_secs);
       return Ok(Err(HeadGate::Unsettled { runs, not_started: false, named }));
     }
@@ -515,6 +558,7 @@ mod tests {
         path: ".github/workflows/ci.yml".to_string(),
         events: vec!["pull_request".to_string()],
         jobs: vec!["rust-test".to_string()],
+        needs: std::collections::BTreeMap::new(),
       }],
     )
     .expect("the expectation");

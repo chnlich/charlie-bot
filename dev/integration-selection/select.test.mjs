@@ -234,8 +234,8 @@ test('the Rust run keeps the selected tests and drops only the subprocess entrie
   );
 });
 
-// Every dev/improve Node test must be named by a CI job: ci.yml's Test step, the node-integration job's steps, or the
-// mapping. A kit test that no job names would never run, and the file would pass unseen.
+// Every dev/improve Node test must be named by a CI job: ci.yml's Test step, the node-integration split jobs' steps,
+// or the mapping. A kit test that no job names would never run, and the file would pass unseen.
 test('every dev/improve Node test is named by a CI job', () => {
   const sources = [
     readFileSync(path.resolve(WORKFLOWS_DIR, 'ci.yml'), 'utf8'),

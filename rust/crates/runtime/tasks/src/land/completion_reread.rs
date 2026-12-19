@@ -180,6 +180,7 @@ mod tests {
       path: ".github/workflows/ci.yml".to_string(),
       events: vec!["push".to_string()],
       jobs: vec!["rust-test".to_string()],
+      needs: std::collections::BTreeMap::new(),
     };
     let expectation = Expectation::of(&["rust-test".to_string()], &[workflow]).expect("the expectation builds");
     let queued = ObservedRun {

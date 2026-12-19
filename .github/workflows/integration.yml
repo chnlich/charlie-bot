@@ -211,12 +211,17 @@ jobs:
             exit 1
           fi
 
-  node-integration:
+  # The selected node tests run apart from the suites that the selection does not name, so the two halves run in
+  # parallel. Each half selects the tests itself and uploads its JUnit reports under its own artifact name; the
+  # node-integration job below is the one required check and merges them into the artifact the land path reads.
+  node-integration-selected:
     if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      node_files: ${{ steps.selection.outputs.node_files }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -268,6 +273,57 @@ jobs:
             --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/selected.xml" \
             --test-reporter=spec --test-reporter-destination=stdout \
             "${files[@]}"
+
+      - name: Upload JUnit reports
+        if: always() && steps.selection.outputs.node_files != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-integration-selected-junit
+          path: ${{ runner.temp }}/node-junit
+          retention-days: 30
+          if-no-files-found: error
+
+  node-integration-support:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      node_files: ${{ steps.selection.outputs.node_files }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dev/integration-selection/package-lock.json
+
+      - name: Install selector dependencies
+        run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
+
+      - name: Select integration tests
+        id: selection
+        run: node dev/integration-selection/run-selection.mjs
+
+      # The browser suites drive the Chrome that POOR_NETWORK_CHROME names, as the Rust integration job does.
+      - name: Find Google Chrome
+        if: steps.selection.outputs.node_files != ''
+        id: chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          echo "path=$chrome" >> "$GITHUB_OUTPUT"
+
+      # The node --test runs below write their JUnit reports here; the job's last step uploads them.
+      - name: Create the node test report directory
+        if: steps.selection.outputs.node_files != ''
+        run: mkdir -p "$RUNNER_TEMP/node-junit"
 
       # The poor-network suites that drive Chrome are not integration files, so the selection does not name them. Each
       # stops at load when POOR_NETWORK_CHROME names no binary, so the step ends at once and does not hang.
@@ -379,7 +435,48 @@ jobs:
         if: always() && steps.selection.outputs.node_files != ''
         uses: actions/upload-artifact@v7
         with:
+          name: node-integration-support-junit
+          path: ${{ runner.temp }}/node-junit
+          retention-days: 30
+          if-no-files-found: error
+
+  # The required check. It merges the split jobs' JUnit reports into the node-integration-junit artifact that the land
+  # path reads, then fails unless both split jobs succeeded. An empty selection runs no suite and uploads no report, so
+  # the download and the upload are skipped then.
+  node-integration:
+    needs:
+      - node-integration-selected
+      - node-integration-support
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Download the split JUnit reports
+        if: needs.node-integration-selected.outputs.node_files != '' || needs.node-integration-support.outputs.node_files != ''
+        uses: actions/download-artifact@v7
+        with:
+          pattern: node-integration-*-junit
+          path: ${{ runner.temp }}/node-junit
+          merge-multiple: true
+
+      - name: Upload JUnit reports
+        if: always() && (needs.node-integration-selected.outputs.node_files != '' || needs.node-integration-support.outputs.node_files != '')
+        uses: actions/upload-artifact@v7
+        with:
           name: node-integration-junit
           path: ${{ runner.temp }}/node-junit
           retention-days: 30
           if-no-files-found: error
+
+      - name: Check the split jobs
+        if: always()
+        env:
+          SELECTED_RESULT: ${{ needs.node-integration-selected.result }}
+          SUPPORT_RESULT: ${{ needs.node-integration-support.result }}
+        run: |
+          if [ "$SELECTED_RESULT" != success ] || [ "$SUPPORT_RESULT" != success ]; then
+            echo "node-integration-selected finished as $SELECTED_RESULT; node-integration-support finished as $SUPPORT_RESULT; both must succeed" >&2
+            exit 1
+          fi

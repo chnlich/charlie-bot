@@ -474,6 +474,40 @@ const LANDING_EVENTS: [&str; 2] = ["push", "pull_request"];
 /// job.
 pub(crate) struct Expectation {
   events: BTreeMap<String, BTreeSet<String>>,
+  /// The dependency closure of each required check: the check names of the jobs it `needs`, directly or through other
+  /// jobs of the same workflows, leaving out the names of the required checks themselves. A job in the closure that is
+  /// cancelled from outside is rerun for the check (`job_rerun`).
+  dependencies: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Whether `run_name` is the check `dep` or a matrix instance of it, which GitHub names `dep (values)`.
+fn dependency_name(dep: &str, run_name: &str) -> bool {
+  run_name == dep || run_name.strip_prefix(dep).is_some_and(|rest| rest.starts_with(" ("))
+}
+
+/// The check names in the dependency closure of `name`: the `needs` entries of the workflows that declare it, followed
+/// transitively. `required` names are left out: a required check's own cancelled run is the subject of `job_rerun`'s
+/// required-job rule, not of the dependency rule.
+fn dependency_closure(name: &str, required: &BTreeSet<String>, workflows: &[WorkflowJobs]) -> BTreeSet<String> {
+  let mut closure = BTreeSet::new();
+  let mut pending: Vec<String> = workflows
+    .iter()
+    .filter(|workflow| workflow.jobs.iter().any(|job| job == name))
+    .filter_map(|workflow| workflow.needs.get(name))
+    .flatten()
+    .cloned()
+    .collect();
+  while let Some(dep) = pending.pop() {
+    if required.contains(&dep) || !closure.insert(dep.clone()) {
+      continue;
+    }
+    for workflow in workflows.iter().filter(|workflow| workflow.jobs.iter().any(|job| job == &dep)) {
+      if let Some(deeper) = workflow.needs.get(&dep) {
+        pending.extend(deeper.iter().cloned());
+      }
+    }
+  }
+  closure
 }
 
 impl Expectation {
@@ -492,7 +526,20 @@ impl Expectation {
       }
       events.insert(name.clone(), set);
     }
-    Ok(Self { events })
+    let required: BTreeSet<String> = required.iter().cloned().collect();
+    let dependencies =
+      required.iter().map(|name| (name.clone(), dependency_closure(name, &required, workflows))).collect();
+    Ok(Self { events, dependencies })
+  }
+
+  /// Whether `name` is a job in the dependency closure of a required check, allowing GitHub's matrix suffix.
+  pub(crate) fn is_dependency(&self, name: &str) -> bool {
+    self.dependencies.values().flatten().any(|dep| dependency_name(dep, name))
+  }
+
+  /// Whether the dependency closure of the required check `name` holds the job `dep_name`, matrix suffix allowed.
+  pub(crate) fn depends_on(&self, name: &str, dep_name: &str) -> bool {
+    self.dependencies.get(name).is_some_and(|deps| deps.iter().any(|dep| dependency_name(dep, dep_name)))
   }
 
   /// Whether a required check runs on the event of `run`, cancelled or not.
@@ -644,14 +691,7 @@ impl Expectation {
     runs
       .iter()
       .filter(|run| run.event.as_deref() == Some("pull_request") && self.requires(run))
-      .filter_map(|run| {
-        let conclusion =
-          run.conclusion.as_deref().filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped")).or_else(
-            || run.run_conclusion.as_deref().filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped")),
-          )?;
-        let after = if run.rerun { " after its rerun" } else { "" };
-        Some(format!("{} (pull_request) {conclusion}{after}", run.name))
-      })
+      .filter_map(ended_without_verdict)
       .collect()
   }
 
@@ -671,12 +711,29 @@ impl Expectation {
   }
 }
 
+/// The `name (pull_request) conclusion` of a pull_request run that ended with no verdict — its job or its whole
+/// workflow run concluded `cancelled` or `skipped`, with `after its rerun` when the run is a rerun — or `None` for a
+/// run that concluded otherwise. The head gate names such runs when a head ends unsettled.
+pub(crate) fn ended_without_verdict(run: &ObservedRun) -> Option<String> {
+  let conclusion = run
+    .conclusion
+    .as_deref()
+    .filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped"))
+    .or_else(|| run.run_conclusion.as_deref().filter(|conclusion| matches!(*conclusion, "cancelled" | "skipped")))?;
+  let after = if run.rerun { " after its rerun" } else { "" };
+  Some(format!("{} (pull_request) {conclusion}{after}", run.name))
+}
+
 /// A workflow file with the events that trigger it and the job names it runs.
 pub(crate) struct WorkflowJobs {
   pub(crate) path: String,
   pub(crate) events: Vec<String>,
   /// The check names the jobs register: each job's `name`, or its key when it sets none.
   pub(crate) jobs: Vec<String>,
+  /// The check names each job `needs`, by the check name of the job that declares them: a job's own check name maps
+  /// to the check names of the jobs it waits for, with a needed job's key resolved to its check name. A job that
+  /// needs nothing has no entry.
+  pub(crate) needs: BTreeMap<String, Vec<String>>,
 }
 
 /// The workflow files at a commit as their triggers and job names, sorted by path. A file that does not parse is an
@@ -685,7 +742,8 @@ pub(crate) fn workflow_jobs(workflows: &[(String, String)]) -> anyhow::Result<Ve
   let mut found = Vec::new();
   for (path, content) in workflows {
     let doc = parse_workflow(path, content)?;
-    found.push(WorkflowJobs { path: path.clone(), events: trigger_events(&doc), jobs: job_check_names(path, &doc)? });
+    let (jobs, needs) = job_entries(path, &doc)?;
+    found.push(WorkflowJobs { path: path.clone(), events: trigger_events(&doc), jobs, needs });
   }
   found.sort_by(|a, b| a.path.cmp(&b.path));
   Ok(found)
@@ -705,18 +763,48 @@ pub(crate) fn parse_workflow(path: &str, content: &str) -> anyhow::Result<serde_
   serde_yaml::from_str(content).map_err(|error| anyhow::anyhow!("{path} is not valid YAML: {error}"))
 }
 
-/// The check names a workflow's jobs register: each job's `name` when it sets one, else its key.
-fn job_check_names(path: &str, doc: &serde_yaml::Value) -> anyhow::Result<Vec<String>> {
+/// A workflow's job check names and the `needs` edges between them, keyed by the declaring job's check name.
+type JobEntries = (Vec<String>, BTreeMap<String, Vec<String>>);
+
+/// The check names a workflow's jobs register and the check names each job `needs`: each job's `name` when it sets
+/// one, else its key, and its `needs` entries — a job key or a list of them — resolved to the check names of the jobs
+/// they name. A `needs` entry that names no job of the workflow keeps its key, which no check run carries.
+fn job_entries(path: &str, doc: &serde_yaml::Value) -> anyhow::Result<JobEntries> {
   let Some(jobs) = doc.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
-    return Ok(Vec::new());
+    return Ok((Vec::new(), BTreeMap::new()));
   };
-  jobs
-    .iter()
-    .map(|(key, job)| {
-      let key = key.as_str().with_context(|| format!("{path} has a job key that is not a string"))?;
-      Ok(job.get("name").and_then(serde_yaml::Value::as_str).unwrap_or(key).to_string())
-    })
-    .collect()
+  let mut names = BTreeMap::new();
+  for (key, job) in jobs {
+    let key = key.as_str().with_context(|| format!("{path} has a job key that is not a string"))?;
+    let name = job.get("name").and_then(serde_yaml::Value::as_str).unwrap_or(key);
+    names.insert(key.to_string(), name.to_string());
+  }
+  let mut check_names = Vec::with_capacity(jobs.len());
+  let mut needs = BTreeMap::new();
+  for (key, job) in jobs {
+    let name = names.get(key.as_str().expect("a job key is text")).expect("every job key has a check name").clone();
+    check_names.push(name.clone());
+    let entries = match job.get("needs") {
+      None => Vec::new(),
+      Some(serde_yaml::Value::String(dep)) => vec![dep.clone()],
+      Some(serde_yaml::Value::Sequence(deps)) => deps
+        .iter()
+        .map(|dep| {
+          dep
+            .as_str()
+            .map(str::to_string)
+            .with_context(|| format!("{path} job {} has a needs entry that is not a string", name))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?,
+      Some(_) => anyhow::bail!("{path} job {name} has a needs that is not a job name or a list of them"),
+    };
+    if entries.is_empty() {
+      continue;
+    }
+    let resolved = entries.iter().map(|dep| names.get(dep).cloned().unwrap_or_else(|| dep.clone())).collect::<Vec<_>>();
+    needs.insert(name, resolved);
+  }
+  Ok((check_names, needs))
 }
 
 /// The `on` section as YAML 1.1 and 1.2 both spell it: the boolean `true` key when the parser resolved the bare word

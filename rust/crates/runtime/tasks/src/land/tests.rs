@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
@@ -760,12 +760,13 @@ fn a_pull_request_only_check_the_merge_cancelled_is_recorded_as_not_run() {
 /// needs it. Neither the landing's CI wait nor the release gate waits for it.
 const STATUS_JOBS: [&str; 1] = ["screenshots-status"];
 
-/// The shard jobs of `rust-integration`: no required check names them, because the required `rust-integration` job
-/// merges their reports and fails unless each shard succeeded (see the next test).
-const SHARD_JOBS: [&str; 1] = ["rust-integration-shard"];
+/// The dependency jobs of the required aggregates: no required check names them, because each aggregate merges or
+/// gates on their results and fails unless they succeeded (see the tests below). A cancelled one is rerun for its
+/// aggregate by `job_rerun`.
+const DEPENDENCY_JOBS: [&str; 3] = ["rust-integration-shard", "node-integration-selected", "node-integration-support"];
 
-/// The required list is the job list of the pull_request workflows, except the status and shard jobs: a job added to
-/// one of them is required, and a required check no pull_request workflow runs is refused.
+/// The required list is the job list of the pull_request workflows, except the status and dependency jobs: a job added
+/// to one of them is required, and a required check no pull_request workflow runs is refused.
 #[test]
 fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows");
@@ -780,7 +781,7 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     .into_iter()
     .filter(|workflow| workflow.events.iter().any(|event| event == "pull_request"))
     .flat_map(|workflow| workflow.jobs)
-    .filter(|job| !STATUS_JOBS.contains(&job.as_str()) && !SHARD_JOBS.contains(&job.as_str()))
+    .filter(|job| !STATUS_JOBS.contains(&job.as_str()) && !DEPENDENCY_JOBS.contains(&job.as_str()))
     .collect();
   jobs.sort();
   let mut required = parse_required_checks(include_str!("../../../../../../dev/required-checks.txt"));
@@ -804,7 +805,7 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     let events = events_of(name);
     assert_eq!(events, ["pull_request", "push"], "{name} runs on {events:?}");
   }
-  for name in SHARD_JOBS {
+  for name in DEPENDENCY_JOBS {
     let events = events_of(name);
     assert!(events.contains(&"push") && events.contains(&"pull_request"), "{name} runs on {events:?}");
   }
@@ -821,6 +822,52 @@ fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one
   assert_eq!(job["needs"].as_str(), Some("rust-integration-shard"));
   let condition = job["if"].as_str().unwrap_or_default();
   assert!(condition.contains("always()"), "rust-integration has no always(): {condition}");
+}
+
+/// The required `node-integration` job waits for both split jobs in `needs` and runs under `always()`, for the same
+/// reason as `rust-integration`.
+#[test]
+fn the_required_node_job_waits_for_the_split_jobs_and_runs_after_a_failed_one() {
+  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/integration.yml");
+  let content = std::fs::read_to_string(path).expect("the integration workflow reads");
+  let doc: serde_yaml::Value = serde_yaml::from_str(&content).expect("the integration workflow parses");
+  let job = &doc["jobs"]["node-integration"];
+  let needs: Vec<&str> = job["needs"]
+    .as_sequence()
+    .expect("node-integration needs is a list")
+    .iter()
+    .map(|need| need.as_str().expect("a needs entry is a job key"))
+    .collect();
+  assert_eq!(needs, ["node-integration-selected", "node-integration-support"]);
+  let condition = job["if"].as_str().unwrap_or_default();
+  assert!(condition.contains("always()"), "node-integration has no always(): {condition}");
+}
+
+/// The gate's dependency closure reads the real workflows: the required aggregates `need` the shard and split jobs, so
+/// a cancelled one is rerun for its aggregate; no other job is a dependency.
+#[test]
+fn the_gate_reads_the_needs_of_the_required_aggregates() {
+  let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows");
+  let mut workflows = Vec::new();
+  for entry in std::fs::read_dir(dir).expect("the workflows directory reads") {
+    let path = entry.expect("the entry reads").path();
+    let content = std::fs::read_to_string(&path).expect("the workflow reads");
+    workflows.push((format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()), content));
+  }
+  let jobs = workflow_jobs(&workflows).expect("the workflows parse");
+  let required = parse_required_checks(include_str!("../../../../../../dev/required-checks.txt"));
+  let expectation = Expectation::of(&required, &jobs).expect("the required checks run on landing events");
+  for (check, dep) in [
+    ("rust-integration", "rust-integration-shard"),
+    ("rust-integration", "rust-integration-shard (2)"),
+    ("node-integration", "node-integration-selected"),
+    ("node-integration", "node-integration-support"),
+  ] {
+    assert!(expectation.depends_on(check, dep), "{check} does not depend on {dep}");
+  }
+  for name in ["rust-integration", "node-integration", "rust-test", "contract-check"] {
+    assert!(!expectation.is_dependency(name), "{name} is no dependency");
+  }
 }
 
 fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> LandingRecord {
@@ -1628,6 +1675,7 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
       path: ".github/workflows/ci.yml".to_string(),
       events: vec!["pull_request".to_string()],
       jobs: vec!["rust-test".to_string()],
+      needs: BTreeMap::new(),
     }],
   )
   .expect("the expectation");

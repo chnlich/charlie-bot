@@ -206,13 +206,6 @@ impl FeishuClient {
     Ok(info)
   }
 
-  /// The bot's open_id (`GET /open-apis/bot/v3/info`), delegated through the cached bot identity.
-  /// Kept for callers that only need the open_id while current paths consume `BotInfo`.
-  #[allow(dead_code)]
-  pub async fn bot_open_id(&self) -> anyhow::Result<String> {
-    Ok(self.bot_info().await?.open_id)
-  }
-
   /// The `GET /open-apis/bot/v3/info` call behind `bot_info`. `app_name` reads empty when the answer names none.
   async fn fetch_bot_info(&self) -> anyhow::Result<BotInfo> {
     let info = self.call(Method::GET, BOT_INFO_PATH, &[], None).await?;
@@ -497,23 +490,6 @@ mod tests {
       requests[0].body,
       json!({"msg_type": "text", "content": "{\"text\":\"hello\"}", "reply_in_thread": true, "uuid": "uuid-1"})
     );
-  }
-
-  #[tokio::test]
-  async fn bot_open_id_delegates_to_bot_info() {
-    let stub = serve(|_| {
-      Answer::json(json!({"code": 0, "data": {"bot": {
-        "open_id": "ou_synthetic_bot", "app_name": "BotName"
-      }}}))
-    })
-    .await;
-    assert_eq!(
-      client(&stub.base_url, "cli_bot_open_id").bot_open_id().await.unwrap(),
-      "ou_synthetic_bot"
-    );
-    let requests = stub.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].target, BOT_INFO_PATH);
   }
 
   #[tokio::test]

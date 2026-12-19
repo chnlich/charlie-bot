@@ -10,6 +10,7 @@ use charliebot_core::event_types;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot::{self, Sender};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass};
@@ -255,7 +256,7 @@ impl StreamingManager {
       }
       state.sockets.values().cloned().collect()
     };
-    let mut closes = tokio::task::JoinSet::new();
+    let mut closes = JoinSet::new();
     for requests in sockets {
       closes.spawn(async move { close_socket(&requests).await });
     }

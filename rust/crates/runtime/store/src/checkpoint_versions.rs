@@ -9,7 +9,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
+use std::thread::Builder;
 
 use charliebot_core::logging::STORE_LOG_TARGET;
 
@@ -18,7 +18,7 @@ use crate::{Store, StoreResult};
 
 /// Start the thread that removes the superseded checkpoint files of `store`'s sessions. It runs once.
 pub fn spawn_remove_superseded(store: Arc<Store>) -> std::io::Result<()> {
-  thread::Builder::new().name("checkpoint-versions".to_string()).spawn(move || {
+  Builder::new().name("checkpoint-versions".to_string()).spawn(move || {
     match store.remove_superseded_fact_checkpoints() {
       Ok(removed) => tracing::info!(target: STORE_LOG_TARGET, removed, "superseded_fact_checkpoints_removed"),
       Err(error) => {

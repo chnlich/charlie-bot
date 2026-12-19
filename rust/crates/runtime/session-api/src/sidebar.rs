@@ -112,8 +112,6 @@ pub(crate) fn resolve_sidebar_state(
     plan: include_plan,
     waiting: include_waiting,
   } = fields;
-  // Every poll counts toward the sweep cadence, a poll with no rows included.
-  let force_full = charliebot_store::sidebar_state::register_poll(force);
   if sessions.is_empty() {
     return Ok(Arc::new(HashMap::new()));
   }
@@ -122,6 +120,7 @@ pub(crate) fn resolve_sidebar_state(
   let flags = vec![include_running, include_trigger, include_plan, include_waiting];
   let generation = charliebot_store::sidebar_state::derived_generation();
   let key = DerivedMapKey { rows: sessions.to_vec(), flags, generation };
+  let force_full = charliebot_store::sidebar_state::register_poll(force);
   if !force && let Some(derived) = charliebot_store::sidebar_state::peek_derived_map(&key) {
     if force_full {
       schedule_sidebar_sweep(Arc::clone(store), Arc::clone(registry), sessions)?;

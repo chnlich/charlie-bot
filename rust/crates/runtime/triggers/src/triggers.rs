@@ -19,6 +19,7 @@ use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::{BoxFuture, join_all};
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
+use tokio::sync::Mutex;
 
 use crate::end_record::SLURM_TERMINAL_STATES;
 use crate::held_session::{self, HeldSessions, PRODUCTION_TIMING};
@@ -157,7 +158,7 @@ impl TriggerManager {
     let fire_at = deadline_after(delay_seconds).map_err(TriggerCreateError::Failure)?;
     let create_lock = {
       let mut locks = self.create_locks.lock().expect("trigger create lock map is not poisoned");
-      Arc::clone(locks.entry(session_id.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
+      Arc::clone(locks.entry(session_id.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))))
     };
     let _guard = create_lock.lock().await;
 

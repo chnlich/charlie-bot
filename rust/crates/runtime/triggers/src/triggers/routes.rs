@@ -1,12 +1,12 @@
 //! The HTTP routes that schedule and cancel triggers, and the step functions that serve them.
 
-use std::io;
+use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{FromRef, Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
@@ -44,10 +44,7 @@ pub fn routes(manager: &Arc<TriggerManager>) -> Router {
     .with_state(TriggerRouteState(Arc::clone(manager)))
 }
 
-pub(super) async fn schedule_trigger(
-  State(state): State<TriggerRouteState>,
-  request: axum::http::Request<Body>,
-) -> Response {
+pub(super) async fn schedule_trigger(State(state): State<TriggerRouteState>, request: Request<Body>) -> Response {
   let features = Arc::clone(state.0.features());
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
@@ -192,7 +189,7 @@ pub(super) fn cancel_failure(error: anyhow::Error) -> Response {
   if let Some(failed) = error.downcast_ref::<CommandEndFailed>() {
     return responses::json(StatusCode::CONFLICT, &json!({ "detail": failed.statement() }));
   }
-  if error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == io::ErrorKind::NotFound) {
+  if error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == ErrorKind::NotFound) {
     return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Trigger not found" }));
   }
   responses::internal_error("RuntimeError", error.to_string())

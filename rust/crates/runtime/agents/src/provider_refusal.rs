@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use charliebot_services::backend::MemberFailure;
 use charliebot_store::metadata::UtcDateTime;
-use regex::Regex;
+use regex::{Captures, Regex};
 use time::format_description::well_known::{Rfc2822, Rfc3339};
 use time::{Date, Month, OffsetDateTime, Time};
 
@@ -247,7 +247,7 @@ fn retry_after_timestamp(value: &str) -> Option<OffsetDateTime> {
 /// The instant a `(at Mon DD HH:MM UTC)` clock names, in the year nearest to the wait's end. `None` when the clock is
 /// not a valid date.
 fn absolute_reset(
-  captures: &regex::Captures<'_>,
+  captures: &Captures<'_>,
   now: OffsetDateTime,
   after: Duration,
 ) -> Option<OffsetDateTime> {

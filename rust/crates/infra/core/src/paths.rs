@@ -314,7 +314,7 @@ mod tests {
     std::fs::write(&file, "inside").unwrap();
     assert!(!tmpfs_outside(&file, &[home.path()]));
 
-    let tmp = tempfile::Builder::new().prefix("tmpfs-alias-").tempdir_in("/tmp").unwrap();
+    let tmp = tempfile::Builder::new().prefix("tmpfs-alias-").tempdir().unwrap();
     let alias = tmp.path().join("home-link");
     std::os::unix::fs::symlink(home.path(), &alias).unwrap();
     assert!(tmpfs_outside(&alias.join("inside.txt"), &[home.path()]));
@@ -325,7 +325,7 @@ mod tests {
     std::os::unix::fs::symlink(&stray, &link_into_tmpfs).unwrap();
     assert!(tmpfs_outside(&link_into_tmpfs, &[home.path()]));
 
-    let tmp_home = tempfile::Builder::new().prefix("tmpfs-allowed-").tempdir_in("/tmp").unwrap();
+    let tmp_home = tempfile::Builder::new().prefix("tmpfs-allowed-").tempdir().unwrap();
     let allowed_file = tmp_home.path().join("session/input.txt");
     std::fs::create_dir_all(allowed_file.parent().unwrap()).unwrap();
     std::fs::write(&allowed_file, "allowed").unwrap();

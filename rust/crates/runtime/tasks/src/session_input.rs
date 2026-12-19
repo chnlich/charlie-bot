@@ -171,7 +171,7 @@ mod tests {
   #[test]
   fn a_tmpfs_file_outside_the_session_directory_is_refused() {
     let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
-    let tmp = tempfile::Builder::new().prefix("session-input-").tempdir_in("/tmp").unwrap();
+    let tmp = tempfile::Builder::new().prefix("session-input-").tempdir().unwrap();
     let file = tmp.path().join("reply.txt");
     std::fs::write(&file, "text").unwrap();
     let _env = TokenEnv::set(None);

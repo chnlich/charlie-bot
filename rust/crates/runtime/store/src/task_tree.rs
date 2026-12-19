@@ -101,6 +101,17 @@ pub struct PatchTask {
 }
 
 impl PatchTask {
+  /// Whether the body sets `task_parent_id` and no other field: the one change the system caller may make.
+  fn sets_only_parent(&self) -> bool {
+    self.task_parent_id.is_some()
+      && self.name.is_none()
+      && self.profile.is_none()
+      && self.task.is_none()
+      && self.subtree_prompt.is_none()
+      && self.node_prompt.is_none()
+      && self.approver.is_none()
+  }
+
   /// Whether the body sets `task_parent_id` or `approver` and no other field: the two changes an agent may ask for.
   fn sets_only_agent_fields(&self) -> bool {
     let other_fields = self.name.is_some()
@@ -1522,7 +1533,7 @@ impl Store {
       .filter(|backend| !backend.is_empty())
       .or_else(|| parent_meta.as_ref().map(|parent| parent.backend.as_str()).filter(|backend| !backend.is_empty()))
       .map(str::to_string)
-      .or_else(|| self.cfg.backends.new_session_backend())
+      .or_else(|| self.new_session_backend())
       .ok_or_else(|| StoreError::new("task create requires a configured backend"))?;
     set_registered_slot_values(&self.slots, &mut metadata, slot_values)?;
 
@@ -1786,6 +1797,9 @@ impl Store {
   ) -> StoreResult<SessionMetadata> {
     let caller_session_id = match &caller {
       TaskCaller::Operator => None,
+      // The system caller may only move a node: the same structural and reparent guards answer its move, and the
+      // reparent event records the system actor.
+      TaskCaller::System if patch.sets_only_parent() => None,
       TaskCaller::Agent { session_id: caller_task } if patch.sets_only_agent_fields() => Some(caller_task.clone()),
       _ => return Err(StoreError::forbidden("task metadata mutations require operator credentials")),
     };

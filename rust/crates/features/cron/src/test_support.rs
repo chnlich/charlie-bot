@@ -67,6 +67,11 @@ pub fn feature_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
   feature_context_with_extra_backends(&[])
 }
 
+/// A feature context whose config holds no backend option: a host with no backend for a new session.
+pub fn feature_context_without_backends() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  feature_context_with_entries(&[], None, &[])
+}
+
 pub fn feature_context_with_extra_backends(extra_backend_ids: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let entries: Vec<(&str, &str, Mapping)> = std::iter::once("synthetic")
     .chain(extra_backend_ids.iter().copied())
@@ -168,6 +173,9 @@ pub fn feature_context_with_repo_root(repo: &Path) -> (tempfile::TempDir, Arc<Ta
   // The test's own checkout reads an empty turn-end check list, as the served checkout of the real repo does.
   std::fs::create_dir_all(repo.join("hooks")).expect("hooks directory provisions");
   std::fs::write(repo.join("hooks/turn_end.json"), "[]").expect("empty check list writes");
+  // The tick reads the repo's default task names, so the checkout holds the defaults file; empty, it names none.
+  std::fs::create_dir_all(repo.join("configs")).expect("configs directory provisions");
+  std::fs::write(repo.join("configs/cron.default.yaml"), "").expect("empty defaults file writes");
   feature_context_at(
     tempfile::tempdir().expect("temporary cron home"),
     &[("synthetic", "synthetic", Mapping::new())],

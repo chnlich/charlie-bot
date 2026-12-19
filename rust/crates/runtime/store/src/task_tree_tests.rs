@@ -2776,3 +2776,28 @@ fn admits_input_rejects_every_stand_in_of_a_sealed_session() {
     assert!(!admits_input(&sealed), "admits_input rejects the stand-in {id}");
   }
 }
+
+#[tokio::test]
+async fn patch_task_system_caller_moves_an_idle_node_under_the_same_guards_and_records_the_system_actor() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let target = create_node(&store, "system-target", None, TaskProfile::Manager).await;
+  let moved = create_node(&store, "system-moved", None, TaskProfile::Manager).await;
+  let busy = StubGuards { pending: HashMap::from([(moved.id.clone(), vec!["a pending input".to_string()])]) };
+  let reparent = PatchTask { task_parent_id: Some(Some(target.id.clone())), ..PatchTask::default() };
+
+  let error = store.patch_task(&moved.id, reparent.clone(), TaskCaller::System, &busy).await.unwrap_err();
+  assert_eq!(error.status_code(), Some(409));
+  assert_eq!(store.get_session(&moved.id).await.unwrap().unwrap().task_parent_id, None);
+
+  let patched = store.patch_task(&moved.id, reparent, TaskCaller::System, &StubGuards::default()).await.unwrap();
+  assert_eq!(patched.task_parent_id.as_deref(), Some(target.id.as_str()));
+  let fact = store
+    .load_chat_events_sync(&moved.id)
+    .unwrap()
+    .into_iter()
+    .map(|event| event.to_value())
+    .find(|event| event["type"] == event_types::TASK_REPARENTED)
+    .expect("the move is recorded");
+  assert_eq!(fact[control_events::ACTOR_FIELD], ACTOR_SYSTEM);
+}

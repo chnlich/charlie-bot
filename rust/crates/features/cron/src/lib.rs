@@ -7,6 +7,7 @@ pub mod backup;
 pub mod handler_bindings;
 pub use api::TASKS_PATH;
 mod boundary;
+mod checkout_freshness;
 pub mod config;
 mod default_manager;
 #[cfg(test)]

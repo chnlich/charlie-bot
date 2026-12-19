@@ -178,14 +178,13 @@ fn role_for_run(run: &RunMeta, sessions: &BTreeMap<String, SessionMeta>) -> Stri
     return format!("scheduled:{}", run.kind.as_str());
   }
   match run.kind {
-    RunKind::ManagerTurn => "manager_turn".to_string(),
     RunKind::Work => sessions
       .get(&run.session_id)
       .and_then(|session| session.task_type.as_deref())
       .map_or_else(|| "work:untyped".to_string(), |task| format!("work:{task}")),
-    RunKind::Review => "review".to_string(),
-    RunKind::Iteration => "iteration".to_string(),
-    RunKind::ScheduledStep => "scheduled_step".to_string(),
+    RunKind::ManagerTurn | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
+      run.kind.as_str().to_string()
+    }
   }
 }
 

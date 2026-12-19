@@ -2518,6 +2518,107 @@ fn test_a_run_file_leaves_only_through_the_session_removal_hook() {
   assert!(run.join("prompt_snapshot.json").exists() && run.join("metadata.json").exists());
 }
 
+/// A `run_files` section whose protected paths are `protected`.
+fn run_files_section(protected: &[&Path]) -> DiskSweepConfig {
+  let protected: Vec<&str> = protected.iter().map(|path| path.to_str().unwrap()).collect();
+  serde_json::from_value(json!({
+    "classes": {"run_files": {}},
+    "protected": protected,
+    "run_deadline_seconds": 300,
+  }))
+  .unwrap()
+}
+
+#[test]
+fn test_run_files_removes_a_closed_run_log_under_a_protected_session_store_and_keeps_the_rest() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let sessions = home.join("sessions");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(31 * DAY)));
+  fs::write(stale.join("memo.md"), b"memo").unwrap();
+  let run = make_run(&stale, "run1");
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let config = run_files_section(&[&sessions]);
+  let selections = select(&config, inputs_with_session_remove(&home)).unwrap();
+  let mut found = candidate_paths(&selections, ClassName::RunFiles);
+  found.sort();
+  let mut expected =
+    vec![run.join("output.log"), run.join("prompt_snapshot.json"), run.join("work")];
+  expected.sort();
+  assert_eq!(found, expected);
+
+  let protected = super::protected_paths(&config).unwrap();
+  let context = ApplyContext {
+    home: &home,
+    session_remove: Some(remove_session_path),
+    ..context(&protected, &proc_root, &deadline)
+  };
+  let outcome = apply(&selections, &context);
+  let results = outcome_results(&outcome.outcomes);
+
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(results.len(), 3, "{results:?}");
+  assert!(results.contains(&(run.join("output.log"), PathResult::Deleted)), "{results:?}");
+  assert!(!run.join("output.log").exists());
+  for kept in ["metadata.json", "report.md", "findings.md", "conclusion.md"] {
+    assert!(run.join(kept).exists(), "{kept} is kept");
+  }
+  assert!(stale.join("metadata.json").exists());
+  assert!(stale.join("data").join("chat_events.jsonl").exists());
+  assert!(stale.join("memo.md").exists());
+}
+
+#[test]
+fn test_another_class_with_an_entry_under_the_protected_session_store_still_fails_the_run() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(31 * DAY)));
+  let run = make_run(&stale, "run1");
+  let config: DiskSweepConfig = serde_json::from_value(json!({
+    "classes": {
+      "run_files": {},
+      "tmp": {"roots": [run.to_str().unwrap()], "unchanged_hours": 24},
+    },
+    "protected": [home.join("sessions").to_str().unwrap()],
+    "run_deadline_seconds": 300,
+  }))
+  .unwrap();
+
+  let error = select(&config, inputs_with_session_remove(&home)).unwrap_err();
+  assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
+}
+
+#[test]
+fn test_run_files_still_refuses_other_protected_paths_and_entries_outside_a_run() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let sessions = home.join("sessions");
+  let stale = make_session(&home, "stale", &json!({}), Some(closed_at(31 * DAY)));
+  fs::write(stale.join("memo.md"), b"memo").unwrap();
+  let run = make_run(&stale, "run1");
+
+  for protected in [stale.clone(), stale.join("data"), run.clone(), run.join("output.log")] {
+    let config = run_files_section(&[&sessions, &protected]);
+    let error = select(&config, inputs_with_session_remove(&home)).unwrap_err();
+    assert!(
+      format!("{error:#}").contains("overlaps the protected path"),
+      "{}: {error:#}",
+      protected.display()
+    );
+  }
+
+  let real_sessions = fs::canonicalize(&sessions).unwrap();
+  let chat = stale.join("data").join("chat_events.jsonl");
+  for entry in [stale.clone(), stale.join("memo.md"), chat] {
+    let error = super::run_files::check_entry(&real_sessions, &entry, &[]).unwrap_err();
+    assert!(format!("{error:#}").contains("not inside a run directory"), "{error:#}");
+  }
+  let kept = super::run_files::check_entry(&real_sessions, &run.join("report.md"), &[]);
+  assert!(format!("{:#}", kept.unwrap_err()).contains("is a file a closed session keeps"));
+}
+
 #[test]
 fn test_closed_transcripts_are_selected_past_fourteen_idle_days_when_every_owner_closed() {
   let (base, root) = temp_root();

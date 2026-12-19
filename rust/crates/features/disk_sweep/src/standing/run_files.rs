@@ -3,10 +3,14 @@
 //! conclusion (`report.md`, `findings.md`, `conclusion.md`). A session's chat, metadata and memo lie outside
 //! `data/runs/` and are never candidates. Each candidate is removed through the session path removal hook; its tree is
 //! not rechecked against its age at removal, because the close time is read once per session per selection.
+//!
+//! The session store is this class's own root, so a protected path that is the store itself does not refuse the
+//! class's entries, which lie under it. Every other protected path still refuses an entry it overlaps, and an entry
+//! must lie in a run directory of a session in the store.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 use charliebot_store::layout;
@@ -73,7 +77,7 @@ pub(super) fn select(
         if is_kept(&entry.path) {
           continue;
         }
-        let own = guards::check_entry(&real_root, &entry.path, protected)?;
+        let own = check_entry(&real_root, &entry.path, protected)?;
         let Some(scan) = TreeScan::of(&own)? else {
           continue;
         };
@@ -90,6 +94,35 @@ pub(super) fn select(
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
+}
+
+/// The entry check of a `run_files` entry, used by the selection and by the delete stage. The store's own path is left
+/// out of the protected paths the entry is checked against, since the entry lies under it; every other protected path
+/// still applies. The entry must lie directly in `<session>/data/runs/<run>/` for a session directly under `real_root`,
+/// and must not be a file a closed session keeps.
+pub(super) fn check_entry(
+  real_root: &Path,
+  entry: &Path,
+  protected: &[PathBuf],
+) -> Result<PathBuf> {
+  let outside_store: Vec<PathBuf> =
+    protected.iter().filter(|path| path.as_path() != real_root).cloned().collect();
+  let own = guards::check_entry(real_root, entry, &outside_store)?;
+  let in_a_run = own
+    .parent()
+    .and_then(layout::session_dir_of_run)
+    .is_some_and(|session| session.parent() == Some(real_root));
+  if !in_a_run {
+    bail!(
+      "run_files entry {} is not inside a run directory of a session in {}",
+      entry.display(),
+      real_root.display()
+    );
+  }
+  if is_kept(&own) {
+    bail!("run_files entry {} is a file a closed session keeps", entry.display());
+  }
+  Ok(own)
 }
 
 /// Whether a run entry is one a closed session keeps.

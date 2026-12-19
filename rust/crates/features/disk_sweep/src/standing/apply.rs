@@ -22,9 +22,11 @@ use super::age::TreeScan;
 use super::deadline::Deadline;
 use super::priority::{self, Planned};
 use super::records::{PathOutcome, PathResult};
+use super::run_files;
 use super::types::AgeLine;
 use super::uv_lock::{self, Admit};
 use super::{ClassSelection, age, guards};
+use crate::config::ClassName;
 use crate::freed::Ledger;
 use crate::process::{self, UnreadableProcesses};
 use crate::realpath_memo::RealpathMemo;
@@ -60,9 +62,7 @@ pub(crate) fn apply_with_ledger(
   ledger: &mut Ledger,
 ) -> ApplyOutcome {
   let planned: Vec<Planned<'_>> = priority::ordered(selections);
-  let bad_root = planned.iter().find_map(|item| {
-    guards::check_entry(&item.candidate.root, &item.candidate.path, ctx.protected).err()
-  });
+  let bad_root = planned.iter().find_map(|item| check_candidate(item, ctx.protected).err());
   if let Some(error) = bad_root {
     return stopped_at(&planned, Vec::new(), UnreadableProcesses::new(), format!("{error:#}"));
   }
@@ -95,7 +95,7 @@ fn remove(
   memo: &RealpathMemo,
 ) -> Result<(PathResult, u64)> {
   let path = &item.candidate.path;
-  guards::check_entry(&item.candidate.root, path, ctx.protected)?;
+  check_candidate(item, ctx.protected)?;
   let metadata = match fs::symlink_metadata(path) {
     Ok(metadata) => metadata,
     Err(error) if age::is_gone(&error) => return Ok((PathResult::Gone, 0)),
@@ -159,6 +159,17 @@ fn remove(
     // ledger, so a later removal of a shared inode frees less than the disk gained, never more.
     Err(error) => (PathResult::Failed(format!("{error:#}")), 0),
   })
+}
+
+/// The entry check of a selected path, by the class that selected it: a `run_files` entry has its own guard, and every
+/// other entry the two-way protected check.
+fn check_candidate(item: &Planned<'_>, protected: &[PathBuf]) -> Result<PathBuf> {
+  let root = &item.candidate.root;
+  let path = &item.candidate.path;
+  match item.class {
+    ClassName::RunFiles => run_files::check_entry(root, path, protected),
+    _ => guards::check_entry(root, path, protected),
+  }
 }
 
 /// What a removal did to its path: it removed the path, or an entry of the path vanished before or during the removal,

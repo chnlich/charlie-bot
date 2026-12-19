@@ -7,9 +7,10 @@
 //! that cannot run, an entry that resolves outside its root or overlaps a protected path, or a configured class that
 //! lacks a key it reads or sets a key it does not read fails the whole selection, so the caller uses no part of it. The
 //! session class (`run_files`) deletes through the session path removal hook; a selection that enables it while the
-//! hook is not registered fails before any path is looked at. `closed_transcripts` deletes its transcripts with the
-//! sweep's own removal. `rebuildable` skips a uv cache whose lock a process holds, and keeps each holder; its delete
-//! takes the lock without waiting.
+//! hook is not registered fails before any path is looked at. Its entries are checked against the protected paths less
+//! its own session store, and must lie in a run directory (see `run_files`). `closed_transcripts` deletes its
+//! transcripts with the sweep's own removal. `rebuildable` skips a uv cache whose lock a process holds, and keeps each
+//! holder; its delete takes the lock without waiting.
 
 mod age;
 mod apply;

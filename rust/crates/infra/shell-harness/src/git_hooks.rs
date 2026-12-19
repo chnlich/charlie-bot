@@ -3,6 +3,8 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+use charliebot_core::git::GIT_PROGRAM;
+
 use crate::api::write_executable;
 use crate::repo_root;
 
@@ -37,7 +39,7 @@ pub fn install_pre_receive_leak_scan(origin: &Path, scratch: &Path) -> io::Resul
     ("charliebot.queueTestCodex", codex.as_path()),
   ];
   for (key, value) in config {
-    let output = Command::new("git")
+    let output = Command::new(GIT_PROGRAM)
       .arg("-C")
       .arg(origin)
       .args(["config", "--local", key])

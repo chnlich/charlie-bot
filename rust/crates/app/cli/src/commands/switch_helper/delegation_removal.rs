@@ -8,7 +8,7 @@ use std::process::{Command, Stdio, exit};
 
 use anyhow::{Context as _, Result};
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::git::heads_ref;
+use charliebot_core::git::{GIT_PROGRAM, heads_ref};
 
 use super::common::exact;
 
@@ -28,7 +28,7 @@ pub fn remove(args: &[OsString]) -> Result<(), CliExit> {
 /// The first git step that failed, named as the log names it, or `None` when both steps passed.
 fn remove_worktree_and_branch(repo: &str, worktree: &str, branch: &str) -> Result<Option<String>> {
   if !worktree.is_empty() && Path::new(worktree).exists() {
-    let status = Command::new("git")
+    let status = Command::new(GIT_PROGRAM)
       .args(["-C", repo, "worktree", "remove", "--force", worktree])
       .status()
       .context("run git worktree remove")?;
@@ -37,7 +37,7 @@ fn remove_worktree_and_branch(repo: &str, worktree: &str, branch: &str) -> Resul
     }
   }
   if !branch.is_empty() && branch_exists(repo, branch)? {
-    let status = Command::new("git")
+    let status = Command::new(GIT_PROGRAM)
       .args(["-C", repo, "branch", "-D", branch])
       .stdout(Stdio::null())
       .status()
@@ -50,7 +50,7 @@ fn remove_worktree_and_branch(repo: &str, worktree: &str, branch: &str) -> Resul
 }
 
 fn branch_exists(repo: &str, branch: &str) -> Result<bool> {
-  let status = Command::new("git")
+  let status = Command::new(GIT_PROGRAM)
     .args(["-C", repo, "show-ref", "--verify", "--quiet"])
     .arg(heads_ref(branch))
     .status()

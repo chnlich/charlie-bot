@@ -13,7 +13,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use charliebot_core::git::{REMOTE_NAME, ancestry_args, heads_ref};
+use charliebot_core::git::{GIT_PROGRAM, REMOTE_NAME, ancestry_args, heads_ref};
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
@@ -268,7 +268,7 @@ fn same_tip(start: &str, remote: &str) -> bool {
 /// Whether `remote_sha` is reachable from `local_sha`, which makes the update a fast-forward. A commit the local
 /// repository lacks is not reachable, so the check refuses it.
 fn is_fast_forward(repo: &Path, remote_sha: &str, local_sha: &str) -> anyhow::Result<bool> {
-  let status = Command::new("git")
+  let status = Command::new(GIT_PROGRAM)
     .args(ancestry_args(remote_sha, local_sha))
     .current_dir(repo)
     .stdin(Stdio::null())

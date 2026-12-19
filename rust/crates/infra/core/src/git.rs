@@ -3,8 +3,8 @@
 //! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
-//! from it, the ref a local branch lives at, and the environment variables that point a git call at a repository or
-//! turn its optional locks off.
+//! from it, the ref a local branch lives at, the environment variables that point a git call at a repository or turn
+//! its optional locks off, and the git executable's name with the git URL scheme.
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -100,8 +100,12 @@ pub fn remote_url_key() -> String {
   format!("remote.{REMOTE_NAME}.url")
 }
 
-/// The git executable that every spawn of this module runs unless a test overrides it.
-const GIT_PROGRAM: &str = "git";
+/// The git executable's name. Every spawn of this module runs it unless a test overrides it, and each other crate that
+/// spawns git runs this name too.
+pub const GIT_PROGRAM: &str = "git";
+
+/// The URL scheme of a git remote that names a network location, as in `git://host/path`.
+pub const GIT_SCHEME: &str = "git";
 
 // Test hook (`test-hooks` feature, dev-dependency only): the git program override routes every spawn of this module
 // through a test's `/bin/sh` script. Production builds spawn plain `git`.

@@ -15,6 +15,7 @@ use std::slice::Iter;
 
 use charliebot_core::config::{ConfigSection, PathsConfig};
 use charliebot_core::config_section::load_section;
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::paths;
 
@@ -212,7 +213,7 @@ fn git_worktree_add(argv: &[String], dir: &str) -> Result<Option<Target>, String
   let Some(first) = argv.first() else {
     return Ok(None);
   };
-  if base_name(first) != "git" {
+  if base_name(first) != GIT_PROGRAM {
     return Ok(None);
   }
   let mut dir = dir.to_string();

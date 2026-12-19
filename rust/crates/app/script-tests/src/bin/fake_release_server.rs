@@ -25,6 +25,7 @@ use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
 use charliebot_core::event_types::{self, SHELL_TOOL};
+use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
@@ -794,7 +795,7 @@ impl Server {
     if self.behavior.worktree == "created" {
       let worktree = self.home.join("worktrees/task-switch-check");
       fs::create_dir_all(self.home.join("worktrees"))?;
-      let status = Command::new("git")
+      let status = Command::new(GIT_PROGRAM)
         .args(["-C", repo, "worktree", "add", "-q", "-b", "charliebot/task-switch-check"])
         .arg(&worktree)
         .arg("main")

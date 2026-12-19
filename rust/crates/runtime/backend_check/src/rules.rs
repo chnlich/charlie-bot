@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use charliebot_core::model_id;
+
 use crate::vocabulary::Vocabulary;
 
 /// The classes of a hardcoded backend choice. A site falls in the first class that its word matches.
@@ -98,7 +100,7 @@ pub fn fixed_command(word: &str) -> Option<&'static str> {
 /// provider prefix such as `openai/` may come first.
 pub fn is_model_family(word: &str) -> bool {
   let name = word.rsplit_once('/').map_or(word, |(_, name)| name);
-  if let Some(rest) = name.strip_prefix("claude-") {
+  if let Some(rest) = model_id::after_claude_prefix(name) {
     return CLAUDE_FAMILIES.iter().any(|family| {
       rest.strip_prefix(family).is_some_and(|tail| tail.is_empty() || tail.starts_with(['-', '.']))
     });

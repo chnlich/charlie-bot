@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::model_id;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::usage::CLAUDE_CODE_SOURCE;
 use charliebot_store::run_records::STARTED_AT_FIELD;
@@ -79,7 +80,7 @@ pub(crate) enum RunSplit {
 /// Whether a run of this model splits per call: the page prices Claude models per call, and no other model's log is
 /// split here, so its row stays whole.
 pub(crate) fn splits_per_call(model: &str) -> bool {
-  model.starts_with("claude-")
+  model_id::is_claude(model)
 }
 
 /// The per-call records of one run whose source is Claude Code, as a `RunSplit`. A split that does not add up fails,

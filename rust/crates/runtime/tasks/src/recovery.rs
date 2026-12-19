@@ -152,10 +152,11 @@ impl TaskExecutionAdapter {
 /// reach them through the adapter they hold, without naming this module.
 impl TaskExecutionAdapter {
   /// Re-attach one launched run, or drain it when its process is dead. A manager turn re-enters the
-  /// per-session queue; the follow is tracked and this call returns before it ends. `hold` is the
-  /// login reservation a reattach took for the run; the follow holds it until the run's follow
-  /// ends. A run whose backend or model does not resolve closes failed instead, and its parent
-  /// hears why (`land_resume_refusal`).
+  /// per-session queue, and a worker run's follow runs in its own task; either way the follow is
+  /// tracked and this call returns before the turn ends. A manager's call returns once its turn is
+  /// queued, and a worker's once its follow has started. `hold` is the login reservation a reattach
+  /// took for the run; the follow holds it until the run's follow ends. A run whose backend or model
+  /// does not resolve closes failed instead, and its parent hears why (`land_resume_refusal`).
   pub async fn resume_run(
     &self,
     session_id: &str,
@@ -172,8 +173,8 @@ impl TaskExecutionAdapter {
     if let Err(error) = &result {
       self.record_resume_refusal(session_id, run_id, error);
     }
-    // Ownership passes to the manager follow's tracker only on success; every other exit releases
-    // the pair here.
+    // Ownership passes to the follow (the manager follow's tracker, or the worker follow task) only
+    // on success; every other exit releases the pair here.
     if !matches!(result, Ok(true)) {
       self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").remove(&key);
     }

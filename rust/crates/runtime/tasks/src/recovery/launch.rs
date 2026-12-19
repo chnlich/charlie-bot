@@ -254,9 +254,11 @@ pub(crate) async fn reconcile_node_launch(
 }
 
 /// Drains one dead run: its process ended unseen, so the resume lands the run's outcome from its
-/// raw log. The resume returns once the manager follow is queued, and it returns false without a
-/// second follow when the run already has a terminal outcome. A stop before this step leaves the
-/// marker unwritten, so the next boot finds the run dead again.
+/// raw log. The resume returns once the run's follow has started: a manager follow is queued on the
+/// session queue, and a worker follow runs in its own task, which the resume waits on only until it
+/// has begun. Either way the drain never waits for an agent turn to end. A run that already has a
+/// terminal outcome takes no second follow. A stop before this step leaves the marker unwritten, so
+/// the next boot finds the run dead again.
 async fn drain_dead_run(
   adapter: &TaskExecutionAdapter,
   session_id: &str,

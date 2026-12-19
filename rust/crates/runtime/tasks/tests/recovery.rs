@@ -1350,9 +1350,34 @@ async fn a_drained_worker_run_lands_its_result_and_raw_end_time() -> anyhow::Res
   let raw_mtime = stage_raw_result(&stack.store().run_dir(&worker.id, "run-drained"), Duration::from_secs(3600))?;
 
   stack.node_pass(&worker.id).await?;
+  // The drain's follow lands the end after the pass returns.
+  stack.wait_terminal(&worker.id, "run-drained").await?;
   let run = stack.store().read_run_sync(&worker.id, "run-drained")?.expect("the drained run is recorded");
   let ended_at = run.ended_at.expect("the drain lands an end time").into_inner();
   assert!((ended_at - time::OffsetDateTime::from(raw_mtime)).abs() < time::Duration::seconds(1));
+  assert_eq!(
+    run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-drained")?,
+    Some(RunOutcomeKind::Success)
+  );
+  Ok(())
+}
+
+/// A drained worker run whose end fails out of space is handed to the end-landing retry. The pass does not wait for the
+/// drain's follow, so the follow's failure reaches the retry, which completes the run's follow-up.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_drained_worker_run_out_of_space_at_its_end_is_handed_to_the_retry() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  stack.adapter.set_landing_retry_interval(Duration::from_millis(50));
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  stack.queue_run(&worker.id, "run-drained", RunKind::Work).await?;
+  stack.launch(&worker.id, "run-drained", 424_901, "1-424000").await?;
+  stage_raw_result(&stack.store().run_dir(&worker.id, "run-drained"), Duration::from_secs(3600))?;
+  stack.fail_follow_up(1, &enospc_text());
+
+  stack.node_pass(&worker.id).await?;
+
+  settle_until(|| Ok(stack.store().task_state(&worker.id)? == "completed")).await?;
   assert_eq!(
     run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-drained")?,
     Some(RunOutcomeKind::Success)
@@ -1418,10 +1443,18 @@ fn ended_turn_log() -> String {
   format!("{init}\n{result}\n")
 }
 
+/// Writes the turn `ended_turn_log` names to the run's raw log, as a process that ended before the restart left it.
+fn write_raw_log(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<()> {
+  let run_dir = stack.store().run_dir(session_id, run_id);
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(run_dir.join(RAW_LOG_NAME), ended_turn_log())?;
+  Ok(())
+}
+
 /// The relaunched process: it writes its pid to `started`, waits for `release`, then runs `tail`.
 fn relaunch_script(started: &Path, release: &Path, tail: &str) -> String {
   format!(
-    "printf '%s' $$ > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n{tail}",
+    "printf '%s' $$ > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n{tail}",
     started.display(),
     release.display()
   )
@@ -1631,6 +1664,100 @@ fn an_error_after_a_relaunch_ends_the_replacement_process() -> anyhow::Result<()
   Ok(())
 }
 
+/// The after-port pass does not wait for a relaunched worker turn to end. The drain of the dead
+/// worker run returns once its relaunch has started, so the pass logs its done line and drains the
+/// next node while that turn still runs. The turn ends when the test releases it, and its report
+/// reaches the parent as any running worker's does.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_after_port_pass_finishes_while_a_relaunched_turn_still_runs() -> anyhow::Result<()> {
+  const NEXT_RUN: &str = "run-next";
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let started = dir.path().join("started");
+  let release = dir.path().join("release");
+  let option = script_option(BACKEND_ID, &relaunch_script(&started, &release, &relaunch_success_tail(&output)?));
+  let stack = Stack::start_with(vec![option], vec![BACKEND_ID.to_string()]).await?;
+  let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
+  std::fs::write(list, json!(["expected-outputs"]).to_string())?;
+  let log = LogCapture::default();
+  let _subscriber = log.install();
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let record = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    ..synthetic_run(&worker.id, RELAUNCH_RUN, RunKind::Work)
+  };
+  stack.register_with_task_spec(record, &format!("## Expected Outputs\n- {}\n", output.display())).await?;
+  stack.launch(&worker.id, RELAUNCH_RUN, DEAD_PID, DEAD_PID_START).await?;
+  write_raw_log(&stack, &worker.id, RELAUNCH_RUN)?;
+  // The next node has no task spec, so its ended turn finishes its run without a relaunch. It has no
+  // parent to report to.
+  let next = stack.node("next", None, TaskProfile::Worker, None).await?;
+  let next_run = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    ..synthetic_run(&next.id, NEXT_RUN, RunKind::Work)
+  };
+  stack.register(next_run).await?;
+  stack.launch(&next.id, NEXT_RUN, DEAD_PID, DEAD_PID_START).await?;
+  write_raw_log(&stack, &next.id, NEXT_RUN)?;
+
+  recovery::recovery_step(Arc::clone(&stack.adapter)).await?;
+  stack.features.services.open_port();
+  yield_until(|| Ok(log.text().matches("task_tree_recovery_done").count() >= 1)).await?;
+
+  // The relaunched process writes `started` and then waits for `release`, which the test has not written yet. So it is
+  // still running when the pass's done line appears.
+  yield_until(|| Ok(started.is_file())).await?;
+  anyhow::ensure!(!release.exists(), "the relaunched turn ended before the test released it");
+  assert!(stack.adapter.resume_follows().contains(&(worker.id.clone(), RELAUNCH_RUN.to_string())));
+  assert_eq!(log_lines_naming(&log, "task_recovery_drained", &next.id), 1, "the next node was drained");
+  yield_until(|| Ok(stack.store().run_has_terminal_outcome(&next.id, NEXT_RUN)?)).await?;
+
+  std::fs::write(&release, "")?;
+  yield_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  assert!(output.is_file(), "the relaunched turn wrote the declared output");
+  Ok(())
+}
+
+/// A relaunched worker run gets the environment a fresh run of its session gets: the session id,
+/// the session's cgroup, and a run token that names the run.
+#[test]
+#[ignore = "integration"]
+fn a_relaunched_worker_run_gets_its_sessions_run_environment() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let output = dir.path().join("artifacts").join("report.md");
+  let env_file = dir.path().join("env");
+  let env_line =
+    r#"printf '%s\n%s\n%s\n' "$CHARLIEBOT_SESSION_ID" "$CHARLIEBOT_SESSION_CGROUP" "$CHARLIEBOT_RUN_TOKEN""#;
+  let tail = format!("{env_line} > '{}'\n{}", env_file.display(), relaunch_success_tail(&output)?);
+  let runtime = server_runtime()?;
+  let run = runtime.block_on(relaunched_run(dir.path(), &output, &tail))?;
+  runtime.block_on(relaunched_pid(&run.started))?;
+  std::fs::write(&run.release, "")?;
+  let stack = &run.stack;
+  runtime.block_on(settle_until(|| Ok(!stack.child_reports(&run.manager_id)?.is_empty())))?;
+
+  let env = std::fs::read_to_string(&env_file)?;
+  let lines: Vec<&str> = env.lines().collect();
+  anyhow::ensure!(lines.len() == 3, "the relaunched turn wrote {env:?}");
+  assert_eq!(lines[0], run.worker_id, "the session id");
+  let cgroup = charliebot_agents::foreground::session_cgroup_dir(
+    &charliebot_core::cgroup::system_cgroup_base_dir(),
+    &run.worker_id,
+  );
+  assert_eq!(lines[1], cgroup.to_str().context("the session cgroup is UTF-8")?, "the session cgroup");
+  let claims = charliebot_core::run_token::verify_run_token(lines[2], "synthetic-access-key")?;
+  assert_eq!(claims.session_id, run.worker_id, "the run token names the session");
+  assert_eq!(claims.run_id, RELAUNCH_RUN, "the run token names the run");
+  Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // A run whose process ended on an API error ends through every entry
 // ---------------------------------------------------------------------------
@@ -1776,7 +1903,8 @@ async fn run_ending_entry(
       stage_raw_429(&stack.store().run_dir(&worker_id, run_id), Duration::from_secs(30))?;
       stack.adapter.resume_run(&worker_id, run_id, None, ReattachHold::none()).await?;
       wait_for_child(&mut child)?;
-      // A live run ends now, not at its raw log's last write.
+      // A live run ends now, not at its raw log's last write; the resume returns before that end lands.
+      stack.wait_terminal(&worker_id, run_id).await?;
       None
     }
     RunEntry::Drain => {
@@ -1784,6 +1912,8 @@ async fn run_ending_entry(
       stack.launch(&worker_id, run_id, DEAD_PID, DEAD_PID_START).await?;
       let staged = stage_raw_429(&stack.store().run_dir(&worker_id, run_id), Duration::from_secs(3600))?;
       stack.node_pass(&worker_id).await?;
+      // The drain's follow lands the end after the pass returns.
+      stack.wait_terminal(&worker_id, run_id).await?;
       Some(staged)
     }
   };
@@ -5035,6 +5165,8 @@ async fn startup_interrupts_a_loop_whose_iteration_process_died_and_names_the_dr
   stage_raw_result(&stack.store().run_dir(&child, "iter-run-1"), Duration::from_secs(3600))?;
 
   stack.boot().await?;
+  // The dead iteration's drain lands its end after the boot pass returns.
+  settle_until(|| Ok(stack.store().task_state(&child)? == "cancelled")).await?;
 
   assert_eq!(stack.read_marker(&child)?.status, "interrupted");
   assert_eq!(stack.store().task_state(&child)?, "cancelled");
@@ -5087,6 +5219,17 @@ async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> an
   while !condition()? {
     anyhow::ensure!(std::time::Instant::now() < deadline, "the condition did not hold before the test deadline");
     tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  Ok(())
+}
+
+/// Poll until `condition` holds, yielding to the runtime between polls so the tasks it waits on run. It never sleeps,
+/// so a test that waits on it has no clock in its ordering. Fails at the file's deadline.
+async fn yield_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
+  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  while !condition()? {
+    anyhow::ensure!(std::time::Instant::now() < deadline, "the condition did not hold before the test deadline");
+    tokio::task::yield_now().await;
   }
   Ok(())
 }

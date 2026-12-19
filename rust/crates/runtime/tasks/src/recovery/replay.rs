@@ -21,7 +21,7 @@ use tokio::sync::oneshot::Receiver;
 
 use super::shared::{PassCounters, controller_for_sequence, log_slow_recovery_step, sequence_tree, to_utc};
 use crate::dispatch::{self};
-use crate::execution::{ReviewSpawnOutcome, TaskExecutionAdapter, is_out_of_space_error};
+use crate::execution::{ReviewSpawnOutcome, TaskExecutionAdapter, WorkerResume, is_out_of_space_error};
 use crate::later_run::{EndSource, replay_skips};
 use crate::master_queue::SessionCallbacks;
 use crate::master_run::{self, TurnCancelled, TurnLetGo};
@@ -434,8 +434,8 @@ pub(super) fn reattach_hold(
   }
 }
 
-/// `resume_run`'s checks and enqueue. True when the manager follow's tracker took over the
-/// registered pair.
+/// `resume_run`'s checks and enqueue. True when a follow task took over the registered pair: the
+/// manager follow's tracker, or the worker follow task, releases it when the follow ends.
 pub(super) async fn resume_run_checked(
   adapter: &TaskExecutionAdapter,
   session_id: &str,
@@ -488,8 +488,9 @@ pub(super) async fn resume_run_checked(
     }
   };
   if meta.profile == TaskProfile::Worker && crate::prompts::WORKER_KINDS.contains(&run.kind.as_str()) {
-    adapter.resume_worker_run(&meta, &run, &option, is_alive, ended_at, source).await?;
-    return Ok(false);
+    let resume = WorkerResume { meta, run, option, is_alive, ended_at, source };
+    adapter.resume_worker_run(resume, hold).await?;
+    return Ok(true);
   }
   if meta.profile != TaskProfile::Manager || run.kind != RunKind::ManagerTurn {
     bail!("run {run_id} (profile={}, kind={}) has no resume adapter", meta.profile.as_str(), run.kind.as_str());
@@ -499,12 +500,9 @@ pub(super) async fn resume_run_checked(
   Ok(true)
 }
 
-/// Hand a live or drained manager turn to the per-session queue (`_resume_manager_turn`). The
-/// queue's consumer runs the follow before any queued turn spawns, and resolves the returned
-/// receiver with the turn's result. The spawn callback of a re-attached manager turn. The follow's
-/// relay runs the turn on another login as a new process of the same run, so its launch is recorded
-/// like a fresh turn's: a later restart re-attaches to that process, not the one the follow
-/// replaced.
+/// The spawn callback of a re-attached manager turn. The follow's relay runs the turn on another
+/// login as a new process of the same run, so its launch is recorded like a fresh turn's: a later
+/// restart re-attaches to that process, not the one the follow replaced.
 pub(super) fn resume_spawn_callback(
   features: Arc<FeatureContext>,
   session_id: String,
@@ -522,6 +520,8 @@ pub(super) fn resume_spawn_callback(
   })
 }
 
+/// Hands a live or drained manager turn to the per-session queue. The queue's consumer runs the
+/// follow before any queued turn spawns, and resolves the returned receiver with the turn's result.
 pub(super) async fn enqueue_manager_resume(
   adapter: &TaskExecutionAdapter,
   meta: &SessionMetadata,

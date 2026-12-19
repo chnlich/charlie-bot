@@ -45,6 +45,7 @@ use charliebot_store::{Store, run_logs};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
+use tokio::sync::oneshot;
 
 use charliebot_services::hooks::FeatureContext;
 
@@ -295,8 +296,15 @@ impl Worker {
   /// this machine holds neither. Any other run with a conversation id is placed by its lifecycle, which attaches the
   /// watch that relays a rejected login to another login once the process exits. A run with no conversation id follows
   /// its process without a relay watch. `is_alive` judges the process from its pinned identity, and the shared silence
-  /// watch is rechecked while the follow runs.
-  pub async fn resume(&self, is_alive: Arc<dyn Fn() -> bool + Send + Sync>) -> anyhow::Result<i32> {
+  /// watch is rechecked while the follow runs. `started` is sent before any of the follow's work, so a caller that
+  /// waits for it does not wait for the process or its turn to end.
+  pub async fn resume(
+    &self,
+    is_alive: Arc<dyn Fn() -> bool + Send + Sync>,
+    started: oneshot::Sender<()>,
+  ) -> anyhow::Result<i32> {
+    // A dropped receiver means the caller no longer waits for the start, so there is nothing to signal.
+    let _ = started.send(());
     let raw_path = self.raw_log_path();
     let silence = self.resumed_watch()?;
     self.recover_final_stdout(&silence, &*is_alive).await?;

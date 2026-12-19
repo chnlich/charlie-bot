@@ -68,7 +68,13 @@ use process_guard::ProcessGroupGuard;
 use serde_json::{Map, Value, json};
 use serde_yaml::Value as YamlValue;
 use time::{Duration as TimeDuration, OffsetDateTime};
+use tokio::sync::oneshot;
 use {charliebot_backends::drivers::antigravity, charliebot_backends::drivers::gemini};
+
+/// The start signal of a resume that the test does not wait for: its receiver is dropped here.
+fn unawaited_start() -> oneshot::Sender<()> {
+  oneshot::channel().0
+}
 
 /// The Claude conversation every relay test resumes.
 const CC_ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -522,6 +528,8 @@ impl Setup {
     fs::create_dir_all(&home)?;
     fs::write(home.join("config.yaml"), config)?;
     let cfg = registry.load_config(&home)?;
+    // A resumed worker run signs its run token from the access key, the same as a fresh run.
+    charliebot_tasks::test_support::write_access_key_file(&cfg)?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
       .ancestors()
       .nth(4)
@@ -858,7 +866,7 @@ async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement(
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, POOLED)?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false), unawaited_start()).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -875,7 +883,7 @@ async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placem
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "claude-plain")?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false), unawaited_start()).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -891,7 +899,7 @@ async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> any
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "codex-keyed")?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false), unawaited_start()).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -910,7 +918,7 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, POOLED, &lost, true)?;
 
-  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
+  let error = task_worker.resume(Arc::new(|| false), unawaited_start()).await.expect_err("the lost token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::TokenShort);
   assert_eq!(quota.resets_at, None);
@@ -932,7 +940,8 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, "claude-plain", &lost, false)?;
 
-  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
+  let error =
+    task_worker.resume(Arc::new(|| false), unawaited_start()).await.expect_err("the refused token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
@@ -1096,6 +1105,7 @@ async fn drain_pool_run(
   setup: &Setup,
   root: &Root,
   process_login: &str,
+  failover_login: &str,
   recorded: &str,
   run_backend: &str,
   events: &[Value],
@@ -1150,7 +1160,20 @@ async fn drain_pool_run(
 
   let mut counters = PassCounters::default();
   recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None).await?;
-  settle_until(|| Ok(store.run_has_terminal_outcome(&session_id, "t1")?)).await?;
+  // The drain returns once the run's follow has started. The refusal's mark lands in the run's end. That end then
+  // fails the session over: its retry launches on the next login, which sets the session's account. The settle waits
+  // for all three, so the assertions read the state after the failover.
+  settle_until(|| {
+    let Some(meta) = store.read_metadata_fresh(&session_id)? else {
+      return Ok(false);
+    };
+    Ok(
+      store.run_has_terminal_outcome(&session_id, "t1")?
+        && login_marks(setup, process_login)? == 1
+        && claude_metadata::account_of(&meta).as_deref() == Some(failover_login),
+    )
+  })
+  .await?;
   store.load_meta(&session_id).await?.context("the session is still stored")
 }
 
@@ -1160,8 +1183,9 @@ fn login_marks(setup: &Setup, label: &str) -> anyhow::Result<usize> {
   Ok(pool.ledger().active_for_account("claude", label, UtcDateTime::now())?.len())
 }
 
-/// A drained run whose session and run name `ext-1`, with a quota refusal in its output, books its account and its
-/// quota mark to `ext-1`, the login its process used, not to the pool's present pick `main`.
+/// A drained run whose session and run name `ext-1`, with a quota refusal in its output, books its quota mark to
+/// `ext-1`, the login its process used, not to the pool's present pick `main`. The refusal then fails the session over
+/// to `main`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
@@ -1177,20 +1201,26 @@ async fn test_a_drained_member_run_with_a_quota_refusal_is_booked_to_its_recorde
     &setup,
     &root,
     "ext-1",
+    "main",
     &pooled_member("ext-1"),
     &pooled_member("ext-1"),
     &[assistant_text("working"), spent_quota_result()],
   )
   .await?;
 
-  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  assert_eq!(
+    claude_metadata::account_of(&meta).as_deref(),
+    Some("main"),
+    "the failover's retry runs on the next login"
+  );
   assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
   assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
   Ok(())
 }
 
 /// A drained run whose record names the pool `POOLED`, with its session recording `ext-1` and a quota refusal in its
-/// output, books its account and its quota mark to `ext-1`, not to the pool's present pick `main`.
+/// output, books its quota mark to `ext-1`, not to the pool's present pick `main`. The refusal then fails the session
+/// over to `main`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_member() -> anyhow::Result<()> {
@@ -1206,13 +1236,18 @@ async fn test_a_drained_pool_run_with_a_quota_refusal_is_booked_to_its_recorded_
     &setup,
     &root,
     "ext-1",
+    "main",
     &pooled_member("ext-1"),
     POOLED,
     &[assistant_text("working"), spent_quota_result()],
   )
   .await?;
 
-  assert_eq!(claude_metadata::account_of(&meta).as_deref(), Some("ext-1"));
+  assert_eq!(
+    claude_metadata::account_of(&meta).as_deref(),
+    Some("main"),
+    "the failover's retry runs on the next login"
+  );
   assert_eq!(login_marks(&setup, "ext-1")?, 1, "the quota refusal marks the login its process used");
   assert_eq!(login_marks(&setup, "main")?, 0, "the pool's present pick takes no mark");
   Ok(())
@@ -1467,7 +1502,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
     agent.try_wait().expect("the agent's exit status reads").is_none()
   });
 
-  let exit_code = task_worker.resume(is_alive).await?;
+  let exit_code = task_worker.resume(is_alive, unawaited_start()).await?;
 
   assert_eq!(exit_code, 0, "the raw log's result is a success");
   assert!(data.join(worker::HANG_DIAGNOSTICS_NAME).is_file(), "the diagnostics are written beside the events log");
@@ -1522,14 +1557,17 @@ async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyho
   let child_for_probe = Arc::clone(&child);
   let error = setup
     .worker(spec)?
-    .resume(Arc::new(move || {
-      child_for_probe
-        .lock()
-        .expect("the fake worker mutex is not poisoned")
-        .try_wait()
-        .expect("the fake worker exit status reads")
-        .is_none()
-    }))
+    .resume(
+      Arc::new(move || {
+        child_for_probe
+          .lock()
+          .expect("the fake worker mutex is not poisoned")
+          .try_wait()
+          .expect("the fake worker exit status reads")
+          .is_none()
+      }),
+      unawaited_start(),
+    )
     .await
     .expect_err("reattachment keeps the original raw-log silence budget");
 

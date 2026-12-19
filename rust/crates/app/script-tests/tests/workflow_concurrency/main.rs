@@ -180,7 +180,12 @@ impl Eval<'_> {
       Token::Literal(value) => value,
       Token::Name(name) => {
         if self.eat(&Token::Open) {
-          assert_eq!(name, "format", "only format() is evaluated");
+          if name == "always" {
+            // GitHub's always() holds on every event, whatever the jobs it waits for concluded.
+            assert!(self.eat(&Token::Close), "always( takes no argument");
+            return Val::Bool(true);
+          }
+          assert_eq!(name, "format", "only always() and format() are evaluated");
           let mut args = vec![self.or()];
           while self.eat(&Token::Comma) {
             args.push(self.or());

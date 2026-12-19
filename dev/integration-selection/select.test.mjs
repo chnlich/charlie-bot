@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { mergeJunitReports } from './merge-junit.mjs';
 import { runFilterset } from './run-filter.mjs';
 import {
   parseIntegrationPaths,
@@ -246,4 +247,62 @@ test('every dev/improve Node test is named by a CI job', () => {
     const named = new RegExp(`(^|[\\s"])(\\.\\./)?dev/improve/${escaped}(?=[\\s",\\]]|$)`, 'm');
     assert.ok(sources.some((text) => named.test(text)), `dev/improve/${name} is named by no CI job`);
   }
+});
+
+// A shard report in nextest's shape: one testsuite holding one testcase per name.
+function shardReport(names, { time = '2.000', tests = names.length, failures = 0 } = {}) {
+  const cases = names.map((name) => `    <testcase name="${name}" classname="charliebot-agents" time="0.013"/>`);
+  const counts = `tests="${tests}" skipped="0" failures="${failures}" errors="0"`;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<testsuites name="nextest-run" ${counts} uuid="u" timestamp="t" time="${time}">`,
+    `    <testsuite name="charliebot-agents" tests="${tests}" skipped="0" errors="0" failures="${failures}">`,
+    ...cases,
+    '    </testsuite>',
+    '</testsuites>',
+    '',
+  ].join('\n');
+}
+
+function rootAttributes(xml) {
+  const root = /<testsuites\b([^>]*)>/.exec(xml)[1];
+  const pairs = [...root.matchAll(/([\w:.-]+)="([^"]*)"/g)];
+  return Object.fromEntries(pairs.map((match) => [match[1], match[2]]));
+}
+
+// The Rust integration shards each report a disjoint part of the selection. The merged report is the land path's input.
+test('the merged shard reports sum their counts under one root and keep every testcase', () => {
+  const merged = mergeJunitReports([
+    { source: 'shard-1', xml: shardReport(['a::one', 'a::two'], { time: '3.500' }) },
+    { source: 'shard-2', xml: shardReport(['b::three'], { time: '1.250', failures: 1 }) },
+  ]);
+  const root = rootAttributes(merged);
+  assert.equal(root.name, 'nextest-run');
+  assert.equal(root.tests, '3');
+  assert.equal(root.failures, '1');
+  assert.equal(root.errors, '0');
+  assert.equal(root.skipped, '0');
+  assert.equal(root.time, '3.5', 'the run lasted as long as its longest shard');
+  assert.equal(merged.match(/<testcase\b/g).length, 3);
+  assert.equal(merged.match(/<testsuite\b/g).length, 2);
+});
+
+test('a report whose testcases differ from its root count fails the merge', () => {
+  const xml = shardReport(['a::one'], { tests: 2 });
+  assert.throws(
+    () => mergeJunitReports([{ source: 'shard-1', xml }]),
+    /shard-1: 1 testcases, but the root reports tests="2"/,
+  );
+});
+
+test('a testcase that two shards both report fails the merge', () => {
+  const reports = [
+    { source: 'shard-1', xml: shardReport(['a::one']) },
+    { source: 'shard-2', xml: shardReport(['a::one']) },
+  ];
+  assert.throws(() => mergeJunitReports(reports), /testcase charliebot-agents a::one is in two shards/);
+});
+
+test('a file without a testsuites root fails the merge', () => {
+  assert.throws(() => mergeJunitReports([{ source: 'shard-1', xml: '<html/>' }]), /shard-1: no <testsuites> root/);
 });

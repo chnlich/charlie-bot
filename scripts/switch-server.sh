@@ -48,9 +48,11 @@
 # `.runs` file must be reattached on the server that served when that switch ended: a task_recovery_resume record for
 # it in that server's log, which `launch-has` reads. The readback adopts a run on that same record (`adopted`), so the
 # two apply one rule: a refusal, an error or a quota end after the resume does not un-account a reattached run, whatever
-# its later end. A run that kept running after the switch completed was reattached the same way. Or it must end with
-# outcome success in the switch's own log
-# (`readback: run <id> ended during the switch: outcome success`). Or it must end failed on its own quota end, with a
+# its later end. A run that kept running after the switch completed was reattached the same way. Or the new server
+# relaunched it: a worker_spawned record for its thread (the run id) in that server's log. Or it must end with outcome
+# success: the switch's own log says so (`readback: run <id> ended during the switch: outcome success`), or the run's
+# own record holds success, because the prior readback may have logged the run died before the new server recorded its
+# outcome. Or it must end failed on its own quota end, with a
 # run of its session that the server started for it as a retry: `own_failure` reads that rule from the run's records,
 # and the readback applies the same rule. Or a cancel closed it before the stop: its records name a cancel request,
 # show it interrupted, and it ended before the prior switch's last `stopping the old server` line. The readback applies
@@ -1550,11 +1552,13 @@ prior_switch_log() {
 }
 
 # check_prior_switch: check A of the standing switch rule. Each run that the prior switch recorded must be reattached on
-# the server that served when it ended, end with outcome success in its own log, end failed on its own quota end with
-# the run its session continued in (own_failure), or be cancelled before the stop. A run that is neither refuses the
-# switch and is named. --approve-unaccounted-runs lets the switch proceed over the named runs, and nothing else does.
+# the server that served when it ended, or relaunched by the server that followed it (worker_spawned), end with outcome
+# success in its own record (the prior readback may have logged it died before the new server recorded that outcome),
+# end failed on its own quota end with the run its session continued in (own_failure), or be cancelled before the stop.
+# A run that is neither refuses the switch and is named. --approve-unaccounted-runs lets the switch proceed over the
+# named runs, and nothing else does.
 check_prior_switch() {
-  local prior runs stop stop_stamp server run session facts kind successor cancelled why gap="" unaccounted=""
+  local prior runs stop stop_stamp server run session outcome facts kind successor cancelled why gap="" unaccounted=""
   if ! prior="$(prior_switch_log)"; then
     why="no switch record under $LOG_DIR passed its preflight"
   elif [ ! -f "${prior%.log}.runs" ]; then
@@ -1574,7 +1578,16 @@ check_prior_switch() {
     fi
     while IFS=$'\t' read -r _state session run _rest; do
       if [ -n "$server" ] && helper launch-has "$server" task_recovery_resume "run_id=$run"; then continue; fi
+      if [ -n "$server" ] && helper launch-has "$server" worker_spawned "thread=$run"; then
+        log "check A: run $run was relaunched by the new server"
+        continue
+      fi
       if grep -Fq "readback: run $run ended during the switch: outcome success" "$prior"; then continue; fi
+      outcome="$(home_helper outcome "$session" "$run")" || fail "cannot read the outcome of run $run"
+      if [ "$outcome" = success ]; then
+        log "check A: run $run ended with outcome success in its own record"
+        continue
+      fi
       cancelled="$(home_helper cancelled-before-stop "$session" "$run" "$prior")" \
         || fail "cannot read the records of run $run"
       if [ "$cancelled" = cancelled ]; then

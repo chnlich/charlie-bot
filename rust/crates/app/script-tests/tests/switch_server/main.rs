@@ -644,6 +644,68 @@ fn test_prior_switch_that_accounted_for_every_run_passes_the_preflight() {
 
 #[test]
 #[ignore = "integration"]
+fn test_prior_switch_accepts_a_run_its_readback_logged_died_whose_record_now_says_success() {
+  // The prior readback ran before the new server's drain recorded the run's outcome, so the prior log names the run
+  // as died with no outcome. The run's record holds success now, and check A accounts for the run by it.
+  let world = World::new();
+  world.seed_succeeded_run("run-late");
+  world.seed_prior_switch(
+    &["readback: run run-late died during the switch: outcome none recorded"],
+    &["run-late"],
+  );
+  world.seed_new_server_log(&[]);
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let accounted = "check A: run run-late ended with outcome success in its own record";
+  assert!(run.stdout.contains(accounted), "{}", world.report(&run));
+  assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_accepts_a_run_its_readback_logged_died_that_the_new_server_relaunched() {
+  // The new server relaunched the run after the prior readback had logged it died, so its launch log holds the
+  // worker_spawned record of the run's thread, and check A accounts for it by that record.
+  let world = World::new();
+  world.seed_prior_switch(
+    &["readback: run run-relaunch died during the switch: outcome none recorded"],
+    &["run-relaunch"],
+  );
+  world.seed_new_server_log_text(&format!("{}\n", spawned_line("run-relaunch")));
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let accounted = "check A: run run-relaunch was relaunched by the new server";
+  assert!(run.stdout.contains(accounted), "{}", world.report(&run));
+  assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_refuses_a_run_its_readback_logged_died_whose_record_holds_no_outcome() {
+  // The run's record ended with no outcome fact, so neither the record nor the readback accounts for it.
+  let world = World::new();
+  world.seed_ended_run_without_outcome("run-silent");
+  world.seed_prior_switch(
+    &["readback: run run-silent died during the switch: outcome none recorded"],
+    &["run-silent"],
+  );
+  world.seed_new_server_log(&[]);
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("unaccounted: run-silent;"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_prior_switch_stopped_at_the_end_of_a_second_accounts_for_the_run_in_the_server_launched_after_it()
  {
   // The old server stopped at .999 of a second. Another server launched earlier in that second, at .687, is not the

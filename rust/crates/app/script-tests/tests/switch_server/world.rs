@@ -1389,8 +1389,6 @@ preflight
   /// launcher line, then a record line for each of `records`. The log is named for the launch's second, and a launch in
   /// that second appends to the same log, as scripts/log-writer.sh does.
   pub fn seed_server_log_launched_at(&self, launch: &str, records: &[(&str, &str)]) {
-    let name =
-      format!("server_{}_{}.log", launch[..10].replace('-', ""), launch[11..19].replace(':', ""));
     let lines: String = records
       .iter()
       .map(|(event, run)| {
@@ -1400,6 +1398,20 @@ preflight
         )
       })
       .collect();
+    self.seed_server_log_text_launched_at(launch, &lines);
+  }
+
+  /// The log of the server that a prior switch started, holding `lines` after its launcher line: complete records, each
+  /// ending in a newline, for the records that `seed_new_server_log` does not write.
+  pub fn seed_new_server_log_text(&self, lines: &str) {
+    self.seed_server_log_text_launched_at(NEW_SERVER_LAUNCH, lines);
+  }
+
+  /// A server launched at `launch` whose log holds `lines` after its launcher line, as `seed_server_log_launched_at`
+  /// writes it.
+  fn seed_server_log_text_launched_at(&self, launch: &str, lines: &str) {
+    let name =
+      format!("server_{}_{}.log", launch[..10].replace('-', ""), launch[11..19].replace(':', ""));
     let mut file = OpenOptions::new()
       .create(true)
       .append(true)
@@ -1631,6 +1643,18 @@ preflight
   /// The run_finished fact that the readback reads for a run whose process had ended.
   pub fn record_outcome(&self, run_id: &str, outcome: &str) {
     record_outcome(&self.home, run_id, outcome);
+  }
+
+  /// The record of a run that ended with exit 0 and no outcome fact.
+  pub fn seed_ended_run_without_outcome(&self, run_id: &str) {
+    self.write_ended_run(run_id, "2026-11-26T17:27:25.658205Z", 0);
+  }
+
+  /// The record of a run that ended with exit 0 and outcome success, the outcome the new server records for a run
+  /// whose readback had logged it died before the record held its outcome.
+  pub fn seed_succeeded_run(&self, run_id: &str) {
+    self.write_ended_run(run_id, "2026-11-26T17:27:25.658205Z", 0);
+    self.record_outcome(run_id, "success");
   }
 
   /// The record of a run that ended failed.

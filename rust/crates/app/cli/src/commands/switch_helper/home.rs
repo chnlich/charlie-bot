@@ -110,12 +110,22 @@ pub(crate) fn reattach(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 /// `outcome HOME SESSION RUN`: the outcome the run recorded, as [`run_outcome`] reads it. The line is empty when no
-/// fact names the run.
+/// fact names the run, or when the run has no record, as `own-failure` and `cancelled-before-stop` read such a run.
 fn outcome(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
-  println!("{}", run_outcome(&session, &run_id)?);
+  if run_recorded(&session, &run_id) {
+    println!("{}", run_outcome(&session, &run_id)?);
+  } else {
+    println!();
+  }
   Ok(())
+}
+
+/// Whether the session holds a record for the run. The helpers that read a run's facts check it first, because a run
+/// with no record has no outcome, no failure and no cancel.
+fn run_recorded(session: &Path, run_id: &str) -> bool {
+  layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME).is_file()
 }
 
 /// The outcome text of the run: the last outcome that a `run_finished` fact names for it. Empty when no fact names the
@@ -168,7 +178,7 @@ fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
 fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
-  let recorded = layout::runs_dir(&session).join(&run_id).join(RUN_METADATA_NAME).is_file();
+  let recorded = run_recorded(&session, &run_id);
   let failed_run = recorded && run_outcome(&session, &run_id)? == RunOutcomeKind::Failed.as_str();
   let successor =
     if failed_run && quota_rejected(&session, &run_id)? { successor_run(&session, &run_id)? } else { None };
@@ -187,8 +197,7 @@ fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
 fn cancelled_before_stop(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id, log] = exact::<4>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
-  let recorded = layout::runs_dir(&session).join(&run_id).join(RUN_METADATA_NAME).is_file();
-  if recorded && closed_before_stop(&session, &run_id, Path::new(&log))? {
+  if run_recorded(&session, &run_id) && closed_before_stop(&session, &run_id, Path::new(&log))? {
     println!("cancelled");
   } else {
     println!();

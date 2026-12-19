@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const { buildSidebarIndicatorContext, makeSessionMeta } = require('./session_context_stub');
 
@@ -51,6 +52,44 @@ test('the first keystroke replaces the previous rows before any response', () =>
   assert.equal(pending.length, 1, 'the search request starts while the pending note shows');
   assert.ok(nav.innerHTML.length > 0, 'the list carries a note instead of staying blank');
   assert.deepEqual(rowIds(nav.innerHTML), [], 'no row of the previous query stays under the new text');
+});
+
+// The search debounce reads Date.now, and the debounce timers. This moves the clock on the context's own Date (the
+// sandbox object does not expose it); a timer is recorded with its delay and fires only when the test runs it.
+function holdSearchTimers(context) {
+  const clock = {now: 1000};
+  const timers = [];
+  vm.runInContext('Date', context).now = () => clock.now;
+  context.setTimeout = (fn, ms) => { timers.push({fn, ms}); return timers.length; };
+  return {clock, timers};
+}
+
+test('a keystroke after an idle window sends its title request at once', () => {
+  const {context} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+  const {timers} = holdSearchTimers(context);
+
+  context.handleSidebarSearch('sidebar');
+
+  assert.equal(pending.length, 1, 'the request leaves in the call, before any debounce window');
+  assert.equal(timers.filter((timer) => timer.ms === 300).length, 0, 'no debounce timer holds the first keystroke');
+});
+
+test('a keystroke inside the debounce window waits for the window to close', () => {
+  const {context} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+  const {clock, timers} = holdSearchTimers(context);
+
+  context.handleSidebarSearch('sid');
+  clock.now = 1100;
+  context.handleSidebarSearch('sidebar');
+
+  assert.equal(pending.length, 1, 'the keystroke inside the window sends nothing yet');
+  const debounce = timers.filter((timer) => timer.ms === 300);
+  assert.equal(debounce.length, 1, 'the keystroke arms one 300 ms debounce');
+  debounce[0].fn();
+  assert.equal(pending.length, 2, 'the window closing sends the newest text');
+  assert.ok(pending[1].url.includes('q=sidebar'), 'the request names the newest text');
 });
 
 test('a superseded query response does not replace the newer query rows', async () => {

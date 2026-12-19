@@ -402,6 +402,11 @@ function restoreSidebarFromUrl() {
 // Session search
 // ---------------------------------------------------------------------------
 let searchDebounceTimer = null;
+// The debounce window of a search keystroke, in ms. A keystroke inside the window of the one before it waits for the
+// window to close.
+const SEARCH_DEBOUNCE_MS = 300;
+// When the last search keystroke came, in Date.now() ms. A broadcast refresh does not move it.
+let lastSearchKeyAt = -Infinity;
 // The query generation the list is waiting for. Each input text takes the next
 // one. A response carries the generation it was sent under, so a slow earlier
 // query cannot repaint the rows of a newer one. A broadcast refresh does not
@@ -484,18 +489,28 @@ function handleSidebarSearch(query, fromBroadcast = false) {
   if (text) {
     // Hide filter pills while searching
     if (pills) pills.style.display = 'none';
-    if (text !== shownSearchQuery) {
-      // The rows answer other text, so they go before this request starts. A
-      // content search over a production session home takes long enough to
-      // see, and rows that contradict the box read as a search doing nothing.
-      renderSearchNote('Searching…');
+    const newText = text !== shownSearchQuery;
+    if (newText) {
       shownSearchQuery = '';
       shownSearchBody = null;
       shownSearchRows = [];
       searchBodyPending = false;
       searchPending = true;
     }
-    searchDebounceTimer = setTimeout(requestSearchRows, 300);
+    // The first keystroke after an idle window sends its request now. A keystroke inside the window waits for the
+    // window to close, so a burst of typing sends its first key at once and its newest text once the typing pauses.
+    // A broadcast refresh always waits.
+    const now = Date.now();
+    const leading = !fromBroadcast && now - lastSearchKeyAt >= SEARCH_DEBOUNCE_MS;
+    if (!fromBroadcast) lastSearchKeyAt = now;
+    if (leading) requestSearchRows();
+    else searchDebounceTimer = setTimeout(requestSearchRows, SEARCH_DEBOUNCE_MS);
+    if (newText) {
+      // The rows answer other text, so they leave the list here. A content search over a production session home takes
+      // long enough to see, and rows that contradict the box read as a search doing nothing. The request is already on
+      // the wire by now: the list's teardown runs after it starts, and no response paints before this call returns.
+      renderSearchNote('Searching…');
+    }
   } else {
     shownSearchQuery = '';
     shownSearchBody = null;

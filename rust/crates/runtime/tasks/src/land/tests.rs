@@ -150,6 +150,40 @@ fn a_failing_testcase_without_a_name_or_binary_and_a_report_that_is_not_xml_are_
   assert!(failing_tests("<testsuites").is_err());
 }
 
+#[test]
+fn a_merged_shard_report_names_the_failing_test_of_each_shard() {
+  // The shape that dev/integration-selection/merge-junit.mjs writes: one root over the testsuites of every shard.
+  let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" failures="2" errors="0" skipped="0" time="1.5">
+<testsuite name="charliebot-tasks" tests="1" skipped="0" errors="0" failures="1">
+    <testcase name="land::tests::breaks" classname="charliebot-tasks" time="0.02">
+      <failure message="a">one</failure>
+    </testcase>
+</testsuite>
+<testsuite name="charliebot-web" tests="1" skipped="0" errors="0" failures="1">
+    <testcase name="web::tests::breaks" classname="charliebot-web::integration" time="0.02">
+      <failure message="b">two</failure>
+    </testcase>
+</testsuite>
+</testsuites>
+"#;
+  assert_eq!(
+    failing_tests(xml).expect("the merged report parses"),
+    [
+      TestId {
+        binary: "charliebot-tasks".to_string(),
+        name: "land::tests::breaks".to_string(),
+        detail: "one".to_string(),
+      },
+      TestId {
+        binary: "charliebot-web::integration".to_string(),
+        name: "web::tests::breaks".to_string(),
+        detail: "two".to_string(),
+      },
+    ]
+  );
+}
+
 /// The workflow of the node job of integration run 49529210456: its step runs the node tests under `timeout 780`.
 const NODE_WORKFLOW: &str = r#"name: Integration
 on:
@@ -726,7 +760,11 @@ fn a_pull_request_only_check_the_merge_cancelled_is_recorded_as_not_run() {
 /// needs it. Neither the landing's CI wait nor the release gate waits for it.
 const STATUS_JOBS: [&str; 1] = ["screenshots-status"];
 
-/// The required list is the job list of the pull_request workflows, except the status jobs: a job added to
+/// The shard jobs of `rust-integration`: no required check names them, because the required `rust-integration` job
+/// merges their reports and fails unless each shard succeeded (see the next test).
+const SHARD_JOBS: [&str; 1] = ["rust-integration-shard"];
+
+/// The required list is the job list of the pull_request workflows, except the status and shard jobs: a job added to
 /// one of them is required, and a required check no pull_request workflow runs is refused.
 #[test]
 fn the_required_list_names_the_job_of_each_pull_request_workflow() {
@@ -742,7 +780,7 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     .into_iter()
     .filter(|workflow| workflow.events.iter().any(|event| event == "pull_request"))
     .flat_map(|workflow| workflow.jobs)
-    .filter(|job| !STATUS_JOBS.contains(&job.as_str()))
+    .filter(|job| !STATUS_JOBS.contains(&job.as_str()) && !SHARD_JOBS.contains(&job.as_str()))
     .collect();
   jobs.sort();
   let mut required = parse_required_checks(include_str!("../../../../../../dev/required-checks.txt"));
@@ -766,6 +804,23 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     let events = events_of(name);
     assert_eq!(events, ["pull_request", "push"], "{name} runs on {events:?}");
   }
+  for name in SHARD_JOBS {
+    let events = events_of(name);
+    assert!(events.contains(&"push") && events.contains(&"pull_request"), "{name} runs on {events:?}");
+  }
+}
+
+/// The required `rust-integration` job waits for the shard job in `needs` and runs under `always()`. A shard that
+/// failed or was cancelled then fails the job; a job that a failed need skips would count as green.
+#[test]
+fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one() {
+  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/integration.yml");
+  let content = std::fs::read_to_string(path).expect("the integration workflow reads");
+  let doc: serde_yaml::Value = serde_yaml::from_str(&content).expect("the integration workflow parses");
+  let job = &doc["jobs"]["rust-integration"];
+  assert_eq!(job["needs"].as_str(), Some("rust-integration-shard"));
+  let condition = job["if"].as_str().unwrap_or_default();
+  assert!(condition.contains("always()"), "rust-integration has no always(): {condition}");
 }
 
 fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> LandingRecord {

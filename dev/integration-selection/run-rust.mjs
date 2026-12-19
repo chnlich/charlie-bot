@@ -9,6 +9,9 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const workspaceRoot = path.join(repositoryRoot, 'rust');
 const selection = process.env.RUST_INTEGRATION_FILTER;
 if (selection === undefined || selection === '') throw new Error('RUST_INTEGRATION_FILTER is required');
+// The shard of the selection this run takes, as nextest's `--partition` names it (for example `count:2/3`).
+const partition = process.env.RUST_INTEGRATION_PARTITION;
+if (partition === undefined || partition === '') throw new Error('RUST_INTEGRATION_PARTITION is required');
 
 // The foreground-call suite runs a guard unit under the user systemd manager; the workflow starts that manager first.
 const filter = runFilterset(selection);
@@ -47,6 +50,8 @@ const args = [
   '--run-ignored',
   'only',
   '--no-tests=warn',
+  '--partition',
+  partition,
   '--filterset',
   filter,
 ];
@@ -55,7 +60,7 @@ exitOnFailure('nextest', result);
 const { stderrTail } = result;
 
 if (stderrTail.includes('no tests to run')) {
-  const line = 'No integration tests matched this non-empty selection; rust-integration passed.';
+  const line = `No integration test fell in partition ${partition} of this non-empty selection; this shard passed.`;
   console.log(line);
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${line}\n`);
 }

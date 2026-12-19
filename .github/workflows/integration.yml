@@ -22,12 +22,21 @@ on:
   workflow_dispatch:
 
 jobs:
-  rust-integration:
+  # The selected Rust integration tests run in three shards that take disjoint parts of the same selection. Each shard
+  # builds the workspace itself. `count` deals each test binary's tests across the shards in turn: it balanced the
+  # recorded per-test times better than `slice` or `hash`. The rust-integration job below is the one required check.
+  rust-integration-shard:
     if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    outputs:
+      rust_filter: ${{ steps.selection.outputs.rust_filter }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -91,12 +100,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: dev/install-restic.sh
 
+      # The shards build the same tree with the same flags: shard 1 saves the cache, and the others only read it.
       - name: Cache cargo
         if: steps.selection.outputs.rust_filter != ''
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
           key: rust-integration
+          save-if: ${{ matrix.partition == 1 }}
 
       - name: Install cargo-nextest
         if: steps.selection.outputs.rust_filter != ''
@@ -116,18 +127,21 @@ jobs:
         working-directory: rust
         env:
           RUST_INTEGRATION_FILTER: ${{ steps.selection.outputs.rust_filter }}
+          # nextest 0.9.150 still accepts `count`, which its docs mark deprecated; dev/install-cargo-nextest.sh pins it.
+          RUST_INTEGRATION_PARTITION: count:${{ matrix.partition }}/3
           CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
         run: |
           env -u DBUS_SESSION_BUS_ADDRESS \
             systemd-run --user --scope --quiet --collect -- \
             node ../dev/integration-selection/run-rust.mjs
 
-      # The test step is skipped when the selection names no Rust test, so the upload waits for the filter too.
+      # The test step is skipped when the selection names no Rust test, so the upload waits for the filter too. The
+      # rust-integration job merges the three shard reports into the artifact that the land path reads.
       - name: Upload JUnit report
         if: always() && steps.selection.outputs.rust_filter != ''
         uses: actions/upload-artifact@v7
         with:
-          name: rust-integration-junit
+          name: rust-integration-shard-${{ matrix.partition }}-junit
           path: rust/target/nextest/integration/junit.xml
           retention-days: 30
           if-no-files-found: error
@@ -135,6 +149,65 @@ jobs:
       - name: Check for leaked script-test processes
         if: always()
         run: dev/check-leaked-script-test-processes.sh
+
+  # The required check. It merges the shard reports into the rust-integration-junit artifact that the land path reads,
+  # then fails unless every shard succeeded. A shard that failed or was cancelled still gets its report merged, so the
+  # land path can name the failing tests.
+  rust-integration:
+    needs: rust-integration-shard
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # An empty selection runs no test and uploads no shard report, so the download and the merge are skipped.
+      - name: Download the shard JUnit reports
+        if: needs.rust-integration-shard.outputs.rust_filter != ''
+        uses: actions/download-artifact@v7
+        with:
+          pattern: rust-integration-shard-*-junit
+          path: ${{ runner.temp }}/shard-junit
+
+      - name: Merge the shard JUnit reports
+        id: merge
+        if: needs.rust-integration-shard.outputs.rust_filter != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/merged"
+          node dev/integration-selection/merge-junit.mjs "$RUNNER_TEMP/merged/junit.xml" \
+            "$RUNNER_TEMP/shard-junit/rust-integration-shard-1-junit/junit.xml" \
+            "$RUNNER_TEMP/shard-junit/rust-integration-shard-2-junit/junit.xml" \
+            "$RUNNER_TEMP/shard-junit/rust-integration-shard-3-junit/junit.xml"
+
+      - name: Upload JUnit report
+        if: steps.merge.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-integration-junit
+          path: ${{ runner.temp }}/merged/junit.xml
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Check the shards
+        if: always()
+        env:
+          SHARD_RESULT: ${{ needs.rust-integration-shard.result }}
+        run: |
+          if [ "$SHARD_RESULT" != success ]; then
+            echo "rust-integration-shard finished as $SHARD_RESULT; every shard must succeed" >&2
+            exit 1
+          fi
 
   node-integration:
     if: github.event.action != 'closed'

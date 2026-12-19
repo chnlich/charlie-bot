@@ -25,7 +25,9 @@ pub enum ResolveError {
 
 /// The slot a call of `class` runs on. `author` is the backend of the run that asks: an `improve_review` call leaves
 /// that member out first, and falls back to it only when no other member in the target is selectable. A review call
-/// resolves only to a member whose review runs can read images, as the reviewer selection does.
+/// resolves only to a member whose review runs can read images, as the reviewer selection does. An `improve_review`
+/// call resolves only to a member whose backend type has a member kind the improve launcher accepts, as a keyed
+/// round's member selection does, so the launcher never receives a review backend it cannot run.
 pub fn resolve_call(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
@@ -33,6 +35,7 @@ pub fn resolve_call(
   author: Option<&str>,
 ) -> Result<Choice, ResolveError> {
   let images = matches!(class, CallClass::Review | CallClass::ImproveReview);
+  let require_member_kind = class == CallClass::ImproveReview;
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
@@ -48,16 +51,17 @@ pub fn resolve_call(
           class.key()
         ))
       })?;
-      return select(selector, member, &[], images);
+      return select(selector, member, &[], images, require_member_kind);
     }
   };
   if class == CallClass::ImproveReview
     && let Some(author) = author
-    && let Some(choice) = select_choice(selector, id, &[author.to_string()], images)?
+    && let Some(choice) =
+      select_choice(selector, id, &[author.to_string()], images, require_member_kind)?
   {
     return Ok(choice);
   }
-  select(selector, id, &[], images)
+  select(selector, id, &[], images, require_member_kind)
 }
 
 /// The target id and ordered member ids that `backends.calls.<class>` names: the members of the pool it names, in
@@ -97,7 +101,7 @@ pub fn resolve_backend(
   id: &str,
 ) -> Result<Choice, ResolveError> {
   cfg.backends.check_backend_id(id).map_err(ResolveError::Refused)?;
-  select(selector, id, &[], false)
+  select(selector, id, &[], false, false)
 }
 
 /// The first slot of `id` that is selectable, or `None` when none is. Failures of the selection itself are errors.
@@ -106,8 +110,11 @@ fn select_choice(
   id: &str,
   excluded: &[String],
   images: bool,
+  require_member_kind: bool,
 ) -> Result<Option<Choice>, ResolveError> {
-  let mut ctx = SelectionContext::new(UtcDateTime::now()).with_image_reads(images);
+  let mut ctx = SelectionContext::new(UtcDateTime::now())
+    .with_image_reads(images)
+    .with_member_kind(require_member_kind);
   ctx.excluded_options = excluded.to_vec();
   Ok(selector.select(id, &ctx).map_err(ResolveError::Failed)?.choice)
 }
@@ -117,12 +124,18 @@ fn select(
   id: &str,
   excluded: &[String],
   images: bool,
+  require_member_kind: bool,
 ) -> Result<Choice, ResolveError> {
-  match select_choice(selector, id, excluded, images)? {
+  match select_choice(selector, id, excluded, images, require_member_kind)? {
     Some(choice) => Ok(choice),
     None => {
       let message = selector
-        .exhausted_message(id, &SelectionContext::new(UtcDateTime::now()).with_image_reads(images))
+        .exhausted_message(
+          id,
+          &SelectionContext::new(UtcDateTime::now())
+            .with_image_reads(images)
+            .with_member_kind(require_member_kind),
+        )
         .map_err(ResolveError::Failed)?;
       Err(ResolveError::Refused(message))
     }
@@ -156,7 +169,7 @@ mod tests {
   use crate::slot_reservation::ReservationTable;
   use crate::slot_selector::RotationPositions;
 
-  /// The factory of the synthetic type, which no test launches.
+  /// The factory of the test types, which no test launches.
   struct Unlaunched;
 
   impl BackendFactory for Unlaunched {
@@ -170,28 +183,39 @@ mod tests {
     }
   }
 
-  /// The registry of the synthetic type: its review runs read images unless an option sets the switch false.
+  /// The registry of the test types: each declares review runs that read images unless an option sets the switch
+  /// false. The kinds the improve launcher accepts appear under their real type names, so the `improve_review`
+  /// resolution's member-kind rule reads the same strings production does.
   fn synthetic_registry() -> RuntimeHooks {
     let mut hooks = RuntimeHooks::new();
-    hooks
-      .backend_type(BackendTypeRegistration {
-        type_name: "synthetic",
-        traits: BackendTraits {
-          resume: ResumeStyle::CliFlag,
-          restart_reattach: true,
-          preassigned_session_id: false,
-          family_prefix: None,
-          manual_compact: false,
-          compact_hint: None,
-          resume_reloads_instructions: true,
-          review_image_reads: ReviewImageReads::ReadTool { per_option: true },
-        },
-        option_model: |_| Ok(()),
-        factory: Arc::new(Unlaunched),
-        lifecycle: None,
-        translate_fallback: false,
-      })
-      .expect("the synthetic type registers");
+    for type_name in [
+      "synthetic",
+      charliebot_core::backend_types::CC_CLAUDE,
+      charliebot_core::backend_types::CODEX,
+      "gemini",
+      "devin",
+      charliebot_core::backend_types::CC_OPENAI_COMPATIBLE,
+    ] {
+      hooks
+        .backend_type(BackendTypeRegistration {
+          type_name,
+          traits: BackendTraits {
+            resume: ResumeStyle::CliFlag,
+            restart_reattach: true,
+            preassigned_session_id: false,
+            family_prefix: None,
+            manual_compact: false,
+            compact_hint: None,
+            resume_reloads_instructions: true,
+            review_image_reads: ReviewImageReads::ReadTool { per_option: true },
+          },
+          option_model: |_| Ok(()),
+          factory: Arc::new(Unlaunched),
+          lifecycle: None,
+          translate_fallback: false,
+        })
+        .expect("the test type registers");
+    }
     hooks
   }
 
@@ -230,7 +254,14 @@ mod tests {
     let schema = ConfigSchema {
       sections: Vec::new(),
       legacy_keys: Vec::new(),
-      backend_types: vec!["synthetic"],
+      backend_types: vec![
+        "synthetic",
+        charliebot_core::backend_types::CC_CLAUDE,
+        charliebot_core::backend_types::CODEX,
+        "gemini",
+        "devin",
+        charliebot_core::backend_types::CC_OPENAI_COMPATIBLE,
+      ],
     };
     let cfg = load_config(home.path(), &schema).unwrap();
     (home, cfg)
@@ -239,7 +270,7 @@ mod tests {
   #[test]
   fn improve_review_excludes_author_first_and_falls_back_when_no_other_is_selectable() {
     let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n    - {id: b, label: B, type: synthetic, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [a, b]}\n  calls:\n    improve_review: rev\n",
+      "backends:\n  options:\n    - {id: a, label: A, type: cc-claude, model: m}\n    - {id: b, label: B, type: cc-claude, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [a, b]}\n  calls:\n    improve_review: rev\n",
     );
     let ledger = Arc::new(QuotaLedger::open(home.path()));
     let selector = selector_over(&cfg, &ledger);
@@ -259,7 +290,7 @@ mod tests {
   #[test]
   fn review_calls_resolve_only_to_an_option_whose_review_runs_read_images() {
     let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: blind, label: B, type: synthetic, model: m, enable_review_image_reads: false}\n    - {id: reader, label: R, type: synthetic, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [blind, reader]}\n  calls:\n    worker: rev\n    review: rev\n    improve_review: rev\n",
+      "backends:\n  options:\n    - {id: blind, label: B, type: cc-claude, model: m, enable_review_image_reads: false}\n    - {id: reader, label: R, type: cc-claude, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [blind, reader]}\n  calls:\n    worker: rev\n    review: rev\n    improve_review: rev\n",
     );
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
@@ -270,6 +301,50 @@ mod tests {
     // A call that is not a review keeps every member of the pool.
     let worker = resolve_call(&cfg, &selector, CallClass::Worker, None).unwrap();
     assert_eq!(worker.option.id, "blind");
+  }
+
+  /// An `improve_review` call never resolves to a member whose type has no member kind the improve launcher accepts:
+  /// a mixed pool resolves to an accepted member, and the author fallback does the same rather than taking the
+  /// unsupported member the author-exclusion pass left out.
+  #[test]
+  fn improve_review_never_resolves_to_a_member_without_a_member_kind() {
+    let (home, cfg) = load(
+      "backends:\n  options:\n    - {id: swe, label: S, type: devin, model: m}\n    - {id: claude, label: C, type: cc-claude, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [swe, claude]}\n  calls:\n    improve_review: rev\n",
+    );
+    let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
+
+    for author in [None, Some("swe"), Some("claude")] {
+      let picked = resolve_call(&cfg, &selector, CallClass::ImproveReview, author).unwrap();
+      assert_eq!(picked.option.id, "claude", "author {author:?} still picks the accepted member");
+    }
+  }
+
+  /// An `improve_review` target with no accepted member is refused: a single unsupported option, and a pool whose
+  /// every member lacks a member kind.
+  #[test]
+  fn improve_review_refuses_a_target_with_no_member_kind() {
+    let (home, single) = load(
+      "backends:\n  options:\n    - {id: swe, label: S, type: devin, model: m}\n  calls:\n    improve_review: swe\n",
+    );
+    let selector = selector_over(&single, &Arc::new(QuotaLedger::open(home.path())));
+    match resolve_call(&single, &selector, CallClass::ImproveReview, None) {
+      Err(ResolveError::Refused(message)) => {
+        assert!(message.contains("no member kind"), "{message}")
+      }
+      other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    let (home, pooled) = load(
+      "backends:\n  options:\n    - {id: swe, label: S, type: devin, model: m}\n    - {id: gem, label: G, type: gemini, model: m}\n  pools:\n    - {id: bare, label: Bare, rule: rotate, members: [swe, gem]}\n  calls:\n    improve_review: bare\n",
+    );
+    let selector = selector_over(&pooled, &Arc::new(QuotaLedger::open(home.path())));
+    match resolve_call(&pooled, &selector, CallClass::ImproveReview, None) {
+      Err(ResolveError::Refused(message)) => {
+        assert!(message.contains("no member kind"), "{message}");
+        assert!(message.contains("swe") && message.contains("gem"), "{message}");
+      }
+      other => panic!("expected a refusal, got {other:?}"),
+    }
   }
 
   #[test]

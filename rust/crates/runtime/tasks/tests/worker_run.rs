@@ -47,9 +47,9 @@ use charliebot_tasks::{
 };
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body, init_repo_with_origin,
-  last_child_report, post_delegate, result_script, scripted_type, settle_until, synthetic_git, synthetic_run,
-  task_spec_markdown, write_sitrep,
+  BACKEND_ID, BACKEND_TYPE, IMPROVE_KIND_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body,
+  init_repo_with_origin, last_child_report, post_delegate, result_script, scripted_type, settle_until, synthetic_git,
+  synthetic_run, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -568,7 +568,7 @@ fn push_task_branch(dir: &Path, origin: &Path, branch: &str, file: &str) -> anyh
 async fn a_repo_work_run_with_an_improve_host_prepares_no_worktree_and_names_none() -> anyhow::Result<()> {
   const UNRESOLVED_HOST: &str = "synthetic-no-such-host.invalid";
   let scripts = Scripts::new(vec![result_script("worker done")]);
-  let option = scripts.option(BACKEND_ID, BACKEND_TYPE);
+  let option = scripts.option(BACKEND_ID, IMPROVE_KIND_BACKEND_TYPE);
   let stack = Stack::start_with(vec![option], vec![BACKEND_ID.to_string()]).await?;
   stack.write_access_key()?;
   let process_guard = StackProcessGuard::new(&stack);

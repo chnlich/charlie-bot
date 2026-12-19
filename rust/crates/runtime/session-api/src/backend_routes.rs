@@ -141,13 +141,14 @@ mod tests {
   use super::*;
   use crate::test_support::{GatedHome, answer, feature_context_with_auto};
 
-  /// Two options, one with an endpoint and a credential, a rotate pool of both, and `judge` on the gateway option.
+  /// Two options, one with an endpoint and a credential, a rotate pool of both, and `judge` on the gateway option. The
+  /// pool members carry a type with an improve member kind, which the `improve_review` resolution requires.
   const CONFIG: &str = "\
 backends:
   options:
-    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a, api_base: 'https://gateway.test', \
+    - {id: synthetic-a, label: Synthetic A, type: cc-claude, model: model-a, api_base: 'https://gateway.test', \
 credential: gw}
-    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b}
+    - {id: synthetic-b, label: Synthetic B, type: cc-claude, model: model-b}
   pools:
     - {id: pool, label: Pool, rule: rotate, members: [synthetic-a, synthetic-b]}
   calls:

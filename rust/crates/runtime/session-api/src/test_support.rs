@@ -234,6 +234,27 @@ fn register_test_backend(
   })?;
   registry.account_provider("synthetic", Arc::new(TestAccountProvider))?;
   registry.sequence_controller("session_api_test", Arc::new(TestSequenceController))?;
+  // The `improve_review` resolution keeps only members whose type has an improve member kind, so the fixture serves
+  // one under its real type name.
+  registry.backend_type(BackendTypeRegistration {
+    type_name: charliebot_core::backend_types::CC_CLAUDE,
+    traits: BackendTraits {
+      resume: ResumeStyle::CliFlag,
+      restart_reattach: false,
+      preassigned_session_id: false,
+      family_prefix: None,
+      manual_compact: false,
+      compact_hint: None,
+      resume_reloads_instructions: true,
+      review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool {
+        per_option: true,
+      },
+    },
+    option_model: |_| Ok(()),
+    factory: Arc::new(TestBackendFactory),
+    lifecycle: None,
+    translate_fallback: false,
+  })?;
   registry.backend_type(BackendTypeRegistration {
     type_name: "twin",
     traits: BackendTraits {

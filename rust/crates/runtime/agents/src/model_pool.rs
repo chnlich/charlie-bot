@@ -36,9 +36,11 @@ pub const POOL_MEMBER_FIELD: &str = "pool_member";
 pub const FIRST_ASSIGNMENT_REASON: &str = "first_assignment";
 
 /// The selection a session's member choice reads. A keyed improve round takes only the logins whose access-token life
-/// clears the round's floor, so its turn start and its retries choose a member the launcher accepts.
+/// clears the round's floor and only members whose backend type has a member kind the launcher accepts, so its turn
+/// start and its retries choose a member the launcher runs.
 pub fn session_selection(meta: &SessionMetadata, now: UtcDateTime) -> SelectionContext {
-  SelectionContext::new(now).with_keyed(meta.improve_host().is_some())
+  let keyed = meta.improve_host().is_some();
+  SelectionContext::new(now).with_keyed(keyed).with_member_kind(keyed)
 }
 
 /// One member change a turn start made.

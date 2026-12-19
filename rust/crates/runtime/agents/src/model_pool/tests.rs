@@ -18,25 +18,30 @@ use serde_json::json;
 use super::*;
 use crate::quota_ledger::{CooldownReason, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::ReservationTable;
-use crate::slot_selector::RotationPositions;
+use crate::slot_selector::{REASON_NO_MEMBER_KIND, RotationPositions};
 
 const NOW: &str = "2026-12-04T03:00:00Z";
 
-/// Three `life` options with one login each, and two pools. `round` lists `short-a` first, whose login lives less than a
+/// Three `life` options with one login each, and four pools. `round` lists `short-a` first, whose login lives less than a
 /// keyed round's floor, then `long-b`, whose login lives longer. `short-only` holds two logins that both fall short.
+/// `mixed` lists `kindless`, whose type has no improve member kind, before `long-b`; `bare` holds `kindless` alone.
 const LIFE_CONFIG: &str = "\
 backends:
   options:
-    - {id: short-a, label: A, type: life, model: m-a, billing: subscription}
-    - {id: long-b, label: B, type: life, model: m-b, billing: subscription}
-    - {id: short-c, label: C, type: life, model: m-c, billing: subscription}
+    - {id: short-a, label: A, type: cc-claude, model: m-a, billing: subscription}
+    - {id: long-b, label: B, type: cc-claude, model: m-b, billing: subscription}
+    - {id: short-c, label: C, type: cc-claude, model: m-c, billing: subscription}
+    - {id: kindless, label: K, type: synthetic, model: m-k, billing: subscription}
   pools:
     - {id: round, label: Round, rule: priority, members: [short-a, long-b]}
     - {id: short-only, label: Short, rule: priority, members: [short-a, short-c]}
+    - {id: mixed, label: Mixed, rule: priority, members: [kindless, long-b]}
+    - {id: bare, label: Bare, rule: priority, members: [kindless]}
 ";
 
-/// The option type whose one login carries the access-token life `TOKEN_LIFE` names for its option.
-const LIFE_TYPE: &str = "life";
+/// The option type whose one login carries the access-token life `TOKEN_LIFE` names for its option. It is a type with
+/// an improve member kind, so a keyed round's selection keeps its members.
+const LIFE_TYPE: &str = charliebot_core::backend_types::CC_CLAUDE;
 
 /// The access-token life, in seconds, of each `life` option's login.
 const TOKEN_LIFE: &[(&str, i64)] = &[("short-a", 3_600), ("long-b", 86_400), ("short-c", 7_200)];
@@ -473,4 +478,37 @@ fn a_round_whose_member_login_falls_short_moves_to_a_member_that_clears_the_floo
   assert_eq!(change.from, "short-a");
   assert_eq!(change.to, "long-b");
   assert_eq!(change.reason, REASON_TOKEN_SHORT);
+}
+
+#[test]
+fn a_round_leaves_out_a_member_whose_type_has_no_member_kind() {
+  let fixture = Fixture::with_token_life();
+  let selector = fixture.selector();
+  // The same pool serves an unkeyed session, which keeps the kindless member the round's selection leaves out.
+  let (member, _) = moved(turn(&selector, &fixture.cfg, &session("mixed", None), true).unwrap());
+  assert_eq!(member, "kindless");
+
+  let decision = turn(&selector, &fixture.cfg, &round_session("mixed", None), true).unwrap();
+  let TurnDecision::Move { member, switch, .. } = decision else {
+    panic!("expected a move, got {decision:?}")
+  };
+  assert_eq!(member, "long-b", "the round takes the member whose type the launcher accepts");
+  let skip = switch
+    .skipped
+    .iter()
+    .find(|skip| skip.slot.option_id == "kindless")
+    .expect("the kindless member is skipped");
+  assert_eq!(skip.code, REASON_NO_MEMBER_KIND);
+}
+
+#[test]
+fn a_round_on_a_pool_with_no_member_kind_is_refused_at_selection() {
+  let fixture = Fixture::with_token_life();
+  let selector = fixture.selector();
+  let decision = turn(&selector, &fixture.cfg, &round_session("bare", None), true).unwrap();
+  let TurnDecision::Exhausted(message) = decision else {
+    panic!("expected exhaustion, got {decision:?}")
+  };
+  assert!(message.contains("kindless"), "{message}");
+  assert!(message.contains("no member kind"), "{message}");
 }

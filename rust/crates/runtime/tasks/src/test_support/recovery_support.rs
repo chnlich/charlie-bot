@@ -86,6 +86,10 @@ pub const BACKEND_TYPE: &str = "recovery_script";
 /// (`BackendTraits::resume_reloads_instructions` is false).
 pub const FIXED_INSTRUCTIONS_BACKEND_TYPE: &str = "recovery_script_fixed_instructions";
 
+/// A scripted backend type named for an improve member kind (`codex`), so a keyed improve-host session
+/// on it passes the improve member-kind rule. `BACKEND_TYPE` has no member kind and is refused there.
+pub const IMPROVE_KIND_BACKEND_TYPE: &str = charliebot_core::backend_types::CODEX;
+
 /// The option the synthetic nodes are created with.
 pub const BACKEND_ID: &str = "fake";
 
@@ -343,7 +347,9 @@ impl Translate for IdentityTranslate {
 /// Registers the scripted backend types. Their review runs read images unless an option sets
 /// `enable_review_image_reads: false` (`script_option_without_image_reads`).
 pub fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
-  for (type_name, resume_reloads_instructions) in [(BACKEND_TYPE, true), (FIXED_INSTRUCTIONS_BACKEND_TYPE, false)] {
+  for (type_name, resume_reloads_instructions) in
+    [(BACKEND_TYPE, true), (FIXED_INSTRUCTIONS_BACKEND_TYPE, false), (IMPROVE_KIND_BACKEND_TYPE, true)]
+  {
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {

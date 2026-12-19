@@ -52,6 +52,10 @@ pub const REASON_NO_IMAGE_READS: &str = "review_needs_image_reads";
 /// The reason an option gives when its review runs cannot read images and the selection requires that they can.
 pub const REVIEW_NEEDS_IMAGE_READS: &str = "review requires image reads";
 
+/// The reason code of a member whose backend type has no member kind the improve launcher accepts, when the selection
+/// requires one.
+pub const REASON_NO_MEMBER_KIND: &str = "no_member_kind";
+
 /// What one selection reads: the moment, and which slots the caller leaves out or prefers.
 #[derive(Clone, Debug)]
 pub struct SelectionContext {
@@ -76,6 +80,9 @@ pub struct SelectionContext {
   /// When set, an option whose review runs cannot read images is left out. A reviewer must read the screenshots that a
   /// review checks, so a reviewer selection sets it.
   pub require_image_reads: bool,
+  /// When set, a member whose backend type has no member kind the improve launcher accepts is left out: the check a
+  /// keyed improve round's member selection and the `improve_review` resolution share.
+  pub require_member_kind: bool,
 }
 
 impl SelectionContext {
@@ -91,6 +98,7 @@ impl SelectionContext {
       ignore_reservations: false,
       pending_hold_key: None,
       require_image_reads: false,
+      require_member_kind: false,
     }
   }
 
@@ -103,6 +111,13 @@ impl SelectionContext {
   /// The selection with the keyed round's token-life floor when `keyed` is set, and no floor otherwise.
   pub fn with_keyed(mut self, keyed: bool) -> Self {
     self.min_token_ttl = keyed.then_some(KEYED_MIN_TOKEN_TTL_SECONDS);
+    self
+  }
+
+  /// The selection that also leaves out members whose backend type has no member kind the improve launcher accepts,
+  /// when `required` is set.
+  pub fn with_member_kind(mut self, required: bool) -> Self {
+    self.require_member_kind = required;
     self
   }
 
@@ -559,15 +574,36 @@ impl<'a> SlotSelector<'a> {
     Selection { choice, skipped: plan.skipped.clone() }
   }
 
-  /// Expand every member of the pool at `backend_id` into its slots, and screen each slot.
+  /// Expand every member of the pool at `backend_id` into its slots, and screen each slot. A member whose backend type
+  /// has no member kind the improve launcher accepts is left out whole when the context requires one, with the reason
+  /// the pool error carries.
   fn plan(&self, backend_id: &str, ctx: &SelectionContext) -> anyhow::Result<Plan> {
     let pool = selection_pool_for_id(self.cfg, backend_id)?;
+    let member_kinds = ctx
+      .require_member_kind
+      .then(charliebot_services::improve_members::member_kinds)
+      .transpose()?;
     let mut candidates = Vec::new();
     let mut skipped = Vec::new();
     let indexed_members = pool.members.iter().enumerate();
     for (member, pool_member) in indexed_members {
       let option = self.option(&pool_member.backend)?;
       if ctx.same_option.as_ref().is_some_and(|same| same != &option.id) {
+        continue;
+      }
+      if let Some(kinds) = member_kinds.as_deref()
+        && !charliebot_services::improve_members::member_kind_accepted(&option.backend_type, kinds)
+      {
+        skipped.push(left_out(
+          &Slot { option_id: option.id.clone(), account_label: None },
+          &format!(
+            "type '{}' {}",
+            option.backend_type,
+            charliebot_services::improve_members::member_kind_reason(&option.backend_type)
+          ),
+          REASON_NO_MEMBER_KIND,
+          None,
+        ));
         continue;
       }
       for slot in self.expand(option)? {

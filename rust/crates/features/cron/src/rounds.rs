@@ -7,12 +7,12 @@
 use std::sync::Arc;
 
 use charliebot_agents::backend_pool::BackendPool;
-use charliebot_core::backend_types;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::hooks::{
   BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart, ScheduledRoundStarter,
 };
+use charliebot_services::improve_members;
 use charliebot_services::{FeatureContext, Late};
 use charliebot_store::CompactValue;
 use charliebot_store::metadata::{TaskApprover, TaskSpec, UtcDateTime};
@@ -56,51 +56,14 @@ impl ScheduledRoundStarter for RoundStarter {
   }
 }
 
-/// The member kinds that the improve launcher accepts, one per line. `dev/improve/remote-launch.sh`,
-/// `dev/improve/remote-runner.sh`, and `rounds.rs` all read this one file.
-const MEMBER_KINDS_TEXT: &str = include_str!("../../../../../dev/improve/member_kinds.txt");
-
-/// The member kinds that a keyed round may run, read from the kind list text. A list with no kind is an error.
-pub(crate) fn member_kinds() -> anyhow::Result<Vec<&'static str>> {
-  parse_member_kinds(MEMBER_KINDS_TEXT)
-}
-
-pub(crate) fn parse_member_kinds(text: &str) -> anyhow::Result<Vec<&str>> {
-  let kinds = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>();
-  anyhow::ensure!(!kinds.is_empty(), "dev/improve/member_kinds.txt lists no member kind");
-  Ok(kinds)
-}
-
-/// The member kind of a backend type: `claude` for the two types whose Claude Code member reaches its model directly,
-/// `codex` for the codex type, and `None` for any other type, which no keyed round may run on. A `cc-openai-compatible`
-/// member has no kind: it reaches its model through this server's proxy route, and its Claude Code token is this
-/// server's access key.
-pub(crate) fn member_kind(backend_type: &str) -> Option<&'static str> {
-  match backend_type {
-    backend_types::CC_CLAUDE | backend_types::CC_ANTHROPIC_COMPATIBLE => Some("claude"),
-    backend_types::CODEX => Some("codex"),
-    _ => None,
-  }
-}
-
 /// The reason an improve round refuses the member `member` of backend type `backend_type`.
 fn member_refusal(member: &str, backend_type: &str) -> String {
-  if backend_type == backend_types::CC_OPENAI_COMPATIBLE {
-    format!(
-      "backend '{member}' (type '{backend_type}') reaches its model through this CharlieBot server's own proxy route, \
-       which an improve round on its improve_host cannot reach; its Claude Code token is this server's access key"
-    )
-  } else {
-    format!(
-      "backend '{member}' (type '{backend_type}') has no member kind that the improve launcher accepts; \
-       a round runs only claude or codex"
-    )
-  }
+  format!("backend '{member}' (type '{backend_type}') {}", improve_members::member_kind_reason(backend_type))
 }
 
 /// Why a session on `backend` cannot take a fire or a round of a task: the id names no current option or pool id, or,
-/// for a task bound with `improve_host`, a member of the backend, or of the `improve_review` call, has no member kind
-/// the improve launcher accepts. `None` when the session can take it.
+/// for a task bound with `improve_host`, the backend or the `improve_review` call has no member whose backend type has
+/// a member kind the improve launcher accepts. `None` when the session can take it.
 pub(crate) fn session_backend_refusal(
   cfg: &CharlieBotConfig,
   backend: &str,
@@ -112,7 +75,7 @@ pub(crate) fn session_backend_refusal(
   if !keyed {
     return Ok(None);
   }
-  let kinds = member_kinds()?;
+  let kinds = improve_members::member_kinds()?;
   if let Some(reason) = keyed_members_refusal(cfg, &kinds, backend)? {
     return Ok(Some(reason));
   }
@@ -123,20 +86,25 @@ pub(crate) fn session_backend_refusal(
   }
 }
 
-/// The refusal for the first member of `backend` (its pool's members, or the option itself) that has no member kind
-/// the improve launcher accepts.
+/// The refusal for `backend` when no member it names has a member kind the improve launcher accepts: every member of
+/// its pool, or the option itself. A pool that also holds an accepted member passes: the keyed selection leaves the
+/// other members out, and they stay for the calls that share the pool.
 fn keyed_members_refusal(cfg: &CharlieBotConfig, kinds: &[&str], backend: &str) -> anyhow::Result<Option<String>> {
-  let members = match cfg.backends.pool(backend) {
+  let members: Vec<&str> = match cfg.backends.pool(backend) {
     Some(pool) => pool.members.iter().map(|member| member.backend.as_str()).collect(),
     None => vec![backend],
   };
-  for member in members {
+  let mut unsupported = Vec::new();
+  for member in members.iter().copied() {
     let option = cfg
       .get_backend_option(member)
       .ok_or_else(|| anyhow::anyhow!("backend '{member}' is not a configured backends.options id"))?;
-    if !member_kind(&option.backend_type).is_some_and(|kind| kinds.contains(&kind)) {
-      return Ok(Some(member_refusal(member, &option.backend_type)));
+    if !improve_members::member_kind_accepted(&option.backend_type, kinds) {
+      unsupported.push(member_refusal(member, &option.backend_type));
     }
+  }
+  if !unsupported.is_empty() && unsupported.len() == members.len() {
+    return Ok(Some(unsupported.join("; ")));
   }
   Ok(None)
 }

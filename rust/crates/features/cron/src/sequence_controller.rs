@@ -1118,8 +1118,9 @@ mod tests {
     assert!(refusal.contains("(type 'gemini')"), "{refusal}");
     assert_eq!(unkeyed.backend_refusal(&cfg, crate::test_support::NON_KEYED_BACKEND_ID).unwrap(), None);
 
-    // A cc-openai-compatible member is refused at save with its proxy route named. A pool whose only refused member is
-    // that one is refused through it. An unkeyed binding takes both.
+    // A cc-openai-compatible member is refused at save with its proxy route named. A pool that also holds an accepted
+    // member admits the binding: the round's own selection leaves the proxy member out. A pool with no accepted member
+    // is refused through each of its members. An unkeyed binding takes both.
     let proxy = crate::test_support::PROXY_BACKEND_ID;
     let refusal =
       keyed.backend_refusal(&cfg, proxy).unwrap().expect("a proxy-route option is refused for a keyed binding");
@@ -1135,11 +1136,28 @@ mod tests {
       ],
       visible: true,
     });
+    cfg.backends.pools.push(PoolConfig {
+      id: "proxy-and-gem".to_string(),
+      label: "Proxy and gemini".to_string(),
+      rule: PoolRule::Rotate,
+      members: vec![
+        PoolMember { backend: proxy.to_string() },
+        PoolMember { backend: crate::test_support::NON_KEYED_BACKEND_ID.to_string() },
+      ],
+      visible: true,
+    });
+    assert_eq!(
+      keyed.backend_refusal(&cfg, "keyed-and-proxy").unwrap(),
+      None,
+      "a pool with an accepted member admits the binding"
+    );
     let refusal =
-      keyed.backend_refusal(&cfg, "keyed-and-proxy").unwrap().expect("a pool holding the proxy member is refused");
+      keyed.backend_refusal(&cfg, "proxy-and-gem").unwrap().expect("a pool with no accepted member is refused");
     assert!(refusal.contains("'proxy' (type 'cc-openai-compatible')"), "{refusal}");
+    assert!(refusal.contains("(type 'gemini')"), "{refusal}");
     assert_eq!(unkeyed.backend_refusal(&cfg, proxy).unwrap(), None);
     assert_eq!(unkeyed.backend_refusal(&cfg, "keyed-and-proxy").unwrap(), None);
+    assert_eq!(unkeyed.backend_refusal(&cfg, "proxy-and-gem").unwrap(), None);
   }
 
   #[test]

@@ -23,9 +23,10 @@ use crate::firing::round_request_id;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, NON_KEYED_BACKEND_ID, archive_task, bound_delegate, bound_round_leaf,
-  feature_context, feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager,
-  manager, post_bound_delegation, repo_root, set_host_login, write_prompted_task, write_task,
+  GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, KEYED_BACKEND_ID, NON_KEYED_BACKEND_ID, archive_task, auto_session,
+  bound_delegate, bound_round_leaf, feature_context, feature_context_with_auto_login_hosts,
+  feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager, manager,
+  post_bound_delegation, repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -945,7 +946,56 @@ async fn a_keyed_round_refuses_a_member_kind_the_launcher_refuses() {
   assert_eq!(session.backend, NON_KEYED_BACKEND_ID, "the refusal leaves the session's backend unchanged");
   assert_eq!(session.extra[TASK_SCHEDULE_SLOTS]["synthetic-keyed-kind"][LAST_RUN_STATUS], "failed");
 
-  assert!(crate::rounds::parse_member_kinds("  \n\n").is_err(), "an empty kind list is an error");
+  assert!(
+    charliebot_services::improve_members::parse_member_kinds("  \n\n").is_err(),
+    "an empty kind list is an error"
+  );
+}
+
+/// A keyed round's member-kind rule refuses only a backend or `improve_review` target with no accepted member: a pool
+/// that also holds an accepted member admits the round.
+#[test]
+fn keyed_member_kind_rules_admit_a_pool_with_an_accepted_member() {
+  use charliebot_core::config::{CallClass, CallTarget, ConfigSchema, load_config};
+
+  let home = tempfile::tempdir().unwrap();
+  std::fs::write(
+    home.path().join("config.yaml"),
+    concat!(
+      "backends:\n",
+      "  options:\n",
+      "    - {id: claude, label: C, type: cc-claude, model: m}\n",
+      "    - {id: gem, label: G, type: gemini, model: m}\n",
+      "    - {id: swe, label: S, type: devin, model: m}\n",
+      "  pools:\n",
+      "    - {id: mixed, label: M, rule: rotate, members: [claude, gem]}\n",
+      "    - {id: bare, label: B, rule: rotate, members: [gem, swe]}\n",
+      "  calls:\n",
+      "    improve_review: mixed\n",
+    ),
+  )
+  .unwrap();
+  let schema =
+    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["cc-claude", "gemini", "devin"] };
+  let mut cfg = load_config(home.path(), &schema).unwrap();
+
+  for backend in ["claude", "mixed"] {
+    assert_eq!(
+      crate::rounds::session_backend_refusal(&cfg, backend, true).unwrap(),
+      None,
+      "{backend}: a pool with an accepted member admits the round"
+    );
+  }
+  let refusal = crate::rounds::session_backend_refusal(&cfg, "bare", true)
+    .unwrap()
+    .expect("a pool with no accepted member refuses");
+  assert!(refusal.contains("(type 'gemini')") && refusal.contains("(type 'devin')"), "{refusal}");
+
+  cfg.backends.calls = [(CallClass::ImproveReview, CallTarget::Backend("bare".to_string()))].into_iter().collect();
+  let refusal = crate::rounds::session_backend_refusal(&cfg, "claude", true)
+    .unwrap()
+    .expect("an improve_review target with no accepted member refuses");
+  assert!(refusal.contains("(type 'gemini')") && refusal.contains("(type 'devin')"), "{refusal}");
 }
 
 /// A round's review runs on the `improve_review` call's backend on the improve host, so a member of that call with no
@@ -980,4 +1030,46 @@ fn an_improve_review_member_without_a_launcher_kind_refuses_an_improve_host_roun
     let refusal = crate::rounds::session_backend_refusal(&cfg, backend, true).unwrap().expect("refused");
     assert!(refusal.contains("backend 'gem' (type 'gemini')"), "{backend}: {refusal}");
   }
+}
+
+/// A keyed round bound to a pool that also holds members the launcher cannot run is admitted, and the round runs on
+/// the member whose type has an accepted kind.
+#[tokio::test]
+async fn a_keyed_round_on_a_pool_with_an_unsupported_member_runs_on_the_supported_one() {
+  let (_home, tasks) = feature_context_with_login_hosts(&[KEYED_HOST]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  keyed_host_answers_ok(&features);
+  let node = keyed_manager(&features, "synthetic-keyed-mixed-node").await.unwrap();
+  features.store.switch_backend(&node.id, "pool").await.unwrap();
+  let task = keyed_prompt_task(&features, "synthetic-keyed-mixed", &node.id, KEYED_HOST);
+
+  tick(&tasks).await;
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the mixed pool admits the fire");
+  assert!(events_of(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty(), "no refusal is posted");
+
+  let (_leaf, run) = bound_round_leaf(&tasks, &task, "").await;
+  assert_eq!(run.backend.as_deref(), Some(KEYED_BACKEND_ID), "the round runs on the accepted member");
+}
+
+/// A keyed round whose session backend pool holds no member the launcher accepts is refused before launch, naming
+/// the unsupported members.
+#[tokio::test]
+async fn a_keyed_round_on_a_pool_with_no_supported_member_is_refused() {
+  let (_home, tasks) = feature_context_with_auto_login_hosts(&["supa", "supb"], &[KEYED_HOST]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  keyed_host_answers_ok(&features);
+  let node = auto_session(&features, "synthetic-keyed-bare-node").await.unwrap();
+  let _task = keyed_prompt_task(&features, "synthetic-keyed-bare", &node.id, KEYED_HOST);
+
+  tick(&tasks).await;
+
+  let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
+  assert_eq!(errors.len(), 1, "{errors:?}");
+  let text = text_of(&errors[0], "content");
+  assert!(text.contains("supa") && text.contains("supb"), "{text}");
+  assert!(text.contains("no member kind"), "{text}");
+  assert_eq!(pending_inputs(&tasks, &node.id).len(), 0, "the refused fire queues no input");
+  assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
 }

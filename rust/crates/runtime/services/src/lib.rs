@@ -22,6 +22,7 @@ pub mod hooks;
 pub mod host_row;
 mod host_row_ledger;
 pub mod icons;
+pub mod improve_members;
 mod inlined_markup;
 pub mod late;
 pub mod lifespan;

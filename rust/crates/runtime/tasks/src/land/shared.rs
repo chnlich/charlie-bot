@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_core::git::{REMOTE_NAME, strip_remote_ref};
+use charliebot_core::git::{REMOTE_NAME, heads_ref, strip_remote_ref};
 use charliebot_core::github_rest;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_store::layout;
@@ -427,7 +427,7 @@ pub(super) async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Resu
 
 /// The sha that `refs/heads/<published>` holds on origin.
 pub(super) async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow::Result<String> {
-  let refname = format!("refs/heads/{published}");
+  let refname = heads_ref(published);
   let (ok, out, err) =
     git::git_stdout(worktree, &["ls-remote", REMOTE_NAME, &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
   if !ok {

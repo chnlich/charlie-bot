@@ -3,7 +3,7 @@
 //! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
-//! from it.
+//! from it, and the ref a local branch lives at.
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -66,6 +66,14 @@ pub const READ_ONLY_SUBCOMMANDS: &[&str] = &[
 /// The remote-tracking ref of a branch on the remote: `origin/<branch>`.
 pub fn remote_ref(branch: &str) -> String {
   format!("{REMOTE_NAME}/{branch}")
+}
+
+/// The prefix of every local branch's ref: `refs/heads/`.
+pub const HEADS_REF_PREFIX: &str = "refs/heads/";
+
+/// The ref a local branch lives at: `refs/heads/<branch>`.
+pub fn heads_ref(branch: &str) -> String {
+  format!("{HEADS_REF_PREFIX}{branch}")
 }
 
 /// The branch that a name spells on the remote, when the name carries the remote's prefix: `origin/<branch>` gives

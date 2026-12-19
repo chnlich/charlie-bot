@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::future::Future;
 
-use charliebot_core::git::REMOTE_NAME;
+use charliebot_core::git::{REMOTE_NAME, heads_ref};
 
 use super::github_retry;
 use super::queue_round::{Lane, keep_turn_alive};
@@ -44,17 +44,13 @@ pub(super) async fn push_task_branch_in_turn(
 
 /// The sha origin's `branch` holds, or None when origin has no such branch.
 pub(super) async fn origin_tip(ctx: &TaskLanding, branch: &str) -> anyhow::Result<Option<String>> {
-  let (ok, out, err) = git::git_stdout(
-    &ctx.worktree,
-    &["ls-remote", REMOTE_NAME, &format!("refs/heads/{branch}")],
-    GIT_READ_TIMEOUT,
-    "git ls-remote",
-  )
-  .await;
+  let (ok, out, err) =
+    git::git_stdout(&ctx.worktree, &["ls-remote", REMOTE_NAME, &heads_ref(branch)], GIT_READ_TIMEOUT, "git ls-remote")
+      .await;
   if !ok {
     anyhow::bail!("git ls-remote origin {branch} failed: {err}");
   }
-  let refname = format!("refs/heads/{branch}");
+  let refname = heads_ref(branch);
   Ok(out.lines().find_map(|line| {
     let (sha, name) = line.split_once('\t')?;
     (name == refname).then(|| sha.to_string())
@@ -84,9 +80,9 @@ async fn push_once(ctx: &TaskLanding, branch: &str, retried: bool) -> anyhow::Re
     }
     "--force-with-lease".to_string()
   } else {
-    format!("--force-with-lease=refs/heads/{branch}:")
+    format!("--force-with-lease={}:", heads_ref(branch))
   };
-  let refspec = format!("HEAD:refs/heads/{branch}");
+  let refspec = format!("HEAD:{}", heads_ref(branch));
   land_push::push_task_branch(&ctx.worktree, REMOTE_NAME, branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
 }
 

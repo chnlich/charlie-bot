@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, remote_ref, strip_remote_ref};
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
   ancestry_args, object_exists_args, worktree_add_existing_branch_args, worktree_add_new_branch_args,
   worktree_prune_args, worktree_remove_forced_args,
@@ -269,11 +269,6 @@ async fn git_remote(repo_path: &Path, args: &[&str], label: &str) -> (bool, Stri
   }
 }
 
-/// The ref a branch lives at: `refs/heads/<branch>`.
-fn heads_ref(branch: &str) -> String {
-  format!("refs/heads/{branch}")
-}
-
 /// The remote-tracking ref origin holds for a published branch.
 fn origin_tracking_ref(branch: &str) -> String {
   format!("refs/remotes/{}", remote_ref(branch))
@@ -385,7 +380,7 @@ pub async fn git_rev_list_count_checked(repo_path: &Path, range: &str) -> anyhow
 /// The commit *branch* was created at: the oldest entry of its reflog. `git worktree add -b` and `git branch`
 /// both write that entry as `branch: Created from <start point>`. A branch with no reflog entry is an error.
 pub async fn git_branch_creation_point(repo_path: &Path, branch: &str) -> anyhow::Result<String> {
-  let reference = format!("refs/heads/{branch}");
+  let reference = heads_ref(branch);
   let (ok, output, err) = git_stdout(
     repo_path,
     &["reflog", "show", "--format=%H", &reference],
@@ -983,7 +978,7 @@ pub async fn git_push_branch(repo_path: &Path, branch: &str) -> (bool, String) {
 pub async fn git_push_refspec(repo_path: &Path, local_branch: &str, remote_branch: &str) -> (bool, String) {
   let (ok, _, err) = git_remote(
     repo_path,
-    &["push", REMOTE_NAME, &format!("{local_branch}:refs/heads/{remote_branch}")],
+    &["push", REMOTE_NAME, &format!("{local_branch}:{}", heads_ref(remote_branch))],
     "git push refspec",
   )
   .await;

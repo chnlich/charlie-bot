@@ -2240,6 +2240,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            through that const.",
   },
   OwnerRow {
+    name: "refs/heads/",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::HEADS_REF_PREFIX`, or `charliebot_core::git::heads_ref` for a branch's ref.",
+  },
+  OwnerRow {
     name: "XDG_CACHE_HOME",
     owner: "infra/core",
     hint: "Use `charliebot_core::paths::XDG_CACHE_HOME_ENV`; the OpenCode backend sets it and the scan guard reads it \

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::RepoRoot;
-use charliebot_core::git::{REMOTE_NAME, ref_name_is_valid};
+use charliebot_core::git::{REMOTE_NAME, heads_ref, ref_name_is_valid};
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
 use charliebot_store::{RunRecord, Store};
@@ -49,7 +49,7 @@ pub fn dispatch_refusal(spec: &TaskSpec) -> anyhow::Result<Option<String>> {
         .into(),
     ));
   }
-  if !ref_name_is_valid(&format!("refs/heads/{branch}")).context("checking the branch name with git")? {
+  if !ref_name_is_valid(&heads_ref(branch)).context("checking the branch name with git")? {
     return Ok(Some(format!("--force-push-branch: {branch} is not a valid branch name")));
   }
   Ok(None)
@@ -77,7 +77,7 @@ pub async fn record_start_tip(store: &Store, meta: &SessionMetadata, run: &RunRe
 
 /// The full sha that origin holds for `refs/heads/<branch>`, or `ABSENT_TIP` when origin lacks that branch.
 async fn remote_tip(repo: &Path, branch: &str) -> anyhow::Result<String> {
-  let reference = format!("refs/heads/{branch}");
+  let reference = heads_ref(branch);
   let args = ["ls-remote", REMOTE_NAME, reference.as_str()];
   let (ok, out, err) = git_stdout(repo, &args, subprocess_git_remote_attempt_timeout(), "git ls-remote").await;
   if !ok {
@@ -108,6 +108,6 @@ pub fn prompt_clause(repo: &RepoRoot, task: Option<&TaskSpec>) -> anyhow::Result
     &[FORCE_PUSH_GRANT_SECTION],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;
-  let tokens: Tokens = vec![("{{ref}}", format!("refs/heads/{branch}"))];
+  let tokens: Tokens = vec![("{{ref}}", heads_ref(branch))];
   Ok(Some(spawner_prompt::substitute_tokens(&sections[FORCE_PUSH_GRANT_SECTION], &tokens).trim().to_string()))
 }

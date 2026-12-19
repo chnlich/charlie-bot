@@ -8,7 +8,7 @@ use crate::land::{names_landed_commit, read_landing_record};
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_core::git::ancestry_args;
+use charliebot_core::git::{ancestry_args, heads_ref};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskType};
@@ -154,7 +154,7 @@ async fn is_ancestor_or_same(repo_path: &Path, ancestor: &str, descendant: &str)
 /// Whether the local branch *branch* exists. Git exits 1 for a missing ref, and any other failure is an error, so a git
 /// failure never reads as a deleted branch.
 pub(super) async fn branch_exists(repo_path: &Path, branch: &str) -> anyhow::Result<bool> {
-  let reference = format!("refs/heads/{branch}");
+  let reference = heads_ref(branch);
   let proc = git::git_proc_bytes(
     repo_path,
     &["rev-parse", "--verify", "--quiet", reference.as_str()],

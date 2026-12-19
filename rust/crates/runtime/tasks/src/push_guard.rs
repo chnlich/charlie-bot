@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use charliebot_core::git::{REMOTE_NAME, ancestry_args};
+use charliebot_core::git::{REMOTE_NAME, ancestry_args, heads_ref};
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
@@ -112,14 +112,14 @@ pub fn refusal(
       )));
     }
     if let Some(granted) = grant
-      && line.remote_ref == format!("refs/heads/{granted}")
+      && line.remote_ref == heads_ref(granted)
     {
       if let Some(reason) = grant_refusal(&caller.run, granted, line.remote_sha) {
         return Ok(Some(push_refusal(&caller.run.id, remote_name, line.remote_ref, branch, grant, &reason)));
       }
       continue;
     }
-    let own_branch = format!("refs/heads/{branch}");
+    let own_branch = heads_ref(branch);
     if line.remote_ref != own_branch {
       return Ok(Some(push_refusal(
         &caller.run.id,

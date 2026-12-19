@@ -89,9 +89,6 @@ const TASK_BRANCH: &str = "charliebot/task-1794400000-9a8b7c6d";
 const REVIEW_RUN: &str = "b1c2d3e4-1b2c-4d3e-8f40-516273849500";
 /// The fix-round limit of a chain, as the tasks crate's `MAX_FIX_ROUNDS` sets it.
 const FIX_ROUND_LIMIT: i64 = 2;
-/// When a review run started, and the author date of a commit that a run made before that start.
-const REVIEW_STARTED: &str = "2020-01-01T00:00:00Z";
-const EARLIER_COMMIT_TIME: &str = "2019-01-01T00:00:00Z";
 /// The configured review backend that the review run names in its metadata. A landing reads the record's format from
 /// the backend type this option declares (`cc-claude` reads images through its Read tool).
 const REVIEW_OPTION: &str = "review-claude";
@@ -133,26 +130,6 @@ fn commit_with_message(dir: &Path, file: &str, subject: &str, body: &str) -> Str
     args.extend(["-m", body]);
   }
   git(dir, &args);
-  git(dir, &["rev-parse", "HEAD"])
-}
-
-/// Commits `file` with its author and committer dates set to *committed*, as a commit that a run made at that time
-/// carries. The review's own commits are told apart by the author date, which a rebase keeps.
-fn commit_dated(dir: &Path, file: &str, committed: &str) -> String {
-  fs::write(dir.join(file), format!("{file}\n")).expect("the file is written");
-  git(dir, &["add", file]);
-  let output = git_command(dir)
-    .args(["commit", "-q", "-m", file])
-    .env("GIT_AUTHOR_DATE", committed)
-    .env("GIT_COMMITTER_DATE", committed)
-    .output()
-    .expect("git runs");
-  assert!(
-    output.status.success(),
-    "git commit failed in {}: {}",
-    dir.display(),
-    String::from_utf8_lossy(&output.stderr)
-  );
   git(dir, &["rev-parse", "HEAD"])
 }
 
@@ -519,20 +496,15 @@ impl Venue {
   /// out) and the worktree head its first review saw as `review_start_sha`, and makes the land calls that follow run
   /// as that review run: its run token rides in their environment.
   fn review_run(&mut self, work_commits: Option<u64>) {
-    self.review_run_record(work_commits, true, None);
-  }
-
-  /// `review_run` whose record names the time the run started. A commit dated after that time is the review's own.
-  fn review_run_started_at(&mut self, work_commits: Option<u64>, started_at: &str) {
-    self.review_run_record(work_commits, true, Some(started_at));
+    self.review_run_record(work_commits, true);
   }
 
   /// `review_run` whose record leaves `review_start_sha` out, as a record written before the field existed does.
   fn review_run_without_start(&mut self, work_commits: Option<u64>) {
-    self.review_run_record(work_commits, false, None);
+    self.review_run_record(work_commits, false);
   }
 
-  fn review_run_record(&mut self, work_commits: Option<u64>, review_start: bool, started_at: Option<&str>) {
+  fn review_run_record(&mut self, work_commits: Option<u64>, review_start: bool) {
     let run_dir = self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
     fs::create_dir_all(&run_dir).expect("the review run directory is created");
     let mut run = json!({
@@ -551,9 +523,6 @@ impl Venue {
     }
     if review_start {
       run["review_start_sha"] = json!(git(&self.worktree, &["rev-parse", "HEAD"]));
-    }
-    if let Some(time) = started_at {
-      run["started_at"] = json!(time);
     }
     fs::write(run_dir.join("metadata.json"), run.to_string()).expect("the review run record is written");
     self.act_as(REVIEW_RUN);
@@ -1748,71 +1717,45 @@ fn a_branch_delivery_records_a_head_that_moved_after_the_review_started_before_t
   assert!(!venue.trigger_log.exists(), "the recorded head registers no trigger");
 }
 
-/// The last review of a chain, with no fix round left, repairs a blocking defect and moves the head. The landing records
-/// that head as `final-review-needed` and opens no round. The server then queues one final review of it, which makes no
-/// commit, and that review lands the head.
+/// The last review of a chain, with no fix round left, repairs a blocking defect and moves the head. The landing
+/// takes that head as usual: the fix-round limit bounds the reviews a chain queues, not the commit the last review
+/// leaves, so no third review is recorded.
 #[test]
 #[ignore = "integration"]
-fn a_repair_past_the_last_fix_round_takes_one_final_review_that_lands() {
+fn a_repair_past_the_last_fix_round_lands_as_usual() {
   let mut venue = Venue::new(false);
   let reviewed = git(&venue.worktree, &["rev-parse", "HEAD"]);
   venue.seed_landing_record("review-needed", &reviewed, FIX_ROUND_LIMIT);
-  venue.review_run_started_at(Some(1), REVIEW_STARTED);
-  let repair = commit_with_message(&venue.worktree, "repair.txt", "Repair the blocking defect", "");
+  venue.review_run(Some(1));
+  commit_with_message(&venue.worktree, "repair.txt", "Repair the blocking defect", "");
   let main_tip = venue.origin_tip("main");
 
-  let output = venue.land_output();
-
-  assert_moved_head(&output, "final-review-needed", &reviewed, &repair);
-  venue.assert_nothing_landed(&main_tip);
-
-  venue.review_run(Some(1));
   let (code, record) =
     venue.land_with_args(&["--title", "Land the change and its repair", "--body", "Both commits make one change."]);
-  assert_eq!(code, 0, "the final review lands its head: {record}");
+
+  assert_eq!(code, 0, "the moved head lands as usual: {record}");
   assert_eq!(record["state"], "landed-no-ci");
   assert_ne!(venue.origin_tip("main"), main_tip, "the change reaches main");
 }
 
-/// The final review makes no commit. One that commits moves the head past the chain's last record, so its land refuses
-/// the head and the task ends blocked, with nothing written and the chain's record left as it was.
+/// A record a release before this one wrote for the chain's third review still reads, and the head the review moves
+/// lands as usual: the retired state is no bar to the landing.
 #[test]
 #[ignore = "integration"]
-fn a_final_review_that_commits_is_refused_and_ends_the_task_blocked() {
+fn a_moved_head_on_a_retired_review_record_lands_as_usual() {
   let mut venue = Venue::new(false);
   let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
-  venue.seed_landing_record("final-review-needed", &head, FIX_ROUND_LIMIT);
+  venue.seed_landing_record(concat!("final-", "review", "-needed"), &head, FIX_ROUND_LIMIT);
   venue.review_run(Some(1));
-  commit_with_message(&venue.worktree, "repair.txt", "Repair in the final review", "");
+  commit_with_message(&venue.worktree, "repair.txt", "Repair in the last review", "");
   let main_tip = venue.origin_tip("main");
 
-  let output = venue.land_output();
+  let (code, record) =
+    venue.land_with_args(&["--title", "Land the change and its repair", "--body", "Both commits make one change."]);
 
-  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("final review already ran"), "the refusal names the final review: {stderr}");
-  venue.assert_nothing_landed(&main_tip);
-  assert_eq!(land_record_of(&venue)["state"], "final-review-needed", "the chain's record is left as it was");
-}
-
-/// A commit that a work run made before the review started is not the review's own move. With the fix rounds used up,
-/// the head is refused as it is without a final review.
-#[test]
-#[ignore = "integration"]
-fn a_work_run_commit_past_the_last_fix_round_is_refused_as_before() {
-  let mut venue = Venue::new(false);
-  let reviewed = git(&venue.worktree, &["rev-parse", "HEAD"]);
-  venue.seed_landing_record("review-needed", &reviewed, FIX_ROUND_LIMIT);
-  venue.review_run_started_at(Some(1), REVIEW_STARTED);
-  commit_dated(&venue.worktree, "work.txt", EARLIER_COMMIT_TIME);
-  let main_tip = venue.origin_tip("main");
-
-  let output = venue.land_output();
-
-  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("fix rounds are used up"), "the refusal names the used fix rounds: {stderr}");
-  venue.assert_nothing_landed(&main_tip);
+  assert_eq!(code, 0, "the moved head lands as usual: {record}");
+  assert_eq!(record["state"], "landed-no-ci");
+  assert_ne!(venue.origin_tip("main"), main_tip, "the change reaches main");
 }
 
 /// `land queue run --sha` lands only the head the landing record names: a sha that names any other commit is

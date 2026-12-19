@@ -123,7 +123,6 @@ pub(crate) async fn publish(
     base_before: None,
     fix_rounds: 0,
     prior_write: None,
-    final_step_taken: false,
     approved_sha: approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone())),
     new_failures: None,
     screenshot_check: None,

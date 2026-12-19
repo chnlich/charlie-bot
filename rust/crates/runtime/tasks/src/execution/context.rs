@@ -132,11 +132,8 @@ impl TaskExecutionAdapter {
     if let Some(note) = landing_result_input::landing_note(RunKind::Review, &batch, landing.as_ref()) {
       context_lines.insert(0, note);
     }
-    let commits = review_text::ReviewCommits {
-      work_commits,
-      fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()),
-      final_review: landing.as_ref().is_some_and(|record| record.state == crate::land::STATE_FINAL_REVIEW_NEEDED),
-    };
+    let commits =
+      review_text::ReviewCommits { work_commits, fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()) };
     Ok(prompts::review_task_context(
       branch,
       worktree,

@@ -85,7 +85,6 @@ mod tests {
 
   fn record(state: &str) -> LandingRecord {
     LandingRecord {
-      final_step_taken: false,
       approved_sha: None,
       state: state.to_string(),
       repo: "synthetic/synthetic".to_string(),

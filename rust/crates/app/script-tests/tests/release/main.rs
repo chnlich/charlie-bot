@@ -908,6 +908,121 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_check_runs() {
   assert!(!run.stderr.contains("has no successful run"), "{}", run.describe());
 }
 
+/// A commit on main whose dev/required-checks.txt holds `content`, pushed to origin/main. Returns the commit sha; the
+/// caller rewrites the stub gh's answers for it.
+fn push_required_checks(world: &World, content: &str) -> String {
+  fs::write(world.repo.join("dev/required-checks.txt"), content).expect("the required list writes");
+  git(&world.env, &world.repo, &["add", "dev/required-checks.txt"]);
+  git(&world.env, &world.repo, &["commit", "-q", "-m", "the required list changes"]);
+  let sha = git(&world.env, &world.repo, &["rev-parse", "HEAD"]);
+  world.push_origin_main(&sha);
+  sha
+}
+
+/// The stub gh's ci.yml answer for `sha`: one completed green push run.
+fn green_ci_run(sha: &str) -> String {
+  json!([{
+    "databaseId": 7,
+    "event": "push",
+    "headSha": sha,
+    "status": "completed",
+    "conclusion": "success",
+  }])
+  .to_string()
+}
+
+/// A `release-only` line still names a check the release requires: the gate emits its name, and a commit whose run of
+/// it is missing is refused.
+#[test]
+#[ignore = "integration"]
+fn test_a_release_only_line_names_a_check_the_release_requires() {
+  let world = World::new();
+  let sha = push_required_checks(&world, "frontend-test\nrust-test release-only\n");
+  let mut behavior = world.gh_defaults();
+  behavior.runs = green_ci_run(&sha);
+  behavior.check_runs =
+    vec![check_runs_json(vec![synthetic_check("frontend-test", "completed", Some("success"))])];
+  world.write_gh(&behavior);
+
+  let run = world.release(&sha);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(!world.releases.join(&sha).exists(), "{}", run.describe());
+  let expected = format!("required check rust-test has no passing run on {sha}");
+  assert!(run.stderr.contains(&expected), "{}", run.describe());
+  let page = format!("https://github.com/{SLUG}/commit/{sha}/checks");
+  assert!(run.stderr.contains(&page), "{}", run.describe());
+}
+
+/// A bare `release-only` line names no check: the release refuses before anything is written, and the error names
+/// the line.
+#[test]
+#[ignore = "integration"]
+fn test_a_bare_release_only_line_refuses_the_release() {
+  let world = World::new();
+  let sha = push_required_checks(&world, "release-only\nfrontend-test\n");
+  let mut behavior = world.gh_defaults();
+  behavior.runs = green_ci_run(&sha);
+  world.write_gh(&behavior);
+
+  let run = world.release(&sha);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(!world.releases.join(&sha).exists(), "{}", run.describe());
+  assert!(run.stderr.contains("invalid line: release-only"), "{}", run.describe());
+}
+
+/// `release-only` as the first field marks nothing: the line is refused the same way.
+#[test]
+#[ignore = "integration"]
+fn test_release_only_as_the_first_field_refuses_the_release() {
+  let world = World::new();
+  let sha = push_required_checks(&world, "release-only release-only\n");
+  let mut behavior = world.gh_defaults();
+  behavior.runs = green_ci_run(&sha);
+  world.write_gh(&behavior);
+
+  let run = world.release(&sha);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(!world.releases.join(&sha).exists(), "{}", run.describe());
+  assert!(run.stderr.contains("invalid line: release-only release-only"), "{}", run.describe());
+}
+
+/// A second field other than `release-only` is refused the same way.
+#[test]
+#[ignore = "integration"]
+fn test_an_unknown_marker_field_refuses_the_release() {
+  let world = World::new();
+  let sha = push_required_checks(&world, "rust-test nightly\n");
+  let mut behavior = world.gh_defaults();
+  behavior.runs = green_ci_run(&sha);
+  world.write_gh(&behavior);
+
+  let run = world.release(&sha);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(!world.releases.join(&sha).exists(), "{}", run.describe());
+  assert!(run.stderr.contains("invalid line: rust-test nightly"), "{}", run.describe());
+}
+
+/// A third field is refused the same way.
+#[test]
+#[ignore = "integration"]
+fn test_a_third_field_refuses_the_release() {
+  let world = World::new();
+  let sha = push_required_checks(&world, "rust-test release-only extra\n");
+  let mut behavior = world.gh_defaults();
+  behavior.runs = green_ci_run(&sha);
+  world.write_gh(&behavior);
+
+  let run = world.release(&sha);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(!world.releases.join(&sha).exists(), "{}", run.describe());
+  assert!(run.stderr.contains("invalid line: rust-test release-only extra"), "{}", run.describe());
+}
+
 // ---- the host release lock -----------------------------------------------------------------------------------------
 
 #[test]

@@ -9,7 +9,7 @@ use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
 
 use crate::delivery_mode::Delivery;
-use crate::review_text;
+use crate::review_text::{self, ReviewCommits};
 use crate::spawner_prompt::{self, Tokens};
 
 /// The session-info line with the session's name filled in.
@@ -87,7 +87,7 @@ pub fn review_task_context(
   branch_name: &str,
   wt_path: &str,
   base_branch: &str,
-  commits: review_text::ReviewCommits,
+  commits: ReviewCommits,
   delivery: Delivery,
   worker_log_path: &Path,
   context_section: &str,

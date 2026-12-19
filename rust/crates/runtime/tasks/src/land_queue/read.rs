@@ -2,6 +2,7 @@
 //! waiting entry keeps its place through; a permission refusal or a missing ref is not transient and ends the wait at
 //! once.
 
+use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -36,8 +37,8 @@ impl Site {
 #[derive(Debug)]
 pub(crate) struct TransientRead(String);
 
-impl std::fmt::Display for TransientRead {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TransientRead {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(&self.0)
   }
 }

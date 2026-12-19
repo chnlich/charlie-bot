@@ -30,6 +30,7 @@ use super::shared::{
 };
 use crate::git;
 use crate::web_screenshots;
+use crate::web_screenshots::ViewLine;
 
 /// The squash the head takes onto its base: the work commits it replaces, and the tree of its one commit.
 struct Squash {
@@ -219,9 +220,9 @@ async fn write_squash(worktree: &Path, base: &str, squash: &Squash, text: &Resol
 }
 
 /// The `View:` values the squashed commits carry, each once, leaving out a value the title or body already carries.
-fn view_trailers(commits: &[CommitMessage], text: &ResolvedPrText) -> Vec<web_screenshots::ViewLine> {
+fn view_trailers(commits: &[CommitMessage], text: &ResolvedPrText) -> Vec<ViewLine> {
   let carried = web_screenshots::view_lines_of_message(&format!("{}\n{}", text.title, text.body));
-  let mut views: Vec<web_screenshots::ViewLine> = Vec::new();
+  let mut views: Vec<ViewLine> = Vec::new();
   let oldest_first = commits.iter().rev();
   for commit in oldest_first {
     for view in web_screenshots::view_lines_of_message(&commit.body) {

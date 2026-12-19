@@ -6,6 +6,8 @@
 //! pauses while a required check of the walk waits for a runner. The walk is read again from the tip that the judgment
 //! pinned on each poll, so nothing is kept between polls.
 
+use tokio::time::Instant;
+
 use super::ci_gate::Expectation;
 use super::main_verdict::{self, ConcludedMain, Reds, Watch};
 use super::shared::{LandRemote, TaskLanding};
@@ -31,7 +33,7 @@ pub(crate) async fn await_concluded<R: LandRemote>(
   watch: Watch<'_>,
 ) -> anyhow::Result<ConcludedWait> {
   loop {
-    let round = tokio::time::Instant::now();
+    let round = Instant::now();
     let pending = match main_verdict::concluded_main(remote, ctx, tip, head, Some(clock)).await {
       Ok(ConcludedMain::Found { commit, reds }) => {
         return Ok(ConcludedWait::Found { commit, reds });

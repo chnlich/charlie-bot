@@ -10,7 +10,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
 use charliebot_services::RuntimeHooks;
-use charliebot_store::layout::FACT_CHECKPOINT_FILE_NAME;
+use charliebot_store::layout::is_fact_checkpoint_file_name;
 use charliebot_store::metadata::{
   SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
   read_metadata_object,
@@ -578,8 +578,8 @@ async fn run_operations_share_record_and_fact_bytes() {
     root.path(),
     &[],
     &[
-      "finish/shared-home/sessions/00000000-0000-4000-8000-000000000101/data/fact_checkpoint.json",
-      "repeat_finish/shared-home/sessions/00000000-0000-4000-8000-000000000101/data/fact_checkpoint.json",
+      "finish/shared-home/sessions/00000000-0000-4000-8000-000000000101/data/fact_checkpoint.v7.json",
+      "repeat_finish/shared-home/sessions/00000000-0000-4000-8000-000000000101/data/fact_checkpoint.v7.json",
     ],
   );
 }
@@ -635,9 +635,9 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
     root.path(),
     &[],
     &[
-      "python-task-home/sessions/synthetic-task-worker/data/fact_checkpoint.json",
-      "rust-created-home/sessions/rust-created-root/data/fact_checkpoint.json",
-      "rust-task-home/sessions/synthetic-task-worker/data/fact_checkpoint.json",
+      "python-task-home/sessions/synthetic-task-worker/data/fact_checkpoint.v7.json",
+      "rust-created-home/sessions/rust-created-root/data/fact_checkpoint.v7.json",
+      "rust-task-home/sessions/synthetic-task-worker/data/fact_checkpoint.v7.json",
     ],
   );
 
@@ -700,17 +700,20 @@ async fn task_trees_share_nodes_gates_and_mutation_bytes() {
     "verify_tasks",
     root.path(),
     &["python-task-home"],
-    &["rust-task-home/sessions/synthetic-task-root/data/fact_checkpoint.json"],
+    &["rust-task-home/sessions/synthetic-task-root/data/fact_checkpoint.v7.json"],
   );
   run_golden_helper_with_checkpoints(
     "verify_tasks",
     root.path(),
     &["rust-task-home"],
-    &["rust-task-home/sessions/synthetic-task-root/data/fact_checkpoint.json"],
+    &["rust-task-home/sessions/synthetic-task-root/data/fact_checkpoint.v7.json"],
   );
   assert_eq!(
     normalized_files(&python_home),
-    normalized_files_with_expected_checkpoints(&rust_home, &["sessions/synthetic-task-root/data/fact_checkpoint.json"],)
+    normalized_files_with_expected_checkpoints(
+      &rust_home,
+      &["sessions/synthetic-task-root/data/fact_checkpoint.v7.json"],
+    )
   );
   rust_seed.invalidate_cache("synthetic-task-worker");
   rust_seed.invalidate_tree_index();
@@ -755,7 +758,7 @@ async fn name_an_unnamed_node_from_a_corrupt_counter_the_same_way() {
     normalized_files(&python_home),
     normalized_files_with_expected_checkpoints(
       &rust_home,
-      &["sessions/synthetic-counter-root/data/fact_checkpoint.json"],
+      &["sessions/synthetic-counter-root/data/fact_checkpoint.v7.json"],
     )
   );
 }
@@ -793,7 +796,7 @@ async fn archive_a_subtree_into_the_same_fact_bytes() {
     normalized_files(&python_home),
     normalized_files_with_expected_checkpoints(
       &rust_home,
-      &["sessions/synthetic-archive-root/data/fact_checkpoint.json"],
+      &["sessions/synthetic-archive-root/data/fact_checkpoint.v7.json"],
     )
   );
 }
@@ -926,7 +929,7 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
     assert_eq!(fresh_sessions(&python_home, &base_sessions).len(), created, "{name}: python session dirs");
     assert_eq!(fresh_sessions(&rust_home, &base_sessions).len(), created, "{name}: rust session dirs");
     let expected_checkpoints = if operation == "elone" && !rust_refused {
-      &["sessions/synthetic-fork-root/data/fact_checkpoint.json"][..]
+      &["sessions/synthetic-fork-root/data/fact_checkpoint.v7.json"][..]
     } else {
       &[][..]
     };
@@ -1053,7 +1056,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
   let rust_files = normalized_home_with_expected_checkpoints(
     &shared_home,
     &base_sessions,
-    &["sessions/synthetic-delegate-root/data/fact_checkpoint.json"],
+    &["sessions/synthetic-delegate-root/data/fact_checkpoint.v7.json"],
   );
   if python_files != rust_files {
     for (path, python_bytes) in &python_files {
@@ -2211,7 +2214,7 @@ fn normalized_files_with_expected_checkpoints(
   let expected = expected_checkpoints.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
   let actual = files
     .keys()
-    .filter(|path| path.file_name().and_then(|name| name.to_str()) == Some(FACT_CHECKPOINT_FILE_NAME))
+    .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(is_fact_checkpoint_file_name))
     .cloned()
     .collect::<BTreeSet<_>>();
   assert_eq!(actual, expected, "Rust wrote the expected fact checkpoint paths");

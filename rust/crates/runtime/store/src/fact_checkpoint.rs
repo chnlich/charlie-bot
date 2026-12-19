@@ -12,11 +12,13 @@
 //! those two sections only when a reader asks for an event by reference. A membership test costs one binary search and
 //! one line's parse. A fold of the appended tail compares each of its ids against the table without parsing the rest.
 //!
-//! The file is never synced. Every read validates it against its sources before use. The sources are the archived
-//! extent, each archive file's name, size and modification time, and the live log's length (which must cover the
-//! offset). They also include the line boundary at the offset and the SHA-256 of the first and last [`WINDOW_BYTES`]
-//! of the covered prefix. A checkpoint that is absent, truncated, torn, stale or written against another log fails
-//! that check, and the cold read scans the log whole. That full scan is also the recovery a missing checkpoint gives.
+//! The file is never synced. Its name carries the format version ([`crate::layout::fact_checkpoint_file_name`]), so a
+//! release reads only the file its own version wrote. Every read validates it against its sources before use. The
+//! sources are the archived extent, each archive file's name, size and modification time, and the live log's length
+//! (which must cover the offset). They also include the line boundary at the offset and the SHA-256 of the first and
+//! last [`WINDOW_BYTES`] of the covered prefix. A checkpoint that is absent, truncated, torn, stale or written against
+//! another log fails that check, and the cold read scans the log whole. That full scan is also the recovery a missing
+//! checkpoint gives.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -31,6 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreResult;
 use crate::compact::CompactValue;
 use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
+use crate::layout::FACT_CHECKPOINT_VERSION;
 use crate::metadata::TASK_STATE;
 use crate::run_facts::RunFacts;
 use crate::task_tree_state::{
@@ -38,8 +41,6 @@ use crate::task_tree_state::{
 };
 use crate::waiting_clicks::{MAX_CLICKED_WAITING_ITEMS, clicked_from_value, clicked_value};
 
-/// The format version of the checkpoint file. A file of another version is not read.
-const CHECKPOINT_VERSION: u64 = 7;
 /// The bytes of each end of the covered prefix whose digest the checkpoint keeps. A rewrite that leaves both windows
 /// and the length intact would have to reproduce the prefix's ends, which no writer here does.
 pub(crate) const WINDOW_BYTES: usize = 4096;
@@ -114,7 +115,7 @@ impl FactCheckpoint {
     let header_end = bytes.iter().position(|byte| *byte == b'\n')?;
     let value: Value = serde_json::from_slice(&bytes[..header_end]).ok()?;
     let object = value.as_object()?;
-    if object.get("version")?.as_u64()? != CHECKPOINT_VERSION {
+    if object.get("version")?.as_u64()? != FACT_CHECKPOINT_VERSION {
       return None;
     }
     let archive_marks = object
@@ -182,7 +183,7 @@ pub(crate) fn window_sha(bytes: &[u8], end: usize) -> String {
 }
 
 /// The checkpoint file a scan of `file` leaves: the facts it folded and the events it kept, which the file holds as
-/// the event index. `None` when the fold failed, because a failed fold writes no checkpoint and rescans every boot.
+/// the event index. A fold whose task facts fail builds no file, so [`CheckpointFile::new`] returns the error.
 pub(crate) struct CheckpointFile {
   pub(crate) header: String,
   pub(crate) facts: String,
@@ -203,11 +204,13 @@ pub(crate) struct CheckpointFold<'a> {
 }
 
 impl CheckpointFile {
-  pub(crate) fn new(fold: CheckpointFold<'_>) -> Option<Self> {
+  /// The checkpoint over `fold`. A fold whose task facts failed has none to store, so its error is returned and the
+  /// caller reports it.
+  pub(crate) fn new(fold: CheckpointFold<'_>) -> StoreResult<Self> {
     let CheckpointFold { archived, covered, archive_marks, file, facts, runs, prompt_changes, kept } = fold;
-    let task = facts.task().ok()?;
+    let task = facts.task()?;
     let (lines, table) = encode_index(kept);
-    Some(Self {
+    Ok(Self {
       header: header_text(archived, covered, file, archive_marks, lines.len(), table.len()),
       facts: facts_to_value(task, runs, prompt_changes),
       table,
@@ -247,7 +250,7 @@ pub(crate) fn header_text(
   index_events: usize,
 ) -> String {
   let mut header = Map::new();
-  header.insert("version".to_string(), json!(CHECKPOINT_VERSION));
+  header.insert("version".to_string(), json!(FACT_CHECKPOINT_VERSION));
   header.insert("archived".to_string(), json!(archived));
   header.insert("covered".to_string(), json!(covered));
   header.insert("offset".to_string(), json!(file.len() as u64));

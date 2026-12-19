@@ -45,6 +45,11 @@ pub fn map_until_costliest_first<T: Sync, R: Send>(
   claim_until(items, claim_order, should_stop, job)
 }
 
+/// The threads a parallel walk splits across: the available cores, at most [`WORKERS`].
+fn workers() -> usize {
+  std::thread::available_parallelism().map_or(1, |count| count.get()).min(WORKERS)
+}
+
 /// `job` applied to each item, claimed in `claim_order` and returned in the items' order.
 fn claim_until<T: Sync, R: Send>(
   items: &[T],
@@ -52,7 +57,7 @@ fn claim_until<T: Sync, R: Send>(
   should_stop: &(dyn Fn() -> bool + Sync),
   job: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
-  let workers = std::thread::available_parallelism().map_or(1, |count| count.get()).min(WORKERS);
+  let workers = workers();
   if items.len() < MIN_ITEMS || workers < 2 {
     let mut results = Vec::with_capacity(items.len());
     for item in items {
@@ -89,4 +94,41 @@ fn claim_until<T: Sync, R: Send>(
 /// [`map_until`] for a walk that no stop request ends.
 pub fn map<T: Sync, R: Send>(items: &[T], job: impl Fn(&T) -> R + Sync) -> Vec<R> {
   map_until(items, &|| false, job).expect("a walk without a stop request maps every item")
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Barrier;
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  use super::*;
+
+  /// A batch past the floor whose costs reverse the claim order. The first `workers()` jobs wait on a barrier, so each
+  /// worker holds one of them at once: the in-flight peak is the worker count, with no sleep. The results come back in
+  /// the items' order.
+  #[test]
+  fn every_worker_holds_a_job_at_once_and_the_results_keep_the_items_order() {
+    let items: Vec<u64> = (0..2 * MIN_ITEMS as u64).collect();
+    let costs: Vec<u64> = items.iter().map(|item| items.len() as u64 - item).collect();
+    let workers = workers();
+    let barrier = Barrier::new(workers);
+    let claimed = AtomicUsize::new(0);
+    let in_flight = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+
+    let results = map_until_costliest_first(&items, &costs, &|| false, |item| {
+      let rank = claimed.fetch_add(1, Ordering::AcqRel);
+      let now = in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+      peak.fetch_max(now, Ordering::AcqRel);
+      if rank < workers {
+        barrier.wait();
+      }
+      in_flight.fetch_sub(1, Ordering::AcqRel);
+      item * 2
+    })
+    .expect("a walk without a stop request maps every item");
+
+    assert_eq!(results, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+    assert_eq!(peak.load(Ordering::Acquire), workers, "every worker runs, none beyond the bound");
+  }
 }

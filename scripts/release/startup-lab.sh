@@ -446,10 +446,11 @@ cmd_prime() {
   stop_live_runs "$run"
   tail -n 3 "$run/trial.out"
   (( status == 0 )) || fail "trial.sh exited $status; see $run/trial.out"
-  for checkpoint in "$run"/checkpoints/*.json; do
+  for checkpoint in "$run"/checkpoints/*; do
     [[ -e $checkpoint ]] || continue
-    session=$(basename "$checkpoint" .json)
-    cp "$checkpoint" "$HOME_DIR/$session/data/fact_checkpoint.json"
+    name=$(basename "$checkpoint")
+    session=${name%%.fact_checkpoint.*}
+    cp "$checkpoint" "$HOME_DIR/$session/data/${name#"$session."}"
     copied=$(( copied + 1 ))
   done
   (( copied > 0 )) || fail "the prime start wrote no fact checkpoint; see $run"
@@ -478,9 +479,9 @@ cmd_prime_snapshot() {
   mkdir -p "$run/checkpoints" "$run/startup"
   while IFS= read -r checkpoint; do
     session=$(basename "$(dirname "$(dirname "$checkpoint")")")
-    cp "$checkpoint" "$run/checkpoints/$session.json"
+    cp "$checkpoint" "$run/checkpoints/$session.$(basename "$checkpoint")"
     copied=$(( copied + 1 ))
-  done < <(find "$tree/home/.charliebot/sessions" -name fact_checkpoint.json)
+  done < <(find "$tree/home/.charliebot/sessions" -name 'fact_checkpoint.v*.json')
   # The startup-only files in the home's state directory, beside the boot marker, for the reset-labelled steady state.
   for startup_file in "$tree/home/.charliebot"/state/boot_skip_proof.json \
     "$tree/home/.charliebot"/state/boot_trigger_index.json; do

@@ -36,6 +36,7 @@ use crate::metadata::{
 };
 use crate::projection::MessageProjection;
 use crate::run_facts::RunFactsMemo;
+use crate::scan_flight::ScanFlights;
 use crate::session_records_gen::SessionRecordsGen;
 use crate::streaming::StreamingManager;
 #[cfg(test)]
@@ -46,6 +47,7 @@ use crate::task_tree_state::{
 };
 use crate::tree_index_flight_state::TreeIndexFlight;
 use crate::tree_index_patch_state::incremental_tree_index_on;
+use crate::unbuilt_checkpoint_log::UnbuiltCheckpointLog;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::WriteFaults;
 use crate::{ControlGuard, StoreError, StoreResult};
@@ -481,6 +483,10 @@ pub struct Store {
   pub(crate) tree_index_self: OnceLock<Weak<Store>>,
   /// The single-flight coordinator of the index's cold build, shared by foreground reads and background refreshes.
   pub(crate) tree_index_flight: Arc<TreeIndexFlight>,
+  /// The live-log fact scans in flight, by session. A reader of a log that a scan is reading joins that scan.
+  pub(crate) scan_flights: ScanFlights,
+  /// The sessions whose fact checkpoint could not be built, each logged once.
+  pub(crate) unbuilt_checkpoints: UnbuiltCheckpointLog,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
   /// still hold.
   pub(crate) tree_page_memo: StdMutex<Option<CachedTreePage>>,
@@ -585,6 +591,8 @@ impl Store {
       task_tree_generation: AtomicU64::new(0),
       tree_index_self: OnceLock::new(),
       tree_index_flight: Arc::new(TreeIndexFlight::new()),
+      scan_flights: ScanFlights::default(),
+      unbuilt_checkpoints: UnbuiltCheckpointLog::default(),
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
       write_faults: Arc::default(),

@@ -228,8 +228,7 @@ pub(crate) async fn reconcile_node_launch(
   }
   let run_records = features.store.list_run_records_sync(session_id)?;
   steps.end("list_run_records");
-  // The replay takes the startup stop, so a stop ends it as it ended the walk's replay before the port
-  // moved.
+  // The replay takes the startup stop, so a stop request ends it.
   replay_followups_with_records(
     features,
     adapter,

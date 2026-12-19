@@ -40,19 +40,7 @@ impl Store {
   /// checkpoint, or whose checkpoint names no offset, is left to its next cold read. A session that fails is logged,
   /// and the sweep goes on with the next one.
   pub(crate) fn refresh_due_checkpoints(&self, refresh_tail_bytes: u64) -> StoreResult<()> {
-    let dir = self.config().sessions_dir();
-    let entries = match std::fs::read_dir(&dir) {
-      Ok(entries) => entries,
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-      Err(error) => return Err(crate::path_error(&dir, error)),
-    };
-    for entry in entries {
-      let entry = entry.map_err(|error| crate::path_error(&dir, error))?;
-      let file_type = entry.file_type().map_err(|error| crate::path_error(&entry.path(), error))?;
-      if !file_type.is_dir() {
-        continue;
-      }
-      let session_id = entry.file_name().to_string_lossy().into_owned();
+    for session_id in self.session_dir_names_on_disk()? {
       if let Err(error) = self.refresh_session_if_due(&session_id, refresh_tail_bytes) {
         tracing::error!(
           target: STORE_LOG_TARGET,
@@ -63,6 +51,26 @@ impl Store {
       }
     }
     Ok(())
+  }
+
+  /// The names of the session directories under the sessions root. A root that does not exist holds none. The refresh
+  /// sweep, the prewarm and the superseded-file cleanup walk sessions through this one listing.
+  pub(crate) fn session_dir_names_on_disk(&self) -> StoreResult<Vec<String>> {
+    let dir = self.config().sessions_dir();
+    let entries = match std::fs::read_dir(&dir) {
+      Ok(entries) => entries,
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+      Err(error) => return Err(crate::path_error(&dir, error)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+      let entry = entry.map_err(|error| crate::path_error(&dir, error))?;
+      let file_type = entry.file_type().map_err(|error| crate::path_error(&entry.path(), error))?;
+      if file_type.is_dir() {
+        names.push(entry.file_name().to_string_lossy().into_owned());
+      }
+    }
+    Ok(names)
   }
 
   /// Fold one session's due tail into its checkpoint. The log is read only when its tail is due.

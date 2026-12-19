@@ -18,11 +18,12 @@
 # the clone holds the old commit until the move. With --config FILE the target checks a home view with FILE as
 # config.yaml, while the old release checks the unchanged home. After the stop the switch backs up config.yaml, logs
 # the backup path and installs FILE; a switch back restores that backup before checking the old release.
-# The switch then stops the old server, moves the clone with
-# `git reset --keep <commit>` (forward or back), installs the target commit's slice units with
-# scripts/install-slice-units.sh and reloads the user manager, starts the release, reads it back, probes a turn and
-# checks a delegation. A refusal changes nothing and exits 1 with the refusing release's text, except that a missing
-# helper binary exits 2 (below). The switch
+# Before it stops the old server, the target's `switch-helper prewarm-checkpoints` builds the live home's fact
+# checkpoints under CHARLIEBOT_SWITCH_PREWARM_WAIT_S (600 s): a timeout or failure is logged and the switch goes on. The
+# switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
+# target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
+# reads it back, probes a turn and checks a delegation. A refusal changes nothing and exits 1 with the refusing
+# release's text, except that a missing helper binary exits 2 (below). The switch
 # runs in a transient user unit (`systemd-run --user --wait`), because stopping the old server ends the master turn that
 # started this command, and a kill of that command's process group, process tree or cgroup must not stop the switch.
 # The command prints the log path, waits for the verdict and exits with it: 0 when the readback, the probe turn and the
@@ -139,7 +140,8 @@
 # CHARLIEBOT_LOG_DIR (default /tmp/charliebot-logs), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
 # server, where the production pane runs). CHARLIEBOT_SWITCH_CTRL_C_WAIT_S, CHARLIEBOT_SWITCH_STOP_WAIT_S and
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
-# CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits.
+# CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits. CHARLIEBOT_SWITCH_PREWARM_WAIT_S
+# replaces the 600 s prewarm bound.
 # CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 150 s delegation wait. The tests shorten the stop, ready, probe and
 # delegation waits. CHARLIEBOT_SWITCH_OUTCOME_WAIT_S replaces the 180 s readback wait for a run's outcome.
 # CHARLIEBOT_SWITCH_DISK_QUIET_MB, CHARLIEBOT_SWITCH_DISK_WAIT_S and
@@ -217,6 +219,8 @@ CURRENT="$RELEASES_DIR/current"
 CTRL_C_WAIT_S="${CHARLIEBOT_SWITCH_CTRL_C_WAIT_S:-60}"
 STOP_WAIT_S="${CHARLIEBOT_SWITCH_STOP_WAIT_S:-60}"
 READY_WAIT_S="${CHARLIEBOT_SWITCH_READY_WAIT_S:-900}"
+# The prewarm's bound (prewarm_checkpoints). A timeout only costs the new server's boot its time, so the switch goes on.
+PREWARM_WAIT_S="${CHARLIEBOT_SWITCH_PREWARM_WAIT_S:-600}"
 # The probe turn's wait for its run to end success, from its message. The probe session turns its status checks off, so
 # its turn ends after its reply. A full turn that still owes its status work ended 30.4 s after its message in a
 # measured probe run (replay: test_probe_passes_the_measured_turn_end_under_the_default_wait). The default is 90 s, about
@@ -336,6 +340,7 @@ supports_switch_helper() {
   probe_verb "$1" config-replace "$home" "$home" || return 1
   probe_verb "$1" config-view "$home" "$home" "$home" || return 1
   probe_verb "$1" delegation-remove "$home" "" "" || return 1
+  probe_verb "$1" prewarm-checkpoints "$home" || return 1
   probe_verb "$1" probe-backend "$home"
 }
 
@@ -354,6 +359,19 @@ helper_binary() {
 helper() {
   helper_binary || return 1
   "$HELPER_BIN" switch-helper "$@"
+}
+
+# prewarm_checkpoints: the target builds the live home's current-version fact checkpoints while the old server still
+# serves, so the new boot reads only each log's tail. A timeout or failure changes only the boot's time.
+prewarm_checkpoints() {
+  helper_binary
+  local out rc=0
+  out="$(timeout "$PREWARM_WAIT_S" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" 2>&1)" || rc=$?
+  case "$rc" in
+    0) log "prewarm checkpoints: $out" ;;
+    124) log "prewarm checkpoints: no finish within ${PREWARM_WAIT_S}s; the switch goes on" ;;
+    *) log "prewarm checkpoints: exit $rc, the switch goes on: $out" ;;
+  esac
 }
 
 # The home is read, never written, by this helper. `config` prints the port; `access-key FILE` writes the access key to
@@ -1830,6 +1848,7 @@ switch_forward() {
   [ -z "$BLOCKERS" ] || die "live work appeared after the preflight: ${BLOCKERS//$'\n'/; }"
   log "recorded $(wc -l < "$RUNS_FILE") live run(s) in $RUNS_FILE"
   record_session_reads "before the old server stops" || true
+  prewarm_checkpoints
   switch_move
   record_session_reads "after the new server is ready" || true
   serving "$WANT" || die "the new server failed its readback"

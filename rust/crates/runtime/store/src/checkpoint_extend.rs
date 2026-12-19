@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 
+use crate::StoreResult;
 use crate::compact::CompactValue;
 use crate::event_types::SharedChatEvent;
 use crate::fact_checkpoint::{ArchiveMark, CheckpointFile, encode_event, facts_to_value, header_text};
@@ -36,10 +37,10 @@ pub(crate) struct Extension<'a> {
 }
 
 impl CheckpointFile {
-  /// The checkpoint over `ext.file`: the checkpoint's index extended by the tail's lines and table entries. `None` when
-  /// the fold has no task facts, as a full scan's write is then absent too.
-  pub(crate) fn extend(ext: Extension<'_>) -> Option<Self> {
-    let task = ext.facts.task().ok()?;
+  /// The checkpoint over `ext.file`: the checkpoint's index extended by the tail's lines and table entries. An error when
+  /// the fold has no task facts, which a checkpoint cannot store.
+  pub(crate) fn extend(ext: Extension<'_>) -> StoreResult<Self> {
+    let task = ext.facts.task()?;
     let mut lines = ext.prefix.bytes[ext.prefix.lines_start..ext.prefix.lines_end].to_vec();
     let mut fresh: Vec<(u64, u32)> = Vec::new();
     let mut tail_ids: HashSet<&str> = HashSet::new();
@@ -68,7 +69,7 @@ impl CheckpointFile {
     }
     table.extend(old);
     let covered = ext.covered + ext.tail.len();
-    Some(Self {
+    Ok(Self {
       header: header_text(ext.archived, covered, ext.file, ext.archive_marks, lines.len(), table.len()),
       facts: facts_to_value(task, ext.runs, ext.prompt_changes),
       table,

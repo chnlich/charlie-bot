@@ -1633,7 +1633,9 @@ preflight
     }
   }
 
-  /// Every file under the home, with its bytes.
+  /// Every file under the home, with its bytes, except the fact checkpoints. A switch's prewarm writes the current-version
+  /// checkpoint of each live log while the old server still serves, so a comparison of what a switch changed leaves them
+  /// out; the config, the runs and the other files are still compared.
   pub fn home_snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     collect_files(&self.home, &self.home, &mut files);
@@ -2302,11 +2304,16 @@ fn collect_files(base: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>
     let path = entry.expect("a home entry").path();
     if path.is_dir() {
       collect_files(base, &path, files);
-    } else if path.is_file() {
+    } else if path.is_file() && !is_fact_checkpoint(&path) {
       let relative = path.strip_prefix(base).expect("under the home").to_path_buf();
       files.insert(relative, fs::read(&path).expect("a home file"));
     }
   }
+}
+
+/// Whether `path` is a fact checkpoint, which carries its format version in its name (`fact_checkpoint.v<N>.json`).
+fn is_fact_checkpoint(path: &Path) -> bool {
+  path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("fact_checkpoint.v"))
 }
 
 /// The step target sha: a shell that runs one switch step parses it, and no git check resolves it.

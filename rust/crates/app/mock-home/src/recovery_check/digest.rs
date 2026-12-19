@@ -51,11 +51,11 @@ const DROP_EVENTS: [&str; 3] =
   [STARTUP_SEGMENT_EVENT, "task_tree_recovery_phases", SERVER_READY_EVENT];
 /// The startup-only files that are line-oriented rather than one JSON document: the boot's skip proof (a header line,
 /// then one row per skipped node; `charliebot_store::boot_proof` owns its form), the boot's trigger index (a header
-/// line, then one row per trigger file a boot proved not pending; `charliebot_triggers::trigger_index` owns its form)
-/// and the fact checkpoint (a header line, a facts line, a binary table and one line per kept event). The JSON arms
-/// below cannot read these.
-const LINE_ORIENTED_STARTUP_FILES: [&str; 3] =
-  [BOOT_SKIP_PROOF_FILE_NAME, BOOT_TRIGGER_INDEX_FILE_NAME, layout::FACT_CHECKPOINT_FILE_NAME];
+/// line, then one row per trigger file a boot proved not pending; `charliebot_triggers::trigger_index` owns its form).
+/// The fact checkpoint is line-oriented too, a header line, a facts line, a binary table and one line per kept event,
+/// and it is matched by its name ([`layout::is_fact_checkpoint_file_name`]). The JSON arms below cannot read these.
+const LINE_ORIENTED_STARTUP_FILES: [&str; 2] =
+  [BOOT_SKIP_PROOF_FILE_NAME, BOOT_TRIGGER_INDEX_FILE_NAME];
 
 /// The lab's paths that differ between two trials, with their stand-ins, most specific first.
 fn lab_paths(lab: &Path) -> Vec<(Regex, &'static str)> {
@@ -247,7 +247,10 @@ pub fn files(seed: &Path, home: &Path, stamp: &Path, lab: &Path) -> Result<Strin
     };
     // A line-oriented startup file cannot be read by the JSON arms below. One build writes it where the other writes
     // nothing, so the digest names the file and its size.
-    if LINE_ORIENTED_STARTUP_FILES.iter().any(|name| rel.ends_with(name)) {
+    let file_name = rel.rsplit('/').next().unwrap_or_default();
+    if LINE_ORIENTED_STARTUP_FILES.iter().any(|name| rel.ends_with(name))
+      || layout::is_fact_checkpoint_file_name(file_name)
+    {
       let kind = if seed_data.is_some() { "rewrite" } else { "new" };
       blocks.push((format!("== {shown} {kind}"), vec![format!("{} bytes", data.len())]));
       continue;

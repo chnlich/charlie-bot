@@ -12,8 +12,10 @@
 //! fold, so a node pass reads them without loading the log. A reader that needs the chat content loads the log, as any
 //! cold read does. The node and run facts and the newest `prompt_changed` fact of each scope answer from the seal.
 //!
-//! A session with archived events scans its archive files first, with the same line rule, and folds them ahead of the
-//! live log. The seal then also keys on the session's `archive_offset`, the count of archived events it folded.
+//! A session with archived events folds its archive ahead of the live log. A full scan reads the archive files, with the
+//! same line rule. A scan that a checkpoint resumes reads no archived event: it checks each archive file's name, size
+//! and modification time against the checkpoint. The seal then also keys on the session's `archive_offset`, the count
+//! of archived events it folded.
 
 use std::fmt::Formatter;
 use std::io::ErrorKind;
@@ -37,6 +39,8 @@ use crate::fact_checkpoint::{ArchiveMark, CheckpointFile, CheckpointFold, FactCh
 use crate::lock::lock;
 use crate::ndjson;
 use crate::run_facts::RunFacts;
+use crate::scan_flight::ScanTarget;
+use crate::scanned_facts::{FoldBooking, ScannedLiveFacts};
 use crate::task_tree::{NodeState, PromptScope, fold_appended_history, fold_scanned_history, newest_prompt_change};
 use crate::task_tree_state::{
   CachedNodeFacts, CachedNodeState, CachedRunFactsAt, LivePromptChanges, NodeFacts, NodeFactsKey, NodeStateKey,
@@ -57,16 +61,6 @@ const CHAT_CONTENT_TYPES: [&str; 9] = [
   event_types::MASTER_DONE,
 ];
 
-/// What one fold books on the history counters. A fold from the node's first event books one full fold and every event
-/// it covers. A fold that extends a checkpoint's facts books only the tail events it read, as a suffix extension.
-#[derive(Clone, Copy)]
-enum FoldBooking {
-  /// A fold from the node's first event, over `events` archived and live events.
-  Full { events: u64 },
-  /// An extension of a checkpoint's facts, over `events` log events past the checkpoint's offset.
-  Suffix { events: u64 },
-}
-
 impl FoldBooking {
   /// Adds this fold to the full-fold and folded-event counters.
   fn book(self, full_folds: &AtomicU64, folded_events: &AtomicU64) {
@@ -76,28 +70,10 @@ impl FoldBooking {
         events
       }
       Self::Suffix { events } => events,
+      Self::Joined => return,
     };
     folded_events.fetch_add(events, Ordering::Relaxed);
   }
-}
-
-/// A live log's facts, scanned outside the session lock for a later [`Store::seal_scanned_facts`].
-pub struct ScannedLiveFacts {
-  identity: FileIdentity,
-  /// The archived events the scan folded before the live log, the session's `archive_offset`.
-  archived: usize,
-  covered: usize,
-  facts: Arc<NodeFacts>,
-  runs: Arc<RunFacts>,
-  prompt_changes: LivePromptChanges,
-  /// The bytes the scan read from the live log: the whole log on a full scan, the appended tail on a resumed one.
-  read_bytes: u64,
-  /// The bytes the scan read from the fact checkpoint, 0 on a full scan.
-  checkpoint_bytes: u64,
-  /// What the scan books on the history counters when it is folded.
-  booking: FoldBooking,
-  /// Whether the scan has a persisted checkpoint for its history.
-  checkpoint_written: bool,
 }
 
 impl LivePromptChanges {
@@ -180,20 +156,36 @@ struct FoldedNodeFacts {
 }
 
 impl Store {
-  /// Scan and fold a session's history outside its session lock: its archived events, then its live log. `None` when
-  /// the session has no live log, or the log was replaced or shortened, or the archive offset changed, during the scan.
+  /// Scan and fold a session's history outside its session lock. A full scan reads its archived events, then its live
+  /// log. A scan that a checkpoint resumes reads only the checkpoint's tail. `None` when the session has no live log, or
+  /// the log was replaced or shortened, or the archive offset changed, during the scan.
   /// An archive that does not hold `archive_offset` events is a [`StoreError::HistoryRead`]. The node's reads then load
   /// the log themselves.
   pub fn scan_live_facts(&self, session_id: &str) -> StoreResult<Option<ScannedLiveFacts>> {
     let Some(identity) = FileIdentity::read(&self.chat_events_path(session_id))? else { return Ok(None) };
-    self.scan_live_facts_through(session_id, identity)
+    self.scan_live_facts_shared(session_id, identity)
+  }
+
+  /// The scan of a live log at `identity`, joined to the scan of the same history already in flight. The archive offset
+  /// and files are read before the flight, so a reader joins only a scan whose history it also sees.
+  pub(crate) fn scan_live_facts_shared(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+  ) -> StoreResult<Option<ScannedLiveFacts>> {
+    let target = ScanTarget {
+      identity,
+      archived: self.read_archive_offset(session_id)?,
+      archive_marks: self.archive_marks(session_id)?,
+    };
+    self.scan_flights.run(session_id, target, || self.scan_live_facts_through(session_id, identity))
   }
 
   /// The scan of the log prefix that `identity` names, so an append after the identity was read is left out. The
   /// `None` cases are those of [`Store::scan_live_facts`].
   ///
-  /// A checkpoint that still covers the log's prefix answers the scan from the facts it holds and the bytes past its
-  /// offset. The scan then reads the folded state and the appended tail, instead of the history the state covers. A
+  /// A checkpoint that still covers the log's prefix answers the scan from the facts it holds, the bytes past its
+  /// offset and the archive files' identities. The scan reads no archived event and no byte the checkpoint covers. A
   /// checkpoint that does not cover this log leaves the full scan to run, as a missing one does. The scan never
   /// rewrites a resumed checkpoint: the refresh sweep does that while the server runs.
   pub(crate) fn scan_live_facts_through(
@@ -373,24 +365,6 @@ impl Store {
         self.node_state_of(session_id, generation, list_identity, &live)
       }
     }
-  }
-
-  /// Write the checkpoint a scan left. A failure is logged rather than failing the scan. The file makes the next cold
-  /// facts read faster. Its absence costs that read a full scan and nothing else.
-  fn leave_checkpoint(&self, session_id: &str, checkpoint: Option<CheckpointFile>) -> bool {
-    let Some(checkpoint) = checkpoint else { return false };
-    let path = self.fact_checkpoint_path(session_id);
-    let written = checkpoint.write(&path);
-    if let Err(error) = &written {
-      tracing::warn!(
-        target: STORE_LOG_TARGET,
-        session_id,
-        path = %path.display(),
-        error = %error,
-        "fact_checkpoint_write_failed"
-      );
-    }
-    written.is_ok()
   }
 
   /// The identity of each archive file the session's history folds, in filename order.
@@ -893,14 +867,15 @@ impl<'de> DeserializeSeed<'de> for SkipKey {
 
 #[cfg(test)]
 mod tests {
-  use std::io::Write;
-
   use serde_json::json;
 
   use super::*;
+  use crate::fact_fixture_tests::{
+    append_events, append_first_leg, append_second_leg, done_click, runs_value, scanned_value, set_checkpoint_version,
+    task_value, write_events,
+  };
   use crate::metadata::{SessionMetadata, TaskProfile};
   use crate::store::test_support::{make_test_store, open_test_store};
-  use crate::waiting_clicks::{ClickRecord, clicked_value};
 
   /// A scan taken outside the session lock seals only while the log keeps the identity it scanned and the cache is cold.
   #[test]
@@ -1104,147 +1079,6 @@ mod tests {
     let written: Vec<&str> = text.lines().collect();
     assert!(written[0].starts_with('S') && written[1].starts_with('T'), "{text}");
     assert!(written[2].starts_with('{') && written[3].starts_with('{'), "{text}");
-  }
-
-  fn sorted_strings(values: &std::collections::HashSet<String>) -> Vec<String> {
-    let mut list: Vec<String> = values.iter().cloned().collect();
-    list.sort();
-    list
-  }
-
-  /// The task facts as one comparable value. Objects compare by their members, so the collections' iteration order
-  /// does not matter.
-  fn task_value(task: &crate::task_tree_state::TaskFacts) -> serde_json::Value {
-    let events: Vec<serde_json::Value> = task.events_by_id.values().map(|event| event.to_value()).collect();
-    let input_candidates: Vec<serde_json::Value> = task.input_candidates.iter().map(|event| event.to_value()).collect();
-    let close_events: Vec<serde_json::Value> = task.close_events.iter().map(|event| event.to_value()).collect();
-    let close_requests: Vec<serde_json::Value> = task.close_requests.iter().map(|event| event.to_value()).collect();
-    let first_close: Vec<serde_json::Value> = {
-      let mut pairs: Vec<(&String, serde_json::Value)> =
-        task.first_close_by_request.iter().map(|(id, event)| (id, event.to_value())).collect();
-      pairs.sort_by(|left, right| left.0.cmp(right.0));
-      pairs.into_iter().map(|(id, event)| json!([id, event])).collect()
-    };
-    let mut delivered: Vec<Vec<String>> =
-      task.delivered_reports.iter().map(|(child, event)| vec![child.clone(), event.clone()]).collect();
-    delivered.sort();
-    json!({
-      "task_state": task.task_state,
-      "run_outcomes": task.run_outcomes,
-      "run_outcome_string_none_ids": sorted_strings(&task.run_outcome_string_none_ids),
-      "run_finish_positions": task.run_finish_positions,
-      "confirmed_input_ids": sorted_strings(&task.confirmed_input_ids),
-      "input_candidates": input_candidates,
-      "imported_pending_ids": sorted_strings(&task.imported_pending_ids),
-      "boundary_index": task.boundary_index,
-      "boundary_open": task.boundary_open,
-      "close_events": close_events,
-      "close_requests": close_requests,
-      "close_request_ids": sorted_strings(&task.close_request_ids),
-      "first_close_by_request": first_close,
-      "delivered_reports": delivered,
-      "clicked": clicked_value(&task.clicked),
-      "events": events,
-      "covered": task.covered,
-    })
-  }
-
-  /// The run facts as one comparable value.
-  fn runs_value(runs: &RunFacts) -> serde_json::Value {
-    let stop_requests: std::collections::BTreeMap<&String, Vec<Option<String>>> = runs
-      .stop_requests
-      .iter()
-      .map(|(run, ids)| {
-        let mut ids: Vec<Option<String>> = ids.iter().cloned().collect();
-        ids.sort();
-        (run, ids)
-      })
-      .collect();
-    json!({"outcomes": runs.outcomes, "stop_requests": stop_requests})
-  }
-
-  /// The facts a scan produced: the task facts, the run facts, the newest prompt fact of each scope and the history
-  /// they cover.
-  fn scanned_value(scan: &ScannedLiveFacts) -> serde_json::Value {
-    json!({
-      "task": task_value(scan.facts.task().expect("the test histories fold")),
-      "runs": runs_value(&scan.runs),
-      "subtree": scan.prompt_changes.subtree.as_ref().map(|event| event.to_value()),
-      "node": scan.prompt_changes.node.as_ref().map(|event| event.to_value()),
-      "covered": scan.covered,
-      "archived": scan.archived,
-    })
-  }
-
-  /// A user input and its successful run completion, enough to compare the resumed facts with a whole-log scan.
-  fn event_lines(events: impl IntoIterator<Item = serde_json::Value>) -> Vec<u8> {
-    let mut lines = Vec::new();
-    for event in events {
-      serde_json::to_writer(&mut lines, &event).unwrap();
-      lines.push(b'\n');
-    }
-    lines
-  }
-
-  fn write_events(store: &Store, events: impl IntoIterator<Item = serde_json::Value>) -> u64 {
-    let path = store.chat_events_path("synthetic");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, event_lines(events)).unwrap();
-    std::fs::metadata(path).unwrap().len()
-  }
-
-  fn append_events(store: &Store, events: impl IntoIterator<Item = serde_json::Value>) {
-    let path = store.chat_events_path("synthetic");
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    file.write_all(&event_lines(events)).unwrap();
-  }
-
-  /// The click record of a done click whose fixture message carries no time.
-  fn done_click(item_id: &str) -> ClickRecord {
-    ClickRecord { item_id: item_id.to_string(), label: "Done".to_string(), at: None }
-  }
-
-  fn set_checkpoint_version(path: &Path, version: u64) {
-    let bytes = std::fs::read(path).unwrap();
-    let header_end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
-    let mut header: serde_json::Value = serde_json::from_slice(&bytes[..header_end]).unwrap();
-    header["version"] = json!(version);
-    let mut rewritten = serde_json::to_vec(&header).unwrap();
-    rewritten.push(b'\n');
-    rewritten.extend_from_slice(&bytes[header_end + 1..]);
-    std::fs::write(path, rewritten).unwrap();
-  }
-
-  fn append_first_leg(store: &Store) -> u64 {
-    write_events(
-      store,
-      [
-        json!({"id": "created", "type": "task_created", "actor": "user"}),
-        json!({"id": "ask", "type": "user", "content": "do the work"}),
-        json!({"id": "said", "type": "assistant", "run_id": "run-1", "content": "working"}),
-        json!({"id": "tool-out", "type": "user", "content": [{"type": "tool_result", "content": "done"}]}),
-        json!({"id": "finish-1", "type": "run_finished", "run_id": "run-1", "outcome": "success",
-               "input_event_ids": ["ask"]}),
-        json!({"id": "report", "type": "child_report", "child_session_id": "child", "child_event_id": "close-1"}),
-        json!({"id": "subtree-prompt", "type": "prompt_changed", "scope": "subtree", "new_ref": "prompt-a"}),
-        json!({"id": "close-ask", "type": "task_close_requested", "request_id": "close-1", "owner_run_id": "run-1"}),
-        json!({"id": "close-1", "type": "task_closed", "request_id": "close-1", "outcome": "completed"}),
-      ],
-    )
-  }
-
-  /// The events a later boot appends past the checkpoint.
-  fn append_second_leg(store: &Store) {
-    append_events(
-      store,
-      [
-        json!({"id": "reopen-1", "type": "task_reopened"}),
-        json!({"id": "ask-2", "type": "user", "content": "carry on"}),
-        json!({"id": "slip", "type": "assistant", "run_id": "run-2", "content": "more"}),
-        json!({"id": "finish-2", "type": "run_finished", "run_id": "run-2", "outcome": "failed"}),
-        json!({"id": "node-prompt", "type": "prompt_changed", "scope": "node", "new_ref": "prompt-b"}),
-      ],
-    );
   }
 
   /// A boot whose checkpoint still covers the log reads the appended bytes alone, and the facts it folds equal the

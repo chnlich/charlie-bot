@@ -424,6 +424,9 @@ async fn run(
   // Work that waits for the port (the trigger walk, the deferred launches of the boot pass) starts
   // after this line.
   state.features.services.open_port();
+  // The checkpoint files of superseded versions go once the port is open. The server that wrote them has stopped.
+  charliebot_store::checkpoint_versions::spawn_remove_superseded(Arc::clone(&state.features.store))
+    .expect("the superseded checkpoint cleanup thread starts");
   // `server_ready` is logged after the ready-phase services start and after the bind. The host_auth
   // poller's 300 ms startup tail keeps its first state read after this line while preserving the
   // stop check: a boot stopped before readiness does not emit `server_ready`. The boot's storage

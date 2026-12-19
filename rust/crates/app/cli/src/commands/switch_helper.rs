@@ -17,6 +17,7 @@ mod cron_prompts;
 mod delegation_removal;
 mod home;
 mod live_runs;
+mod prewarm;
 mod prior_record;
 mod probe_backend;
 mod process;
@@ -64,6 +65,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "config-view" => switch_config::view(rest),
     "delegation-remove" => delegation_removal::remove(rest),
     "probe-backend" => probe_backend::main(rest),
+    "prewarm-checkpoints" => prewarm::main(rest),
     other => Err(CliExit::usage(format!("unknown switch helper {other:?}. {}", common::USAGE))),
   }
 }

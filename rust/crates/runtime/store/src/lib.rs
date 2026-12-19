@@ -14,6 +14,10 @@ mod checkpoint_extend;
 pub mod checkpoint_refresh;
 #[cfg(test)]
 mod checkpoint_refresh_tests;
+pub mod checkpoint_versions;
+#[cfg(test)]
+mod checkpoint_versions_tests;
+mod checkpoint_write;
 pub mod compact;
 mod control;
 pub mod control_events;
@@ -32,6 +36,11 @@ mod event_text;
 mod event_types;
 mod events;
 mod fact_checkpoint;
+#[cfg(test)]
+mod fact_fixture_tests;
+pub mod fact_prewarm;
+#[cfg(test)]
+mod fact_prewarm_tests;
 mod fact_scan;
 mod first_finish;
 pub mod for_you;
@@ -70,6 +79,10 @@ mod run_record;
 pub mod run_records;
 mod run_stop_target;
 mod run_turn_facts;
+mod scan_flight;
+#[cfg(test)]
+mod scan_flight_tests;
+mod scanned_facts;
 mod session_events;
 pub mod session_fork;
 pub mod session_history;
@@ -100,6 +113,7 @@ mod tree_index_patch_state;
 mod tree_index_rebuild_log;
 mod tree_index_renew;
 pub mod trigger_files;
+mod unbuilt_checkpoint_log;
 mod undelivered;
 #[cfg(test)]
 mod undelivered_tests;
@@ -121,7 +135,6 @@ pub use compact::CompactValue;
 pub use control::ControlGuard;
 pub use error::{StoreError, StoreResult, path_error};
 pub use events::{ChatEvent, ChatEventHistory, ChatEventsDelta, SharedChatEvent, SharedChatEventRange};
-pub use fact_scan::ScannedLiveFacts;
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
 pub use listing::{ArchivedPage, MetadataListing, RawMetadata, SharedSubtreeRoots};
@@ -132,6 +145,7 @@ pub use run_records::{
   RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome, RunOutcomeKind, RunPage,
   RunRecord, SequenceRef, StopRequest, StopResult,
 };
+pub use scanned_facts::ScannedLiveFacts;
 pub use store::{
   AccountLabelKeeper, AnchorFieldReconciler, HistoryWork, SequenceArchiveHook, SequenceBindingMover,
   SequenceListingFields, Store, StoreHookFuture, StoreHooks,

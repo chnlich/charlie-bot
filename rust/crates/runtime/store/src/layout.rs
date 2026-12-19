@@ -16,7 +16,13 @@ pub const RUNS_DIR_NAME: &str = "runs";
 pub const TRIGGERS_DIR_NAME: &str = "triggers";
 pub const ARCHIVES_DIR_NAME: &str = "archives";
 pub const CHAT_EVENTS_FILE_NAME: &str = "chat_events.jsonl";
-pub const FACT_CHECKPOINT_FILE_NAME: &str = "fact_checkpoint.json";
+/// The format version of the fact checkpoint ([`crate::fact_checkpoint`]). Its file name carries the version, so a
+/// release reads only the checkpoints its own version wrote.
+pub const FACT_CHECKPOINT_VERSION: u64 = 7;
+/// The name a fact checkpoint had before the names carried a version. No release reads it.
+pub const LEGACY_FACT_CHECKPOINT_FILE_NAME: &str = "fact_checkpoint.json";
+const FACT_CHECKPOINT_FILE_PREFIX: &str = "fact_checkpoint.v";
+const FACT_CHECKPOINT_FILE_SUFFIX: &str = ".json";
 pub const MEMO_FILE_NAME: &str = "memo.md";
 
 /// The session's metadata file.
@@ -57,9 +63,25 @@ pub fn chat_events_path(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(CHAT_EVENTS_FILE_NAME)
 }
 
-/// The persistent fact checkpoint of the session's history ([`crate::fact_checkpoint`]).
+/// The persistent fact checkpoint of the session's history at the current format version
+/// ([`crate::fact_checkpoint`]).
 pub fn fact_checkpoint_path(session_dir: &Path) -> PathBuf {
-  data_dir(session_dir).join(FACT_CHECKPOINT_FILE_NAME)
+  data_dir(session_dir).join(fact_checkpoint_file_name(FACT_CHECKPOINT_VERSION))
+}
+
+/// The file name of the fact checkpoint of format `version`: one file per version.
+pub fn fact_checkpoint_file_name(version: u64) -> String {
+  format!("{FACT_CHECKPOINT_FILE_PREFIX}{version}{FACT_CHECKPOINT_FILE_SUFFIX}")
+}
+
+/// The format version that a fact checkpoint file name carries. `None` for any other name, the legacy name included.
+pub fn fact_checkpoint_version_of(file_name: &str) -> Option<u64> {
+  file_name.strip_prefix(FACT_CHECKPOINT_FILE_PREFIX)?.strip_suffix(FACT_CHECKPOINT_FILE_SUFFIX)?.parse().ok()
+}
+
+/// Whether `file_name` is a fact checkpoint file name, legacy or versioned.
+pub fn is_fact_checkpoint_file_name(file_name: &str) -> bool {
+  file_name == LEGACY_FACT_CHECKPOINT_FILE_NAME || fact_checkpoint_version_of(file_name).is_some()
 }
 
 /// The session's memo file: the agent-owned record of the agreements and facts this session holds. A manager session

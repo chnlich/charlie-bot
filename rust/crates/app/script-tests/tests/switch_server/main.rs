@@ -9,6 +9,7 @@ mod cross_version;
 mod delegation;
 mod disk;
 mod live;
+mod prewarm;
 mod probe;
 #[path = "../common/release_lock.rs"]
 mod release_lock;

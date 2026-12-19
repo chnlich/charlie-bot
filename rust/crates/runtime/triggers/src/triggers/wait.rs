@@ -57,6 +57,7 @@ impl TriggerManager {
           WaitGroup::Local(targets) => self.wait_with_pidfd(trigger, &targets).await,
           WaitGroup::Remote(targets) => self.wait_with_remote_probe(trigger, &targets).await,
           WaitGroup::Slurm(targets) => self.wait_with_sacct(trigger, &targets).await,
+          WaitGroup::Login(targets) => self.wait_with_login(trigger, &targets).await,
         }
       });
     }

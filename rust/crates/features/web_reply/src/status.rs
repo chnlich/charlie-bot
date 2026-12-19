@@ -821,7 +821,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
       format!("Status set refused; nothing was stored:\n{}", refusal_lines(&refusal_details)),
     ));
   }
-  login_wait::gate_written_items(features, &stored_waiting, patch.waiting.as_deref().unwrap_or_default()).await?;
+  login_wait::gate_written_items(features, patch.waiting.as_deref().unwrap_or_default()).await?;
   let now = UtcDateTime::now();
   let waiting = match patch.waiting.as_deref() {
     Some([]) => Vec::new(),

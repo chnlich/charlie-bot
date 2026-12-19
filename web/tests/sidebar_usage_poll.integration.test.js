@@ -1031,6 +1031,28 @@ test('renderSessionItem shows separate delayed-trigger and scheduled indicators'
   assert.match(html, /<span class="truncate flex-1 min-w-0 session-name" title="Wake later">Wake later<\/span>/);
 });
 
+test('renderSessionItem hides the bell for a login-only wait, which keeps the pause fact', () => {
+  const {context} = buildContext();
+
+  const html = context.renderSessionItem({
+    id: 'session-a',
+    name: 'Login wait',
+    updated_at: '2026-04-02T04:00:00Z',
+    has_running_tasks: false,
+    has_unread: false,
+    has_pending_trigger: true,
+    pending_trigger_count: 0,
+    next_trigger_at: '2026-04-02T06:00:00Z',
+    starred: false,
+  }, 'search');
+
+  // The sidebar count skips login-only watches, so the bell stays hidden while has_pending_trigger still
+  // carries the paused-worker fact.
+  const bell = html.match(/<[^>]*id="pending-trigger-session-a"[^>]*>/)[0];
+  assert.match(bell, /class="[^"]*\bhidden\b/);
+  assert.match(bell, /data-count="0"/);
+});
+
 test('createSession switches open chat through SPA state without full reload', async () => {
   const input = createElement({value: 'old draft'});
   const backendSelect = createElement({tagName: 'SELECT', value: 'codex-o3'});

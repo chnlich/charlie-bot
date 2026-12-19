@@ -29,6 +29,7 @@ use crate::trigger_list;
 mod fire_log;
 mod launch_end;
 mod local_verify;
+pub(crate) mod login_watch;
 mod model;
 mod probe;
 mod remote;
@@ -96,6 +97,7 @@ impl TriggerManager {
         remote_sacct_grace: Duration::from_secs(REMOTE_SACCT_UNREACHABLE_GRACE_SECONDS),
         dormancy_interval: Duration::from_secs(DORMANCY_CHECK_SECONDS),
         noise_max_seconds: REMOTE_PROBE_NOISE_MAX_SECONDS,
+        login_poll: login_watch::LOGIN_WATCH_POLL,
       },
       renewal: RenewalState::new(),
     }
@@ -136,6 +138,7 @@ impl TriggerManager {
     }
 
     verify_local_pids(&targets).map_err(TriggerCreateError::Verify)?;
+    self.verify_login_watches(&targets).await?;
     let remote_pids = targets.iter().filter_map(remote_pid).collect::<Vec<_>>();
     let remote_slurm = targets.iter().filter_map(slurm_job).filter(|target| target.host.is_some()).collect::<Vec<_>>();
     // The id exists before the verifications because the verify ssh starts a pid-only target's end
@@ -163,17 +166,19 @@ impl TriggerManager {
     let _guard = create_lock.lock().await;
 
     if enforce_pending_limit {
-      let pending_count = self
-        .list_triggers(session_id)
-        .await
-        .map_err(TriggerCreateError::Failure)?
-        .iter()
-        .filter(|trigger| trigger.status == TriggerStatus::Pending)
-        .count();
+      let pending = self.list_triggers(session_id).await.map_err(TriggerCreateError::Failure)?;
+      let pending_count = pending.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count();
       if pending_count + 1 > MAX_PENDING_TRIGGERS {
         return Err(TriggerCreateError::PendingLimit(format!(
           "session {session_id} has {pending_count} pending triggers (limit {MAX_PENDING_TRIGGERS}); watch several targets with one trigger: --watch A --watch B"
         )));
+      }
+      for name in login_watch::login_names(&targets) {
+        if let Some(existing) = login_watch::watched_trigger_id(&pending, &name) {
+          return Err(TriggerCreateError::Verify(format!(
+            "session {session_id} already waits on login {name:?} (trigger {existing}); cancel it first"
+          )));
+        }
       }
     }
 

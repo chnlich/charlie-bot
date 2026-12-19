@@ -1,24 +1,21 @@
 //! The login waits of the Waiting on you list.
 //!
-//! A login item links to the `/host-auth` row of one configured login: `/host-auth#login:<name>`. The write refuses a
-//! link that names no such row, and it checks each login item that the write adds or changes through the same row check
-//! that `/host-auth` runs; a check that finds the login valid or cannot tell refuses the write, so the item is stored
-//! only while the login waits for the user. The read hides a stored login item that the login's cached state has since
-//! answered, and it merges the login items of the session tree into one row per login. The sidebar counts no login
-//! item.
+//! A login item links to the `/host-auth` row of one configured login: `/host-auth#login:<name>`. No write stores one:
+//! the write refuses a login link and names the `login` watch that carries the wait instead, and the login's ask
+//! derives from the open watches at read time. The read hides a stored login item that the login's cached state has
+//! since answered — a legacy item from before the watch — and it merges the login items of the session tree into one
+//! row per login. The sidebar counts no login item.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap};
 
-use anyhow::anyhow;
 use axum::http::StatusCode;
 use charliebot_compat::host_auth_page::{LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_link};
 use charliebot_services::FeatureContext;
-use charliebot_services::hooks::{HostRowCheckFn, SudoIsPendingFn};
-use charliebot_services::host_row::{Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState};
+use charliebot_services::hooks::SudoIsPendingFn;
+use charliebot_services::host_row::{HostLoginRow, RowState};
 use charliebot_store::ClickRecord;
 use charliebot_store::metadata::UtcDateTime;
-use futures_util::future::join_all;
+use charliebot_triggers::triggers::MAX_WATCH_WAIT_SECONDS;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -33,6 +30,8 @@ const PLACEHOLDER_ORIGIN: &str = "http://charliebot.invalid/";
 const SESSION_SOURCE: &str = "session";
 /// The `source` kind of a login item that a scheduled task derives.
 const CRON_SOURCE: &str = "cron";
+/// The `source` kind of a login item that an open `login` watch derives.
+const LOGIN_WATCH_SOURCE: &str = "login_watch";
 
 /// The link resolved against the placeholder origin. `None` when the link is not a URL reference.
 pub(crate) fn resolve_link(link: &str) -> Option<Url> {
@@ -43,11 +42,6 @@ pub(crate) fn resolve_link(link: &str) -> Option<Url> {
 fn link_parts(link: &str) -> Option<(String, Option<String>)> {
   let resolved = resolve_link(link)?;
   Some((resolved.path().to_string(), resolved.fragment().map(str::to_string)))
-}
-
-/// Whether the link's path is the host-auth page.
-fn on_login_page(link: &str) -> bool {
-  link_parts(link).is_some_and(|(path, _)| path == PAGE_PATH)
 }
 
 /// The login row that a link names: its path is the host-auth page, and its fragment is `login:<name>` with a name. A
@@ -95,34 +89,10 @@ pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[ClickRecord])
   })
 }
 
-/// The login row that a write's link names, checked against the configured rows. A link on the host-auth page must name
-/// a configured row with `#login:<name>`; an unknown name is refused (HTTP 400). A bare page link names no row, and the
-/// decision-link gate refuses it before a write reaches this check. A link to any other path names no login.
-pub(crate) fn parse_login_target(link: Option<&str>, rows: &[HostLoginRow]) -> Result<Option<String>, WebReplyError> {
-  let Some(link) = link.filter(|link| on_login_page(link) && sudo_target_id(Some(link)).is_none()) else {
-    return Ok(None);
-  };
-  let Some(name) = login_target_name(Some(link)) else {
-    return Ok(None);
-  };
-  if !rows.iter().any(|row| row.name == name) {
-    return Err(refuse(
-      StatusCode::BAD_REQUEST,
-      format!("waiting link {link:?} names login {name:?}, which is not a configured /host-auth login row"),
-    ));
-  }
-  Ok(Some(name))
-}
-
-/// The write gate of `web status set`. Each login link is parsed against the catalog, and each login item that the
-/// write adds or changes is checked through the shared row check, the checks run concurrently, and one refusal names
-/// the item's login. A login item that the stored list already holds by its id is not checked again.
-pub(crate) async fn gate_written_items(
-  features: &FeatureContext,
-  stored: &[WaitingItem],
-  items: &[WaitingItem],
-) -> Result<(), WebReplyError> {
-  // A sudo item waits only while its request holds the operator's decision; a settled request refuses the write.
+/// The write gate of `web status set`. A login link is refused outright — the login's ask derives from the open
+/// `login` watches, so no write stores one — and the refusal names the registration command. A sudo item waits only
+/// while its request holds the operator's decision; a settled request refuses the write.
+pub(crate) async fn gate_written_items(features: &FeatureContext, items: &[WaitingItem]) -> Result<(), WebReplyError> {
   let sudo_ids: Vec<String> = items.iter().filter_map(|item| sudo_target_id(item.link.as_deref())).collect();
   if !sudo_ids.is_empty() {
     let is_pending = features.hooks.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
@@ -132,73 +102,21 @@ pub(crate) async fn gate_written_items(
       }
     }
   }
-  if !items.iter().any(|item| item.link.as_deref().is_some_and(on_login_page)) {
-    return Ok(());
-  }
-  let rows = catalog(features)?;
-  let stored_ids: HashSet<String> = stored.iter().map(waiting_id::item_id).collect();
-  let mut checked: Vec<String> = Vec::new();
   for item in items {
-    let Some(name) = parse_login_target(item.link.as_deref(), &rows)? else {
+    let Some(name) = login_target_name(item.link.as_deref()) else {
       continue;
     };
-    if !stored_ids.contains(&waiting_id::item_id(item)) && !checked.contains(&name) {
-      checked.push(name);
-    }
+    let link = item.link.as_deref().expect("a login target names its link");
+    return Err(refuse(
+      StatusCode::BAD_REQUEST,
+      format!(
+        "waiting link {link:?} names login {name:?}: a browser login waits through its login watch, not a stored \
+         item; register `charliebot session trigger --watch login:{name} --max-wait {MAX_WATCH_WAIT_SECONDS} \
+         --message \"<what the login unblocks>\"` instead"
+      ),
+    ));
   }
-  let check = features.hooks.host_row_readers().map_err(WebReplyError::Failed)?.check;
-  let verdicts = join_all(checked.iter().map(|name| check_login(features, check, name))).await;
-  verdicts.into_iter().collect()
-}
-
-/// Run the shared row check of one login and judge its answer. The check's wait is bounded by the readback timeout.
-async fn check_login(features: &FeatureContext, check: HostRowCheckFn, name: &str) -> Result<(), WebReplyError> {
-  let id = format!("login:{name}");
-  let limit = Duration::from_secs(READBACK_TIMEOUT_SEC);
-  match tokio::time::timeout(limit, check(features, &id)).await {
-    Err(_) => Err(refuse(
-      StatusCode::SERVICE_UNAVAILABLE,
-      format!("login {name:?} did not answer within {READBACK_TIMEOUT_SEC} seconds; retry the write later"),
-    )),
-    Ok(Err(error)) => Err(WebReplyError::Failed(error)),
-    Ok(Ok(None)) => Err(WebReplyError::Failed(anyhow!("login {name:?} is not in the /host-auth table"))),
-    Ok(Ok(Some((state, finding)))) => judge(features, name, state, finding).await,
-  }
-}
-
-/// The write gate's rule for one check answer. A login that is valid, or whose check cannot run, refuses the write
-/// (409), and so does a check that the Start ended. A check that times out, or a host that does not answer, refuses it
-/// for a later retry (503). A login whose check confirms a failure stores the item. Any other answer is an error.
-async fn judge(features: &FeatureContext, name: &str, state: RowState, finding: Finding) -> Result<(), WebReplyError> {
-  match (state, finding) {
-    (RowState::Ok, _) => {
-      Err(refuse(StatusCode::CONFLICT, format!("login {name:?} is already valid, so it has no approval to wait for")))
-    }
-    (RowState::Broken, Finding::CannotRun) => {
-      let detail = catalog(features)?.into_iter().find(|row| row.name == name).map(|row| row.detail);
-      let first_line = detail.unwrap_or_default();
-      Err(refuse(
-        StatusCode::CONFLICT,
-        format!("login {name:?} cannot run its check: {}", first_line.lines().next().unwrap_or_default()),
-      ))
-    }
-    (RowState::NeedsUser, Finding::Check { exit: None }) => Err(refuse(
-      StatusCode::SERVICE_UNAVAILABLE,
-      format!("login {name:?} timed out: its check did not finish within {READBACK_TIMEOUT_SEC} seconds"),
-    )),
-    (RowState::Unreachable, Finding::Probe(ProbeStatus::Unreachable)) => {
-      Err(refuse(StatusCode::SERVICE_UNAVAILABLE, format!("login {name:?}: its host did not answer the probe")))
-    }
-    (RowState::NeedsUser, Finding::Check { exit: Some(_) } | Finding::Probe(_)) => Ok(()),
-    (RowState::Unchecked, Finding::Superseded) => Err(refuse(
-      StatusCode::CONFLICT,
-      format!("login {name:?} has an attempt in progress, so its check left no result"),
-    )),
-    (state, finding) => Err(WebReplyError::Failed(anyhow!(
-      "login {name:?}: the check {finding:?} leaves its row {}, which the write gate has no rule for",
-      state.id()
-    ))),
-  }
+  Ok(())
 }
 
 /// Whether the login's cached state answers a stored item since `since`: the row is valid, or its approval is later
@@ -325,7 +243,9 @@ fn merge_rows(
     let session_id = item["session_id"].as_str().unwrap_or_default().to_string();
     let name = names.get(&session_id).cloned().flatten();
     let task = item["task"].as_str().map(str::to_string);
-    found.push(Source { login, kind: CRON_SOURCE, session_id, name, task, item: item.clone() });
+    // A derived login item with no task comes from the login watches; a task names its cron task.
+    let kind = if task.is_some() { CRON_SOURCE } else { LOGIN_WATCH_SOURCE };
+    found.push(Source { login, kind, session_id, name, task, item: item.clone() });
   }
   let mut by_login: BTreeMap<String, Vec<Source>> = BTreeMap::new();
   for source in found {
@@ -394,7 +314,6 @@ mod tests {
     assert_eq!(sudo_target_id(link).as_deref(), Some("sr_a1b2c3d4e5f6"));
     assert_eq!(login_target_name(link), None);
     assert_eq!(sudo_target_id(Some("/host-auth#sudo:")), None);
-    assert_eq!(parse_login_target(link, &[]).expect("a sudo link is not a login row"), None);
     assert!(is_panel_row(link), "a sudo item is a panel row, so the sidebar counts none");
   }
 
@@ -429,37 +348,27 @@ mod tests {
     }
   }
 
-  #[test]
-  fn the_write_refuses_an_unknown_name_and_accepts_a_configured_row() {
-    let rows = [row("rancher", RowState::NeedsUser, None)];
-    assert_eq!(parse_login_target(Some("/host-auth#login:rancher"), &rows).unwrap().as_deref(), Some("rancher"));
-    assert_eq!(parse_login_target(Some("/?session=abc"), &rows).unwrap(), None);
-    assert_eq!(parse_login_target(Some("/host-auth"), &rows).unwrap(), None, "a bare page link names no row");
-    let error = parse_login_target(Some("/host-auth#login:okta"), &rows).expect_err("an unknown row is refused");
-    assert!(matches!(error, WebReplyError::Refused { status: StatusCode::BAD_REQUEST, .. }));
-  }
-
   #[tokio::test]
-  async fn a_judged_check_answer_maps_to_its_status() {
+  async fn the_write_refuses_a_login_link_and_names_the_watch_command() {
     let features = crate::test_support::Home::new().features;
-    let refused = |state, finding| {
-      let features = &features;
-      async move {
-        match judge(features, "rancher", state, finding).await {
-          Ok(()) => None,
-          Err(WebReplyError::Refused { status, .. }) => Some(status),
-          Err(WebReplyError::Failed(error)) => panic!("an expected answer fails: {error:#}"),
-        }
-      }
+    let link = "/host-auth#login:rancher";
+    let items = vec![WaitingItem {
+      text: "Approve the login".to_string(),
+      context: None,
+      link: Some(link.to_string()),
+      kind: None,
+      since: None,
+      since_exact: None,
+    }];
+    let error = gate_written_items(&features, &items).await.expect_err("a login link is refused");
+    let WebReplyError::Refused { status, detail } = error else {
+      panic!("a refusal is expected");
     };
-    assert_eq!(refused(RowState::Ok, Finding::Check { exit: Some(0) }).await, Some(StatusCode::CONFLICT));
-    assert_eq!(
-      refused(RowState::NeedsUser, Finding::Check { exit: None }).await,
-      Some(StatusCode::SERVICE_UNAVAILABLE)
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+      detail.contains("charliebot session trigger --watch login:rancher --max-wait 604800"),
+      "the refusal names the registration command: {detail}"
     );
-    assert_eq!(refused(RowState::NeedsUser, Finding::Check { exit: Some(1) }).await, None);
-    assert_eq!(refused(RowState::NeedsUser, Finding::Probe(ProbeStatus::NeedsOkta)).await, None);
-    assert_eq!(refused(RowState::Unchecked, Finding::Superseded).await, Some(StatusCode::CONFLICT));
   }
 
   #[test]

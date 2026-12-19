@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // The chat column's pending-triggers tray (chat/triggers-tray.js): collapsed
-// and expanded render, the four watch-target labels, pure-delay vs watch
+// and expanded render, the five watch-target labels, pure-delay vs watch
 // condition text. The cases also cover the (count, next)-driven refetch and the
 // two-step cancel with its 3 s revert. They cover the visible cancel failure,
 // hidden at zero pending, and the bell's open-and-expand + title.
@@ -264,13 +264,14 @@ test('expanded tray lists every trigger in fire_at order with header and conditi
   assert.match(html, /title="Cancel trigger"/g);
 });
 
-test('the four watch-target labels render as the --watch spellings', async () => {
+test('the five watch-target labels render as the --watch spellings', async () => {
   const {context, tray} = buildTrayContext();
   context.setTriggers([
     trigger('t1', at(1, 0), 'local', [{kind: 'local_pid', pid: 123}]),
     trigger('t2', at(2, 0), 'remote', [{kind: 'remote_pid', host: 'neptune', pid: 456}]),
     trigger('t3', at(3, 0), 'slurm local', [{kind: 'slurm_job', host: null, job_id: 98765}]),
     trigger('t4', at(4, 0), 'slurm remote', [{kind: 'slurm_job', host: 'neptune', job_id: 122111}]),
+    trigger('t5', at(5, 0), 'login', [{kind: 'login', name: 'github-ssh-cert'}]),
   ]);
   await context.renderPendingTriggersTray('session-a');
   await tick();
@@ -281,6 +282,7 @@ test('the four watch-target labels render as the --watch spellings', async () =>
   assert.match(html, />neptune:456<\/span> exits/);
   assert.match(html, />slurm:98765<\/span> exits/);
   assert.match(html, />neptune:slurm:122111<\/span> exits/);
+  assert.match(html, />login:github-ssh-cert<\/span> exits/);
 });
 
 test('two watch targets read "exit", one reads "exits"', async () => {
@@ -328,6 +330,48 @@ test('a changed (count, next) pair refetches; an unchanged pair does not', async
       {pending_trigger_count: 9, next_trigger_at: at(9, 30)});
   await tick();
   assert.equal(calls.length, 3);
+});
+
+test('a login-only watch list pairs zero count with its own next fire time', async () => {
+  const {context, calls} = buildTrayContext();
+  context.setTriggers([
+    trigger('t1', at(3, 52), 'wait for the rancher login', [{kind: 'login', name: 'rancher'}]),
+  ]);
+  await context.renderPendingTriggersTray('session-a');
+  await tick();
+  assert.equal(calls.length, 1);
+
+  // The status poll's count skips the login-only watch, as the tray's own count does,
+  // while its next fire time still names the watch so its firing refetches the tray.
+  context.setSessionPendingTriggerTrayStatus('session-a',
+      {pending_trigger_count: 0, next_trigger_at: offsetForm(at(3, 52))});
+  await tick();
+  assert.equal(calls.length, 1, 'the login-only pair matches and refetches nothing');
+});
+
+test('a mixed watch list counts only the non-login triggers but keeps the earliest next', async () => {
+  const {context, calls} = buildTrayContext();
+  context.setTriggers([
+    trigger('t1', at(3, 52), 'wait for the rancher login', [{kind: 'login', name: 'rancher'}]),
+    trigger('t2', at(8, 0), 'pid done', [{kind: 'local_pid', pid: 123}]),
+    trigger('t3', at(9, 0), 'both', [{kind: 'login', name: 'okta'}, {kind: 'local_pid', pid: 456}]),
+  ]);
+  await context.renderPendingTriggersTray('session-a');
+  await tick();
+  assert.equal(calls.length, 1);
+
+  // Two of the three triggers count toward the sidebar: the pid watch and the
+  // mixed watch; the login-only watch stays out of the count, and the next fire
+  // time is still the login watch's, the earliest of every pending trigger.
+  context.setSessionPendingTriggerTrayStatus('session-a',
+      {pending_trigger_count: 2, next_trigger_at: offsetForm(at(3, 52))});
+  await tick();
+  assert.equal(calls.length, 1, 'the counted pair matches and refetches nothing');
+
+  context.setSessionPendingTriggerTrayStatus('session-a',
+      {pending_trigger_count: 2, next_trigger_at: offsetForm(at(9, 30))});
+  await tick();
+  assert.equal(calls.length, 2, 'a moved next_trigger_at still refetches');
 });
 
 test('an open whose first screen carries the list paints the tray with no request, and seeds the status handoff', async () => {

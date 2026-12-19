@@ -3,14 +3,8 @@
 //! cold read names no kind is read again once, then refused. It stores each user-only item that its cold read judges
 //! the same. The helpers they share are in the status tests module.
 
-use std::time::Duration;
-
 use super::*;
 use crate::cold_read_record::{self, CheckRecord};
-use crate::test_support::{StubCheck, set_login_rows, set_stub_check};
-use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
-
-const RANCHER_LINK: &str = "/host-auth#login:rancher";
 
 #[tokio::test]
 async fn a_status_set_refuses_an_item_of_a_kind_that_is_not_user_only_and_names_the_user_only_kinds() {
@@ -172,24 +166,13 @@ async fn a_cold_read_that_names_no_single_kind_is_refused_and_records_nothing() 
 }
 
 #[tokio::test]
-async fn a_status_set_stores_a_host_login_item_a_take_off_item_and_a_review_item_with_their_kinds() {
+async fn a_status_set_stores_a_user_action_item_a_take_off_item_and_a_review_item_with_their_kinds() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
-  let row = HostLoginRow {
-    name: "rancher".to_string(),
-    alias: Some("rancher".to_string()),
-    state: RowState::NeedsUser,
-    detail: "Synthetic check output".to_string(),
-    approved_at: None,
-  };
-  set_login_rows(&home.root(), vec![row]);
-  let answer = Some((RowState::NeedsUser, Finding::Check { exit: Some(1) }));
-  let check = StubCheck { answer, delay: Duration::ZERO };
-  set_stub_check(&home.root(), "rancher", check);
-  let login = json!({
-    "text": "Approve the rancher login",
-    "context": "The rancher login waits for the user's approval. Approve it to continue.",
-    "link": RANCHER_LINK,
+  let action = json!({
+    "text": "Approve the credential rotation",
+    "context": "The rotation waits for the user's approval. Approve it to continue.",
+    "link": home.decision_link(),
     "kind": "user_action",
   });
   let takeoff = json!({
@@ -204,14 +187,14 @@ async fn a_status_set_stores_a_host_login_item_a_take_off_item_and_a_review_item
     "link": home.decision_link(),
     "kind": "review",
   });
-  for (item, kind) in [(&login, "user_action"), (&takeoff, "takeoff"), (&review, "review")] {
+  for (item, kind) in [(&action, "user_action"), (&takeoff, "takeoff"), (&review, "review")] {
     let answer = format!("The item waits for the user.\nKIND: {kind}\nCODES: none");
     record_item_check(&home.features, &sid, cold_read::ASK, item, "synthetic-haiku", &answer)
       .await
       .expect("the item's cold read records");
   }
 
-  set_status(&home.features, &sid, &json!({"waiting": [login, takeoff, review]}).to_string())
+  set_status(&home.features, &sid, &json!({"waiting": [action, takeoff, review]}).to_string())
     .await
     .expect("the user-only items store");
 

@@ -76,8 +76,8 @@ Web replies show in the For-you view; the session status is the Status Block of 
   `charliebot artifact wrap --genre waiting --output artifacts/waiting_<slug>.html <fragment>`; its options form one `div.fork`
   block outside every folded block. Link a page even when the options compare in `text` and `context`.
 - The page completes the `file-server` skill's Source Check and, with an open decision, its Taste Check, before status submission.
-- Keep the action links `/host-auth#login:<name>`, `/host-auth#sudo:<id>` and `/?session=<id>#draft-<id>`; link any other page
-  the user acts on from the item's decision page.
+- Keep the action links `/host-auth#sudo:<id>` and `/?session=<id>#draft-<id>`; a browser login waits through
+  its login watch (Browser login approval). Link any other page the user acts on from the item's decision page.
 - Option picks on the page travel with its comments: one message to the same session, with one numbered entry per pick or
   comment in page order.
   A pick's entry names its question `Q<n>` and carries the option's text.

@@ -108,7 +108,16 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 
 ## Runtime Guards
 - **Waiting releases the process**: a held process delays every message to its session, so run foreground work only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). Every other wait, a CI run, a server restart or a remote job included, ends the turn through a registered trigger (see `charliebot session trigger --help`); the trigger wake starts the next turn in the same conversation.
-- **Browser login approval**: before you ask the user for a browser login, run that login's `readback_command` from `host_auth.browser_logins`, which never starts a login. Ask only when the readback also reports the login missing or expired, and quote the readback's error; when the readback passes but another read of the login fails, repair that read's credential file or binary path instead. Send the user only the login's `/host-auth` page link, never a device code: a code minted before the user's click can expire unseen. While work waits on an approval, register a trigger that polls the login state, so the work resumes once it is approved.
+- **Browser login approval**: a session whose work waits on a `host_auth.browser_logins` row registers
+  `charliebot session trigger --watch login:<name> --max-wait 604800 --message "<what the login unblocks, in the user's language>"`
+  and files no Waiting on you item for it. `--max-wait` takes the largest bound a watch may have (604800 seconds,
+  seven days), for a login that can stay expired for days. The registration runs the row's readback and refuses a
+  login that works; when the readback passes but another read of the login fails, repair that read's credential file
+  or binary path instead. The user sees one ask per row that needs them, derived from the open watches and linked to
+  the row's `/host-auth` page; the ask clears once the row works, and the watch then wakes each waiting session. A
+  watch that ends before its row recovers — at the seven-day bound or when the row leaves `browser_logins` — wakes
+  the session, which registers the watch again while the row still needs the user and reports the blocker otherwise.
+  Never send the user a device code: a code minted before the user's click can expire unseen.
 - **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds, because a held command delays every message to its session.
   - The `charliebot scan-guard` hook refuses a per-file process over the session store, a search rooted at `/` or the home directory that neither limits depth nor prunes the session store, and a recursive search of the session store or a parent directory that reaches run logs. Its refusal names the bounded form.
 

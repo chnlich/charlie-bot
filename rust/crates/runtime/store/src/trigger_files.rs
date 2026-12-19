@@ -29,7 +29,7 @@ const TRIGGER_WALK_MEMO_LIMIT: usize = 4096;
 
 type TriggerWalkMemo = StatSignatureMemo<(PathBuf, u32), Arc<Vec<(PathBuf, Metadata)>>>;
 type TriggerMetaMemo = StatSignatureMemo<PathBuf, Arc<Value>>;
-type TriggerStateMemo = BoundedMemo<PathBuf, (FileSignature, usize, Option<UtcDateTime>)>;
+type TriggerStateMemo = BoundedMemo<PathBuf, (FileSignature, TriggerStateCounts)>;
 
 static TRIGGER_WALKS: OnceLock<Mutex<TriggerWalkMemo>> = OnceLock::new();
 static TRIGGER_META: OnceLock<Mutex<TriggerMetaMemo>> = OnceLock::new();
@@ -134,35 +134,72 @@ fn iter_trigger_file_stats_at(
   Ok(files)
 }
 
+/// The pending-trigger verdict of one trigger directory, computed in one walk and memoized on the directory
+/// signature.
+#[derive(Clone, Copy, Default)]
+struct TriggerStateCounts {
+  /// Every pending trigger in the directory.
+  count: usize,
+  /// The earliest parseable fire time among them.
+  next: Option<UtcDateTime>,
+  /// The pending triggers the sidebar reports: each one that is not only a login watch.
+  sidebar_count: usize,
+}
+
+/// Whether a pending trigger counts toward the sidebar's pending-trigger state: it does unless every watched target
+/// is a login row. A login watch's ask derives from the watched rows, so the watch itself stays out of the count the
+/// sidebar bell reads. A trigger with no watch targets — a pure delay or a `--cmd` wrapper — always counts, and so
+/// does a record that does not read as a trigger.
+fn counts_toward_sidebar(trigger: &Value) -> bool {
+  let Ok(trigger) = PendingTrigger::deserialize(trigger) else {
+    return true;
+  };
+  trigger.watch_targets.is_empty()
+    || trigger.watch_targets.iter().any(|target| !matches!(target, WatchTarget::Login { .. }))
+}
+
 /// Return the pending trigger count and earliest parseable fire time for a trigger directory.
 pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<UtcDateTime>) {
-  let triggers_dir = triggers_dir.as_ref();
+  let counts = trigger_state_counts(triggers_dir.as_ref());
+  (counts.count, counts.next)
+}
+
+/// Return the pending trigger count and earliest parseable fire time that the sidebar reports for a trigger
+/// directory: the count skips a trigger whose watched targets are all login rows, while the fire time stays the
+/// earliest of every pending trigger, so the trigger tray's change detection still sees a login watch come and go.
+/// The session detail keeps reading [`pending_trigger_state`], which counts every pending trigger.
+pub fn sidebar_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<UtcDateTime>) {
+  let counts = trigger_state_counts(triggers_dir.as_ref());
+  (counts.sidebar_count, counts.next)
+}
+
+/// The memoized pending-trigger scan of one trigger directory.
+fn trigger_state_counts(triggers_dir: &Path) -> TriggerStateCounts {
   let observed_ns = clock_ns();
   let dir_stat = match fs::metadata(triggers_dir) {
     Ok(metadata) => metadata,
-    Err(error) if error.kind() == ErrorKind::NotFound => return (0, None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return TriggerStateCounts::default(),
     Err(error) => {
       tracing::debug!(path = %triggers_dir.display(), error = %error, "trigger_directory_read_failed");
-      return (0, None);
+      return TriggerStateCounts::default();
     }
   };
   let dir_signature = FileSignature::from_metadata(&dir_stat);
   let dir_key = triggers_dir.to_path_buf();
-  if let Some((signature, count, next)) = lock(trigger_states(), "trigger verdict memo mutex").get(&dir_key)
+  if let Some((signature, counts)) = lock(trigger_states(), "trigger verdict memo mutex").get(&dir_key)
     && signature == dir_signature
   {
-    return (count, next);
+    return counts;
   }
   let trigger_files = match iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns) {
     Ok(files) => files,
-    Err(error) if error.kind() == ErrorKind::NotFound => return (0, None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return TriggerStateCounts::default(),
     Err(error) => {
       tracing::debug!(path = %triggers_dir.display(), error = %error, "trigger_directory_read_failed");
-      return (0, None);
+      return TriggerStateCounts::default();
     }
   };
-  let mut pending_count = 0;
-  let mut next_trigger = None;
+  let mut counts = TriggerStateCounts::default();
   for (path, metadata) in trigger_files.iter() {
     let signature = FileSignature::from_metadata(metadata);
     let cached = lock(trigger_meta(), "trigger metadata memo mutex").fresh(path, signature);
@@ -186,17 +223,20 @@ pub fn pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<U
     if trigger.get("status").and_then(Value::as_str) != Some("pending") {
       continue;
     }
-    pending_count += 1;
+    counts.count += 1;
+    if counts_toward_sidebar(&trigger) {
+      counts.sidebar_count += 1;
+    }
     if let Some(fire_at) = trigger.get(FIRE_AT_FIELD).and_then(Value::as_str)
       && let Ok(parsed) = UtcDateTime::parse(fire_at)
     {
-      next_trigger = Some(next_trigger.map_or(parsed, |current: UtcDateTime| current.min(parsed)));
+      counts.next = Some(counts.next.map_or(parsed, |current: UtcDateTime| current.min(parsed)));
     }
   }
   if dir_signature.is_settled(observed_ns) {
-    lock(trigger_states(), "trigger verdict memo mutex").store(dir_key, (dir_signature, pending_count, next_trigger));
+    lock(trigger_states(), "trigger verdict memo mutex").store(dir_key, (dir_signature, counts));
   }
-  (pending_count, next_trigger)
+  counts
 }
 
 /// The trigger file of one trigger id, under the session directory's trigger directory.
@@ -239,6 +279,7 @@ pub enum TriggerStatus {
 pub const LOCAL_PID_KIND: &str = "local_pid";
 pub const REMOTE_PID_KIND: &str = "remote_pid";
 pub const SLURM_JOB_KIND: &str = "slurm_job";
+pub const LOGIN_KIND: &str = "login";
 
 /// A tagged watched target. The discriminator and field order match the stored file format.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -273,6 +314,12 @@ pub enum WatchTarget {
     #[serde(default)]
     host: Option<String>,
     job_id: i64,
+  },
+  /// A `host_auth.browser_logins` row whose recovery wakes the trigger.
+  #[serde(rename = "login")]
+  Login {
+    /// The row's `name`.
+    name: String,
   },
 }
 
@@ -420,6 +467,68 @@ mod tests {
     assert!(error.starts_with("parse "), "{error}");
     assert!(matches!(read_trigger(&path.with_extension("absent")).unwrap_err().to_string(),
       text if text.starts_with("read ")));
+  }
+
+  /// The sidebar's pending-trigger count skips a trigger whose watched targets are all login rows: the row's derived
+  /// ask covers it, so one expired login lights no bell in every session that waits on it. The reported fire time
+  /// stays the earliest of every pending trigger, so the trigger tray's change detection still sees a login watch
+  /// come and go. The full count still sees every pending trigger.
+  #[test]
+  fn the_sidebar_count_skips_login_only_watches() {
+    let root = tempfile::tempdir().unwrap();
+    // A pending trigger record with the given fire day and watch targets.
+    let record = |day: &str, targets: &str| {
+      format!(
+        r#"{{"session_id":"s","fire_at":"2026-01-{day}T00:00:00Z","message":"m","status":"pending","watch_targets":{targets}}}"#
+      )
+    };
+    let write = |dir: &Path, name: &str, body: &str| {
+      fs::create_dir_all(dir).unwrap();
+      fs::write(dir.join(name), body).unwrap();
+    };
+    let login_only = root.path().join("login-only");
+    write(&login_only, "a.json", &record("01", r#"[{"kind":"login","name":"rancher"}]"#));
+    write(
+      &login_only,
+      "b.json",
+      &record("02", r#"[{"kind":"login","name":"okta"},{"kind":"login","name":"rancher"}]"#),
+    );
+
+    let one_each = root.path().join("one-each");
+    write(&one_each, "pid.json", &record("02", r#"[{"kind":"local_pid","pid":42}]"#));
+    write(&one_each, "login.json", &record("01", r#"[{"kind":"login","name":"rancher"}]"#));
+
+    let mixed = root.path().join("mixed");
+    write(&mixed, "login.json", &record("01", r#"[{"kind":"login","name":"rancher"}]"#));
+    write(&mixed, "pid.json", &record("02", r#"[{"kind":"local_pid","pid":42}]"#));
+    write(&mixed, "delay.json", &record("03", "[]"));
+    write(&mixed, "both.json", &record("04", r#"[{"kind":"login","name":"okta"},{"kind":"local_pid","pid":43}]"#));
+    write(
+      &mixed,
+      "fired.json",
+      r#"{"session_id":"s","fire_at":"2026-01-01T00:00:00Z","message":"m","status":"fired","watch_targets":[{"kind":"login","name":"okta"}]}"#,
+    );
+
+    let at = |day: &str| UtcDateTime::parse(&format!("2026-01-{day}T00:00:00Z")).unwrap();
+    assert_eq!(pending_trigger_state(&login_only), (2, Some(at("01"))));
+    assert_eq!(
+      sidebar_trigger_state(&login_only),
+      (0, Some(at("01"))),
+      "login-only watches light no bell, and the fire time still sees them"
+    );
+
+    assert_eq!(
+      sidebar_trigger_state(&one_each),
+      (1, Some(at("01"))),
+      "one pid watch counts; the login watch's earlier fire time still reports"
+    );
+
+    assert_eq!(pending_trigger_state(&mixed).0, 4, "the fired record stays out of both counts");
+    assert_eq!(
+      sidebar_trigger_state(&mixed),
+      (3, Some(at("01"))),
+      "the pid watch, the empty-target delay and the mixed watch count; the login watch does not"
+    );
   }
 
   /// A rename that lands in the clock tick of a memoized signature leaves the directory's (mtime, size) as it was, on a

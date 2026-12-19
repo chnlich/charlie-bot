@@ -259,8 +259,8 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
   When the choice is not a user-only item, settle it by your goal and reply to that node with the choice.
 - When a high-consequence step waits for a take off, list it as one Waiting on you item, and continue independent
   work in the same turn.
-- List each action that only the user can perform (a browser login, an approval in another system, or information
-  that only the user holds) as one Waiting on you item.
+- List each action that only the user can perform (an approval in another system, or information that only the
+  user holds) as one Waiting on you item; a browser login waits through its login watch.
 - Hold work that builds on a waiting understanding page until the approver answers the page.
 - When reality forces a change that leaves the approval object intact, make it, log it as a deviation, and keep going.
 - Between plan approval and the report, return to the user only at a question that Action Boundaries in

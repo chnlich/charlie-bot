@@ -27,6 +27,8 @@ impl TriggerManager {
 
 #[path = "triggers/tests/launch_end_tests.rs"]
 mod launch_end_tests;
+#[path = "triggers/tests/login_watch_tests.rs"]
+mod login_watch_tests;
 #[path = "triggers/tests/watch_renewal_tests.rs"]
 mod watch_renewal_tests;
 

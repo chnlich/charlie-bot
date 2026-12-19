@@ -27,7 +27,7 @@ use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::text_repr;
 use charliebot_core::timefmt;
 use charliebot_store::trigger_files::{
-  EXIT_FILE_FIELD, FIRE_AT_FIELD, LOCAL_PID_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND,
+  EXIT_FILE_FIELD, FIRE_AT_FIELD, LOCAL_PID_KIND, LOGIN_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND,
 };
 use charliebot_store::{layout, metadata, trigger_files};
 use charliebot_triggers::triggers;
@@ -53,6 +53,7 @@ enum WatchSpec {
   LocalPid { pid: i64 },
   RemotePid { host: String, pid: i64 },
   SlurmJob { host: Option<String>, job_id: i64 },
+  Login { name: String },
 }
 
 impl WatchSpec {
@@ -64,16 +65,22 @@ impl WatchSpec {
       WatchSpec::SlurmJob { host: Some(host), job_id } => {
         json!({ "kind": SLURM_JOB_KIND, "host": host, (triggers::JOB_ID_FIELD): job_id })
       }
+      WatchSpec::Login { name } => json!({ "kind": LOGIN_KIND, "name": name }),
     }
   }
 
   /// `_target_matches`: a stored target has this target's kind, pid or job id, and host. A requested target with no
   /// host matches only a stored target whose host is null.
   fn matches_stored(&self, stored: &Value) -> bool {
+    if let WatchSpec::Login { name } = self {
+      return stored.get("kind").and_then(Value::as_str) == Some(LOGIN_KIND)
+        && stored.get("name").and_then(Value::as_str) == Some(name.as_str());
+    }
     let (kind, pid, job_id, host) = match self {
       WatchSpec::LocalPid { pid } => (LOCAL_PID_KIND, Some(*pid), None, None),
       WatchSpec::RemotePid { host, pid } => (REMOTE_PID_KIND, Some(*pid), None, Some(host.as_str())),
       WatchSpec::SlurmJob { host, job_id } => (SLURM_JOB_KIND, None, Some(*job_id), host.as_deref()),
+      WatchSpec::Login { .. } => unreachable!("a login target matched above"),
     };
     if stored.get("kind").and_then(Value::as_str) != Some(kind) {
       return false;
@@ -232,7 +239,7 @@ pub fn command() -> Command {
           .num_args(1..)
           .value_parser(parse_watch_target)
           .overrides_with("watch")
-          .help("Targets to watch: PID, HOST:PID, slurm:JOBID or HOST:slurm:JOBID"),
+          .help("Targets to watch: PID, HOST:PID, slurm:JOBID, HOST:slurm:JOBID or login:NAME"),
       )
       .arg(
         Arg::new("cmd")
@@ -563,13 +570,20 @@ fn parse_message(value: &str) -> Result<String, String> {
   Ok(value.to_string())
 }
 
-/// `_parse_watch_target`: `PID`, `HOST:PID`, `slurm:JOB` or `HOST:slurm:JOB`. A host named `slurm` is not a target.
+/// `_parse_watch_target`: `PID`, `HOST:PID`, `slurm:JOB`, `HOST:slurm:JOB` or `login:NAME`. A host named `slurm` or
+/// `login` is not a target.
 fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
   let Some((scheme, rest)) = raw.split_once(':') else {
     return Ok(WatchSpec::LocalPid { pid: positive_int(raw, raw, "pid")? });
   };
   if scheme == "slurm" {
     return Ok(WatchSpec::SlurmJob { host: None, job_id: positive_int(rest, raw, "slurm job id")? });
+  }
+  if scheme == "login" {
+    if rest.is_empty() {
+      return Err(format!("--watch login name must be non-empty (got {})", text_repr::str_repr(raw)));
+    }
+    return Ok(WatchSpec::Login { name: rest.to_string() });
   }
   if scheme.is_empty() {
     return Err(format!("--watch host must be non-empty (got {})", text_repr::str_repr(raw)));
@@ -607,9 +621,26 @@ mod tests {
       parse_watch_target("neptune:slurm:98765"),
       Ok(WatchSpec::SlurmJob { host: Some("neptune".to_string()), job_id: 98765 })
     );
+    assert_eq!(
+      parse_watch_target("login:github-ssh-cert"),
+      Ok(WatchSpec::Login { name: "github-ssh-cert".to_string() })
+    );
+    assert_eq!(
+      WatchSpec::Login { name: "github-ssh-cert".to_string() }.to_json(),
+      json!({ "kind": LOGIN_KIND, "name": "github-ssh-cert" })
+    );
+    assert!(
+      WatchSpec::Login { name: "github-ssh-cert".to_string() }
+        .matches_stored(&json!({ "kind": "login", "name": "github-ssh-cert" }))
+    );
+    assert!(
+      !WatchSpec::Login { name: "github-ssh-cert".to_string() }
+        .matches_stored(&json!({ "kind": "login", "name": "okta" }))
+    );
     assert!(parse_watch_target("0").is_err());
     assert!(parse_watch_target(":12").is_err());
     assert!(parse_watch_target("neptune:abc").is_err());
+    assert!(parse_watch_target("login:").is_err());
   }
 
   #[test]
@@ -626,6 +657,12 @@ mod tests {
       command().try_get_matches_from(["trigger", "--message", "wake"]).is_err(),
       "a registration without --max-wait is still refused"
     );
+  }
+
+  #[test]
+  fn max_wait_takes_the_watch_limit_and_refuses_past_it() {
+    assert_eq!(parse_max_wait("604800"), Ok(604_800));
+    assert!(parse_max_wait("604801").is_err());
   }
 
   #[test]

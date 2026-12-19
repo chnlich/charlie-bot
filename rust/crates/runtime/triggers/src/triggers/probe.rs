@@ -271,6 +271,7 @@ pub(super) fn target_label(target: &WatchTarget) -> String {
     WatchTarget::LocalPid { pid, .. } => pid.to_string(),
     WatchTarget::RemotePid { host, pid, .. } => format!("{host}:{pid}"),
     WatchTarget::SlurmJob { host, job_id } => slurm_label(host.as_deref(), *job_id),
+    WatchTarget::Login { name } => format!("login:{name}"),
   }
 }
 

@@ -49,11 +49,13 @@
   }
 
   // The --watch spellings: a local pid renders with its kind prefix so the
-  // bare number cannot read as any other count. Remote and slurm targets keep
-  // the session trigger --watch form the master registered them with.
+  // bare number cannot read as any other count. Remote, slurm and login
+  // targets keep the session trigger --watch form the master registered them
+  // with.
   function watchTargetLabel(t) {
     if (t.kind === 'slurm_job') return (t.host ? t.host + ':' : '') + 'slurm:' + t.job_id;
     if (t.kind === 'remote_pid') return t.host + ':' + t.pid;
+    if (t.kind === 'login') return 'login:' + t.name;
     return 'pid ' + t.pid;
   }
 
@@ -210,12 +212,26 @@
     trayCancelArms.clear();
   }
 
+  // Whether a pending trigger counts toward the sidebar's pending-trigger
+  // state: it does unless every watched target is a login row. A login watch's
+  // ask derives from the watched rows, so the watch itself stays out of the
+  // count the status poll hands over. A trigger with no watch targets — a
+  // pure delay or a --cmd wrapper — always counts.
+  function countsTowardSidebar(tr) {
+    const targets = tr.watch_targets;
+    return !Array.isArray(targets) || targets.length === 0
+      || targets.some((target) => target.kind !== 'login');
+  }
+
   // The (count, next) pair the fetched list itself proves: the open fetch
   // seeds the remembered pair. So the first status poll after a session open
-  // refetches only when the state actually moved.
+  // refetches only when the state actually moved. The count is the sidebar's,
+  // which skips a trigger whose watched targets are all login rows; the next
+  // fire time stays the earliest of every pending trigger, so a login watch
+  // coming or going still moves the pair and refetches the tray.
   function statusFromTriggers(triggers) {
     return {
-      count: triggers.length,
+      count: (triggers || []).filter(countsTowardSidebar).length,
       nextMs: triggers.length ? Date.parse(triggers[0].fire_at) : null,
     };
   }

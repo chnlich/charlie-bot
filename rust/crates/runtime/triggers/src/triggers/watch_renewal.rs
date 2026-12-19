@@ -45,15 +45,20 @@ impl TriggerManager {
     loop {
       leg.fire_at = self.check_after(last_check).min(trigger.fire_at);
       let LegOutcome { mut outcome, renewable, watch_failed: leg_failed } = self.wait_one_leg(&leg).await?;
-      finished.append(&mut outcome.finished);
+      for label in std::mem::take(&mut outcome.finished) {
+        if !finished.contains(&label) {
+          finished.push(label);
+        }
+      }
       remote_ends.append(&mut outcome.remote_ends);
       watch_failed |= leg_failed;
       // A leg renews only when it ran out with every still-alive target one the next leg can watch. A group that
       // gave up on an unreachable host, or that has no probe program, reports none, and its wake fires as it did.
+      let kept = renewable.iter().map(alive_label).collect::<Vec<_>>();
       let may_renew = outcome.reason == WaitReason::Timeout
         && leg.fire_at < trigger.fire_at
         && !renewable.is_empty()
-        && renewable.len() == outcome.still_alive.len();
+        && outcome.still_alive.iter().all(|label| kept.contains(label));
       if may_renew {
         let check = self.check_liveness(&renewable, &trigger.id).await;
         outcome.still_alive = check.labels;
@@ -128,7 +133,7 @@ impl TriggerManager {
     for target in targets {
       let label = alive_label(target);
       let error = match target {
-        WatchTarget::LocalPid { .. } => None,
+        WatchTarget::LocalPid { .. } | WatchTarget::Login { .. } => None,
         WatchTarget::RemotePid { .. } => {
           let outcome = pid_outcomes.next().expect("each remote pid was probed");
           (outcome.status == ProbeStatus::Error).then_some(outcome.raw)

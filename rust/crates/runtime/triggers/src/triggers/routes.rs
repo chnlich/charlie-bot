@@ -88,7 +88,10 @@ pub(super) async fn schedule_trigger(State(state): State<TriggerRouteState>, req
             &json!({ "detail": "watch_targets pids must be positive integers" }),
           );
         }
-        WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => {}
+        WatchTarget::LocalPid { .. }
+        | WatchTarget::RemotePid { .. }
+        | WatchTarget::SlurmJob { .. }
+        | WatchTarget::Login { .. } => {}
       }
     }
   }

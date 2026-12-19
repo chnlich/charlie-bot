@@ -394,7 +394,8 @@ function pendingTriggerTitle(count, nextTriggerAt) {
 function renderPendingTriggerIndicator(session) {
   const count = Number(session.pending_trigger_count) || 0;
   const click = `event.preventDefault(); event.stopPropagation(); sidebarControl('openPendingTriggers', '${session.id}')`;
-  return cbIcon('notification', 14, `text-amber-400 flex-shrink-0 cursor-pointer ${session.has_pending_trigger ? '' : 'hidden'}`,
+  // The bell reads the sidebar count, which skips login-only watches; the paused-worker fact reads has_pending_trigger.
+  return cbIcon('notification', 14, `text-amber-400 flex-shrink-0 cursor-pointer ${count > 0 ? '' : 'hidden'}`,
     `id="pending-trigger-${session.id}" data-count="${count}" data-next-trigger-at="${escapeHtmlAttr(session.next_trigger_at || '')}" title="${escapeHtmlAttr(pendingTriggerTitle(count, session.next_trigger_at))}" onclick="${click}"`);
 }
 
@@ -606,9 +607,8 @@ function markSessionRead(sessionId, pageDot) {
 function setSessionPendingTriggerIndicator(sid, status) {
   const icon = document.getElementById('pending-trigger-' + sid);
   if (!icon) return;
-  const hasPending = !!(status && status.has_pending_trigger);
   const count = Number(status && status.pending_trigger_count) || 0;
-  icon.classList.toggle('hidden', !hasPending);
+  icon.classList.toggle('hidden', count === 0);
   icon.dataset.count = String(count);
   icon.dataset.nextTriggerAt = (status && status.next_trigger_at) || '';
   icon.title = pendingTriggerTitle(count, status && status.next_trigger_at);

@@ -93,7 +93,7 @@ If the refresh fails, the command exits 1 and leaves `credentials.yaml` unchange
 
 ## OAuth2 Re-authorization
 
-When the Feishu user token expires or needs new scopes, the agent lists the Feishu user login row of `/host-auth` (a row of `host_auth.browser_logins`) as a login item for the user, linked as `/host-auth#login:<name>`. `charliebot web status set` runs that row's readback first and refuses the item while the login is still valid; a write whose readback fails or times out is refused too and stores nothing. Once the login completes, a successful `user_info` request shows that the new token works:
+When the Feishu user token expires or needs new scopes, the agent registers a `login:<name>` watch on the Feishu user login row of `/host-auth`. The registration runs the row's readback and refuses a login that works. The user sees one ask for the row, derived from the open watches and linked to the row's `/host-auth` page; the watch wakes the session once the row works. Once the login completes, a successful `user_info` request shows that the new token works:
 
 ```bash
 charliebot feishu request GET https://open.feishu.cn/open-apis/authen/v1/user_info

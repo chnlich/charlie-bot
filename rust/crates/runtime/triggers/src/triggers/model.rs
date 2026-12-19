@@ -194,7 +194,7 @@ pub struct ScheduleTriggerRequest {
 /// A trigger creation refusal, with the status the schedule route answers for it.
 #[derive(Debug)]
 pub enum TriggerCreateError {
-  /// A local, remote PID or SLURM verify-on-create check refused the request.
+  /// A verify-on-create check — a local, remote PID, SLURM job or login row — refused the request.
   Verify(String),
   /// The target task is dormant.
   Archived(String),
@@ -248,6 +248,8 @@ pub(super) struct Timing {
   pub(super) remote_sacct_grace: Duration,
   pub(super) dormancy_interval: Duration,
   pub(super) noise_max_seconds: u64,
+  /// The interval between cached login-row reads of a `login` watch.
+  pub(super) login_poll: Duration,
 }
 
 /// Why a trigger's wait ended. Every watched target finished, a `--cmd` watch ended without exit 0, a watched Slurm
@@ -374,6 +376,14 @@ pub(super) enum WaitGroup {
   Local(Vec<LocalPid>),
   Remote(Vec<RemotePid>),
   Slurm(Vec<SlurmJob>),
+  Login(Vec<LoginWatch>),
+}
+
+/// One watched `host_auth.browser_logins` row.
+#[derive(Clone, Debug)]
+pub(super) struct LoginWatch {
+  /// The row's `name`.
+  pub(super) name: String,
 }
 
 /// One watched process on the server host.

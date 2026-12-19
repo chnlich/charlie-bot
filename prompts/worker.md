@@ -18,8 +18,7 @@
   takes no live message: a message waits and starts the next run once yours ends.
 - A login that only the user can approve, such as a host's SSH login or a browser login, is an action that only
   the user can take (Waiting releases the process). Start no such login yourself. Name the login and its
-  `/host-auth` URL in the blocker report.
-- The manager carries each such login wait in its memory.
+  `/host-auth` URL in the blocker report. The manager registers the login watch for it.
 - A command that needs root privileges on a host is an action that only the user can approve on `/host-auth`. Run no interactive `sudo` yourself. Name the target host, full command, reason, rollback and change ticket (when required) in the blocker report so the manager can register a per-request `sudo` item.
 
 <!-- section: memory -->

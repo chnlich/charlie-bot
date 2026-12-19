@@ -1,8 +1,8 @@
-//! The watched targets of one trigger, grouped into the local, remote and SLURM waits that they need.
+//! The watched targets of one trigger, grouped into the local, remote, SLURM and login waits that they need.
 
 use charliebot_store::trigger_files::{LOCAL_PID_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND, WatchTarget};
 
-use super::model::{LocalPid, RemotePid, SlurmJob, WaitGroup};
+use super::model::{LocalPid, LoginWatch, RemotePid, SlurmJob, WaitGroup};
 
 /// Whether one watch target reaches a remote host, and so gains the end fields on its `trigger_fired` line.
 pub(super) fn has_remote_target(targets: &[WatchTarget]) -> bool {
@@ -20,7 +20,7 @@ pub(super) fn local_pid(target: &WatchTarget) -> Option<LocalPid> {
       log: log.clone(),
       pid_start: pid_start.clone(),
     }),
-    WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => None,
+    WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => None,
   }
 }
 
@@ -34,7 +34,7 @@ pub(super) fn remote_pid(target: &WatchTarget) -> Option<RemotePid> {
       log: log.clone(),
       pid_start: pid_start.clone(),
     }),
-    WatchTarget::LocalPid { .. } | WatchTarget::SlurmJob { .. } => None,
+    WatchTarget::LocalPid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => None,
   }
 }
 
@@ -43,7 +43,14 @@ pub(super) fn slurm_job(target: &WatchTarget) -> Option<SlurmJob> {
     WatchTarget::SlurmJob { host, job_id } => {
       Some(SlurmJob { kind: SLURM_JOB_KIND.to_string(), host: host.clone(), job_id: *job_id })
     }
-    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } => None,
+    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::Login { .. } => None,
+  }
+}
+
+pub(super) fn login_watch(target: &WatchTarget) -> Option<LoginWatch> {
+  match target {
+    WatchTarget::Login { name } => Some(LoginWatch { name: name.clone() }),
+    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => None,
   }
 }
 
@@ -65,6 +72,9 @@ pub(super) fn wait_groups(targets: &[WatchTarget]) -> Vec<WaitGroup> {
       WatchTarget::SlurmJob { .. } => {
         groups.push(WaitGroup::Slurm(vec![slurm_job(target).expect("SLURM target variant")]))
       }
+      WatchTarget::Login { .. } => {
+        groups.push(WaitGroup::Login(vec![login_watch(target).expect("login target variant")]))
+      }
     }
   }
   groups
@@ -75,6 +85,7 @@ impl WaitGroup {
     matches!((self, target), (Self::Local(_), WatchTarget::LocalPid { .. }))
       || matches!((self, target), (Self::Remote(_), WatchTarget::RemotePid { .. }))
       || matches!((self, target), (Self::Slurm(_), WatchTarget::SlurmJob { .. }))
+      || matches!((self, target), (Self::Login(_), WatchTarget::Login { .. }))
   }
 
   fn push(&mut self, target: &WatchTarget) {
@@ -87,6 +98,9 @@ impl WaitGroup {
       }
       (Self::Slurm(targets), WatchTarget::SlurmJob { .. }) => {
         targets.push(slurm_job(target).expect("SLURM target variant"))
+      }
+      (Self::Login(targets), WatchTarget::Login { .. }) => {
+        targets.push(login_watch(target).expect("login target variant"))
       }
       _ => unreachable!("target was matched to its wait group"),
     }

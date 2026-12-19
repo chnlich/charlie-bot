@@ -143,7 +143,10 @@ fn cmd_wrappers(trigger: &PendingTrigger) -> impl Iterator<Item = CmdWrapper<'_>
     WatchTarget::RemotePid { host, pid, exit_file: Some(exit_file), pid_start, .. } => {
       Some(CmdWrapper { host: Some(host), pid: *pid, exit_file, pid_start: pid_start.as_deref() })
     }
-    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => None,
+    WatchTarget::LocalPid { .. }
+    | WatchTarget::RemotePid { .. }
+    | WatchTarget::SlurmJob { .. }
+    | WatchTarget::Login { .. } => None,
   })
 }
 

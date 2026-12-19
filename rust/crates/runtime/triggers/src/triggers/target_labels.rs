@@ -23,6 +23,7 @@ pub(super) fn alive_label(target: &WatchTarget) -> String {
     WatchTarget::LocalPid { pid, log, .. } => still_alive_label(&pid.to_string(), log.as_deref()),
     WatchTarget::RemotePid { host, pid, log, .. } => still_alive_label(&format!("{host}:{pid}"), log.as_deref()),
     WatchTarget::SlurmJob { host, job_id } => slurm_label(host.as_deref(), *job_id),
+    WatchTarget::Login { name } => format!("login:{name}"),
   }
 }
 

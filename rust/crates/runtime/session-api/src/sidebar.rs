@@ -140,8 +140,10 @@ pub(crate) fn resolve_sidebar_state(
         let triggers_dir = layout::triggers_dir(&store.session_dir(&meta.id));
         let (pending_count, next_trigger) =
           charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
+        let (sidebar_count, _) =
+          charliebot_store::trigger_files::sidebar_trigger_state(&triggers_dir);
         entry.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(pending_count > 0));
-        entry.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(pending_count));
+        entry.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(sidebar_count));
         entry.insert(
           NEXT_TRIGGER_AT.to_string(),
           next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
@@ -231,10 +233,8 @@ pub(crate) fn resolve_sidebar_state(
     }
     if include_trigger {
       let count = snapshot.get(PENDING_TRIGGER_COUNT).cloned().unwrap_or(Value::from(0));
-      entry.insert(
-        HAS_PENDING_TRIGGER.to_string(),
-        Value::Bool(count.as_i64().unwrap_or_default() > 0),
-      );
+      let has_pending = snapshot.get(HAS_PENDING_TRIGGER).cloned().unwrap_or(Value::Bool(false));
+      entry.insert(HAS_PENDING_TRIGGER.to_string(), has_pending);
       entry.insert(PENDING_TRIGGER_COUNT.to_string(), count);
       entry.insert(
         NEXT_TRIGGER_AT.to_string(),
@@ -465,6 +465,7 @@ fn probe_session(
   let triggers_dir = layout::triggers_dir(&session_dir);
   let (pending_count, next_trigger) =
     charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
+  let (sidebar_count, _) = charliebot_store::trigger_files::sidebar_trigger_state(&triggers_dir);
   let mut pending_plan_approval = false;
   let mut waiting_items = false;
   for contribution in registry.sidebar_contributions() {
@@ -479,7 +480,8 @@ fn probe_session(
   }
   let activity = store.task_tree_activity(session_id)?;
   let mut snapshot = Map::new();
-  snapshot.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(pending_count));
+  snapshot.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(pending_count > 0));
+  snapshot.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(sidebar_count));
   snapshot.insert(
     NEXT_TRIGGER_AT.to_string(),
     next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
@@ -729,5 +731,46 @@ mod tests {
     entry.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(false));
     assert_eq!(meta.status, SessionStatus::Archived);
     assert_eq!(entry.get("work_state"), None);
+  }
+
+  // Writes one pending trigger record whose watch targets are the given JSON array.
+  fn write_pending_trigger(triggers: &Path, name: &str, watch_targets: &str) {
+    fs::create_dir_all(triggers).unwrap();
+    let body = format!(
+      r#"{{"session_id":"s","fire_at":"2026-01-01T00:00:00Z","message":"m","status":"pending","watch_targets":{watch_targets}}}"#
+    );
+    fs::write(triggers.join(name), body).unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_login_only_wait_keeps_the_pause_fact_and_lights_no_bell_count() {
+    let (_home, handles) = crate::test_support::feature_context();
+    let features = Arc::clone(&handles.features);
+    let login_only = crate::test_support::create_node(
+      &features.store,
+      "login-only-sidebar",
+      None,
+      charliebot_store::metadata::TaskProfile::Manager,
+    )
+    .await;
+    let triggers = layout::triggers_dir(&features.store.session_dir(&login_only.id));
+    write_pending_trigger(&triggers, "login.json", r#"[{"kind":"login","name":"rancher"}]"#);
+    let snapshot = probe_session(&features.store, &features.hooks, &login_only.id).unwrap();
+    assert_eq!(snapshot.get(HAS_PENDING_TRIGGER), Some(&Value::Bool(true)));
+    assert_eq!(snapshot.get(PENDING_TRIGGER_COUNT), Some(&Value::from(0)));
+
+    let mixed = crate::test_support::create_node(
+      &features.store,
+      "login-and-pid-sidebar",
+      None,
+      charliebot_store::metadata::TaskProfile::Manager,
+    )
+    .await;
+    let triggers = layout::triggers_dir(&features.store.session_dir(&mixed.id));
+    write_pending_trigger(&triggers, "login.json", r#"[{"kind":"login","name":"rancher"}]"#);
+    write_pending_trigger(&triggers, "pid.json", r#"[{"kind":"local_pid","pid":42}]"#);
+    let snapshot = probe_session(&features.store, &features.hooks, &mixed.id).unwrap();
+    assert_eq!(snapshot.get(HAS_PENDING_TRIGGER), Some(&Value::Bool(true)));
+    assert_eq!(snapshot.get(PENDING_TRIGGER_COUNT), Some(&Value::from(1)));
   }
 }

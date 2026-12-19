@@ -590,15 +590,18 @@ One pull request per round is the unit that CI and the reviewer check.
 
 ## Step 6: make the head current, then review the diff
 
-The freshness step is the rebase onto the latest `origin/main` and the checks that follow it.
+The freshness step decides whether the head needs a rebase onto the latest `origin/main`, and then runs the checks that follow it.
 The round runs the freshness step before every review, so each verdict reads the head that merges.
 
 The freshness step has three parts:
 
-- Rebase the branch onto the latest `origin/main`.
-  When the rebase moves the head, push the rebased head through the posting script with `--force-with-lease`.
-  The rebase proves that the topic still applies to today's `main`.
+- Check the head's freshness with `$IMPROVE_KIT_DIR/dev/improve/freshness-check.sh` on the current head.
+  The check reads `origin/main` into a ref of its own process and decides from the paths that `main` changed since the head's base, the paths the pull request changes, and a merge dry run.
+  Exit 0 means the rebase may be skipped: keep the existing head and its checks, and go on to the check wait.
+  Exit 1 means a rebase is required: rebase the branch onto the latest `origin/main`, and when the rebase moves the head, push the rebased head through the posting script with `--force-with-lease`.
+  The rebase, or the clean freshness check, proves that the topic still applies to today's `main`.
   A conflict that the round cannot resolve abandons the pull request, as the abandon rule of Step 7 describes.
+  Exit 2 means the check could not decide: stop the freshness step and report the cause it names on stderr; the round never skips the rebase silently.
 - Wait for the checks of the head.
   Checks that a push has not registered yet read as empty, so the round reads them again until they appear.
   A red check whose failure the newest concluded main commit also has is inherited and does not hold the merge. If
@@ -681,8 +684,8 @@ Read GitHub's `mergeable` state of the pull request. When GitHub has not compute
 
 - When GitHub reports the pull request mergeable, merge the reviewed head without a rebase, unless exit 77 (below)
   refuses it.
-  Mergeable means that the topic still applies to today's `main`, which is the proof that the freshness step's rebase
-  gives. GitHub's squash applies the head to the current `main` at merge time.
+  Mergeable means that the topic still applies to today's `main`: the freshness step proves that, by its rebase or
+  by its clean conditional freshness check. GitHub's squash applies the head to the current `main` at merge time.
 - When GitHub reports a conflict with `main`, rebase onto the latest `origin/main`, resolve each conflict, and push the
   resolved head through the posting script with `--force-with-lease`.
   The resolved head is a head change: it goes through Step 6, and its review counts against the two reviews.

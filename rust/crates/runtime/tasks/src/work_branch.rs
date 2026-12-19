@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use charliebot_core::git::strip_remote_ref;
+use charliebot_core::git::{heads_ref, strip_remote_ref};
 
 use crate::git;
 
@@ -37,7 +37,7 @@ pub(crate) const TASK_BRANCH_PREFIX: &str = "charliebot/task-";
 /// Whether `branch` was created from a task branch: its creation reflog entry names one, as `origin/charliebot/task-…`
 /// after a dispatch from a published task branch. A start point that is a base or a sha is not one.
 pub(crate) async fn created_from_task_branch(repo: &Path, branch: &str) -> anyhow::Result<bool> {
-  let reference = format!("refs/heads/{branch}");
+  let reference = heads_ref(branch);
   let (ok, output, err) =
     git::git_stdout(repo, &["reflog", "show", "--format=%gs", &reference], READ_TIMEOUT, "git reflog show").await;
   anyhow::ensure!(ok, "git reflog show {reference} failed in {}: {err}", repo.display());

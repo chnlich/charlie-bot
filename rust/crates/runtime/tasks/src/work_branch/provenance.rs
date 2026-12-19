@@ -29,7 +29,7 @@
 use std::path::Path;
 
 use anyhow::Context as _;
-use charliebot_core::git::ancestry_args;
+use charliebot_core::git::{ancestry_args, heads_ref};
 
 use crate::git;
 
@@ -130,7 +130,7 @@ fn is_rebase(subject: &str) -> bool {
 
 /// The `(sha, subject)` entries of the branch's reflog, oldest first.
 async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<(String, String)>> {
-  let reference = format!("refs/heads/{branch}");
+  let reference = heads_ref(branch);
   let (ok, output, err) = git::git_stdout(
     repo,
     &["reflog", "show", "--format=%H %gs", &reference],

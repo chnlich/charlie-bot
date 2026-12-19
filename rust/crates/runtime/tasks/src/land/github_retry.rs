@@ -9,6 +9,8 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
+use charliebot_core::git::heads_ref;
+
 use super::ci_gate;
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::junit::JobFailures;
@@ -234,7 +236,7 @@ pub(super) async fn push_to_main(
   let published = review_text::review_published_branch(&lane.ctx.base_branch).to_string();
   let site = lane.ctx.queue_site();
   let landing_env = lane.ctx.session_dir.join(LANDING_FILE_NAME).display().to_string();
-  let publish = claim.publish_changes(&format!("refs/heads/{published}"), tested_base, &round.sha);
+  let publish = claim.publish_changes(&heads_ref(&published), tested_base, &round.sha);
   retry_in_turn(
     "the push to main",
     async || {

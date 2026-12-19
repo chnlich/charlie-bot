@@ -97,7 +97,7 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
     if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
       bail!(refused_line(item, "a git reference is ref:refs/heads/<branch> on origin"));
     }
-    if !reference.starts_with("refs/heads/") {
+    if !reference.starts_with(charliebot_core::git::HEADS_REF_PREFIX) {
       bail!(refused_line(
         item,
         "only refs/heads/ names a branch that a landing can publish; write ref:refs/heads/<branch>"

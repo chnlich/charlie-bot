@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use super::stub::start_stub;
-use super::support::{Sandbox, run};
+use super::support::{Sandbox, run, session_message_file};
 
 #[test]
 #[ignore = "integration"]
@@ -15,15 +15,9 @@ fn test_bearer_header_carries_the_operator_key_on_a_session_send() {
   sandbox.configure(stub.port, "");
   sandbox.write("home/credentials.yaml", "charliebot:\n  access_key: secret\n");
 
-  let finished = run(&mut sandbox.charliebot(&[
-    "session",
-    "send",
-    "target-id",
-    "--message",
-    "relay this",
-    "--session",
-    "caller-id",
-  ]));
+  let message = session_message_file(&sandbox, "caller-id", "relay this");
+  let finished =
+    run(&mut sandbox.charliebot(&["session", "send", "target-id", "--file", &message, "--session", "caller-id"]));
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   assert_eq!(stub.routes(), ["POST /api/internal/session-message"]);
@@ -53,9 +47,10 @@ fn test_session_env_outranks_a_cwd_in_another_session_dir() {
   sandbox.configure(stub.port, "");
   let other = sandbox.directory("home/sessions/other-session");
 
+  let message = session_message_file(&sandbox, "env-session", "x");
   let finished = run(
     sandbox
-      .charliebot(&["session", "send", "target-id", "--message", "x"])
+      .charliebot(&["session", "send", "target-id", "--file", &message])
       .current_dir(&other)
       .env("CHARLIEBOT_SESSION_ID", "env-session"),
   );
@@ -71,10 +66,11 @@ fn test_session_flag_that_agrees_with_the_cwd_session_is_accepted() {
   let stub = start_stub(&[json!({"status": 200, "body": {"status": "accepted"}})]);
   sandbox.configure(stub.port, "");
   let cwd = sandbox.directory("home/sessions/same-session");
+  let message = session_message_file(&sandbox, "same-session", "x");
 
   let finished = run(
     sandbox
-      .charliebot(&["session", "send", "target-id", "--message", "x", "--session", "same-session"])
+      .charliebot(&["session", "send", "target-id", "--file", &message, "--session", "same-session"])
       .current_dir(&cwd),
   );
 
@@ -89,10 +85,11 @@ fn test_session_flag_that_disagrees_with_the_cwd_session_refuses_and_sends_nothi
   let stub = start_stub(&[]);
   sandbox.configure(stub.port, "");
   let cwd = sandbox.directory("home/sessions/cwd-session");
+  let message = session_message_file(&sandbox, "arg-session", "x");
 
   let finished = run(
     sandbox
-      .charliebot(&["session", "send", "target-id", "--message", "x", "--session", "arg-session"])
+      .charliebot(&["session", "send", "target-id", "--file", &message, "--session", "arg-session"])
       .current_dir(&cwd),
   );
 

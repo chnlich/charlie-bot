@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::real_server;
 use super::stub::start_stub;
-use super::support::{Sandbox, run};
+use super::support::{Sandbox, run, run_with_stdin, session_message_file};
 
 #[test]
 #[ignore = "integration"]
@@ -163,15 +163,9 @@ fn test_cli_session_send_maps_a_422_refusal_to_exit_2() {
   ]);
   sandbox.configure(stub.port, "");
 
-  let finished = run(&mut sandbox.charliebot(&[
-    "session",
-    "send",
-    "target-id",
-    "--message",
-    "the build is green",
-    "--session",
-    "caller-id",
-  ]));
+  let message = session_message_file(&sandbox, "caller-id", "the build is green");
+  let finished =
+    run(&mut sandbox.charliebot(&["session", "send", "target-id", "--file", &message, "--session", "caller-id"]));
 
   assert_eq!(finished.code, 2, "{}", finished.stderr);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);
@@ -184,17 +178,64 @@ fn test_cli_session_send_maps_a_422_refusal_to_exit_2() {
 
 #[test]
 #[ignore = "integration"]
-fn test_cli_session_send_no_wake_queues_the_message() {
+fn test_cli_session_send_refuses_message_and_takes_file_only() {
   let sandbox = Sandbox::new();
-  let stub = start_stub(&[json!({"status": 200, "body": {"status": "queued"}})]);
+  let stub = start_stub(&[json!({"status": 200, "body": {"status": "accepted"}})]);
   sandbox.configure(stub.port, "");
 
-  let finished = run(&mut sandbox.charliebot(&[
+  let refused = run(&mut sandbox.charliebot(&[
     "session",
     "send",
     "target-id",
     "--message",
     "the build is green",
+    "--session",
+    "caller-id",
+  ]));
+  assert_ne!(refused.code, 0, "--message was accepted: {}", refused.stdout);
+  assert!(stub.sent().is_empty(), "the refused --message reached the server: {:?}", stub.routes());
+
+  let message = session_message_file(&sandbox, "caller-id", "the build is green");
+  let accepted =
+    run(&mut sandbox.charliebot(&["session", "send", "target-id", "--file", &message, "--session", "caller-id"]));
+  assert_eq!(accepted.code, 0, "{}", accepted.stderr);
+  assert_eq!(stub.sent()[0].body["content"], "the build is green");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_cli_session_send_file_dash_posts_the_exact_stdin_body() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[json!({"status": 200, "body": {"status": "accepted"}})]);
+  sandbox.configure(stub.port, "");
+
+  // Quotes, `$`, backticks and a second line: the characters that `--message` on the command line used to alter.
+  let body = "build \"green\" with $HOME and `date`\nsecond line\n";
+  let finished = run_with_stdin(
+    &mut sandbox.charliebot(&["session", "send", "target-id", "--file", "-", "--session", "caller-id"]),
+    body,
+  );
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert_eq!(stub.routes(), ["POST /api/internal/session-message"]);
+  assert_eq!(stub.sent()[0].body["target_session_id"], "target-id");
+  assert_eq!(stub.sent()[0].body["content"], body);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_cli_session_send_no_wake_queues_the_message() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[json!({"status": 200, "body": {"status": "queued"}})]);
+  sandbox.configure(stub.port, "");
+
+  let message = session_message_file(&sandbox, "caller-id", "the build is green");
+  let finished = run(&mut sandbox.charliebot(&[
+    "session",
+    "send",
+    "target-id",
+    "--file",
+    &message,
     "--session",
     "caller-id",
     "--no-wake",

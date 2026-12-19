@@ -4,6 +4,7 @@
 //! answers in time therefore ends at the budget's limit with an error that names the limit, instead of waiting on each
 //! member's own timeout.
 
+use std::fmt::{Display, Formatter};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -129,8 +130,8 @@ pub struct ReadBudgetSpent {
   message: String,
 }
 
-impl std::fmt::Display for ReadBudgetSpent {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for ReadBudgetSpent {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     formatter.write_str(&self.message)
   }
 }
@@ -145,8 +146,8 @@ pub struct ReaderFaultSpent {
   reason: String,
 }
 
-impl std::fmt::Display for ReaderFaultSpent {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for ReaderFaultSpent {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     write!(formatter, "cold-read reader fault after {} reads: {}", self.tries, self.reason)
   }
 }

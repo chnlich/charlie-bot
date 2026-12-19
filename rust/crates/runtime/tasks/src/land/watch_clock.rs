@@ -21,6 +21,7 @@
 //! usual: queued time changes no conclusion, and a red required check still ends the landing `ci-failed`.
 
 use std::collections::HashMap;
+use std::fmt::{Display, Formatter};
 use std::future::Future;
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ use anyhow::Context as _;
 use charliebot_core::text_repr::string_field;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::time::Instant;
 
 use super::ci_gate::{Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, QUEUE_WAIT, RATE_LIMIT_WAIT, RunsRead};
 
@@ -50,8 +52,8 @@ impl RateLimited {
   }
 }
 
-impl std::fmt::Display for RateLimited {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for RateLimited {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     write!(f, "GitHub's rate limit holds {} until {}", self.read, self.at)
   }
 }
@@ -67,8 +69,8 @@ pub(crate) struct QueueExpired {
   waited: i64,
 }
 
-impl std::fmt::Display for QueueExpired {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for QueueExpired {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     let tail = format!("{} s for runners in total, past the {} s the watch allows", self.waited, QUEUE_WAIT.as_secs());
     write!(f, "{} never got a runner: they waited {tail}", self.queued.join(", "))
   }
@@ -99,7 +101,7 @@ pub(crate) fn runs_of(read: RunsRead, commit: &str) -> anyhow::Result<Vec<Observ
 
 /// Sleeps until `check_poll` has passed since `round` began, so the rounds of a check wait start one `check_poll` apart.
 /// A round that runs longer than the interval is followed at once.
-pub(crate) async fn sleep_to_next_check(check_poll: Duration, round: tokio::time::Instant) {
+pub(crate) async fn sleep_to_next_check(check_poll: Duration, round: Instant) {
   tokio::time::sleep(check_poll.saturating_sub(round.elapsed())).await;
 }
 

@@ -8,8 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Formatter};
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 use charliebot_core::RepoRoot;
@@ -69,10 +69,10 @@ impl TextReadError {
   pub fn class_name(&self) -> &'static str {
     match self {
       Self::Io(error) => match error.kind() {
-        io::ErrorKind::NotFound => "FileNotFoundError",
-        io::ErrorKind::PermissionDenied => "PermissionError",
-        io::ErrorKind::IsADirectory => "IsADirectoryError",
-        io::ErrorKind::NotADirectory => "NotADirectoryError",
+        ErrorKind::NotFound => "FileNotFoundError",
+        ErrorKind::PermissionDenied => "PermissionError",
+        ErrorKind::IsADirectory => "IsADirectoryError",
+        ErrorKind::NotADirectory => "NotADirectoryError",
         _ => "OSError",
       },
       Self::Decode(_) => "UnicodeDecodeError",
@@ -329,7 +329,7 @@ pub fn load_marker_sections(
   extraction: &str,
 ) -> anyhow::Result<HashMap<String, String>> {
   let text = read_prompt_text(repo, path).map_err(|error| match &error {
-    TextReadError::Io(io_error) if io_error.kind() == io::ErrorKind::NotFound => {
+    TextReadError::Io(io_error) if io_error.kind() == ErrorKind::NotFound => {
       let shown = repo.served_path(path);
       let read_dir = shown.parent().expect("a served file lies in its top-level directory");
       TaskPromptError::unreadable(format!(
@@ -435,10 +435,10 @@ pub fn verify_contract_tokens(repo: &RepoRoot) -> anyhow::Result<Tokens> {
 }
 
 /// Canonicalize existing path components, while retaining a missing leaf as an absolute path.
-fn resolve_path(path: &Path) -> io::Result<std::path::PathBuf> {
+fn resolve_path(path: &Path) -> io::Result<PathBuf> {
   match fs::canonicalize(path) {
     Ok(path) => Ok(path),
-    Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
       let Some(name) = path.file_name() else {
         return Err(error);
       };

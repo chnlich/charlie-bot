@@ -74,8 +74,11 @@ pub(crate) const PLAN_AMEND_TRIGGERS: [&str; 2] = ["auto_amend", "feedback"];
 /// The revision trigger that a request uses when it names none.
 pub(crate) const PLAN_AMEND_TRIGGER_DEFAULT: &str = "feedback";
 /// The close-mode spellings that the close request's `close_as` field admits.
-pub(crate) const PLAN_CLOSE_MODES: [&str; 3] =
-  [PlanCloseMode::Superseded.as_str(), PlanCloseMode::Abandoned.as_str(), PlanCloseMode::Completed.as_str()];
+pub(crate) const PLAN_CLOSE_MODES: [&str; 3] = [
+  PlanCloseMode::Superseded.as_str(),
+  PlanCloseMode::Abandoned.as_str(),
+  PlanCloseMode::Completed.as_str(),
+];
 
 /// The plan fields the registry persists, in the order it emits them.
 const PLAN_FIELDS: [&str; 5] = ["id", "title", "versions", "takeoff", "closed"];
@@ -129,13 +132,17 @@ impl Display for EscapedError {
 
 /// The display state of a projected plan.
 pub fn derive_state_str(plan: &Map<String, Value>) -> Result<&'static str, String> {
-  let has_versions = plan.get("versions").and_then(Value::as_array).is_some_and(|versions| !versions.is_empty());
+  let has_versions =
+    plan.get("versions").and_then(Value::as_array).is_some_and(|versions| !versions.is_empty());
   if !has_versions {
     let id = plan.get("id").unwrap_or(&Value::Null);
     return Err(format!("plan {} has no versions", text_repr::value_str(id)));
   }
-  derive_state(plan.get("closed").unwrap_or(&Value::Null), plan.get("takeoff").unwrap_or(&Value::Null))
-    .map(PlanState::as_str)
+  derive_state(
+    plan.get("closed").unwrap_or(&Value::Null),
+    plan.get("takeoff").unwrap_or(&Value::Null),
+  )
+  .map(PlanState::as_str)
 }
 
 /// The display state of one plan: a closed plan shows its close mode, an unapproved plan awaits approval, and an
@@ -203,7 +210,10 @@ fn project_and_derive(plan: &Value) -> Result<Map<String, Value>, String> {
 
 /// `{field: source.get(field)}` for each field, with `null` for a field the source lacks.
 fn picked(source: &Map<String, Value>, fields: &[&str]) -> Map<String, Value> {
-  fields.iter().map(|field| (field.to_string(), source.get(*field).cloned().unwrap_or(Value::Null))).collect()
+  fields
+    .iter()
+    .map(|field| (field.to_string(), source.get(*field).cloned().unwrap_or(Value::Null)))
+    .collect()
 }
 
 /// The session's plan list for item links, read strictly: `None` when the session has no `plans.json`, and the plans of
@@ -219,7 +229,10 @@ pub fn read_session_plans(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
   let data: Value = serde_json::from_str(&text)
     .map_err(|error| anyhow!("{} holds an unreadable plan registry: {error}", path.display()))?;
   let plans = data.get("plans").ok_or_else(|| anyhow!("{} has no plans key", path.display()))?;
-  let plans = plans.as_array().cloned().ok_or_else(|| anyhow!("{} holds plans that are not a list", path.display()))?;
+  let plans = plans
+    .as_array()
+    .cloned()
+    .ok_or_else(|| anyhow!("{} holds plans that are not a list", path.display()))?;
   Ok(Some(plans))
 }
 
@@ -229,7 +242,8 @@ pub fn read_session_plans(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
 /// and the error text.
 pub fn read_plan_answer(session_dir: &Path, session_id: &str) -> anyhow::Result<Value> {
   let path = session_dir.join(PLANS_FILE);
-  let read = read_plans_tolerant(&path, session_id).map_err(|error| anyhow!("{}: {error}", path.display()))?;
+  let read = read_plans_tolerant(&path, session_id)
+    .map_err(|error| anyhow!("{}: {error}", path.display()))?;
   match read.file_error {
     Some(error) => Err(anyhow!("{}: {error}", path.display())),
     None => Ok(read.into_json()),
@@ -261,9 +275,11 @@ pub fn read_plans_tolerant(plans_path: &Path, session_id: &str) -> Result<PlansR
   for plan in plans {
     match project_and_derive(&plan) {
       Ok(enriched) => read.plans.push(enriched),
-      Err(error) => {
-        read.errors.push(ReadError { session_id: session_id.to_string(), plan_id: plan_id_of(&plan), error })
-      }
+      Err(error) => read.errors.push(ReadError {
+        session_id: session_id.to_string(),
+        plan_id: plan_id_of(&plan),
+        error,
+      }),
     }
   }
   Ok(read)
@@ -294,7 +310,10 @@ pub(crate) fn decode_registry(bytes: &[u8]) -> Result<Value, String> {
 /// The registry a save writes. Each plan is projected to the persisted fields, and the top
 /// level keeps only `plans`, so keys the schema does not know are dropped on save.
 pub(crate) fn project_registry(plans: &[Value]) -> Result<Value, String> {
-  let projected = plans.iter().map(|plan| project_plan(plan).map(Value::Object)).collect::<Result<Vec<_>, _>>()?;
+  let projected = plans
+    .iter()
+    .map(|plan| project_plan(plan).map(Value::Object))
+    .collect::<Result<Vec<_>, _>>()?;
   Ok(json!({"plans": projected}))
 }
 
@@ -323,7 +342,14 @@ pub fn lineage_entry(id: Value, title: &str, versions: Vec<Value>) -> Value {
 
 /// One version of a lineage as the registry holds it: its number, its session-relative file, the time it was created,
 /// its trigger, the base it records and its note, which is `null` for the initial version.
-pub fn version_entry(v: Value, file: &str, created_at: &str, trigger: &str, base: Value, note: Value) -> Value {
+pub fn version_entry(
+  v: Value,
+  file: &str,
+  created_at: &str,
+  trigger: &str,
+  base: Value,
+  note: Value,
+) -> Value {
   json!({"v": v, "file": file, "created_at": created_at, "trigger": trigger, "base": base, "note": note})
 }
 
@@ -338,8 +364,13 @@ pub fn closed_entry(close_as: PlanCloseMode, at: &str) -> Value {
 }
 
 /// The registry's JSON style: non-ASCII text stays literal, keys keep their order, and the output indents by two.
-const REGISTRY_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
+const REGISTRY_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: false,
+  item_separator: ",",
+  key_separator: ": ",
+  indent: Some(2),
+};
 
 /// The items a registry list yields: an array's elements, an object's keys, a string's characters. A number, `null`
 /// or a boolean fails the read with a `TypeError`.
@@ -347,8 +378,12 @@ fn iter_items(value: &Value) -> Result<Vec<Value>, EscapedError> {
   match value {
     Value::Array(items) => Ok(items.clone()),
     Value::Object(members) => Ok(members.keys().map(|key| Value::String(key.clone())).collect()),
-    Value::String(text) => Ok(text.chars().map(|character| Value::String(character.to_string())).collect()),
-    other => Err(EscapedError { kind: "TypeError", detail: text_repr::not_iterable(type_name(other)) }),
+    Value::String(text) => {
+      Ok(text.chars().map(|character| Value::String(character.to_string())).collect())
+    }
+    other => {
+      Err(EscapedError { kind: "TypeError", detail: text_repr::not_iterable(type_name(other)) })
+    }
   }
 }
 
@@ -356,7 +391,9 @@ fn iter_items(value: &Value) -> Result<Vec<Value>, EscapedError> {
 fn plan_id_of(plan: &Value) -> Value {
   match plan {
     Value::Object(plan) => plan.get("id").cloned().unwrap_or(Value::Null),
-    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Value::Null,
+    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+      Value::Null
+    }
   }
 }
 
@@ -376,7 +413,8 @@ pub(crate) fn os_escape(error: &io::Error, path: &Path) -> EscapedError {
 /// The failure text for a failed call on `path`: `[Errno N] strerror: 'path'`.
 fn os_error_text(error: &io::Error, path: &Path) -> String {
   let filename = text_repr::str_repr(&path.to_string_lossy());
-  charliebot_core::os_error::errno_text(error, &filename).expect("a filesystem call fails with an errno")
+  charliebot_core::os_error::errno_text(error, &filename)
+    .expect("a filesystem call fails with an errno")
 }
 
 /// The repr form of a JSON value: strings quoted, the rest in their value spelling.
@@ -412,11 +450,16 @@ mod tests {
     let path = dir.path().join(PLANS_FILE);
     fs::write(&path, "{not valid json").expect("the registry is written");
     let error = "key must be a string at line 1 column 2";
-    let read = read_plans_tolerant(&path, "sess").expect("a corrupt registry does not escape the read");
-    let expected =
-      PlansRead { plans: Vec::new(), errors: vec![file_entry(error)], file_error: Some(error.to_string()) };
+    let read =
+      read_plans_tolerant(&path, "sess").expect("a corrupt registry does not escape the read");
+    let expected = PlansRead {
+      plans: Vec::new(),
+      errors: vec![file_entry(error)],
+      file_error: Some(error.to_string()),
+    };
     assert_eq!(read, expected);
-    let refused = read_plan_answer(dir.path(), "sess").expect_err("a registry that does not load fails the answer");
+    let refused = read_plan_answer(dir.path(), "sess")
+      .expect_err("a registry that does not load fails the answer");
     assert!(format!("{refused:#}").contains(&path.display().to_string()), "{refused:#}");
   }
 
@@ -425,7 +468,8 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temporary session directory is available");
     let path = dir.path().join(PLANS_FILE);
     fs::create_dir(&path).expect("a directory stands where the registry is");
-    let refused = read_plan_answer(dir.path(), "sess").expect_err("an unreadable registry fails the answer");
+    let refused =
+      read_plan_answer(dir.path(), "sess").expect_err("an unreadable registry fails the answer");
     assert!(format!("{refused:#}").contains(&path.display().to_string()), "{refused:#}");
   }
 
@@ -434,7 +478,10 @@ mod tests {
     let cases: [(&str, Vec<ReadError>); 7] = [
       (
         r#"{"plans": {"a": 1, "b": 2}}"#,
-        vec![file_entry("plan must be a dict, got str"), file_entry("plan must be a dict, got str")],
+        vec![
+          file_entry("plan must be a dict, got str"),
+          file_entry("plan must be a dict, got str"),
+        ],
       ),
       (
         r#"{"plans": [5, "x", null, true, 1.5, [1], {"id": 9}]}"#,
@@ -448,8 +495,14 @@ mod tests {
           plan_entry(json!(9), "plan 9 has no versions"),
         ],
       ),
-      (r#"{"plans": [{"id": 1, "versions": []}]}"#, vec![plan_entry(json!(1), "plan 1 has no versions")]),
-      (r#"{"plans": [{"id": 2, "versions": [5]}]}"#, vec![plan_entry(json!(2), "version must be a dict, got int")]),
+      (
+        r#"{"plans": [{"id": 1, "versions": []}]}"#,
+        vec![plan_entry(json!(1), "plan 1 has no versions")],
+      ),
+      (
+        r#"{"plans": [{"id": 2, "versions": [5]}]}"#,
+        vec![plan_entry(json!(2), "version must be a dict, got int")],
+      ),
       (
         r#"{"plans": [{"id": 3, "versions": [{"v": 1}], "closed": {"as": "bogus"}}]}"#,
         vec![plan_entry(json!(3), "unknown closed.as: 'bogus'")],
@@ -488,24 +541,34 @@ mod tests {
 
   #[test]
   fn a_plans_value_that_is_not_iterable_escapes_the_read() {
-    let escaped = read_bytes(br#"{"plans": null}"#).expect_err("Python's read raises TypeError here");
-    assert_eq!(escaped, EscapedError { kind: "TypeError", detail: "'NoneType' object is not iterable".to_string() });
+    let escaped =
+      read_bytes(br#"{"plans": null}"#).expect_err("Python's read raises TypeError here");
+    assert_eq!(
+      escaped,
+      EscapedError { kind: "TypeError", detail: "'NoneType' object is not iterable".to_string() }
+    );
   }
 
   #[test]
   fn undecodable_bytes_name_the_position() {
     let start = read_bytes(b"\xff{}").expect("a decode failure is an error entry");
     assert_eq!(start.errors, vec![file_entry("invalid utf-8 sequence of 1 bytes from index 0")]);
-    let continuation = read_bytes(b"{\"plans\": \"\xe4\x41\"}").expect("a decode failure is an error entry");
-    assert_eq!(continuation.errors, vec![file_entry("invalid utf-8 sequence of 1 bytes from index 11")]);
-    let truncated = read_bytes(b"{\"plans\": \"\xe4\xb8").expect("a decode failure is an error entry");
+    let continuation =
+      read_bytes(b"{\"plans\": \"\xe4\x41\"}").expect("a decode failure is an error entry");
+    assert_eq!(
+      continuation.errors,
+      vec![file_entry("invalid utf-8 sequence of 1 bytes from index 11")]
+    );
+    let truncated =
+      read_bytes(b"{\"plans\": \"\xe4\xb8").expect("a decode failure is an error entry");
     assert_eq!(truncated.errors, vec![file_entry("incomplete utf-8 byte sequence from index 11")]);
   }
 
   #[test]
   fn a_missing_registry_reads_as_no_plans() {
     let dir = tempfile::tempdir().expect("a temporary session directory is available");
-    let read = read_plans_tolerant(&dir.path().join(PLANS_FILE), "sess").expect("a missing file is not an error");
+    let read = read_plans_tolerant(&dir.path().join(PLANS_FILE), "sess")
+      .expect("a missing file is not an error");
     assert_eq!(read, PlansRead::default());
   }
 
@@ -524,7 +587,8 @@ mod tests {
     )
     .expect("the registry reads");
     assert!(read.errors.is_empty());
-    let states: Vec<&str> = read.plans.iter().map(|plan| plan["state"].as_str().expect("a state string")).collect();
+    let states: Vec<&str> =
+      read.plans.iter().map(|plan| plan["state"].as_str().expect("a state string")).collect();
     assert_eq!(states, ["awaiting approval", "approved", "completed", "superseded"]);
     assert_eq!(
       read.into_json(),
@@ -620,8 +684,7 @@ mod tests {
   fn the_writer_publishes_the_bytes_the_verbs_published_before_the_constructors() {
     let dir = tempfile::tempdir().expect("a temporary session directory is available");
     let path = dir.path().join(PLANS_FILE);
-    let base =
-      json!({"repo": "workspace/synthetic", "branch": "main", "sha": "0123456789abcdef0123456789abcdef01234567"});
+    let base = json!({"repo": "workspace/synthetic", "branch": "main", "sha": "0123456789abcdef0123456789abcdef01234567"});
     let mut approved = lineage_entry(
       json!(1),
       "Scheduled 清单 listing",
@@ -660,6 +723,9 @@ mod tests {
     );
     closed["closed"] = closed_entry(PlanCloseMode::Superseded, "2026-07-21T02:00:00+00:00");
     write_registry(&path, &[approved, closed]).expect("the registry is written");
-    assert_eq!(fs::read_to_string(&path).expect("the registry reads"), PUBLISHED_BEFORE_CONSTRUCTORS);
+    assert_eq!(
+      fs::read_to_string(&path).expect("the registry reads"),
+      PUBLISHED_BEFORE_CONSTRUCTORS
+    );
   }
 }

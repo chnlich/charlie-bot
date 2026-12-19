@@ -29,8 +29,10 @@ pub(crate) fn chrome_program(directory: &Path, steps: Value) -> PathBuf {
   let stub = directory.join("stub");
   fs::create_dir(&stub).expect("the stub directory is created");
   let program = stub.join("chrome");
-  symlink(charliebot_shell_harness::built_binary("chrome-stub"), &program).expect("the fake links to the helper");
-  fs::write(stub.join(PROBE_FILE_NAME), json!({"chrome": steps}).to_string()).expect("the fake's steps are written");
+  symlink(charliebot_shell_harness::built_binary("chrome-stub"), &program)
+    .expect("the fake links to the helper");
+  fs::write(stub.join(PROBE_FILE_NAME), json!({"chrome": steps}).to_string())
+    .expect("the fake's steps are written");
   program
 }
 
@@ -51,7 +53,14 @@ pub(crate) fn plan_page(goal: &str) -> String {
   let style_start = template.find("<style>").unwrap();
   let style_end = template.find("</style>").unwrap() + "</style>".len();
   let style = &template[style_start..style_end];
-  let titles = ["Problem / Goal", "Context", "High Level Solution", "Detailed Design", "Trade-offs", "Other Details"];
+  let titles = [
+    "Problem / Goal",
+    "Context",
+    "High Level Solution",
+    "Detailed Design",
+    "Trade-offs",
+    "Other Details",
+  ];
   let sections = titles
     .iter()
     .enumerate()
@@ -75,11 +84,18 @@ pub(crate) fn plan_page(goal: &str) -> String {
       )
     })
     .collect::<String>();
-  format!("<html><head>{style}</head><body>{sections}<div class=\"foot\"><p>How to respond.</p></div></body></html>")
+  format!(
+    "<html><head>{style}</head><body>{sections}<div class=\"foot\"><p>How to respond.</p></div></body></html>"
+  )
 }
 
 /// The plan-relative path of `source`, written as `artifacts/<name>` under the session directory.
-pub(crate) fn write_plan_artifact(features: &FeatureContext, session_id: &str, name: &str, source: &str) -> String {
+pub(crate) fn write_plan_artifact(
+  features: &FeatureContext,
+  session_id: &str,
+  name: &str,
+  source: &str,
+) -> String {
   let directory = features.store.session_dir(session_id).join("artifacts");
   fs::create_dir_all(&directory).expect("the artifacts directory is created");
   fs::write(directory.join(name), source).expect("the artifact is written");
@@ -103,7 +119,11 @@ pub(crate) struct StubTasteHooks;
 /// package's citation scan is the production rule; the artifacts tests reach it only through the registry, so they use
 /// this plain scan.
 pub(crate) fn precedent_ids(text: &str) -> BTreeSet<String> {
-  regex::Regex::new(r"\bT(\d+)").unwrap().captures_iter(text).map(|found| found[1].to_owned()).collect()
+  regex::Regex::new(r"\bT(\d+)")
+    .unwrap()
+    .captures_iter(text)
+    .map(|found| found[1].to_owned())
+    .collect()
 }
 
 impl charliebot_services::taste_hooks::TasteHooks for StubTasteHooks {
@@ -163,7 +183,9 @@ impl charliebot_services::taste_hooks::TasteHooks for StubTasteHooks {
 }
 
 /// Registers the stub taste hooks, which the artifact assertions and the manager's checks read through the registry.
-pub(crate) fn register_taste_stub(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+pub(crate) fn register_taste_stub(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.register_taste_hooks(Arc::new(StubTasteHooks))
 }
 
@@ -174,7 +196,9 @@ fn features_in(home: &Path) -> Arc<FeatureContext> {
     .install_package("features.user_text_checks", charliebot_user_text_checks::register)
     .expect("the user text checks package registers");
   registry.install_package("tests.taste", register_taste_stub).expect("the taste stub registers");
-  registry.install_package(crate::PACKAGE, crate::register).expect("the artifacts package registers");
+  registry
+    .install_package(crate::PACKAGE, crate::register)
+    .expect("the artifacts package registers");
   test_home::features_at(home, &repo_root(), Env::new(), Arc::new(registry))
 }
 
@@ -184,7 +208,8 @@ pub(crate) fn write_session(features: &FeatureContext, session_id: &str) {
   let slots = features.hooks.metadata_slots();
   let meta = SessionMetadata::new(session_id, session_id, TaskProfile::Manager);
   let path = features.store.metadata_path(session_id);
-  fs::create_dir_all(path.parent().expect("a session file has a directory")).expect("the session directory is created");
+  fs::create_dir_all(path.parent().expect("a session file has a directory"))
+    .expect("the session directory is created");
   fs::write(path, meta.to_json_string(&slots, true)).expect("the metadata is written");
 }
 
@@ -209,17 +234,24 @@ pub(crate) const APPROVED_REGISTRY: &str = r#"{"plans": [{"id": 1, "title": "P1"
 
 /// A root session whose `plans.json` holds `registry`, and its feature context. The home lives as long as the returned
 /// directory.
-pub(crate) fn session_with_registry(session_id: &str, registry: &str) -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub(crate) fn session_with_registry(
+  session_id: &str,
+  registry: &str,
+) -> (tempfile::TempDir, Arc<FeatureContext>) {
   let (home, features) = features();
   write_session(&features, session_id);
-  fs::write(features.store.session_dir(session_id).join(PLANS_FILE), registry).expect("the registry is written");
+  fs::write(features.store.session_dir(session_id).join(PLANS_FILE), registry)
+    .expect("the registry is written");
   (home, features)
 }
 
 /// A root session, its `plans.json` when `registry` is given, and a feature context whose config names a fake headless
 /// Chrome. The fake measures every page at 800 px, so the plan assertions run without a renderer. The home lives as long
 /// as the returned directory.
-pub(crate) fn plan_session(session_id: &str, registry: Option<&str>) -> (tempfile::TempDir, Arc<FeatureContext>) {
+pub(crate) fn plan_session(
+  session_id: &str,
+  registry: Option<&str>,
+) -> (tempfile::TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("a temporary home is available");
   let chrome = chrome_program(home.path(), json!([{"exit": 0}]));
   headless_render::set_test_height(&chrome, "800");
@@ -228,7 +260,8 @@ pub(crate) fn plan_session(session_id: &str, registry: Option<&str>) -> (tempfil
   let features = features_in(home.path());
   write_session(&features, session_id);
   if let Some(registry) = registry {
-    fs::write(features.store.session_dir(session_id).join(PLANS_FILE), registry).expect("the registry is written");
+    fs::write(features.store.session_dir(session_id).join(PLANS_FILE), registry)
+      .expect("the registry is written");
   }
   (home, features)
 }

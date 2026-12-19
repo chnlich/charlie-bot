@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use charliebot_core::config::{ConfigSection, SectionModel};
 use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::paths::PYVENV_CFG_NAME;
 use serde::{Deserialize, Serialize};
 
 /// The name of the registered `disk_sweep:` config section.
@@ -141,9 +142,6 @@ pub struct ClassConfig {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub releases_dir: Option<PathBuf>,
 }
-
-/// The name of the file that makes its directory a Python environment, as a `pyvenv.cfg` marker names it.
-pub const PYVENV_CFG_NAME: &str = "pyvenv.cfg";
 
 /// A marker that `scripts_rebuildable` reads. A `pyvenv.cfg` file makes its directory a Python environment. A `.git`
 /// directory makes its directory a clone, which is a candidate only when git proves it rebuildable.

@@ -22,7 +22,7 @@ use super::observed;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{age, guards, keys};
-use crate::config::{ClassConfig, ClassName, Marker, PYVENV_CFG_NAME};
+use crate::config::{ClassConfig, ClassName, Marker};
 use crate::git::{decode_error, run_git};
 
 /// The candidates of the class: each marked directory whose guards pass, whose tree is unchanged past the age line,
@@ -96,7 +96,7 @@ fn marked_dirs(root: &Path, markers: &[Marker]) -> Result<Vec<Marked>> {
       continue;
     }
     let path = entry.path();
-    let is_env = venv && holds(&path.join(PYVENV_CFG_NAME), Metadata::is_file)?;
+    let is_env = venv && holds(&path.join(paths::PYVENV_CFG_NAME), Metadata::is_file)?;
     let is_clone = git && holds(&path.join(GIT_DIR_NAME), Metadata::is_dir)?;
     if is_env || is_clone {
       found.push(Marked { path: path.to_path_buf(), git: is_clone });

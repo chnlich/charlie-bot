@@ -9,6 +9,7 @@ pub mod cgroup;
 pub mod config;
 pub mod config_section;
 pub mod credentials;
+pub mod cron_handler;
 pub mod event_types;
 pub mod fsutil;
 pub mod gemini_implicit_cache;

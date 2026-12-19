@@ -1,7 +1,7 @@
 //! The cron handler's name and its time windows, in seconds.
 
 /// The cron handler's name: the name a cron task file gives in its handler field.
-pub const HANDLER: &str = "slack_auto_reply";
+pub const HANDLER: &str = charliebot_core::cron_handler::SLACK_AUTO_REPLY;
 /// A burst is due this many seconds after its last message.
 pub(super) const DUE_AFTER_SECS: i64 = 600;
 /// The interim sentence is posted when the answer is not ready this many seconds after the burst's last message.

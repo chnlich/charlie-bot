@@ -2311,6 +2311,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_logs::COMPRESSED_SUFFIX`, the suffix of a compressed run log.",
   },
+  OwnerRow {
+    name: "slack_auto_reply",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cron_handler::SLACK_AUTO_REPLY`, the handler name that the cron task files bind to.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

@@ -5,7 +5,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
-use charliebot_core::proc_identity::{PidStatError, ProcessStat, is_process_gone, try_read_pid_stat};
+use charliebot_core::proc_identity::{
+  PidStatError, ProcessStat, is_process_gone, try_read_pid_stat,
+};
 
 /// The user-data directory prefix of every renderer browser. The owner's pid and start tick follow it, then the random
 /// suffix that `tempfile` adds.
@@ -22,7 +24,8 @@ pub(crate) struct RendererOwner {
 /// This process, as the owner of the renderers it launches.
 pub(crate) fn current_process() -> anyhow::Result<RendererOwner> {
   let pid = std::process::id();
-  let stat = try_read_pid_stat(pid).with_context(|| format!("could not read the stat of renderer owner {pid}"))?;
+  let stat = try_read_pid_stat(pid)
+    .with_context(|| format!("could not read the stat of renderer owner {pid}"))?;
   Ok(RendererOwner { pid, pid_start: stat.pid_start })
 }
 
@@ -49,7 +52,10 @@ pub(crate) fn is_gone(owner: &RendererOwner) -> anyhow::Result<bool> {
 /// Whether the owner has ended, given the read of its stat file. It has ended when the file is missing, when the pid
 /// holds another start tick (a reused pid), or when the process is a zombie. A refused read leaves the owner unproven,
 /// so the owner is not gone and its renderer stays.
-fn owner_is_gone_per_read(owner: &RendererOwner, read: Result<ProcessStat, PidStatError>) -> anyhow::Result<bool> {
+fn owner_is_gone_per_read(
+  owner: &RendererOwner,
+  read: Result<ProcessStat, PidStatError>,
+) -> anyhow::Result<bool> {
   match read {
     Ok(stat) => Ok(stat.pid_start != owner.pid_start || matches!(stat.state.as_str(), "Z" | "X")),
     Err(PidStatError::Unreadable(error)) if is_process_gone(&error) => Ok(true),
@@ -57,7 +63,9 @@ fn owner_is_gone_per_read(owner: &RendererOwner, read: Result<ProcessStat, PidSt
       tracing::info!(pid = owner.pid, "headless_renderer_owner_unreadable_left_alone");
       Ok(false)
     }
-    Err(error) => Err(error).with_context(|| format!("could not read the stat of renderer owner {}", owner.pid)),
+    Err(error) => {
+      Err(error).with_context(|| format!("could not read the stat of renderer owner {}", owner.pid))
+    }
   }
 }
 
@@ -96,7 +104,9 @@ mod tests {
 
   #[test]
   fn a_name_without_an_owner_holds_none() {
-    for name in ["headless-render-abc123", "headless-render-4242-abc-x1", "panel-measure-4242-98765-abc"] {
+    for name in
+      ["headless-render-abc123", "headless-render-4242-abc-x1", "panel-measure-4242-98765-abc"]
+    {
       assert_eq!(owner_named_by(Path::new(name)), None, "{name}");
     }
   }
@@ -149,7 +159,9 @@ mod tests {
     let child_owner = owner_of(child.id());
     child.kill().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while try_read_pid_stat(child.id()).is_ok_and(|stat| stat.state != "Z") && Instant::now() < deadline {
+    while try_read_pid_stat(child.id()).is_ok_and(|stat| stat.state != "Z")
+      && Instant::now() < deadline
+    {
       thread::sleep(Duration::from_millis(10));
     }
     assert!(is_gone(&child_owner).unwrap(), "an exited owner is gone before it is reaped");

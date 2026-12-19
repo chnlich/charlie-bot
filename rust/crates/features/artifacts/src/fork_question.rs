@@ -6,7 +6,11 @@ use charliebot_html::dom::{Element, find};
 
 /// Each way the open `div.fork` at `fork` breaks the one-question rule, as the phrase the check reports after the
 /// fork's number and section. `option_lines` are the fork's visible option lines, as the check collects them.
-pub(crate) fn one_question_breaks(nodes: &[Element], fork: usize, option_lines: &[usize]) -> Vec<String> {
+pub(crate) fn one_question_breaks(
+  nodes: &[Element],
+  fork: usize,
+  option_lines: &[usize],
+) -> Vec<String> {
   let mut breaks = Vec::new();
   let mut list_sizes: Vec<(Option<usize>, usize)> = Vec::new();
   for &line in option_lines {
@@ -69,14 +73,20 @@ mod tests {
     let source = "<div class=\"fork\"><p class=\"q\">Which?</p>\
        <ul><li>「keep」: keep it.</li><li>「delete」: delete it.</li><li>「move」: move it.</li></ul>\
        <ul><li>「skip」: skip it.</li><li>「other」: other.</li></ul></div>";
-    assert_eq!(breaks_of(source), ["has option lines in 2 lists (3 and 2 lines); one fork holds one question"]);
+    assert_eq!(
+      breaks_of(source),
+      ["has option lines in 2 lists (3 and 2 lines); one fork holds one question"]
+    );
   }
 
   #[test]
   fn option_lines_in_three_lists_list_every_count() {
     let source = "<div class=\"fork\"><ul><li>a</li><li>b</li></ul><ul><li>c</li></ul>\
        <ol><li>d</li><li>e</li><li>f</li></ol></div>";
-    assert_eq!(breaks_of(source), ["has option lines in 3 lists (2, 1 and 3 lines); one fork holds one question"]);
+    assert_eq!(
+      breaks_of(source),
+      ["has option lines in 3 lists (2, 1 and 3 lines); one fork holds one question"]
+    );
   }
 
   #[test]

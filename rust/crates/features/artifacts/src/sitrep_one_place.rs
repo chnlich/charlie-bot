@@ -44,15 +44,23 @@ pub(crate) fn check_one_place(nodes: &[Element]) -> Vec<AssertionOutcome> {
   let failures = repeats
     .iter()
     .map(|(text, members)| {
-      let names = members.iter().map(|&slot| slots[slot].label.as_str()).collect::<Vec<_>>().join(", ");
+      let names =
+        members.iter().map(|&slot| slots[slot].label.as_str()).collect::<Vec<_>>().join(", ");
       outcome(
         ONE_PLACE,
         false,
-        format!("the text {} repeats across slots {names}; state it in one slot", text_repr::str_repr(text)),
+        format!(
+          "the text {} repeats across slots {names}; state it in one slot",
+          text_repr::str_repr(text)
+        ),
       )
     })
     .collect::<Vec<_>>();
-  if failures.is_empty() { vec![outcome(ONE_PLACE, true, "no text repeats across the slots")] } else { failures }
+  if failures.is_empty() {
+    vec![outcome(ONE_PLACE, true, "no text repeats across the slots")]
+  } else {
+    failures
+  }
 }
 
 /// The top-level slots of the page in document order: a slot nested in another slot belongs to that slot's text.
@@ -65,7 +73,10 @@ fn slots(nodes: &[Element]) -> Vec<Slot> {
       }
       let text = str_methods::collapse_whitespace(&slot_text(nodes, index));
       let start = text.chars().take(LABEL_CHARS).collect::<String>();
-      Some(Slot { label: format!("{selector} {}", text_repr::str_repr(&start)), tokens: tokens(&text) })
+      Some(Slot {
+        label: format!("{selector} {}", text_repr::str_repr(&start)),
+        tokens: tokens(&text),
+      })
     })
     .collect()
 }
@@ -80,7 +91,10 @@ fn slot_selector(nodes: &[Element], index: usize) -> Option<String> {
     let in_head = node.parent.is_some_and(|parent| nodes[parent].tag == "thead");
     return (!in_head).then(|| "tr".to_owned());
   }
-  SLOT_CLASSES.iter().find(|class| node.classes.contains(**class)).map(|class| format!("{}.{class}", node.tag))
+  SLOT_CLASSES
+    .iter()
+    .find(|class| node.classes.contains(**class))
+    .map(|class| format!("{}.{class}", node.tag))
 }
 
 /// Whether an ancestor of `index` is itself a slot.
@@ -171,8 +185,11 @@ fn shared_runs<'a>(first: &'a [String], second: &[String]) -> Vec<&'a [String]> 
       if first[i] != second[j] || (i > 0 && j > 0 && first[i - 1] == second[j - 1]) {
         continue;
       }
-      let length =
-        (0..).take_while(|&k| i + k < first.len() && j + k < second.len() && first[i + k] == second[j + k]).count();
+      let length = (0..)
+        .take_while(|&k| {
+          i + k < first.len() && j + k < second.len() && first[i + k] == second[j + k]
+        })
+        .count();
       let run = &first[i..i + length];
       if run_weight_percent(run) >= MIN_RUN_TOKENS * 100 {
         runs.push(run);
@@ -184,7 +201,10 @@ fn shared_runs<'a>(first: &'a [String], second: &[String]) -> Vec<&'a [String]> 
 
 /// The weight of `run` in hundredths of a token: other tokens count as one, and each Han character counts as 0.85.
 fn run_weight_percent(run: &[String]) -> usize {
-  run.iter().map(|token| if token.chars().all(is_han) { HAN_TOKEN_WEIGHT_PERCENT } else { 100 }).sum()
+  run
+    .iter()
+    .map(|token| if token.chars().all(is_han) { HAN_TOKEN_WEIGHT_PERCENT } else { 100 })
+    .sum()
 }
 
 /// Whether `character` is a Han ideograph in a unified or compatibility block listed by Unicode 18.0.
@@ -229,7 +249,11 @@ mod tests {
   }
 
   fn failures(outcomes: &[AssertionOutcome]) -> Vec<String> {
-    outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.detail.clone()).collect()
+    outcomes
+      .iter()
+      .filter(|outcome| !outcome.passed)
+      .map(|outcome| outcome.detail.clone())
+      .collect()
   }
 
   #[test]
@@ -274,7 +298,8 @@ mod tests {
 
   #[test]
   fn common_chinese_phrases_shared_by_two_slots_pass() {
-    for phrase in ["你认识的词不", "告诉我就改回去", "第一次出现时", "的模板里示例"] {
+    for phrase in ["你认识的词不", "告诉我就改回去", "第一次出现时", "的模板里示例"]
+    {
       let body = format!("<p class=\"sub\">{phrase}</p><div class=\"bottom\">{phrase}</div>");
       assert!(failures(&run(&body)).is_empty(), "{phrase:?}");
     }

@@ -22,15 +22,23 @@ const URL_SCHEMES: [&str; 2] = ["http://", "https://"];
 
 /// No element carries both the `tag` and `fact` classes: body text is verified by default and carries no fact badge.
 pub(crate) fn check_no_fact_badge(nodes: &[Element]) -> Vec<AssertionOutcome> {
-  let badges =
-    (0..nodes.len()).filter(|&index| nodes[index].classes.contains("tag") && nodes[index].classes.contains("fact"));
+  let badges = (0..nodes.len())
+    .filter(|&index| nodes[index].classes.contains("tag") && nodes[index].classes.contains("fact"));
   let failures = badges
     .map(|index| {
       let text = str_methods::collapse_whitespace(&element_text(nodes, index));
-      outcome(NO_FACT_BADGE, false, format!("fact badge {} is not allowed", text_repr::str_repr(&text)))
+      outcome(
+        NO_FACT_BADGE,
+        false,
+        format!("fact badge {} is not allowed", text_repr::str_repr(&text)),
+      )
     })
     .collect::<Vec<_>>();
-  if failures.is_empty() { vec![outcome(NO_FACT_BADGE, true, "no fact badge on the page")] } else { failures }
+  if failures.is_empty() {
+    vec![outcome(NO_FACT_BADGE, true, "no fact badge on the page")]
+  } else {
+    failures
+  }
 }
 
 /// Each visible text node that holds a URL sits inside a linked anchor, a `pre`, a `script` or a `style`.
@@ -46,11 +54,18 @@ pub(crate) fn check_no_raw_url(nodes: &[Element]) -> Vec<AssertionOutcome> {
       failures.push(outcome(
         NO_RAW_URL,
         false,
-        format!("visible text outside a linked anchor shows the raw URL {}", text_repr::str_repr(url)),
+        format!(
+          "visible text outside a linked anchor shows the raw URL {}",
+          text_repr::str_repr(url)
+        ),
       ));
     }
   }
-  if failures.is_empty() { vec![outcome(NO_RAW_URL, true, "no raw URL in visible text")] } else { failures }
+  if failures.is_empty() {
+    vec![outcome(NO_RAW_URL, true, "no raw URL in visible text")]
+  } else {
+    failures
+  }
 }
 
 /// `main` holds an anchor to a URL or a local source marker, so the page names where its facts come from.
@@ -60,12 +75,17 @@ pub(crate) fn check_source_anchored(nodes: &[Element]) -> Vec<AssertionOutcome> 
   };
   let anchored = descendants(nodes, main).into_iter().any(|index| {
     let node = &nodes[index];
-    (node.tag == "a" && href(node).is_some_and(|href| !href.starts_with('#'))) || is_local_source(node)
+    (node.tag == "a" && href(node).is_some_and(|href| !href.starts_with('#')))
+      || is_local_source(node)
   });
   if anchored {
     vec![outcome(SOURCE_ANCHORED, true, "main links a source")]
   } else {
-    vec![outcome(SOURCE_ANCHORED, false, "main links no source: no anchor to a URL and no span.dl-local marker")]
+    vec![outcome(
+      SOURCE_ANCHORED,
+      false,
+      "main links no source: no anchor to a URL and no span.dl-local marker",
+    )]
   }
 }
 
@@ -127,7 +147,9 @@ fn inside_exempt_element(nodes: &[Element], element: usize) -> bool {
   let mut current = Some(element);
   while let Some(index) = current {
     let node = &nodes[index];
-    if (node.tag == "a" && href(node).is_some()) || matches!(node.tag.as_str(), "pre" | "script" | "style") {
+    if (node.tag == "a" && href(node).is_some())
+      || matches!(node.tag.as_str(), "pre" | "script" | "style")
+    {
       return true;
     }
     current = node.parent;
@@ -150,17 +172,32 @@ mod tests {
 
   #[test]
   fn a_fact_badge_fails_the_check_and_a_page_without_one_passes() {
-    assert_eq!(failed(&run(check_no_fact_badge, r#"<main><span class="tag fact">Fact</span> Done.</main>"#)), 1);
-    assert_eq!(failed(&run(check_no_fact_badge, r#"<main><span class="tag hyp">Hyp</span> Done.</main>"#)), 0);
+    assert_eq!(
+      failed(&run(check_no_fact_badge, r#"<main><span class="tag fact">Fact</span> Done.</main>"#)),
+      1
+    );
+    assert_eq!(
+      failed(&run(check_no_fact_badge, r#"<main><span class="tag hyp">Hyp</span> Done.</main>"#)),
+      0
+    );
   }
 
   #[test]
   fn a_raw_url_in_text_or_code_or_an_href_less_anchor_fails_the_check() {
     let url = "https://example.com/report";
-    assert_eq!(failed(&run(check_no_raw_url, &format!("<main><p>See {url} for details.</p></main>"))), 1);
-    assert_eq!(failed(&run(check_no_raw_url, &format!("<main><p><code>{url}</code></p></main>"))), 1);
+    assert_eq!(
+      failed(&run(check_no_raw_url, &format!("<main><p>See {url} for details.</p></main>"))),
+      1
+    );
+    assert_eq!(
+      failed(&run(check_no_raw_url, &format!("<main><p><code>{url}</code></p></main>"))),
+      1
+    );
     assert_eq!(failed(&run(check_no_raw_url, &format!("<main><p><a>{url}</a></p></main>"))), 1);
-    assert_eq!(failed(&run(check_no_raw_url, &format!("<main><p><a href=\"\">{url}</a></p></main>"))), 1);
+    assert_eq!(
+      failed(&run(check_no_raw_url, &format!("<main><p><a href=\"\">{url}</a></p></main>"))),
+      1
+    );
   }
 
   #[test]
@@ -175,9 +212,24 @@ mod tests {
   #[test]
   fn a_page_with_no_source_link_fails_and_an_anchor_to_a_fragment_alone_does_not_count() {
     assert_eq!(failed(&run(check_source_anchored, "<main><p>No source here.</p></main>")), 1);
-    assert_eq!(failed(&run(check_source_anchored, r##"<main><a href="#s1">Section 1</a></main>"##)), 1);
-    assert_eq!(failed(&run(check_source_anchored, r#"<main><a href="https://example.com/r">Report</a></main>"#)), 0);
-    assert_eq!(failed(&run(check_source_anchored, r#"<main><span class="dl-local">Local record</span></main>"#)), 0);
+    assert_eq!(
+      failed(&run(check_source_anchored, r##"<main><a href="#s1">Section 1</a></main>"##)),
+      1
+    );
+    assert_eq!(
+      failed(&run(
+        check_source_anchored,
+        r#"<main><a href="https://example.com/r">Report</a></main>"#
+      )),
+      0
+    );
+    assert_eq!(
+      failed(&run(
+        check_source_anchored,
+        r#"<main><span class="dl-local">Local record</span></main>"#
+      )),
+      0
+    );
   }
 
   #[test]
@@ -207,8 +259,10 @@ mod tests {
   }
 
   #[test]
-  fn an_inference_item_with_an_href_less_anchor_fails_and_a_list_item_without_an_inference_passes() {
-    let body = r#"<ul><li><span class="inf">Inference</span> <a>Log</a></li><li>Plain item.</li></ul>"#;
+  fn an_inference_item_with_an_href_less_anchor_fails_and_a_list_item_without_an_inference_passes()
+  {
+    let body =
+      r#"<ul><li><span class="inf">Inference</span> <a>Log</a></li><li>Plain item.</li></ul>"#;
     assert_eq!(failed(&run(check_inf_grounded, body)), 1);
   }
 }

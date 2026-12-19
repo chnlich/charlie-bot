@@ -111,7 +111,11 @@ fn probe_page(artifact_uri: &Url) -> String {
     .replace("{src}", artifact_uri.as_str())
 }
 
-fn render_probe(renderer: &RendererSlot, chrome_bin: &Path, probe: &Path) -> anyhow::Result<Result<String, String>> {
+fn render_probe(
+  renderer: &RendererSlot,
+  chrome_bin: &Path,
+  probe: &Path,
+) -> anyhow::Result<Result<String, String>> {
   let probe_uri = Url::from_file_path(fs::canonicalize(probe)?)
     .map_err(|()| anyhow!("could not build a file URL for probe {}", probe.display()))?;
   Ok(renderer.render_marker(chrome_bin, probe_uri.as_str()))
@@ -135,18 +139,24 @@ pub(crate) fn detail(measured: Result<String, String>) -> String {
   if top.is_empty() {
     return overage;
   }
-  let tallest = top.iter().map(|block| format!("{} {} px", block.label, block.px)).collect::<Vec<_>>().join(", ");
+  let tallest = top
+    .iter()
+    .map(|block| format!("{} {} px", block.label, block.px))
+    .collect::<Vec<_>>()
+    .join(", ");
   format!("{overage} (tallest open: {tallest})")
 }
 
 /// The height and its open blocks from a marker: the JSON report when the marker starts with `{`, else the plain height.
 fn parse_marker(raw: &str) -> Result<(i32, Vec<OpenBlock>), String> {
   if raw.starts_with('{') {
-    let report: HeightReport =
-      serde_json::from_str(raw).map_err(|error| format!("the page-height report is not valid JSON: {error}"))?;
+    let report: HeightReport = serde_json::from_str(raw)
+      .map_err(|error| format!("the page-height report is not valid JSON: {error}"))?;
     return Ok((report.height, report.top));
   }
-  let height = raw.parse::<i32>().map_err(|error| format!("the page-height marker is not a pixel count: {error}"))?;
+  let height = raw
+    .parse::<i32>()
+    .map_err(|error| format!("the page-height marker is not a pixel count: {error}"))?;
   Ok((height, Vec::new()))
 }
 
@@ -179,15 +189,22 @@ mod tests {
 
   #[test]
   fn a_plain_height_over_the_target_omits_the_tallest_open_blocks() {
-    let overage = "2600 px: 600 px over the 2000 px soft target; fold secondary material if open blocks remain";
+    let overage =
+      "2600 px: 600 px over the 2000 px soft target; fold secondary material if open blocks remain";
     assert_eq!(detail(Ok("2600".to_owned())), overage);
     assert_eq!(detail(Ok(r#"{"height":2600,"top":[]}"#.to_owned())), overage);
   }
 
   #[test]
   fn a_failed_measurement_or_an_unreadable_marker_reports_why_it_is_not_measured() {
-    assert_eq!(detail(Err("headless renderer timed out".to_owned())), "not measured: headless renderer timed out");
-    assert!(detail(Ok("tall".to_owned())).starts_with("not measured: the page-height marker is not a pixel count"));
+    assert_eq!(
+      detail(Err("headless renderer timed out".to_owned())),
+      "not measured: headless renderer timed out"
+    );
+    assert!(
+      detail(Ok("tall".to_owned()))
+        .starts_with("not measured: the page-height marker is not a pixel count")
+    );
   }
 
   /// Open content of 3,300 px whose tallest block is the fork in section 5, and a closed details of 3,000 px. The
@@ -209,19 +226,25 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_probe_names_the_tallest_open_block_and_skips_the_closed_details() {
-    let chrome = PathBuf::from(std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"));
+    let chrome = PathBuf::from(
+      std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"),
+    );
     let directory = tempfile::tempdir().unwrap();
     let page = directory.path().join("plan.html");
     fs::write(&page, PROBE_PAGE).unwrap();
     let renderer = RendererSlot::new();
     let raw = measure(&renderer, &chrome, &page).unwrap().expect("the probe measures the page");
     renderer.close().unwrap();
-    let report: serde_json::Value = serde_json::from_str(&raw).expect("a page over the target writes the JSON report");
+    let report: serde_json::Value =
+      serde_json::from_str(&raw).expect("a page over the target writes the JSON report");
     assert!(report["height"].as_i64().unwrap() > i64::from(PAGE_HEIGHT_TARGET), "{raw}");
     let blocks = report["top"].as_array().unwrap();
     assert_eq!(blocks[0]["label"], "5 · div.fork", "{raw}");
     assert_eq!(blocks[1]["label"], "2 · figure.chart", "{raw}");
-    assert!(blocks.iter().all(|block| !block["label"].as_str().unwrap().contains("details")), "{raw}");
+    assert!(
+      blocks.iter().all(|block| !block["label"].as_str().unwrap().contains("details")),
+      "{raw}"
+    );
     assert!(blocks[0]["px"].as_i64().unwrap() >= 1200, "{raw}");
   }
 
@@ -232,26 +255,32 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_probe_measures_the_page_when_the_probe_arrives_in_chunks() {
-    let chrome = PathBuf::from(std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"));
+    let chrome = PathBuf::from(
+      std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"),
+    );
     let directory = tempfile::tempdir().unwrap();
     let page = directory.path().join("page.html");
     fs::write(&page, "<html><body><p>line</p></body></html>").unwrap();
     let artifact_uri = Url::from_file_path(fs::canonicalize(&page).unwrap()).unwrap();
     let comment = format!("<!--{}-->", "x".repeat(CHUNKING_COMMENT_BYTES));
-    let padded_before = probe_page(&artifact_uri).replacen("<iframe", &format!("{comment}<iframe"), 1);
+    let padded_before =
+      probe_page(&artifact_uri).replacen("<iframe", &format!("{comment}<iframe"), 1);
     let chunked = padded_before.replacen("</iframe>", &format!("</iframe>{comment}"), 1);
     let probe = directory.path().join("probe.html");
     fs::write(&probe, chunked).unwrap();
     let renderer = RendererSlot::new();
     let measured = render_probe(&renderer, &chrome, &probe).unwrap();
     renderer.close().unwrap();
-    measured.expect("the probe measures the page although its iframe loads before the probe is parsed");
+    measured
+      .expect("the probe measures the page although its iframe loads before the probe is parsed");
   }
 
   #[test]
   #[ignore = "integration"]
   fn test_warm_renderer_measures_real_page_height() {
-    let chrome = PathBuf::from(std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"));
+    let chrome = PathBuf::from(
+      std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"),
+    );
     let directory = tempfile::tempdir().unwrap();
     let lines = (0..200).map(|index| format!("<p>line {index}</p>")).collect::<String>();
     let page = directory.path().join("page.html");
@@ -262,6 +291,9 @@ mod tests {
     renderer.close().unwrap();
     let first = first.unwrap().unwrap();
     let second = second.unwrap().unwrap();
-    assert!(first == second, "the warm render must be deterministic for identical bytes: {first} {second}");
+    assert!(
+      first == second,
+      "the warm render must be deterministic for identical bytes: {first} {second}"
+    );
   }
 }

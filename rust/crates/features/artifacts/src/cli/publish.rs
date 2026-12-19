@@ -60,14 +60,17 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 
 fn parse_args(args: &[OsString]) -> Result<PublishArgs, CliExit> {
   let separator = args.iter().position(|argument| argument == "--").unwrap_or(args.len());
-  let lane_options = if separator == args.len() { Vec::new() } else { args[separator + 1..].to_vec() };
+  let lane_options =
+    if separator == args.len() { Vec::new() } else { args[separator + 1..].to_vec() };
   let command = with_infer_long_args(PublishCli::command());
-  let argv = std::iter::once(OsString::from("charliebot publish")).chain(args[..separator].iter().cloned());
+  let argv =
+    std::iter::once(OsString::from("charliebot publish")).chain(args[..separator].iter().cloned());
   let matches = match command.try_get_matches_from(argv) {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = PublishCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    PublishCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   Ok(PublishArgs { artifact: PathBuf::from(cli.artifact), lane_options })
 }
 
@@ -76,7 +79,11 @@ fn publish_parsed(args: &PublishArgs, host: &CliHost) -> Result<String, CliExit>
   publish_parsed_for_session(args, host, session_id.as_deref())
 }
 
-fn publish_parsed_for_session(args: &PublishArgs, host: &CliHost, session_id: Option<&str>) -> Result<String, CliExit> {
+fn publish_parsed_for_session(
+  args: &PublishArgs,
+  host: &CliHost,
+  session_id: Option<&str>,
+) -> Result<String, CliExit> {
   if charliebot_core::paths::tmpfs_outside(&args.artifact, &[host.cfg.charliebot_home.as_path()]) {
     return Err(CliExit::usage(format!(
       "artifact {} is under a tmpfs root outside the profile home",
@@ -91,12 +98,16 @@ fn publish_parsed_for_session(args: &PublishArgs, host: &CliHost, session_id: Op
 /// The pre-delivery gate of a page, before anything is copied or the publish command runs. The `shorthand-glossed`
 /// check applies to every caller. A page of the calling manager session also passes the taste gate. A path that is not
 /// a regular file passes here: each lane refuses it with its own message before it copies or runs anything.
-fn refuse_unchecked_page(host: &CliHost, artifact: &Path, session_id: Option<&str>) -> Result<(), CliExit> {
+fn refuse_unchecked_page(
+  host: &CliHost,
+  artifact: &Path,
+  session_id: Option<&str>,
+) -> Result<(), CliExit> {
   if !artifact.is_file() {
     return Ok(());
   }
-  let page =
-    std::fs::canonicalize(artifact).map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
+  let page = std::fs::canonicalize(artifact)
+    .map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
   let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let gloss = taste
     .check_shorthand_page(&page, &host.cfg.charliebot_home)
@@ -143,10 +154,11 @@ pub(crate) fn dump_section(value: &SectionValue) -> Result<serde_json::Value, St
 }
 
 fn parse_config(raw: &Value) -> Result<PublishConfig, CliExit> {
-  let mut config: PublishConfig =
-    serde_yaml::from_value(raw.clone()).map_err(|error| CliExit::error(format!("publish: {error}")))?;
+  let mut config: PublishConfig = serde_yaml::from_value(raw.clone())
+    .map_err(|error| CliExit::error(format!("publish: {error}")))?;
   if let Some(dir) = &config.dir {
-    let value = if dir.as_os_str().is_empty() { ".".to_string() } else { dir.to_string_lossy().into_owned() };
+    let value =
+      if dir.as_os_str().is_empty() { ".".to_string() } else { dir.to_string_lossy().into_owned() };
     config.dir = Some(PathBuf::from(paths::expanduser(&value)));
   }
   if config.command.as_ref().is_some_and(Vec::is_empty) {
@@ -162,7 +174,11 @@ fn parse_config(raw: &Value) -> Result<PublishConfig, CliExit> {
   Ok(config)
 }
 
-fn publish_artifact(artifact: &Path, config: &PublishConfig, lane_options: &[OsString]) -> Result<String, CliExit> {
+fn publish_artifact(
+  artifact: &Path,
+  config: &PublishConfig,
+  lane_options: &[OsString],
+) -> Result<String, CliExit> {
   if let Some(command) = &config.command {
     return publish_through_command(artifact, command, lane_options);
   }
@@ -171,15 +187,13 @@ fn publish_artifact(artifact: &Path, config: &PublishConfig, lane_options: &[OsS
       "the directory lane takes no lane options; set publish.command to publish through an external program",
     ));
   }
-  let dir = config
-    .dir
-    .as_ref()
-    .ok_or_else(|| CliExit::error("publish.dir is not configured; the publish lane is unavailable"))?;
-  let public_base_url = config
-    .public_base_url
-    .as_deref()
-    .filter(|url| !url.is_empty())
-    .ok_or_else(|| CliExit::error("publish.public_base_url is not configured; the publish lane is unavailable"))?;
+  let dir = config.dir.as_ref().ok_or_else(|| {
+    CliExit::error("publish.dir is not configured; the publish lane is unavailable")
+  })?;
+  let public_base_url =
+    config.public_base_url.as_deref().filter(|url| !url.is_empty()).ok_or_else(|| {
+      CliExit::error("publish.public_base_url is not configured; the publish lane is unavailable")
+    })?;
   if !dir.is_dir() {
     return Err(CliExit::error(format!("publish directory does not exist: {}", dir.display())));
   }
@@ -191,7 +205,10 @@ fn publish_artifact(artifact: &Path, config: &PublishConfig, lane_options: &[OsS
     )));
   }
   if !artifact.is_file() {
-    return Err(CliExit::error(format!("artifact is not an existing regular file: {}", artifact.display())));
+    return Err(CliExit::error(format!(
+      "artifact is not an existing regular file: {}",
+      artifact.display()
+    )));
   }
   let token = new_token()?;
   let token_dir = dir.join(&token);
@@ -240,17 +257,28 @@ fn encode_token(bytes: &[u8; 16]) -> String {
   String::from_utf8(encoded).expect("the base64url alphabet is ASCII")
 }
 
-fn publish_through_command(artifact: &Path, command: &[String], lane_options: &[OsString]) -> Result<String, CliExit> {
+fn publish_through_command(
+  artifact: &Path,
+  command: &[String],
+  lane_options: &[OsString],
+) -> Result<String, CliExit> {
   if !artifact.is_file() {
-    return Err(CliExit::error(format!("artifact is not an existing regular file: {}", artifact.display())));
+    return Err(CliExit::error(format!(
+      "artifact is not an existing regular file: {}",
+      artifact.display()
+    )));
   }
-  let artifact_absolute = std::path::absolute(artifact).map_err(|error| CliExit::error(error.to_string()))?;
-  let done = Command::new(&command[0]).args(&command[1..]).arg(artifact_absolute).args(lane_options).output().map_err(
-    |error| {
+  let artifact_absolute =
+    std::path::absolute(artifact).map_err(|error| CliExit::error(error.to_string()))?;
+  let done = Command::new(&command[0])
+    .args(&command[1..])
+    .arg(artifact_absolute)
+    .args(lane_options)
+    .output()
+    .map_err(|error| {
       let failure = charliebot_core::os_error::text(&error, &text_repr::str_repr(&command[0]));
       CliExit::error(format!("publish.command could not start {}: {failure}", command[0]))
-    },
-  )?;
+    })?;
   let stdout = String::from_utf8(done.stdout)
     .map_err(|error| CliExit::error(format!("publish.command stdout is not UTF-8: {error}")))?;
   let stderr = String::from_utf8(done.stderr)
@@ -345,12 +373,18 @@ mod tests {
       Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
     }
 
-    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    fn library_ids_in(
+      &self,
+      _texts: &[&str],
+      _home: &Path,
+    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
       Ok(std::collections::BTreeSet::new())
     }
   }
 
-  fn register_taste_hooks(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  fn register_taste_hooks(
+    registry: &mut RuntimeHooks,
+  ) -> Result<(), charliebot_services::HookError> {
     registry.register_taste_hooks(Arc::new(RefusingTasteHooks))
   }
 
@@ -395,7 +429,8 @@ mod tests {
     CliHost {
       cfg,
       registry: Arc::clone(&registry),
-      repo_root: RepoRoot::new(Some("/synthetic/checkout".into())).expect("the checkout is a valid repo root"),
+      repo_root: RepoRoot::new(Some("/synthetic/checkout".into()))
+        .expect("the checkout is a valid repo root"),
       base_env: agent_base(home),
       pool: Arc::new(BackendPool::new(
         Arc::clone(&registry),
@@ -412,7 +447,10 @@ mod tests {
     fs::write(lane.join("index.html"), "index").unwrap();
     fs::write(
       home.join("config.yaml"),
-      format!("publish:\n  dir: \"{}\"\n  public_base_url: https://publish.example///\n", lane.display()),
+      format!(
+        "publish:\n  dir: \"{}\"\n  public_base_url: https://publish.example///\n",
+        lane.display()
+      ),
     )
     .unwrap();
   }
@@ -448,7 +486,12 @@ mod tests {
   fn publish_error_message<T: std::fmt::Debug>(result: Result<T, CliExit>) -> String {
     let error = result.unwrap_err();
     assert_eq!(error.code, 1);
-    error.body.get("error").and_then(serde_json::Value::as_str).expect("CLI error has a message").to_string()
+    error
+      .body
+      .get("error")
+      .and_then(serde_json::Value::as_str)
+      .expect("CLI error has a message")
+      .to_string()
   }
 
   fn write_publish_program(home: &Path, body: &str) -> PathBuf {
@@ -481,7 +524,10 @@ mod tests {
 
   #[test]
   fn token_encoding_matches_urlsafe_base64_without_padding() {
-    assert_eq!(encode_token(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]), "AAECAwQFBgcICQoLDA0ODw");
+    assert_eq!(
+      encode_token(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+      "AAECAwQFBgcICQoLDA0ODw"
+    );
   }
 
   #[test]
@@ -528,7 +574,8 @@ mod tests {
     let args = PublishArgs { artifact: page, lane_options: Vec::new() };
 
     let no_session = publish_error_message(publish_parsed_for_session(&args, &host, None));
-    let other_session = publish_error_message(publish_parsed_for_session(&args, &host, Some("worker-session")));
+    let other_session =
+      publish_error_message(publish_parsed_for_session(&args, &host, Some("worker-session")));
 
     assert!(no_session.contains("shorthand-glossed: T978"), "{no_session}");
     assert!(other_session.contains("shorthand-glossed: T978"), "{other_session}");
@@ -544,7 +591,8 @@ mod tests {
     let host = test_host(home.path());
     let args = PublishArgs { artifact: page, lane_options: Vec::new() };
 
-    let message = publish_error_message(publish_parsed_for_session(&args, &host, Some("manager-session")));
+    let message =
+      publish_error_message(publish_parsed_for_session(&args, &host, Some("manager-session")));
 
     assert!(message.contains("unchecked taste-match page"));
     assert_eq!(fs::read_dir(&lane).unwrap().count(), 1);
@@ -562,12 +610,16 @@ mod tests {
       serde_yaml::Value::String("command".to_owned()),
       serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(program.display().to_string())]),
     );
-    publish.insert(serde_yaml::Value::String("publish".to_owned()), serde_yaml::Value::Mapping(publish_config));
+    publish.insert(
+      serde_yaml::Value::String("publish".to_owned()),
+      serde_yaml::Value::Mapping(publish_config),
+    );
     fs::write(home.path().join("config.yaml"), serde_yaml::to_string(&publish).unwrap()).unwrap();
     let host = test_host(home.path());
     let args = PublishArgs { artifact: page, lane_options: Vec::new() };
 
-    let message = publish_error_message(publish_parsed_for_session(&args, &host, Some("manager-session")));
+    let message =
+      publish_error_message(publish_parsed_for_session(&args, &host, Some("manager-session")));
 
     assert!(message.contains("unchecked taste-match page"));
     assert!(!marker.exists());
@@ -601,7 +653,9 @@ mod tests {
         let (token, basename) = suffix.split_once('/').expect("the URL has a token directory");
         assert_eq!(basename, "page.html");
         assert_eq!(token.len(), 22);
-        assert!(token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'));
+        assert!(
+          token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        );
         let token_dir = lane.join(token);
         let destination = token_dir.join("page.html");
         assert_eq!(fs::read(&destination).unwrap(), b"<p>hello</p>");
@@ -623,7 +677,8 @@ mod tests {
     fs::write(lane.join("index.html"), "index").unwrap();
     let artifact = artifact(&home_path);
     fs::remove_file(lane.join("index.html")).unwrap();
-    let config = directory_config(Some(lane.clone()), Some("https://pub.example.test/charliebot_pub"));
+    let config =
+      directory_config(Some(lane.clone()), Some("https://pub.example.test/charliebot_pub"));
 
     let message = publish_error_message(publish_artifact(&artifact, &config, &[]));
 
@@ -657,7 +712,10 @@ mod tests {
     fs::create_dir_all(&no_index).unwrap();
     let missing = home_path.join("missing");
     let cases = [
-      (directory_config(None, None), "publish.dir is not configured; the publish lane is unavailable".to_string()),
+      (
+        directory_config(None, None),
+        "publish.dir is not configured; the publish lane is unavailable".to_string(),
+      ),
       (
         directory_config(Some(no_index.clone()), None),
         "publish.public_base_url is not configured; the publish lane is unavailable".to_string(),
@@ -811,8 +869,10 @@ mod tests {
 
   #[test]
   fn test_command_with_a_directory_lane_key_is_a_config_error() {
-    for (key, value) in [("dir", "/srv/charliebot_pub"), ("public_base_url", "https://pub.example.com/charliebot_pub")]
-    {
+    for (key, value) in [
+      ("dir", "/srv/charliebot_pub"),
+      ("public_base_url", "https://pub.example.com/charliebot_pub"),
+    ] {
       let mut mapping = serde_yaml::Mapping::new();
       mapping.insert(
         Value::String("command".to_string()),
@@ -846,7 +906,8 @@ mod tests {
     fs::create_dir_all(&lane).unwrap();
     fs::write(lane.join("index.html"), "index").unwrap();
     let artifact = artifact(&home_path);
-    let config = directory_config(Some(lane.clone()), Some("https://pub.example.test/charliebot_pub"));
+    let config =
+      directory_config(Some(lane.clone()), Some("https://pub.example.test/charliebot_pub"));
     let lane_options = [OsString::from("--reader"), OsString::from("reader@example.com")];
 
     let message = publish_error_message(publish_artifact(&artifact, &config, &lane_options));

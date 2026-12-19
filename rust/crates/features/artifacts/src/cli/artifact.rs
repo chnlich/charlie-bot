@@ -22,8 +22,8 @@ use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::{event_types, paths, text_repr, timefmt};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
-  COLD_READ_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_PAGE_PATH_FIELD, COLD_READ_TRIGGER_FIELD, TASK_TYPE_FIELD,
-  TaskProfile, TaskType,
+  COLD_READ_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_PAGE_PATH_FIELD, COLD_READ_TRIGGER_FIELD,
+  TASK_TYPE_FIELD, TaskProfile, TaskType,
 };
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_reread;
@@ -100,7 +100,8 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     Ok(matches) => matches,
     Err(error) => error.exit(),
   };
-  let cli = ArtifactCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
+  let cli =
+    ArtifactCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   match cli.command {
     ArtifactCommand::Check(args) => match check(&args, host)? {
       // The assertion lines print before a later failure.
@@ -122,7 +123,11 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// The `artifact wrap` verb's dispatch: the fragment it reads and the page it writes are durable files, so neither
 /// may sit on shared tmpfs scratch outside the profile home. Then the fragment is assembled and the written path
 /// printed.
-fn run_wrap(matches: &ArgMatches, args: &super::wrap::WrapArgs, argv: &[OsString]) -> Result<(), CliExit> {
+fn run_wrap(
+  matches: &ArgMatches,
+  args: &super::wrap::WrapArgs,
+  argv: &[OsString],
+) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   refuse_wrap_tmpfs(matches, home.as_path())?;
   print!("{}", super::wrap::run(args, argv)?);
@@ -136,7 +141,10 @@ fn refuse_wrap_tmpfs(matches: &ArgMatches, home: &Path) -> Result<(), CliExit> {
     let arg = wrap.get_one::<String>(name).expect("artifact wrap parsed its paths");
     let path = Path::new(arg);
     if paths::tmpfs_outside(path, &[home]) {
-      return Err(CliExit::usage(format!("{} is under a tmpfs root outside the profile home", path.display())));
+      return Err(CliExit::usage(format!(
+        "{} is under a tmpfs root outside the profile home",
+        path.display()
+      )));
     }
   }
   Ok(())
@@ -154,7 +162,9 @@ impl CheckInputs {
     Ok(CheckInputs {
       home: host.cfg.charliebot_home.clone(),
       cwd,
-      session_env: std::env::var(charliebot_core::run_token::SESSION_ID_ENV).ok().filter(|value| !value.is_empty()),
+      session_env: std::env::var(charliebot_core::run_token::SESSION_ID_ENV)
+        .ok()
+        .filter(|value| !value.is_empty()),
       repo_root: host.repo_root.clone(),
     })
   }
@@ -171,7 +181,10 @@ fn runs_cold_read(args: &CheckArgs) -> bool {
 /// The assertion lines, then the cold read the session's shape selects.
 fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit> {
   if args.trigger.is_none() && runs_cold_read(args) {
-    return Err(CliExit::usage(format!("--genre {} requires --trigger unless --assertions-only is given", args.genre)));
+    return Err(CliExit::usage(format!(
+      "--genre {} requires --trigger unless --assertions-only is given",
+      args.genre
+    )));
   }
   let artifact = resolve_path(Path::new(&args.file))?;
   if !artifact.is_file() {
@@ -180,7 +193,10 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let inputs = CheckInputs::from_process(host)?;
   if charliebot_core::paths::tmpfs_outside(Path::new(&args.file), &[inputs.home.as_path()]) {
-    return Err(CliExit::usage(format!("artifact {} is under a tmpfs root outside the profile home", args.file)));
+    return Err(CliExit::usage(format!(
+      "artifact {} is under a tmpfs root outside the profile home",
+      args.file
+    )));
   }
   close_renderer_after(check_with_host(args, &artifact, host, &inputs))
 }
@@ -264,7 +280,8 @@ fn check_with_host(
     stdout.push_str(WAITING_COLD_READ_NOTE);
     return Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 0 }));
   }
-  let trigger = args.trigger.as_deref().expect("a check that runs the cold read requires --trigger");
+  let trigger =
+    args.trigger.as_deref().expect("a check that runs the cold read requires --trigger");
   let home = &host.cfg.charliebot_home;
   let genre = args.genre.as_str();
   let result = match kept_read::read_or_kept(home, artifact, genre, trigger, || {
@@ -279,7 +296,12 @@ fn check_with_host(
 
 /// The finished read's report, after the assertion lines. The report prints even when the record fails, and a failed
 /// record fails the check.
-fn finish_read(mut stdout: String, artifact: &Path, read: &ProbeResult, recorded: Result<(), CliExit>) -> CheckOutcome {
+fn finish_read(
+  mut stdout: String,
+  artifact: &Path,
+  read: &ProbeResult,
+  recorded: Result<(), CliExit>,
+) -> CheckOutcome {
   stdout.push_str(&cold_read::format_report(
     &paths::display(artifact),
     &read.page_sha256,
@@ -294,7 +316,10 @@ fn finish_read(mut stdout: String, artifact: &Path, read: &ProbeResult, recorded
   ));
   stdout.push('\n');
   match recorded {
-    Ok(()) => CheckOutcome::Done(CheckOutput { stdout, exit: if read.backend_id.is_some() { 0 } else { 1 } }),
+    Ok(()) => CheckOutcome::Done(CheckOutput {
+      stdout,
+      exit: if read.backend_id.is_some() { 0 } else { 1 },
+    }),
     Err(exit) => CheckOutcome::Failed { stdout, exit },
   }
 }
@@ -321,13 +346,19 @@ fn session_identity(config: &CharlieBotConfig, inputs: &CheckInputs) -> Option<S
 }
 
 /// The requesting session's `profile` from its metadata.
-pub(super) fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Result<String, CliExit> {
+pub(super) fn session_profile(
+  config: &CharlieBotConfig,
+  session_id: &str,
+) -> Result<String, CliExit> {
   let path = layout::metadata_path(&config.sessions_dir().join(session_id));
   let unreadable = |detail: String| {
-    CliExit::error(format!("cannot read the requesting session's profile from {}: {detail}", paths::display(&path)))
+    CliExit::error(format!(
+      "cannot read the requesting session's profile from {}: {detail}",
+      paths::display(&path)
+    ))
   };
-  let metadata =
-    charliebot_store::metadata::read_metadata_value(&path).map_err(|error| unreadable(error.to_string()))?;
+  let metadata = charliebot_store::metadata::read_metadata_value(&path)
+    .map_err(|error| unreadable(error.to_string()))?;
   match metadata.get("profile") {
     Some(Value::String(profile)) => Ok(profile.clone()),
     _ => Err(unreadable("the metadata carries no profile".to_string())),
@@ -345,12 +376,21 @@ fn delegate_manager_checks(
   inputs: &CheckInputs,
 ) -> Result<String, CliExit> {
   let mut started = String::new();
-  let open_forks = taste_gate::open_fork_questions(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let settled_lines = taste_gate::settled_lines(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let open_forks = taste_gate::open_fork_questions(artifact)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let settled_lines =
+    taste_gate::settled_lines(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
   if !open_forks.is_empty() || !settled_lines.is_empty() {
-    let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+    let taste =
+      host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
     let line = taste
-      .spawn_taste_check(&*host.registry, inputs.repo_root.path(), &inputs.home, session_id, artifact)
+      .spawn_taste_check(
+        &*host.registry,
+        inputs.repo_root.path(),
+        &inputs.home,
+        session_id,
+        artifact,
+      )
       .map_err(|error| CliExit::error(format!("{error:#}")))?;
     started.push_str(&line);
   }
@@ -446,10 +486,15 @@ fn run_probe(
     cold_read::load_texts(&checkout).map_err(|error| CliExit::error(format!("{error:#}")))?;
   let page_bytes = std::fs::read(artifact).map_err(|error| CliExit::error(error.to_string()))?;
   let page_sha256 = cold_read::page_sha256(&page_bytes);
-  let page_text =
-    String::from_utf8(page_bytes).map_err(|error| CliExit::error(format!("the artifact is not UTF-8: {error}")))?;
-  let rule = cold_read_shorthand::page_rule(&host.registry, &host.cfg.charliebot_home, &host.repo_root, &page_text)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let page_text = String::from_utf8(page_bytes)
+    .map_err(|error| CliExit::error(format!("the artifact is not UTF-8: {error}")))?;
+  let rule = cold_read_shorthand::page_rule(
+    &host.registry,
+    &host.cfg.charliebot_home,
+    &host.repo_root,
+    &page_text,
+  )
+  .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let prompt = cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, trigger)
@@ -457,7 +502,12 @@ fn run_probe(
   let probe = runtime
     .block_on(cold_read::run_probe_within(host, &prompt, &system_prompt, budget))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  Ok(ProbeResult { attempts: probe.attempts, backend_id: probe.backend_id, answer: probe.answer, page_sha256 })
+  Ok(ProbeResult {
+    attempts: probe.attempts,
+    backend_id: probe.backend_id,
+    answer: probe.answer,
+    page_sha256,
+  })
 }
 
 #[cfg(test)]
@@ -522,7 +572,11 @@ mod tests {
       Ok(None)
     }
 
-    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    fn library_ids_in(
+      &self,
+      _texts: &[&str],
+      _home: &Path,
+    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
       Ok(std::collections::BTreeSet::new())
     }
 
@@ -561,7 +615,9 @@ mod tests {
     }
   }
 
-  fn register_recording_taste(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  fn register_recording_taste(
+    registry: &mut RuntimeHooks,
+  ) -> Result<(), charliebot_services::HookError> {
     registry.register_taste_hooks(Arc::new(RecordingTasteHooks))
   }
 
@@ -571,7 +627,9 @@ mod tests {
 
   pub(super) fn test_host(home: &Path, repo_root: &Path) -> CliHost {
     let mut registry = RuntimeHooks::new();
-    registry.install_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
+    registry
+      .install_package("features.user_text_checks", charliebot_user_text_checks::register)
+      .unwrap();
     registry.install_package("tests.taste", register_recording_taste).unwrap();
     registry.install_package(crate::PACKAGE, crate::register).unwrap();
     let cfg = registry.load_config(home).unwrap();
@@ -579,7 +637,8 @@ mod tests {
     CliHost {
       cfg,
       registry: Arc::clone(&registry),
-      repo_root: RepoRoot::new(Some(repo_root.as_os_str().to_owned())).expect("the checkout is a valid repo root"),
+      repo_root: RepoRoot::new(Some(repo_root.as_os_str().to_owned()))
+        .expect("the checkout is a valid repo root"),
       base_env: agent_base(home, repo_root),
       pool: Arc::new(BackendPool::new(
         Arc::clone(&registry),
@@ -616,9 +675,13 @@ mod tests {
       assert_eq!(exit.code, 2, "{fragment} {output}");
       assert!(exit.body["error"].as_str().unwrap().contains("tmpfs"), "{exit:?}");
     }
-    let allowed = wrap_matches("/tmp/charliebot-home/fragment.html", "/tmp/charliebot-home/page.html");
+    let allowed =
+      wrap_matches("/tmp/charliebot-home/fragment.html", "/tmp/charliebot-home/page.html");
     refuse_wrap_tmpfs(&allowed, Path::new("/tmp/charliebot-home")).unwrap();
-    let durable = wrap_matches("/home/someone/.charliebot/fragment.html", "/home/someone/.charliebot/page.html");
+    let durable = wrap_matches(
+      "/home/someone/.charliebot/fragment.html",
+      "/home/someone/.charliebot/page.html",
+    );
     refuse_wrap_tmpfs(&durable, home).unwrap();
   }
 
@@ -630,9 +693,14 @@ mod tests {
     let chrome = crate::test_support::chrome_program(home.path(), json!([{"exit": 0}]));
     let marker = r#"{"height":2600,"top":[{"label":"5 · div.fork","px":812}]}"#;
     crate::headless_render::set_test_height(&chrome, marker);
-    std::fs::write(home.path().join("config.yaml"), format!("headless_chrome_bin: {}\n", chrome.display())).unwrap();
+    std::fs::write(
+      home.path().join("config.yaml"),
+      format!("headless_chrome_bin: {}\n", chrome.display()),
+    )
+    .unwrap();
     let artifact = home.path().join("page.html");
-    let waiting_page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
+    let waiting_page =
+      std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
     std::fs::copy(waiting_page, &artifact).unwrap();
     let args = CheckArgs {
       file: artifact.display().to_string(),
@@ -648,7 +716,8 @@ mod tests {
       repo_root: repo_checkout(),
     };
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap()
+    else {
       panic!("the check finished");
     };
 
@@ -688,7 +757,8 @@ mod tests {
       repo_root: repo_checkout(),
     };
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap()
+    else {
       panic!("the assertions finish without a cold read");
     };
 
@@ -708,8 +778,11 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let session = home.path().join("sessions").join("sess-1");
     std::fs::create_dir_all(&session).unwrap();
-    std::fs::write(layout::metadata_path(&session), json!({ "id": "sess-1", "profile": "manager" }).to_string())
-      .unwrap();
+    std::fs::write(
+      layout::metadata_path(&session),
+      json!({ "id": "sess-1", "profile": "manager" }).to_string(),
+    )
+    .unwrap();
     let host = test_host(home.path(), &repo_root());
     assert_eq!(session_profile(&host.cfg, "sess-1").unwrap(), "manager");
   }
@@ -724,7 +797,8 @@ mod tests {
       home: home.path().to_path_buf(),
       cwd: session.clone(),
       session_env: None,
-      repo_root: RepoRoot::new(Some(home.path().as_os_str().to_owned())).expect("the checkout is a valid repo root"),
+      repo_root: RepoRoot::new(Some(home.path().as_os_str().to_owned()))
+        .expect("the checkout is a valid repo root"),
     };
     assert_eq!(session_identity(&host.cfg, &inputs).as_deref(), Some("sess-2"));
     let outside = CheckInputs { cwd: home.path().to_path_buf(), ..inputs };
@@ -746,7 +820,11 @@ mod tests {
     let lazy_host = LazyHost::new(|| anyhow::bail!("the host was composed"));
     let exit = check(&args, &lazy_host).err().expect("the check reaches the host");
     assert_eq!(exit.code, 1);
-    assert!(exit.body["error"].as_str().unwrap().contains("the host was composed"), "{}", exit.body);
+    assert!(
+      exit.body["error"].as_str().unwrap().contains("the host was composed"),
+      "{}",
+      exit.body
+    );
   }
 
   /// A read whose answer is `answer`, answered by beta.
@@ -802,7 +880,10 @@ mod tests {
     assert_eq!(reads, READER_FAULT_TRIES);
     assert_eq!(exit.code, 1);
     let error = exit.body["error"].as_str().unwrap();
-    assert!(error.starts_with("cold-read reader fault after 3 reads: answer 5 is not a list"), "{error}");
+    assert!(
+      error.starts_with("cold-read reader fault after 3 reads: answer 5 is not a list"),
+      "{error}"
+    );
     assert!(!error.contains("FAIL"), "a reader fault is never a page FAIL: {error}");
   }
 
@@ -816,23 +897,37 @@ mod tests {
     })
     .expect("a readable answer reads");
     assert_eq!(reads, 1);
-    assert_eq!(cold_read_reread::judge(probe.answer.as_deref().unwrap()).lines(), ["re-read points: 5"]);
+    assert_eq!(
+      cold_read_reread::judge(probe.answer.as_deref().unwrap()).lines(),
+      ["re-read points: 5"]
+    );
   }
 
   /// A manager session's profile, so the check reads the session as a manager's and starts its checks.
   fn write_manager_session(home: &Path, session: &str) {
     let dir = home.join("sessions").join(session);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(layout::metadata_path(&dir), json!({ "id": session, "profile": "manager" }).to_string()).unwrap();
+    fs::write(
+      layout::metadata_path(&dir),
+      json!({ "id": session, "profile": "manager" }).to_string(),
+    )
+    .unwrap();
   }
 
   /// A waiting page of the fixture, in a fresh home with a fake Chrome that measures it, and the manager session's
   /// check inputs.
-  fn waiting_check_setup(home: &Path, assertions_only: bool) -> (CheckArgs, PathBuf, CliHost, CheckInputs) {
+  fn waiting_check_setup(
+    home: &Path,
+    assertions_only: bool,
+  ) -> (CheckArgs, PathBuf, CliHost, CheckInputs) {
     let chrome = crate::test_support::chrome_program(home, json!([{"exit": 0}]));
     let marker = r#"{"height":2600,"top":[{"label":"5 · div.fork","px":812}]}"#;
     crate::headless_render::set_test_height(&chrome, marker);
-    std::fs::write(home.join("config.yaml"), format!("headless_chrome_bin: {}\n", chrome.display())).unwrap();
+    std::fs::write(
+      home.join("config.yaml"),
+      format!("headless_chrome_bin: {}\n", chrome.display()),
+    )
+    .unwrap();
     let artifact = home.join("waiting_page.html");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
     std::fs::copy(fixture, &artifact).unwrap();
@@ -859,7 +954,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let (args, artifact, host, inputs) = waiting_check_setup(home.path(), false);
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap()
+    else {
       panic!("the check finished");
     };
 
@@ -876,7 +972,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let (args, artifact, host, inputs) = waiting_check_setup(home.path(), true);
 
-    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap()
+    else {
       panic!("the assertions finish without a cold read");
     };
 
@@ -919,13 +1016,18 @@ mod tests {
   fn a_refused_record_keeps_the_report_on_stdout_and_fails_the_check() {
     let refused = CliExit::error("record refused");
     let page = Path::new("/synthetic/page.html");
-    let CheckOutcome::Failed { stdout, exit } =
-      finish_read("ok page-height 2600\n".to_string(), page, &canned_read("(1) a plan"), Err(refused))
-    else {
+    let CheckOutcome::Failed { stdout, exit } = finish_read(
+      "ok page-height 2600\n".to_string(),
+      page,
+      &canned_read("(1) a plan"),
+      Err(refused),
+    ) else {
       panic!("a refused record fails the check");
     };
     assert!(
-      stdout.starts_with("ok page-height 2600\ncold read of /synthetic/page.html\npage sha256 digest\n"),
+      stdout.starts_with(
+        "ok page-height 2600\ncold read of /synthetic/page.html\npage sha256 digest\n"
+      ),
       "{stdout}"
     );
     assert!(stdout.contains("backend beta\n"), "{stdout}");
@@ -935,9 +1037,12 @@ mod tests {
 
   #[test]
   fn a_landed_record_finishes_the_check_with_the_backend_exit() {
-    let CheckOutcome::Done(output) =
-      finish_read(String::new(), Path::new("/synthetic/page.html"), &canned_read("(1) a plan"), Ok(()))
-    else {
+    let CheckOutcome::Done(output) = finish_read(
+      String::new(),
+      Path::new("/synthetic/page.html"),
+      &canned_read("(1) a plan"),
+      Ok(()),
+    ) else {
       panic!("a landed record finishes the check");
     };
     assert_eq!(output.exit, 0);

@@ -1,5 +1,6 @@
-//! The ACP handshake of one agent process: `initialize`, then the session, then the model. Each request is written after
-//! the previous response has appeared in the raw log, so the session id is known before the first prompt is written.
+//! The ACP handshake of one agent process: `initialize`, then the session, then the session's setup request. Each
+//! request is written after the previous response has appeared in the raw log, so the session id is known before the
+//! first prompt is written.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::acp::codec::{
-  INITIALIZE_ID, MODEL_ID, SESSION_ID, SharedSession, line_bytes, read_output_before,
+  INITIALIZE_ID, SESSION_ID, SESSION_SETUP_ID, SharedSession, line_bytes, read_output_before,
 };
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
@@ -25,11 +26,35 @@ pub enum SessionStart {
   New,
 }
 
-/// The handshake's parameters: the session, the working directory the session runs in, and the model it selects.
+/// The request the handshake writes after the session answers, when the session needs one set up.
+pub enum SessionSetup {
+  /// `session/set_model` with `modelId`, for an agent that selects its model per session.
+  SetModel { model: String },
+  /// `session/set_config_option` with `configId` and `value`, for an agent that exposes session options instead.
+  SetConfigOption { config_id: String, value: Value },
+}
+
+impl SessionSetup {
+  /// The request's method and params, once the session id is known.
+  fn request(&self, session_id: &str) -> (&'static str, Value) {
+    match self {
+      Self::SetModel { model } => {
+        ("session/set_model", json!({"sessionId": session_id, "modelId": model}))
+      }
+      Self::SetConfigOption { config_id, value } => (
+        "session/set_config_option",
+        json!({"sessionId": session_id, "configId": config_id, "value": value}),
+      ),
+    }
+  }
+}
+
+/// The handshake's parameters: the session, the working directory the session runs in, and the setup the session
+/// takes once it exists.
 pub struct HandshakeSpec {
   pub start: SessionStart,
   pub cwd: PathBuf,
-  pub model: String,
+  pub setup: SessionSetup,
 }
 
 /// Runs the handshake on `stdin`, reading the responses from `raw_path`. The session id the agent answers with is set
@@ -58,17 +83,30 @@ pub async fn run(
   write_request(stdin, SESSION_ID, method, params).await?;
   let result = await_result(raw_path, exited, SESSION_ID, None).await?;
   let models_loaded = session_loaded_models(&result);
-  let session_id = result
-    .get("sessionId")
-    .and_then(Value::as_str)
-    .with_context(|| format!("ACP agent answered {method} without a sessionId"))?
-    .to_string();
+  let session_id = answered_session_id(method, &spec.start, &result)?;
   *session.lock().expect("ACP session mutex is not poisoned") = Some(session_id.clone());
 
-  let model = json!({"sessionId": session_id, "modelId": spec.model});
-  write_request(stdin, MODEL_ID, "session/set_model", model).await?;
-  await_result(raw_path, exited, MODEL_ID, Some(models_loaded)).await?;
+  let (method, params) = spec.setup.request(&session_id);
+  write_request(stdin, SESSION_SETUP_ID, method, params).await?;
+  await_result(raw_path, exited, SESSION_SETUP_ID, Some(models_loaded)).await?;
   Ok(())
+}
+
+/// The session a session request's answer names. A `session/load` request names its session, and its answer need not
+/// repeat the id: the live Devin CLI's load answer carries none, so the loaded id stands for the session. A
+/// `session/new` answer must name the session it created.
+fn answered_session_id(
+  method: &str,
+  start: &SessionStart,
+  result: &Value,
+) -> anyhow::Result<String> {
+  if let Some(id) = result.get("sessionId").and_then(Value::as_str) {
+    return Ok(id.to_string());
+  }
+  match start {
+    SessionStart::Load(id) => Ok(id.clone()),
+    SessionStart::New => bail!("ACP agent answered {method} without a sessionId"),
+  }
 }
 
 async fn write_request(
@@ -99,7 +137,7 @@ async fn await_result(
     });
     if let Some(response) = response {
       if let Some(error) = response.get("error") {
-        if id == MODEL_ID && models_loaded == Some(false) && is_unknown_model_error(error) {
+        if id == SESSION_SETUP_ID && models_loaded == Some(false) && is_unknown_model_error(error) {
           bail!("{}", model_catalog_unavailable_message(error));
         }
         bail!("ACP agent refused request {id}: {error}");
@@ -121,7 +159,7 @@ mod tests {
   use std::io::Write;
   use std::sync::{Arc, Mutex};
 
-  use super::{HandshakeSpec, SessionStart, run};
+  use super::{HandshakeSpec, SessionSetup, SessionStart, run};
   use crate::temporary_unavailable::is_temporary_unavailable_error;
   use charliebot_services::midturn_delivery::ExitedProbe;
   use serde_json::{Value, json};
@@ -164,7 +202,7 @@ mod tests {
     let spec = HandshakeSpec {
       start,
       cwd: temp.path().to_path_buf(),
-      model: "gemini-3.8-flash-low".to_string(),
+      setup: SessionSetup::SetModel { model: "gemini-3.8-flash-low".to_string() },
     };
     let result = run(&mut stdin, &raw_path, &exited, &session, &spec).await;
     drop(stdin);
@@ -226,5 +264,80 @@ mod tests {
       assert!(error.to_string().contains("ACP agent refused request 2"), "{error:#}");
       assert!(!is_temporary_unavailable_error(&error.to_string()));
     }
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_load_answer_without_a_session_id_is_the_loaded_session() -> anyhow::Result<()> {
+    run_handshake(
+      SessionStart::Load("previous-session".to_string()),
+      json!({"result": {"modes": {}}}),
+      json!({"result": {}}),
+    )
+    .await
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_new_session_answer_without_a_session_id_fails() {
+    let error =
+      run_handshake(SessionStart::New, json!({"result": {"modes": {}}}), json!({"result": {}}))
+        .await
+        .expect_err("a new session's answer must name the session");
+    assert!(error.to_string().contains("answered session/new without a sessionId"), "{error:#}");
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_config_option_setup_sends_set_config_option_with_its_value() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let raw_path = temp.path().join("raw.log");
+    std::fs::write(&raw_path, "")?;
+    let (mut stdin, server) = tokio::io::duplex(4096);
+    let server_raw_path = raw_path.clone();
+    let server = tokio::spawn(async move {
+      let mut reader = BufReader::new(server);
+      let mut setup: Option<Value> = None;
+      loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+          return Ok::<Option<Value>, anyhow::Error>(setup);
+        }
+        let request: Value = serde_json::from_str(&line)?;
+        let id = request["id"].as_u64().expect("handshake requests carry ids");
+        if id == 3 {
+          setup = Some(json!({
+            "method": request["method"],
+            "params": request["params"],
+          }));
+        }
+        let mut result = match id {
+          1 => json!({"result": {"protocolVersion": 1}}),
+          2 => json!({"result": {"sessionId": "session-1"}}),
+          3 => json!({"result": {"configOptions": []}}),
+          _ => unreachable!("the handshake sends only three requests"),
+        };
+        result["jsonrpc"] = json!("2.0");
+        result["id"] = json!(id);
+        let mut raw = std::fs::OpenOptions::new().append(true).open(&server_raw_path)?;
+        raw.write_all(format!("{result}\n").as_bytes())?;
+        raw.flush()?;
+      }
+    });
+    let exited: ExitedProbe = Arc::new(|| false);
+    let session = Arc::new(Mutex::new(None));
+    let spec = HandshakeSpec {
+      start: SessionStart::New,
+      cwd: temp.path().to_path_buf(),
+      setup: SessionSetup::SetConfigOption {
+        config_id: "mode".to_string(),
+        value: json!("bypass"),
+      },
+    };
+    run(&mut stdin, &raw_path, &exited, &session, &spec).await?;
+    drop(stdin);
+    let setup = server.await??.expect("the handshake wrote its setup request");
+    assert_eq!(setup["method"], "session/set_config_option");
+    assert_eq!(setup["params"]["configId"], "mode");
+    assert_eq!(setup["params"]["value"], "bypass");
+    assert_eq!(setup["params"]["sessionId"], "session-1");
+    Ok(())
   }
 }

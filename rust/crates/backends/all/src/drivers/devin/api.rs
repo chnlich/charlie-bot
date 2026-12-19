@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_services::backend::{BackendTraits, ResumeStyle};
+use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle};
 use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::devin::account_provider::DevinAccountProvider;
 use crate::drivers::devin::factory::DevinFactory;
+use crate::drivers::devin::lifecycle::DevinLifecycle;
 use crate::drivers::devin::logins::{DevinLogins, check_login_labels};
 use crate::drivers::devin::options;
 use crate::drivers::devin::usage_quota::DevinUsageSource;
@@ -41,7 +42,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       option_model: options::option_model,
       schema: options::SCHEMA,
       factory: Arc::new(DevinFactory::new(host)),
-      lifecycle: None,
+      lifecycle: Some(Arc::new(DevinLifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: false,
       account_provider: Some(Arc::new(DevinAccountProvider::new(Arc::clone(&logins)))),
       usage_resolver: None,

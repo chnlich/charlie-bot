@@ -33,7 +33,7 @@ impl BackendFactory for DevinFactory {
     let devin_bin = resolve_binary(&self.host, "devin")?;
     let transport_dir = launch.log_dir.clone();
     Ok(Box::new(CliBackend::new(
-      DevinBackend::from_launch(devin_bin, &model, data_home, launch),
+      DevinBackend::from_launch(devin_bin, &model, data_home, launch)?,
       transport_dir,
     )))
   }

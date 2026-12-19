@@ -1677,14 +1677,11 @@ async fn test_non_claude_task_build_receives_no_claude_account() -> anyhow::Resu
 // Devin rate-limit retries
 // ---------------------------------------------------------------------------
 
-/// The fake `devin` CLI and the export fixture its staged successful response reuses.
+/// The fake `devin` CLI: its print mode and its ACP server both answer from the staged responses.
 const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
-const DEVIN_EXPORT: &str = include_str!("../../../backends/all/tests/fixtures/export.json");
-/// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset.
-const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).: {
-  "cognition.ai/errorKind": "unavailable",
-  "cognition.ai/retryable": true
-}"#;
+/// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
+/// session/prompt error object carries it.
+const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
 
 thread_local! {
   /// The fake Devin host of the next `test.devin` registration. The test sets it just before registering, on the
@@ -1698,25 +1695,26 @@ fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
-/// The fake `devin` binary in `dir`, with its staged-response contract.
-/// The stderr of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
-const DEVIN_TEMPORARY: &str = "Error: Agent error: API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - \
-  UNAVAILABLE - The service is currently unavailable.";
+/// The JSON-RPC error object of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
+const DEVIN_TEMPORARY: &str = r#"{"code":-32000,"message":"API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable."}"#;
 
+/// The fake `devin` binary in `dir`, with its staged-response contract.
 fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
   fs::create_dir_all(dir)?;
   write_executable(&dir.join("devin"), FAKE_DEVIN);
   Ok(())
 }
 
-/// Stages `responses/<call>/` of the fake devin: its stderr, its exit code and, on `succeeded`, its export and answer.
-fn stage_devin_response(dir: &Path, call: usize, stderr: &str, exit_code: i32, succeeded: bool) -> anyhow::Result<()> {
+/// Stages `responses/<call>/` of the fake devin: its ACP error object (`error.json`, when `error` is not empty), its exit
+/// code and, on `succeeded`, its answer.
+fn stage_devin_response(dir: &Path, call: usize, error: &str, exit_code: i32, succeeded: bool) -> anyhow::Result<()> {
   let response = dir.join("responses").join(call.to_string());
   fs::create_dir_all(&response)?;
-  fs::write(response.join("stderr.txt"), stderr)?;
+  if !error.is_empty() {
+    fs::write(response.join("error.json"), error)?;
+  }
   fs::write(response.join("exit_code"), exit_code.to_string())?;
   if succeeded {
-    fs::write(response.join("export.json"), DEVIN_EXPORT)?;
     fs::write(response.join("answer.txt"), "The number is 41.\n")?;
   }
   Ok(())
@@ -1840,7 +1838,13 @@ async fn a_devin_worker_fails_a_request_error_on_its_first_attempt() -> anyhow::
   let root = Root::new()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  stage_devin_response(&fake_bin, 1, "Error: Agent error: API Error: 400 BadRequest: invalid model name", 1, false)?;
+  stage_devin_response(
+    &fake_bin,
+    1,
+    r#"{"code":-32000,"message":"API Error: 400 BadRequest: invalid model name"}"#,
+    1,
+    false,
+  )?;
   stage_devin_response(&fake_bin, 2, "", 0, true)?;
   let setup = devin_setup(&root, &fake_bin)?;
   let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;

@@ -1,0 +1,440 @@
+//! The Devin ACP dialect and translator: how Devin's `session/update` notifications read into CharlieBot events and
+//! usage, and how a run's raw log mixes live protocol lines with a recovered capture's stored events.
+//!
+//! The protocol facts come from the live probe of CLI 3000.17.20 (the task's evidence file):
+//!
+//! - `tool_call` carries no top-level `name`: the tool name is `_meta."cognition.ai/inferenceToolName"`, with `name`,
+//!   `title` and `kind` as fallbacks. Its input is `rawInput` and its id `toolCallId`.
+//! - A tool's output arrives in `content[].content.text` of `in_progress` `tool_call_update`s; the `completed` update
+//!   carries none. The dialect caches the latest text and emits it with the result, so the output is not lost.
+//! - `usage_update` reports each model inference twice — once bare and once with
+//!   `_meta."cognition.ai/subagent_context"` — with identical counts, and the prompt response's `usage` covers only
+//!   the final inference. The dialect counts each distinct signature once across consecutive `usage_update`s, so the
+//!   pair counts one inference while a genuinely different inference, subagent usage included, still counts.
+//!
+//! [`DevinTranslate`] is the run's translator: a line with the JSON-RPC `jsonrpc` member goes through the delivery
+//! state's codec, and any other line is an event a pre-ACP capture materialized into the raw log, which passes through
+//! unchanged so a recovered print-mode turn still delivers its events.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
+use charliebot_core::event_types;
+use charliebot_services::acp_usage::Usage;
+use charliebot_services::backend::Translate;
+use charliebot_services::midturn_delivery::DeliveryState;
+use serde_json::{Value, json};
+
+/// The `_meta` key Devin puts the inference's tool name under.
+const TOOL_NAME_META: &str = "cognition.ai/inferenceToolName";
+
+/// One tool call's state: its name, the best output seen so far, and the announcement and result it already sent.
+#[derive(Default)]
+struct ToolCall {
+  name: String,
+  output: Option<String>,
+  announced: bool,
+  result_sent: bool,
+}
+
+/// The Devin reading of `session/update`: tool calls with cached in-progress output, and per-inference usage.
+pub struct DevinDialect {
+  tools: HashMap<String, ToolCall>,
+  /// The signature of the latest `usage_update` counted or skipped: the second row of a pair repeats it.
+  last_usage: Option<[i64; 4]>,
+}
+
+impl DevinDialect {
+  pub fn new() -> Self {
+    Self { tools: HashMap::new(), last_usage: None }
+  }
+}
+
+impl AcpDialect for DevinDialect {
+  fn update(&mut self, update: &Value) -> Option<DialectOutput> {
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+      Some("tool_call") => Some(self.tool_call(update)),
+      Some("tool_call_update") => Some(self.tool_update(update)),
+      Some("usage_update") => Some(self.usage_update(update)),
+      _ => None,
+    }
+  }
+
+  /// The prompt response's `usage` covers only the final inference; `usage_update` already counted every inference.
+  fn counts_response_usage(&self) -> bool {
+    false
+  }
+}
+
+impl DevinDialect {
+  /// The `tool_call` notification: the call's announcement, once per `toolCallId`.
+  fn tool_call(&mut self, update: &Value) -> DialectOutput {
+    let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(str::to_string) else {
+      return DialectOutput::default();
+    };
+    if self.tools.get(&id).is_some_and(|call| call.announced) {
+      return DialectOutput::default();
+    }
+    let name = tool_name(update);
+    let input =
+      update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
+    let call = self.tools.entry(id.clone()).or_default();
+    if !name.is_empty() {
+      call.name = name.clone();
+    }
+    call.announced = true;
+    DialectOutput {
+      events: vec![json!({
+        "type": event_types::TOOL_USE,
+        "id": id,
+        "name": name,
+        "input": input,
+      })],
+      usage: Usage::default(),
+    }
+  }
+
+  /// The `tool_call_update` notification: caches the best output, and emits the result once on `completed`/`failed`.
+  fn tool_update(&mut self, update: &Value) -> DialectOutput {
+    let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(str::to_string) else {
+      return DialectOutput::default();
+    };
+    let call = self.tools.entry(id.clone()).or_default();
+    if call.name.is_empty() {
+      call.name = tool_name(update);
+    }
+    if let Some(text) = output_text(update).filter(|text| !text.is_empty()) {
+      call.output = Some(text);
+    }
+    let status = update.get("status").and_then(Value::as_str).unwrap_or_default();
+    if !matches!(status, "completed" | "failed") || call.result_sent {
+      return DialectOutput::default();
+    }
+    call.result_sent = true;
+    let output = call.output.clone().or_else(|| raw_output(update)).unwrap_or_default();
+    DialectOutput {
+      events: vec![json!({
+        "type": event_types::TOOL_RESULT,
+        (event_types::TOOL_USE_ID): id,
+        (event_types::TOOL_NAME): call.name.clone(),
+        "content": output,
+        (event_types::IS_ERROR): status == "failed",
+      })],
+      usage: Usage::default(),
+    }
+  }
+
+  /// The `usage_update` notification: one inference's counts, deduplicated against the previous `usage_update`.
+  fn usage_update(&mut self, update: &Value) -> DialectOutput {
+    let meta = update.get("_meta");
+    let count = |key: &str| {
+      meta
+        .and_then(|meta| meta.get(format!("cognition.ai/{key}")))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+    };
+    let usage = Usage {
+      input: count("inputTokens"),
+      output: count("outputTokens"),
+      cache_read: count("cachedReadTokens"),
+      cache_creation: count("cachedWriteTokens"),
+    };
+    if usage.input == 0 && usage.output == 0 && usage.cache_read == 0 && usage.cache_creation == 0 {
+      return DialectOutput::default();
+    }
+    let signature = [usage.input, usage.output, usage.cache_read, usage.cache_creation];
+    if self.last_usage == Some(signature) {
+      return DialectOutput::default();
+    }
+    self.last_usage = Some(signature);
+    DialectOutput { events: Vec::new(), usage }
+  }
+}
+
+/// The tool name of one notification: Devin's inference name, then the standard fields, then the ACP kind.
+fn tool_name(update: &Value) -> String {
+  update
+    .get("_meta")
+    .and_then(|meta| meta.get(TOOL_NAME_META))
+    .and_then(Value::as_str)
+    .or_else(|| update.get("name").and_then(Value::as_str))
+    .or_else(|| update.get("title").and_then(Value::as_str))
+    .or_else(|| update.get("kind").and_then(Value::as_str))
+    .unwrap_or_default()
+    .to_string()
+}
+
+/// The text output of one update's `content` blocks: each `content` item's `text`, joined.
+fn output_text(update: &Value) -> Option<String> {
+  let text = update
+    .get("content")?
+    .as_array()?
+    .iter()
+    .filter_map(|item| {
+      let content = item.get("content")?;
+      (content.get("type").and_then(Value::as_str) == Some("text"))
+        .then(|| content.get("text").and_then(Value::as_str))
+        .flatten()
+    })
+    .collect::<Vec<_>>()
+    .join("");
+  (!text.is_empty()).then_some(text)
+}
+
+/// The `rawOutput.output` string of one update, when it carries one.
+fn raw_output(update: &Value) -> Option<String> {
+  update
+    .pointer("/rawOutput/output")
+    .and_then(Value::as_str)
+    .filter(|text| !text.is_empty())
+    .map(str::to_string)
+}
+
+/// The translator of one Devin run: protocol lines through the delivery codec, materialized capture events through.
+pub struct DevinTranslate {
+  state: Arc<DeliveryState>,
+}
+
+impl DevinTranslate {
+  pub fn new(state: Arc<DeliveryState>) -> Self {
+    Self { state }
+  }
+}
+
+impl Translate for DevinTranslate {
+  fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
+    if raw.get("jsonrpc").is_none() {
+      return Ok(vec![raw]);
+    }
+    self.state.observe(&raw)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
+  use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
+  use charliebot_services::midturn_delivery::MidturnCodec;
+  use serde_json::json;
+  use std::sync::{Arc, Mutex};
+
+  use super::*;
+
+  /// One `session/update` notification carrying `fields` merged into its `update` object.
+  fn update(kind: &str, fields: Value) -> Value {
+    let mut update = json!({"sessionUpdate": kind});
+    update.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    json!({"jsonrpc": "2.0", "method": "session/update",
+      "params": {"sessionId": "session-1", "update": update}})
+  }
+
+  fn dialect() -> DevinDialect {
+    DevinDialect::new()
+  }
+
+  /// One `usage_update` notification's `_meta` counts, bare or with the subagent context the probe pairs it with.
+  fn usage_row(input: i64, output: i64, cache_read: i64, subagent: bool) -> Value {
+    let mut meta = json!({
+      "cognition.ai/inputTokens": input,
+      "cognition.ai/outputTokens": output,
+      "cognition.ai/cachedReadTokens": cache_read,
+      "cognition.ai/cachedWriteTokens": 0,
+    });
+    if subagent {
+      meta["cognition.ai/subagent_context"] = json!({"parentAgentId": "root"});
+    }
+    update("usage_update", json!({"used": input + output, "size": 262144, "_meta": meta}))
+  }
+
+  #[test]
+  fn a_tool_call_reads_its_name_from_meta_and_input_from_raw_input() {
+    let mut dialect = dialect();
+    let notification = update(
+      "tool_call",
+      json!({
+        "toolCallId": "call-1",
+        "title": "Ran charliebot",
+        "kind": "execute",
+        "rawInput": {"command": "ls", "timeout": 1000},
+        "_meta": {"cognition.ai/inferenceToolName": "exec"},
+      }),
+    );
+    let output = dialect.update(&notification["params"]["update"]).unwrap();
+    assert_eq!(
+      output.events,
+      vec![json!({
+        "type": "tool_use",
+        "id": "call-1",
+        "name": "exec",
+        "input": {"command": "ls", "timeout": 1000},
+      })]
+    );
+  }
+
+  #[test]
+  fn a_tool_result_carries_the_output_an_in_progress_update_reported() {
+    let mut dialect = dialect();
+    dialect
+      .update(
+        &update(
+          "tool_call",
+          json!({
+            "toolCallId": "call-1",
+            "rawInput": {"command": "printf hi"},
+            "_meta": {"cognition.ai/inferenceToolName": "exec"},
+          }),
+        )["params"]["update"],
+      )
+      .unwrap();
+    // The in-progress update carries the output; the completed one carries none.
+    dialect
+      .update(
+        &update(
+          "tool_call_update",
+          json!({
+            "toolCallId": "call-1",
+            "status": "in_progress",
+            "content": [{"type": "content", "content": {"type": "text", "text": "hi"}}],
+          }),
+        )["params"]["update"],
+      )
+      .unwrap();
+    let completed = dialect
+      .update(
+        &update(
+          "tool_call_update",
+          json!({
+            "toolCallId": "call-1",
+            "status": "completed",
+          }),
+        )["params"]["update"],
+      )
+      .unwrap();
+    assert_eq!(
+      completed.events,
+      vec![json!({
+        "type": "tool_result",
+        "tool_use_id": "call-1",
+        "tool_name": "exec",
+        "content": "hi",
+        "is_error": false,
+      })]
+    );
+    // A repeated completion emits nothing.
+    assert!(
+      dialect
+        .update(
+          &update(
+            "tool_call_update",
+            json!({
+              "toolCallId": "call-1",
+              "status": "completed",
+            })
+          )["params"]["update"]
+        )
+        .unwrap()
+        .events
+        .is_empty()
+    );
+  }
+
+  #[test]
+  fn a_failed_tool_call_marks_its_result_an_error() {
+    let mut dialect = dialect();
+    dialect
+      .update(
+        &update(
+          "tool_call",
+          json!({
+            "toolCallId": "call-9",
+            "_meta": {"cognition.ai/inferenceToolName": "write"},
+          }),
+        )["params"]["update"],
+      )
+      .unwrap();
+    let failed = dialect
+      .update(
+        &update(
+          "tool_call_update",
+          json!({
+            "toolCallId": "call-9",
+            "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "denied"}}],
+          }),
+        )["params"]["update"],
+      )
+      .unwrap();
+    assert_eq!(failed.events[0]["is_error"], json!(true));
+    assert_eq!(failed.events[0]["content"], "denied");
+  }
+
+  /// The probe's two inferences, each reported bare and with `subagent_context`: the golden counts of a tool turn.
+  #[test]
+  fn paired_usage_updates_count_each_inference_once() {
+    let mut dialect = dialect();
+    let mut total = Usage::default();
+    for notification in [
+      usage_row(14788, 191, 10624, false),
+      usage_row(14788, 191, 10624, true),
+      usage_row(15009, 16, 10752, false),
+      usage_row(15009, 16, 10752, true),
+    ] {
+      total.add(&dialect.update(&notification["params"]["update"]).unwrap().usage);
+    }
+    assert_eq!(total.input, 29797);
+    assert_eq!(total.output, 207);
+    assert_eq!(total.cache_read, 21376);
+    assert_eq!(total.cache_creation, 0);
+  }
+
+  #[test]
+  fn a_later_inference_with_different_counts_still_counts() {
+    let mut dialect = dialect();
+    let mut total = Usage::default();
+    for notification in [
+      usage_row(10, 1, 0, false),
+      usage_row(10, 1, 0, true),
+      usage_row(20, 2, 0, false),
+      usage_row(20, 2, 0, true),
+    ] {
+      total.add(&dialect.update(&notification["params"]["update"]).unwrap().usage);
+    }
+    assert_eq!(total.input, 30);
+    assert_eq!(total.output, 3);
+  }
+
+  #[test]
+  fn the_response_usage_does_not_count_besides_the_updates() {
+    assert!(!DevinDialect::new().counts_response_usage());
+  }
+
+  /// The codec with the Devin dialect sums the probe's usage exactly once and keeps the dialect's events.
+  #[test]
+  fn the_codec_counts_the_probes_usage_once_and_ignores_the_response_usage() {
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+    codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "session-1"}}))
+      .unwrap();
+    codec.encode_prompt("run the probe").unwrap();
+    for notification in [
+      usage_row(14788, 191, 10624, false),
+      usage_row(14788, 191, 10624, true),
+      usage_row(15009, 16, 10752, false),
+      usage_row(15009, 16, 10752, true),
+    ] {
+      codec.observe(&notification).unwrap();
+    }
+    let ended = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": FIRST_PROMPT_ID, "result": {
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 15009, "outputTokens": 16, "cachedReadTokens": 10752},
+      }}))
+      .unwrap();
+    let result = ended.events.iter().find(|event| event["type"] == "result").unwrap();
+    assert_eq!(result["usage"][event_types::USAGE_INPUT_TOKENS], 29797);
+    assert_eq!(result["usage"][event_types::USAGE_OUTPUT_TOKENS], 207);
+    assert_eq!(result["usage"][event_types::USAGE_CACHE_READ_INPUT_TOKENS], 21376);
+  }
+}

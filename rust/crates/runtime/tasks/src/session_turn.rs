@@ -6,7 +6,8 @@
 //! it. [`turn_text`] renders the same turn as one line per event with its time, applying the shared cut and bound.
 
 use charliebot_core::event_types::{
-  MASTER_DONE, TASK_CLOSE_REQUESTED, USER, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
+  MASTER_DONE, TASK_CLOSE_REQUESTED, TOOL_RESULT, TOOL_USE, USER, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED,
+  WEB_STATUS_CONFIRMED,
 };
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_services::FeatureContext;
@@ -196,6 +197,16 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
           }
         }
       }
+      // The flat events a streaming backend emits: the ACP dialect's `tool_use`/`tool_result` rows and the older
+      // builders' `make_tool_use_event`/`make_tool_result_event` share the wrapped shapes' rendering.
+      TOOL_USE => {
+        let name = event["name"].as_str().unwrap_or_default();
+        let input = text_repr::json_dumps(&event["input"], &PYTHON_JSON);
+        entries.push(Entry::cut_tool(format!("{at}tool call {name}: "), input));
+      }
+      TOOL_RESULT => {
+        entries.push(Entry::cut_tool(format!("{at}tool result: "), text_of(&event["content"])));
+      }
       WEB_REPLY => entries.push(Entry::new(
         Kind::Core,
         format!("{at}web reply: "),
@@ -352,6 +363,38 @@ mod tests {
   }
 
   #[test]
+  fn flat_tool_events_render_like_their_wrapped_shapes() {
+    let events = turn(vec![
+      user("go"),
+      json!({"type": "tool_use", "id": "call-1", "name": "exec", "input": {"command": "ls"}}),
+      json!({"type": "tool_result", "tool_use_id": "call-1", "tool_name": "exec", "content": "a\nb",
+        "is_error": false}),
+    ]);
+
+    let text = turn_text(&events);
+    assert!(text.contains("[2026-01-01T00:00:01] tool call exec: {\"command\": \"ls\"}"), "{text}");
+    assert!(text.contains("[2026-01-01T00:00:02] tool result: a\nb"), "{text}");
+  }
+
+  #[test]
+  fn a_long_flat_tool_result_is_cut_to_its_head_and_tail_with_the_size_marked() {
+    let body = "a".repeat(1_500);
+    let events = turn(vec![
+      user("go"),
+      json!({"type": "tool_result", "tool_use_id": "call-1", "tool_name": "exec", "content": body,
+        "is_error": false}),
+    ]);
+
+    let removed = 1_500 - TURN_TEXT_HEAD - TURN_TEXT_TAIL;
+    let expected = format!(
+      "[2026-01-01T00:00:01] tool result: {}[... {removed} chars cut ...]{}",
+      "a".repeat(TURN_TEXT_HEAD),
+      "a".repeat(TURN_TEXT_TAIL),
+    );
+    assert!(turn_text(&events).contains(&expected), "{}", turn_text(&events));
+  }
+
+  #[test]
   fn a_long_tool_body_is_cut_to_its_head_and_tail_with_the_size_marked() {
     let body = "a".repeat(1_500);
     let event = json!({"type": "assistant", "id": "a1", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": [
@@ -378,6 +421,18 @@ mod tests {
     let text = turn_text(&events);
     assert!(text.starts_with("[5 oldest tool events cut, 4500 content chars]"), "{text}");
     assert!(text.contains("user: go"), "the input stays");
+  }
+
+  #[test]
+  fn the_bound_drops_the_oldest_flat_tool_rows_first() {
+    let mut events = vec![user("go")];
+    for index in 0..40 {
+      events.push(json!({"type": "tool_result", "tool_use_id": format!("call-{index}"),
+        "tool_name": "exec", "content": "x".repeat(900), "is_error": false}));
+    }
+    let text = turn_text(&turn(events));
+    assert!(text.starts_with("[5 oldest tool events cut, 4500 content chars]"), "{text}");
+    assert!(text.contains("user: go"), "the input stays: {text}");
   }
 
   #[test]

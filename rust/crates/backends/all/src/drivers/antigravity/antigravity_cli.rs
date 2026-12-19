@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
-use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionStart};
+use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionSetup, SessionStart};
 use charliebot_agents::cli_base::{
   SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys,
 };
@@ -132,7 +132,11 @@ impl CliDriver for AntigravityBackend {
       Some(id) => SessionStart::Load(id.clone()),
       None => SessionStart::New,
     };
-    let spec = HandshakeSpec { start, cwd: cwd.to_path_buf(), model: self.model.clone() };
+    let spec = HandshakeSpec {
+      start,
+      cwd: cwd.to_path_buf(),
+      setup: SessionSetup::SetModel { model: self.model.clone() },
+    };
     let session = Arc::clone(&self.session);
     let state = Arc::clone(&self.midturn);
     let prompt = prompt.to_string();

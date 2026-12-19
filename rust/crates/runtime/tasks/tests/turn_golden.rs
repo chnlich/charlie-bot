@@ -66,16 +66,14 @@ const CASE_COUNT: usize = 12;
 /// when the state never arrives, and a wait that reaches it names the state it awaited.
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/turn_golden.json");
+/// The fake `devin` CLI: its print mode and its ACP server both answer from the staged responses.
 const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
-const DEVIN_EXPORT: &str = include_str!("../../../backends/all/tests/fixtures/export.json");
-const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).: {
-  "cognition.ai/errorKind": "unavailable",
-  "cognition.ai/retryable": true
-}"#;
+/// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
+/// session/prompt error object carries it.
+const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
 
-/// The stderr of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
-const DEVIN_TEMPORARY: &str = "Error: Agent error: API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - \
-  UNAVAILABLE - The service is currently unavailable.";
+/// The JSON-RPC error object of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
+const DEVIN_TEMPORARY: &str = r#"{"code":-32000,"message":"API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable."}"#;
 
 mod process_guard;
 use process_guard::ProcessGroupGuard;
@@ -380,19 +378,22 @@ fn stage_fake_devin(bin_dir: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
+/// Stages `responses/<call>/` of the fake devin: its ACP error object (`error.json`, when `error` is not empty), its exit
+/// code and, on `succeeded`, its answer.
 fn stage_devin_response(
   bin_dir: &Path,
   call: usize,
-  stderr: &str,
+  error: &str,
   exit_code: i32,
-  include_export: bool,
+  succeeded: bool,
 ) -> anyhow::Result<()> {
   let response = bin_dir.join("responses").join(call.to_string());
   std::fs::create_dir_all(&response)?;
-  std::fs::write(response.join("stderr.txt"), stderr)?;
+  if !error.is_empty() {
+    std::fs::write(response.join("error.json"), error)?;
+  }
   std::fs::write(response.join("exit_code"), exit_code.to_string())?;
-  if include_export {
-    std::fs::write(response.join("export.json"), DEVIN_EXPORT)?;
+  if succeeded {
     std::fs::write(response.join("answer.txt"), "The number is 41.\n")?;
   }
   Ok(())
@@ -1531,8 +1532,11 @@ async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session(
   assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
   assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
   for call in [1, 2] {
-    let argv = std::fs::read_to_string(fake_bin.join(format!("call-{call}-argv.txt")))?;
-    assert!(argv.lines().any(|argument| argument == format!("--resume={native_session_id}")));
+    let requests = std::fs::read_to_string(fake_bin.join(format!("call-{call}-requests.txt")))?;
+    assert!(
+      requests.lines().any(|line| line.contains(r#""method":"session/load""#) && line.contains(native_session_id)),
+      "call {call} resumes the stored native session"
+    );
   }
   Ok(())
 }

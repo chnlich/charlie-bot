@@ -31,11 +31,29 @@ use serde_json::{Value, json};
 pub const INITIALIZE_ID: u64 = 1;
 /// The request id of `session/load` or `session/new`.
 pub const SESSION_ID: u64 = 2;
-/// The request id of `session/set_model`, written only when the session selects a model.
-pub const MODEL_ID: u64 = 3;
+/// The request id of the session's setup request (`session/set_model` or an agent-specific option), written when the
+/// handshake selects it.
+pub const SESSION_SETUP_ID: u64 = 3;
 
 /// The session the prompts go to. The handshake fills it before the first prompt is written.
 pub type SharedSession = Arc<Mutex<Option<String>>>;
+
+/// The events and usage delta of one `session/update` that a dialect reads itself.
+#[derive(Default)]
+pub struct DialectOutput {
+  pub events: Vec<Value>,
+  pub usage: Usage,
+}
+
+/// An agent's own reading of its `session/update` kinds and prompt-response usage. `None` from `update` keeps the
+/// codec's standard reading of that update. `counts_response_usage` decides whether a prompt response's `usage`
+/// counts; the default counts it.
+pub trait AcpDialect: Send {
+  fn update(&mut self, update: &Value) -> Option<DialectOutput>;
+  fn counts_response_usage(&self) -> bool {
+    true
+  }
+}
 
 /// The codec of one ACP session: the requests it wrote and the turn state their answers have moved.
 pub struct AcpCodec {
@@ -58,11 +76,17 @@ pub struct AcpCodec {
   initial_succeeded: Option<bool>,
   usage: Usage,
   ended: bool,
+  dialect: Option<Box<dyn AcpDialect>>,
 }
 
 impl AcpCodec {
   /// A codec for the session the handshake fills into `session`.
   pub fn new(session: SharedSession) -> Self {
+    Self { dialect: None, ..Self::with_dialect(session, None) }
+  }
+
+  /// A codec for the session the handshake fills into `session`, reading `session/update` kinds through `dialect`.
+  pub fn with_dialect(session: SharedSession, dialect: Option<Box<dyn AcpDialect>>) -> Self {
     Self {
       session,
       next_id: FIRST_PROMPT_ID,
@@ -75,6 +99,7 @@ impl AcpCodec {
       initial_succeeded: None,
       usage: Usage::default(),
       ended: false,
+      dialect,
     }
   }
 
@@ -120,18 +145,22 @@ impl AcpCodec {
     let error = raw.get("error");
     if id == SESSION_ID {
       self.replay_open = false;
-      let session_id = raw.pointer("/result/sessionId").and_then(Value::as_str);
+      // A `session/load` answer need not repeat the id: the session the handshake or a resume holds is the loaded one.
+      let session_id = raw
+        .pointer("/result/sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| self.session.lock().expect("ACP session mutex is not poisoned").clone());
       if error.is_none() {
         self.session_models_loaded = raw.get("result").is_some_and(session_loaded_models);
       }
       if error.is_none()
-        && let Some(session_id) = session_id
+        && let Some(session_id) = &session_id
       {
-        *self.session.lock().expect("ACP session mutex is not poisoned") =
-          Some(session_id.to_string());
+        *self.session.lock().expect("ACP session mutex is not poisoned") = Some(session_id.clone());
       }
       if emit {
-        match (error, session_id) {
+        match (error, session_id.as_deref()) {
           (None, Some(session_id)) => {
             events.push(json!({"type": event_types::SESSION_ATTACHED, "session_id": session_id}));
           }
@@ -146,7 +175,8 @@ impl AcpCodec {
     if id < FIRST_PROMPT_ID {
       if let (true, Some(error)) = (emit, error) {
         let event =
-          if id == MODEL_ID && !self.session_models_loaded && is_unknown_model_error(error) {
+          if id == SESSION_SETUP_ID && !self.session_models_loaded && is_unknown_model_error(error)
+          {
             make_error_event(&model_catalog_unavailable_message(error))
           } else {
             error_event(error)
@@ -174,7 +204,9 @@ impl AcpCodec {
           let keys = std::mem::take(&mut self.undelivered).iter().map(u64::to_string).collect();
           signals.push(MidturnSignal::Delivered(keys));
         }
-        self.usage.add_response(raw);
+        if self.dialect.as_ref().is_none_or(|dialect| dialect.counts_response_usage()) {
+          self.usage.add_response(raw);
+        }
         self.final_prompt = Some(self.final_prompt.map_or(id, |last| last.max(id)));
         if id == FIRST_PROMPT_ID {
           self.initial_succeeded = Some(true);
@@ -192,11 +224,18 @@ impl AcpCodec {
     Observed { events, signals }
   }
 
-  /// The events of one `session/update` notification, and the agent text it carries.
+  /// The events of one `session/update` notification, and the agent text it carries. A dialect that claims the
+  /// update kind reads it itself and its usage delta joins the turn's.
   fn update(&mut self, raw: &Value) -> Vec<Value> {
     let Some(update) = raw.pointer("/params/update") else {
       return Vec::new();
     };
+    if let Some(dialect) = self.dialect.as_mut()
+      && let Some(output) = dialect.update(update)
+    {
+      self.usage.add(&output.usage);
+      return output.events;
+    }
     match update.get("sessionUpdate").and_then(Value::as_str) {
       Some("agent_message_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
@@ -352,10 +391,16 @@ impl MidturnCodec for AcpCodec {
   }
 }
 
-/// The error event of one JSON-RPC error object.
+/// The error event of one JSON-RPC error object. Its `data`, when present, joins the message, so a classifier that
+/// reads the event's message — a backend's `retry_after`, say — still sees the structured fields the agent reported.
 fn error_event(error: &Value) -> Value {
-  let message =
-    error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string);
+  let Some(message) = error.get("message").and_then(Value::as_str) else {
+    return make_error_event(&error.to_string());
+  };
+  let message = match error.get("data").filter(|data| !data.is_null()) {
+    Some(data) => format!("{message}: {data}"),
+    None => message.to_string(),
+  };
   make_error_event(&message)
 }
 
@@ -506,10 +551,33 @@ mod tests {
   }
 
   #[test]
+  fn an_error_response_keeps_its_data_in_the_event_message() {
+    let mut codec = codec();
+    codec.encode_prompt("Run the steps").unwrap();
+    let observed = codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 4, "error": {
+        "code": -32000, "message": "nope", "data": {"detail": "because"}}}))
+      .unwrap();
+    assert_eq!(observed.events[0]["message"], "nope: {\"detail\":\"because\"}");
+  }
+
+  #[test]
+  fn a_load_answer_without_a_session_id_attaches_the_held_session() {
+    let session: SharedSession = Arc::new(Mutex::new(Some("held-session".to_string())));
+    let mut codec = AcpCodec::new(session);
+    let observed =
+      codec.observe(&json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"modes": {}}})).unwrap();
+    assert_eq!(
+      observed.events,
+      vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": "held-session"})]
+    );
+  }
+
+  #[test]
   fn an_unknown_model_after_an_empty_catalog_becomes_temporary_unavailable() {
     let mut codec = catalog_codec(None);
     let observed = codec
-      .observe(&json!({"jsonrpc": "2.0", "id": MODEL_ID, "error": {
+      .observe(&json!({"jsonrpc": "2.0", "id": SESSION_SETUP_ID, "error": {
         "code": -32602, "message": "Unknown model ID: gemini-3.8-flash-low"
       }}))
       .unwrap();
@@ -523,7 +591,7 @@ mod tests {
   fn an_unknown_model_with_a_loaded_catalog_keeps_its_original_error() {
     let mut codec = catalog_codec(Some(json!([{"modelId": "gemini-3.8-flash-low"}])));
     let observed = codec
-      .observe(&json!({"jsonrpc": "2.0", "id": MODEL_ID, "error": {
+      .observe(&json!({"jsonrpc": "2.0", "id": SESSION_SETUP_ID, "error": {
         "code": -32602, "message": "Unknown model ID: gemini-3.8-flash-low"
       }}))
       .unwrap();
@@ -536,7 +604,8 @@ mod tests {
   #[test]
   fn a_missing_catalog_does_not_change_a_successful_model_selection() {
     let mut codec = catalog_codec(None);
-    let observed = codec.observe(&json!({"jsonrpc": "2.0", "id": MODEL_ID, "result": {}})).unwrap();
+    let observed =
+      codec.observe(&json!({"jsonrpc": "2.0", "id": SESSION_SETUP_ID, "result": {}})).unwrap();
     assert!(observed.events.is_empty());
   }
 

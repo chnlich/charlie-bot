@@ -78,7 +78,8 @@ pub(crate) fn route_resume_session(
 }
 
 /// The silence rule of a resumed turn, judged on the transport of its backend. A FinalStdout run without a recorded
-/// native id resolves the session created since the run's start.
+/// native id resolves the session created since the run's start. A run directory that holds a pre-upgrade capture
+/// (`final_stdout.context.json`) keeps the FinalStdout rule even though the rebuilt backend reports its new transport.
 pub(crate) fn resumed_turn_watch(
   registry: &RuntimeHooks,
   option: &BackendOption,
@@ -89,7 +90,11 @@ pub(crate) fn resumed_turn_watch(
   started_at: SystemTime,
 ) -> anyhow::Result<Option<Arc<SilenceWatch>>> {
   let backend = registry.build_backend(option, cfg, LaunchArgs::default())?;
-  let transport = backend.transport();
+  let transport = if charliebot_agents::transport::final_stdout::is_capture(run_dir) {
+    charliebot_services::backend::TransportKind::FinalStdout
+  } else {
+    backend.transport()
+  };
   let store = backend.session_store()?;
   let model = backend.session_store_model().map(str::to_string);
   charliebot_agents::transport::silence::reattached_turn_watch(

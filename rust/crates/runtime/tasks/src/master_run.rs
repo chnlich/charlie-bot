@@ -523,7 +523,8 @@ struct TurnProcess<'a> {
   was_built: bool,
   automatic_retries: usize,
   temporary_retries: usize,
-  /// The reset a retryable backend error stated, read off the turn's last retry candidate.
+  /// The reset a retryable backend error stated. A later failure event that states none keeps it: an ACP turn ends with
+  /// an empty error result after its error event.
   quota_resets_at: Option<OffsetDateTime>,
   failure_account_label: Option<String>,
 }
@@ -546,7 +547,9 @@ impl TurnProcess<'_> {
       Some(message) => runner.retry_after(message).await,
       None => None,
     };
-    self.quota_resets_at = retry_after.map(|retry| retry.resets_at);
+    if let Some(retry) = retry_after {
+      self.quota_resets_at = Some(retry.resets_at);
+    }
     let retry_after =
       retry_after.filter(|retry| backend_retry::waits(self.automatic_retries, retry.after)).map(|retry| retry.after);
     let forward =

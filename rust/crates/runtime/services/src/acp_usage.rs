@@ -23,6 +23,14 @@ pub struct Usage {
 }
 
 impl Usage {
+  /// Adds another count, such as one notification's delta.
+  pub fn add(&mut self, other: &Usage) {
+    self.input += other.input;
+    self.output += other.output;
+    self.cache_read += other.cache_read;
+    self.cache_creation += other.cache_creation;
+  }
+
   /// Adds one successful prompt response's usage and returns whether it had usage.
   pub fn add_response(&mut self, raw: &Value) -> bool {
     if response_id(raw).is_none() || raw.get("error").is_some() {

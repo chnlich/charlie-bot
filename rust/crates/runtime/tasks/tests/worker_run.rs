@@ -5569,18 +5569,26 @@ async fn cold_read_every_backend_failed_reports_and_the_child_is_archived() -> a
 // Devin rate-limit retries
 // ---------------------------------------------------------------------------
 
-/// The fake `devin` CLI and the export fixture its staged successful response reuses.
+/// The fake `devin` CLI: its print mode and its ACP server both answer from the staged responses.
 const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
-const DEVIN_EXPORT: &str = include_str!("../../../backends/all/tests/fixtures/export.json");
-/// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset.
-const DEVIN_INCIDENT: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).: {
-  "cognition.ai/errorKind": "unavailable",
-  "cognition.ai/retryable": true
-}"#;
-const DEVIN_DAILY_RESET: &str = r#"Error: Agent error: Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 15 hours 42 minutes (at Nov 8 00:01 UTC).: {
-  "cognition.ai/errorKind": "unavailable",
-  "cognition.ai/retryable": true
-}"#;
+/// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
+/// session/prompt error object carries it.
+const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds (at 01:19 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+/// The rejection of a daily quota reset 15 hours and 42 minutes after `now`, stated to the minute as devin states it, and
+/// the reset the run must record. The reset is built from the clock: the parser reads the year nearest the rejection's
+/// own clock, so a fixed date would read as elapsed once it has passed.
+fn daily_reset_error(now: OffsetDateTime) -> anyhow::Result<(String, OffsetDateTime)> {
+  const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  let reset = (now + TimeDuration::hours(15) + TimeDuration::minutes(42)).replace_second(0)?.replace_nanosecond(0)?;
+  let month = MONTHS[usize::from(u8::from(reset.month())) - 1];
+  let error = format!(
+    r#"{{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 15 hours 42 minutes (at {month} {} {:02}:{:02} UTC).","data":{{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}}}"#,
+    reset.day(),
+    reset.hour(),
+    reset.minute(),
+  );
+  Ok((error, reset))
+}
 
 thread_local! {
   /// The fake Devin host of the next `test.devin` registration. The test sets it just before registering, on the
@@ -5601,14 +5609,16 @@ fn stage_fake_devin(dir: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
-/// Stages `responses/<call>/` of the fake devin: its stderr, its exit code and, on `succeeded`, its export and answer.
-fn stage_devin_response(dir: &Path, call: usize, stderr: &str, exit_code: i32, succeeded: bool) -> anyhow::Result<()> {
+/// Stages `responses/<call>/` of the fake devin: its ACP error object (`error.json`, when `error` is not empty), its exit
+/// code and, on `succeeded`, its answer.
+fn stage_devin_response(dir: &Path, call: usize, error: &str, exit_code: i32, succeeded: bool) -> anyhow::Result<()> {
   let response = dir.join("responses").join(call.to_string());
   std::fs::create_dir_all(&response)?;
-  std::fs::write(response.join("stderr.txt"), stderr)?;
+  if !error.is_empty() {
+    std::fs::write(response.join("error.json"), error)?;
+  }
   std::fs::write(response.join("exit_code"), exit_code.to_string())?;
   if succeeded {
-    std::fs::write(response.join("export.json"), DEVIN_EXPORT)?;
     std::fs::write(response.join("answer.txt"), "The number is 41.\n")?;
   }
   Ok(())
@@ -5651,19 +5661,20 @@ struct DevinErrorRun {
   _root: tempfile::TempDir,
 }
 
-/// One staged devin call: the stderr it prints, its exit code and, on `succeeded`, its export and answer.
+/// One staged devin call: the ACP error it answers its prompt with (empty for none), its exit code and, on `succeeded`,
+/// its answer.
 #[derive(Clone, Copy)]
 struct StagedDevinCall<'a> {
-  stderr: &'a str,
+  error: &'a str,
   exit_code: i32,
   succeeded: bool,
 }
 
-/// A staged call that prints the recorded rate-limit incident and exits 1.
+/// A staged call that answers with the recorded rate-limit incident and exits 1.
 const DEVIN_RATE_LIMIT: StagedDevinCall<'static> =
-  StagedDevinCall { stderr: DEVIN_INCIDENT, exit_code: 1, succeeded: false };
-/// A staged call that ends in the export and the answer.
-const DEVIN_SUCCESS: StagedDevinCall<'static> = StagedDevinCall { stderr: "", exit_code: 0, succeeded: true };
+  StagedDevinCall { error: DEVIN_INCIDENT, exit_code: 1, succeeded: false };
+/// A staged call that ends in the answer.
+const DEVIN_SUCCESS: StagedDevinCall<'static> = StagedDevinCall { error: "", exit_code: 0, succeeded: true };
 
 /// Launch the devin-first pool's implement worker: `calls` stage the devin's responses in call order, and `scripts`
 /// feed the scripted backends that take over after the devin run, in build order.
@@ -5677,7 +5688,7 @@ async fn launch_devin_error_worker(
   stage_fake_devin(&fake_bin)?;
   let numbered_calls = calls.iter().enumerate();
   for (index, call) in numbered_calls {
-    stage_devin_response(&fake_bin, index + 1, call.stderr, call.exit_code, call.succeeded)?;
+    stage_devin_response(&fake_bin, index + 1, call.error, call.exit_code, call.succeeded)?;
   }
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST.with(|cell| {
@@ -5756,6 +5767,9 @@ async fn launch_devin_error_worker(
   }
   let admitted =
     stack.dispatch.admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({})).await?;
+  // The mid-turn registry is process-wide and keyed by run id, and the tests of this binary share their stable ids,
+  // so each launch names its first run with a fresh id.
+  let run_id = format!("run-initial-{}", uuid::Uuid::new_v4());
   let record = RunRecord {
     backend: Some(first_backend),
     model: Some("fake-model".to_string()),
@@ -5764,13 +5778,13 @@ async fn launch_devin_error_worker(
     branch_name: Some(branch.to_string()),
     worktree_path: Some(worktree.display().to_string()),
     input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
-    ..synthetic_run(&worker.id, "run-initial", RunKind::Work)
+    ..synthetic_run(&worker.id, &run_id, RunKind::Work)
   };
   register_run(&stack, record, "implement the requested change").await?;
-  stack.adapter.launch(&worker.id, "run-initial")?;
-  let outcome = stack.wait_terminal(&worker.id, "run-initial").await?;
+  stack.adapter.launch(&worker.id, &run_id)?;
+  let outcome = stack.wait_terminal(&worker.id, &run_id).await?;
   let first =
-    stack.run_records(&worker.id)?.into_iter().find(|run| run.id == "run-initial").expect("the first run is recorded");
+    stack.run_records(&worker.id)?.into_iter().find(|run| run.id == run_id).expect("the first run is recorded");
   Ok(DevinErrorRun { stack, manager_id: manager.id, worker_id: worker.id, fake_bin, first, outcome, _root: root })
 }
 
@@ -5841,18 +5855,16 @@ async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fail
 #[ignore = "integration"]
 async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap() -> anyhow::Result<()> {
   let scripts = vec![result_script("settled"), result_script("manager noted")];
-  let run = launch_devin_error_worker(
-    true,
-    scripts,
-    &[StagedDevinCall { stderr: DEVIN_DAILY_RESET, exit_code: 1, succeeded: false }],
-  )
-  .await?;
+  let (error, reset) = daily_reset_error(OffsetDateTime::now_utc())?;
+  let run =
+    launch_devin_error_worker(true, scripts, &[StagedDevinCall { error: &error, exit_code: 1, succeeded: false }])
+      .await?;
 
   assert_eq!(run.first.backend.as_deref(), Some("devin"));
   assert_eq!(devin_call_count(&run.fake_bin)?, "1");
   let until =
     recorded_until(&Arc::clone(&run.stack.pool), "devin")?.expect("the daily quota rejection records Devin cooling");
-  assert_eq!(UtcDateTime::from(until), UtcDateTime::parse("2026-11-08T00:01:00Z")?);
+  assert_eq!(UtcDateTime::from(until), UtcDateTime::from(reset));
   Ok(())
 }
 
@@ -5863,7 +5875,8 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
   let root = tempfile::tempdir()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  stage_devin_response(&fake_bin, 1, DEVIN_DAILY_RESET, 1, false)?;
+  let (error, reset) = daily_reset_error(OffsetDateTime::now_utc())?;
+  stage_devin_response(&fake_bin, 1, &error, 1, false)?;
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST.with(|cell| {
     *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") });
@@ -5900,7 +5913,7 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
   assert_eq!(stack.wait_terminal(&manager.id, &run).await?, RunOutcomeKind::Failed);
   assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "1");
   let until = recorded_until(&stack.pool, "devin")?.expect("the manager records Devin cooling");
-  assert_eq!(UtcDateTime::from(until), UtcDateTime::parse("2026-11-08T00:01:00Z")?);
+  assert_eq!(UtcDateTime::from(until), UtcDateTime::from(reset));
   Ok(())
 }
 

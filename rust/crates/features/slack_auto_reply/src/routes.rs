@@ -23,6 +23,7 @@ use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER};
 use http::{Request, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::log::session_events;
 use crate::paths::{self, RULE_REMOVE_PATH, RULES_PATH, SEEN_PATH};
@@ -185,7 +186,7 @@ async fn seen(
   if !message.handled {
     let event = json!({
       "type": event_types::AUTO_REPLY_SEEN,
-      "id": uuid::Uuid::new_v4().to_string(),
+      "id": Uuid::new_v4().to_string(),
       ACTOR_FIELD: ACTOR_USER,
       "channel": body.channel,
       "ts": message.mark_ts,

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use charliebot_core::str_methods;
-use charliebot_html::{BLOCK_TAGS, EscapeContext, EventKind, StreamEvent, escape, parse_with, unescape};
+use charliebot_html::{
+  BLOCK_TAGS, EscapeContext, EventKind, StreamEvent, escape, parse_with, unescape,
+};
 use regex::Regex;
 use serde_json::Value;
 
@@ -23,14 +25,17 @@ ins.cbd-ins { background: rgba(46, 160, 67, .18); text-decoration: none; }\n\
 .cbd-new { background: rgba(46, 160, 67, .10); }\n\
 tr.cbd-del > td::after { content: attr(data-cbd-del); color: #cf222e; text-decoration: line-through; }\n";
 const HEADER_TEXT: &str = "This version · vs previous";
-const CJK_RANGES: &[(u32, u32)] = &[(0x3400, 0x4dbf), (0x4e00, 0x9fff), (0xf900, 0xfaff), (0x20000, 0x2fa1f)];
-static DISPLAY_RE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"(?:^|;)\s*display\s*:\s*([^;]+)").expect("the display rule is a valid regex"));
+const CJK_RANGES: &[(u32, u32)] =
+  &[(0x3400, 0x4dbf), (0x4e00, 0x9fff), (0xf900, 0xfaff), (0x20000, 0x2fa1f)];
+static DISPLAY_RE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?:^|;)\s*display\s*:\s*([^;]+)").expect("the display rule is a valid regex")
+});
 /// The leading number of a `section_label` heading, and the revision badge a changed heading carries.
 static LEADING_DIGITS_RE: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"^\d+\s*").expect("the section-number pattern is a valid regex"));
-static TRAILING_CHANGED_RE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"changed\s*·\s*r\d+\s*$").expect("the revision-badge pattern is a valid regex"));
+static TRAILING_CHANGED_RE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"changed\s*·\s*r\d+\s*$").expect("the revision-badge pattern is a valid regex")
+});
 
 #[derive(Debug)]
 struct Node {
@@ -171,7 +176,9 @@ impl Parser {
     let tag = event.args[0].as_str().expect("end-tag events have a tag");
     let start = event.byte_offset;
     let end_end = start + self.source[start..].find('>').expect("an end-tag event includes >") + 1;
-    if let Some(index) = (1..self.stack.len()).rev().find(|&index| self.nodes[self.stack[index]].tag == tag) {
+    if let Some(index) =
+      (1..self.stack.len()).rev().find(|&index| self.nodes[self.stack[index]].tag == tag)
+    {
       let node = self.stack[index];
       self.nodes[node].end = Some(start);
       self.nodes[node].end_end = Some(end_end);
@@ -187,8 +194,10 @@ impl Parser {
     let start = event.byte_offset;
     let end = start + text.len();
     assert_eq!(&self.source[start..end], text, "HTMLParser data offsets address the source text");
-    let raw_ranges =
-      text.char_indices().map(|(offset, character)| (start + offset, start + offset + character.len_utf8())).collect();
+    let raw_ranges = text
+      .char_indices()
+      .map(|(offset, character)| (start + offset, start + offset + character.len_utf8()))
+      .collect();
     self.append_part(start, text, raw_ranges);
   }
 
@@ -234,7 +243,9 @@ impl Parser {
   }
 
   fn has_visible_text(&self, parts: &[usize]) -> bool {
-    parts.iter().any(|&index| self.parts[index].text.chars().any(|character| !str_methods::is_whitespace(character)))
+    parts.iter().any(|&index| {
+      self.parts[index].text.chars().any(|character| !str_methods::is_whitespace(character))
+    })
   }
 
   fn document_root(&self) -> usize {
@@ -258,7 +269,8 @@ impl Parser {
   fn first_class_descendant(&self, node_index: usize, class_name: &str) -> Option<usize> {
     for child in &self.nodes[node_index].children {
       if let Child::Node(child_node) = child {
-        let classes = self.nodes[*child_node].attrs.get("class").and_then(Option::as_deref).unwrap_or("");
+        let classes =
+          self.nodes[*child_node].attrs.get("class").and_then(Option::as_deref).unwrap_or("");
         if str_methods::split_whitespace(classes).contains(&class_name) {
           return Some(*child_node);
         }
@@ -348,14 +360,19 @@ impl Parser {
 
   fn align(&self, old: &[Leaf], new_parser: &Parser, new: &[Leaf]) -> Vec<LeafChange> {
     let old_keys: Vec<String> = old.iter().map(|leaf| normalise(&self.leaf_text(leaf))).collect();
-    let new_keys: Vec<String> = new.iter().map(|leaf| normalise(&new_parser.leaf_text(leaf))).collect();
+    let new_keys: Vec<String> =
+      new.iter().map(|leaf| normalise(&new_parser.leaf_text(leaf))).collect();
     let mut changes = Vec::new();
     for opcode in opcodes(&old_keys, &new_keys) {
       match opcode.tag {
         OpcodeTag::Equal => {
           for old_index in opcode.a_start..opcode.a_end {
             let new_index = opcode.b_start + old_index - opcode.a_start;
-            changes.push(LeafChange { old: Some(old_index), new: Some(new_index), new_index: Some(new_index) });
+            changes.push(LeafChange {
+              old: Some(old_index),
+              new: Some(new_index),
+              new_index: Some(new_index),
+            });
           }
         }
         OpcodeTag::Replace => {
@@ -363,7 +380,11 @@ impl Parser {
           for index in 0..paired {
             let old_index = opcode.a_start + index;
             let new_index = opcode.b_start + index;
-            changes.push(LeafChange { old: Some(old_index), new: Some(new_index), new_index: Some(new_index) });
+            changes.push(LeafChange {
+              old: Some(old_index),
+              new: Some(new_index),
+              new_index: Some(new_index),
+            });
           }
           for index in paired..opcode.a_end - opcode.a_start {
             changes.push(LeafChange {
@@ -374,17 +395,29 @@ impl Parser {
           }
           for index in paired..opcode.b_end - opcode.b_start {
             let new_index = opcode.b_start + index;
-            changes.push(LeafChange { old: None, new: Some(new_index), new_index: Some(new_index) });
+            changes.push(LeafChange {
+              old: None,
+              new: Some(new_index),
+              new_index: Some(new_index),
+            });
           }
         }
         OpcodeTag::Delete => {
           for old_index in opcode.a_start..opcode.a_end {
-            changes.push(LeafChange { old: Some(old_index), new: None, new_index: Some(opcode.b_start) });
+            changes.push(LeafChange {
+              old: Some(old_index),
+              new: None,
+              new_index: Some(opcode.b_start),
+            });
           }
         }
         OpcodeTag::Insert => {
           for new_index in opcode.b_start..opcode.b_end {
-            changes.push(LeafChange { old: None, new: Some(new_index), new_index: Some(new_index) });
+            changes.push(LeafChange {
+              old: None,
+              new: Some(new_index),
+              new_index: Some(new_index),
+            });
           }
         }
       }
@@ -404,7 +437,13 @@ impl Parser {
     details
   }
 
-  fn raw_bounds(&self, tokens: &[Token], start: usize, end: usize, leaf: &Leaf) -> Vec<(usize, usize)> {
+  fn raw_bounds(
+    &self,
+    tokens: &[Token],
+    start: usize,
+    end: usize,
+    leaf: &Leaf,
+  ) -> Vec<(usize, usize)> {
     if start >= end {
       return Vec::new();
     }
@@ -436,7 +475,9 @@ impl Parser {
     if let Some(&part) = leaf.parts.first() {
       return Ok(self.parts[part].start);
     }
-    self.nodes[leaf.element].start_end.ok_or_else(|| "cannot anchor a mark without a source position".to_owned())
+    self.nodes[leaf.element]
+      .start_end
+      .ok_or_else(|| "cannot anchor a mark without a source position".to_owned())
   }
 
   fn wrapping_removes_direct_text(&self, leaf: &Leaf, ranges: &[(usize, usize)]) -> bool {
@@ -483,12 +524,19 @@ impl Parser {
     let text = if leaf.whole {
       self.leaf_text(leaf)
     } else {
-      self.leaf_text(&Leaf { element: leaf.element, parts: self.visible_parts(leaf.element), whole: true })
+      self.leaf_text(&Leaf {
+        element: leaf.element,
+        parts: self.visible_parts(leaf.element),
+        whole: true,
+      })
     };
     let trailing = node
       .end_end
       .map(|end| {
-        base_source[end..].chars().take_while(|character| str_methods::is_whitespace(*character)).collect::<String>()
+        base_source[end..]
+          .chars()
+          .take_while(|character| str_methods::is_whitespace(*character))
+          .collect::<String>()
       })
       .unwrap_or_default();
     let data = escape(&format!("{text}{trailing}"), EscapeContext::QuotedAttribute);
@@ -497,12 +545,16 @@ impl Parser {
         .children
         .iter()
         .filter_map(|child| match child {
-          Child::Node(index) if matches!(self.nodes[*index].tag.as_str(), "td" | "th") => Some(*index),
+          Child::Node(index) if matches!(self.nodes[*index].tag.as_str(), "td" | "th") => {
+            Some(*index)
+          }
           Child::Node(_) | Child::Text(_) => None,
         })
         .count()
         .max(1);
-      format!("<tr class=\"cbd-del\" data-del=\"{data}\"><td colspan=\"{cells}\" data-cbd-del=\"{data}\"></td></tr>")
+      format!(
+        "<tr class=\"cbd-del\" data-del=\"{data}\"><td colspan=\"{cells}\" data-cbd-del=\"{data}\"></td></tr>"
+      )
     } else {
       format!("<{} class=\"cbd-del\" data-del=\"{data}\"></{}>", node.tag, node.tag)
     }
@@ -514,8 +566,11 @@ impl Parser {
     let mut current = Some(leaf.element);
     while let Some(node) = current {
       if self.nodes[node].tag == "section" {
-        let Some(h2) = self.first_descendant(node, "h2") else { return "<unnamed section>".to_string() };
-        let heading: String = self.visible_parts(h2).into_iter().map(|part| self.parts[part].text.as_str()).collect();
+        let Some(h2) = self.first_descendant(node, "h2") else {
+          return "<unnamed section>".to_string();
+        };
+        let heading: String =
+          self.visible_parts(h2).into_iter().map(|part| self.parts[part].text.as_str()).collect();
         let heading = LEADING_DIGITS_RE.replace(&normalise(&heading), "").into_owned();
         return str_methods::strip(&TRAILING_CHANGED_RE.replace(&heading, "")).to_string();
       }
@@ -602,7 +657,8 @@ fn node_is_boundary(node: &Node) -> bool {
     return true;
   }
   let classes = node.attrs.get("class").and_then(Option::as_deref).unwrap_or("");
-  if node.tag == "span" && str_methods::split_whitespace(classes).iter().any(|class| *class == "mtag" || *class == "b")
+  if node.tag == "span"
+    && str_methods::split_whitespace(classes).iter().any(|class| *class == "mtag" || *class == "b")
   {
     return true;
   }
@@ -612,7 +668,15 @@ fn node_is_boundary(node: &Node) -> bool {
   };
   matches!(
     str_methods::strip(display.as_str()),
-    "block" | "flow-root" | "flex" | "grid" | "list-item" | "table" | "table-caption" | "table-cell" | "table-row"
+    "block"
+      | "flow-root"
+      | "flex"
+      | "grid"
+      | "list-item"
+      | "table"
+      | "table-caption"
+      | "table-cell"
+      | "table-row"
   )
 }
 
@@ -698,8 +762,10 @@ fn add_insertion(insertions: &mut HashMap<usize, Vec<String>>, offset: usize, va
 }
 
 fn start_tag_raw<'a>(source: &'a str, node: &Node) -> Result<(usize, &'a str), String> {
-  let start = node.start.ok_or_else(|| "cannot annotate an element without a start tag".to_owned())?;
-  let end = node.start_end.ok_or_else(|| "cannot annotate an element without a start tag".to_owned())?;
+  let start =
+    node.start.ok_or_else(|| "cannot annotate an element without a start tag".to_owned())?;
+  let end =
+    node.start_end.ok_or_else(|| "cannot annotate an element without a start tag".to_owned())?;
   Ok((start, &source[start..end]))
 }
 
@@ -708,10 +774,9 @@ fn attr_insert_offset(raw: &str) -> usize {
 }
 
 fn preceding_boundary(raw: &str, index: usize) -> bool {
-  raw[..index]
-    .chars()
-    .next_back()
-    .is_none_or(|character| !str_methods::is_word_char(character) && character != ':' && character != '-')
+  raw[..index].chars().next_back().is_none_or(|character| {
+    !str_methods::is_word_char(character) && character != ':' && character != '-'
+  })
 }
 
 fn find_class_attr(raw: &str, quoted: bool) -> Option<(usize, usize, String)> {
@@ -722,7 +787,8 @@ fn find_class_attr(raw: &str, quoted: bool) -> Option<(usize, usize, String)> {
       continue;
     }
     let mut cursor = index + 5;
-    while let Some(character) = raw[cursor..].chars().next().filter(|character| str_methods::is_whitespace(*character))
+    while let Some(character) =
+      raw[cursor..].chars().next().filter(|character| str_methods::is_whitespace(*character))
     {
       cursor += character.len_utf8();
     }
@@ -730,14 +796,16 @@ fn find_class_attr(raw: &str, quoted: bool) -> Option<(usize, usize, String)> {
       continue;
     }
     cursor += 1;
-    while let Some(character) = raw[cursor..].chars().next().filter(|character| str_methods::is_whitespace(*character))
+    while let Some(character) =
+      raw[cursor..].chars().next().filter(|character| str_methods::is_whitespace(*character))
     {
       cursor += character.len_utf8();
     }
     if quoted {
       let Some(quote @ ('\'' | '"')) = raw[cursor..].chars().next() else { continue };
       let value_start = cursor + quote.len_utf8();
-      let Some((offset, closing_quote)) = raw[value_start..].char_indices().find(|(_, ch)| *ch == '\'' || *ch == '"')
+      let Some((offset, closing_quote)) =
+        raw[value_start..].char_indices().find(|(_, ch)| *ch == '\'' || *ch == '"')
       else {
         continue;
       };
@@ -856,7 +924,9 @@ fn ghost_parent(context: &DiffContext<'_>, index: usize, old_leaf: &Leaf) -> Opt
     if let Some(found) = descendants
       .iter()
       .copied()
-      .filter(|&candidate| parser.nodes[candidate].tag == wanted_tag && parser.is_ancestor(candidate, target))
+      .filter(|&candidate| {
+        parser.nodes[candidate].tag == wanted_tag && parser.is_ancestor(candidate, target)
+      })
       .max_by_key(|&candidate| parser.nodes[candidate].start.unwrap_or(0))
     {
       return Some(found);
@@ -879,13 +949,15 @@ fn ghost_parent(context: &DiffContext<'_>, index: usize, old_leaf: &Leaf) -> Opt
     descendants.push(root);
   }
   parser.descendant_nodes(root, &mut descendants);
-  descendants.into_iter().filter(|&candidate| parser.nodes[candidate].tag == wanted_tag).max_by_key(|&candidate| {
-    parser.nodes[candidate]
-      .end_end
-      .filter(|&end| end != 0)
-      .or_else(|| parser.nodes[candidate].start.filter(|&start| start != 0))
-      .unwrap_or(0)
-  })
+  descendants.into_iter().filter(|&candidate| parser.nodes[candidate].tag == wanted_tag).max_by_key(
+    |&candidate| {
+      parser.nodes[candidate]
+        .end_end
+        .filter(|&end| end != 0)
+        .or_else(|| parser.nodes[candidate].start.filter(|&start| start != 0))
+        .unwrap_or(0)
+    },
+  )
 }
 
 fn insert_ghost(
@@ -946,13 +1018,19 @@ fn render_leaf_changes(
   for change in changes {
     if let Some(old_index) = change.old {
       let element = old_leaves[old_index].element;
-      if replaced_old.iter().any(|&ancestor| ancestor != element && old_parser.is_ancestor(ancestor, element)) {
+      if replaced_old
+        .iter()
+        .any(|&ancestor| ancestor != element && old_parser.is_ancestor(ancestor, element))
+      {
         continue;
       }
     }
     if let Some(new_index) = change.new {
       let element = new_leaves[new_index].element;
-      if replaced_new.iter().any(|&ancestor| ancestor != element && parser.is_ancestor(ancestor, element)) {
+      if replaced_new
+        .iter()
+        .any(|&ancestor| ancestor != element && parser.is_ancestor(ancestor, element))
+      {
         continue;
       }
     }
@@ -963,12 +1041,21 @@ fn render_leaf_changes(
       if old_leaf.whole {
         insert_ghost(context, old_leaf, position, insertions, details)?;
       } else if !new_leaves.is_empty() {
-        let target_index = if position < new_leaves.len() { position } else { new_leaves.len() - 1 };
+        let target_index =
+          if position < new_leaves.len() { position } else { new_leaves.len() - 1 };
         let target = new_leaves[target_index].element;
-        let offset = if position < new_leaves.len() { parser.nodes[target].start } else { parser.markup_end(target) }
-          .ok_or_else(|| "cannot anchor a deleted text leaf".to_owned())?;
+        let offset = if position < new_leaves.len() {
+          parser.nodes[target].start
+        } else {
+          parser.markup_end(target)
+        }
+        .ok_or_else(|| "cannot anchor a deleted text leaf".to_owned())?;
         let data = escape(&old_parser.leaf_text(old_leaf), EscapeContext::QuotedAttribute);
-        add_insertion(insertions, offset, format!("<span class=\"cbd-del\" data-del=\"{data}\"></span>"));
+        add_insertion(
+          insertions,
+          offset,
+          format!("<span class=\"cbd-del\" data-del=\"{data}\"></span>"),
+        );
         details.extend(parser.ancestor_details(target));
       }
       continue;
@@ -986,7 +1073,8 @@ fn render_leaf_changes(
     let old_tokens = old_parser.leaf_tokens(old_leaf);
     let new_tokens = parser.leaf_tokens(new_leaf);
     let opcodes = merged_opcodes(&old_tokens, &new_tokens);
-    let changed: Vec<Opcode> = opcodes.into_iter().filter(|opcode| opcode.tag != OpcodeTag::Equal).collect();
+    let changed: Vec<Opcode> =
+      opcodes.into_iter().filter(|opcode| opcode.tag != OpcodeTag::Equal).collect();
     if changed.is_empty() {
       continue;
     }
@@ -1010,12 +1098,23 @@ fn render_leaf_changes(
 
     details.extend(parser.ancestor_details(new_leaf.element));
     for opcode in changed {
-      let old_text =
-        old_parser.token_text(old_leaf, &old_tokens, opcode.a_start, opcode.a_end, opcode.b_start == opcode.b_end);
+      let old_text = old_parser.token_text(
+        old_leaf,
+        &old_tokens,
+        opcode.a_start,
+        opcode.a_end,
+        opcode.b_start == opcode.b_end,
+      );
       if !old_text.is_empty() {
-        let deletion =
-          format!("<span class=\"cbd-del\" data-del=\"{}\"></span>", escape(&old_text, EscapeContext::QuotedAttribute));
-        add_insertion(insertions, parser.anchor_offset(&new_tokens, opcode.b_start, new_leaf)?, deletion);
+        let deletion = format!(
+          "<span class=\"cbd-del\" data-del=\"{}\"></span>",
+          escape(&old_text, EscapeContext::QuotedAttribute)
+        );
+        add_insertion(
+          insertions,
+          parser.anchor_offset(&new_tokens, opcode.b_start, new_leaf)?,
+          deletion,
+        );
       }
       for (start, end) in parser.raw_bounds(&new_tokens, opcode.b_start, opcode.b_end, new_leaf) {
         add_insertion(insertions, start, "<ins class=\"cbd-ins\">".to_owned());
@@ -1049,14 +1148,19 @@ fn append_style_and_header(source: &str) -> Result<String, String> {
   let head = parser.first_descendant(0, "head");
   let body = parser.first_descendant(0, "body");
   if let Some(head) = head.filter(|head| parser.nodes[*head].end.is_some()) {
-    add_insertion(&mut insertions, parser.nodes[head].end.expect("the selected head has an end tag"), style_tag);
+    add_insertion(
+      &mut insertions,
+      parser.nodes[head].end.expect("the selected head has an end tag"),
+      style_tag,
+    );
   } else {
     let offset = body.and_then(|body| parser.nodes[body].start).unwrap_or(0);
     add_insertion(&mut insertions, offset, style_tag);
   }
   let offset = if let Some(body) = body.filter(|body| parser.nodes[*body].start_end.is_some()) {
     let root = parser.document_root();
-    let target = parser.first_class_descendant(root, "wrap").or_else(|| parser.first_descendant(root, "main"));
+    let target =
+      parser.first_class_descendant(root, "wrap").or_else(|| parser.first_descendant(root, "main"));
     target
       .and_then(|target| parser.nodes[target].start_end)
       .unwrap_or(parser.nodes[body].start_end.expect("the selected body has a start tag"))
@@ -1106,13 +1210,18 @@ pub fn diff_text(base_html: &str, new_html: &str) -> Result<String, String> {
   let (base_parser, new_parser, old_leaves, new_leaves, changes) = analyse(base_html, new_html)?;
   let mut sections = Vec::new();
   for change in changes {
-    let old_text = change.old.map(|old| normalise(&base_parser.leaf_text(&old_leaves[old]))).unwrap_or_default();
-    let new_text = change.new.map(|new| normalise(&new_parser.leaf_text(&new_leaves[new]))).unwrap_or_default();
+    let old_text =
+      change.old.map(|old| normalise(&base_parser.leaf_text(&old_leaves[old]))).unwrap_or_default();
+    let new_text =
+      change.new.map(|new| normalise(&new_parser.leaf_text(&new_leaves[new]))).unwrap_or_default();
     match (change.old, change.new) {
       (Some(old), Some(new)) => {
         let old_tokens = base_parser.leaf_tokens(&old_leaves[old]);
         let new_tokens = new_parser.leaf_tokens(&new_leaves[new]);
-        if !merged_opcodes(&old_tokens, &new_tokens).iter().any(|opcode| opcode.tag != OpcodeTag::Equal) {
+        if !merged_opcodes(&old_tokens, &new_tokens)
+          .iter()
+          .any(|opcode| opcode.tag != OpcodeTag::Equal)
+        {
           continue;
         }
       }
@@ -1180,7 +1289,9 @@ mod tests {
     let base = "<html><body><h2><span class=\"n\">2</span> Alpha Beta</h2></body></html>";
     let new = "<html><body><h2><span class=\"n\">2</span> Gamma Delta</h2></body></html>";
     let annotated = annotate(base, new).expect("the pages parse");
-    assert!(annotated.contains("<h2 class=\"cbd-new\"><span class=\"n\">2</span> Gamma Delta</h2>"));
+    assert!(
+      annotated.contains("<h2 class=\"cbd-new\"><span class=\"n\">2</span> Gamma Delta</h2>")
+    );
     assert!(annotated.contains("data-del=\"2 Alpha Beta\""));
   }
 }

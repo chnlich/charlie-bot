@@ -33,7 +33,11 @@ pub(crate) fn fork_counts(nodes: &[Element]) -> Result<(usize, usize), String> {
       resolved += 1;
     }
   }
-  if problems.is_empty() { Ok((forks.len() - resolved, resolved)) } else { Err(problems.join("; ")) }
+  if problems.is_empty() {
+    Ok((forks.len() - resolved, resolved))
+  } else {
+    Err(problems.join("; "))
+  }
 }
 
 fn direct_resolved_paragraphs(nodes: &[Element], fork: usize) -> usize {
@@ -41,7 +45,9 @@ fn direct_resolved_paragraphs(nodes: &[Element], fork: usize) -> usize {
     .children
     .iter()
     .filter(|child| match child {
-      Child::Element(paragraph) => nodes[*paragraph].tag == "p" && nodes[*paragraph].classes.contains("resolved"),
+      Child::Element(paragraph) => {
+        nodes[*paragraph].tag == "p" && nodes[*paragraph].classes.contains("resolved")
+      }
       Child::Text(_) => false,
     })
     .count()
@@ -67,7 +73,10 @@ mod tests {
   #[test]
   fn a_resolved_class_without_its_paragraph_fails() {
     let nodes = page_nodes(r#"<div class="fork resolved"><p class="q">a</p></div>"#);
-    assert_eq!(fork_counts(&nodes), Err("fork #1 has class resolved but no p.resolved child".to_owned()));
+    assert_eq!(
+      fork_counts(&nodes),
+      Err("fork #1 has class resolved but no p.resolved child".to_owned())
+    );
   }
 
   #[test]
@@ -75,6 +84,9 @@ mod tests {
     let nodes = page_nodes(
       r#"<div class="fork"><p class="q">a</p><details class="details-layer"><p class="resolved">Resolved: z.</p></details></div>"#,
     );
-    assert_eq!(fork_counts(&nodes), Err("fork #1 holds a p.resolved that is not its direct child".to_owned()));
+    assert_eq!(
+      fork_counts(&nodes),
+      Err("fork #1 holds a p.resolved that is not its direct child".to_owned())
+    );
   }
 }

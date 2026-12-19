@@ -19,7 +19,10 @@ pub(crate) fn with_fork_ids(fragment: &str) -> Result<String, String> {
     let number = position + 1;
     let id = fork_id(&nodes, fork).map_err(|reason| format!("fork {number} {reason}"))?;
     if let Some(earlier) = named.iter().position(|(_, other)| *other == id) {
-      return Err(format!("fork {number} and fork {} both name {id}; each fork needs its own number", earlier + 1));
+      return Err(format!(
+        "fork {number} and fork {} both name {id}; each fork needs its own number",
+        earlier + 1
+      ));
     }
     named.push((fork, id));
   }
@@ -33,18 +36,27 @@ pub(crate) fn with_fork_ids(fragment: &str) -> Result<String, String> {
   let mut insertions = Vec::new();
   for (position, (fork, id)) in named.iter().enumerate() {
     if let Some(&owner) = owners.get(id.as_str()).filter(|&&owner| owner != *fork) {
-      return Err(format!("fork {} would take {id}, which <{}> already carries", position + 1, nodes[owner].tag));
+      return Err(format!(
+        "fork {} would take {id}, which <{}> already carries",
+        position + 1,
+        nodes[owner].tag
+      ));
     }
     match nodes[*fork].attrs.get("id") {
       None => insertions.push((nodes[*fork].open_end - 1, format!(" id=\"{id}\""))),
       Some(Some(value)) if value == id => {}
       Some(_) => {
-        return Err(format!("fork {} already carries an id other than {id}; the page generator sets it", position + 1));
+        return Err(format!(
+          "fork {} already carries an id other than {id}; the page generator sets it",
+          position + 1
+        ));
       }
     }
   }
 
-  let mut page = String::with_capacity(fragment.len() + insertions.iter().map(|(_, text)| text.len()).sum::<usize>());
+  let mut page = String::with_capacity(
+    fragment.len() + insertions.iter().map(|(_, text)| text.len()).sum::<usize>(),
+  );
   let mut copied = 0;
   for (at, text) in insertions {
     page.push_str(&fragment[copied..at]);
@@ -58,10 +70,13 @@ pub(crate) fn with_fork_ids(fragment: &str) -> Result<String, String> {
 /// The id that `fork` takes, read from the label of its first `span.fn`. The reason it names when it takes none.
 fn fork_id(nodes: &[Element], fork: usize) -> Result<String, String> {
   let Some(&ordinal) = find(nodes, fork, "span", &["fn"]).first() else {
-    return Err("has no span.fn number, and the page generator names each fork's id by it".to_owned());
+    return Err(
+      "has no span.fn number, and the page generator names each fork's id by it".to_owned(),
+    );
   };
   let shown = str_methods::collapse_whitespace(&element_text(nodes, ordinal));
-  let label = shown.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(shown.as_str());
+  let label =
+    shown.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(shown.as_str());
   let label = label.trim_end_matches('.');
   if label.is_empty() || !label.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
     return Err(format!("shows `{shown}` as its number, which the id fork-<n> cannot name"));
@@ -80,14 +95,18 @@ mod tests {
   fn each_fork_takes_the_id_of_its_number_and_nothing_else_changes() {
     let resolved = "<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">2.</span> Keep?</p>\
        <p class=\"resolved\">Resolved: yes.</p></div>";
-    let labelled = "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">[E]</span> Ship?</p></div>";
+    let labelled =
+      "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">[E]</span> Ship?</p></div>";
     let fragment = format!("<main>\n{OPEN}\n{resolved}\n{labelled}\n</main>");
     let page = with_fork_ids(&fragment).unwrap();
     assert!(page.contains("<div class=\"fork\" id=\"fork-1\"><p class=\"q\">"));
     assert!(page.contains("<div class=\"fork resolved\" id=\"fork-2\"><p class=\"q\">"));
     assert!(page.contains("<div class=\"fork\" id=\"fork-E\"><p class=\"q\">"));
     assert_eq!(page.matches("id=\"fork-").count(), 3);
-    let without_ids = page.replace(" id=\"fork-1\"", "").replace(" id=\"fork-2\"", "").replace(" id=\"fork-E\"", "");
+    let without_ids = page
+      .replace(" id=\"fork-1\"", "")
+      .replace(" id=\"fork-2\"", "")
+      .replace(" id=\"fork-E\"", "");
     assert_eq!(without_ids, fragment);
   }
 
@@ -115,6 +134,9 @@ mod tests {
   fn a_fork_without_a_number_is_refused() {
     let fragment = "<div class=\"fork\"><p class=\"q\">Which?</p></div>";
     let error = with_fork_ids(fragment).unwrap_err();
-    assert_eq!(error, "fork 1 has no span.fn number, and the page generator names each fork's id by it");
+    assert_eq!(
+      error,
+      "fork 1 has no span.fn number, and the page generator names each fork's id by it"
+    );
   }
 }

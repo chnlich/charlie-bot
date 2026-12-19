@@ -9,7 +9,9 @@ use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
-use charliebot_html::dom::{Child, Element, descendants, element_text, find, folded_ancestor, parse_dom};
+use charliebot_html::dom::{
+  Child, Element, descendants, element_text, find, folded_ancestor, parse_dom,
+};
 use charliebot_html::fork_options::{option_name, visible_option_lines};
 use charliebot_html::unescape;
 use charliebot_tasks::prompts::prompt_doc_path;
@@ -72,8 +74,14 @@ pub enum Genre {
 
 impl Genre {
   /// Every registered genre, in the order the parser states them. `waiting` exists only here.
-  pub const ALL: [Genre; 6] =
-    [Genre::Plan, Genre::Understanding, Genre::Sitrep, Genre::Debug, Genre::Explain, Genre::Waiting];
+  pub const ALL: [Genre; 6] = [
+    Genre::Plan,
+    Genre::Understanding,
+    Genre::Sitrep,
+    Genre::Debug,
+    Genre::Explain,
+    Genre::Waiting,
+  ];
 
   /// The genre's name in file names, CLI flags and task records.
   pub fn as_str(self) -> &'static str {
@@ -95,24 +103,41 @@ impl std::fmt::Display for Genre {
 }
 
 /// The shape and text elements that `explain-figures` counts in an svg figure. A `div.flow` box strip is not a figure.
-const FIGURE_ELEMENT_TAGS: &[&str] = &["rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text"];
+const FIGURE_ELEMENT_TAGS: &[&str] =
+  &["rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text"];
 /// The fewest shape or text elements one svg figure holds.
 const FIGURE_MIN_ELEMENTS: usize = 3;
 const CODE_START: char = '\u{0001}';
 const CODE_END: char = '\u{0002}';
 
 const ORDINAL_PATTERN: &str = r"(?<![A-Za-z0-9_.])(?:(?:Trade-offs?|sections?|Section|fork|Fork|round|Round|divergence|Divergence|question|Question|item|Item|plan|Plan)(?:\s+\(|\s*)(\d+)\)?(?![\p{L}\p{N}_])|第\s*([0-9一二三四五六七八九十]+)\s*(?:节|章|题|轮|条|项|问)|分歧\s*([0-9一二三四五六七八九十]+)|(?:(?<=§)|(?<=section )|(?<=Section ))\s*([1-9])\.(\d)(?![\d.%])|(?<![\d.])([1-9])\.(\d)(?=\s*(?:节|Schema|Design Details|reading note)))";
-const INTERNAL_UNLESS_QUALIFIED_PATTERN: &str = r"round|Round|question|Question|item|Item|轮|条|项|题|问";
+const INTERNAL_UNLESS_QUALIFIED_PATTERN: &str =
+  r"round|Round|question|Question|item|Item|轮|条|项|题|问";
 const QUAL_PATTERN: &str = r"(计划|plan|Plan|sitrep|战况|理解页|understanding|任务书|debug|explain|讲解页|上一?份|上一?版|前一?份|那份|另一份|earlier|previous)(?:\s*的|\s*'s|\s*里|\s*中)?\s*$";
 const ANCHOR_PATTERN: &str = r"(https?://\S+|(?<![\p{L}\p{N}_/])(?:~|\.{1,2})?/[\p{L}\p{N}_.~-]+(?:/[\p{L}\p{N}_.~-]+)*|\b[\p{L}\p{N}_.~-]+(?:/[\p{L}\p{N}_.~-]+){2,}|\b[\p{L}\p{N}_-]+\.(?:html|md|py|json|yaml|txt)\b|\b[A-Z]{2,}-\d+\b)";
 const SENTENCE_SPLIT_PATTERN: &str = r"(?<=[。!?！？])";
 const QUOTE_PATTERN: &str = r#"[「“][^」”]{1,80}[」”]|"[^"]{1,80}""#;
-const GLOSS_PATTERN: &str = r"^\s*(?:v\d+\s*)?(?:[（(][^（）()]{2,}[）)]|·\s*\S{2,}|v\d+\s+[\p{L}\p{N}_-]{6,})";
+const GLOSS_PATTERN: &str =
+  r"^\s*(?:v\d+\s*)?(?:[（(][^（）()]{2,}[）)]|·\s*\S{2,}|v\d+\s+[\p{L}\p{N}_-]{6,})";
 const COLON_GLOSS_PATTERN: &str = r"^\s*(?:v\d+\s*)?[:：]\s*\S{2,}";
-const TITLE_ANCHOR_PATTERN: &str = r"(?:标题|题为|题目|titled?|named|called)\s*[:：]?\s*[「“][^」”]{2,}[」”]";
+const TITLE_ANCHOR_PATTERN: &str =
+  r"(?:标题|题为|题目|titled?|named|called)\s*[:：]?\s*[「“][^」”]{2,}[」”]";
 
-const ORDINAL_BLOCK_TAGS: &[&str] =
-  &["p", "li", "td", "th", "h1", "h2", "h3", "h4", "summary", "blockquote", "dt", "dd", "figcaption"];
+const ORDINAL_BLOCK_TAGS: &[&str] = &[
+  "p",
+  "li",
+  "td",
+  "th",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "summary",
+  "blockquote",
+  "dt",
+  "dd",
+  "figcaption",
+];
 const ORDINAL_SKIP_TAGS: &[&str] = &["style", "script", "pre"];
 const EXPLAINER_BODY_TAGS: &[&str] = &["li", "p", "table", "pre"];
 
@@ -147,7 +172,9 @@ fn section_count_rule(genre: Genre) -> SectionRule {
     Genre::Sitrep => SectionRule::Subset(4),
     Genre::Debug => SectionRule::Run(5..=5),
     Genre::Explain => SectionRule::Subset(5),
-    Genre::Waiting => unreachable!("the waiting set omits sections-numbered, so it has no section-count rule"),
+    Genre::Waiting => {
+      unreachable!("the waiting set omits sections-numbered, so it has no section-count rule")
+    }
   }
 }
 
@@ -314,8 +341,12 @@ pub fn fork_assertions(genre: Genre) -> Vec<&'static str> {
 
 /// The fork assertion outcomes of the genre that `page`'s file name names, or `None` when the name carries no genre
 /// prefix. The web status set gate reaches this through `RuntimeHooks::fork_assertions_runner`.
-pub fn run_fork_assertions(page: &Path, home: &Path) -> anyhow::Result<Option<Vec<AssertionOutcome>>> {
-  let Some(genre) = page.file_name().and_then(|name| name.to_str()).and_then(genre_from_file_name) else {
+pub fn run_fork_assertions(
+  page: &Path,
+  home: &Path,
+) -> anyhow::Result<Option<Vec<AssertionOutcome>>> {
+  let Some(genre) = page.file_name().and_then(|name| name.to_str()).and_then(genre_from_file_name)
+  else {
     return Ok(None);
   };
   let names = fork_assertions(genre);
@@ -335,15 +366,24 @@ pub fn run_fork_assertions(page: &Path, home: &Path) -> anyhow::Result<Option<Ve
 }
 
 /// The fork-assertion runner the registry hands `web_reply`'s status gate: each failing page line as a pair.
-pub(crate) fn registered_fork_assertions(page: &Path, home: &Path) -> anyhow::Result<Option<Vec<(String, String)>>> {
+pub(crate) fn registered_fork_assertions(
+  page: &Path,
+  home: &Path,
+) -> anyhow::Result<Option<Vec<(String, String)>>> {
   Ok(run_fork_assertions(page, home)?.map(|outcomes| {
-    outcomes.into_iter().filter(|outcome| !outcome.passed).map(|outcome| (outcome.name, outcome.detail)).collect()
+    outcomes
+      .into_iter()
+      .filter(|outcome| !outcome.passed)
+      .map(|outcome| (outcome.name, outcome.detail))
+      .collect()
   }))
 }
 
-static GOAL_SECTION_RE: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"(?s)Problem / Goal</h2>.*?</section>"));
+static GOAL_SECTION_RE: LazyLock<Regex> =
+  LazyLock::new(|| compile_regex(r"(?s)Problem / Goal</h2>.*?</section>"));
 static ORD: LazyLock<Regex> = LazyLock::new(|| compile_regex(ORDINAL_PATTERN));
-static INTERNAL_UNLESS_QUALIFIED: LazyLock<Regex> = LazyLock::new(|| compile_regex(INTERNAL_UNLESS_QUALIFIED_PATTERN));
+static INTERNAL_UNLESS_QUALIFIED: LazyLock<Regex> =
+  LazyLock::new(|| compile_regex(INTERNAL_UNLESS_QUALIFIED_PATTERN));
 static QUAL: LazyLock<Regex> = LazyLock::new(|| compile_regex(QUAL_PATTERN));
 static ANCHOR: LazyLock<Regex> = LazyLock::new(|| compile_regex(ANCHOR_PATTERN));
 static SENTENCE_SPLIT: LazyLock<Regex> = LazyLock::new(|| compile_regex(SENTENCE_SPLIT_PATTERN));
@@ -386,12 +426,13 @@ pub(crate) fn run_assertions_sync_with_user_text(
   only: Option<Vec<String>>,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
   let names = assertion_set(genre);
-  let source =
-    fs::read_to_string(artifact).with_context(|| format!("could not read artifact {}", artifact.display()))?;
+  let source = fs::read_to_string(artifact)
+    .with_context(|| format!("could not read artifact {}", artifact.display()))?;
   // The user-text checks parse the page and read the session directories. A run narrowed to other assertions skips
   // both, so a missing or unreadable sessions directory cannot turn the assertion's verdict into an error.
-  let wants_user_text =
-    only.as_ref().is_none_or(|only| only.iter().any(|name| user_text_checks::CHECK_NAMES.contains(&name.as_str())));
+  let wants_user_text = only.as_ref().is_none_or(|only| {
+    only.iter().any(|name| user_text_checks::CHECK_NAMES.contains(&name.as_str()))
+  });
   let text_violations = if wants_user_text {
     let text_checks = user_text_checks::UserTextChecks::new(checks_config, home)?;
     text_checks.check_page(&source)?
@@ -410,12 +451,15 @@ pub(crate) fn run_assertions_sync_with_user_text(
       continue;
     }
     if user_text_checks::CHECK_NAMES.contains(name) {
-      let hits = text_violations.iter().filter(|violation| violation.check == *name).collect::<Vec<_>>();
+      let hits =
+        text_violations.iter().filter(|violation| violation.check == *name).collect::<Vec<_>>();
       if hits.is_empty() {
         outcomes.push(outcome(name, true, "no violations"));
       } else {
         outcomes.extend(
-          hits.into_iter().map(|violation| outcome(name, false, user_text_checks::page_failure_detail(violation))),
+          hits.into_iter().map(|violation| {
+            outcome(name, false, user_text_checks::page_failure_detail(violation))
+          }),
         );
       }
       continue;
@@ -440,11 +484,17 @@ pub(crate) fn run_assertions_sync_with_user_text(
       FORK_KIND => check_fork_kind,
       FORK_COUNTS => check_fork_counts,
       FACT_ANCHORED => check_fact_anchored,
-      sitrep_check::NO_FACT_BADGE => |context| Ok(sitrep_check::check_no_fact_badge(&context.nodes)),
+      sitrep_check::NO_FACT_BADGE => {
+        |context| Ok(sitrep_check::check_no_fact_badge(&context.nodes))
+      }
       sitrep_check::NO_RAW_URL => |context| Ok(sitrep_check::check_no_raw_url(&context.nodes)),
-      sitrep_check::SOURCE_ANCHORED => |context| Ok(sitrep_check::check_source_anchored(&context.nodes)),
+      sitrep_check::SOURCE_ANCHORED => {
+        |context| Ok(sitrep_check::check_source_anchored(&context.nodes))
+      }
       sitrep_check::INF_GROUNDED => |context| Ok(sitrep_check::check_inf_grounded(&context.nodes)),
-      sitrep_one_place::ONE_PLACE => |context| Ok(sitrep_one_place::check_one_place(&context.nodes)),
+      sitrep_one_place::ONE_PLACE => {
+        |context| Ok(sitrep_one_place::check_one_place(&context.nodes))
+      }
       RENDER_PATH => check_render_path,
       GOAL_SECTION => check_goal_section,
       PAGE_HEIGHT => check_page_height,
@@ -479,7 +529,9 @@ fn named_section(nodes: &[Element], section: usize) -> String {
 /// The section whose first h2's collapsed text ends with `title`, or `None` when no section carries one. The heading
 /// text leads with its span.n number, so the match runs on the title's tail.
 fn numbered_section(nodes: &[Element], title: &str) -> Option<usize> {
-  find(nodes, 0, "section", &[]).into_iter().find(|&section| named_section(nodes, section).ends_with(title))
+  find(nodes, 0, "section", &[])
+    .into_iter()
+    .find(|&section| named_section(nodes, section).ends_with(title))
 }
 
 fn check_byte_integrity(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
@@ -512,20 +564,31 @@ fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
     )]);
   }
   let template_rel = prompt_doc_path(genre_template(context.genre));
-  let repo = context.repo_root.context("the style check reads the genre template, which needs the repository")?;
+  let repo = context
+    .repo_root
+    .context("the style check reads the genre template, which needs the repository")?;
   let template_path = repo.served_path(&template_rel);
-  let template = fs::read_to_string(&template_path).with_context(|| format!("could not read {template_rel}"))?;
+  let template =
+    fs::read_to_string(&template_path).with_context(|| format!("could not read {template_rel}"))?;
   let template_nodes = parse_dom(&template)?;
   let template_styles = find(&template_nodes, 0, "style", &[]);
   if template_styles.len() != 1 {
-    bail!("genre template {template_rel} carries {} <style> blocks, expected one", template_styles.len());
+    bail!(
+      "genre template {template_rel} carries {} <style> blocks, expected one",
+      template_styles.len()
+    );
   }
   let page_text = str_methods::collapse_whitespace(&element_text(&context.nodes, page_styles[0]));
-  let template_text = str_methods::collapse_whitespace(&element_text(&template_nodes, template_styles[0]));
+  let template_text =
+    str_methods::collapse_whitespace(&element_text(&template_nodes, template_styles[0]));
   if page_text == template_text {
     Ok(vec![outcome(STYLE_VERBATIM, true, "")])
   } else {
-    Ok(vec![outcome(STYLE_VERBATIM, false, format!("<style> block differs from the genre template {template_rel}"))])
+    Ok(vec![outcome(
+      STYLE_VERBATIM,
+      false,
+      format!("<style> block differs from the genre template {template_rel}"),
+    )])
   }
 }
 
@@ -578,7 +641,11 @@ fn check_sections_numbered(context: &Context<'_>) -> anyhow::Result<Vec<Assertio
       return Ok(vec![outcome(
         SECTIONS_NUMBERED,
         false,
-        format!("h2 {} carries {} span.n numbers", text_repr::str_repr(&heading_text), numbers.len()),
+        format!(
+          "h2 {} carries {} span.n numbers",
+          text_repr::str_repr(&heading_text),
+          numbers.len()
+        ),
       )]);
     }
     if let Some(&number) = numbers.first() {
@@ -594,7 +661,11 @@ fn check_sections_numbered(context: &Context<'_>) -> anyhow::Result<Vec<Assertio
       return Ok(vec![outcome(
         SECTIONS_NUMBERED,
         false,
-        format!("h2 {} span.n reads {}, not an integer", text_repr::str_repr(&heading), text_repr::str_repr(&number)),
+        format!(
+          "h2 {} span.n reads {}, not an integer",
+          text_repr::str_repr(&heading),
+          text_repr::str_repr(&number)
+        ),
       )]);
     }
     values.push(decimal_integer(&number).map_err(|error| anyhow!("{error}"))?);
@@ -614,14 +685,20 @@ fn check_sections_numbered(context: &Context<'_>) -> anyhow::Result<Vec<Assertio
         return Ok(vec![outcome(
           SECTIONS_NUMBERED,
           false,
-          format!("{} requires {} numbered sections, found {}", context.genre, describe_count(&count), values.len()),
+          format!(
+            "{} requires {} numbered sections, found {}",
+            context.genre,
+            describe_count(&count),
+            values.len()
+          ),
         )]);
       }
     }
     SectionRule::Subset(max) => {
       let numbers = values.iter().map(|value| value.parse::<usize>().ok()).collect::<Vec<_>>();
-      let ascending_subset = numbers.iter().all(|number| number.is_some_and(|number| (1..=max).contains(&number)))
-        && numbers.windows(2).all(|pair| pair[0] < pair[1]);
+      let ascending_subset =
+        numbers.iter().all(|number| number.is_some_and(|number| (1..=max).contains(&number)))
+          && numbers.windows(2).all(|pair| pair[0] < pair[1]);
       if !ascending_subset {
         return Ok(vec![outcome(
           SECTIONS_NUMBERED,
@@ -638,15 +715,17 @@ fn check_schema_dropped(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
   let headings = find(&context.nodes, 0, "h3", &[])
     .into_iter()
     .filter(|&heading| {
-      find(&context.nodes, heading, "span", &["sn"])
-        .into_iter()
-        .any(|number| str_methods::collapse_whitespace(&element_text(&context.nodes, number)) == "4.1")
+      find(&context.nodes, heading, "span", &["sn"]).into_iter().any(|number| {
+        str_methods::collapse_whitespace(&element_text(&context.nodes, number)) == "4.1"
+      })
     })
     .collect::<Vec<_>>();
   let heading = match headings.as_slice() {
     [] => return Ok(vec![outcome(SCHEMA_DROPPED, false, "missing 4.1 Schema heading")]),
     [heading] => *heading,
-    [_, _, ..] => return Ok(vec![outcome(SCHEMA_DROPPED, false, "more than one 4.1 Schema heading")]),
+    [_, _, ..] => {
+      return Ok(vec![outcome(SCHEMA_DROPPED, false, "more than one 4.1 Schema heading")]);
+    }
   };
 
   let mut ancestor = context.nodes[heading].parent;
@@ -660,7 +739,11 @@ fn check_schema_dropped(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
     ancestor = context.nodes[index].parent;
   };
   let Some(section) = section else {
-    return Ok(vec![outcome(SCHEMA_DROPPED, false, "missing containing section for 4.1 Schema heading")]);
+    return Ok(vec![outcome(
+      SCHEMA_DROPPED,
+      false,
+      "missing containing section for 4.1 Schema heading",
+    )]);
   };
 
   let section_nodes = descendants(&context.nodes, section);
@@ -668,10 +751,15 @@ fn check_schema_dropped(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
     .iter()
     .position(|&element| element == heading)
     .expect("the 4.1 Schema heading is inside its containing section");
-  let schema_nodes =
-    section_nodes.iter().skip(heading_position + 1).take_while(|&&element| context.nodes[element].tag != "h3").copied();
+  let schema_nodes = section_nodes
+    .iter()
+    .skip(heading_position + 1)
+    .take_while(|&&element| context.nodes[element].tag != "h3")
+    .copied();
   let dropped = schema_nodes
-    .filter(|&element| context.nodes[element].tag == "p" && context.nodes[element].classes.contains("dropped"))
+    .filter(|&element| {
+      context.nodes[element].tag == "p" && context.nodes[element].classes.contains("dropped")
+    })
     .collect::<Vec<_>>();
 
   match dropped.as_slice() {
@@ -712,7 +800,11 @@ fn check_non_goals_line(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
   let non_goals = find(&context.nodes, solution, "p", &["non-goals"]);
   let paragraph = match non_goals.as_slice() {
     [] => {
-      return Ok(vec![outcome(NON_GOALS_LINE, false, "missing p.non-goals in High Level Solution")]);
+      return Ok(vec![outcome(
+        NON_GOALS_LINE,
+        false,
+        "missing p.non-goals in High Level Solution",
+      )]);
     }
     [paragraph] => *paragraph,
     [_, _, ..] => {
@@ -741,7 +833,11 @@ fn check_non_goals_line(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
     })
     .next_back();
   if last_element != Some(paragraph) {
-    failures.push(outcome(NON_GOALS_LINE, false, "elements follow p.non-goals in High Level Solution"));
+    failures.push(outcome(
+      NON_GOALS_LINE,
+      false,
+      "elements follow p.non-goals in High Level Solution",
+    ));
   }
   if element_text(&context.nodes, paragraph).trim().is_empty() {
     failures.push(outcome(NON_GOALS_LINE, false, "p.non-goals is empty"));
@@ -785,7 +881,9 @@ fn check_added_state(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutco
   };
   let paragraphs = find(&context.nodes, solution, "p", &["added-state"]);
   let paragraph = match paragraphs.as_slice() {
-    [] => return Ok(vec![outcome(ADDED_STATE, false, "missing p.added-state in High Level Solution")]),
+    [] => {
+      return Ok(vec![outcome(ADDED_STATE, false, "missing p.added-state in High Level Solution")]);
+    }
     [paragraph] => *paragraph,
     [_, _, ..] => {
       return Ok(vec![outcome(
@@ -854,7 +952,12 @@ pub(crate) fn section_text(source: &str, title: &str) -> anyhow::Result<Option<S
 
 /// The named genre's assertion set without the named assertions, as the `only` list of `run_assertions`.
 pub(crate) fn assertion_names_excluding(genre: Genre, excluded: &[&str]) -> Vec<String> {
-  assertion_set(genre).iter().copied().filter(|name| !excluded.contains(name)).map(String::from).collect()
+  assertion_set(genre)
+    .iter()
+    .copied()
+    .filter(|name| !excluded.contains(name))
+    .map(String::from)
+    .collect()
 }
 
 /// `tracking-issue`: the understanding page's one tracking-issue paragraph. The rule lives in `tracking_issue`.
@@ -887,7 +990,9 @@ pub(crate) fn open_forks(nodes: &[Element]) -> Vec<(usize, usize)> {
   find(nodes, 0, "div", &["fork"])
     .into_iter()
     .enumerate()
-    .filter_map(|(index, fork)| (!fork_resolved::is_resolved(nodes, fork)).then_some((index + 1, fork)))
+    .filter_map(|(index, fork)| {
+      (!fork_resolved::is_resolved(nodes, fork)).then_some((index + 1, fork))
+    })
     .collect()
 }
 
@@ -895,7 +1000,8 @@ fn check_fork_open_shape(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
   let mut failures = Vec::new();
   for (index, fork) in open_forks(&context.nodes) {
     let questions = find(&context.nodes, fork, "p", &["q"]);
-    let question_has_fn = questions.iter().any(|&question| !find(&context.nodes, question, "span", &["fn"]).is_empty());
+    let question_has_fn =
+      questions.iter().any(|&question| !find(&context.nodes, question, "span", &["fn"]).is_empty());
     let mut missing = Vec::new();
     if !question_has_fn {
       missing.push("p.q with span.fn");
@@ -928,7 +1034,8 @@ fn check_fork_open_shape(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
 fn quoted_spans(text: &str) -> Vec<&str> {
   let mut spans = Vec::new();
   let mut rest = text;
-  while let Some((start, opener)) = rest.char_indices().find(|(_, character)| matches!(character, '「' | '“' | '"'))
+  while let Some((start, opener)) =
+    rest.char_indices().find(|(_, character)| matches!(character, '「' | '“' | '"'))
   {
     let closer = match opener {
       '「' => '」',
@@ -978,7 +1085,9 @@ fn page_forks(html: &str) -> anyhow::Result<Vec<PageFork>> {
     let options: Vec<PageForkOption> = visible_option_lines(&nodes, fork)
       .into_iter()
       .filter_map(|line| {
-        let text = str_methods::collapse_whitespace(&charliebot_html::fork_options::option_line_text(&nodes, line));
+        let text = str_methods::collapse_whitespace(
+          &charliebot_html::fork_options::option_line_text(&nodes, line),
+        );
         let name = option_name(&text)?.to_owned();
         Some(PageForkOption { name, text })
       })
@@ -988,7 +1097,10 @@ fn page_forks(html: &str) -> anyhow::Result<Vec<PageFork>> {
     }
     let rec = find(&nodes, fork, "p", &["rec"]).first().and_then(|&rec| {
       let text = str_methods::collapse_whitespace(&element_text(&nodes, rec));
-      quoted_spans(&text).into_iter().find(|span| options.iter().any(|option| option.name == *span)).map(str::to_owned)
+      quoted_spans(&text)
+        .into_iter()
+        .find(|span| options.iter().any(|option| option.name == *span))
+        .map(str::to_owned)
     });
     forks.push(PageFork { n, options, rec });
   }
@@ -1027,7 +1139,10 @@ fn check_fork_options(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
         None => failures.push(outcome(
           FORK_OPTIONS,
           false,
-          format!("fork #{index} (section {section}) option line {} does not open with its name in 「」", position + 1),
+          format!(
+            "fork #{index} (section {section}) option line {} does not open with its name in 「」",
+            position + 1
+          ),
         )),
       }
     }
@@ -1035,11 +1150,18 @@ fn check_fork_options(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
       failures.push(outcome(
         FORK_OPTIONS,
         false,
-        format!("fork #{index} (section {section}) has {} option line outside folds (2 required)", lines.len()),
+        format!(
+          "fork #{index} (section {section}) has {} option line outside folds (2 required)",
+          lines.len()
+        ),
       ));
     }
     for detail in fork_question::one_question_breaks(&context.nodes, fork, &lines) {
-      failures.push(outcome(FORK_OPTIONS, false, format!("fork #{index} (section {section}) {detail}")));
+      failures.push(outcome(
+        FORK_OPTIONS,
+        false,
+        format!("fork #{index} (section {section}) {detail}"),
+      ));
     }
     if let Some(&recommendation) = find(&context.nodes, fork, "p", &["rec"]).first() {
       let text = str_methods::collapse_whitespace(&element_text(&context.nodes, recommendation));
@@ -1053,7 +1175,9 @@ fn check_fork_options(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
         failures.push(outcome(
           FORK_OPTIONS,
           false,
-          format!("fork #{index} (section {section}) p.rec quotes no option name (quoted: {listed})"),
+          format!(
+            "fork #{index} (section {section}) p.rec quotes no option name (quoted: {listed})"
+          ),
         ));
       }
     }
@@ -1093,19 +1217,20 @@ fn check_fork_demos(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcom
   let mut failures = Vec::new();
   for (index, fork) in open_forks(&context.nodes) {
     let lines = visible_option_lines(&context.nodes, fork);
-    let markers = lines.iter().map(|&line| option_markers(&context.nodes, line)).collect::<Vec<_>>();
+    let markers =
+      lines.iter().map(|&line| option_markers(&context.nodes, line)).collect::<Vec<_>>();
     if !markers.iter().any(|(demos, reasons)| !demos.is_empty() || !reasons.is_empty()) {
       continue;
     }
     let section = text_repr::str_repr(&section_heading(&context.nodes, fork));
     let indexed_markers = markers.iter().zip(&lines).enumerate();
     for (position, ((demos, reasons), &line)) in indexed_markers {
-      let drawn = demos
-        .iter()
-        .any(|&demo| !folded_ancestor(&context.nodes, demo, Some(line)) && demo_has_content(&context.nodes, demo));
-      let stated = reasons
-        .iter()
-        .any(|&reason| !str_methods::collapse_whitespace(&element_text(&context.nodes, reason)).is_empty());
+      let drawn = demos.iter().any(|&demo| {
+        !folded_ancestor(&context.nodes, demo, Some(line)) && demo_has_content(&context.nodes, demo)
+      });
+      let stated = reasons.iter().any(|&reason| {
+        !str_methods::collapse_whitespace(&element_text(&context.nodes, reason)).is_empty()
+      });
       if drawn || stated {
         continue;
       }
@@ -1116,11 +1241,16 @@ fn check_fork_demos(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcom
       } else {
         "the demo is missing"
       };
-      let name = match option_name(&str_methods::collapse_whitespace(&element_text(&context.nodes, line))) {
-        Some(name) => format!("「{name}」"),
-        None => format!("line {}", position + 1),
-      };
-      failures.push(outcome(FORK_DEMOS, false, format!("fork #{index} (section {section}) option {name}: {gap}")));
+      let name =
+        match option_name(&str_methods::collapse_whitespace(&element_text(&context.nodes, line))) {
+          Some(name) => format!("「{name}」"),
+          None => format!("line {}", position + 1),
+        };
+      failures.push(outcome(
+        FORK_DEMOS,
+        false,
+        format!("fork #{index} (section {section}) option {name}: {gap}"),
+      ));
     }
   }
   if failures.is_empty() {
@@ -1174,7 +1304,9 @@ fn check_goal_section(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
       false,
       format!(
         "artifact {} has no 'Problem / Goal' section",
-        text_repr::str_repr(&context.artifact.file_name().expect("an artifact path has a name").to_string_lossy())
+        text_repr::str_repr(
+          &context.artifact.file_name().expect("an artifact path has a name").to_string_lossy()
+        )
       ),
     )]);
   }
@@ -1187,9 +1319,16 @@ fn check_page_height(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutco
   } else {
     let chrome_bin = PathBuf::from(context.chrome_bin);
     if !chrome_bin.exists() {
-      format!("not measured: configured headless_chrome_bin path does not exist: {}", chrome_bin.display())
+      format!(
+        "not measured: configured headless_chrome_bin path does not exist: {}",
+        chrome_bin.display()
+      )
     } else {
-      height_report::detail(height_report::measure(context.renderer, &chrome_bin, context.artifact)?)
+      height_report::detail(height_report::measure(
+        context.renderer,
+        &chrome_bin,
+        context.artifact,
+      )?)
     }
   };
   Ok(vec![outcome(PAGE_HEIGHT, true, detail)])
@@ -1210,7 +1349,11 @@ fn decimal_integer(text: &str) -> Result<String, String> {
 fn check_ordinal_named(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
   let (named, flagged) = ordinal_named_scan(context)?;
   if flagged.is_empty() {
-    return Ok(vec![outcome(ORDINAL_NAMED, true, format!("{} external labels named in reach", named.len()))]);
+    return Ok(vec![outcome(
+      ORDINAL_NAMED,
+      true,
+      format!("{} external labels named in reach", named.len()),
+    )]);
   }
   Ok(flagged
     .into_iter()
@@ -1230,7 +1373,9 @@ fn check_ordinal_named(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOut
     .collect())
 }
 
-fn ordinal_named_scan(context: &Context<'_>) -> anyhow::Result<(HashSet<String>, Vec<OrdinalFailure>)> {
+fn ordinal_named_scan(
+  context: &Context<'_>,
+) -> anyhow::Result<(HashSet<String>, Vec<OrdinalFailure>)> {
   let h2_count = find(&context.nodes, 0, "h2", &[]).len();
   let fork_count = find(&context.nodes, 0, "div", &["fork"]).len();
   let section_numbers = find(&context.nodes, 0, "span", &["sn"])
@@ -1254,7 +1399,11 @@ fn ordinal_named_scan(context: &Context<'_>) -> anyhow::Result<(HashSet<String>,
       let mut hits = Vec::new();
       for captures in matches {
         let found = captures.get(0).expect("an ordinal capture has a whole match");
-        if code_text.code_ranges.iter().any(|&(start, end)| start <= found.start() && found.start() < end) {
+        if code_text
+          .code_ranges
+          .iter()
+          .any(|&(start, end)| start <= found.start() && found.start() < end)
+        {
           continue;
         }
         let kind = found.as_str();
@@ -1273,7 +1422,8 @@ fn ordinal_named_scan(context: &Context<'_>) -> anyhow::Result<(HashSet<String>,
             .map(|(first, second)| (first.as_str(), second.as_str()));
           if let Some((first, second)) = dotted {
             own = section_numbers.contains(&format!("{first}.{second}"))
-              || (1..=h2_count).contains(&first.parse::<usize>().expect("the dotted section has one ASCII digit"));
+              || (1..=h2_count)
+                .contains(&first.parse::<usize>().expect("the dotted section has one ASCII digit"));
           } else if contains_any(kind, &["节", "章", "section", "Section"]) {
             own = if let Some(number) = number {
               ordinal_number(number)?.is_some_and(|value| value <= h2_count)
@@ -1311,14 +1461,15 @@ fn ordinal_named_scan(context: &Context<'_>) -> anyhow::Result<(HashSet<String>,
         }
         let opening = before.rfind(['（', '(']);
         let closing = before.rfind(['）', ')']);
-        if opening
-          .is_some_and(|opening| Some(opening) > closing && str_methods::strip(&before[..opening]).chars().count() >= 2)
-        {
+        if opening.is_some_and(|opening| {
+          Some(opening) > closing && str_methods::strip(&before[..opening]).chars().count() >= 2
+        }) {
           named.insert(ordinal_label(kind));
           continue;
         }
         let rest = &code_text.text[found.end()..];
-        if GLOSS.is_match(rest)? || (trim_chars(before, " -—·1234567890.").is_empty() && COLON_GLOSS.is_match(rest)?)
+        if GLOSS.is_match(rest)?
+          || (trim_chars(before, " -—·1234567890.").is_empty() && COLON_GLOSS.is_match(rest)?)
         {
           named.insert(ordinal_label(kind));
           continue;
@@ -1341,7 +1492,8 @@ fn ordinal_named_scan(context: &Context<'_>) -> anyhow::Result<(HashSet<String>,
         }
         continue;
       }
-      let rest = hits.into_iter().filter(|hit| !named.contains(&ordinal_label(hit))).collect::<Vec<_>>();
+      let rest =
+        hits.into_iter().filter(|hit| !named.contains(&ordinal_label(hit))).collect::<Vec<_>>();
       if !rest.is_empty() {
         flagged.push((block, rest, code_text.text));
       }
@@ -1358,7 +1510,9 @@ fn ordinal_blocks(nodes: &[Element]) -> Vec<usize> {
       if ORDINAL_SKIP_TAGS.contains(&node.tag.as_str()) {
         continue;
       }
-      if ORDINAL_BLOCK_TAGS.contains(&node.tag.as_str()) || (node.tag == "span" && node.classes.contains("mtag")) {
+      if ORDINAL_BLOCK_TAGS.contains(&node.tag.as_str())
+        || (node.tag == "span" && node.classes.contains("mtag"))
+      {
         output.push(*child);
       }
       walk(nodes, *child, output);
@@ -1513,8 +1667,11 @@ fn check_explain_figures(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
       }
     }
     for &img in &imgs {
-      let has_src =
-        context.nodes[img].attrs.get("src").and_then(Option::as_deref).is_some_and(|src| !src.trim().is_empty());
+      let has_src = context.nodes[img]
+        .attrs
+        .get("src")
+        .and_then(Option::as_deref)
+        .is_some_and(|src| !src.trim().is_empty());
       if !has_src {
         failures.push(outcome(
           EXPLAIN_FIGURES,
@@ -1529,7 +1686,10 @@ fn check_explain_figures(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
     let Some(&first_step) = section_steps.first() else {
       continue;
     };
-    let inside_steps = section_steps.iter().flat_map(|&step| descendants(&context.nodes, step)).collect::<HashSet<_>>();
+    let inside_steps = section_steps
+      .iter()
+      .flat_map(|&step| descendants(&context.nodes, step))
+      .collect::<HashSet<_>>();
     let outside = find(&context.nodes, section, "p", &[])
       .into_iter()
       .filter(|paragraph| !inside_steps.contains(paragraph))
@@ -1565,7 +1725,11 @@ fn check_explain_examples(context: &Context<'_>) -> anyhow::Result<Vec<Assertion
     if find(&context.nodes, example, "span", &["src"]).is_empty() {
       let index = index + 1;
       let heading = text_repr::str_repr(&section_heading(&context.nodes, example));
-      failures.push(outcome(EXPLAIN_EXAMPLES, false, format!("example #{index} (section {heading}) has no span.src")));
+      failures.push(outcome(
+        EXPLAIN_EXAMPLES,
+        false,
+        format!("example #{index} (section {heading}) has no span.src"),
+      ));
     }
   }
   if failures.is_empty() { Ok(vec![outcome(EXPLAIN_EXAMPLES, true, "")]) } else { Ok(failures) }
@@ -1614,7 +1778,11 @@ fn check_render_path(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutco
   }
   let carries = |attribute: &str, hint: &str| {
     all.iter().any(|&element| {
-      context.nodes[element].attrs.get(attribute).and_then(Option::as_deref).is_some_and(|value| value.contains(hint))
+      context.nodes[element]
+        .attrs
+        .get(attribute)
+        .and_then(Option::as_deref)
+        .is_some_and(|value| value.contains(hint))
     })
   };
   let has_css = carries("href", KATEX_CSS_HINT);
@@ -1686,7 +1854,11 @@ mod tests {
     }
   }
 
-  fn run_assertions_in_home(genre: Genre, artifact: &Path, home: &Path) -> anyhow::Result<Vec<AssertionOutcome>> {
+  fn run_assertions_in_home(
+    genre: Genre,
+    artifact: &Path,
+    home: &Path,
+  ) -> anyhow::Result<Vec<AssertionOutcome>> {
     let checks = UserTextChecksConfig::default();
     run_assertions_sync_with_user_text(
       genre,
@@ -1771,7 +1943,10 @@ mod tests {
 
   #[test]
   fn schema_dropped_fails_when_missing() {
-    assert_schema_dropped_failure(&schema_dropped_page("<p>Schema body.</p>"), "missing p.dropped in 4.1 Schema");
+    assert_schema_dropped_failure(
+      &schema_dropped_page("<p>Schema body.</p>"),
+      "missing p.dropped in 4.1 Schema",
+    );
   }
 
   #[test]
@@ -1792,12 +1967,17 @@ mod tests {
 
   #[test]
   fn schema_dropped_fails_when_empty() {
-    assert_schema_dropped_failure(&schema_dropped_page("<p class=\"dropped\">  </p>"), "p.dropped is empty");
+    assert_schema_dropped_failure(
+      &schema_dropped_page("<p class=\"dropped\">  </p>"),
+      "p.dropped is empty",
+    );
   }
 
   #[test]
   fn schema_dropped_accepts_one_nonempty_line_before_the_next_subheading() {
-    let result = schema_dropped_outcome(&schema_dropped_page("<p class=\"dropped\">Dropped features: none.</p>"));
+    let result = schema_dropped_outcome(&schema_dropped_page(
+      "<p class=\"dropped\">Dropped features: none.</p>",
+    ));
     assert_eq!(result.name, SCHEMA_DROPPED);
     assert!(result.passed, "{result:#?}");
   }
@@ -1832,8 +2012,7 @@ mod tests {
 
   #[test]
   fn non_goals_line_fails_when_the_paragraph_sits_in_a_fold() {
-    let solution =
-      "<details class=\"details-layer\"><summary>Fold</summary><p class=\"non-goals\">Non-goals: none.</p></details>";
+    let solution = "<details class=\"details-layer\"><summary>Fold</summary><p class=\"non-goals\">Non-goals: none.</p></details>";
     let result = non_goals_line(&non_goals_page(solution, ""));
     assert!(!result.passed);
     assert_eq!(result.detail, "p.non-goals is inside a fold");
@@ -1841,7 +2020,8 @@ mod tests {
 
   #[test]
   fn non_goals_line_fails_on_a_second_non_goals_paragraph() {
-    let solution = "<p class=\"non-goals\">Non-goals: none.</p><p class=\"non-goals\">Non-goals: more.</p>";
+    let solution =
+      "<p class=\"non-goals\">Non-goals: none.</p><p class=\"non-goals\">Non-goals: more.</p>";
     let result = non_goals_line(&non_goals_page(solution, ""));
     assert!(!result.passed);
     assert_eq!(result.detail, "more than one p.non-goals in High Level Solution (found 2)");
@@ -1863,7 +2043,8 @@ mod tests {
   }
 
   #[test]
-  fn non_goals_line_fails_when_a_header_chip_names_an_understanding_page_the_paragraph_does_not_link() {
+  fn non_goals_line_fails_when_a_header_chip_names_an_understanding_page_the_paragraph_does_not_link()
+   {
     let page = format!(
       "<html><head><style></style></head><body><header><div class=\"meta\">\
        <span class=\"mtag\">understanding · <a href=\"https://host/understanding_home_v2.html\">understanding_home_v2.html</a></span>\
@@ -1872,7 +2053,10 @@ mod tests {
     );
     let result = non_goals_line(&page);
     assert!(!result.passed);
-    assert_eq!(result.detail, "p.non-goals does not link the understanding page the header's meta chips name");
+    assert_eq!(
+      result.detail,
+      "p.non-goals does not link the understanding page the header's meta chips name"
+    );
   }
 
   #[test]
@@ -1892,12 +2076,17 @@ mod tests {
   #[test]
   fn non_goals_line_fails_on_an_exclusion_paragraph_outside_the_one_list() {
     for prefix in ["不做", "非目标", "范围外", "Non-goals", "Out of scope"] {
-      let page = non_goals_page("<p class=\"non-goals\">Non-goals: none.</p>", &format!("<p>{prefix}：x</p>"));
+      let page = non_goals_page(
+        "<p class=\"non-goals\">Non-goals: none.</p>",
+        &format!("<p>{prefix}：x</p>"),
+      );
       let result = non_goals_line(&page);
       assert!(!result.passed, "{prefix}");
       assert_eq!(
         result.detail,
-        format!("paragraph in section '2 Context' starts with the exclusion prefix '{prefix}' outside p.non-goals")
+        format!(
+          "paragraph in section '2 Context' starts with the exclusion prefix '{prefix}' outside p.non-goals"
+        )
       );
     }
   }
@@ -1917,7 +2106,10 @@ mod tests {
 
   #[test]
   fn added_state_fails_when_missing_in_section_3() {
-    let page = non_goals_page("<p class=\"non-goals\">Non-goals: none.</p>", "<p class=\"added-state\">None.</p>");
+    let page = non_goals_page(
+      "<p class=\"non-goals\">Non-goals: none.</p>",
+      "<p class=\"added-state\">None.</p>",
+    );
     let result = added_state_outcome(&page);
     assert_eq!(result.name, ADDED_STATE);
     assert!(!result.passed);
@@ -1956,7 +2148,8 @@ mod tests {
 
   #[test]
   fn added_state_passes_with_one_nonempty_paragraph_in_section_3() {
-    let solution = "<p class=\"added-state\">Added state: none.</p><p class=\"non-goals\">Non-goals: none.</p>";
+    let solution =
+      "<p class=\"added-state\">Added state: none.</p><p class=\"non-goals\">Non-goals: none.</p>";
     let result = added_state_outcome(&non_goals_page(solution, ""));
     assert_eq!(result.name, ADDED_STATE);
     assert!(result.passed, "{result:#?}");
@@ -1978,8 +2171,11 @@ mod tests {
       &plan_page("Ship the fix.").replace("<p class=\"added-state\">Added state: none.</p>", ""),
     );
     let outcomes = run_plan(&without_slot, chrome_str);
-    let failures: Vec<&str> =
-      outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.name.as_str()).collect();
+    let failures: Vec<&str> = outcomes
+      .iter()
+      .filter(|outcome| !outcome.passed)
+      .map(|outcome| outcome.name.as_str())
+      .collect();
     assert_eq!(failures, [ADDED_STATE]);
   }
 
@@ -2009,8 +2205,9 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn recorded_cases_match_every_plan_assertion_and_control_difference() {
-    let mut decoder =
-      flate2::read::GzDecoder::new(include_bytes!("../tests/data/artifact_check_golden.json.gz").as_slice());
+    let mut decoder = flate2::read::GzDecoder::new(
+      include_bytes!("../tests/data/artifact_check_golden.json.gz").as_slice(),
+    );
     let mut json = String::new();
     decoder.read_to_string(&mut json).expect("the recorded fixture decompresses");
     let fixture: Value = serde_json::from_str(&json).expect("the recorded fixture is valid JSON");
@@ -2026,7 +2223,11 @@ mod tests {
       let name = case["name"].as_str().expect("each case has a name");
       let directory = root.path().join(name);
       fs::create_dir(&directory).unwrap();
-      let page = write_page(&directory, &format!("{name}.html"), case["page"].as_str().expect("each case has a page"));
+      let page = write_page(
+        &directory,
+        &format!("{name}.html"),
+        case["page"].as_str().expect("each case has a page"),
+      );
       let chrome_mode = case["chrome_mode"].as_str().expect("each case names its Chrome mode");
       let chrome = match chrome_mode {
         "system" => {
@@ -2054,7 +2255,8 @@ mod tests {
         other => panic!("unknown recorded Chrome mode {other:?}"),
       };
       let chrome_text = chrome.to_string_lossy().into_owned();
-      let outcomes = run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_checkout()).unwrap();
+      let outcomes =
+        run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_checkout()).unwrap();
       // The fixture predates the fork-counts, fork, schema-dropped, non-goals-line, added-state and head-text
       // assertions, so they have no recorded counterpart. Both sides skip style-verbatim: the fixture's style is old.
       let mut actual = outcomes
@@ -2081,8 +2283,10 @@ mod tests {
       expected.retain(|outcome| outcome["name"].as_str() != Some(STYLE_VERBATIM));
       for outcome in &mut expected {
         let detail = outcome["detail"].as_str().expect("each outcome has detail");
-        outcome["detail"] =
-          detail.replace("$TMPROOT", &directory.to_string_lossy()).replace("$CHROME", &chrome_text).into();
+        outcome["detail"] = detail
+          .replace("$TMPROOT", &directory.to_string_lossy())
+          .replace("$CHROME", &chrome_text)
+          .into();
         compare_height_only(outcome);
       }
       assert_eq!(actual, expected, "recorded Python plan case {name}");
@@ -2103,7 +2307,11 @@ mod tests {
           .parse::<u32>()
           .expect("the recorded real Chrome height is positive");
         assert!(height > 0);
-        assert!(expected.iter().any(|outcome| outcome["name"] == PAGE_HEIGHT && outcome["passed"] == true));
+        assert!(
+          expected
+            .iter()
+            .any(|outcome| outcome["name"] == PAGE_HEIGHT && outcome["passed"] == true)
+        );
       }
       recorded_outputs.push(expected);
       rust_outputs.push(actual);
@@ -2112,12 +2320,15 @@ mod tests {
     let differences = rust_outputs
       .iter()
       .zip(&recorded_outputs)
-      .map(|(actual, expected)| actual.iter().zip(expected).filter(|(left, right)| left != right).count())
+      .map(|(actual, expected)| {
+        actual.iter().zip(expected).filter(|(left, right)| left != right).count()
+      })
       .sum::<usize>();
     assert_eq!(differences, 0);
     let mut control = rust_outputs[2].clone();
     control[0]["detail"] = "intentional control change".into();
-    let control_differences = control.iter().zip(&recorded_outputs[2]).filter(|(left, right)| left != right).count();
+    let control_differences =
+      control.iter().zip(&recorded_outputs[2]).filter(|(left, right)| left != right).count();
     assert_eq!(control_differences, 1);
   }
 
@@ -2181,7 +2392,10 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix."));
     let outcomes = run_plan(&page, "");
-    assert_eq!(by_name(&outcomes, PAGE_HEIGHT)[0].detail, "not measured: headless_chrome_bin is not configured");
+    assert_eq!(
+      by_name(&outcomes, PAGE_HEIGHT)[0].detail,
+      "not measured: headless_chrome_bin is not configured"
+    );
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].passed);
   }
 
@@ -2194,7 +2408,10 @@ mod tests {
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
     assert_eq!(
       by_name(&outcomes, PAGE_HEIGHT)[0].detail,
-      format!("not measured: configured headless_chrome_bin path does not exist: {}", chrome.display())
+      format!(
+        "not measured: configured headless_chrome_bin path does not exist: {}",
+        chrome.display()
+      )
     );
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].passed);
   }
@@ -2209,8 +2426,11 @@ mod tests {
       .replace("<div class=\"foot\"><p>How to respond.</p></div>", "");
     let page = write_page(directory.path(), "plan.html", &broken);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    let failures =
-      outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.name.as_str()).collect::<HashSet<_>>();
+    let failures = outcomes
+      .iter()
+      .filter(|outcome| !outcome.passed)
+      .map(|outcome| outcome.name.as_str())
+      .collect::<HashSet<_>>();
     assert_eq!(failures, [SECTIONS_NUMBERED, FOOT_PRESENT].into_iter().collect());
   }
 
@@ -2230,7 +2450,8 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix."));
     let chrome = chrome_program(directory.path(), json!([{"stderr": "failure\n"}, {"exit": 1}]));
-    let outcomes = run_assertions_sync(Genre::Plan, &page, chrome.to_str().unwrap(), &repo_checkout()).unwrap();
+    let outcomes =
+      run_assertions_sync(Genre::Plan, &page, chrome.to_str().unwrap(), &repo_checkout()).unwrap();
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].passed);
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].detail.starts_with("not measured:"));
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
@@ -2241,7 +2462,11 @@ mod tests {
   fn plan_section_numbers_accept_unicode_decimal_digits() {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 800);
-    let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix.").replace(">1</span>", ">١</span>"));
+    let page = write_page(
+      directory.path(),
+      "plan.html",
+      &plan_page("Ship the fix.").replace(">1</span>", ">١</span>"),
+    );
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
     assert!(by_name(&outcomes, SECTIONS_NUMBERED)[0].passed);
   }
@@ -2251,9 +2476,16 @@ mod tests {
   fn plan_section_number_span_must_hold_digits() {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 800);
-    let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix.").replace(">1</span>", "></span>"));
+    let page = write_page(
+      directory.path(),
+      "plan.html",
+      &plan_page("Ship the fix.").replace(">1</span>", "></span>"),
+    );
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(by_name(&outcomes, SECTIONS_NUMBERED)[0].detail, "h2 'Problem / Goal' span.n reads '', not an integer");
+    assert_eq!(
+      by_name(&outcomes, SECTIONS_NUMBERED)[0].detail,
+      "h2 'Problem / Goal' span.n reads '', not an integer"
+    );
   }
 
   #[test]
@@ -2325,7 +2557,9 @@ mod tests {
   fn fork_page(goal: &str, body: &str) -> String {
     plan_page(goal).replacen(
       "<p>Trade-offs</p>",
-      &format!("<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>{body}</div>"),
+      &format!(
+        "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>{body}</div>"
+      ),
       1,
     )
   }
@@ -2353,7 +2587,11 @@ mod tests {
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert_eq!(outcomes.len(), 1);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("has 1 option line outside folds (2 required)"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("has 1 option line outside folds (2 required)"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   #[test]
@@ -2367,7 +2605,11 @@ mod tests {
     );
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("has 0 option line outside folds (2 required)"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("has 0 option line outside folds (2 required)"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   const ONE_VISIBLE_OPTION_AND_ONE_IN_A_PLAIN_DETAILS: &str = "<ul><li>「keep」: keep the file.</li></ul>\
@@ -2380,19 +2622,26 @@ mod tests {
     let page = fork_page("Ship the fix.", ONE_VISIBLE_OPTION_AND_ONE_IN_A_PLAIN_DETAILS);
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("has 1 option line outside folds (2 required)"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("has 1 option line outside folds (2 required)"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   #[test]
   #[ignore = "integration"]
   fn an_open_details_shows_its_option_to_the_check() {
-    let body = ONE_VISIBLE_OPTION_AND_ONE_IN_A_PLAIN_DETAILS.replacen("<details>", "<details open>", 1);
+    let body =
+      ONE_VISIBLE_OPTION_AND_ONE_IN_A_PLAIN_DETAILS.replacen("<details>", "<details open>", 1);
     let page = fork_page("Ship the fix.", &body);
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert_eq!(outcomes.len(), 1, "{outcomes:#?}");
     assert!(!outcomes[0].passed);
     assert!(
-      outcomes[0].detail.ends_with("has option lines in 2 lists (1 and 1 lines); one fork holds one question"),
+      outcomes[0]
+        .detail
+        .ends_with("has option lines in 2 lists (1 and 1 lines); one fork holds one question"),
       "{}",
       outcomes[0].detail
     );
@@ -2400,8 +2649,14 @@ mod tests {
 
   /// A plan page whose open fork holds `body` and sits inside a `details` opened with the `details_start` tag.
   fn fork_page_in_details(details_start: &str, body: &str) -> String {
-    let fork = format!("<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>{body}</div>");
-    plan_page("Ship the fix.").replacen("<p>Trade-offs</p>", &format!("{details_start}{fork}</details>"), 1)
+    let fork = format!(
+      "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>{body}</div>"
+    );
+    plan_page("Ship the fix.").replacen(
+      "<p>Trade-offs</p>",
+      &format!("{details_start}{fork}</details>"),
+      1,
+    )
   }
 
   const TWO_OPTIONS_AND_RECOMMENDATION: &str = "<ul><li>「keep」: keep the file.</li>\
@@ -2429,7 +2684,8 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn a_resolved_fork_inside_a_closed_details_is_skipped() {
-    let page = fork_page_in_details("<details>", "<p class=\"resolved\">Resolved: keep the file.</p>");
+    let page =
+      fork_page_in_details("<details>", "<p class=\"resolved\">Resolved: keep the file.</p>");
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert!(outcomes[0].passed, "{outcomes:#?}");
   }
@@ -2437,9 +2693,11 @@ mod tests {
   /// The plan template's forks are the expected output the browser's parser reads too.
   #[test]
   fn the_plan_template_forks_match_the_shared_fixture() {
-    let forks = page_forks(include_str!("../../../../../prompts/plan_template.html")).expect("the template parses");
+    let forks = page_forks(include_str!("../../../../../prompts/plan_template.html"))
+      .expect("the template parses");
     let expected: serde_json::Value =
-      serde_json::from_str(include_str!("../tests/data/plan_template_forks.json")).expect("the fixture is JSON");
+      serde_json::from_str(include_str!("../tests/data/plan_template_forks.json"))
+        .expect("the fixture is JSON");
     assert_eq!(serde_json::to_value(&forks).expect("the forks serialize"), expected);
   }
 
@@ -2447,7 +2705,8 @@ mod tests {
   /// skill's Don't guess list holds, and the web reply's two-part answer for a marked pick.
   #[test]
   fn the_rule_files_carry_the_not_a_question_sentences() {
-    let skill = fs::read_to_string(repo_root().join("skills/plan-approval/SKILL.md")).expect("the skill reads");
+    let skill = fs::read_to_string(repo_root().join("skills/plan-approval/SKILL.md"))
+      .expect("the skill reads");
     let expected_skill_block = "\
 - When a pick entry's answer starts with `This should not be a question`, settle its question on the
   recommendation that the entry carries. Judge whether that action takes a high-consequence step
@@ -2465,7 +2724,8 @@ mod tests {
       skill.contains(expected_skill_block),
       "the not-a-question rules are missing or altered in skills/plan-approval/SKILL.md"
     );
-    let reply = fs::read_to_string(repo_root().join("prompts/web_reply.md")).expect("the reply rules read");
+    let reply =
+      fs::read_to_string(repo_root().join("prompts/web_reply.md")).expect("the reply rules read");
     let expected_reply_block = "\
   A pick's entry names its question `Q<n>` and carries the option's text.
   When the answer starts with `This should not be a question`, state in the web reply:
@@ -2522,7 +2782,11 @@ mod tests {
     );
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("option line 1 does not open with its name in 「」"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("option line 1 does not open with its name in 「」"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   #[test]
@@ -2535,7 +2799,11 @@ mod tests {
     );
     let outcomes = run_only(Genre::Plan, &page, &[FORK_OPTIONS]);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("p.rec quotes no option name (quoted: 「archive」)"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("p.rec quotes no option name (quoted: 「archive」)"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   #[test]
@@ -2633,7 +2901,9 @@ mod tests {
     assert_eq!(outcomes.len(), 1);
     assert!(!outcomes[0].passed);
     assert!(
-      outcomes[0].detail.contains("fork #1 (section '5 Trade-offs') option 「delete」: the demo is missing"),
+      outcomes[0]
+        .detail
+        .contains("fork #1 (section '5 Trade-offs') option 「delete」: the demo is missing"),
       "{}",
       outcomes[0].detail
     );
@@ -2642,13 +2912,19 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn an_empty_no_demo_fails() {
-    let body = DEMO_AND_REASON_OPTIONS
-      .replace("The difference shows in the next page load, which a still picture cannot draw.", " ");
+    let body = DEMO_AND_REASON_OPTIONS.replace(
+      "The difference shows in the next page load, which a still picture cannot draw.",
+      " ",
+    );
     let page = fork_page("Ship the fix.", &body);
     let outcomes = run_only(Genre::Plan, &page, &[FORK_DEMOS]);
     assert_eq!(outcomes.len(), 1);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("option 「delete」: the reason is empty"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("option 「delete」: the reason is empty"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   #[test]
@@ -2662,7 +2938,11 @@ mod tests {
     let outcomes = run_only(Genre::Plan, &page, &[FORK_DEMOS]);
     assert_eq!(outcomes.len(), 1);
     assert!(!outcomes[0].passed);
-    assert!(outcomes[0].detail.contains("option 「keep」: the demo sits in a closed fold"), "{}", outcomes[0].detail);
+    assert!(
+      outcomes[0].detail.contains("option 「keep」: the demo sits in a closed fold"),
+      "{}",
+      outcomes[0].detail
+    );
   }
 
   #[test]
@@ -2721,8 +3001,14 @@ mod tests {
     assert_eq!(genre_from_file_name("waiting_release.html"), Some(Genre::Waiting));
     assert_eq!(genre_from_file_name("linked-page.html"), None);
     assert_eq!(genre_from_file_name("planning.html"), None);
-    assert_eq!(page_genre_name(Path::new("/sessions/s1/artifacts/sitrep_wave_v1.html")), Some("sitrep"));
-    assert_eq!(page_genre_name(Path::new("/sessions/s1/artifacts/explain_topic_v1.html")), Some("explain"));
+    assert_eq!(
+      page_genre_name(Path::new("/sessions/s1/artifacts/sitrep_wave_v1.html")),
+      Some("sitrep")
+    );
+    assert_eq!(
+      page_genre_name(Path::new("/sessions/s1/artifacts/explain_topic_v1.html")),
+      Some("explain")
+    );
     assert_eq!(page_genre_name(Path::new("/sessions/s1/artifacts/linked-page.html")), None);
     assert_eq!(page_genre_name(Path::new("/")), None, "a path with no file name carries no genre");
   }
@@ -2738,7 +3024,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     // A regular file where the sessions directory belongs makes the user-text checks fail to read their input.
     fs::write(home.path().join("sessions"), b"not a directory").unwrap();
-    let outcomes = run_fork_assertions(&page, home.path()).unwrap().expect("the plan_ prefix names a genre");
+    let outcomes =
+      run_fork_assertions(&page, home.path()).unwrap().expect("the plan_ prefix names a genre");
     assert_eq!(
       outcomes.iter().map(|outcome| outcome.name.as_str()).collect::<Vec<_>>(),
       [FORK_OPEN_SHAPE, FORK_OPTIONS, FORK_DEMOS, FORK_EXPLAINER]
@@ -2754,7 +3041,8 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_waiting_sample_passes_every_waiting_assertion_in_order() {
-    let outcomes = run_assertions_sync(Genre::Waiting, &waiting_sample(), "", &repo_checkout()).unwrap();
+    let outcomes =
+      run_assertions_sync(Genre::Waiting, &waiting_sample(), "", &repo_checkout()).unwrap();
     let names = outcomes.iter().map(|outcome| outcome.name.as_str()).collect::<Vec<_>>();
     assert_eq!(
       names,
@@ -2781,7 +3069,10 @@ mod tests {
   fn every_genre_runs_shared_user_text_and_page_height_checks() {
     for genre in Genre::ALL {
       let names = assertion_set(genre);
-      assert!(user_text_checks::CHECK_NAMES.iter().all(|check| names.contains(check)), "{genre}: {names:?}");
+      assert!(
+        user_text_checks::CHECK_NAMES.iter().all(|check| names.contains(check)),
+        "{genre}: {names:?}"
+      );
       assert!(names.contains(&PAGE_HEIGHT), "{genre}: {names:?}");
     }
   }
@@ -2808,7 +3099,11 @@ mod tests {
       .unwrap();
       let height = by_name(&outcomes, PAGE_HEIGHT);
       assert!(height[0].passed, "{genre}: {outcomes:#?}");
-      assert!(height[0].detail.ends_with("(tallest open: 5 · div.fork 812 px)"), "{genre}: {}", height[0].detail);
+      assert!(
+        height[0].detail.ends_with("(tallest open: 5 · div.fork 812 px)"),
+        "{genre}: {}",
+        height[0].detail
+      );
     }
   }
 
@@ -2817,16 +3112,32 @@ mod tests {
   fn each_user_text_hit_fails_with_its_snippet_block_and_fix() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("sessions")).unwrap();
-    fs::write(home.path().join("config.yaml"), "user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n").unwrap();
+    fs::write(
+      home.path().join("config.yaml"),
+      "user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n",
+    )
+    .unwrap();
     let mut registry = charliebot_services::RuntimeHooks::new();
-    registry.install_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
+    registry
+      .install_package("features.user_text_checks", charliebot_user_text_checks::register)
+      .unwrap();
     let config = registry.load_config(home.path()).unwrap();
     let id = Uuid::new_v4().to_string();
     fs::create_dir(home.path().join("sessions").join(&id)).unwrap();
     let chrome = stub_chrome(home.path(), 800);
     let cases = [
-      ("tracker-id-nearby", "Internal id zz123.", "zz123", "or write the Linear id right next to it"),
-      ("session-linked", id.as_str(), id.as_str(), "name the session by its readable name in a link"),
+      (
+        "tracker-id-nearby",
+        "Internal id zz123.",
+        "zz123",
+        "or write the Linear id right next to it",
+      ),
+      (
+        "session-linked",
+        id.as_str(),
+        id.as_str(),
+        "name the session by its readable name in a link",
+      ),
       (
         "link-renderable",
         r#"<a href="https://example.invalid/files/export.tsv">the raw table</a>"#,
@@ -2863,16 +3174,28 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 800);
     headless_render::set_test_height(&chrome, "800");
-    let outcomes =
-      run_assertions_sync(Genre::Understanding, &waiting_sample(), chrome.to_str().unwrap(), &repo_checkout()).unwrap();
-    let failures =
-      outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.name.as_str()).collect::<HashSet<_>>();
-    assert_eq!(failures, [REQUESTER_OPENING, SECTIONS_NUMBERED, FOOT_PRESENT, TRACKING_ISSUE].into_iter().collect());
+    let outcomes = run_assertions_sync(
+      Genre::Understanding,
+      &waiting_sample(),
+      chrome.to_str().unwrap(),
+      &repo_checkout(),
+    )
+    .unwrap();
+    let failures = outcomes
+      .iter()
+      .filter(|outcome| !outcome.passed)
+      .map(|outcome| outcome.name.as_str())
+      .collect::<HashSet<_>>();
+    assert_eq!(
+      failures,
+      [REQUESTER_OPENING, SECTIONS_NUMBERED, FOOT_PRESENT, TRACKING_ISSUE].into_iter().collect()
+    );
   }
 
   /// A page in the genre's template: the `<style>` block verbatim plus `body`.
   fn genre_doc(genre: Genre, body: &str) -> String {
-    let template = fs::read_to_string(repo_root().join("prompts").join(genre_template(genre))).unwrap();
+    let template =
+      fs::read_to_string(repo_root().join("prompts").join(genre_template(genre))).unwrap();
     let start = template.find("<style>").expect("the template carries a style block");
     let end = template.find("</style>").expect("the style block closes") + "</style>".len();
     format!("<html><head>{}</head><body>{body}</body></html>", &template[start..end])
@@ -2935,7 +3258,11 @@ mod tests {
   fn test_sections_numbered_accepts_a_plan_of_five_or_six_sections() {
     for count in [5, 6] {
       let numbers = (1..=count).collect::<Vec<_>>();
-      let outcomes = run_only(Genre::Plan, &genre_doc(Genre::Plan, &numbered_sections(&numbers)), &[SECTIONS_NUMBERED]);
+      let outcomes = run_only(
+        Genre::Plan,
+        &genre_doc(Genre::Plan, &numbered_sections(&numbers)),
+        &[SECTIONS_NUMBERED],
+      );
       assert!(outcomes[0].passed, "{count} sections: {outcomes:#?}");
     }
   }
@@ -2944,17 +3271,25 @@ mod tests {
   fn test_sections_numbered_fails_a_plan_of_four_or_seven_sections() {
     for count in [4, 7] {
       let numbers = (1..=count).collect::<Vec<_>>();
-      let outcomes = run_only(Genre::Plan, &genre_doc(Genre::Plan, &numbered_sections(&numbers)), &[SECTIONS_NUMBERED]);
+      let outcomes = run_only(
+        Genre::Plan,
+        &genre_doc(Genre::Plan, &numbered_sections(&numbers)),
+        &[SECTIONS_NUMBERED],
+      );
       let failures = failed(&outcomes, SECTIONS_NUMBERED);
       assert_eq!(failures.len(), 1, "{count} sections: {outcomes:#?}");
-      assert_eq!(failures[0].detail, format!("plan requires 5 to 6 numbered sections, found {count}"));
+      assert_eq!(
+        failures[0].detail,
+        format!("plan requires 5 to 6 numbered sections, found {count}")
+      );
     }
   }
 
   #[test]
   fn test_sections_numbered_accepts_any_subset_of_the_explain_sections_and_none() {
     for numbers in [vec![], vec![2, 5], vec![1, 3, 4], vec![1, 2, 3, 4, 5]] {
-      let outcomes = run_only(Genre::Explain, &explain_doc(&numbered_sections(&numbers)), &[SECTIONS_NUMBERED]);
+      let outcomes =
+        run_only(Genre::Explain, &explain_doc(&numbered_sections(&numbers)), &[SECTIONS_NUMBERED]);
       assert!(outcomes[0].passed, "{numbers:?}: {outcomes:#?}");
     }
   }
@@ -2962,10 +3297,15 @@ mod tests {
   #[test]
   fn test_sections_numbered_fails_explain_numbers_out_of_order_or_outside_one_to_five() {
     for numbers in [vec![3, 2], vec![2, 2], vec![1, 6], vec![0]] {
-      let outcomes = run_only(Genre::Explain, &explain_doc(&numbered_sections(&numbers)), &[SECTIONS_NUMBERED]);
+      let outcomes =
+        run_only(Genre::Explain, &explain_doc(&numbered_sections(&numbers)), &[SECTIONS_NUMBERED]);
       let failures = failed(&outcomes, SECTIONS_NUMBERED);
       assert_eq!(failures.len(), 1, "{numbers:?}: {outcomes:#?}");
-      assert!(failures[0].detail.ends_with("expected an ascending subset of 1..=5"), "{}", failures[0].detail);
+      assert!(
+        failures[0].detail.ends_with("expected an ascending subset of 1..=5"),
+        "{}",
+        failures[0].detail
+      );
     }
   }
 
@@ -2979,7 +3319,9 @@ mod tests {
   }
 
   fn explain_section(number: usize, title: &str, content: &str) -> String {
-    format!(r#"<section class="plan-section"><h2><span class="n">{number}</span> {title}</h2>{content}</section>"#)
+    format!(
+      r#"<section class="plan-section"><h2><span class="n">{number}</span> {title}</h2>{content}</section>"#
+    )
   }
 
   /// An explain body that passes every explain assertion, with `mechanism` as section 2 and `examples` as section 3.
@@ -3028,7 +3370,8 @@ mod tests {
 
   fn run_explain(body: &str) -> Vec<AssertionOutcome> {
     let directory = tempfile::tempdir().unwrap();
-    let body = format!("{}{body}", fixtures::opening_block(fixtures::SESSION, "user", fixtures::WORDS));
+    let body =
+      format!("{}{body}", fixtures::opening_block(fixtures::SESSION, "user", fixtures::WORDS));
     let page = write_page(directory.path(), "explain.html", &explain_doc(&body));
     let home = fixtures::home_with_event(fixtures::SESSION, "user", fixtures::WORDS);
     run_assertions_in_home(Genre::Explain, &page, home.path()).unwrap()
@@ -3072,7 +3415,8 @@ mod tests {
   #[test]
   fn test_explain_examples_still_fails_a_page_with_steps_and_no_examples() {
     let mechanism = format!("{OPENING}{}", step(FIGURE));
-    let outcomes = run_only(Genre::Explain, &explain_doc(&explain_body(&mechanism, "")), &[EXPLAIN_EXAMPLES]);
+    let outcomes =
+      run_only(Genre::Explain, &explain_doc(&explain_body(&mechanism, "")), &[EXPLAIN_EXAMPLES]);
     let failures = failed(&outcomes, EXPLAIN_EXAMPLES);
     assert_eq!(failures.len(), 2, "{outcomes:#?}");
     assert_eq!(failures[0].detail, "no div.example.e2e on the page");
@@ -3102,7 +3446,8 @@ mod tests {
       r#"<svg viewBox="0 0 10 10"><rect x="0" y="0" width="5" height="5"/><text x="6" y="6">a</text></svg>"#,
     ];
     for svg in sparse_svgs {
-      let sparse_step = format!(r#"<div class="step"><h3>Sparse</h3>{flow}{svg}<p>Text.</p></div>"#);
+      let sparse_step =
+        format!(r#"<div class="step"><h3>Sparse</h3>{flow}{svg}<p>Text.</p></div>"#);
       let mechanism = format!("{OPENING}{sparse_step}{}", step(FIGURE));
       let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
       let failures = failed(&outcomes, EXPLAIN_FIGURES);
@@ -3133,7 +3478,10 @@ mod tests {
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
     let failures = failed(&outcomes, EXPLAIN_FIGURES);
     assert_eq!(failures.len(), 1, "{outcomes:#?}");
-    assert_eq!(failures[0].detail, "section '2 The mechanism' has 1 p blocks outside div.step after its opening p");
+    assert_eq!(
+      failures[0].detail,
+      "section '2 The mechanism' has 1 p blocks outside div.step after its opening p"
+    );
   }
 
   #[test]
@@ -3143,7 +3491,10 @@ mod tests {
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
     let failures = failed(&outcomes, EXPLAIN_FIGURES);
     assert_eq!(failures.len(), 1, "{outcomes:#?}");
-    assert_eq!(failures[0].detail, "section '2 The mechanism' has 1 p blocks outside div.step after its opening p");
+    assert_eq!(
+      failures[0].detail,
+      "section '2 The mechanism' has 1 p blocks outside div.step after its opening p"
+    );
   }
 
   #[test]
@@ -3169,7 +3520,8 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn test_explain_examples_fails_an_example_without_a_source() {
-    let unsourced = r#"<div class="example e2e"><h3>Frame 41 to 42</h3><p>Frame 42 recompiles.</p></div>"#;
+    let unsourced =
+      r#"<div class="example e2e"><h3>Frame 41 to 42</h3><p>Frame 42 recompiles.</p></div>"#;
     let mechanism = format!("{OPENING}{}", step(FIGURE));
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{unsourced}{CONTRAST}")));
     let failures = failed(&outcomes, EXPLAIN_EXAMPLES);

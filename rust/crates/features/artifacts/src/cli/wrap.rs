@@ -61,8 +61,16 @@ pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<String, CliExit>
     .map_err(|error| CliExit::error(error.to_string()))?;
   let vendor = home.join("vendor").join("katex").join("katex.min.js");
   let node = [OsString::from("node")];
-  let written = wrap_fragment(args.genre, &fragment, &output, args.math_enabled(argv), &vendor, &repo_root, &node)
-    .map_err(CliExit::error)?;
+  let written = wrap_fragment(
+    args.genre,
+    &fragment,
+    &output,
+    args.math_enabled(argv),
+    &vendor,
+    &repo_root,
+    &node,
+  )
+  .map_err(CliExit::error)?;
   Ok(format!("wrote {}\n", written.display()))
 }
 
@@ -77,12 +85,16 @@ fn wrap_fragment(
 ) -> Result<PathBuf, String> {
   let template_rel = prompt_doc_path(crate::artifact_check::genre_template(genre));
   let template_path = repo_root.served_path(&template_rel);
-  let template =
-    std::fs::read_to_string(&template_path).map_err(|error| format!("could not read {template_rel}: {error}"))?;
+  let template = std::fs::read_to_string(&template_path)
+    .map_err(|error| format!("could not read {template_rel}: {error}"))?;
   let fragment_bytes = std::fs::read(fragment).map_err(|error| error.to_string())?;
-  let fragment_text = String::from_utf8(fragment_bytes).map_err(|error| format!("fragment is not UTF-8: {error}"))?;
-  let body =
-    if math { prerender_math(fragment, vendor, &repo_root.served_root("web"), node_command)? } else { fragment_text };
+  let fragment_text =
+    String::from_utf8(fragment_bytes).map_err(|error| format!("fragment is not UTF-8: {error}"))?;
+  let body = if math {
+    prerender_math(fragment, vendor, &repo_root.served_root("web"), node_command)?
+  } else {
+    fragment_text
+  };
   let body = fork_ids::with_fork_ids(&body)?;
   let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
   let parent = output.parent().expect("an absolute output path has a parent");
@@ -111,7 +123,8 @@ fn prerender_math(
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     return Err(format!("math pre-render driver failed (exit {code}): {stderr}"));
   }
-  String::from_utf8(output.stdout).map_err(|error| format!("math pre-render driver output is not UTF-8: {error}"))
+  String::from_utf8(output.stdout)
+    .map_err(|error| format!("math pre-render driver output is not UTF-8: {error}"))
 }
 
 fn ensure_vendored_katex(vendor: &Path) -> Result<(), String> {
@@ -132,7 +145,8 @@ fn ensure_vendored_katex(vendor: &Path) -> Result<(), String> {
     );
     return Err(katex_fetch_error(vendor, parent, &detail));
   }
-  std::fs::write(vendor, fetched.stdout).map_err(|error| katex_fetch_error(vendor, parent, &error.to_string()))
+  std::fs::write(vendor, fetched.stdout)
+    .map_err(|error| katex_fetch_error(vendor, parent, &error.to_string()))
 }
 
 fn katex_fetch_error(vendor: &Path, parent: &Path, detail: &str) -> String {
@@ -175,15 +189,19 @@ mod tests {
       println!("skipping {test_name}: node is not installed on the build host");
       return Ok(None);
     };
-    let timeout = executable("timeout")?.expect("the build host provides timeout for each Node-dependent test");
+    let timeout =
+      executable("timeout")?.expect("the build host provides timeout for each Node-dependent test");
     Ok(Some(vec![timeout.into_os_string(), OsString::from("20s"), node.into_os_string()]))
   }
 
   fn executable(name: &str) -> std::io::Result<Option<PathBuf>> {
-    for directory in std::env::split_paths(&std::env::var_os("PATH").expect("test runner has PATH")) {
+    for directory in std::env::split_paths(&std::env::var_os("PATH").expect("test runner has PATH"))
+    {
       let path = directory.join(name);
       match std::fs::metadata(&path) {
-        Ok(metadata) if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 => return Ok(Some(path)),
+        Ok(metadata) if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 => {
+          return Ok(Some(path));
+        }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
@@ -209,14 +227,24 @@ mod tests {
   #[ignore = "integration"]
   fn test_wrap_takes_head_and_style_from_the_template_and_the_body_from_the_fragment() {
     let home = tempfile::tempdir().unwrap();
-    let Some(node) =
-      node_command("test_wrap_takes_head_and_style_from_the_template_and_the_body_from_the_fragment").unwrap()
-    else {
+    let Some(node) = node_command(
+      "test_wrap_takes_head_and_style_from_the_template_and_the_body_from_the_fragment",
+    )
+    .unwrap() else {
       return;
     };
     let fragment = fragment(home.path(), "<div class=\"wrap\"><main><p>body text</p></main></div>");
     let output = home.path().join("page.html");
-    wrap_fragment(Genre::Explain, &fragment, &output, true, &vendor(home.path()), &repo_checkout(), &node).unwrap();
+    wrap_fragment(
+      Genre::Explain,
+      &fragment,
+      &output,
+      true,
+      &vendor(home.path()),
+      &repo_checkout(),
+      &node,
+    )
+    .unwrap();
     let page = fs::read_to_string(output).unwrap();
     assert!(page.starts_with("<!doctype html>"));
     assert!(page.contains("<title>CharlieBot Explain Template</title>"));
@@ -242,13 +270,25 @@ mod tests {
   #[ignore = "integration"]
   fn test_cli_defaults_math_on_for_explain_and_off_for_other_genres() {
     let home = tempfile::tempdir().unwrap();
-    let Some(node) = node_command("test_cli_defaults_math_on_for_explain_and_off_for_other_genres").unwrap() else {
+    let Some(node) =
+      node_command("test_cli_defaults_math_on_for_explain_and_off_for_other_genres").unwrap()
+    else {
       return;
     };
-    let explain =
-      WrapArgs { fragment: String::new(), genre: Genre::Explain, output: String::new(), math: false, no_math: false };
-    let sitrep =
-      WrapArgs { fragment: String::new(), genre: Genre::Sitrep, output: String::new(), math: false, no_math: false };
+    let explain = WrapArgs {
+      fragment: String::new(),
+      genre: Genre::Explain,
+      output: String::new(),
+      math: false,
+      no_math: false,
+    };
+    let sitrep = WrapArgs {
+      fragment: String::new(),
+      genre: Genre::Sitrep,
+      output: String::new(),
+      math: false,
+      no_math: false,
+    };
     assert!(explain.math_enabled(&[]));
     assert!(!sitrep.math_enabled(&[]));
     assert!(!explain.math_enabled(&[OsString::from("--no-math")]));
@@ -289,7 +329,9 @@ mod tests {
   #[ignore = "integration"]
   fn test_wrap_byte_gate_aborts_before_write_and_names_offsets() {
     let home = tempfile::tempdir().unwrap();
-    let Some(node) = node_command("test_wrap_byte_gate_aborts_before_write_and_names_offsets").unwrap() else {
+    let Some(node) =
+      node_command("test_wrap_byte_gate_aborts_before_write_and_names_offsets").unwrap()
+    else {
       return;
     };
     let damaged =
@@ -297,8 +339,16 @@ mod tests {
         .replace("TAB", "\t");
     let source = fragment(home.path(), damaged.as_bytes());
     let output = home.path().join("damaged_page.html");
-    let error =
-      wrap_fragment(Genre::Explain, &source, &output, true, &vendor(home.path()), &repo_checkout(), &node).unwrap_err();
+    let error = wrap_fragment(
+      Genre::Explain,
+      &source,
+      &output,
+      true,
+      &vendor(home.path()),
+      &repo_checkout(),
+      &node,
+    )
+    .unwrap_err();
     assert!(error.contains("0x09 at offset"), "{error}");
     assert!(error.contains("0x0c at offset"), "{error}");
     assert!(error.contains("write aborted"), "{error}");
@@ -309,13 +359,22 @@ mod tests {
   #[ignore = "integration"]
   fn test_wrap_byte_gate_runs_on_the_assembled_bytes() {
     let home = tempfile::tempdir().unwrap();
-    let Some(node) = node_command("test_wrap_byte_gate_runs_on_the_assembled_bytes").unwrap() else {
+    let Some(node) = node_command("test_wrap_byte_gate_runs_on_the_assembled_bytes").unwrap()
+    else {
       return;
     };
     let source = fragment(home.path(), "<p>x\ty</p>");
     let output = home.path().join("page.html");
-    let error =
-      wrap_fragment(Genre::Explain, &source, &output, true, &vendor(home.path()), &repo_checkout(), &node).unwrap_err();
+    let error = wrap_fragment(
+      Genre::Explain,
+      &source,
+      &output,
+      true,
+      &vendor(home.path()),
+      &repo_checkout(),
+      &node,
+    )
+    .unwrap_err();
     let offset = error
       .split("0x09 at offset ")
       .nth(1)
@@ -339,7 +398,16 @@ mod tests {
        <p class=\"resolved\">Resolved: yes.</p></div>",
     );
     let output = home.path().join("page.html");
-    wrap_fragment(Genre::Plan, &source, &output, false, &vendor(home.path()), &repo_checkout(), &[]).unwrap();
+    wrap_fragment(
+      Genre::Plan,
+      &source,
+      &output,
+      false,
+      &vendor(home.path()),
+      &repo_checkout(),
+      &[],
+    )
+    .unwrap();
     let page = fs::read_to_string(output).unwrap();
     assert_eq!(page.matches("id=\"fork-").count(), 2);
     assert!(page.contains("<div class=\"fork\" id=\"fork-1\">"));

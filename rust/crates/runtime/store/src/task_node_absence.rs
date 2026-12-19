@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -77,7 +78,7 @@ impl Store {
     let root = self.runs_root(session_id);
     let entries = match fs::read_dir(&root) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
       Err(error) => return Err(crate::path_error(&root, error)),
     };
     for entry in entries {
@@ -100,7 +101,7 @@ impl Store {
 fn file_holds_task_event(path: &Path) -> StoreResult<bool> {
   let file = match File::open(path) {
     Ok(file) => file,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => return Err(crate::path_error(path, error)),
   };
   // A log shorter than a piece has one read, so its buffer is the log's own length. Most logs of a home are a few

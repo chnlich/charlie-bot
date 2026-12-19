@@ -12,6 +12,7 @@
 //! PID, so nothing is signalled for it. A check that sends no signal decides instead: a wrapper that has ended needs no
 //! end, and any other answer refuses the cancel, which then leaves the trigger pending.
 
+use std::fmt::{Display, Formatter};
 use std::path::Path;
 use std::time::Duration;
 
@@ -79,8 +80,8 @@ impl CommandUnverified {
   }
 }
 
-impl std::fmt::Display for CommandUnverified {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for CommandUnverified {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(&self.0)
   }
 }
@@ -106,8 +107,8 @@ impl CommandEndFailed {
   }
 }
 
-impl std::fmt::Display for CommandEndFailed {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for CommandEndFailed {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(&self.0)
   }
 }

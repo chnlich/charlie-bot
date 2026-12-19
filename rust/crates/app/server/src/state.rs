@@ -62,6 +62,9 @@ pub struct AppState {
   /// The `/static` mounts in route order.
   pub static_mounts: Vec<StaticMount>,
   pub mime_types: MimeTypes,
+  /// Whether the chat page loads highlight.js on its first code block, read once at startup from
+  /// `USE_LAZY_HIGHLIGHT`.
+  pub lazy_highlight: bool,
 }
 
 /// The hot-reloaded `config.yaml` of `home`, loaded with the registry's config schema and checks. Each load installs

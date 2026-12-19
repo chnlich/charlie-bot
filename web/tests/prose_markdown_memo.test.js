@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
 const { hljsStub } = require('./lib/sandbox_globals');
 const { loadRenderer } = require('./prose_fake_marked_harness');
 
@@ -155,4 +156,28 @@ test('the bounded retries re-sweep for markers without rebuilding the settled bl
   for (let i = 0; i < 10000 && c.__timerCount() > 0; i++) c.__runTimers();
   assert.equal(c.__timerCount(), 0); // the retry loop terminated
   assert.equal(builds, 1); // one settled build; the retries only re-swept
+});
+
+test('a block rendered before the library loads settles on the load, with no deferred parse', () => {
+  const c = loadRenderer({ withTimers: true, codeParser: true });
+  const scripts = [];
+  c.hljs = undefined; // the library has not loaded: highlightReady() is false
+  c.document = { createElement: () => ({}), head: { appendChild: (s) => scripts.push(s) }, querySelectorAll: () => [] };
+  // The direct render path, which a streaming paint takes: no deferCodeHighlights, so the block records itself.
+  const html = c.marked.parse('const x = 1;');
+  assert.equal(scripts.length, 1); // the render asked for the library once
+  assert.match(html, /data-hl="1"/);
+  assert.doesNotMatch(html, /hljs-/);
+  const el = { innerHTML: '', removeAttribute() {} };
+  c.document.querySelectorAll = (sel) => (sel === 'code[data-hl="1"]' ? [el] : []);
+  c.hljs = { ...hljsStub, highlightAuto: (s) => ({ value: '<span class="hljs-keyword">' + s + '</span>' }) };
+  scripts[0].onload(); // the library's load runs the waiter, which schedules the flush
+  c.__runTimers();
+  assert.match(el.innerHTML, /hljs-keyword/);
+});
+
+test('a flush request with no flush registered throws rather than returning', () => {
+  const c = loadRenderer();
+  vm.runInContext('codeHighlightFlush = null', c); // the registration markdown-render.js makes at load is cleared
+  assert.throws(() => c.runCodeHighlightFlush(), /no code-highlight flush is registered/);
 });

@@ -515,7 +515,7 @@ test('every same-origin file a page loader names is either kept or excluded with
   const named = new Set();
   for (const file of pageSourceFiles()) {
     const text = fs.readFileSync(file, 'utf8');
-    if (!/\bload(PageScripts|PageStyles)\(/.test(text)) continue;
+    if (!/\bload(PageScripts|PageStyles)\(/.test(text) && !RUNTIME_LOADERS.has(path.basename(file))) continue;
     for (const match of text.matchAll(/['"](\/static\/[^'"]+)['"]/g)) named.add(match[1]);
   }
   assert.deepEqual([...named].filter((file) => !kept.includes(file) && !excluded.has(file)), [],
@@ -525,6 +525,10 @@ test('every same-origin file a page loader names is either kept or excluded with
       'an excluded file that no loader names is stale');
   for (const [file, reason] of excluded) assert.ok(reason.length > 0, file + ' has no exclusion reason');
 });
+
+// The loaders that request a same-origin file through their own script element, not through loadPageScripts: the
+// highlight library's request in highlight-lazy.js.
+const RUNTIME_LOADERS = new Set(['highlight-lazy.js']);
 
 // The paths in offline-shell.js's ON_DEMAND_FILES, unversioned.
 function onDemandPaths() {

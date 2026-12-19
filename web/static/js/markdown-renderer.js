@@ -1,3 +1,21 @@
+// The code-highlight flush. markdown-render.js loads after this file and registers its flush here at load; the render
+// below requests the flush through this entry. A request before a flush registers throws: the flush is the only way a
+// block that a render left plain gets its colour.
+let codeHighlightFlush = null;
+
+function registerCodeHighlightFlush(flush) {
+  codeHighlightFlush = flush;
+}
+
+// The highlight library's waiter for the blocks a render left plain. One named function, because requestHighlight
+// dedupes its waiters by identity: a fresh closure per block would queue one flush per block.
+function runCodeHighlightFlush() {
+  if (codeHighlightFlush === null) {
+    throw new Error('no code-highlight flush is registered: markdown-render.js must load before a render runs');
+  }
+  codeHighlightFlush();
+}
+
 // ---------------------------------------------------------------------------
 // Fix nested code fences so marked.js doesn't close the outer fence early.
 // When an outer ``` fence contains inner ``` fences, upgrade the outer
@@ -165,7 +183,18 @@ function renderMarkdown(btn) {
     // Fallback: use code block content (may be truncated)
     raw = btn.closest('.code-block').querySelector('pre').textContent;
   }
-  const rendered = marked.parse(fixNestedFences(raw));
+  // Before the library loads, the window's code blocks defer their highlight the way a prose message's do
+  // (renderProseMarkdown). The flush settles them through the same waiter once the library is in.
+  const highlightPending = !highlightReady();
+  const firstSeq = deferredSeq;
+  deferCodeHighlights = highlightPending;
+  deferredBodyText = raw;
+  let rendered;
+  try {
+    rendered = marked.parse(fixNestedFences(raw));
+  } finally {
+    deferCodeHighlights = false;
+  }
   const titleEl = document.getElementById('text-modal-title');
   const contentEl = document.getElementById('text-modal-content');
   const overlay = document.getElementById('text-modal-overlay');
@@ -173,6 +202,19 @@ function renderMarkdown(btn) {
   contentEl.innerHTML = rendered;
   contentEl.classList.add('prose-msg');
   overlay.style.display = 'flex';
+  if (highlightPending && deferredSeq > firstSeq) {
+    const lastSeq = deferredSeq;
+    const shown = contentEl.innerHTML;
+    requestHighlight(() => {
+      // A late load writes only into the window that still shows this render. A closed window, or one now showing other
+      // content, keeps its markup, and this render's records leave the flush.
+      if (overlay.style.display === 'flex' && contentEl.innerHTML === shown) {
+        runCodeHighlightFlush();
+        return;
+      }
+      for (let seq = firstSeq + 1; seq <= lastSeq; seq++) deferredBlocks.delete(String(seq));
+    });
+  }
 }
 
 function extractMarkdownBlock(rawText) {
@@ -596,12 +638,29 @@ function statusBlockParagraphLines(text) {
     const text = typeof token === 'object' ? token.text : token;
     return escapeText(text);
   };
+  // One deferred code block. The marker goes into the emitted html, and the
+  // record keeps what the flush settles it with. text is the body the parse memo
+  // keys on; a block outside a deferred parse has no such body, so it carries null.
+  function deferCodeBlockHtml(lang, trimmed, displayLang, isMarkdown) {
+    const id = String(++deferredSeq);
+    deferredBlocks.set(id, {
+      lang,
+      code: trimmed,
+      text: deferCodeHighlights ? deferredBodyText : null,
+      displayLang,
+      isMarkdown,
+      plainBlock: codeBlockHtml(displayLang, isMarkdown, escapeText(trimmed), id),
+    });
+    return codeBlockHtml(displayLang, isMarkdown, escapeText(trimmed), id);
+  }
   renderer.code = function(token) {
     // Support both marked v4 (code, lang, escaped) and v5+ ({ text, lang })
     const code = typeof token === 'object' ? token.text : token;
     const lang = (typeof token === 'object' ? token.lang : arguments[1]) || '';
     const trimmed = code.replace(/\n$/, '');
-    const resolvedLang = (lang && hljs.getLanguage(lang)) ? lang : '';
+    // Before the library loads no language resolves. A block rendered then keeps
+    // its raw language in its record, and the flush resolves it once the library is in.
+    const resolvedLang = (lang && highlightReady() && hljs.getLanguage(lang)) ? lang : '';
     // The growing tail skips by token identity. recordCodeTokens recorded this
     // parse's code tokens in document order, and the unterminated block is the
     // last of them. Its raw not ending on a closing fence says it never
@@ -614,20 +673,18 @@ function statusBlockParagraphLines(text) {
     const displayLang = escapeText(lang || 'text');
     const isMarkdown = (lang === 'markdown' || lang === 'md');
     // The page parse defers the highlight off the first paint (see
-    // renderProseMarkdown). The growing tail's own escape already covers the
-    // streaming shape, and the two deferrals never co-occur:
-    // streamPaintCodeTokens is non-null only inside the streaming paint.
-    if (deferCodeHighlights && !isGrowingTail) {
-      const id = String(++deferredSeq);
-      deferredBlocks.set(id, {
-        lang: resolvedLang,
-        code: trimmed,
-        text: deferredBodyText,
-        displayLang,
-        isMarkdown,
-        plainBlock: codeBlockHtml(displayLang, isMarkdown, escapeText(trimmed), id),
-      });
-      return codeBlockHtml(displayLang, isMarkdown, escapeText(trimmed), id);
+    // renderProseMarkdown). A closed block that a streaming paint renders before
+    // the library loads takes the same record, and the flush registered as the
+    // load's waiter settles it once the library is in. The growing tail keeps
+    // its own escape and takes no record: streamPaintCodeTokens is non-null
+    // only inside the streaming paint, and the next paint renders it again.
+    if (!isGrowingTail && (deferCodeHighlights || !highlightReady())) {
+      if (!deferCodeHighlights) requestHighlight(runCodeHighlightFlush);
+      return deferCodeBlockHtml(lang, trimmed, displayLang, isMarkdown);
+    }
+    if (!highlightReady()) {
+      requestHighlight();
+      return codeBlockHtml(displayLang, isMarkdown, escapeStreamTail(trimmed), null);
     }
     const run = () => (resolvedLang
       ? hljs.highlight(trimmed, { language: resolvedLang }).value

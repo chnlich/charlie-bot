@@ -34,6 +34,7 @@ mod etag;
 mod gzip;
 mod home_fence;
 mod inline_js;
+mod lazy_highlight;
 mod listener;
 mod memory_accounting;
 mod request_log;
@@ -223,6 +224,13 @@ fn run_server() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
+  let lazy_highlight = match lazy_highlight::enabled_from_env() {
+    Ok(enabled) => enabled,
+    Err(message) => {
+      eprintln!("charliebot-server: {message}");
+      return ExitCode::from(EXIT_CONFIG);
+    }
+  };
   logging::init();
   let runtime = Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
   runtime.block_on(run(
@@ -232,6 +240,7 @@ fn run_server() -> ExitCode {
     use_inherited_listener,
     memory_accounting_log,
     runtime_lag_probe_log,
+    lazy_highlight,
   ))
 }
 
@@ -242,6 +251,7 @@ async fn run(
   use_inherited_listener: bool,
   memory_accounting_log: bool,
   runtime_lag_probe_log: bool,
+  lazy_highlight: bool,
 ) -> ExitCode {
   let mut stop = match StopSignal::install() {
     Ok(stop) => stop,
@@ -403,6 +413,7 @@ async fn run(
     build_info,
     static_mounts: StaticMount::app_mounts(&web_root, registry.page_packages()),
     mime_types: MimeTypes::load(),
+    lazy_highlight,
   });
   if !startup_stop.mark_ready() {
     return finish_boot_stop(Some(&mut lifespan), Some(&mut writer_fence), signal_receiver).await;

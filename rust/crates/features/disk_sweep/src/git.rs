@@ -10,7 +10,9 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::git::{GIT_DIR_NAME, output_within};
+use charliebot_core::git::{
+  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, output_within,
+};
 use charliebot_core::paths::VENV_DIR_NAME;
 use tokio::runtime::Handle;
 
@@ -222,9 +224,15 @@ pub(crate) fn run_git(path: &Path, arguments: &[&str], input: Option<Vec<u8>>) -
   // The sweep handlers already run on the blocking pool of the server runtime, so the async `git` subprocess rides
   // that runtime. The `block_on` call awaits the timed run that the core git module owns.
   Handle::current().block_on(async {
-    let output = output_within(path, arguments, input, &[("GIT_OPTIONAL_LOCKS", "0")], GIT_TIMEOUT)
-      .await
-      .with_context(|| format!("running git {} in {}", arguments.join(" "), path.display()))?;
+    let output = output_within(
+      path,
+      arguments,
+      input,
+      &[(GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)],
+      GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("running git {} in {}", arguments.join(" "), path.display()))?;
     match output {
       Some(output) => Ok(output),
       None => bail!("git {} timed out in {} after 60 seconds", arguments.join(" "), path.display()),

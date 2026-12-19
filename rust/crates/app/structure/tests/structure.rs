@@ -2250,6 +2250,21 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::HEADS_REF_PREFIX`, or `charliebot_core::git::heads_ref` for a branch's ref.",
   },
   OwnerRow {
+    name: "GIT_DIR",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::GIT_DIR_ENV`, the variable that points a git call at a repository.",
+  },
+  OwnerRow {
+    name: "GIT_WORK_TREE",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::GIT_WORK_TREE_ENV`, the variable that points a git call at a work tree.",
+  },
+  OwnerRow {
+    name: "GIT_OPTIONAL_LOCKS",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::GIT_OPTIONAL_LOCKS_ENV` with `GIT_OPTIONAL_LOCKS_OFF` to turn optional locks off.",
+  },
+  OwnerRow {
     name: "CODEX_HOME",
     owner: "infra/core",
     hint: "Use `charliebot_core::home::CODEX_HOME_ENV`; the Codex backend and the review reads both read the variable \

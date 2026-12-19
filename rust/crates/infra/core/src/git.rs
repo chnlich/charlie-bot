@@ -3,7 +3,8 @@
 //! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
-//! from it, and the ref a local branch lives at.
+//! from it, the ref a local branch lives at, and the environment variables that point a git call at a repository or
+//! turn its optional locks off.
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -28,6 +29,18 @@ pub const TRASH_DIR_NAME: &str = ".trash";
 /// The metadata entry that git writes at a checkout's root: a directory in a repository, a file in a linked worktree.
 /// A remote URL's repository name ends with the same spelling.
 pub const GIT_DIR_NAME: &str = ".git";
+
+/// The environment variable that names a repository's git directory. A git call that reads a repository other than
+/// the process's own removes it, so the inherited value does not name that repository.
+pub const GIT_DIR_ENV: &str = "GIT_DIR";
+/// The environment variable that names a repository's work tree. A git call that reads another repository removes it
+/// with `GIT_DIR_ENV`.
+pub const GIT_WORK_TREE_ENV: &str = "GIT_WORK_TREE";
+/// The environment variable that turns git's optional index locks off when it holds `GIT_OPTIONAL_LOCKS_OFF`.
+pub const GIT_OPTIONAL_LOCKS_ENV: &str = "GIT_OPTIONAL_LOCKS";
+/// The value of `GIT_OPTIONAL_LOCKS_ENV` that turns the optional locks off. A read-only git call in a shared checkout
+/// sets it, so the call takes no lock that a concurrent writer in that checkout contends for.
+pub const GIT_OPTIONAL_LOCKS_OFF: &str = "0";
 
 /// The remote that git names when it clones, and that every CharlieBot clone keeps. A git call that names the remote
 /// and a branch listing that drops the remote's own alias read this const. The spellings built from the name, the

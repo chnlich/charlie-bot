@@ -1495,7 +1495,6 @@ fn relaunch_success_tail(output: &Path) -> anyhow::Result<String> {
 /// turn-end check relaunches the run. `started` names the relaunched pid and `release` lets its turn begin.
 struct RelaunchedRun {
   stack: Stack,
-  option: BackendOption,
   manager_id: String,
   worker_id: String,
   first_pid: u32,
@@ -1510,13 +1509,16 @@ async fn relaunched_run(
   output: &Path,
   tail: &str,
 ) -> anyhow::Result<RelaunchedRun> {
+  const MANAGER_BACKEND_ID: &str = "manager-backend";
   let started = dir.join("started");
   let release = dir.join("release");
   let option = script_option(BACKEND_ID, &relaunch_script(&started, &release, tail));
-  let stack = Stack::start_on_home(Arc::clone(&home), vec![option.clone()], vec![BACKEND_ID.to_string()]).await?;
+  let manager_option = script_option(MANAGER_BACKEND_ID, &result_script("the manager noted the report"));
+  let options = vec![option, manager_option];
+  let stack = Stack::start_on_home(Arc::clone(&home), options, vec![BACKEND_ID.to_string()]).await?;
   let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
   std::fs::write(list, json!(["expected-outputs"]).to_string())?;
-  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let manager = stack.node_on("manager", None, TaskProfile::Manager, None, MANAGER_BACKEND_ID).await?;
   let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
   let record = RunRecord {
     backend: Some(BACKEND_ID.to_string()),
@@ -1540,7 +1542,6 @@ async fn relaunched_run(
   first.wait()?;
   Ok(RelaunchedRun {
     stack,
-    option,
     manager_id: manager.id,
     worker_id: worker.id,
     first_pid: first.id(),
@@ -1572,14 +1573,10 @@ fn restart_server(runtime: tokio::runtime::Runtime, stack: &Stack) -> anyhow::Re
 }
 
 /// Boot a new server on the stack's home, as the next start does.
-fn boot_again(
-  runtime: &tokio::runtime::Runtime,
-  stack: &Stack,
-  option: &BackendOption,
-) -> anyhow::Result<(Stack, PassCounters)> {
+fn boot_again(runtime: &tokio::runtime::Runtime, stack: &Stack) -> anyhow::Result<(Stack, PassCounters)> {
   runtime.block_on(async {
-    let next =
-      Stack::start_on_home(Arc::clone(&stack.home), vec![option.clone()], vec![BACKEND_ID.to_string()]).await?;
+    let options = stack.cfg.backends.options.clone();
+    let next = Stack::start_on_home(Arc::clone(&stack.home), options, vec![BACKEND_ID.to_string()]).await?;
     let counters = next.boot().await?;
     anyhow::Ok((next, counters))
   })
@@ -1611,7 +1608,7 @@ fn a_relaunched_worker_run_records_its_replacement_and_a_restart_follows_it() ->
 
   restart_server(runtime, stack)?;
   let runtime = server_runtime()?;
-  let (next, counters) = boot_again(&runtime, stack, &run.option)?;
+  let (next, counters) = boot_again(&runtime, stack)?;
   assert_eq!(counters.resumed, 1, "the restart re-attaches the replacement: {counters:?}");
   let after = next.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.context("the run is recorded")?;
   assert_eq!(after.pid, Some(replacement), "the restart follows the replacement, not a new process");
@@ -1636,7 +1633,7 @@ fn a_relaunched_worker_run_finishes_once_and_reports_once() -> anyhow::Result<()
   restart_server(runtime, &run.stack)?;
 
   let runtime = server_runtime()?;
-  let (next, counters) = boot_again(&runtime, &run.stack, &run.option)?;
+  let (next, counters) = boot_again(&runtime, &run.stack)?;
   assert_eq!(counters.resumed, 1, "{counters:?}");
   std::fs::write(&run.release, "")?;
   runtime.block_on(settle_until(|| Ok(!next.child_reports(&run.manager_id)?.is_empty())))?;
@@ -1648,7 +1645,7 @@ fn a_relaunched_worker_run_finishes_once_and_reports_once() -> anyhow::Result<()
   assert_eq!(reports.len(), 1, "{reports:?}");
   assert_eq!(reports[0]["outcome"], "completed");
 
-  let (later, _) = boot_again(&runtime, &next, &run.option)?;
+  let (later, _) = boot_again(&runtime, &next)?;
   assert_eq!(run_finished_count(&later, &run.worker_id, RELAUNCH_RUN)?, 1, "a later boot finishes nothing again");
   assert_eq!(later.child_reports(&run.manager_id)?.len(), 1, "a later boot reports nothing again");
   Ok(())

@@ -3,9 +3,11 @@
 //! A run and the processes it starts inherit `CHARLIEBOT_HOME` from the server that launched them, so the variable a
 //! process was started with names its home. A server signals a process only when that variable names the server's own
 //! home: a server on a copied or second home then leaves the runs of another home alone. The environment is read from
-//! `/proc/<pid>/environ`, which holds the environment at exec, so no stored field is needed. The kernel lays that
-//! environment out after exec begins, so a live process can read empty, or cut short, for a moment; [`home_owner`]
-//! reads it again for a bounded time before it decides.
+//! `/proc/<pid>/environ`, which holds the environment at exec, so a live process needs no stored field. A run whose
+//! process is gone has no environment to read, so its run record stores the same home path (`RunRecord`'s
+//! `charliebot_home`) and [`is_same_home`] compares it. The kernel lays a process's environment out after exec begins,
+//! so a live process can read empty, or cut short, for a moment; [`home_owner`] reads it again for a bounded time before
+//! it decides.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -146,11 +148,11 @@ fn owner_of_named_home(named: &[u8], home: &Path) -> io::Result<HomeOwner> {
   }
 }
 
-/// Whether `named` and `home` are one directory. Equal paths are one home. Otherwise both are resolved through their
-/// symlinks, so a home reached through a link and the link's target are the same home. A path that does not exist names
-/// no directory: a process that names a removed home is foreign, and so is any process while the server's home is not
-/// on disk.
-fn is_same_home(named: &Path, home: &Path) -> io::Result<bool> {
+/// Whether `named` and `home` are one directory. Equal paths are one home without a syscall. Otherwise both are resolved
+/// through their symlinks, so a home reached through a link and the link's target are the same home. A path that does
+/// not exist names no directory: a process that names a removed home is foreign, and so is any process while the
+/// server's home is not on disk.
+pub fn is_same_home(named: &Path, home: &Path) -> io::Result<bool> {
   if named == home {
     return Ok(true);
   }

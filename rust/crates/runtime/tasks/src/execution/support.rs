@@ -159,6 +159,7 @@ pub(super) fn native_anchor_matches(
 
 pub(super) fn manager_run_record(session_id: &str, run_id: &str, backend: &str, model: Option<&str>) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind: RunKind::ManagerTurn,

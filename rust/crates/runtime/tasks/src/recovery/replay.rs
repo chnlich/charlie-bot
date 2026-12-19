@@ -110,6 +110,9 @@ pub(super) async fn replay_followups_with_records(
     if stop.is_some_and(StartupStop::is_cancelled) {
       return Ok(());
     }
+    if store.skip_foreign_run(session_id, run)? {
+      continue;
+    }
     let outcome = task_facts.terminal_run_outcome(&run.id)?;
     // A terminal run whose end metadata write failed gets its ended_at and exit_code re-derived
     // from the raw log.
@@ -282,6 +285,7 @@ pub(super) async fn replay_followups_with_records(
   // reached the worktree target removal, so the session's newest run gets it here.
   if let Some(newest) = run_records.last()
     && task_facts.terminal_run_outcome(&newest.id)?.is_some()
+    && !store.skip_foreign_run(session_id, newest)?
   {
     adapter.remove_idle_worktree_target(session_id, newest).await;
   }

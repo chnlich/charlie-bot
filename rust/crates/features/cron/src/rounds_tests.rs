@@ -249,6 +249,7 @@ async fn queued_round(tasks: &Arc<TaskRuntime>, task: &ScheduledTaskConfig, node
     .await
     .unwrap();
   let run = RunRecord {
+    charliebot_home: None,
     id: charliebot_store::control_events::stable_run_id(&leaf.id, "synthetic-queued:work"),
     session_id: leaf.id.clone(),
     kind: RunKind::Work,

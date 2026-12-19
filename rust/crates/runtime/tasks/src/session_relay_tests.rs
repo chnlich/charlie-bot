@@ -159,6 +159,7 @@ async fn sender_token(features: &FeatureContext) -> String {
 
 fn synthetic_run(run_id: &str, session_id: &str, kind: RunKind) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind,

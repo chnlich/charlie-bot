@@ -1158,6 +1158,7 @@ fn run_git(cwd: &Path, args: &[&str]) -> anyhow::Result<()> {
 
 pub fn synthetic_run(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind,

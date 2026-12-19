@@ -1007,6 +1007,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
   assert_eq!(child.name, "Ship the synthetic change.");
   let guard = store.control_lock().await;
   let record = RunRecord {
+    charliebot_home: None,
     id: "synthetic-delegate-run".to_string(),
     session_id: child.id.clone(),
     kind: RunKind::Work,
@@ -2064,7 +2065,7 @@ fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoi
   let actual_files = normalized_files_with_expected_checkpoints(root, expected_checkpoints);
   let mut actual = actual_files
     .into_iter()
-    .map(|(path, content)| (normalize_path(path.to_str().unwrap()), without_claimed_at(&content)))
+    .map(|(path, content)| (normalize_path(path.to_str().unwrap()), content))
     .collect::<Vec<_>>();
   let mut expected = expected_files
     .iter()
@@ -2161,7 +2162,8 @@ fn read_blockers(store: &Store) -> Value {
   json!({ "blockers": reasons })
 }
 
-/// The home's files for a parity comparison.
+/// The home's files for a parity comparison. Each text file is compared without the fields the recorded Python reference
+/// predates (`without_fields_the_reference_predates`).
 fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
   fn normalize(text: &str) -> Vec<u8> {
     use std::sync::OnceLock;
@@ -2190,7 +2192,7 @@ fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
       } else {
         let bytes = fs::read(&path).unwrap();
         let normalized = match std::str::from_utf8(&bytes) {
-          Ok(text) => normalize(text),
+          Ok(text) => without_fields_the_reference_predates(&normalize(text)),
           Err(_) => bytes,
         };
         output.insert(path.strip_prefix(root).unwrap().to_path_buf(), normalized);
@@ -2495,6 +2497,7 @@ fn gate_cases() -> Vec<Value> {
 
 fn empty_run(id: &str, kind: RunKind) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: id.to_string(),
     session_id: RUN_SESSION_ID.to_string(),
     kind,
@@ -2548,8 +2551,16 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
   let rust_dir = rust_home.join(relative);
   let python_metadata = normalize_model(&python_dir.join("metadata.json"));
   assert!(!python_metadata.contains("\"claimed_at\""), "the recorded Python run predates claimed_at: {operation}");
+  assert!(
+    !python_metadata.contains("\"charliebot_home\""),
+    "the recorded Python run predates charliebot_home: {operation}"
+  );
   let rust_metadata = normalize_model(&rust_dir.join("metadata.json"));
-  assert_eq!(python_metadata.as_bytes(), without_claimed_at(rust_metadata.as_bytes()), "{operation}");
+  assert_eq!(
+    python_metadata.as_bytes(),
+    without_fields_the_reference_predates(rust_metadata.as_bytes()),
+    "{operation}"
+  );
   let python_spec = python_dir.join("task_spec.md");
   let rust_spec = rust_dir.join("task_spec.md");
   assert_eq!(python_spec.exists(), rust_spec.exists(), "{operation}");
@@ -2558,15 +2569,21 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
   }
 }
 
-/// `text` without its `claimed_at` lines. The recorded Python output predates the field, and the store writes it only
-/// when a claim or a registration with input ids sets it; every other line is compared as written.
-fn without_claimed_at(text: &[u8]) -> Vec<u8> {
-  text
+/// `text` without the fields that the recorded Python output predates: each `claimed_at` line, which the store writes
+/// only when a claim or a registration with input ids sets it, and the `charliebot_home` property of a run record. That
+/// property is the record's last field, so its removal also drops the comma that joins it to the field before it. Every
+/// other line is compared as written.
+fn without_fields_the_reference_predates(text: &[u8]) -> Vec<u8> {
+  let without_claimed_at: Vec<u8> = text
     .split_inclusive(|byte| *byte == b'\n')
     .filter(|line| !line.trim_ascii_start().starts_with(b"\"claimed_at\":"))
     .flatten()
     .copied()
-    .collect()
+    .collect();
+  let stored_home = regex::bytes::Regex::new(r#",\n[ \t]*"charliebot_home": "[^"\n]*"(\n[ \t]*\})"#).unwrap();
+  stored_home
+    .replace_all(&without_claimed_at, |captures: &regex::bytes::Captures<'_>| captures[1].to_vec())
+    .into_owned()
 }
 
 fn normalize_model(path: &Path) -> String {

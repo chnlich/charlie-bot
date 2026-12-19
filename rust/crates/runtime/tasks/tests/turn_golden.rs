@@ -2305,6 +2305,7 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
     agent: "synthetic-agent".to_string(),
   };
   let run = RunRecord {
+    charliebot_home: None,
     id: claims.run_id.clone(),
     session_id: claims.session_id.clone(),
     kind: RunKind::ManagerTurn,
@@ -2408,6 +2409,7 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
     )
     .await?;
   let original = RunRecord {
+    charliebot_home: None,
     id: "synthetic-failed-manager-run".to_string(),
     session_id: session_id.to_string(),
     kind: RunKind::ManagerTurn,
@@ -3127,6 +3129,7 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
       &guard,
       &meta.id,
       RunRecord {
+        charliebot_home: None,
         id: run_id.to_string(),
         session_id: meta.id.clone(),
         kind: RunKind::ManagerTurn,

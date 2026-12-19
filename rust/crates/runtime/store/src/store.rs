@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::ErrorKind;
@@ -439,6 +439,8 @@ pub struct Store {
   pub(crate) history_fact_walk_archives: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
+  /// The foreign runs this process has skipped, as (session, run) pairs, so each is logged once (`skip_foreign_run`).
+  pub(crate) foreign_runs: StdMutex<BTreeSet<(String, String)>>,
   pub(crate) task_tree_activity_calls: AtomicU64,
   /// `tree_rows_lock`: one tree page's row computation runs at a time, so concurrent pages never walk the
   /// same histories in parallel.
@@ -559,6 +561,7 @@ impl Store {
       history_fact_walk_archives: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
+      foreign_runs: Default::default(),
       task_tree_activity_calls: AtomicU64::new(0),
       tree_rows_lock: StdMutex::new(()),
       tree_rows_lock_acquisitions: AtomicU64::new(0),

@@ -558,6 +558,7 @@ mod tests {
 
   async fn launch_run(features: &Arc<FeatureContext>, session: &str, run: &str) {
     let record = RunRecord {
+      charliebot_home: None,
       id: run.to_string(),
       session_id: session.to_string(),
       kind: RunKind::Work,

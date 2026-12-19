@@ -638,6 +638,7 @@ async fn delegate_bound_round(
   }
   let run_id = control_events::stable_run_id(&child.id, &format!("{}:work", round.request_id));
   let record = charliebot_store::RunRecord {
+    charliebot_home: None,
     id: run_id.clone(),
     session_id: child.id.clone(),
     kind: charliebot_store::RunKind::Work,
@@ -781,6 +782,7 @@ async fn delegate_task_tree(
         .await?;
     }
     let record = charliebot_store::RunRecord {
+      charliebot_home: None,
       id: run_id.clone(),
       session_id: child.id.clone(),
       kind: charliebot_store::RunKind::Work,
@@ -1553,6 +1555,7 @@ mod tests {
       agent: "synthetic-agent".to_string(),
     };
     let record = RunRecord {
+      charliebot_home: None,
       id: run_id.to_string(),
       session_id: session_id.to_string(),
       kind: RunKind::Work,

@@ -176,7 +176,7 @@ async fn write_the_same_dispatch_facts() {
     ])
   });
   parse_event_lines(&mut rust_value);
-  drop_claimed_at(&mut rust_value);
+  drop_fields_the_reference_predates(&mut rust_value);
   normalize_output(&mut python_value);
   normalize_output(&mut rust_value);
   assert_eq!(python_value, rust_value);
@@ -206,13 +206,15 @@ fn normalize_output(output: &mut Value) {
   normalize_value(output, &mut ids, &mut next_id);
 }
 
-/// Leave `claimed_at` out of each run record. The Python reference predates the field; the rest of each record is still
-/// compared.
-fn drop_claimed_at(output: &mut Value) {
+/// Leave `claimed_at` and `charliebot_home` out of each run record. The Python reference predates those fields; the rest
+/// of each record is still compared.
+fn drop_fields_the_reference_predates(output: &mut Value) {
   for node in output["nodes"].as_array_mut().expect("golden output has nodes") {
     let runs = node["runs"].as_array_mut().into_iter().flatten();
     for run in runs {
-      run.as_object_mut().expect("a run record is an object").remove("claimed_at");
+      let run = run.as_object_mut().expect("a run record is an object");
+      run.remove("claimed_at");
+      run.remove("charliebot_home");
     }
   }
 }

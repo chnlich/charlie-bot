@@ -258,7 +258,7 @@ pub fn recovery_step(adapter: Arc<TaskExecutionAdapter>) -> BoxFuture<'static, a
         )
       }
       Ok(PassEnd::Done(counters)) if !features.services.startup_stop.is_cancelled() => {
-        launch::log_pass_done(&counters, started.elapsed(), Duration::ZERO);
+        launch::log_pass_done(&counters, started.elapsed(), Duration::ZERO, features.store.foreign_run_count());
       }
       Ok(PassEnd::Done(_)) => {}
       Err(error) => {
@@ -694,9 +694,10 @@ pub async fn reconcile_node(
 /// The state steps of one node pass, which a page or a write reads to be correct, so the boot walk
 /// runs them before the port opens: an interrupted prompt edit lands its fact, a stop request takes
 /// precedence over any launch or follow, a closed node stops its open runs, and a launched run
-/// re-attaches or closes. Returns None when the node has no metadata or a read ended the pass; its
-/// launch steps then do not run. Otherwise returns the ids of the node's dead runs: their drain
-/// waits for the port, in the launch steps.
+/// re-attaches or closes. A run another home launched is skipped by every state step, so a copied
+/// store leaves it as it is (`Store::skip_foreign_run` logs it once). Returns None when the node
+/// has no metadata or a read ended the pass; its launch steps then do not run. Otherwise returns
+/// the ids of the node's dead runs: their drain waits for the port, in the launch steps.
 async fn reconcile_node_state(
   features: &Arc<FeatureContext>,
   adapter: &TaskExecutionAdapter,
@@ -751,7 +752,7 @@ async fn reconcile_node_state(
 
   // --- 1. stop requests take precedence over any launch or follow ---------
   for run in &run_records {
-    if driven(run) || runs.terminal_outcome(&run.id)?.is_some() {
+    if driven(run) || store.skip_foreign_run(session_id, run)? || runs.terminal_outcome(&run.id)?.is_some() {
       continue;
     }
     if runs.stop_requested(&run.id, None) {
@@ -764,7 +765,10 @@ async fn reconcile_node_state(
   steps.end("node_facts");
   if !task_open {
     for run in &run_records {
-      if runs.terminal_outcome(&run.id)?.is_some() || runs.stop_requested(&run.id, None) {
+      if runs.terminal_outcome(&run.id)?.is_some()
+        || runs.stop_requested(&run.id, None)
+        || store.skip_foreign_run(session_id, run)?
+      {
         continue;
       }
       store.request_stop(session_id, &run.id, &closed_task_stop_request_id(&run.id)).await?;
@@ -784,7 +788,7 @@ async fn reconcile_node_state(
   // for the port: the walk returns its id, and the launch steps drain it once the port is open.
   let mut dead_runs = Vec::new();
   for run in &run_records {
-    if driven(run) || run.pid.is_none() {
+    if driven(run) || run.pid.is_none() || store.skip_foreign_run(session_id, run)? {
       continue;
     }
     if runs.terminal_outcome(&run.id)?.is_some() || runs.stop_requested(&run.id, None) {

@@ -577,6 +577,7 @@ pub fn config(home: &Path) -> CharlieBotConfig {
 
 pub fn new_run(session_id: &str, run_id: &str) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind: RunKind::Work,

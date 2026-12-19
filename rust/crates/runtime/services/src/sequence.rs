@@ -386,6 +386,9 @@ pub trait SequenceTree: Send + Sync {
 
   fn list_run_records_sync(&self, session_id: &str) -> StoreResult<Vec<RunRecord>>;
 
+  /// Whether `run` was launched under another home, logging it once for the startup recovery summary.
+  fn skip_foreign_run(&self, session_id: &str, run: &RunRecord) -> StoreResult<bool>;
+
   fn last_ended_run_id(&self, session_id: &str) -> StoreResult<Option<String>>;
 
   fn load_events_sync(&self, session_id: &str) -> StoreResult<Arc<Vec<SharedChatEvent>>>;
@@ -495,6 +498,10 @@ impl SequenceTree for StoreSequenceTree {
 
   fn list_run_records_sync(&self, session_id: &str) -> StoreResult<Vec<RunRecord>> {
     self.store.list_run_records_sync(session_id)
+  }
+
+  fn skip_foreign_run(&self, session_id: &str, run: &RunRecord) -> StoreResult<bool> {
+    self.store.skip_foreign_run(session_id, run)
   }
 
   fn last_ended_run_id(&self, session_id: &str) -> StoreResult<Option<String>> {
@@ -984,6 +991,7 @@ mod tests {
       .await
       .unwrap();
     let run = RunRecord {
+      charliebot_home: None,
       id: "sequence-run".to_string(),
       session_id: session_id.to_string(),
       kind: RunKind::Work,

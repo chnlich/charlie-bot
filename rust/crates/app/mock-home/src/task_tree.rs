@@ -1057,6 +1057,7 @@ fn run_record(session_id: &str, run: &RunPlan, inputs: Vec<String>, worktrees: &
   let work = run.kind == RunKind::Work;
   let finished = run.end == RunEnd::Finished;
   RunRecord {
+    charliebot_home: None,
     id: run.id.clone(),
     session_id: session_id.to_string(),
     kind: run.kind,

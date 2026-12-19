@@ -6,6 +6,7 @@ use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
 use anyhow::anyhow;
 use charliebot_core::parallel_walk;
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::{TaskProfile, TaskSpec};
@@ -20,6 +21,7 @@ const QUEUED_RUN_ID: &str = "synthetic-queued-run";
 
 fn run(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: id.to_string(),
     session_id: "synthetic-node".to_string(),
     kind,
@@ -1127,6 +1129,51 @@ async fn a_rejected_task_fold_fails_the_pass_after_the_stop_requests_land() {
   let events = store.load_all_facts(&session_id).expect("the session facts load");
   let outcome = run_records::terminal_outcome(&events, launched_id).expect("the terminal fact reads");
   assert_eq!(outcome, Some(RunOutcomeKind::Interrupted), "the stop request landed before the pass failed");
+}
+
+/// A boot on a home that did not launch a copied run leaves it as it is: no stop lands on the
+/// launched run, and its session and run id are logged once however many passes meet it.
+#[tokio::test]
+async fn a_boot_on_another_home_leaves_a_copied_launched_run_untouched() {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let store = &features.store;
+  let session_id = queue_sequence_run(features, "synthetic-kind", RunKind::Work).await;
+  let launched_id = "synthetic-copied-run";
+  let launched = RunRecord {
+    session_id: session_id.clone(),
+    pid: Some(UNUSED_PID),
+    pid_start: Some("1".to_string()),
+    ..run(launched_id, RunKind::Work, Some("2026-10-18T10:00:00Z"))
+  };
+  {
+    let guard = store.control_lock().await;
+    store.register_run_locked(&guard, &session_id, launched, None).await.expect("the launched run registers");
+  }
+  // Registration stamps this home; the copy keeps the home that launched the run.
+  let other = tempfile::tempdir().expect("temporary directory exists");
+  let mut stored =
+    store.read_run_sync(&session_id, launched_id).expect("the run reads").expect("the launched run is recorded");
+  stored.charliebot_home = Some(other.path().display().to_string());
+  std::fs::write(store.run_metadata_path(&session_id, launched_id), run_records::run_record_text(&stored))
+    .expect("the copied record is written");
+  {
+    let guard = store.control_lock().await;
+    store.append_stop_request_locked(&guard, &session_id, launched_id, "synthetic-stop").await.expect("the stop lands");
+  }
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+
+  node_pass(&tasks, &session_id).await.expect("the first pass runs");
+  node_pass(&tasks, &session_id).await.expect("the second pass runs");
+
+  let events = store.load_all_facts(&session_id).expect("the session facts load");
+  let outcome = run_records::terminal_outcome(&events, launched_id).expect("the terminal fact reads");
+  assert_eq!(outcome, None, "no outcome lands on a copied run");
+  let text = logs.text();
+  let skipped: Vec<&str> = text.lines().filter(|line| line.contains("task_recovery_foreign_run")).collect();
+  assert_eq!(skipped.len(), 1, "the copied run is logged once: {text}");
+  assert!(skipped[0].contains(launched_id) && skipped[0].contains(&session_id), "{text}");
 }
 
 /// Creates a closed implement worker node with `run_count` successful work runs. Each run carries

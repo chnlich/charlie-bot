@@ -821,6 +821,47 @@ async fn relay_under_a_closed_ancestor_hands_off_a_queued_run_to_settle() {
   assert_eq!(runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["queued-before-close"]);
 }
 
+/// Stamp a run record with the home that launched it, as a session store copied from that home keeps it.
+fn restamp_home(harness: &Harness, session_id: &str, run_id: &str, home: &str) {
+  let mut run = harness.store.read_run_sync(session_id, run_id).unwrap().expect("the run record exists");
+  run.charliebot_home = Some(home.to_string());
+  std::fs::write(harness.store.run_metadata_path(session_id, run_id), run_records::run_record_text(&run)).unwrap();
+}
+
+#[tokio::test]
+async fn relay_under_a_closed_ancestor_leaves_a_queued_run_another_home_launched_untouched() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
+  register_run(&harness, &worker.id, "queued-elsewhere").await;
+  restamp_home(&harness, &worker.id, "queued-elsewhere", "/elsewhere/charliebot-home");
+  harness.close_task(&root.id, "close-root", None).await;
+  let recorder = Arc::new(RecordingLaunches::default());
+  harness.dispatcher.set_executor(Some(recorder.clone()));
+  harness
+    .dispatcher
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "relay under the closed ancestor",
+      "user",
+      json!({"input_id":"relay-1"}),
+    )
+    .await
+    .unwrap();
+
+  let decision = harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
+
+  assert_eq!(decision["launch"], false);
+  assert!(
+    recorder.0.lock().expect("recorded launches lock is not poisoned").is_empty(),
+    "the run another home launched is not handed to the launch path"
+  );
+  let facts = harness.store.node_state(&worker.id).unwrap();
+  assert!(!facts.runs.stop_requested("queued-elsewhere", None), "no stop request lands on the foreign run");
+  assert_eq!(facts.runs.terminal_outcome("queued-elsewhere").unwrap(), None);
+}
+
 /// Parse one synthetic timestamp.
 fn ts(value: &str) -> UtcDateTime {
   UtcDateTime::parse(value).expect("synthetic timestamp parses")

@@ -93,6 +93,7 @@ mod tests {
 
   fn run(pid: Option<u32>, pid_start: Option<&str>) -> RunRecord {
     RunRecord {
+      charliebot_home: None,
       id: "run-a".to_string(),
       session_id: "session-a".to_string(),
       kind: crate::run_records::RunKind::Work,

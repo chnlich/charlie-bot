@@ -277,6 +277,7 @@ async fn a_session_on_an_unconfigured_backend_lists_its_id_first() {
 
 fn run(id: &str, inputs: &[&str], pid: Option<u32>) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: id.to_string(),
     session_id: "worker".to_string(),
     kind: RunKind::Work,

@@ -256,6 +256,7 @@ async fn register_iteration_run(
     return Ok(existing);
   }
   let record = RunRecord {
+    charliebot_home: None,
     id: run_id.clone(),
     session_id: spec.child_id.to_string(),
     kind: RunKind::Iteration,
@@ -1233,6 +1234,10 @@ pub async fn reconcile_interrupted_sequences(
     for loop_id in loop_ids {
       if stop.is_cancelled() {
         return Ok(repaired);
+      }
+      if crate::foreign_runs::child_has_foreign_run(tree, &improve_child_id(&session_id, loop_id))?
+      {
+        continue;
       }
       if let Some(mut state) = command::load_loop_state(cfg, &session_id, loop_id)?
         && state.status == LoopStatus::Running

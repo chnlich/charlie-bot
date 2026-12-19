@@ -410,6 +410,7 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
   assert_eq!(store.descendant_ids(&root.id).unwrap(), [child.id.clone(), leaf.id.clone()]);
 
   let run = RunRecord {
+    charliebot_home: None,
     id: "queued-run".to_string(),
     session_id: leaf.id.clone(),
     kind: RunKind::Work,
@@ -876,6 +877,7 @@ async fn prompt_facts_are_idempotent_and_elone_rebind_copies_cron_fields() {
 
 pub(crate) fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind: RunKind::Work,

@@ -476,7 +476,10 @@ impl TaskExecutionAdapter {
   /// one. A run that never held has no hold time and is not touched here.
   pub(crate) fn adopt_held_runs(&self, session_id: &str) -> StoreResult<()> {
     for run in self.features.store.list_run_records_sync(session_id)? {
-      if run.sequence_ref.is_none() || run.held_since.is_none() {
+      if run.sequence_ref.is_none()
+        || run.held_since.is_none()
+        || self.features.store.skip_foreign_run(session_id, &run)?
+      {
         continue;
       }
       if self.held_run(session_id, &run.id)?.is_some() {

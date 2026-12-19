@@ -743,6 +743,7 @@ mod tests {
     started_at: Option<UtcDateTime>,
   ) -> RunRecord {
     RunRecord {
+      charliebot_home: None,
       id: id.to_string(),
       session_id: session_id.to_string(),
       kind,

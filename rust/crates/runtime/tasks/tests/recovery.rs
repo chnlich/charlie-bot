@@ -6776,3 +6776,154 @@ async fn a_boot_reads_only_the_bytes_past_a_matching_fact_checkpoint() -> anyhow
   }
   Ok(())
 }
+
+/// The launched run of a manager node. A stop request holds it, and no process is alive for it.
+const LAUNCHED_RUN: &str = "run-copied-launched";
+/// The finished work run of a worker node. A boot that starts its review would register a review run.
+const FINISHED_RUN: &str = "run-copied-finished";
+/// The reviewer backend of the review stack: its id differs from the worker backend's, so a review selects it.
+const REVIEWER_ID: &str = "fake-reviewer";
+
+/// A stack whose worker and reviewer backends are both scripted, so a boot can start the review that a finished work
+/// run owes.
+async fn review_stack() -> anyhow::Result<Stack> {
+  let options = vec![script_option(BACKEND_ID, "exit 0"), script_option(REVIEWER_ID, "exit 0")];
+  Stack::start_with(options, vec![BACKEND_ID.to_string(), REVIEWER_ID.to_string()]).await
+}
+
+/// Two nodes for a boot: a manager whose launched run has no process and holds a stop request, and a worker whose
+/// finished work run owes a review. Returns the manager and worker ids.
+async fn launched_and_finished_nodes(stack: &Stack, repo: &SyntheticRepo) -> anyhow::Result<(String, String)> {
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let launched = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    pid: Some(DEAD_PID),
+    pid_start: Some(DEAD_PID_START.to_string()),
+    ..synthetic_run(&manager.id, LAUNCHED_RUN, RunKind::ManagerTurn)
+  };
+  stack.register(launched).await?;
+  let stored = stack.store().read_run_sync(&manager.id, LAUNCHED_RUN)?.context("the launched run is recorded")?;
+  assert_eq!(
+    stored.charliebot_home.as_deref(),
+    stack.cfg.charliebot_home.to_str(),
+    "a registered run names the home that registered it"
+  );
+  {
+    let guard = stack.store().control_lock().await;
+    stack.store().append_stop_request_locked(&guard, &manager.id, LAUNCHED_RUN, "stop-launched").await?;
+  }
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
+  let (branch, worktree_dir) = worktree(repo, stack, &worker.id, FINISHED_RUN)?;
+  let finished = RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    repo_path: Some(repo.repo.display().to_string()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch),
+    worktree_path: Some(worktree_dir.display().to_string()),
+    ..synthetic_run(&worker.id, FINISHED_RUN, RunKind::Work)
+  };
+  stack.register(finished).await?;
+  {
+    let guard = stack.store().control_lock().await;
+    stack
+      .store()
+      .record_finish_locked(&guard, &worker.id, FINISHED_RUN, RunOutcome::new(RunOutcomeKind::Success))
+      .await?;
+  }
+  Ok((manager.id, worker.id))
+}
+
+/// Rewrites one run record's stored `charliebot_home`, as a copied session store carries it. `home` names the home that
+/// launched the run; `None` removes the stamp, as a record written before the stamp existed lacks it.
+fn restamp_run_home(
+  store: &charliebot_store::Store,
+  session_id: &str,
+  run_id: &str,
+  home: Option<&str>,
+) -> anyhow::Result<()> {
+  let mut run = store.read_run_sync(session_id, run_id)?.context("the run record exists")?;
+  run.charliebot_home = home.map(str::to_string);
+  std::fs::write(store.run_metadata_path(session_id, run_id), run_records::run_record_text(&run))?;
+  Ok(())
+}
+
+/// A copied store booted on a home that did not launch its runs leaves them as they are: no outcome lands on the
+/// launched run, no review starts for the finished work run, and each skipped run is logged once, however many boots
+/// meet it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_boot_on_another_home_leaves_the_runs_it_did_not_launch_untouched() -> anyhow::Result<()> {
+  let stack = review_stack().await?;
+  let repo = SyntheticRepo::create()?;
+  let (manager, worker) = launched_and_finished_nodes(&stack, &repo).await?;
+  let other = tempfile::tempdir()?;
+  let other_home = other.path().display().to_string();
+  restamp_run_home(stack.store(), &manager, LAUNCHED_RUN, Some(&other_home))?;
+  restamp_run_home(stack.store(), &worker, FINISHED_RUN, Some(&other_home))?;
+  let runs_before = stack.run_records(&worker)?.len();
+  let log = LogCapture::default();
+  let _guard = log.install();
+
+  stack.boot().await?;
+  stack.boot().await?;
+
+  let events = stack.run_events(&manager)?;
+  assert_eq!(run_records::terminal_outcome(&events, LAUNCHED_RUN)?, None, "no outcome lands on a copied run");
+  assert_eq!(stack.run_records(&worker)?.len(), runs_before, "no review starts for a copied run");
+  let text = log.text();
+  let skipped: Vec<&str> = text.lines().filter(|line| line.contains("task_recovery_foreign_run")).collect();
+  assert_eq!(skipped.len(), 2, "each skipped run is logged once: {skipped:?}");
+  let passes: Vec<&str> = text.lines().filter(|line| line.contains("task_tree_recovery_done")).collect();
+  assert_eq!(passes.len(), 2, "one done line per boot: {passes:?}");
+  assert!(
+    passes.iter().all(|line| line.contains("foreign_runs=2")),
+    "each boot counts the two copied runs: {passes:?}"
+  );
+  assert!(
+    skipped.iter().any(|line| line.contains(&manager) && line.contains(LAUNCHED_RUN)),
+    "the log names the launched run's session and run: {skipped:?}"
+  );
+  assert!(
+    skipped.iter().any(|line| line.contains(&worker) && line.contains(FINISHED_RUN)),
+    "the log names the finished run's session and run: {skipped:?}"
+  );
+  Ok(())
+}
+
+/// A boot over runs that this home launched, or over records written before the home stamp existed, recovers as before:
+/// the launched run's stop lands and the finished work run starts its review. Neither skips a run.
+async fn boot_recovers_as_before(unstamp: bool) -> anyhow::Result<()> {
+  let stack = review_stack().await?;
+  let repo = SyntheticRepo::create()?;
+  let (manager, worker) = launched_and_finished_nodes(&stack, &repo).await?;
+  if unstamp {
+    restamp_run_home(stack.store(), &manager, LAUNCHED_RUN, None)?;
+    restamp_run_home(stack.store(), &worker, FINISHED_RUN, None)?;
+  }
+  let runs_before = stack.run_records(&worker)?.len();
+  let log = LogCapture::default();
+  let _guard = log.install();
+
+  stack.boot().await?;
+
+  let events = stack.run_events(&manager)?;
+  assert_eq!(run_records::terminal_outcome(&events, LAUNCHED_RUN)?, Some(RunOutcomeKind::Interrupted));
+  assert!(stack.run_records(&worker)?.len() > runs_before, "the finished work run's review starts");
+  assert!(!log.text().contains("task_recovery_foreign_run"), "no run of this home is skipped");
+  Ok(())
+}
+
+/// A run this home launched recovers as before.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_boot_recovers_a_run_this_home_launched_as_before() -> anyhow::Result<()> {
+  boot_recovers_as_before(false).await
+}
+
+/// A record written before the home stamp existed belongs to the home that reads it, so it recovers as before.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_boot_recovers_a_record_without_a_home_stamp_as_before() -> anyhow::Result<()> {
+  boot_recovers_as_before(true).await
+}

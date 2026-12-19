@@ -125,6 +125,7 @@ mod tests {
 
   fn run_record(claims: &RunTokenClaims) -> RunRecord {
     RunRecord {
+      charliebot_home: None,
       id: claims.run_id.clone(),
       session_id: claims.session_id.clone(),
       kind: RunKind::Work,

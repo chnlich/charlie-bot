@@ -17,6 +17,7 @@ fn the_close_answer_field_names_are_the_wire_names() {
 
 fn run_record(session_id: &str, run_id: String) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id,
     session_id: session_id.to_string(),
     kind: RunKind::Work,

@@ -4,6 +4,7 @@ use charliebot_store::{RunKind, RunOutcomeKind, RunRecord, StoreResult};
 
 fn record(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: id.to_string(),
     session_id: "synthetic-node".to_string(),
     kind,

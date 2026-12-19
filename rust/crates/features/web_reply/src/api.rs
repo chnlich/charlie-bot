@@ -486,6 +486,7 @@ mod tests {
     let run_id = "synthetic-web-run";
     let claims = RunTokenClaims { session_id: session_id.clone(), run_id: run_id.to_string(), agent: "manager".into() };
     let run = RunRecord {
+      charliebot_home: None,
       id: run_id.to_string(),
       session_id: session_id.clone(),
       kind: RunKind::ManagerTurn,
@@ -603,6 +604,7 @@ mod tests {
       RunTokenClaims { session_id: session_id.clone(), run_id: COLLEAGUE_RUN.to_string(), agent: "manager".into() };
     let token = run_token::sign_run_token(&claims, "synthetic-access-key").unwrap();
     let run = RunRecord {
+      charliebot_home: None,
       id: COLLEAGUE_RUN.to_string(),
       session_id: session_id.clone(),
       kind: RunKind::ManagerTurn,

@@ -9,11 +9,15 @@ pub mod command;
 pub mod controller;
 mod entry;
 mod expected_outputs;
+mod foreign_runs;
 pub mod judgment;
 pub mod landing;
 mod outside_stop;
 pub mod sequence;
 pub mod user_stop;
 pub(crate) mod wire;
+
+#[cfg(test)]
+mod recovery_tests;
 
 pub use entry::register;

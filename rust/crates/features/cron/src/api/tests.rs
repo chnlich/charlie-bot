@@ -407,6 +407,7 @@ fn scheduler_over(tasks: &Arc<TaskRuntime>) -> Arc<CronScheduler> {
 async fn agent_token(features: &FeatureContext, session_id: &str) -> String {
   let run_id = format!("run-{session_id}");
   let record = RunRecord {
+    charliebot_home: None,
     id: run_id.clone(),
     session_id: session_id.to_string(),
     kind: RunKind::Work,

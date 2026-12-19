@@ -854,6 +854,7 @@ async fn register_step_run(
   let task_spec_text = rounds::scheduled_step_prompt(task_spec_text, task.repo.as_deref())
     .map_err(|error| StoreError::invalid(error.to_string()))?;
   let run = RunRecord {
+    charliebot_home: None,
     id: run_id,
     session_id: leaf_id.to_string(),
     kind: RunKind::ScheduledStep,

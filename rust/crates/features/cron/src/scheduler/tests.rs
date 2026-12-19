@@ -287,6 +287,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
   let input_id = "cron:restart-worker-task:2026-01-01T08:00:00-08:00";
   let turn_id = charliebot_store::control_events::stable_run_id(&node.id, "restart-worker-turn");
   let turn = RunRecord {
+    charliebot_home: None,
     id: turn_id.clone(),
     session_id: node.id.clone(),
     kind: RunKind::ManagerTurn,

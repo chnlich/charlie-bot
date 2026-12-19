@@ -452,6 +452,11 @@ impl Dispatcher {
         if facts.runs.terminal_outcome(&run.id)?.is_some() {
           continue;
         }
+        if self.store.skip_foreign_run(session_id, &run)? {
+          decision.insert("launch".to_string(), Value::Bool(false));
+          decision.insert("reason".to_string(), json!(format!("run {} was launched under another home", run.id)));
+          return Ok(Value::Object(decision));
+        }
         if run.pid.is_some() {
           crate::midturn_delivery::offer(&self.features, &meta, &run, &pending)
             .await
@@ -850,6 +855,9 @@ impl Dispatcher {
       if !recipient.is_some_and(is_truthy) {
         continue;
       }
+      if self.store.close_names_foreign_run(session_id, &close_value)? {
+        continue;
+      }
       let recipient = field_text(recipient);
       let source_event_id = field_text(close_value.get("id"));
       let report_id =
@@ -1164,6 +1172,7 @@ mod tests {
 
   fn run_record(session_id: &str, run_id: &str) -> RunRecord {
     RunRecord {
+      charliebot_home: None,
       id: run_id.to_string(),
       session_id: session_id.to_string(),
       kind: RunKind::ManagerTurn,

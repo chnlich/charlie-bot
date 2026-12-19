@@ -27,6 +27,7 @@ async fn receiver_with_finished_runs(tasks: &Arc<TaskRuntime>, runs: usize) {
     let input_id = input.get("id").and_then(CompactValue::as_str).unwrap().to_string();
     let run_id = format!("finished-run-{index:05}");
     let record = RunRecord {
+      charliebot_home: None,
       id: run_id.clone(),
       session_id: RECEIVER.to_string(),
       kind: RunKind::ManagerTurn,

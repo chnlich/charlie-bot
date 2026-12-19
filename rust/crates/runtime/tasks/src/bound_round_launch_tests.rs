@@ -11,6 +11,7 @@ use crate::test_fixtures;
 
 fn bound_run_record(session_id: &str, run_id: String) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id,
     session_id: session_id.to_string(),
     kind: RunKind::Work,

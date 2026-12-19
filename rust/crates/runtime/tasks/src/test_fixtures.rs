@@ -214,6 +214,7 @@ pub fn write_transcript(config_dir: &Path, cc_session_id: &str) {
 /// A run record of `kind` on `session_id`: the shape the delivery and idle tests register.
 pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind,

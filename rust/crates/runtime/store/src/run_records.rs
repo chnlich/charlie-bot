@@ -803,6 +803,7 @@ impl Store {
   }
 
   /// Register a run under the control lock. A `Some` task spec is pinned to `task_spec.md` before the record names it.
+  /// The record is stamped with this store's home, so a copy of the session store names the home that created the run.
   pub async fn register_run_locked(
     &self,
     guard: &ControlGuard,
@@ -815,6 +816,7 @@ impl Store {
     if let Some(existing) = self.read_run_sync(session_id, &run.id)? {
       return Ok(existing);
     }
+    self.stamp_run_home(&mut run)?;
     let run_dir = self.run_dir(session_id, &run.id);
     fs::create_dir_all(&run_dir).map_err(|error| path_error(&run_dir, error))?;
     if let Some(task_spec) = task_spec {
@@ -842,6 +844,7 @@ impl Store {
     fields: RetryRunFields,
   ) -> StoreResult<RunRecord> {
     let run = RunRecord {
+      charliebot_home: None,
       id: control_events::stable_run_id(session_id, request_id),
       session_id: session_id.to_string(),
       force_push_start_sha: None,
@@ -1545,6 +1548,7 @@ mod tests {
   #[test]
   fn run_record_rejects_extra_fields_and_keeps_field_order() {
     let record = RunRecord {
+      charliebot_home: None,
       id: "run-a".to_string(),
       session_id: "session-a".to_string(),
       kind: RunKind::Work,
@@ -1623,6 +1627,7 @@ mod tests {
   #[test]
   fn stable_run_cursor_round_trips_the_boundary() {
     let record = RunRecord {
+      charliebot_home: None,
       id: "run-a".to_string(),
       session_id: "session-a".to_string(),
       kind: RunKind::Work,

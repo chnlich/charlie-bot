@@ -796,6 +796,7 @@ impl CronScheduler {
     let run_request = format!("{}:step:0", firing_ref(task, firing));
     let run_id = charliebot_store::control_events::stable_run_id(&leaf.id, &run_request);
     let record = RunRecord {
+      charliebot_home: None,
       id: run_id,
       session_id: leaf.id.clone(),
       kind: RunKind::ScheduledStep,

@@ -6,9 +6,10 @@ use serde_json::{Map, Value, json};
 use super::Dispatcher;
 
 impl Dispatcher {
-  /// Refuse input for a session under a closed ancestor. Each of its queued runs goes to the executor's launch path,
-  /// which withholds and stops it, so none stays queued; the input stays in the session's history. The refusal names
-  /// the closed ancestor.
+  /// Refuse input for a session under a closed ancestor. Each of its queued runs this home launched goes to the
+  /// executor's launch path, which withholds and stops it, so none stays queued; a run another home launched stays
+  /// queued and untouched (`skip_foreign_run`). The input stays in the session's history. The refusal names the closed
+  /// ancestor.
   pub(super) async fn refuse_under_closed_ancestor(
     &self,
     mut decision: Map<String, Value>,
@@ -23,6 +24,7 @@ impl Dispatcher {
         || run.sequence_ref.is_some()
         || facts.runs.terminal_outcome(&run.id)?.is_some()
         || facts.runs.stop_requested(&run.id, None)
+        || self.store.skip_foreign_run(session_id, &run)?
       {
         continue;
       }

@@ -179,6 +179,7 @@ async fn launched_token(fixture: &Fixture) -> String {
     agent: "worker".to_string(),
   };
   let run = RunRecord {
+    charliebot_home: None,
     id: claims.run_id.clone(),
     session_id: claims.session_id.clone(),
     kind: RunKind::Work,

@@ -185,18 +185,19 @@ pub(crate) async fn run(adapter: &TaskExecutionAdapter, tail: PassTail) -> anyho
     recipient_fact_checkpoint_bytes = recipient_scans.checkpoint_bytes,
     "task_tree_launch_phases"
   );
-  log_pass_done(&counters, walk, port_wait);
+  log_pass_done(&counters, walk, port_wait, features.store.foreign_run_count());
   Ok(counters)
 }
 
 /// Logs `task_tree_recovery_done`: the counters of a pass that ran to its end, the walk's time
-/// (`elapsed_ms`), and the time the launches waited for the port (`port_wait_ms`, zero when no
-/// launch waited).
-pub(crate) fn log_pass_done(counters: &PassCounters, walk: Duration, port_wait: Duration) {
+/// (`elapsed_ms`), the time the launches waited for the port (`port_wait_ms`, zero when no launch
+/// waited), and the runs another home launched that the pass left alone (`foreign_runs`).
+pub(crate) fn log_pass_done(counters: &PassCounters, walk: Duration, port_wait: Duration, foreign_runs: usize) {
   tracing::info!(
     target: "charliebot_tasks",
     elapsed_ms = walk.as_millis() as u64,
     port_wait_ms = port_wait.as_millis() as u64,
+    foreign_runs,
     nodes = counters.nodes,
     resumed = counters.resumed,
     drained = counters.drained,

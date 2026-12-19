@@ -660,6 +660,7 @@ impl charliebot_tasks::dispatch::DispatchExecutor for RecordingLaunch {
 /// A queued manager run with no inputs yet, for a launch to claim a batch into.
 fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
   RunRecord {
+    charliebot_home: None,
     id: run_id.to_string(),
     session_id: session_id.to_string(),
     kind: RunKind::ManagerTurn,
@@ -2631,6 +2632,7 @@ async fn register_agent_run(features: &FeatureContext, session_id: &str) -> Stri
     agent: "worker".to_string(),
   };
   let record = RunRecord {
+    charliebot_home: None,
     id: AGENT_RUN_ID.to_string(),
     session_id: session_id.to_string(),
     kind: RunKind::Work,

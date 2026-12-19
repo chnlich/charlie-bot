@@ -184,6 +184,42 @@ pub fn realpath(path: &Path) -> PathBuf {
   PathBuf::from(OsString::from_vec(resolved))
 }
 
+/// The tmpfs roots a durable CharlieBot input must not name: shared scratch that a reboot or another user clears.
+const TMPFS_ROOTS: [&str; 4] = ["/tmp", "/var/tmp", "/dev/shm", "/run/shm"];
+
+/// Whether `path` resolves under a tmpfs root without lying under one of `allowed`. Both sides resolve symlinks, so
+/// a link into a tmpfs root counts and a test home under `/tmp` still counts as allowed.
+pub fn tmpfs_outside(path: &Path, allowed: &[&Path]) -> bool {
+  let lexical = absolute_normalized(path);
+  let resolved = realpath(path);
+  let lexical_tmpfs = TMPFS_ROOTS.iter().any(|root| lexical.starts_with(root));
+  let resolved_tmpfs = TMPFS_ROOTS.iter().any(|root| resolved.starts_with(root));
+  (lexical_tmpfs && !allowed.iter().any(|root| lexical.starts_with(absolute_normalized(root))))
+    || (resolved_tmpfs && !allowed.iter().any(|root| resolved.starts_with(realpath(root))))
+}
+
+/// The absolute lexical path with `.` and `..` components folded, without resolving symlinks.
+fn absolute_normalized(path: &Path) -> PathBuf {
+  let path = if path.is_absolute() {
+    path.to_path_buf()
+  } else {
+    std::env::current_dir().expect("the working directory is readable").join(path)
+  };
+  let mut absolute = PathBuf::new();
+  for component in path.components() {
+    match component {
+      std::path::Component::Prefix(prefix) => absolute.push(prefix.as_os_str()),
+      std::path::Component::RootDir => absolute.push("/"),
+      std::path::Component::CurDir => {}
+      std::path::Component::ParentDir => {
+        absolute.pop();
+      }
+      std::path::Component::Normal(name) => absolute.push(name),
+    }
+  }
+  absolute
+}
+
 /// Whether `path` is `directory` or lies under it, for two
 /// absolute normalized paths.
 pub fn is_within(path: &Path, directory: &Path) -> bool {
@@ -262,6 +298,34 @@ mod tests {
     assert_eq!(realpath(&base.join("real/../link")), base.join("real"));
     std::os::unix::fs::symlink(base.join("loop"), base.join("loop")).unwrap();
     assert_eq!(realpath(&base.join("loop")), base.join("loop"));
+  }
+
+  #[test]
+  fn tmpfs_paths_check_both_lexical_and_resolved_locations() {
+    let home = tempfile::Builder::new()
+      .prefix("tmpfs-home-")
+      .tempdir_in(std::env::current_dir().unwrap())
+      .unwrap();
+    let file = home.path().join("inside.txt");
+    std::fs::write(&file, "inside").unwrap();
+    assert!(!tmpfs_outside(&file, &[home.path()]));
+
+    let tmp = tempfile::Builder::new().prefix("tmpfs-alias-").tempdir_in("/tmp").unwrap();
+    let alias = tmp.path().join("home-link");
+    std::os::unix::fs::symlink(home.path(), &alias).unwrap();
+    assert!(tmpfs_outside(&alias.join("inside.txt"), &[home.path()]));
+
+    let stray = tmp.path().join("outside.txt");
+    std::fs::write(&stray, "outside").unwrap();
+    let link_into_tmpfs = home.path().join("tmp-link");
+    std::os::unix::fs::symlink(&stray, &link_into_tmpfs).unwrap();
+    assert!(tmpfs_outside(&link_into_tmpfs, &[home.path()]));
+
+    let tmp_home = tempfile::Builder::new().prefix("tmpfs-allowed-").tempdir_in("/tmp").unwrap();
+    let allowed_file = tmp_home.path().join("session/input.txt");
+    std::fs::create_dir_all(allowed_file.parent().unwrap()).unwrap();
+    std::fs::write(&allowed_file, "allowed").unwrap();
+    assert!(!tmpfs_outside(&allowed_file, &[tmp_home.path()]));
   }
 
   #[test]

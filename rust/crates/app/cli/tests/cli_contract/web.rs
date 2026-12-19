@@ -3,6 +3,7 @@
 //! A check runs an agent CLI from the sandbox's `bin/`. Each test writes the script that the check's answer needs.
 
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 use super::stub::start_stub;
 use super::support::{CHECKOUT, Sandbox, run};
@@ -30,6 +31,12 @@ fn web(sandbox: &Sandbox, args: &[&str]) -> std::process::Command {
   command
 }
 
+/// Write an input under the named session's directory, as the session-scoped `--file` commands require.
+fn write_session_file(sandbox: &Sandbox, name: &str, content: &str) -> PathBuf {
+  sandbox.write(&format!("home/sessions/abc/{name}"), content);
+  sandbox.home().join("sessions/abc").join(name)
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_with_exit_three() {
@@ -50,8 +57,7 @@ fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_
     "bin/claude",
     "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' 'No. The item hands its review to the parent.' 'OWNERSHIP: item 1: the next step after its wait belongs to the parent session.'\n",
   );
-  sandbox.write("status.json", r#"{"remaining": ["Hand the review to the parent"]}"#);
-  let status = sandbox.root().join("status.json");
+  let status = write_session_file(&sandbox, "status.json", r#"{"remaining": ["Hand the review to the parent"]}"#);
 
   let finished = run(&mut web(
     &sandbox,
@@ -85,8 +91,7 @@ fn test_the_cli_status_set_fails_when_the_session_tree_read_fails_without_postin
     "bin/claude",
     "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none.' '(2) none.' '(3) \"The worker reports back here.\"' '(4) none.'\n",
   );
-  sandbox.write("status.json", r#"{"now": "New step"}"#);
-  let status = sandbox.root().join("status.json");
+  let status = write_session_file(&sandbox, "status.json", r#"{"now": "New step"}"#);
 
   let finished = run(&mut web(
     &sandbox,
@@ -119,8 +124,7 @@ fn test_the_cli_status_set_posts_the_file_and_prints_the_stored_status_as_one_js
     json!({"status": 200, "body": {"goal": "g", "now": "n", "waiting": [], "updated_at": "2026-10-16T21:00:00+00:00"}}),
   ]);
   sandbox.configure(stub.port, "");
-  sandbox.write("status.json", r#"{"goal": "g"}"#);
-  let status = sandbox.root().join("status.json");
+  let status = write_session_file(&sandbox, "status.json", r#"{"goal": "g"}"#);
 
   let finished = run(&mut sandbox.charliebot(&[
     "web",
@@ -152,11 +156,11 @@ fn test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item(
   sandbox.configure(stub.port, "");
   configure_pool(&sandbox, stub.port, "pool", &["claude-a", "claude-b"]);
   sandbox.write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
-  sandbox.write(
+  let status = write_session_file(
+    &sandbox,
     "status.json",
     r#"{"waiting": [{"text": "Approve the deploy", "context": "The release is ready now. Options are deploy or wait; deploy is recommended.", "link": null}]}"#,
   );
-  let status = sandbox.root().join("status.json");
 
   let finished = run(&mut web(
     &sandbox,
@@ -186,8 +190,7 @@ fn test_the_cli_web_reply_missing_a_decision_fact_is_sent_back() {
     "bin/claude",
     "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) CODES: none' '(2) none' '(3) The cost of waiting under option B is not stated.' '(4) none' '(5) none' '(6) none' '(7) none' '(8) none' '(9) none' '(10) none' '(12) none'\n",
   );
-  sandbox.write("reply.md", "建议部署方案 A。回复「B」则改为等待。");
-  let reply = sandbox.root().join("reply.md");
+  let reply = write_session_file(&sandbox, "reply.md", "建议部署方案 A。回复「B」则改为等待。");
 
   let finished =
     run(&mut web(&sandbox, &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"]));
@@ -209,8 +212,7 @@ fn test_the_cli_web_reply_second_submission_of_sent_back_reply_posts() {
     json!({"status": 200, "body": {"posted": true, "chars": 17, "over_budget": false}}),
   ]);
   sandbox.configure(stub.port, "");
-  sandbox.write("reply.md", "已合并 a6799847a 修复状态折叠。");
-  let reply = sandbox.root().join("reply.md");
+  let reply = write_session_file(&sandbox, "reply.md", "已合并 a6799847a 修复状态折叠。");
 
   let finished = run(&mut sandbox.charliebot(&[
     "web",
@@ -227,4 +229,33 @@ fn test_the_cli_web_reply_second_submission_of_sent_back_reply_posts() {
   assert_eq!(stub.routes(), ["POST /api/internal/web/reply/unread", "POST /api/internal/web/reply"]);
   let sent = stub.sent();
   assert_eq!(sent[1].body["text"], "已合并 a6799847a 修复状态折叠。");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_session_scoped_file_commands_refuse_outside_files_and_missing_session_directories() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[]);
+  sandbox.configure(stub.port, "");
+  sandbox.directory("home/sessions/abc");
+  sandbox.write("outside.json", r#"{"goal": "g"}"#);
+  let outside = sandbox.root().join("outside.json");
+
+  let outside_result = run(&mut web(
+    &sandbox,
+    &["web", "status", "set", "--file", outside.to_str().expect("a UTF-8 path"), "--session", "abc"],
+  ));
+
+  assert_ne!(outside_result.code, 0, "{}", outside_result.stderr);
+  assert!(outside_result.stdout.is_empty(), "{}", outside_result.stdout);
+  assert!(stub.routes().is_empty(), "a refused input reached the server: {:?}", stub.routes());
+
+  let missing_result = run(&mut web(
+    &sandbox,
+    &["web", "status", "set", "--file", outside.to_str().expect("a UTF-8 path"), "--session", "missing-session"],
+  ));
+
+  assert_ne!(missing_result.code, 0, "{}", missing_result.stderr);
+  assert!(missing_result.stdout.is_empty(), "{}", missing_result.stdout);
+  assert!(stub.routes().is_empty(), "a refused input reached the server: {:?}", stub.routes());
 }

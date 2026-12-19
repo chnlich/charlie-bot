@@ -32,19 +32,19 @@ fn previously_refused_expected_output_forms_remain_refused() {
     ("src/lib.rs".to_string(), false),
     (worktree_output.display().to_string(), true),
     ("report.md".to_string(), false),
-    ("/tmp/report.md (final report)".to_string(), false),
+    ("/synthetic/report.md (final report)".to_string(), false),
     ("~/scripts/probe/out.txt".to_string(), false),
-    ("/tmp/report.md（输出文件）".to_string(), false),
+    ("/synthetic/report.md（输出文件）".to_string(), false),
     ("artifacts/out.md（说明）".to_string(), false),
-    ("/tmp/report.md）".to_string(), false),
+    ("/synthetic/report.md）".to_string(), false),
     ("result.md".to_string(), false),
-    ("/tmp/report.md plus a sentence".to_string(), false),
+    ("/synthetic/report.md plus a sentence".to_string(), false),
   ];
 
   for (item, is_worktree_path) in cases {
     let spec = format!("## Expected Outputs\n- {item}");
     let error = if is_worktree_path {
-      validate_for_task(&spec, None, TaskType::Implement, &worktree)
+      validate_for_task(&spec, None, TaskType::Implement, &worktree, &[])
         .expect_err("worktree outputs are refused")
         .to_string()
     } else {
@@ -57,8 +57,47 @@ fn previously_refused_expected_output_forms_remain_refused() {
 #[test]
 fn task_validation_returns_the_parsed_entries() {
   let worktree = tempfile::tempdir().expect("a temporary directory is available");
-  let entries =
-    validate_for_task("## Expected Outputs\n- /synthetic/output/report.md", None, TaskType::Implement, worktree.path())
-      .expect("the absolute output path is accepted");
+  let entries = validate_for_task(
+    "## Expected Outputs\n- /synthetic/output/report.md",
+    None,
+    TaskType::Implement,
+    worktree.path(),
+    &[],
+  )
+  .expect("the absolute output path is accepted");
   assert_eq!(entries, vec!["/synthetic/output/report.md".to_string()]);
+}
+
+#[test]
+fn tmpfs_expected_outputs_are_refused_outside_the_allowed_root() {
+  use std::os::unix::fs::symlink;
+
+  let home = tempfile::Builder::new().prefix("outputs-home-").tempdir_in("/tmp").expect("a temporary home");
+  let outside =
+    tempfile::Builder::new().prefix("outputs-outside-").tempdir_in("/tmp").expect("a separate temporary directory");
+  let worktrees = home.path().join("worktrees");
+  let allowed_file = home.path().join("sessions/s1/data/runs/r1/report.md");
+  let outside_file = outside.path().join("report.md");
+  std::fs::create_dir_all(allowed_file.parent().unwrap()).unwrap();
+  std::fs::create_dir_all(&worktrees).unwrap();
+  std::fs::write(&allowed_file, "allowed").unwrap();
+  std::fs::write(&outside_file, "outside").unwrap();
+
+  let outside_spec = format!("## Expected Outputs\n- {}", outside_file.display());
+  let parse_error = parse(&outside_spec).unwrap_err().to_string();
+  assert!(parse_error.contains("tmpfs root outside the allowed directories"), "{parse_error}");
+  let validation_error =
+    validate_for_task(&outside_spec, None, TaskType::Implement, &worktrees, &[home.path()]).unwrap_err().to_string();
+  assert!(validation_error.contains("tmpfs root outside the allowed directories"), "{validation_error}");
+
+  let allowed_spec = format!("## Expected Outputs\n- {}", allowed_file.display());
+  validate_for_task(&allowed_spec, None, TaskType::Implement, &worktrees, &[home.path()])
+    .expect("a path inside the allowed temporary home passes");
+
+  let symlink_file = home.path().join("sessions/s1/data/runs/r1/link.md");
+  symlink(&outside_file, &symlink_file).unwrap();
+  let symlink_spec = format!("## Expected Outputs\n- {}", symlink_file.display());
+  let symlink_error =
+    validate_for_task(&symlink_spec, None, TaskType::Implement, &worktrees, &[home.path()]).unwrap_err().to_string();
+  assert!(symlink_error.contains("tmpfs root outside the allowed directories"), "{symlink_error}");
 }

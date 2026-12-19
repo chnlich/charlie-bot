@@ -102,9 +102,9 @@ fn location_dir(path: &Path) -> &Path {
   path.ancestors().find(|ancestor| ancestor.is_dir()).expect("an absolute path has the root as an existing ancestor")
 }
 
-/// Refuse a spec whose `## Source Files` names a file inside a local copy of `repo`: a copy with the same common Git
-/// directory, or the same origin. A spec without that section names no source.
-pub fn check_source_files(spec: &str, repo: &Path) -> Result<(), SourceCheckError> {
+/// Refuse tmpfs source files outside `allowed`, and, when `repo` is present, a source inside a local copy of that
+/// repository. A spec without that section names no source.
+pub fn check_source_files(spec: &str, repo: Option<&Path>, allowed: &[&Path]) -> Result<(), SourceCheckError> {
   let lines: Vec<_> = spec.lines().collect();
   let Some(start) = lines.iter().position(|line| is_heading(line, "Source Files")) else {
     return Ok(());
@@ -116,6 +116,15 @@ pub fn check_source_files(spec: &str, repo: &Path) -> Result<(), SourceCheckErro
     let path = PathBuf::from(format!("/{}", path.trim()));
     let resolved =
       path.canonicalize().map_err(|error| SourceCheckError::Failed(format!("resolve {}: {error}", path.display())))?;
+    if paths::tmpfs_outside(&path, allowed) {
+      return Err(SourceCheckError::Refused(format!(
+        "task spec source {} is under a tmpfs root outside the allowed directories; name a durable path",
+        path.display()
+      )));
+    }
+    let Some(repo) = repo else {
+      continue;
+    };
     let directory = if resolved.is_dir() { resolved.as_path() } else { resolved.parent().expect("absolute file path") };
     let Some(source) = repository(directory)? else { continue };
     let target =
@@ -354,5 +363,35 @@ mod tests {
     let spec = "## Goal\n\nAppend the note to $CHARLIEBOT_HOME/LESSONS.md.\n";
 
     check_repo_less_implement(spec, &[workspace]).expect("a variable host path passes");
+  }
+
+  #[test]
+  fn source_files_outside_the_allowed_home_are_refused_even_without_a_repository() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempfile::Builder::new().prefix("source-home-").tempdir_in("/tmp").expect("a temporary home");
+    let outside =
+      tempfile::Builder::new().prefix("source-outside-").tempdir_in("/tmp").expect("a separate temporary directory");
+    let allowed = home.path().join("source.md");
+    let external = outside.path().join("source.md");
+    let linked = home.path().join("linked.md");
+    let alias = outside.path().join("home-link");
+    let aliased = alias.join("source.md");
+    std::fs::write(&allowed, "allowed").unwrap();
+    std::fs::write(&external, "external").unwrap();
+    symlink(&external, &linked).unwrap();
+    symlink(home.path(), &alias).unwrap();
+
+    let spec = |path: &Path| format!("## Source Files\n- {}\n## Expected Outputs\n- (none)\n", path.display());
+    check_source_files(&spec(&allowed), None, &[home.path()]).expect("a source under the allowed home passes");
+
+    for path in [&external, &linked, &aliased] {
+      let error =
+        check_source_files(&spec(path), None, &[home.path()]).expect_err("a source outside the home is refused");
+      let SourceCheckError::Refused(message) = error else {
+        panic!("expected a refusal, got {error}");
+      };
+      assert!(message.contains("tmpfs root outside the allowed directories"), "{message}");
+    }
   }
 }

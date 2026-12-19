@@ -66,10 +66,12 @@ mod tests {
 
   #[test]
   fn generated_goal_declares_escaped_iteration_reports() {
-    let path = Path::new("/tmp/loops/[synthetic]");
+    let path = Path::new("/var/lib/charliebot/synthetic/loops/[synthetic]");
     let goal = task_goal_at("Optimize the model.", path, None).unwrap();
     assert!(
-      goal.contains("## Expected Outputs\n- /tmp/loops/[[]synthetic[]]/iter_*.md"),
+      goal.contains(
+        "## Expected Outputs\n- /var/lib/charliebot/synthetic/loops/[[]synthetic[]]/iter_*.md"
+      ),
       "{goal:?}"
     );
     charliebot_tasks::expected_outputs::validate(&goal, None).unwrap();
@@ -77,14 +79,23 @@ mod tests {
 
   #[test]
   fn explicit_goal_declaration_is_preserved_and_validated() {
-    let path = Path::new("/tmp/loops/1");
-    let goal = "Optimize.\n\n## Expected Outputs\n- /tmp/synthetic/result.txt\n";
+    let path = Path::new("/var/lib/charliebot/synthetic/loops/1");
+    let goal = "Optimize.\n\n## Expected Outputs\n- /var/lib/charliebot/synthetic/result.txt\n";
     let spec = task_goal_at(goal, path, None).unwrap();
-    assert!(spec.contains("- /tmp/synthetic/result.txt\n- /tmp/loops/1/iter_*.md"), "{spec:?}");
+    assert!(
+      spec.contains(
+        "- /var/lib/charliebot/synthetic/result.txt\n- /var/lib/charliebot/synthetic/loops/1/iter_*.md"
+      ),
+      "{spec:?}"
+    );
     let none = task_goal_at("Optimize.\n\n## Expected Outputs\n- (none)\n", path, None).unwrap();
-    assert!(none.contains("## Expected Outputs\n- /tmp/loops/1/iter_*.md"), "{none:?}");
+    assert!(
+      none.contains("## Expected Outputs\n- /var/lib/charliebot/synthetic/loops/1/iter_*.md"),
+      "{none:?}"
+    );
     assert!(!none.contains("- (none)"), "{none:?}");
-    let existing = "Optimize.\n\n## Expected Outputs\n- /tmp/loops/1/iter_*.md\n";
+    let existing =
+      "Optimize.\n\n## Expected Outputs\n- /var/lib/charliebot/synthetic/loops/1/iter_*.md\n";
     assert_eq!(task_goal_at(existing, path, None).unwrap(), existing);
     assert!(
       task_goal_at("Optimize.\n\n## Expected Outputs\n- ref:refs/tags/release\n", path, None)

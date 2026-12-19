@@ -14,9 +14,11 @@ fn sandbox_with_manager_page(session: &str) -> Sandbox {
   let template =
     std::fs::read_to_string(format!("{CHECKOUT}/prompts/sitrep_template.html")).expect("the sitrep template");
   let cold_read = std::fs::read_to_string(format!("{CHECKOUT}/prompts/cold_read.md")).expect("the cold-read prompt");
-  sandbox.write("page.html", &template);
-  sandbox.write("repo/prompts/sitrep_template.html", &template);
-  sandbox.write("repo/prompts/cold_read.md", &cold_read);
+  sandbox.write("home/page.html", &template);
+  sandbox.write_executable("home/repo/rust/crates/runtime/agents/gh_wrapper/gh", "#!/bin/sh\n");
+  sandbox.write_executable("home/repo/rust/crates/runtime/agents/ssh_guard/ssh", "#!/bin/sh\n");
+  sandbox.write("home/repo/prompts/sitrep_template.html", &template);
+  sandbox.write("home/repo/prompts/cold_read.md", &cold_read);
   sandbox.write(
     &format!("home/sessions/{session}/metadata.json"),
     &format!("{{\"id\": \"{session}\", \"name\": \"S\", \"profile\": \"manager\"}}"),
@@ -25,7 +27,7 @@ fn sandbox_with_manager_page(session: &str) -> Sandbox {
 }
 
 fn check(sandbox: &Sandbox, session: &str) -> super::support::Finished {
-  let page = sandbox.root().join("page.html");
+  let page = sandbox.home().join("page.html");
   run(
     sandbox
       .charliebot(&[
@@ -37,7 +39,8 @@ fn check(sandbox: &Sandbox, session: &str) -> super::support::Finished {
         "--trigger",
         TRIGGER,
       ])
-      .env("CHARLIEBOT_SESSION_ID", session),
+      .env("CHARLIEBOT_SESSION_ID", session)
+      .env("CHARLIEBOT_REPO_ROOT", sandbox.home().join("repo")),
   )
 }
 
@@ -64,7 +67,7 @@ fn test_cli_in_a_manager_session_delegates_the_cold_read() {
   assert_eq!(body["task_type"], "cold-read");
   assert_eq!(body["cold_read"]["genre"], "sitrep");
   assert_eq!(body["cold_read"]["trigger"], TRIGGER);
-  assert_eq!(body["cold_read"]["page_path"], sandbox.root().join("page.html").to_str().expect("a UTF-8 path"));
+  assert_eq!(body["cold_read"]["page_path"], sandbox.home().join("page.html").to_str().expect("a UTF-8 path"));
   assert!(body["request_id"].as_str().expect("a request id").starts_with("cold-read:sess-manager-1:"), "{body}");
 }
 

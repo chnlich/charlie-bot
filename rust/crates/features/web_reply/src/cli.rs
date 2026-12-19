@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
@@ -138,9 +138,20 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   }
 }
 
+/// The `--file` text after the session-file check: `-` reads stdin as before; a path must lie inside the session's
+/// own directory and, inside a run, be no older than the run, and the resolved path is the one read.
+fn reply_file_text(file: &str, session_id: &str) -> Result<String, CliExit> {
+  if file == "-" {
+    return files::read_reply_text(file);
+  }
+  let home = charliebot_home_or_exit()?;
+  let resolved = charliebot_tasks::session_input::check(file, session_id, &home).map_err(CliExit::error)?;
+  files::read_required_text_path("--file", &resolved)
+}
+
 fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
-  let text = files::read_reply_text(&args.file)?;
+  let text = reply_file_text(&args.file, &session_id)?;
   basis_reply_cli::check(&text)?;
   let mut read = |unread: &Value| reply_probe::read_reply(lazy_host, &text, unread);
   match reply_verb::run(&HttpCalls, &mut read, &session_id, &text, args.keep_language.as_deref())? {
@@ -189,7 +200,7 @@ fn dialog(args: &SessionArgs) -> Result<(), CliExit> {
 
 fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
-  let text = files::read_reply_text(&args.file)?;
+  let text = reply_file_text(&args.file, &session_id)?;
   let request = SessionText { session_id: &session_id, text: &text };
   let unread_result: Value = client::post_typed(STATUS_UNREAD_PATH, &request, None, &[])?;
   let unread = list(field(&unread_result, "unread")?)?;

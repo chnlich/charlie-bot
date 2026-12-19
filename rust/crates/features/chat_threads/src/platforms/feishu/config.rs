@@ -1,4 +1,4 @@
-//! The `feishu:` config section: the owner list that admits Feishu groups to the summon entrypoint.
+//! The `feishu:` config section: the allow-list of the people who may summon the bot.
 
 use std::collections::BTreeMap;
 
@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::platforms::feishu::package::NAME;
 
-/// The `feishu:` section. `allowed_users` maps the Feishu open_id of each owner to the person that account belongs to.
-/// A group is admitted when one of these people is a member of it, and then every human member of the group can summon
-/// the bot. An empty map leaves the Feishu feature unconfigured.
+/// The `feishu:` section. `allowed_users` maps a Feishu open_id to the person that account belongs to; only a listed
+/// sender may summon the bot. An empty map leaves the Feishu feature unconfigured.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeishuConfig {
@@ -37,8 +36,8 @@ mod tests {
     .unwrap();
     let section = (section().parse)(&raw).unwrap();
     let settings = section.downcast_ref::<FeishuConfig>().unwrap();
-    let owner = settings.allowed_users.get("ou_0000000000000000000000000000000000000001");
-    assert_eq!(owner.map(String::as_str), Some("tester"));
+    let listed = settings.allowed_users.get("ou_0000000000000000000000000000000000000001");
+    assert_eq!(listed.map(String::as_str), Some("tester"));
   }
 
   #[test]

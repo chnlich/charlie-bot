@@ -1,7 +1,8 @@
 //! The `im.message.receive_v1` event: its parsing, and the verdict on each event. A person's `@` of the bot in a group is a
 //! summon, unless a listened place takes it. Every other group message, from a person or from an app, is a listened
 //! message: a listened place takes it, and nothing else does. Those drops are other event types and one-to-one chats.
-//! Whether a summon's group is admitted is decided after this module, from the group's members (`owners`).
+//! Whether a summon's sender may summon is decided after this module, against `feishu.allowed_users`
+//! (`listener_intake`).
 
 use anyhow::{Context, bail};
 use serde_json::Value;

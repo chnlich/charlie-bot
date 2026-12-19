@@ -384,15 +384,12 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
 
   let follow =
     Inbound::Listened(thread_event("om_follow", &follow_time, "follow-up without a mention"));
-  assert_eq!(
-    route_inbound(&adapter, &home.handles, &client, &allowed, follow).await.unwrap(),
-    None
-  );
+  assert_eq!(route_inbound(&adapter, &home.handles, &allowed, follow).await.unwrap(), None);
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
   let mention = Inbound::Summon(thread_event("om_mention", &mention_time, "please answer"));
   assert_eq!(
-    route_inbound(&adapter, &home.handles, &client, &allowed, mention).await.unwrap(),
+    route_inbound(&adapter, &home.handles, &allowed, mention).await.unwrap(),
     Some(session_id.clone())
   );
 

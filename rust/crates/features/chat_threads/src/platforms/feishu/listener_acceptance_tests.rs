@@ -43,6 +43,8 @@ const CHAT: &str = "oc_synthetic_room";
 const BOT_OPEN: &str = "ou_synthetic_bot";
 const MEMBER: &str = "ou_synthetic_member";
 const COLLEAGUE: &str = "ou_synthetic_stranger";
+/// The open_id `feishu.allowed_users` lists: the only sender who may summon.
+const ALLOWED_USER: &str = "ou_0000000000000000000000000000000000000001";
 /// An alert app that posts into the places.
 const ALERT_APP: &str = "cli_synthetic_alert";
 /// The root and thread of a topic that a session listens to.
@@ -142,7 +144,12 @@ async fn route_inner(
     Bot::new(Arc::clone(&home.handles), stub.base_url.clone()),
     client(stub),
   ));
-  route_inbound(&adapter, &home.handles, &client(stub), allowed, inbound).await
+  route_inbound(&adapter, &home.handles, allowed, inbound).await
+}
+
+/// The operator map the unlistened-summon gate reads: the one listed person's open_id.
+fn allowed_users() -> BTreeMap<String, String> {
+  BTreeMap::from([(ALLOWED_USER.to_string(), "Owner".to_string())])
 }
 
 /// A stub that answers every Open API call with an empty success.
@@ -503,7 +510,7 @@ async fn a_summon_opens_a_session_carrying_the_bot_name_and_member_names() {
         "code": 0,
         "data": {"items": [
           {"member_id": MEMBER, "member_id_type": "open_id", "name": "Member Name"},
-          {"member_id": "ou_0000000000000000000000000000000000000001", "member_id_type": "open_id", "name": "Owner"},
+          {"member_id": ALLOWED_USER, "member_id_type": "open_id", "name": "Owner"},
         ], "has_more": false},
       }))
     } else if request.target.contains("container_id_type=thread") {
@@ -513,12 +520,8 @@ async fn a_summon_opens_a_session_carrying_the_bot_name_and_member_names() {
     }
   })
   .await;
-  let allowed = BTreeMap::from([(
-    "ou_0000000000000000000000000000000000000001".to_string(),
-    "Owner".to_string(),
-  )]);
   let mention = person(
-    MEMBER,
+    ALLOWED_USER,
     message("om_synthetic_at", &mention_time, Some((ROOT, TOPIC_THREAD)), "please answer", true),
   );
   // The session the summon resolves already exists, so the accept takes the existing-session path: this home's config
@@ -528,7 +531,7 @@ async fn a_summon_opens_a_session_carrying_the_bot_name_and_member_names() {
   let session_id = summon_session_id(TENANT, CHAT, ROOT);
   home.thread_session(&session_id, origin, None).await;
 
-  let session = route_inner(&home, &stub, &mention, &allowed)
+  let session = route_inner(&home, &stub, &mention, &allowed_users())
     .await
     .expect("the event routes")
     .expect("the summon opens a session");
@@ -536,6 +539,58 @@ async fn a_summon_opens_a_session_carrying_the_bot_name_and_member_names() {
   assert!(stored.contains("\"bot_name\":\"BotName\""), "{stored}");
   assert!(stored.contains("Member Name: root words"), "{stored}");
   assert!(stored.contains("Member Name: earlier words"), "{stored}");
+}
+
+#[tokio::test]
+async fn an_unlisted_persons_at_in_an_unlistened_group_is_dropped_without_a_session() {
+  let home = Home::new();
+  // A listener on another chat lets accept_mention run and decline this chat's @.
+  home.plain_session("s-other").await;
+  home
+    .listen(
+      &FEISHU,
+      "tk_synthetic-oc_synthetic_other",
+      "s-other",
+      "Feishu other room",
+      read_points("", None),
+    )
+    .await;
+  // The deterministic session of this @ already exists, so the drop must not re-enter it either.
+  let session_id = summon_session_id(TENANT, CHAT, "om_synthetic_at");
+  let origin = json!({"tenant_key": TENANT, "chat_id": CHAT, "root_id": "om_synthetic_at"});
+  home.thread_session(&session_id, origin, None).await;
+  let stored_before = home.stored(&session_id);
+  let sessions_before = home.features.store.load_session_metas(None).unwrap().len();
+  // The stub's member list holds the listed person: membership in the group alone cannot admit the sender.
+  let stub = serve(|request| {
+    if request.target.contains("/members") {
+      Answer::json(json!({
+        "code": 0,
+        "data": {"items": [
+          {"member_id": COLLEAGUE, "member_id_type": "open_id", "name": "Colleague"},
+          {"member_id": ALLOWED_USER, "member_id_type": "open_id", "name": "Owner"},
+        ], "has_more": false},
+      }))
+    } else {
+      Answer::json(json!({"code": 0, "data": {}}))
+    }
+  })
+  .await;
+  let mention =
+    person(COLLEAGUE, message("om_synthetic_at", &recent_millis(10), None, "please answer", true));
+
+  assert_eq!(
+    route_inner(&home, &stub, &mention, &allowed_users()).await.unwrap(),
+    None,
+    "an unlisted sender's @ in an unlistened group is dropped"
+  );
+  assert_eq!(
+    home.features.store.load_session_metas(None).unwrap().len(),
+    sessions_before,
+    "no session opens"
+  );
+  assert_eq!(home.stored(&session_id), stored_before, "the existing session takes nothing");
+  assert!(stub.requests.lock().unwrap().is_empty(), "the drop reads nothing and posts nothing");
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 //! The group's member directory: the member list as `ChatMember`s, the directory a read or a sender label resolves
-//! names through, and the `members`, `bot` and `person` fields a `feishu read` returns. The owner check reads the list
-//! fresh on every call, and each label batch or read resolves names through its own fresh list. The bot's identity is
-//! kept for the process.
+//! names through, and the `members`, `bot` and `person` fields a `feishu read` returns. The reply's operator check
+//! reads the list fresh on every call, and each label batch or read resolves names through its own fresh list. The
+//! bot's identity is kept for the process.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ pub struct ChatMember {
   pub name: String,
 }
 
-/// Every member of `chat_id`, every page read fresh. The owner check and a reply's mention rewrite read this, so a
+/// Every member of `chat_id`, every page read fresh. The operator check and a reply's mention rewrite read this, so a
 /// membership change is seen on the next call.
 pub async fn chat_members_all(
   client: &FeishuClient,
@@ -228,4 +228,58 @@ pub fn chat_id_of(messages: &[ThreadMessage]) -> Option<String> {
 /// Whether any message is a post of the bot's own app: the one case a label needs the bot's name for.
 pub fn wants_bot_name(messages: &[ThreadMessage], app_id: &str) -> bool {
   messages.iter().any(|message| message.user.is_none() && message.bot_id.as_deref() == Some(app_id))
+}
+
+#[cfg(test)]
+mod tests {
+  use charliebot_compat::http_client;
+  use serde_json::json;
+
+  use super::*;
+  use crate::platforms::feishu::test_support::{Answer, serve};
+
+  const CHAT: &str = "oc_synthetic_members";
+  const MEMBER: &str = "ou_synthetic_member";
+  const OTHER: &str = "ou_synthetic_other";
+
+  fn client(base_url: &str, app_id: &str) -> FeishuClient {
+    let http =
+      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    FeishuClient::new(http, base_url, app_id, "synthetic-secret")
+  }
+
+  fn member(open_id: &str) -> serde_json::Value {
+    json!({"member_id": open_id, "member_id_type": "open_id", "name": "synthetic"})
+  }
+
+  #[tokio::test]
+  async fn every_page_of_the_member_list_is_read() {
+    let stub = serve(|request| {
+      if request.target.contains("page_token=p2") {
+        Answer::json(json!({"code": 0, "data": {"items": [member(OTHER)], "has_more": false}}))
+      } else {
+        Answer::json(json!({"code": 0, "data": {"items": [member(MEMBER)], "has_more": true, "page_token": "p2"}}))
+      }
+    })
+    .await;
+    let members =
+      chat_members_all(&client(&stub.base_url, "cli_members_paging"), CHAT).await.unwrap();
+    assert_eq!(
+      members.iter().map(|member| member.open_id.as_str()).collect::<Vec<_>>(),
+      [MEMBER, OTHER]
+    );
+    let requests = stub.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+      requests[0].target,
+      "/open-apis/im/v1/chats/oc_synthetic_members/members?member_id_type=open_id&page_size=50"
+    );
+    assert!(requests[1].target.contains("page_token=p2"));
+  }
+
+  #[tokio::test]
+  async fn a_member_list_error_fails_the_read() {
+    let stub = serve(|_| Answer::json(json!({"code": 99991672, "msg": "no permission"}))).await;
+    assert!(chat_members_all(&client(&stub.base_url, "cli_members_error"), CHAT).await.is_err());
+  }
 }

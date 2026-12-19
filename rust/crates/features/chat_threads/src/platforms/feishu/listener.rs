@@ -189,14 +189,8 @@ async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result
   let bot = Bot::new(Arc::clone(&connection.handles), api_base_of(&connection.handles.features));
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(FeishuThreadAdapter::with_client(bot, connection.client.clone()));
-  let session = listener_intake::route_inbound(
-    &adapter,
-    &connection.handles,
-    &connection.client,
-    allowed,
-    inbound,
-  )
-  .await?;
+  let session =
+    listener_intake::route_inbound(&adapter, &connection.handles, allowed, inbound).await?;
   tracing::info!(event = "feishu_listener_message_handled", session = ?session);
   Ok(())
 }
@@ -217,67 +211,10 @@ fn service_id_of(url: &str) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::platforms::feishu::owners;
   use crate::platforms::feishu::test_support::{Answer, Home, serve};
   use charliebot_compat::http_client;
   use charliebot_core::test_support::LogCapture;
   use serde_json::json;
-  use std::collections::BTreeMap;
-
-  const OWNER: &str = "ou_synthetic_owner";
-  const UNLISTED: &str = "ou_synthetic_member";
-
-  fn allowed() -> BTreeMap<String, String> {
-    BTreeMap::from([(OWNER.to_string(), "Owner".to_string())])
-  }
-
-  fn client(base_url: &str, app_id: &str) -> FeishuClient {
-    let http =
-      http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
-    FeishuClient::new(http, base_url, app_id, "synthetic-secret")
-  }
-
-  fn members(open_ids: &[&str]) -> Value {
-    let items: Vec<Value> =
-      open_ids.iter().map(|id| json!({"member_id": id, "member_id_type": "open_id"})).collect();
-    json!({"code": 0, "data": {"items": items, "has_more": false}})
-  }
-
-  #[tokio::test]
-  async fn a_listed_person_in_the_chat_admits_an_unlisted_members_summon() {
-    let stub = serve(move |_| Answer::json(members(&[UNLISTED, OWNER]))).await;
-    let admitted = owners::chat_has_owner(
-      &client(&stub.base_url, "cli_admit_present"),
-      &allowed(),
-      "oc_synthetic_admit",
-    )
-    .await;
-    assert!(admitted.unwrap());
-  }
-
-  #[tokio::test]
-  async fn a_chat_with_no_listed_person_refuses_the_summon() {
-    let stub = serve(move |_| Answer::json(members(&[UNLISTED]))).await;
-    let admitted = owners::chat_has_owner(
-      &client(&stub.base_url, "cli_admit_absent"),
-      &allowed(),
-      "oc_synthetic_admit",
-    )
-    .await;
-    assert!(!admitted.unwrap());
-  }
-
-  #[tokio::test]
-  async fn a_member_list_error_is_an_error_not_a_verdict() {
-    let stub = serve(|_| Answer::json(json!({"code": 99991672, "msg": "no permission"}))).await;
-    let result = owners::chat_has_owner(
-      &client(&stub.base_url, "cli_admit_error"),
-      &allowed(),
-      "oc_synthetic_admit",
-    )
-    .await;
-    assert!(result.is_err());
-  }
 
   #[test]
   fn the_service_id_comes_from_the_endpoint_query() {

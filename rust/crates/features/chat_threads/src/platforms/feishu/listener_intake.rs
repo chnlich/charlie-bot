@@ -33,7 +33,6 @@ use crate::platforms::feishu::event::Message;
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID,
 };
-use crate::platforms::feishu::owners;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 /// The message of a gateway event as the listener reads it: its composite id, its sender (a person, or a bot's app), and
@@ -256,16 +255,14 @@ fn text_of<'a>(item: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError
 }
 
 /// The routing of one parsed event to the shared core. A group message reaches the listened place it names. A person's
-/// `@` is taken by a listened place first; otherwise it opens or reattaches the session, once the group has a listed
-/// person among its members. Returns the session the event reached, or None when no session took it.
+/// `@` is taken by a listened place first; otherwise it opens or reattaches the session, once the sender is a person
+/// `feishu.allowed_users` lists. Returns the session the event reached, or None when no session took it.
 pub async fn route_inbound(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  client: &FeishuClient,
   allowed: &BTreeMap<String, String>,
   inbound: Inbound,
 ) -> anyhow::Result<Option<String>> {
-  let _features = &handles.features;
   match inbound {
     Inbound::Drop(_) => Ok(None),
     Inbound::Listened(message) => accept_message(adapter, handles, &message).await,
@@ -273,7 +270,7 @@ pub async fn route_inbound(
       if let Some(session) = accept_mention(adapter, handles, &message).await? {
         return Ok(Some(session));
       }
-      if !owners::chat_has_owner(client, allowed, &message.chat_id).await? {
+      if message.bot || !allowed.contains_key(&message.sender_id) {
         return Ok(None);
       }
       adapter::accept_summon(adapter, handles, &message).await

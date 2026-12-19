@@ -352,13 +352,13 @@ impl ThreadAdapter for FeishuThreadAdapter {
     Box::pin(async move {
       let chat_id = str_field(address, CHAT_ID)?;
       let config = self.bot.config()?;
-      let owners = &config.section::<FeishuConfig>(NAME).allowed_users;
+      let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
       let client = self.client().await?;
       let members = members::chat_members_all(client, chat_id).await?;
-      if !owners::has_owner(&members, owners) {
-        bail!("chat {chat_id} has no listed owner among its members, so the reply is refused");
+      if !owners::has_operator(&members, allowed) {
+        bail!("chat {chat_id} has no operator among its members, so the reply is refused");
       }
-      let text = mentions::rewrite(text, &members, owners);
+      let text = mentions::rewrite(text, &members, allowed);
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
       let created = client.reply_in_thread(str_field(address, ROOT_ID)?, &text, &uuid).await?;
       let posted =
@@ -449,11 +449,11 @@ impl ThreadAdapter for FeishuThreadAdapter {
     Box::pin(async move {
       let chat_id = str_field(address, CHAT_ID).map_err(ThreadReplyError::failure)?;
       let config = self.bot.config().map_err(ThreadReplyError::failure)?;
-      let owners = &config.section::<FeishuConfig>(NAME).allowed_users;
+      let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
       let members =
         members::chat_members_all(client, chat_id).await.map_err(ThreadReplyError::failure)?;
-      Ok(owners::has_owner(&members, owners))
+      Ok(owners::has_operator(&members, allowed))
     })
   }
 

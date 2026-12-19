@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch::Receiver;
 
 use crate::boundary::BoundaryNotice;
+use crate::checkout_freshness;
 use crate::config::ScheduledTaskConfig;
 use crate::error_chain::chain_text;
 use crate::fire_log::{self, HANDLER_BUSY_REASON};
@@ -195,16 +196,7 @@ impl CronScheduler {
   /// The reason a fire of `task` is refused when the profile's machinery or memory entries, or its prompt files, hold
   /// a hardcoded backend choice; `None` when the fire may run. Every cron task is checked, a handler's fire included.
   fn literal_refusal(&self, task: &ScheduledTaskConfig, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
-    let repo = Arc::clone(&self.features.services.repo_root);
-    let prompt_pointers = task
-      .prompt_file
-      .iter()
-      .chain(task.steps.iter().flatten().filter_map(|step| step.prompt_file.as_ref()))
-      .filter(|pointer| !pointer.is_empty());
-    let mut prompts = Vec::new();
-    for pointer in prompt_pointers {
-      prompts.push(loader::resolve_path(pointer, &repo).map_err(anyhow::Error::msg)?);
-    }
+    let prompts = loader::task_prompt_paths(task, &self.features.services.repo_root)?;
     let (hits, roots) = self.literal_sites(cfg, &prompts)?;
     Ok((!hits.is_empty()).then(|| {
       format!("a hardcoded backend choice, so the fire does not run:\n{}", gate::report(&hits, roots.repo.as_deref()))
@@ -394,6 +386,11 @@ impl CronScheduler {
     }
     if let Some(reason) = self.skip_reason(task, cfg, &session, &due_text, timing).await? {
       self.record_skip(&session.id, &task.name, &due_text, isoformat_text(&now)?, reason).await?;
+      return Ok(());
+    }
+    if let Some(reason) = checkout_freshness::stale_refusal(task, &self.features.services.repo_root).await? {
+      fire_log::refused(&task.name, &due_text, &isoformat_text(&now)?, &reason);
+      self.refuse_fire(&session, task, now.with_timezone(&Utc), &reason).await?;
       return Ok(());
     }
     if task.handler.is_some() {
@@ -821,6 +818,13 @@ impl CronScheduler {
         .map_err(|error| RunError::Failed(format!("{error:#}")))?
     {
       return Err(RunError::RoundInFlight { task: name.to_string(), round });
+    }
+    // The same freshness check as a scheduled tick: a manual fire never runs from a prompt checkout behind its origin.
+    if let Some(reason) = checkout_freshness::stale_refusal(&task, &self.features.services.repo_root)
+      .await
+      .map_err(|error| RunError::Failed(format!("{error:#}")))?
+    {
+      return Err(RunError::Failed(reason));
     }
     let cfg = cfg.as_ref().clone();
     if task.handler.is_some() {

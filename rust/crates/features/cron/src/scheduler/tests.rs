@@ -14,7 +14,8 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-use super::CronScheduler;
+use super::{CronScheduler, RunError};
+use crate::checkout_freshness::tests::{advance_origin, checkout_head, origin_and_checkout};
 use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
 use crate::fire_runs::FireRuns;
 use crate::fire_timing::TickTiming;
@@ -2176,4 +2177,43 @@ async fn a_task_without_an_improve_host_and_a_handler_task_probe_no_host() {
   assert!(skipped_events(&features, &handled.id).is_empty());
   assert_eq!(handler_results(&features, &handled.id), 1, "the handler runs despite the host's wait");
   assert_eq!(pending_inputs(&tasks, &plain.id).len(), 1, "the plain fire reaches its bound session");
+}
+
+/// A manual fire refuses a prompt checkout behind its origin, with both SHAs named, and runs one whose HEAD is origin's
+/// `main`. The refused fire queues no trigger input.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_run_now_refuses_a_prompt_checkout_behind_origin_and_runs_one_at_origin_main() {
+  let _git_lock = GIT_PROGRAM_LOCK.lock().await;
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let (checkout_dir, origin, checkout) = origin_and_checkout();
+  let prompt = checkout.join("nightly.md");
+  std::fs::write(&prompt, "Review the diff.\n").unwrap();
+  let session_id = bind_prompt_task(home.path(), &tasks, "run-now-fresh", &prompt).await;
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  let triggers = || {
+    features
+      .store
+      .load_chat_events_sync(&session_id)
+      .unwrap()
+      .iter()
+      .filter(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+      .count()
+  };
+
+  scheduler.run_now("run-now-fresh").await.ok().expect("a checkout at origin/main runs");
+  let admitted = triggers();
+  assert_eq!(admitted, 1, "the fresh fire queues its trigger input");
+
+  let head = checkout_head(&checkout);
+  let tip = advance_origin(checkout_dir.path(), &origin);
+  match scheduler.run_now("run-now-fresh").await {
+    Err(RunError::Failed(reason)) => {
+      assert!(reason.contains(&head) && reason.contains(&tip), "{reason}");
+      assert!(reason.contains("origin/main"), "{reason}");
+    }
+    _ => panic!("a manual fire of a stale prompt checkout is refused"),
+  }
+  assert_eq!(triggers(), admitted, "the refused fire queues no trigger input");
 }

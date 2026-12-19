@@ -843,9 +843,13 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   write_sessions(&home, 1);
   let cron_dir = home.join("config.d/cron.d");
   std::fs::create_dir_all(&cron_dir).expect("the cron directory is created");
+  // The prompt lives in the synthetic home, outside the symlinked checkout, so the stop probe
+  // is not tied to the PR checkout's freshness against origin/main.
+  let stop_prompt = home.join("stop-probe.md");
+  std::fs::write(&stop_prompt, "Run the stop probe.\n").expect("the live-run prompt is written");
   std::fs::write(
     cron_dir.join("stop-probe.yaml"),
-    "cron: \"* * * * *\"\nprompt_file: prompts/cron/memory_curator/memory_selector.md\nmode: worker\n",
+    format!("cron: \"* * * * *\"\nprompt_file: \"{}\"\nmode: worker\n", stop_prompt.display()),
   )
   .expect("the live-run task is written");
   std::fs::write(

@@ -56,7 +56,7 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   let caller = verified_caller(&home)?;
   let repo = std::env::current_dir().map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
   let landing_queue = std::env::var(LAND_QUEUE_PUSH_ENV).is_ok_and(|value| value == LAND_QUEUE_PUSH_SET);
-  if let Some(refusal) = push_guard::refusal(&caller, &remote_name, &input, &repo, landing_queue)? {
+  if let Some(refusal) = push_guard::refusal(&caller, &remote_name, &remote_url, &input, &repo, landing_queue)? {
     eprintln!("{refusal}");
     return Ok(1);
   }

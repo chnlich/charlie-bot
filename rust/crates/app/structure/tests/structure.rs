@@ -3289,6 +3289,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     file: "rust/crates/features/chat_threads/src/platforms/slack/auto_reply/fixed_text.rs",
     reason: "The two fixed Chinese replies a colleague reads in Slack, which is a chat message and not CharlieBot page text.",
   },
+  UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/delivery_mode_merge.rs",
+    reason: "The Chinese route verbs and negations in a task spec, which the merge-script check reads; no browser shows them.",
+  },
 ];
 
 /// One line of a surface that holds a Han, kana or Hangul letter.

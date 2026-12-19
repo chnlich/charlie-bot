@@ -17,13 +17,23 @@
 //! outside `/tmp` or its writing Git invocations. A registered plan version file that its session's `plans.json` binds
 //! is fixed, so a write that would overwrite it is refused too. A `git worktree add` whose target lies outside
 //! `paths.worktree_dir` is refused by `worktree_add`.
+//! The checkout rules, in `checkout_rules`, refuse a read-only `git` command in a shared checkout under
+//! `paths.workspace_dirs` that takes no `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`, a virtualenv pointed into such a
+//! checkout, and a push into a branch that a local worktree has checked out. A task worktree under `paths.worktree_dir`
+//! passes all three.
 
+mod checkout_rules;
+mod checkouts;
 mod command;
+mod git_call;
+mod git_locks;
 mod home_output;
+mod local_push;
 mod metadata_write;
 mod plan_write;
 mod review_write;
 mod search_paths;
+mod shared_venv;
 mod shell;
 mod ssh_expand;
 mod ssh_gpu;
@@ -200,6 +210,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     if let Some(reason) = worktree_add::refusal(command, &cwd) {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = checkout_rules::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
     let forms = scan_forms(command, &cwd)?;

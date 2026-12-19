@@ -829,14 +829,23 @@ fn stamp_lines(log: &str) -> Vec<StampLine> {
   log.lines().filter(|line| !line.starts_with('#')).map(stamp_line).collect()
 }
 
-/// Parse one stamp line. A stamp line holds exactly the step, the start, the end, the seconds and the load5, so any
-/// other text in it fails here.
+/// Parse one stamp line. A stamp line holds the step, the start, the end, the seconds and the load5, and a live
+/// sessions line adds its walks count after them. Any other text in it fails here.
 fn stamp_line(line: &str) -> StampLine {
   let fields: Vec<&str> = line.split('\t').collect();
   let (step, start, end, seconds, load5) = match fields.as_slice() {
-    [step, start, end, seconds, load5] => (*step, *start, *end, *seconds, *load5),
-    _ => panic!("a stamp line holds five tab-separated fields: {line:?}"),
+    [step, start, end, seconds, load5] | [step, start, end, seconds, load5, _] => {
+      (*step, *start, *end, *seconds, *load5)
+    }
+    _ => panic!("a stamp line holds five or six tab-separated fields: {line:?}"),
   };
+  if let Some(walks) = fields.get(5) {
+    let count = walks.strip_prefix("walks=").unwrap_or_default();
+    assert!(
+      !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()),
+      "the walks field is not walks=<count>: {line:?}"
+    );
+  }
   let value = |field: &str, name: &str| {
     field
       .strip_prefix(name)

@@ -81,12 +81,14 @@ live_sessions_walk() {
 # live_sessions_record <file>: write the record of sessions the live server knows to <file>. The tree is walked from its
 # roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. When the server
 # answers the re-paginate conflict, the walk starts again from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in all.
-# On a failure the function names it and writes no file.
+# On a failure the function names it and writes no file. On return, live_sessions_walks holds the walks made, the failed
+# one included, which the launch's stamp records (launch-live-record.sh).
 live_sessions_record() {
   local out=$1 read_at attempt=0 walk_status=0 content line
   local -a walked=()
   while :; do
     attempt=$((attempt + 1))
+    live_sessions_walks=$attempt
     read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
     walk_status=0
     live_sessions_walk walked || walk_status=$?

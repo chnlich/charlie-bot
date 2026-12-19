@@ -41,49 +41,106 @@ print_file() {
   }
 }
 
-# run_each_in_order <job> <item>...: call <job> with each item in a subshell of its own, at most PARALLEL_JOB_LIMIT at a
-# time, in waves of that many items. Each subshell writes its stdout and its stderr to files that the call makes and
-# removes. The files are printed in item order once their wave has ended. An item whose subshell exits non-zero stops
-# the call: the output of the items before it is printed, no later wave starts, and the call returns that status.
-# Every subshell of a started wave ends before the call returns. A job's failing check is what ends its subshell with a
-# non-zero status; the header says why errexit cannot be counted on here.
+# parallel_pid_running <pid>: return 0 while the Linux process is running. kill -0 also succeeds for a zombie, so read
+# the state from procfs to tell when an item ended without writing its completion report.
+parallel_pid_running() {
+  local pid=$1 stat state
+  # The process can end before this read, and bash would print the failed open on the run's stderr. A failed read means
+  # the process has ended, so it stays quiet and returns 1.
+  { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 1
+  read -r state _ <<<"${stat##*) }"
+  [[ $state != Z ]]
+}
+
+# run_each_in_order <job> <item>...: call <job> with each item in a subshell of its own, with at most PARALLEL_JOB_LIMIT
+# subshells running at a time. The subshells form a slot pool: when one ends, the next item starts, so a slow item holds
+# one slot and no more. Each item's work runs in its own subshell, whose exit trap reports its index and status to the
+# completion pipe. If an item is killed or replaces that trap, the call notices its exit and gets its status with wait.
+# Each item's subshell writes stdout and stderr to files that the call makes and removes. The files are printed in item
+# order once every started item has ended. An item whose subshell exits non-zero stops the call: no item after it starts,
+# the output of the items up to it is printed, and the call returns the status of the first failing item in item order.
+# A job's failing check is what ends its subshell with a non-zero status; the header says why errexit cannot be counted
+# on here.
 run_each_in_order() {
   local job=$1
   shift
-  local -a items=("$@") pids=() wave_status=()
-  local dir start index status=0 wave_end rc
+  local -a items=("$@") status_of=() pids=()
+  local dir done_fd tick_fd index item_index dead_index rc status=0 started=0 ended=0 failed=0
   if ! dir=$(mktemp -d "${TMPDIR:-/tmp}/improve-parallel.XXXXXXXX"); then
     printf 'cannot make the directory of the parallel run of %s\n' "$job" >&2
     return 1
   fi
-  for (( start = 0; start < ${#items[@]} && status == 0; start += PARALLEL_JOB_LIMIT )); do
-    wave_end=$(( start + PARALLEL_JOB_LIMIT ))
-    (( wave_end <= ${#items[@]} )) || wave_end=${#items[@]}
-    pids=()
-    wave_status=()
-    for (( index = start; index < wave_end; index++ )); do
-      ( set -euo pipefail; "$job" "${items[index]}" >"$dir/$index.out" 2>"$dir/$index.err" ) &
-      pids+=("$!")
-    done
-    for (( index = start; index < wave_end; index++ )); do
-      rc=0
-      wait "${pids[index - start]}" || rc=$?
-      wave_status+=("$rc")
-    done
-    for (( index = start; index < wave_end; index++ )); do
-      if ! print_file "$dir/$index.out"; then
-        status=1
-        break
+  if ! mkfifo -- "$dir/done" "$dir/tick"; then
+    printf 'cannot make the completion pipe of the parallel run of %s\n' "$job" >&2
+    rm -rf -- "$dir"
+    return 1
+  fi
+  # The pipes are open for reading and writing here, so a read waits and never sees end of file. Nothing writes to the
+  # tick pipe: the brief wait below times out on it and takes no bytes.
+  exec {done_fd}<>"$dir/done"
+  exec {tick_fd}<>"$dir/tick"
+  # Each turn takes a report that is already written, before it starts an item, so no item starts after a failure that
+  # has been reported. When no report waits and a slot is free, the next item starts; otherwise the call waits briefly
+  # for a report and checks for an item that ended without one. The brief wait never reads the done pipe: a timed read
+  # that runs out of time in the middle of a report line drops the bytes it took, which would misreport the item.
+  while :; do
+    if read -r -t 0 -u "$done_fd"; then
+      read -r -u "$done_fd" index rc
+    elif (( failed == 0 && started < ${#items[@]} && started - ended < PARALLEL_JOB_LIMIT )); then
+      item_index=$started
+      (
+        trap 'rc=$?; trap - EXIT; printf "%s %s\\n" "$item_index" "$rc" >&"$done_fd"; exit "$rc"' EXIT
+        set -euo pipefail
+        "$job" "${items[item_index]}" >"$dir/$item_index.out" 2>"$dir/$item_index.err"
+      ) &
+      pids[item_index]=$!
+      started=$(( started + 1 ))
+      continue
+    elif (( started > ended )); then
+      read -r -t 0.02 -u "$tick_fd" _ || :
+      dead_index=-1
+      for (( index = 0; index < started; index++ )); do
+        [[ -n ${pids[index]+x} ]] || continue
+        if ! parallel_pid_running "${pids[index]}"; then
+          dead_index=$index
+          break
+        fi
+      done
+      if (( dead_index < 0 )); then continue; fi
+      if read -r -t 0 -u "$done_fd"; then
+        read -r -u "$done_fd" index rc
+      else
+        rc=0
+        wait "${pids[dead_index]}" || rc=$?
+        if (( rc != 0 )); then
+          printf 'parallel run of %s: item %s ended without a completion report (status %s)\n' \
+            "$job" "$dead_index" "$rc" >&2
+        fi
+        index=$dead_index
       fi
-      if ! print_file "$dir/$index.err" >&2; then
-        status=1
-        break
-      fi
-      if (( wave_status[index - start] != 0 )); then
-        status=${wave_status[index - start]}
-        break
-      fi
-    done
+    else
+      break
+    fi
+    status_of[index]=$rc
+    unset 'pids[index]'
+    ended=$(( ended + 1 ))
+    (( rc == 0 )) || failed=1
+  done
+  exec {done_fd}>&-
+  exec {tick_fd}>&-
+  for (( index = 0; index < started; index++ )); do
+    if ! print_file "$dir/$index.out"; then
+      status=1
+      break
+    fi
+    if ! print_file "$dir/$index.err" >&2; then
+      status=1
+      break
+    fi
+    if (( status_of[index] != 0 )); then
+      status=${status_of[index]}
+      break
+    fi
   done
   if ! rm -rf -- "$dir"; then
     printf 'cannot remove the directory of the parallel run of %s: %s\n' "$job" "$dir" >&2

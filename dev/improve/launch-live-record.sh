@@ -10,12 +10,13 @@
 # and launch-steps.sh.
 
 # launch_live_record <payload> <failure dir>: write the live record to <payload>/live-sessions.tsv and stamp the step in
-# <payload>/launch-steps.log. The record's stderr goes to <failure dir>/live-sessions.stderr.
+# <payload>/launch-steps.log, with the walks the record made (walks=N, so a restart shows). The record's stderr goes to
+# <failure dir>/live-sessions.stderr.
 launch_live_record() {
   local payload=$1 failure_dir=$2 started status=0
   started=$(launch_stamp_start)
   live_sessions_record "$payload/live-sessions.tsv" 2>"$failure_dir/live-sessions.stderr" || status=$?
-  launch_stamp_end "$payload/launch-steps.log" live-sessions "$started"
+  launch_stamp_end "$payload/launch-steps.log" live-sessions "$started" "walks=$live_sessions_walks"
   if (( status != 0 )); then
     cat -- "$failure_dir/live-sessions.stderr" >&2
     printf '%s no live sessions record was sent for this round; the failure text is in %s\n' \

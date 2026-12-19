@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the launch's live record step (launch-live-record.sh) and its step stamps (launch-steps.sh) with a stub
-# live_sessions_record, so no live server is read. Each case checks one behavior: a stamp line names its step and its
-# times and holds no argument; the step's stamp covers the record's time; a failed record prints its failure text, and
-# the round still starts; and a stamp that cannot be written stops the launch with its text.
+# live_sessions_record, so no live server is read. Each case checks one behavior: a stamp line names its step, its
+# times and the walks the record made, and holds no other argument; the step's stamp covers the record's time; a failed
+# record prints its failure text, and the round still starts; and a stamp that cannot be written stops the launch with
+# its text.
 #
 #   dev/improve/launch-live-record.test.sh
 set -euo pipefail
@@ -22,8 +23,9 @@ fail() {
 }
 
 # The stub record. STUB_MODE says what it does: `ok` writes the file; `slow` writes it after 1 s; `fail` writes a
-# message to its stderr and returns 2.
+# message to its stderr and returns 2. STUB_WALKS is the walk count it reports, 1 when unset.
 live_sessions_record() {
+  live_sessions_walks=${STUB_WALKS:-1}
   case ${STUB_MODE:-ok} in
     ok) printf 'read_at\t2026-12-17T00:00:00Z\n' >"$1" ;;
     slow)
@@ -44,15 +46,16 @@ new_case_dirs() {
 }
 
 # The stamp line of the record: one tab-separated line with the step, the start and end in UTC, the seconds to the
-# millisecond, and the load average at the start. No other field, so no argument of the step reaches the log.
-CASE=stamp-line-names-the-record-and-its-times
+# millisecond, the load average at the start, and the walks the record made. The walk count is the only field after
+# load5, so no argument of the step reaches the log.
+CASE=stamp-line-names-the-record-and-its-times-and-walks
 new_case_dirs
-STUB_MODE=slow
+STUB_MODE=slow STUB_WALKS=3
 launch_live_record "$payload" "$failure"
 [[ -e $payload/live-sessions.tsv ]] || fail "no record was written"
 line=$(cat -- "$payload/launch-steps.log")
 line_re="^live-sessions"$'\t'"start=[0-9T:.-]+Z"$'\t'"end=[0-9T:.-]+Z"$'\t'"seconds=[0-9]+\.[0-9]{3}"
-line_re+=$'\t'"load5=[0-9.]+$"
+line_re+=$'\t'"load5=[0-9.]+"$'\t'"walks=3$"
 [[ $line =~ $line_re ]] || fail "the stamp line is not the expected form: $line"
 seconds=${line#*seconds=}
 seconds=${seconds%%	*}
@@ -85,7 +88,7 @@ bash -c '
   set -euo pipefail
   source "$1"
   source "$2"
-  live_sessions_record() { printf "read_at\t2026-12-17T00:00:00Z\n" >"$1"; }
+  live_sessions_record() { live_sessions_walks=1; printf "read_at\t2026-12-17T00:00:00Z\n" >"$1"; }
   launch_live_record "$3" "$4"
   printf "reached the end\n"
 ' _ "$KIT_DIR/launch-steps.sh" "$KIT_DIR/launch-live-record.sh" "$payload" "$failure" 2>"$TMP_ROOT/err" || status=$?

@@ -95,12 +95,13 @@ exit_status=0
 # Runs the walk and the record in a fresh shell under the launcher's `set -euo pipefail`, with IMPROVE_LAUNCH_PARALLEL set
 # to $1 (1 for the parallel walk, 0 for the serial one) and the stub failing the continuation page of $2 as $3 says. The
 # shell's status is in exit_status, its stderr in $TMP_ROOT/stderr, and the record in $TMP_ROOT/record.tsv when one is
-# written.
+# written. The walks the record made, from live_sessions_walks, are in $TMP_ROOT/record.tsv.walks, also on failure.
 walk_fixture() {  # walk_fixture <switch value> <fail root> <fail mode>
-  rm -f -- "$STUB_LOG" "$STUB_DIR/failed" "$TMP_ROOT/record.tsv"
+  rm -f -- "$STUB_LOG" "$STUB_DIR/failed" "$TMP_ROOT/record.tsv" "$TMP_ROOT/record.tsv.walks"
   exit_status=0
   IMPROVE_LAUNCH_PARALLEL=$1 FAIL_ROOT=$2 FAIL_MODE=$3 \
-    bash -c 'set -euo pipefail; source "$1"; live_sessions_record "$2"' _ "$MODULE" \
+    bash -c 'set -euo pipefail; source "$1"; status=0; live_sessions_record "$2" || status=$?
+      printf "%s\n" "$live_sessions_walks" >"$2.walks"; exit "$status"' _ "$MODULE" \
     "$TMP_ROOT/record.tsv" 2>"$TMP_ROOT/stderr" || exit_status=$?
 }
 
@@ -131,6 +132,8 @@ check_repaginate_once_restarts_and_writes_record() {
 $records"
   if grep -q '^screenshots' -- "$STUB_LOG"; then fail_case "the walk checked a session with a screenshots call"; fi
   (( $(calls_of "$ROOT_PAGE") == 2 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 2"
+  walks=$(cat -- "$TMP_ROOT/record.tsv.walks")
+  (( walks == 2 )) || fail_case "the record made $walks walks, want 2"
   if ! grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the restart is not named"; fi
   printf 'ok %s: the walk restarts from the roots and writes the record\n' "$case_name"
 }
@@ -149,6 +152,8 @@ check_repaginate_on_every_walk_fails_after_the_bound() {
     fail_case "the failure does not name the attempt count"
   fi
   (( $(calls_of "$ROOT_PAGE") == 5 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 5"
+  walks=$(cat -- "$TMP_ROOT/record.tsv.walks")
+  (( walks == 5 )) || fail_case "the failed record made $walks walks, want 5"
   printf 'ok %s: five walks, then a failure that names the error and the count\n' "$case_name"
 }
 

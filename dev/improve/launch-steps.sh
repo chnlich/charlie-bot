@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The step stamps of a launch: one line per step in the launch's steps log, `launch-steps.log`. The launcher writes its
 # lines into the payload, which travels with the launch to the host, and the runner appends its own. A line names the
-# step, the UTC times of its start and end, its seconds, and the load average at its start, so the times of a launch
-# read from one file, and the round keeps the file as its evidence (keep_round_facts). A line holds no argument of its
-# step, so it names no credential, access key or path.
+# step, the UTC times of its start and end, its seconds, the load average at its start, and a count when its step
+# records one, so the times of a launch read from one file, and the round keeps the file as its evidence
+# (keep_round_facts). A line holds no argument of its step, so it names no credential, access key or path.
 #
 # Two forms write the lines. The launcher times each span with launch_stamp_start and launch_stamp_end. The runner
 # chains its steps: launch_stamp_receive starts the chain at the receipt, and each launch_stamp_mark (or
@@ -25,17 +25,19 @@ launch_stamp_start() {
   printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$(date -u +%s%N)" "$load5"
 }
 
-# launch_stamp_end <log> <step> <start>: append the step's line to <log>, from the output of launch_stamp_start. Its
-# seconds come from the two nanosecond clocks, to the millisecond. A log that cannot be written stops the caller: a
-# launch that keeps no stamp has lost the times its record is for.
+# launch_stamp_end <log> <step> <start> [<field>]: append the step's line to <log>, from the output of
+# launch_stamp_start. Its seconds come from the two nanosecond clocks, to the millisecond. An optional <field>,
+# `name=value`, follows load5 when the step records a count (the live record's walks). A log that cannot be written
+# stops the caller: a launch that keeps no stamp has lost the times its record is for.
 launch_stamp_end() {
-  local log=$1 step=$2 start_utc start_ns start_load end_utc end_ns elapsed_ms
+  local log=$1 step=$2 start_utc start_ns start_load end_utc end_ns elapsed_ms extra=
   read -r start_utc start_ns start_load <<<"$3"
   end_utc=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
   end_ns=$(date -u +%s%N)
   elapsed_ms=$(( (end_ns - start_ns) / 1000000 ))
-  printf '%s\tstart=%s\tend=%s\tseconds=%d.%03d\tload5=%s\n' "$step" "$start_utc" "$end_utc" \
-    $(( elapsed_ms / 1000 )) $(( elapsed_ms % 1000 )) "$start_load" >>"$log" || {
+  if [[ -n ${4:-} ]]; then extra=$'\t'$4; fi
+  printf '%s\tstart=%s\tend=%s\tseconds=%d.%03d\tload5=%s%s\n' "$step" "$start_utc" "$end_utc" \
+    $(( elapsed_ms / 1000 )) $(( elapsed_ms % 1000 )) "$start_load" "$extra" >>"$log" || {
     printf 'cannot write the step stamp of %s to %s\n' "$step" "$log" >&2
     return 1
   }

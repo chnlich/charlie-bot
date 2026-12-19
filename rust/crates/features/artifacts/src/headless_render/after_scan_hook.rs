@@ -14,7 +14,8 @@ static TEST_AFTER_SCAN: Mutex<Option<AfterScanAction>> = Mutex::new(None);
 /// Sets the action that runs after the next scan of `profile`'s renderer processes.
 pub(super) fn set_test_after_scan(profile: &Path, action: impl FnOnce() + Send + 'static) {
   let action: Box<dyn FnOnce() + Send> = Box::new(action);
-  *TEST_AFTER_SCAN.lock().expect("the test scan hook is not poisoned") = Some((profile.to_path_buf(), action));
+  *TEST_AFTER_SCAN.lock().expect("the test scan hook is not poisoned") =
+    Some((profile.to_path_buf(), action));
 }
 
 /// Runs the action a test set for `profile`, once, right after `end_renderer_processes` scans it.

@@ -33,7 +33,10 @@ const UNRESOLVED_PARTS: [(&str, &[&str]); 8] = [
 
 /// The `fork-resolved-shape` problems of the page, one per failing block, each naming the question that block asks.
 /// `precedent_ids` maps a text to the precedent ids it names. An empty list passes the page.
-pub(crate) fn problems(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTreeSet<String>) -> Vec<String> {
+pub(crate) fn problems(
+  nodes: &[Element],
+  precedent_ids: &dyn Fn(&str) -> BTreeSet<String>,
+) -> Vec<String> {
   let mut problems = resolved_fork_problems(nodes);
   problems.extend(settled_block_problem(nodes, precedent_ids));
   problems
@@ -52,7 +55,8 @@ fn resolved_fork_problems(nodes: &[Element]) -> Vec<String> {
       .map(|(tag, classes)| part_name(tag, classes))
       .collect();
     if !held.is_empty() {
-      reasons.push(format!("holds {}; a resolved fork keeps only p.q and p.resolved", held.join(", ")));
+      reasons
+        .push(format!("holds {}; a resolved fork keeps only p.q and p.resolved", held.join(", ")));
     }
     if !answered(nodes, fork) {
       reasons.push(format!(
@@ -62,7 +66,11 @@ fn resolved_fork_problems(nodes: &[Element]) -> Vec<String> {
     }
     if !reasons.is_empty() {
       let question = question_text(nodes, fork);
-      problems.push(format!("fork #{} {question} is resolved but {}", index + 1, reasons.join("; ")));
+      problems.push(format!(
+        "fork #{} {question} is resolved but {}",
+        index + 1,
+        reasons.join("; ")
+      ));
     }
   }
   problems
@@ -71,9 +79,9 @@ fn resolved_fork_problems(nodes: &[Element]) -> Vec<String> {
 /// Whether the fork's direct `p.resolved` child carries the approver's answer marker. A `p.resolved` deeper in the
 /// fork does not count: the fork-counts check already fails it.
 fn answered(nodes: &[Element], fork: usize) -> bool {
-  find(nodes, fork, "p", &["resolved"])
-    .into_iter()
-    .any(|paragraph| nodes[paragraph].parent == Some(fork) && nodes[paragraph].attrs.contains_key(APPROVER_ANSWER))
+  find(nodes, fork, "p", &["resolved"]).into_iter().any(|paragraph| {
+    nodes[paragraph].parent == Some(fork) && nodes[paragraph].attrs.contains_key(APPROVER_ANSWER)
+  })
 }
 
 /// The question of a fork as its reader sees it: the text of its `p.q` without the ordinal span, quoted.
@@ -94,7 +102,10 @@ fn part_name(tag: &str, classes: &[&str]) -> String {
 
 /// The one settled-block problem of the page, or `None` when the page has no settled block or the block passes. The
 /// reasons join into one line, which starts with the block's name.
-fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTreeSet<String>) -> Option<String> {
+fn settled_block_problem(
+  nodes: &[Element],
+  precedent_ids: &dyn Fn(&str) -> BTreeSet<String>,
+) -> Option<String> {
   let blocks = settled_blocks(nodes);
   let &block = blocks.first()?;
   let mut reasons = Vec::new();
@@ -104,8 +115,10 @@ fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTre
   if nodes[block].attrs.contains_key("open") {
     reasons.push("is open by default; it stays closed".to_owned());
   }
-  if let Some(section) = find(nodes, 0, "section", &[]).into_iter().find(|&section| section > block) {
-    reasons.push(format!("sits before section {}", text_repr::str_repr(&section_title(nodes, section))));
+  if let Some(section) = find(nodes, 0, "section", &[]).into_iter().find(|&section| section > block)
+  {
+    reasons
+      .push(format!("sits before section {}", text_repr::str_repr(&section_title(nodes, section))));
   }
   for (line, item) in find(nodes, block, "li", &[]).into_iter().enumerate() {
     let text = str_methods::collapse_whitespace(&element_text(nodes, item));
@@ -115,7 +128,11 @@ fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTre
       reasons.push(format!("line {} {} cites no T<id>", line + 1, text_repr::str_repr(question)));
     }
     if quote_count(&text) == 0 {
-      reasons.push(format!("line {} {} holds no 「」 quote", line + 1, text_repr::str_repr(question)));
+      reasons.push(format!(
+        "line {} {} holds no 「」 quote",
+        line + 1,
+        text_repr::str_repr(question)
+      ));
     }
   }
   (!reasons.is_empty()).then(|| format!("details#settled {}", reasons.join("; ")))
@@ -125,7 +142,9 @@ fn settled_block_problem(nodes: &[Element], precedent_ids: &dyn Fn(&str) -> BTre
 fn settled_blocks(nodes: &[Element]) -> Vec<usize> {
   find(nodes, 0, "details", &[])
     .into_iter()
-    .filter(|&block| nodes[block].attrs.get("id").and_then(Option::as_deref) == Some(SETTLED_BLOCK_ID))
+    .filter(|&block| {
+      nodes[block].attrs.get("id").and_then(Option::as_deref) == Some(SETTLED_BLOCK_ID)
+    })
     .collect()
 }
 
@@ -201,7 +220,8 @@ mod tests {
   }
 
   #[test]
-  fn a_resolved_fork_that_keeps_options_demos_recommendation_tradeoff_or_explainer_fails_and_lists_each() {
+  fn a_resolved_fork_that_keeps_options_demos_recommendation_tradeoff_or_explainer_fails_and_lists_each()
+   {
     let page = format!(
       r#"{SECTION_5}<div class="fork resolved"><p class="q"><span class="fn">3</span> Which option?</p>
         <ul><li>「keep」: keep it.</li></ul><div class="demo"><span class="who">Sample</span></div>
@@ -235,8 +255,10 @@ mod tests {
 
   #[test]
   fn an_open_settled_block_fails() {
-    let page =
-      format!("{SECTION_5}</section>{}", SECTION_6_AND_SETTLED.replace(r#"id="settled""#, r#"id="settled" open"#));
+    let page = format!(
+      "{SECTION_5}</section>{}",
+      SECTION_6_AND_SETTLED.replace(r#"id="settled""#, r#"id="settled" open"#)
+    );
     let failures = problems_of(&page);
     assert_eq!(failures.len(), 1, "{failures:#?}");
     assert!(failures[0].contains("is open by default; it stays closed"), "{failures:#?}");

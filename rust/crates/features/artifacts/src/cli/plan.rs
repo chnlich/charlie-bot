@@ -170,7 +170,10 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     _ => resolve::resolve_from_env(session.as_deref())?,
   };
   match verb {
-    Verb::List => json_out::print_result(&client::get(&route::fill(api::PLANS_PATH, &[session_id.as_str()]), None)?),
+    Verb::List => json_out::print_result(&client::get(
+      &route::fill(api::PLANS_PATH, &[session_id.as_str()]),
+      None,
+    )?),
     Verb::Diff(args) => json_out::print_result(&build_diff(&session_id, &args, host)?),
     Verb::Present(args) => {
       plan_opening::gate(host, &session_id, &args.file)?;
@@ -179,7 +182,12 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         &session_id,
         api::PLAN_PRESENT_PATH,
         Some(PRESENT_REMINDER),
-        &PresentRequest { session_id: &session_id, file: &args.file, title: &args.title, base: plan_base(&args.base) },
+        &PresentRequest {
+          session_id: &session_id,
+          file: &args.file,
+          title: &args.title,
+          base: plan_base(&args.base),
+        },
         move |plans| readback_present(plans, &title, &file),
       )?;
     }
@@ -203,12 +211,20 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     Verb::Approve(args) => {
       let plan = args.plan;
       let request = ApproveRequest { session_id: &session_id, plan_id: args.plan };
-      register(&session_id, api::PLAN_APPROVE_PATH, None, &request, move |plans| readback_approve(plans, plan))?;
+      register(&session_id, api::PLAN_APPROVE_PATH, None, &request, move |plans| {
+        readback_approve(plans, plan)
+      })?;
     }
     Verb::Close(args) => {
       let (plan, close_as) = (args.plan, args.close_as);
-      let request = CloseRequest { session_id: &session_id, plan_id: args.plan, close_as: args.close_as.as_str() };
-      register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| readback_close(plans, plan, close_as))?;
+      let request = CloseRequest {
+        session_id: &session_id,
+        plan_id: args.plan,
+        close_as: args.close_as.as_str(),
+      };
+      register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
+        readback_close(plans, plan, close_as)
+      })?;
     }
   }
   Ok(())
@@ -303,11 +319,17 @@ fn listing_plans(session_id: &str) -> Result<Option<Vec<Value>>, CliExit> {
   let listing = client::get(&route::fill(api::PLANS_PATH, &[session_id]), None)?;
   Ok(match listing.get("plans") {
     Some(Value::Array(plans)) => Some(plans.clone()),
-    None | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => None,
+    None
+    | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
+      None
+    }
   })
 }
 
-fn readback_plan(session_id: &str, readback: impl FnOnce(&[Value]) -> Option<Value>) -> Result<Option<Value>, CliExit> {
+fn readback_plan(
+  session_id: &str,
+  readback: impl FnOnce(&[Value]) -> Option<Value>,
+) -> Result<Option<Value>, CliExit> {
   let Some(plans) = listing_plans(session_id)? else { return Ok(None) };
   Ok(readback(&plans))
 }
@@ -338,10 +360,13 @@ fn readback_present(plans: &[Value], title: &str, file: &str) -> Option<Value> {
     let found_title = plan.get("title").and_then(Value::as_str);
     let files: Vec<&str> = plan["versions"]
       .as_array()
-      .map(|versions| versions.iter().filter_map(|version| version.get("file").and_then(Value::as_str)).collect())
+      .map(|versions| {
+        versions.iter().filter_map(|version| version.get("file").and_then(Value::as_str)).collect()
+      })
       .unwrap_or_default();
-    (found_title == Some(title) && files.into_iter().any(|candidate| same_file(Some(candidate), Some(file))))
-      .then(|| readback_verdict(plan))
+    (found_title == Some(title)
+      && files.into_iter().any(|candidate| same_file(Some(candidate), Some(file))))
+    .then(|| readback_verdict(plan))
   })
 }
 
@@ -373,8 +398,9 @@ fn readback_approve(plans: &[Value], plan_id: Option<i64>) -> Option<Value> {
 fn readback_close(plans: &[Value], plan_id: i64, close_as: PlanCloseMode) -> Option<Value> {
   plans.iter().find_map(|plan| {
     let closed_as = plan.get("closed").and_then(|closed| closed.get("as")).and_then(Value::as_str);
-    (plan.get("id").and_then(Value::as_i64) == Some(plan_id) && closed_as == Some(close_as.as_str()))
-      .then(|| json!({ "plan": plan["id"], "state": plan["state"] }))
+    (plan.get("id").and_then(Value::as_i64) == Some(plan_id)
+      && closed_as == Some(close_as.as_str()))
+    .then(|| json!({ "plan": plan["id"], "state": plan["state"] }))
   })
 }
 
@@ -398,7 +424,10 @@ pub fn diff_listing(
 ) -> Result<Value, String> {
   let plans: Vec<Value> = match listing.get("plans") {
     Some(Value::Array(plans)) => plans.clone(),
-    None | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => Vec::new(),
+    None
+    | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => {
+      Vec::new()
+    }
   };
   let (plan, from_version, to_version) = resolve_diff_plan(&plans, args)?;
   let session_dir = session_dir()?;
@@ -415,7 +444,10 @@ pub fn diff_listing(
 }
 
 /// `resolve_diff_plan`: the (plan, predecessor, target) triple. The message names the problem.
-fn resolve_diff_plan<'a>(plans: &'a [Value], args: &DiffArgs) -> Result<(&'a Value, &'a Value, &'a Value), String> {
+fn resolve_diff_plan<'a>(
+  plans: &'a [Value],
+  args: &DiffArgs,
+) -> Result<(&'a Value, &'a Value, &'a Value), String> {
   let plan = match args.plan {
     Some(plan_id) => plans::require_plan(plans, plan_id)?,
     None => {
@@ -429,7 +461,8 @@ fn resolve_diff_plan<'a>(plans: &'a [Value], args: &DiffArgs) -> Result<(&'a Val
       &plans[0]
     }
   };
-  let versions = plan["versions"].as_array().ok_or_else(|| "the plan's versions are not a list".to_string())?;
+  let versions =
+    plan["versions"].as_array().ok_or_else(|| "the plan's versions are not a list".to_string())?;
   let target = match args.v {
     Some(v) => v,
     None => versions.iter().filter_map(|version| version["v"].as_i64()).max().unwrap_or(0),
@@ -441,10 +474,10 @@ fn resolve_diff_plan<'a>(plans: &'a [Value], args: &DiffArgs) -> Result<(&'a Val
   if target < 2 {
     return Err(format!("version {target} has no predecessor; diff needs v >= 2"));
   }
-  let from_version = versions
-    .iter()
-    .find(|version| version["v"].as_i64() == Some(target - 1))
-    .ok_or_else(|| format!("predecessor version {} not found in plan {}", target - 1, plan["id"]))?;
+  let from_version =
+    versions.iter().find(|version| version["v"].as_i64() == Some(target - 1)).ok_or_else(|| {
+      format!("predecessor version {} not found in plan {}", target - 1, plan["id"])
+    })?;
   Ok((plan, from_version, to_version))
 }
 
@@ -510,14 +543,20 @@ mod tests {
   fn the_diff_resolution_names_a_missing_predecessor() {
     let plans = vec![plan_doc(1, json!([{ "v": 2, "file": "a.html" }]))];
     let args = DiffArgs { session: None, plan: None, v: None };
-    assert_eq!(resolve_diff_plan(&plans, &args).unwrap_err(), "predecessor version 1 not found in plan 1");
+    assert_eq!(
+      resolve_diff_plan(&plans, &args).unwrap_err(),
+      "predecessor version 1 not found in plan 1"
+    );
   }
 
   #[test]
   fn the_diff_resolution_requires_a_plan_when_the_session_holds_several() {
     let plans = vec![plan_doc(1, json!([])), plan_doc(2, json!([]))];
     let args = DiffArgs { session: None, plan: None, v: None };
-    assert_eq!(resolve_diff_plan(&plans, &args).unwrap_err(), "diff requires --plan (multiple plans: 1, 2)");
+    assert_eq!(
+      resolve_diff_plan(&plans, &args).unwrap_err(),
+      "diff requires --plan (multiple plans: 1, 2)"
+    );
   }
 
   #[test]

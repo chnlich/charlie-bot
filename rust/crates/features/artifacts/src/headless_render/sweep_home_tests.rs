@@ -7,7 +7,8 @@ use crate::test_support::chrome_program;
 
 /// The owner that names a process by its pid and start tick, read while the process runs.
 fn owner_of(pid: u32) -> renderer_owner::RendererOwner {
-  let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat")).expect("the owner stat parses");
+  let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat"))
+    .expect("the owner stat parses");
   renderer_owner::RendererOwner { pid, pid_start: fields.start_tick.to_string() }
 }
 
@@ -16,7 +17,11 @@ fn owner_of(pid: u32) -> renderer_owner::RendererOwner {
 #[test]
 fn the_sweep_leaves_a_renderer_of_another_home_running() {
   // SAFETY: geteuid has no preconditions.
-  assert_ne!(unsafe { libc::geteuid() }, 0, "non-dumpable process checks require a non-root test user");
+  assert_ne!(
+    unsafe { libc::geteuid() },
+    0,
+    "non-dumpable process checks require a non-root test user"
+  );
   let directory = tempfile::tempdir().expect("the test directory exists");
   let home = charliebot_home_dir().expect("the test home resolves");
   let other_home = tempfile::tempdir().expect("the other home exists");
@@ -47,8 +52,15 @@ fn the_sweep_leaves_a_renderer_of_another_home_running() {
     std::thread::sleep(Duration::from_millis(20));
   };
 
-  assert_eq!(end_orphaned_renderers_from(&scan, &home).unwrap(), 0, "the sweep ends no renderer of another home");
-  assert!(foreign_browser.try_wait().unwrap().is_none(), "the renderer of another home is left running");
+  assert_eq!(
+    end_orphaned_renderers_from(&scan, &home).unwrap(),
+    0,
+    "the sweep ends no renderer of another home"
+  );
+  assert!(
+    foreign_browser.try_wait().unwrap().is_none(),
+    "the renderer of another home is left running"
+  );
   assert!(orphan_profile.path().is_dir(), "the profile of another home's renderer is kept");
   foreign_browser.kill().expect("the foreign browser stops");
   foreign_browser.wait().expect("the foreign browser is reaped");

@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use crate::plan_verbs::{self, Amendment, SessionLocks, VerbError};
 use crate::plans::{
-  self, PLAN_AMEND_TRIGGER_DEFAULT, PLAN_AMEND_TRIGGERS, PLAN_CLOSE_MODES, PLANS_FILE, PlanCloseMode,
+  self, PLAN_AMEND_TRIGGER_DEFAULT, PLAN_AMEND_TRIGGERS, PLAN_CLOSE_MODES, PLANS_FILE,
+  PlanCloseMode,
 };
 
 /// The state of the plan routes: the feature context, and the session locks that the verbs share.
@@ -54,13 +55,20 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
 
 /// The plan registry of a session with derived states and read errors. A missing session answers 404. A corrupt
 /// registry answers 200 with its error entries.
-async fn list_plans(State(state): State<PlanRoutes>, AxumPath(session_id): AxumPath<String>) -> Response {
+async fn list_plans(
+  State(state): State<PlanRoutes>,
+  AxumPath(session_id): AxumPath<String>,
+) -> Response {
   if let Some(response) = require_session(&state.features, &session_id).await {
     return response;
   }
   let plans_path = state.features.store.session_dir(&session_id).join(PLANS_FILE);
   let read_session = session_id.clone();
-  let read = match tokio::task::spawn_blocking(move || plans::read_plans_tolerant(&plans_path, &read_session)).await {
+  let read = match tokio::task::spawn_blocking(move || {
+    plans::read_plans_tolerant(&plans_path, &read_session)
+  })
+  .await
+  {
     Ok(read) => read,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
@@ -117,7 +125,10 @@ async fn plan_amend(State(state): State<PlanRoutes>, request: Request<Body>) -> 
     note: model.note,
     base: build_base(model.base_repo, model.base_branch, model.base_sha),
   };
-  answer(plan_verbs::amend(&state.features, &state.locks, &model.session_id, &model.file, amendment).await)
+  answer(
+    plan_verbs::amend(&state.features, &state.locks, &model.session_id, &model.file, amendment)
+      .await,
+  )
 }
 
 /// `POST /api/internal/plan/approve`: the body, then the session check, then the approval.
@@ -134,7 +145,15 @@ async fn plan_approve(State(state): State<PlanRoutes>, request: Request<Body>) -
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
-  answer(plan_verbs::approve(&state.features, &state.locks, &model.session_id, model.plan_id.map(Value::from)).await)
+  answer(
+    plan_verbs::approve(
+      &state.features,
+      &state.locks,
+      &model.session_id,
+      model.plan_id.map(Value::from),
+    )
+    .await,
+  )
 }
 
 /// `POST /api/internal/plan/close`: the body, then the session check, then the close.
@@ -154,7 +173,14 @@ async fn plan_close(State(state): State<PlanRoutes>, request: Request<Body>) -> 
   let close_as = PlanCloseMode::from_spelling(&model.close_as)
     .unwrap_or_else(|| unreachable!("the close_as literal admits only the close modes"));
   answer(
-    plan_verbs::close(&state.features, &state.locks, &model.session_id, Value::from(model.plan_id), close_as).await,
+    plan_verbs::close(
+      &state.features,
+      &state.locks,
+      &model.session_id,
+      Value::from(model.plan_id),
+      close_as,
+    )
+    .await,
   )
 }
 
@@ -220,7 +246,9 @@ fn build_base(repo: Option<String>, branch: Option<String>, sha: Option<String>)
 fn answer(result: Result<Value, VerbError>) -> Response {
   match result {
     Ok(body) => responses::json(StatusCode::OK, &body),
-    Err(VerbError::Refused(detail)) => responses::json(StatusCode::BAD_REQUEST, &json!({"detail": detail})),
+    Err(VerbError::Refused(detail)) => {
+      responses::json(StatusCode::BAD_REQUEST, &json!({"detail": detail}))
+    }
     Err(VerbError::Failed { kind, detail }) => responses::internal_error(kind, detail),
   }
 }
@@ -248,7 +276,8 @@ mod tests {
 
   use super::*;
   use crate::test_support::{
-    AWAITING_REGISTRY, features, plan_page, plan_session, session_with_registry, write_plan_artifact, write_session,
+    AWAITING_REGISTRY, features, plan_page, plan_session, session_with_registry,
+    write_plan_artifact, write_session,
   };
 
   /// The status and the raw body of one GET to the plans route.
@@ -291,7 +320,8 @@ mod tests {
   async fn a_corrupt_registry_answers_200_with_one_error_entry() {
     let (_home, features) = features();
     write_session(&features, "sess");
-    fs::write(features.store.session_dir("sess").join(PLANS_FILE), "{not valid json").expect("the registry is written");
+    fs::write(features.store.session_dir("sess").join(PLANS_FILE), "{not valid json")
+      .expect("the registry is written");
     let (status, body) = get(&features, "/api/sessions/sess/plans").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -332,7 +362,8 @@ mod tests {
        "versions": [{"v": 1, "file": "artifacts/plan_02.html", "created_at": "2026-07-20T00:00:00+00:00",
                      "trigger": "initial", "base": null, "note": null}]}
     ]}"#;
-    fs::write(features.store.session_dir("sess").join(PLANS_FILE), registry).expect("the registry is written");
+    fs::write(features.store.session_dir("sess").join(PLANS_FILE), registry)
+      .expect("the registry is written");
     let (status, body) = get(&features, "/api/sessions/sess/plans").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -466,7 +497,8 @@ mod tests {
   #[ignore = "integration"]
   async fn plan_approve_endpoint_happy_path() {
     let (_home, features) = session_with_registry("sess", AWAITING_REGISTRY);
-    let (status, body) = post(&features, "/api/internal/plan/approve", json!({"session_id": "sess"})).await;
+    let (status, body) =
+      post(&features, "/api/internal/plan/approve", json!({"session_id": "sess"})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"plan": 1, "v": 1, "state": "approved"}));
   }
@@ -491,9 +523,12 @@ mod tests {
     let (_home, features) = session_with_registry("sess", AWAITING_REGISTRY);
     let close_superseded = json!({"session_id": "sess", "plan_id": 1, "close_as": "superseded"});
     post(&features, "/api/internal/plan/close", close_superseded).await;
-    let (status, body) =
-      post(&features, "/api/internal/plan/close", json!({"session_id": "sess", "plan_id": 1, "close_as": "abandoned"}))
-        .await;
+    let (status, body) = post(
+      &features,
+      "/api/internal/plan/close",
+      json!({"session_id": "sess", "plan_id": 1, "close_as": "abandoned"}),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, json!({"detail": "plan 1 is already closed ('superseded')"}));
   }
@@ -502,7 +537,8 @@ mod tests {
   #[ignore = "integration"]
   async fn the_verbs_answer_404_for_an_unknown_session() {
     let (_home, features) = features();
-    let (status, body) = post(&features, "/api/internal/plan/approve", json!({"session_id": "no-such"})).await;
+    let (status, body) =
+      post(&features, "/api/internal/plan/approve", json!({"session_id": "no-such"})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));
   }
@@ -512,7 +548,8 @@ mod tests {
   async fn a_body_the_model_refuses_answers_422_before_the_session_check() {
     let (_home, features) = features();
     let (status, body) =
-      post(&features, "/api/internal/plan/approve", json!({"session_id": "no-such", "extra": 1})).await;
+      post(&features, "/api/internal/plan/approve", json!({"session_id": "no-such", "extra": 1}))
+        .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "extra_forbidden");
     assert_eq!(body["detail"][0]["loc"], json!(["body", "extra"]));

@@ -11,7 +11,9 @@ use charliebot_core::paths;
 pub fn exists(path: &Path) -> io::Result<bool> {
   match fs::metadata(path) {
     Ok(_) => Ok(true),
-    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+      Ok(false)
+    }
     Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(false),
     Err(error) => Err(error),
   }

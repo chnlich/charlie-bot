@@ -59,7 +59,12 @@ pub(super) fn read_or_kept(
   let Some(kept) = load(&kept_path(home, &session_id, &page_sha256), genre, trigger)? else {
     return cold();
   };
-  Ok(ProbeResult { attempts: kept.attempts, backend_id: Some(kept.backend_id), answer: Some(kept.answer), page_sha256 })
+  Ok(ProbeResult {
+    attempts: kept.attempts,
+    backend_id: Some(kept.backend_id),
+    answer: Some(kept.answer),
+    page_sha256,
+  })
 }
 
 /// Records the finished `read` of `artifact` in the session that holds the page, through the cold-read route. A record
@@ -139,11 +144,14 @@ fn holding_session(home: &Path, artifact: &Path) -> Result<Option<String>, CliEx
 
 /// The kept read's file: the page's sha256 under the holding session's data directory.
 fn kept_path(home: &Path, session_id: &str, page_sha256: &str) -> PathBuf {
-  layout::data_dir(&sessions_dir_in(home).join(session_id)).join(KEPT_READS_DIR).join(format!("{page_sha256}.json"))
+  layout::data_dir(&sessions_dir_in(home).join(session_id))
+    .join(KEPT_READS_DIR)
+    .join(format!("{page_sha256}.json"))
 }
 
 fn read_page(artifact: &Path) -> Result<Vec<u8>, CliExit> {
-  fs::read(artifact).map_err(|error| CliExit::error(format!("cannot read {}: {error}", paths::display(artifact))))
+  fs::read(artifact)
+    .map_err(|error| CliExit::error(format!("cannot read {}: {error}", paths::display(artifact))))
 }
 
 /// The kept read at `path` when its genre and trigger are the ones asked for; `None` when no file is there or the file
@@ -152,27 +160,37 @@ fn load(path: &Path, genre: &str, trigger: &str) -> Result<Option<KeptRead>, Cli
   let text = match fs::read_to_string(path) {
     Ok(text) => text,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(CliExit::error(format!("cannot read the kept read {}: {error}", paths::display(path)))),
+    Err(error) => {
+      return Err(CliExit::error(format!(
+        "cannot read the kept read {}: {error}",
+        paths::display(path)
+      )));
+    }
   };
-  let kept: KeptRead = serde_json::from_str(&text)
-    .map_err(|error| CliExit::error(format!("the kept read {} is not valid: {error}", paths::display(path))))?;
+  let kept: KeptRead = serde_json::from_str(&text).map_err(|error| {
+    CliExit::error(format!("the kept read {} is not valid: {error}", paths::display(path)))
+  })?;
   Ok((kept.genre == genre && kept.trigger == trigger).then_some(kept))
 }
 
 fn save(path: &Path, kept: &KeptRead) -> Result<(), CliExit> {
   let directory = path.parent().expect("a kept read's file lies in its directory");
-  fs::create_dir_all(directory)
-    .map_err(|error| CliExit::error(format!("cannot create {}: {error}", paths::display(directory))))?;
+  fs::create_dir_all(directory).map_err(|error| {
+    CliExit::error(format!("cannot create {}: {error}", paths::display(directory)))
+  })?;
   let text = serde_json::to_string(kept).expect("a kept read serializes");
-  fs::write(path, text)
-    .map_err(|error| CliExit::error(format!("cannot save the kept read {}: {error}", paths::display(path))))
+  fs::write(path, text).map_err(|error| {
+    CliExit::error(format!("cannot save the kept read {}: {error}", paths::display(path)))
+  })
 }
 
 fn remove(path: &Path) -> Result<(), CliExit> {
   match fs::remove_file(path) {
     Ok(()) => Ok(()),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-    Err(error) => Err(CliExit::error(format!("cannot remove the kept read {}: {error}", paths::display(path)))),
+    Err(error) => {
+      Err(CliExit::error(format!("cannot remove the kept read {}: {error}", paths::display(path))))
+    }
   }
 }
 
@@ -203,7 +221,10 @@ mod tests {
 
   /// The server's refusal of a run token whose run has ended, as the client returns it.
   fn ended_run_refusal() -> CliExit {
-    CliExit::contract(json!({"error": RUN_IDENTITY_UNKNOWN_DETAIL, "code": "server_error", "effect": "none"}), 1)
+    CliExit::contract(
+      json!({"error": RUN_IDENTITY_UNKNOWN_DETAIL, "code": "server_error", "effect": "none"}),
+      1,
+    )
   }
 
   #[test]
@@ -212,12 +233,16 @@ mod tests {
     let page = session_page(home.path());
     let read = probe_with("(1) a plan");
 
-    let exit = record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal()))
-      .expect_err("the refused record fails the check");
+    let exit =
+      record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal()))
+        .expect_err("the refused record fails the check");
 
     assert_eq!(exit.code, 1);
     let message = exit.body["error"].as_str().unwrap();
-    assert!(message.contains("Rerun the same `charliebot artifact check` in the woken turn"), "{message}");
+    assert!(
+      message.contains("Rerun the same `charliebot artifact check` in the woken turn"),
+      "{message}"
+    );
     assert!(kept_path(home.path(), "sess-1", &read.page_sha256).is_file());
   }
 
@@ -226,9 +251,12 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let page = session_page(home.path());
     let read = probe_with("(1) a plan");
-    record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal())).unwrap_err();
+    record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal()))
+      .unwrap_err();
 
-    let rerun = read_or_kept(home.path(), &page, "plan", "fix it", || panic!("a rerun starts no cold read")).unwrap();
+    let rerun =
+      read_or_kept(home.path(), &page, "plan", "fix it", || panic!("a rerun starts no cold read"))
+        .unwrap();
     assert_eq!(rerun.answer, read.answer);
     assert_eq!(rerun.attempts, read.attempts);
     assert_eq!(rerun.page_sha256, read.page_sha256);
@@ -250,7 +278,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let page = session_page(home.path());
     let read = probe_with("(1) a plan");
-    record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal())).unwrap_err();
+    record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal()))
+      .unwrap_err();
     fs::write(&page, "<p>a changed plan</p>").unwrap();
 
     let cold_reads = Cell::new(0);
@@ -269,7 +298,8 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let page = session_page(home.path());
     let read = probe_with("(1) a plan");
-    record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal())).unwrap_err();
+    record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(ended_run_refusal()))
+      .unwrap_err();
 
     let cold_reads = Cell::new(0);
     for (genre, trigger) in [("plan", "fix the table"), ("taste", "fix it")] {
@@ -289,8 +319,9 @@ mod tests {
     let page = session_page(home.path());
     let read = probe_with("(1) a plan");
 
-    let exit = record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(CliExit::error("boom")))
-      .expect_err("the refused record fails the check");
+    let exit =
+      record_with(home.path(), &page, "plan", "fix it", &read, |_| Err(CliExit::error("boom")))
+        .expect_err("the refused record fails the check");
 
     assert_eq!(exit.body["error"], json!("boom"));
     assert!(!kept_path(home.path(), "sess-1", &read.page_sha256).exists());

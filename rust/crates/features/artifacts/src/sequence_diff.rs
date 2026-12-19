@@ -79,7 +79,10 @@ fn find_longest_match_with_positions<T: Eq + Hash>(
     best_b -= 1;
     best_size += 1;
   }
-  while best_a + best_size < a_end && best_b + best_size < b_end && a[best_a + best_size] == b[best_b + best_size] {
+  while best_a + best_size < a_end
+    && best_b + best_size < b_end
+    && a[best_a + best_size] == b[best_b + best_size]
+  {
     best_size += 1;
   }
   MatchingBlock { a: best_a, b: best_b, size: best_size }
@@ -91,7 +94,8 @@ fn matching_blocks<T: Eq + Hash>(a: &[T], b: &[T]) -> Vec<MatchingBlock> {
   let mut queue = vec![(0, a.len(), 0, b.len())];
   let mut blocks = Vec::new();
   while let Some((a_start, a_end, b_start, b_end)) = queue.pop() {
-    let block = find_longest_match_with_positions(a, b, a_start, a_end, b_start, b_end, &b_positions);
+    let block =
+      find_longest_match_with_positions(a, b, a_start, a_end, b_start, b_end, &b_positions);
     let i = block.a;
     let j = block.b;
     let size = block.size;
@@ -157,7 +161,13 @@ pub fn opcodes<T: Eq + Hash>(a: &[T], b: &[T]) -> Vec<Opcode> {
     i = block.a + block.size;
     j = block.b + block.size;
     if block.size != 0 {
-      result.push(Opcode { tag: OpcodeTag::Equal, a_start: block.a, a_end: i, b_start: block.b, b_end: j });
+      result.push(Opcode {
+        tag: OpcodeTag::Equal,
+        a_start: block.a,
+        a_end: i,
+        b_start: block.b,
+        b_end: j,
+      });
     }
   }
   result

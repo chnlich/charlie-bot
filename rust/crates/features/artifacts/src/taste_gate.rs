@@ -19,12 +19,16 @@ use charliebot_html::dom::{Child, Element, element_text, find, parse_dom};
 /// `span.fn` ordinal, with whitespace collapsed. The open forks come from `artifact_check::open_forks`, whose resolved
 /// predicate is the shared one of `fork_resolved.rs`.
 pub fn open_fork_questions(page: &Path) -> anyhow::Result<Vec<String>> {
-  let source = std::fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
+  let source =
+    std::fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
   let nodes = parse_dom(&source)?;
   let questions = artifact_check::open_forks(&nodes)
     .into_iter()
     .map(|(_, fork)| {
-      find(&nodes, fork, "p", &["q"]).first().map(|&question| question_text(&nodes, question)).unwrap_or_default()
+      find(&nodes, fork, "p", &["q"])
+        .first()
+        .map(|&question| question_text(&nodes, question))
+        .unwrap_or_default()
     })
     .collect();
   Ok(questions)
@@ -47,7 +51,9 @@ pub fn approver_answers(page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
         nodes[paragraph].parent == Some(fork)
           && nodes[paragraph].attrs.contains_key(fork_resolved_shape::APPROVER_ANSWER)
       })?;
-      let question = find(&nodes, fork, "p", &["q"]).first().map_or_else(String::new, |&q| question_text(&nodes, q));
+      let question = find(&nodes, fork, "p", &["q"])
+        .first()
+        .map_or_else(String::new, |&q| question_text(&nodes, q));
       let answer = str_methods::collapse_whitespace(&element_text(&nodes, answer));
       Some(ApproverAnswer { question, answer })
     })
@@ -56,7 +62,8 @@ pub fn approver_answers(page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
 }
 
 fn parse_page(page: &Path) -> anyhow::Result<Vec<Element>> {
-  let source = std::fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
+  let source =
+    std::fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
   parse_dom(&source)
 }
 
@@ -65,7 +72,8 @@ fn question_text(nodes: &[Element], question: usize) -> String {
   let mut text = String::new();
   for child in &nodes[question].children {
     match child {
-      Child::Element(element) if nodes[*element].tag == "span" && nodes[*element].classes.contains("fn") => {}
+      Child::Element(element)
+        if nodes[*element].tag == "span" && nodes[*element].classes.contains("fn") => {}
       Child::Element(element) => text.push_str(&element_text(nodes, *element)),
       Child::Text(value) => text.push_str(value),
     }
@@ -86,7 +94,8 @@ pub(crate) fn taste_cited(
   home: &Path,
   hooks: &dyn TasteHooks,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
-  let source = std::fs::read_to_string(page).with_context(|| format!("could not read artifact {}", page.display()))?;
+  let source = std::fs::read_to_string(page)
+    .with_context(|| format!("could not read artifact {}", page.display()))?;
   if matches!(genre, Genre::Sitrep | Genre::Explain) {
     let nodes = parse_dom(&source)?;
     if artifact_check::open_forks(&nodes).is_empty() {
@@ -99,17 +108,29 @@ pub(crate) fn taste_cited(
 
 /// The `fork-resolved-shape` outcomes of the page, judged with the precedent-id scan of the taste hooks. A page that
 /// passes yields one passing outcome; each failing block yields one failing outcome that names its question.
-pub(crate) fn fork_resolved_shape(page: &Path, hooks: &dyn TasteHooks) -> anyhow::Result<Vec<AssertionOutcome>> {
-  let source = std::fs::read_to_string(page).with_context(|| format!("could not read artifact {}", page.display()))?;
+pub(crate) fn fork_resolved_shape(
+  page: &Path,
+  hooks: &dyn TasteHooks,
+) -> anyhow::Result<Vec<AssertionOutcome>> {
+  let source = std::fs::read_to_string(page)
+    .with_context(|| format!("could not read artifact {}", page.display()))?;
   let nodes = parse_dom(&source)?;
   let problems = fork_resolved_shape::problems(&nodes, &|text: &str| hooks.precedent_ids_in(text));
   if problems.is_empty() {
-    return Ok(vec![AssertionOutcome { name: FORK_RESOLVED_SHAPE.to_owned(), passed: true, detail: String::new() }]);
+    return Ok(vec![AssertionOutcome {
+      name: FORK_RESOLVED_SHAPE.to_owned(),
+      passed: true,
+      detail: String::new(),
+    }]);
   }
   Ok(
     problems
       .into_iter()
-      .map(|detail| AssertionOutcome { name: FORK_RESOLVED_SHAPE.to_owned(), passed: false, detail })
+      .map(|detail| AssertionOutcome {
+        name: FORK_RESOLVED_SHAPE.to_owned(),
+        passed: false,
+        detail,
+      })
       .collect(),
   )
 }
@@ -157,7 +178,8 @@ mod tests {
   fn write_page(name: &str, body: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory is available");
     let path = dir.path().join(name);
-    fs::write(&path, format!("<!DOCTYPE html><html><body>{body}</body></html>")).expect("the page writes");
+    fs::write(&path, format!("<!DOCTYPE html><html><body>{body}</body></html>"))
+      .expect("the page writes");
     (dir, path)
   }
 
@@ -236,7 +258,8 @@ mod tests {
   fn the_shorthand_outcome_fails_a_page_the_hooks_refuse_and_passes_the_rest() {
     let hooks = StubTasteHooks;
     let (dir, bare) = write_page("bare_taste_id.html", "<p>推翻 T978</p>");
-    let (_dir2, glossed) = write_page("plan_glossed_v1.html", "<p>推翻 T978（10-19：一个代码常量）</p>");
+    let (_dir2, glossed) =
+      write_page("plan_glossed_v1.html", "<p>推翻 T978（10-19：一个代码常量）</p>");
 
     let failed = shorthand_glossed(&bare, dir.path(), &hooks).expect("the check runs");
     assert_eq!(failed.len(), 1);
@@ -276,7 +299,10 @@ mod tests {
     );
     assert_eq!(
       approver_answers(&page).expect("approver answers read"),
-      vec![ApproverAnswer { question: "Where do logs go?".to_owned(), answer: "Resolved: 「stdout」.".to_owned() }]
+      vec![ApproverAnswer {
+        question: "Where do logs go?".to_owned(),
+        answer: "Resolved: 「stdout」.".to_owned()
+      }]
     );
   }
 }

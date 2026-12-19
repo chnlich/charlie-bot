@@ -1,7 +1,20 @@
 //! The family of a model id: `fable` for `claude-fable-5-1`, and `gpt` for `gpt-5.5`.
 //!
 //! The usage panel scopes its windows by family, compaction matches a model by family, and the store's compaction
-//! note names the family. This module is the one reader of that rule.
+//! note names the family. This module is the one reader of that rule, and of the `claude-` prefix that marks a Claude
+//! model id.
+
+const CLAUDE_PREFIX: &str = "claude-";
+
+/// The id after a leading `claude-`, or `None` when `model` is not a Claude model id.
+pub fn after_claude_prefix(model: &str) -> Option<&str> {
+  model.strip_prefix(CLAUDE_PREFIX)
+}
+
+/// Whether `model` is a Claude model id: it starts with `claude-`.
+pub fn is_claude(model: &str) -> bool {
+  after_claude_prefix(model).is_some()
+}
 
 /// The lowercase family of `model`: the segment after a leading `claude-`, else the id's first dash segment.
 /// An absent or empty model has no family and returns an empty string.

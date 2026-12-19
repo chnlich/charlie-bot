@@ -12,23 +12,26 @@
 # Exit codes:
 #   2  the preflight refused and wrote nothing: the argument is not a full 40-character sha on origin/main, the
 #      release directory already exists, the user manager does not answer, gh is not authenticated for this repository,
-#      gh fails while it reads the CI runs or the check runs, CI has no successful push run of release-build for the
-#      commit, a required check (dev/required-checks.txt at the commit) concluded other than success or has no run (the
-#      refusal names the check and its run URL, or the commit's checks page), or another release holds the host release
-#      lock.
+#      gh fails while it reads the CI runs or the check runs, the commit's ci.yml push run concluded other than
+#      success or none completed inside the wait, a required check (dev/required-checks.txt at the commit) concluded
+#      other than success or has no run (the refusal names the check and its run URL, or the commit's checks page),
+#      or another release holds the host release lock.
 #   1  the caller gate refused, or a stage failed; the stage name and its log path are printed for a stage failure.
 #      A download, units or install failure installs nothing. A prune failure leaves the new release installed, and
 #      the prune log names the directory it failed on.
 #   0  the release is installed; the switch command is printed.
 #
 # The preflight reads the commit's CI before any stage. The ci.yml push run must have release-build green: it holds the
-# artifact the download stage reads. Every required check that dev/required-checks.txt names at the commit must have a
+# artifact the download stage reads. The gate in scripts/release/ci-run.sh waits for the commit's newest ci.yml push
+# run while it is absent or still running, on the cadence and bound the required-check gate uses, and refuses a run
+# that concluded other than success. Every required check that dev/required-checks.txt names at the commit must have a
 # passing run on it (success, skipped or neutral), and no run of a required check may have failed. The gate in
 # scripts/release/required-checks.sh waits for a check still running and for a check whose rows have not appeared
 # while the commit's workflow runs can still bring them, and refuses a commit whose required check is red,
 # cancelled, timed out or has no run once every workflow run completed, naming the check and its URL. A check run of
-# a workflow run that GitHub cancelled is superseded and not counted. A commit that the required list does not cover,
-# or that no check run reaches, is refused.
+# a workflow run that GitHub cancelled is superseded and not counted, and a ci.yml push run that concluded cancelled
+# is superseded the same way. A commit that the required list does not cover, or that no check run reaches, is
+# refused.
 #
 # The stages run in order:
 #   download   gh downloads the charliebot-server-<commit> artifact into a temporary directory outside the log
@@ -90,6 +93,8 @@ readonly KEPT_VERSIONS=10
 . "$SCRIPT_DIR/release/lock.sh"
 # The required-check gate, defined once in scripts/release/required-checks.sh.
 . "$SCRIPT_DIR/release/required-checks.sh"
+# The CI-run gate, defined once in scripts/release/ci-run.sh; it shares the wait bounds required-checks.sh sets.
+. "$SCRIPT_DIR/release/ci-run.sh"
 if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check >/dev/null; then
   echo "release.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
   exit 1
@@ -154,35 +159,14 @@ git -C "$REPO_ROOT" merge-base --is-ancestor "$COMMIT" origin/main 2> /dev/null 
 [ ! -e "$RELEASES_DIR/$COMMIT" ] && [ ! -L "$RELEASES_DIR/$COMMIT" ] \
   || refuse "release $RELEASES_DIR/$COMMIT already exists"
 
-# ci_run_id: the newest push run of the ci.yml workflow for COMMIT whose release-build job succeeded: that job built the
-# release's artifact.
-# The workflow is named by its file: a display name can be shared by two workflows or changed, and the file name
-# cannot. gh's stderr is not redirected, so gh's own error reaches the user. The function returns 3 when a gh call
-# fails and 1 when no run qualifies. gh filters its own JSON; the preflight runs before any release binary is
-# downloaded.
-ci_run_id() {
-  local id runs green
-  runs="$(gh run list --repo "$REPO_SLUG" --workflow ci.yml --commit "$COMMIT" --limit 20 \
-      --json databaseId,event,headSha,conclusion \
-      --jq '.[] | select(.event == "push" and .headSha == "'"$COMMIT"'" and .conclusion == "success") | .databaseId')" \
-    || return 3
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    green="$(gh run view "$id" --repo "$REPO_SLUG" --json jobs \
-      --jq '[.jobs[] | select(.conclusion == "success") | .name] | index("release-build") != null')" \
-      || return 3
-    [ "$green" = true ] || continue
-    printf '%s' "$id"
-    return 0
-  done <<< "$runs"
-  return 1
-}
-
-RUN_ID="$(ci_run_id)"
+# The artifact's CI run: the gate in scripts/release/ci-run.sh waits for the commit's newest ci.yml push run while it
+# is absent or incomplete, then resolves the run whose release-build job built the artifact, or refuses.
+CI_RUN="$(ci_run_gate "$REPO_SLUG" "$COMMIT")"
 case $? in
-  0) ;;
-  1) refuse "CI has no successful push run of release-build for $COMMIT" ;;
+  0) RUN_ID="$CI_RUN" ;;
+  1) refuse "$CI_RUN" ;;
   3) refuse "gh could not read the CI runs for $COMMIT; gh's error is printed above" ;;
+  *) refuse "the CI-run gate stopped for $COMMIT with status $?" ;;
 esac
 
 # Every required check of the commit must have a passing run and none may have failed. A check still running is

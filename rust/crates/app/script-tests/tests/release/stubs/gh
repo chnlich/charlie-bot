@@ -45,7 +45,13 @@ case "$1 $2" in
           cat "$behavior/runs_error" >&2
           exit 1
         fi
-        emit "$(cat "$behavior/runs")"
+        # The run list answers in call order, as the check-runs query does: call n answers runs_<n> when the test
+        # wrote it, and every later call answers runs.
+        calls=$(($(cat "$behavior/run_list_calls" 2> /dev/null || echo 0) + 1))
+        printf '%s\n' "$calls" > "$behavior/run_list_calls"
+        answer="$behavior/runs_$calls"
+        [ -f "$answer" ] || answer="$behavior/runs"
+        emit "$(cat "$answer")"
         ;;
       *)
         echo "could not resolve to a unique workflow; found: ci.yml integration.yml pr-body.yml" >&2

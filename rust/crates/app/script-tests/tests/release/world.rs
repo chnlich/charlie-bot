@@ -41,12 +41,15 @@ pub struct World {
 
 /// The stub gh's answers. `runs` is the JSON array `run list --workflow ci.yml` prints, and each `jobs` entry is the
 /// JSON array that `run view <id>` wraps in `{"jobs": ...}`. `runs_error`, when set, is the stderr of a ci.yml `run
-/// list` that fails. `check_runs` holds the JSON answer of each `api` call for the check runs of the commit, in call
-/// order; the last answer repeats. `check_runs_error`, when set, is the stderr of that query.
+/// list` that fails. `run_lists`, when non-empty, is the sequence of `run list` answers: call n answers element n,
+/// and every later call answers the last element. `check_runs` holds the JSON answer of each `api` call for the check
+/// runs of the commit, in call order; the last answer repeats. `check_runs_error`, when set, is the stderr of that
+/// query.
 pub struct GhBehavior {
   pub auth: bool,
   pub runs: String,
   pub runs_error: Option<String>,
+  pub run_lists: Vec<String>,
   pub jobs: BTreeMap<String, String>,
   pub check_runs: Vec<String>,
   pub check_runs_error: Option<String>,
@@ -72,7 +75,7 @@ impl World {
       &harness::repo_root().join("scripts/release.sh"),
       &scripts.join("release.sh"),
     );
-    // release.sh sources the host release lock, the required-check gate and the caller gate from beside itself.
+    // release.sh sources the host release lock, the CI-run and required-check gates and the caller gate beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     harness::copy_file(
       &harness::repo_root().join("scripts/home-paths.sh"),
@@ -85,6 +88,10 @@ impl World {
     harness::copy_file(
       &harness::repo_root().join("scripts/release/required-checks.sh"),
       &scripts.join("release/required-checks.sh"),
+    );
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release/ci-run.sh"),
+      &scripts.join("release/ci-run.sh"),
     );
     harness::copy_file(
       &harness::repo_root().join("scripts/release/executor.sh"),
@@ -223,10 +230,12 @@ impl World {
         "databaseId": 7,
         "event": "push",
         "headSha": self.on_main,
+        "status": "completed",
         "conclusion": "success",
       }])
       .to_string(),
       runs_error: None,
+      run_lists: Vec::new(),
       jobs,
       check_runs: vec![check_runs_json(
         required_check_names()
@@ -249,7 +258,20 @@ impl World {
     fs::write(dir.join("auth"), if behavior.auth { "1\n" } else { "0\n" })
       .expect("the auth answer");
     fs::write(dir.join("slug"), format!("{SLUG}\n")).expect("the slug answer");
-    fs::write(dir.join("runs"), format!("{}\n", behavior.runs)).expect("the runs answer");
+    // A run-list sequence answers runs_1, runs_2, ... in call order; `runs` answers every call when no sequence was
+    // given, and every call past the sequence's end otherwise.
+    if behavior.run_lists.is_empty() {
+      fs::write(dir.join("runs"), format!("{}\n", behavior.runs)).expect("the runs answer");
+    } else {
+      for (index, answer) in behavior.run_lists.iter().enumerate() {
+        fs::write(dir.join(format!("runs_{}", index + 1)), format!("{answer}\n"))
+          .expect("a runs answer");
+      }
+      if let Some(last) = behavior.run_lists.last() {
+        fs::write(dir.join("runs"), format!("{last}\n")).expect("the runs answer");
+      }
+    }
+    fs::write(dir.join("run_list_calls"), "0\n").expect("the run-list call count");
     // An empty file means the run list succeeds.
     let runs_error =
       behavior.runs_error.as_deref().map(|message| format!("{message}\n")).unwrap_or_default();

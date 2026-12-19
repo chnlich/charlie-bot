@@ -209,12 +209,6 @@ fn test_preflight_refuses_without_gh_authentication() {
 
 #[test]
 #[ignore = "integration"]
-fn test_preflight_refuses_a_commit_without_a_green_release_build_run_no_run_for_the_commit() {
-  preflight_refuses_a_commit_without_a_green_release_build_run("no-run-for-the-commit");
-}
-
-#[test]
-#[ignore = "integration"]
 fn test_preflight_refuses_a_commit_without_a_green_release_build_run_job_failed() {
   preflight_refuses_a_commit_without_a_green_release_build_run("release-build-failed");
 }
@@ -225,48 +219,39 @@ fn test_preflight_refuses_a_commit_without_a_green_release_build_run_run_failed(
   preflight_refuses_a_commit_without_a_green_release_build_run("run-failed");
 }
 
-/// The preflight refuses a commit with no successful push run whose release-build job is green, the artifact's source.
-/// The cases are no run of the commit, a run whose release-build job failed, and a failed run.
+/// The preflight refuses a commit whose completed ci.yml push run cannot provide the artifact: a run whose
+/// release-build job failed keeps the gate's original refusal, and a run that concluded failure refuses naming the
+/// conclusion. A commit with no run yet is not refused — the gate waits for it.
 fn preflight_refuses_a_commit_without_a_green_release_build_run(case: &str) {
   let world = World::new();
   let mut behavior = world.gh_defaults();
-  match case {
-    "no-run-for-the-commit" => {
-      behavior.runs = json!([{
-        "databaseId": 7,
-        "event": "push",
-        "headSha": "0".repeat(40),
-        "conclusion": "success",
-      }])
-      .to_string();
-    }
+  let expected = match case {
     "release-build-failed" => {
       behavior.jobs.insert(
         "7".to_string(),
         json!([{"name": "release-build", "conclusion": "failure"}]).to_string(),
       );
+      "CI has no successful push run of release-build"
     }
     "run-failed" => {
       behavior.runs = json!([{
         "databaseId": 7,
         "event": "push",
         "headSha": world.on_main,
+        "status": "completed",
         "conclusion": "failure",
       }])
       .to_string();
+      "concluded failure"
     }
     other => panic!("no case named {other}"),
-  }
+  };
   world.write_gh(&behavior);
 
   let run = world.release(&world.on_main);
 
   world.assert_refused_and_wrote_nothing(&run);
-  assert!(
-    run.stderr.contains("CI has no successful push run of release-build"),
-    "{}",
-    run.describe()
-  );
+  assert!(run.stderr.contains(expected), "{}", run.describe());
 }
 
 /// The stub gh refuses a display name, as it would for a name that two workflows share, so this release passes only
@@ -301,6 +286,138 @@ fn test_preflight_stops_with_gh_error_when_gh_fails_reading_the_ci_runs() {
     "{}",
     run.describe()
   );
+}
+
+// ---- the CI run: an absent or incomplete push run is waited for, a completed non-success one refuses naming its
+// conclusion, a cancelled run is superseded, and an already-green run does not wait -------------------------------
+
+/// The run-list call count the stub gh recorded.
+fn run_list_calls(world: &World) -> u32 {
+  fs::read_to_string(world.bin().join("gh_behavior/run_list_calls"))
+    .expect("the run-list call count reads")
+    .trim()
+    .parse()
+    .expect("a count")
+}
+
+/// No ci.yml push run of the commit exists yet — the push event lands before its runs do — so the gate waits, and
+/// the release proceeds once the run appears and completes green.
+#[test]
+#[ignore = "integration"]
+fn test_a_missing_ci_run_is_waited_for_and_the_release_passes_when_it_completes() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let green = behavior.runs.clone();
+  behavior.run_lists = vec![json!([]).to_string(), green];
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+  assert!(run_list_calls(&world) >= 2, "the gate read the run list again");
+}
+
+/// A ci.yml push run still in progress is waited for; the release proceeds once it completes green.
+#[test]
+#[ignore = "integration"]
+fn test_an_incomplete_ci_run_is_waited_for_and_the_release_passes_when_it_completes() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  let running = json!([{
+    "databaseId": 7,
+    "event": "push",
+    "headSha": world.on_main,
+    "status": "in_progress",
+    "conclusion": null,
+  }])
+  .to_string();
+  let green = behavior.runs.clone();
+  behavior.run_lists = vec![running, green];
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+  assert!(run_list_calls(&world) >= 2, "the gate read the run list again");
+}
+
+/// The gate does not wait when the commit's ci.yml push run already completed green: one run-list read settles it.
+#[test]
+#[ignore = "integration"]
+fn test_a_completed_green_ci_run_does_not_wait() {
+  let world = World::new();
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+  assert_eq!(run_list_calls(&world), 1, "the gate read the run list once");
+}
+
+/// A ci.yml push run that concludes cancelled is superseded, the same rule the rows gate applies to a cancelled
+/// workflow run: the gate judges the newest run that is not cancelled, and the release resolves the older completed
+/// run's artifact.
+#[test]
+#[ignore = "integration"]
+fn test_a_cancelled_newest_ci_run_is_superseded_and_the_older_run_resolves() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    {
+      "databaseId": 9,
+      "event": "push",
+      "headSha": world.on_main,
+      "status": "completed",
+      "conclusion": "cancelled",
+    },
+    {
+      "databaseId": 7,
+      "event": "push",
+      "headSha": world.on_main,
+      "status": "completed",
+      "conclusion": "success",
+    },
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.releases.join(&world.on_main).is_dir(), "{}", run.describe());
+}
+
+/// Every ci.yml push run of the commit cancelled: no artifact is coming, and the refusal names the conclusion.
+#[test]
+#[ignore = "integration"]
+fn test_all_cancelled_ci_runs_refuse_naming_the_conclusion() {
+  let world = World::new();
+  let mut behavior = world.gh_defaults();
+  behavior.runs = json!([
+    {
+      "databaseId": 9,
+      "event": "push",
+      "headSha": world.on_main,
+      "status": "completed",
+      "conclusion": "cancelled",
+    },
+    {
+      "databaseId": 8,
+      "event": "push",
+      "headSha": world.on_main,
+      "status": "completed",
+      "conclusion": "cancelled",
+    },
+  ])
+  .to_string();
+  world.write_gh(&behavior);
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  assert!(run.stderr.contains("concluded cancelled"), "{}", run.describe());
 }
 
 // ---- the required checks: every check green passes, a running one is waited for, a red, cancelled or missing one
@@ -1234,9 +1351,14 @@ fn test_a_re_released_old_commit_counts_as_the_newest_install() {
   let old = git(&env, &world.repo, &["rev-parse", "HEAD"]);
   world.push_origin_main(&old);
   let mut behavior = world.gh_defaults();
-  behavior.runs =
-    json!([{"databaseId": 7, "event": "push", "headSha": old, "conclusion": "success"}])
-      .to_string();
+  behavior.runs = json!([{
+    "databaseId": 7,
+    "event": "push",
+    "headSha": old,
+    "status": "completed",
+    "conclusion": "success",
+  }])
+  .to_string();
   world.write_gh(&behavior);
 
   let run = world.release(&old);

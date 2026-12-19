@@ -36,7 +36,8 @@
 #   4. the side starts the bench's shaping relay ($IMPROVE_KIT_DIR/dev/poor-network/relay.mjs) as a startup check, and
 #      the page loads use the in-process link (startLink, browser-load.mjs): 10 cold, 5 warm-up and 10 warm loads, and
 #      10 repeat-visit loads per page, in the captured order ($IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs),
-#      whose rows carry IMPROVE_KIT_REVISION; --only-row runs that row's kind only;
+#      whose rows carry IMPROVE_KIT_REVISION; --only-row runs that row's kind only. The relay then stops: SIGTERM, and
+#      SIGKILL after 10 s (IMPROVE_RELAY_STOP_GRACE_S), with a SIDE line when SIGKILL was needed;
 #   5. the server-side medians of the three pages and the GET routes, and the 200-request workload with the CPU
 #      and procfs memory reads (measure-server.mjs); --only-row skips this step.
 set -uo pipefail
@@ -93,6 +94,8 @@ PREWARM_SESSIONS=(4ace9ae5-65e1-4d5b-bdc9-ddc939f2f3ed 36da2e84-870d-4de0-89e9-a
 # has no code block. The seed copy ~/improve/perf/seed-copies/20261215-codeblock holds it, with 3 highlighted blocks.
 CODE_BLOCK_SESSION=c0deb10c-5e1d-4f2a-9a3b-7d0c0de11215
 ENCODING='gzip, deflate, br, zstd'
+# The seconds the shaping relay has to exit after SIGTERM before stop_relay sends SIGKILL.
+RELAY_STOP_GRACE_S=${IMPROVE_RELAY_STOP_GRACE_S:-10}
 AUTH_NAME=${CHARLIEBOT_SERVE_AUTH_HEADER%%:*}
 AUTH_VALUE=${CHARLIEBOT_SERVE_AUTH_HEADER#*:}
 AUTH_VALUE=${AUTH_VALUE#"${AUTH_VALUE%%[![:space:]]*}"}
@@ -149,6 +152,23 @@ want_page chat && capture chat "/?session=$CHAT_SESSION"
 want_page events && capture events "/sessions/$SESSION/events"
 want_page home && capture home "/home"
 
+# Stops the relay and returns once it has exited: SIGTERM, then SIGKILL when it is still up after RELAY_STOP_GRACE_S
+# seconds, with one line in the side log. The side holds the bench lock until this returns, so the wait is bounded.
+stop_relay() {
+  kill -TERM "$RELAY_PID" 2>/dev/null
+  sleep "$RELAY_STOP_GRACE_S" &
+  local timer=$! ended
+  wait -n -p ended "$RELAY_PID" "$timer" 2>/dev/null
+  if [[ $ended == "$timer" ]]; then
+    kill -KILL "$RELAY_PID" 2>/dev/null
+    echo "SIDE relay needed SIGKILL after $RELAY_STOP_GRACE_S s"
+  else
+    kill "$timer" 2>/dev/null
+    wait "$timer" 2>/dev/null
+  fi
+  wait "$RELAY_PID" 2>/dev/null
+}
+
 RELAY_OUT="$OUT/relay-$LABEL.txt"
 node "$IMPROVE_KIT_DIR/dev/poor-network/relay.mjs" --target "$CHARLIEBOT_SERVE_URL" >"$RELAY_OUT" \
   2>"$OUT/relay-$LABEL.err" &
@@ -170,8 +190,7 @@ if ((preload_pair)); then pageloads_args+=(--preload-pair); fi
 [[ -z $only_row ]] || pageloads_args+=(--only-row "$only_row")
 LOAD_STATUS=0
 node "$IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs" "${pageloads_args[@]}" "$LABEL" "$OUT" || LOAD_STATUS=$?
-kill -TERM "$RELAY_PID" 2>/dev/null
-wait "$RELAY_PID" 2>/dev/null
+stop_relay
 [ "$LOAD_STATUS" -eq 0 ] || { echo "SIDE FAIL: page loads exit=$LOAD_STATUS"; exit 1; }
 echo "SIDE page loads done"
 

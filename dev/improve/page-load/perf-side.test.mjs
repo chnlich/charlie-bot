@@ -64,11 +64,12 @@ function withSandbox(run, nodeStub = {}) {
   }
 }
 
-// Ends the side's process group. The host-contention sampler outlives the side by up to one five-second sleep, so the
-// group is ended here. A group with no process left is already gone, and that is the one error this accepts.
+// Ends the side's process group. The host-contention sampler outlives the side by up to one five-second sleep, and a
+// relay stub that ignores SIGTERM outlives it too, so the group is killed here. A group with no process left is already
+// gone, and that is the one error this accepts.
 function endGroup(pid) {
   try {
-    process.kill(-pid, 'SIGTERM');
+    process.kill(-pid, 'SIGKILL');
   } catch (error) {
     if (error.code !== 'ESRCH') {
       throw error;
@@ -76,9 +77,10 @@ function endGroup(pid) {
   }
 }
 
-// Runs the side with the round's variables. IMPROVE_MOCK_HOME is set only when a value is given, and the environment is
-// built here, so a value from the caller's shell never reaches the script.
-function runSide(sandbox, mockHome, { args = [] } = {}) {
+// Runs the side with the round's variables. IMPROVE_MOCK_HOME is set only when a value is given, and the environment
+// is built here, so a value from the caller's shell never reaches the script. `extraEnv` adds the case's own variables.
+// The run has a limit, so a side that never ends fails the case instead of holding the test run.
+function runSide(sandbox, mockHome, { args = [], extraEnv = {} } = {}) {
   const env = {
     PATH: `${sandbox.bin}:${process.env.PATH}`,
     IMPROVE_SIDE_OUTPUT: sandbox.out,
@@ -86,11 +88,14 @@ function runSide(sandbox, mockHome, { args = [] } = {}) {
     IMPROVE_KIT_DIR: KIT_DIR,
     CHARLIEBOT_SERVE_URL: SERVE_URL,
     CHARLIEBOT_SERVE_AUTH_HEADER: 'Authorization: Bearer test-key',
+    ...extraEnv,
   };
   if (mockHome !== undefined) {
     env.IMPROVE_MOCK_HOME = mockHome;
   }
-  const result = spawnSync('bash', [SCRIPT, 'test', ...args], { env, encoding: 'utf8', detached: true });
+  const result = spawnSync('bash', [SCRIPT, 'test', ...args], {
+    env, encoding: 'utf8', detached: true, timeout: 20000,
+  });
   endGroup(result.pid);
   if (result.error) {
     throw result.error;
@@ -187,6 +192,32 @@ test('an unknown --only-row name exits 2 and lists the rows, and no stub runs', 
     }
     assert.equal(fs.existsSync(sandbox.log), false, 'no stub ran before the row check failed');
   });
+});
+
+// The node stub of a run whose relay ignores SIGTERM: it prints its address, then loops until SIGKILL. The page loads
+// pass, so the side's status is the page loads' status.
+const STUBBORN_RELAY_NODE = {
+  status: 0,
+  body: `case "$*" in
+*relay.mjs*) trap '' TERM; echo 'http://127.0.0.1:1'; while :; do sleep 0.05; done ;;
+*--request-count*) echo 1 ;;
+esac`,
+};
+
+test('a relay that ignores SIGTERM is SIGKILLed, the side logs one SIGKILL line, and its status is the loads', () => {
+  withSandbox((sandbox) => {
+    for (const session of [SESSION, ...PREWARM_SESSIONS]) {
+      fs.mkdirSync(path.join(sandbox.home, session));
+    }
+    const { status, output } = runSide(sandbox, sandbox.home, {
+      args: ['--only-row', 'chat-repeat'],
+      extraEnv: { IMPROVE_RELAY_STOP_GRACE_S: '0.1' },
+    });
+    assert.equal(status, 0, output);
+    const sigkillLines = output.split('\n').filter((line) => line.startsWith('SIDE relay needed SIGKILL'));
+    assert.deepEqual(sigkillLines, ['SIDE relay needed SIGKILL after 0.1 s'], output);
+    assert.ok(output.includes('SIDE page loads done'), output);
+  }, STUBBORN_RELAY_NODE);
 });
 
 test('--code-block-transient reaches pageloads.mjs ahead of --only-row in either order, and selects that row', () => {

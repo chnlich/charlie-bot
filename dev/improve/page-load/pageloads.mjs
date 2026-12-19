@@ -59,6 +59,7 @@
 // without the query, and its request state (not-requested, requested-not-finished or finished-not-matched). Neither
 // file holds a header, a body, a cookie, a token or a query string.
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -717,6 +718,10 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
       }
     } finally {
       await link.close();
+      // The TLS front forwards each request on the global agent. The front's close ends the browser's sockets but not a
+      // forwarded request the browser abandoned, and that request's socket to the serve stays open until the serve
+      // answers it. Destroying the agent ends that socket, so the run leaves no socket open after its last page.
+      http.globalAgent.destroy();
     }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -727,14 +732,16 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES, kinds = KIN
   return withheld ? 1 : 0;
 }
 
+// The run ends with its process. main has written its results and PAGELOADS_DONE by the time it resolves, and a handle
+// it leaves open must not keep the process, and the bench lock it holds, alive after that.
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => {
-      process.exitCode = code;
+      process.exit(code);
     },
     (error) => {
       console.error(`pageloads.mjs: ${error.message}`);
-      process.exitCode = 1;
+      process.exit(1);
     },
   );
 }

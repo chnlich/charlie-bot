@@ -9,6 +9,7 @@
 //   node --test dev/improve/page-load/page-load.test.mjs
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -745,4 +746,29 @@ test('a run without a refusal writes the same pageloads file as before, and no r
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The CLI entry ends the process with main's code once main settles. The preloaded interval is a handle that main
+// leaves open, so a process that is not ended stays alive past the 5 s limit, and the case fails with a signal. The
+// usage refusal resolves main with 2; an unknown row rejects it, and the entry prints the message and exits 1.
+const PAGELOADS_CLI = fileURLToPath(new URL('./pageloads.mjs', import.meta.url));
+const OPEN_HANDLE = 'data:text/javascript,setInterval(() => {}, 1000);';
+
+function runCli(args) {
+  return spawnSync(process.execPath, ['--import', OPEN_HANDLE, PAGELOADS_CLI, ...args], {
+    encoding: 'utf8', timeout: 5000,
+  });
+}
+
+test('the CLI exits with main\'s code 2 when main resolves, though a handle stays open', () => {
+  const usage = runCli([]);
+  assert.equal(usage.signal, null, `the process outlived the 5 s limit: ${usage.stderr}`);
+  assert.equal(usage.status, 2, usage.stderr);
+});
+
+test('the CLI prints main\'s rejection and exits 1, though a handle stays open', () => {
+  const rejected = runCli(['--only-row', 'chat-bogus', 'label', os.tmpdir()]);
+  assert.equal(rejected.signal, null, `the process outlived the 5 s limit: ${rejected.stderr}`);
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.ok(rejected.stderr.startsWith('pageloads.mjs: --only-row chat-bogus is not a row'), rejected.stderr);
 });

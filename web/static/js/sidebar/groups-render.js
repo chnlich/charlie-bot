@@ -542,7 +542,10 @@ function renderSearchNote(text) {
   groupsState.searchListPainted = true;
   cancelSearchRowsPaint();
   const nav = document.getElementById('session-list');
-  if (nav) nav.innerHTML = renderEmptyNote(text);
+  if (nav) {
+    nav.replaceChildren();
+    nav.insertAdjacentHTML('beforeend', renderEmptyNote(text));
+  }
 }
 
 function renderSessionList(sessions, filter, options = {}) {

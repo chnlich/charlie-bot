@@ -540,6 +540,24 @@ test('a search note drops the rows an earlier search has not appended yet', () =
   assert.deepEqual(rowIds(nav.innerHTML), [], 'no row of the superseded search appends under the new note');
 });
 
+test('a search note clears the list with replaceChildren while the previous rows are still listed', () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  context.renderSessionList([makeSessionMeta('old')], 'search');
+  assert.deepEqual(rowIds(nav.innerHTML), ['old'], 'the previous query shows its rows');
+
+  const listAtClear = [];
+  const clearChildren = nav.replaceChildren;
+  nav.replaceChildren = (...nodes) => {
+    listAtClear.push(rowIds(nav.innerHTML));
+    return clearChildren.apply(nav, nodes);
+  };
+  context.renderSearchNote('Searching…');
+
+  assert.deepEqual(listAtClear, [['old']], 'the list is cleared once, with the previous rows still listed');
+  assert.deepEqual(rowIds(nav.innerHTML), [], 'the note replaces the rows');
+  assert.match(nav.innerHTML, /Searching…/, 'the note is the only content of the list');
+});
+
 test('an archived view that resets the list drops the rows an earlier search has not appended yet', () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
   deferredFetches(context);

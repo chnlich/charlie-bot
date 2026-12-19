@@ -1,6 +1,7 @@
 //! Publish an artifact through the configured program or directory lane.
 
 use std::ffi::OsString;
+use std::fs::{File, Permissions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +19,7 @@ use charliebot_core::text_repr;
 use charliebot_store::metadata::TaskProfile;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde::Deserialize;
+use serde_json::Map;
 use serde_yaml::Value;
 
 const URL_PREFIXES: [&str; 2] = ["http://", "https://"];
@@ -141,7 +143,7 @@ pub(crate) fn dump_section(value: &SectionValue) -> Result<serde_json::Value, St
   let raw = value.downcast_ref::<Value>().ok_or("the publish section holds an unexpected value")?;
   let mut object = match charliebot_core::config::yaml_to_json(raw)? {
     serde_json::Value::Object(object) => object,
-    serde_json::Value::Null => serde_json::Map::new(),
+    serde_json::Value::Null => Map::new(),
     other => return Err(format!("publish must be a mapping, got {other}")),
   };
   for key in ["command", "dir", "public_base_url"] {
@@ -213,19 +215,19 @@ fn publish_artifact(
   let token = new_token()?;
   let token_dir = dir.join(&token);
   std::fs::create_dir(&token_dir).map_err(|error| CliExit::error(error.to_string()))?;
-  std::fs::set_permissions(&token_dir, std::fs::Permissions::from_mode(0o755))
+  std::fs::set_permissions(&token_dir, Permissions::from_mode(0o755))
     .map_err(|error| CliExit::error(error.to_string()))?;
   let basename = artifact.file_name().expect("an existing regular file has a basename");
   let destination = token_dir.join(basename);
   std::fs::copy(artifact, &destination).map_err(|error| CliExit::error(error.to_string()))?;
-  std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o644))
+  std::fs::set_permissions(&destination, Permissions::from_mode(0o644))
     .map_err(|error| CliExit::error(error.to_string()))?;
   Ok(format!("{}/{}/{}", public_base_url.trim_end_matches('/'), token, basename.to_string_lossy()))
 }
 
 fn new_token() -> Result<String, CliExit> {
   let mut bytes = [0_u8; 16];
-  std::fs::File::open("/dev/urandom")
+  File::open("/dev/urandom")
     .and_then(|mut random| random.read_exact(&mut bytes))
     .map_err(|error| CliExit::error(error.to_string()))?;
   Ok(encode_token(&bytes))

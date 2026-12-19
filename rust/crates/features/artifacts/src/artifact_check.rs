@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt::{Display, Formatter};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -13,10 +14,10 @@ use charliebot_html::dom::{
   Child, Element, descendants, element_text, find, folded_ancestor, parse_dom,
 };
 use charliebot_html::fork_options::{option_name, visible_option_lines};
-use charliebot_html::unescape;
+use charliebot_html::{EscapeContext, unescape};
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
-use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
+use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
 use fancy_regex::Regex;
 #[cfg(test)]
 use serde::Serialize;
@@ -96,8 +97,8 @@ impl Genre {
   }
 }
 
-impl std::fmt::Display for Genre {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Genre {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(self.as_str())
   }
 }
@@ -434,7 +435,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
     only.iter().any(|name| user_text_checks::CHECK_NAMES.contains(&name.as_str()))
   });
   let text_violations = if wants_user_text {
-    let text_checks = user_text_checks::UserTextChecks::new(checks_config, home)?;
+    let text_checks = UserTextChecks::new(checks_config, home)?;
     text_checks.check_page(&source)?
   } else {
     Vec::new()
@@ -946,7 +947,7 @@ pub(crate) fn section_text(source: &str, title: &str) -> anyhow::Result<Option<S
   };
   Ok(Some(charliebot_html::escape(
     &str_methods::collapse_whitespace(&element_text(&nodes, section)),
-    charliebot_html::EscapeContext::Text,
+    EscapeContext::Text,
   )))
 }
 

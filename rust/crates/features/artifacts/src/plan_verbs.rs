@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -16,10 +17,10 @@ use charliebot_store::sidebar_state;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::artifact_check;
+use crate::artifact_check::{self, Genre};
 use crate::plan_diff;
 use crate::plan_paths;
-use crate::plans::{self, PLANS_FILE, PlanCloseMode};
+use crate::plans::{self, EscapedError, PLANS_FILE, PlanCloseMode};
 
 /// How a verb fails, as its route answers it.
 #[derive(Debug)]
@@ -281,7 +282,7 @@ async fn validate_new_version_file(
     .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: error.to_string() })?;
   let repo_root = &features.services.repo_root;
   let outcomes = artifact_check::run_assertions(
-    artifact_check::Genre::Plan,
+    Genre::Plan,
     artifact,
     &config,
     repo_root.as_ref().clone(),
@@ -363,10 +364,7 @@ async fn amend_assertion_names(
     None => false,
   };
   Ok((!carries).then(|| {
-    artifact_check::assertion_names_excluding(
-      artifact_check::Genre::Plan,
-      &[artifact_check::NON_GOALS_LINE],
-    )
+    artifact_check::assertion_names_excluding(Genre::Plan, &[artifact_check::NON_GOALS_LINE])
   }))
 }
 
@@ -444,7 +442,7 @@ async fn read_session_file(
   let path = features.store.session_dir(session_id).join(file_relative);
   blocking(move || match fs::read_to_string(&path) {
     Ok(text) => Ok(Some(text)),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(escaped(plans::os_escape(&error, &path))),
   })
   .await
@@ -735,7 +733,7 @@ fn type_error(detail: String) -> VerbError {
   VerbError::Failed { kind: "TypeError", detail }
 }
 
-fn escaped(error: plans::EscapedError) -> VerbError {
+fn escaped(error: EscapedError) -> VerbError {
   VerbError::Failed { kind: error.kind, detail: error.detail }
 }
 

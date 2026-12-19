@@ -2,7 +2,7 @@
 //! and the plan registry a fork carries over.
 
 use std::collections::HashSet;
-use std::fs::{self, FileTimes};
+use std::fs::{self, FileTimes, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -200,7 +200,7 @@ fn copy2(source: &Path, destination: &Path) -> io::Result<()> {
   let metadata = fs::metadata(source)?;
   let times =
     FileTimes::new().set_accessed(metadata.accessed()?).set_modified(metadata.modified()?);
-  fs::OpenOptions::new().write(true).open(destination)?.set_times(times)
+  OpenOptions::new().write(true).open(destination)?.set_times(times)
 }
 
 #[cfg(test)]

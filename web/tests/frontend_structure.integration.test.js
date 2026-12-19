@@ -255,7 +255,10 @@ test('web/static has no package static directory', () => {
 test('the chat page stylesheet scopes every rule under body.chat-page', () => {
   const css = fs.readFileSync(path.join(WEB, 'static', 'css', 'chat-page.css'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '');
-  const preludes = css.split('}').map((rule) => rule.split('{')[0].trim()).filter(Boolean);
+  // Every selector list, including the rules nested in an at-rule such as the narrow-width @media block; the at-rule
+  // preludes themselves carry no selector.
+  const preludes = [...css.matchAll(/[^{}]+(?=\{)/g)].map((match) => match[0].trim())
+    .filter((prelude) => !prelude.startsWith('@'));
   assert.ok(preludes.length > 0, 'chat-page.css has rules');
   const unscoped = preludes
     .flatMap((prelude) => prelude.split(',').map((selector) => selector.trim()))

@@ -76,11 +76,15 @@ body.chat-page #chat-view-toggle [data-chat-view-option][aria-pressed="true"] {
   background: #334155; color: #93c5fd; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
-/* The quota summary is one line for up to two providers. Its segments do not wrap, and an account name ends in an
-   ellipsis when the window is narrower than the summary. Three or more segments (five children, a separator between
-   each pair) wrap onto a second line instead of running under the chip. */
+/* The quota summary is one line in a window wider than 768px. Its segments do not wrap there, and an account name ends
+   in an ellipsis when the window is narrower than the summary. At 768px and narrower the summary wraps (the media rule
+   below), so a segment that does not fit sits on a second line clear of the expand chip. Three or more segments (five
+   children, a separator between each pair) wrap onto a second line at every width. */
 body.chat-page #ext-usage-strip [data-field="summary"] { flex-wrap: nowrap; min-width: 0; white-space: nowrap; }
 body.chat-page #ext-usage-strip [data-field="summary"]:has(> :nth-child(5)) { flex-wrap: wrap; row-gap: 0.25rem; }
+@media (max-width: 768px) {
+  body.chat-page #ext-usage-strip [data-field="summary"] { flex-wrap: wrap; }
+}
 body.chat-page #ext-usage-strip [data-summary-account] { min-width: 0; white-space: nowrap; }
 body.chat-page #ext-usage-strip [data-summary-account] > span.text-slate-300 {
   overflow: hidden; text-overflow: ellipsis; min-width: 0;

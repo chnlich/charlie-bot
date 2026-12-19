@@ -7,7 +7,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use anyhow::Context;
 use charliebot_agents::cli_base::{CapturedEvents, finished, framed_prompt};
@@ -16,13 +15,14 @@ use charliebot_agents::foreground::devin_config::{
   devin_session_database, devin_session_database_in, session_devin_config_path,
   user_devin_config_path, write_devin_config,
 };
+use charliebot_agents::provider_refusal;
 use charliebot_core::str_methods;
 use charliebot_services::backend::{
   Env, FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
 };
 use regex::Regex;
 use serde_json::Value;
-use time::{Date, Month, OffsetDateTime, Time};
+use time::OffsetDateTime;
 
 use super::export;
 use super::options::login_env;
@@ -35,16 +35,6 @@ const EXPORT_FILE_NAME: &str = "devin_export.json";
 static RETRYABLE_ERROR_KEY: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r#""cognition\.ai/retryable"\s*:\s*true\b"#)
     .expect("the Devin retryable-key pattern is valid")
-});
-static RESET_SECONDS: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)\breset in\s+(\d+)\s+seconds\b")
-    .expect("the Devin reset-duration pattern is valid")
-});
-static RESET_DAILY: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(
-    r"(?i)\breset in\s+(\d+)\s+hours?\s+(\d+)\s+minutes?\s+\(at\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2})\s+UTC\)",
-  )
-  .expect("the Devin daily-reset pattern is valid")
 });
 
 /// The `devin --print` backend of one launch.
@@ -221,48 +211,8 @@ fn retry_after_error_at(error_text: &str, now: OffsetDateTime) -> Option<RetryAf
   if !RETRYABLE_ERROR_KEY.is_match(error_text) {
     return None;
   }
-  if let Some(captures) = RESET_DAILY.captures(error_text) {
-    let hours = captures.get(1)?.as_str().parse::<u64>().ok()?;
-    let minutes = captures.get(2)?.as_str().parse::<u64>().ok()?;
-    let seconds = hours.checked_mul(3600)?.checked_add(minutes.checked_mul(60)?)?;
-    let after = Duration::from_secs(seconds);
-    let expected = now.checked_add(time::Duration::try_from(after).ok()?)?;
-    let month = month(captures.get(3)?.as_str())?;
-    let day = captures.get(4)?.as_str().parse::<u8>().ok()?;
-    let hour = captures.get(5)?.as_str().parse::<u8>().ok()?;
-    let minute = captures.get(6)?.as_str().parse::<u8>().ok()?;
-    let resets_at = [now.year() - 1, now.year(), now.year() + 1]
-      .into_iter()
-      .filter_map(|year| {
-        let date = Date::from_calendar_date(year, month, day).ok()?;
-        let time = Time::from_hms(hour, minute, 0).ok()?;
-        Some(date.with_time(time).assume_utc())
-      })
-      .min_by_key(|candidate| (candidate.unix_timestamp() - expected.unix_timestamp()).abs())?;
-    return Some(RetryAfter { after, resets_at });
-  }
-  let seconds = RESET_SECONDS.captures(error_text)?.get(1)?.as_str().parse::<u64>().ok()?;
-  let after = Duration::from_secs(seconds);
-  let resets_at = now.checked_add(time::Duration::try_from(after).ok()?)?;
-  Some(RetryAfter { after, resets_at })
-}
-
-fn month(name: &str) -> Option<Month> {
-  match name.to_ascii_lowercase().as_str() {
-    "jan" => Some(Month::January),
-    "feb" => Some(Month::February),
-    "mar" => Some(Month::March),
-    "apr" => Some(Month::April),
-    "may" => Some(Month::May),
-    "jun" => Some(Month::June),
-    "jul" => Some(Month::July),
-    "aug" => Some(Month::August),
-    "sep" => Some(Month::September),
-    "oct" => Some(Month::October),
-    "nov" => Some(Month::November),
-    "dec" => Some(Month::December),
-    _ => None,
-  }
+  let reset = provider_refusal::stated_reset(error_text, now)?;
+  Some(RetryAfter { after: reset.after, resets_at: reset.resets_at })
 }
 
 #[cfg(test)]
@@ -270,6 +220,7 @@ mod tests {
   use std::os::unix::fs::symlink;
   use std::path::Path;
   use std::sync::{Arc, Mutex};
+  use std::time::Duration;
 
   use charliebot_agents::one_shot::frame_system_prompt;
   use charliebot_agents::runner::{AgentRunner, RunOutcome, RunRequest};

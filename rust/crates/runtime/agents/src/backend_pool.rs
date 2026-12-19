@@ -24,47 +24,14 @@ use time::{OffsetDateTime, UtcOffset};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
-use crate::policy_refusal;
+use crate::provider_refusal;
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
 use crate::slot_reservation::ReservationTable;
 use crate::slot_selector::{Choice, RotationPositions, SelectionContext, SlotSelector};
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_store::metadata::UtcDateTime;
 
-/// Error substrings that mark a backend as out of quota. The aigw gateway's `402 Insufficient Balance` text is one.
-pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
-  "quota exhausted",
-  "quota exceeded",
-  "insufficient quota",
-  "over quota",
-  "rate limit exceeded",
-  "rate limit reached",
-  "rate limit rejected",
-  "rate-limit exceeded",
-  "rate-limit reached",
-  "rate-limit rejected",
-  "rate_limited",
-  "rate_limit_error",
-  "rate limited",
-  "too many requests",
-  "resource_exhausted",
-  "429",
-  "out of token",
-  "out-of-token",
-  "insufficient tokens",
-  "insufficient balance",
-  "tokens exhausted",
-  "quota",
-  "rate limit",
-  "usage limit",
-  "budget has been exceeded",
-];
-
-/// Error substrings that mark a member refusing access: Claude Code's authentication-failure marker and the
-/// gateway's model-access refusal.
-pub const ACCESS_REFUSED_PATTERNS: &[&str] =
-  &["failed to authenticate", "not allowed to access model"];
-
+pub use crate::provider_refusal::{ACCESS_REFUSED_PATTERNS, QUOTA_ERROR_PATTERNS};
 pub use charliebot_services::backend::MemberFailure;
 
 /// The session metadata slot that records the route a delegation keeps.
@@ -400,64 +367,25 @@ pub fn one_shot_members<'a>(
   })
 }
 
-/// Return whether an error string contains a known quota error substring. A bare status code matches only as a whole
-/// token: a request id carries the same digits, and a request error that names one must fail fast.
+/// Return whether an error string contains a known quota error substring. The shared classifier owns the patterns.
 pub fn is_quota_error(text: &str) -> bool {
-  let lowered = text.to_lowercase();
-  QUOTA_ERROR_PATTERNS.iter().any(|pattern| {
-    if pattern.bytes().all(|byte| byte.is_ascii_digit()) {
-      contains_token(&lowered, pattern)
-    } else {
-      lowered.contains(pattern)
-    }
-  })
+  provider_refusal::is_quota_error(text)
 }
 
-/// Whether `token` occurs in `text` with no letter, digit or underscore on either side.
-fn contains_token(text: &str, token: &str) -> bool {
-  let is_word = |character: char| character.is_alphanumeric() || character == '_';
-  text.match_indices(token).any(|(start, _)| {
-    !text[..start].chars().next_back().is_some_and(is_word)
-      && !text[start + token.len()..].chars().next().is_some_and(is_word)
-  })
-}
-
-/// Return whether an error text marks a spent quota rather than a temporary failure. This is the one verdict that
-/// manager turns and worker runs share: a quota substring matches and no temporary-failure substring does.
+/// Return whether an error text marks a spent quota rather than a temporary failure.
 pub fn is_spent_quota_error(text: &str) -> bool {
-  is_quota_error(text) && !is_temporary_unavailable_error(text)
+  provider_refusal::is_spent_quota_error(text)
 }
 
-/// Sort one member failure from a launch verdict and its text. A stated quota verdict decides first. A spent
-/// quota text comes next. A model route's policy refusal follows, so its authentication-shaped line does not sort as a
-/// login failure. A refusal of authentication or model access comes after it. Anything else is other. Every record
-/// site uses this one sort. A text that matches both a quota error and an access refusal is a quota failure, because
-/// the quota check runs first.
+/// Sort one member failure from a launch verdict and its text. The shared classifier owns the sort; this entry point
+/// reads no reset time.
 pub fn classify_member_failure(text: &str, quota_exhausted: Option<bool>) -> MemberFailure {
-  if quota_exhausted == Some(true) || is_spent_quota_error(text) {
-    MemberFailure::Quota
-  } else if policy_refusal::is_policy_refusal_error(text) {
-    MemberFailure::PolicyRefused
-  } else if is_access_refused_error(text) {
-    MemberFailure::AccessRefused
-  } else {
-    MemberFailure::Other
-  }
+  provider_refusal::classify_failure(text, quota_exhausted)
 }
 
-/// Return whether an error text marks an authentication or model-access refusal. A `401` or `403` counts only as the
-/// status an `API Error` line states, so `400 Bad Request` and a request id that carries the same digits never match.
+/// Return whether an error text marks an authentication or model-access refusal, or a pool's exclusion of the member.
 pub fn is_access_refused_error(text: &str) -> bool {
-  let lowered = text.to_lowercase();
-  ACCESS_REFUSED_PATTERNS.iter().any(|pattern| lowered.contains(pattern))
-    || lowered.lines().any(|line| matches!(api_error_status(line), Some("401" | "403")))
-}
-
-/// The status code that the first `API Error` on a line states: the first alphanumeric run after the marker.
-fn api_error_status(line: &str) -> Option<&str> {
-  let after = line.split_once("api error")?.1;
-  let status = after.trim_start_matches(|character: char| !character.is_alphanumeric());
-  status.split(|character: char| !character.is_alphanumeric()).next()
+  provider_refusal::is_access_refused_error(text)
 }
 
 /// Return whether a Claude Code `result` event reports a temporary backend failure. A present status decides alone:

@@ -21,6 +21,7 @@ pub mod one_shot_dir;
 pub mod policy_refusal;
 pub mod pool_display;
 pub mod pool_recovery;
+pub mod provider_refusal;
 pub mod quota_ledger;
 pub mod runner;
 pub mod runs;

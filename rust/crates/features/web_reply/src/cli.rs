@@ -45,6 +45,7 @@ use crate::reply_verb::{self, HttpCalls, Outcome};
 use crate::route_paths::{COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH};
 use crate::status_holds;
 use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
+use crate::status_set_readback::verify_status_readback;
 use crate::taste_delivery;
 
 #[derive(Parser)]
@@ -225,6 +226,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   gate_taste_delivery(lazy_host, &session_id, &submitted_pages, &current)?;
   if unread.is_empty() && now_to_check.is_none() && settle.is_empty() && remaining.is_none() {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
+    verify_status_readback(&session_id, &result)?;
     print!("{}", json_out::render(&result, None));
     return Ok(());
   }
@@ -402,6 +404,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let claims_have_source = now_claim::check_claims(&session_id, &now_check.reading.claims)?;
   if status_holds::stores(&holds, claims_have_source) {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
+    verify_status_readback(&session_id, &result)?;
     print!("{}", json_out::render(&result, None));
     return Ok(());
   }

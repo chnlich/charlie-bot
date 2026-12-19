@@ -122,6 +122,8 @@ fn test_the_cli_status_set_posts_the_file_and_prints_the_stored_status_as_one_js
   let stub = start_stub(&[
     json!({"status": 200, "body": {"unread": []}}),
     json!({"status": 200, "body": {"goal": "g", "now": "n", "waiting": [], "updated_at": "2026-10-16T21:00:00+00:00"}}),
+    // The post-write read-back the set verifies against the written table.
+    json!({"status": 200, "body": {"web_status": {"goal": "g", "now": "n", "waiting": [], "updated_at": "2026-10-16T21:00:00+00:00"}}}),
   ]);
   sandbox.configure(stub.port, "");
   let status = write_session_file(&sandbox, "status.json", r#"{"goal": "g"}"#);
@@ -140,7 +142,10 @@ fn test_the_cli_status_set_posts_the_file_and_prints_the_stored_status_as_one_js
   assert_eq!(finished.stdout.lines().count(), 1, "{}", finished.stdout);
   let stored: Value = serde_json::from_str(finished.stdout.trim()).expect("the stored status is JSON");
   assert_eq!(stored["goal"], "g");
-  assert_eq!(stub.routes(), ["POST /api/internal/web/status/unread", "POST /api/internal/web/status"]);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/web/status/unread", "POST /api/internal/web/status", "GET /api/internal/web/status"]
+  );
   let sent = stub.sent();
   assert_eq!(sent[1].body["session_id"], "abc");
   assert_eq!(sent[1].body["text"], r#"{"goal": "g"}"#);

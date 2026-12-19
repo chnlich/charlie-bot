@@ -51,6 +51,7 @@ pub mod status_age;
 mod status_holds;
 mod status_patch;
 mod status_record;
+mod status_set_readback;
 mod taste_delivery;
 #[cfg(test)]
 mod third_submission_large_log;

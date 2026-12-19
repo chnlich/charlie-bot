@@ -7110,3 +7110,41 @@ async fn a_review_run_stopped_from_outside_continues_once() -> anyhow::Result<()
   );
   Ok(())
 }
+
+/// A verify run that exits 0 with a raw provider refusal and no `RESULT:` trailer is an empty verdict: its member
+/// records a failure and cools until the reset the refusal states, and the verify run's delivery carries no verdict.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_exit_zero_verify_run_with_a_refusal_and_no_result_trailer_cools_its_member() -> anyhow::Result<()> {
+  let refusal = "Reached free model rate limit. Resets in 2h";
+  let scripts = Scripts::new(vec![result_script(refusal), result_script("report noted")]);
+  let stack = scripted_stack(&scripts).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let verify_task = TaskSpec {
+    goal: "confirm the change".to_string(),
+    repo_path: None,
+    base_branch: None,
+    task_type: Some(TaskType::Verify),
+    keep_worktree: false,
+    cold_read: None,
+    approver: TaskApprover::User,
+    improve_host: None,
+    force_push_branch: None,
+  };
+  let verify = stack.node("v", Some(&manager.id), TaskProfile::Worker, Some(verify_task)).await?;
+  stack.dispatch.admit_input(&verify.id, event_types::USER, "verify the result", "user", json!({})).await?;
+  let run = launched_run_id(&stack.dispatch.dispatch_pending(&verify.id).await?)?;
+  process_guard.track_run(&verify.id, &run).await?;
+  assert_eq!(stack.wait_terminal(&verify.id, &run).await?, RunOutcomeKind::Success, "the run exits 0");
+  settle_node(&stack, &verify.id).await?;
+  process_guard.track_all()?;
+
+  let record = stack.store().read_run_sync(&verify.id, &run)?.expect("the verify run is recorded");
+  let backend = record.backend.clone().expect("the verify run names its backend");
+  let out_until = recorded_until(&stack.pool, &backend)?.expect("the refused member is recorded out");
+  let remaining = out_until - OffsetDateTime::now_utc();
+  assert!(remaining > TimeDuration::hours(1), "the member cools until the stated reset, got {remaining}");
+  assert!(cooled_until(&stack.pool, &backend)?.is_some(), "the member is out of the pool now");
+  Ok(())
+}

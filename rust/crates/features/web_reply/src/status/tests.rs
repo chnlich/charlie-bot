@@ -200,6 +200,49 @@ async fn a_status_set_of_now_alone_keeps_the_other_items_and_records_one_event()
 }
 
 #[tokio::test]
+async fn concurrent_sets_merge_under_the_control_lock() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+
+  // Three sets touch disjoint items at once; each merges onto the status the previous write left, so no item's
+  // write drops another's.
+  let waiting_set_text = json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string();
+  let (goal_set, now_set, waiting_set) = tokio::join!(
+    set_status(&home.features, &sid, r#"{"goal": "Ship the panel"}"#),
+    set_status(&home.features, &sid, VALID_SET),
+    set_status(&home.features, &sid, &waiting_set_text),
+  );
+  goal_set.expect("the goal set stores");
+  now_set.expect("the now set stores");
+  waiting_set.expect("the waiting set stores");
+
+  let stored = stored(&home, &sid).await;
+  assert_eq!(stored[GOAL_FIELD], json!("Ship the panel"), "the goal of one set is not dropped");
+  assert_eq!(stored[NOW_FIELD], json!("Running"), "the now of one set is not dropped");
+  assert_eq!(stored[WAITING_FIELD].as_array().expect("a waiting list").len(), 1, "the waiting item is not dropped");
+}
+
+#[tokio::test]
+async fn a_divergent_or_missing_stored_readback_fails_the_set_check() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let response = set_status(&home.features, &sid, VALID_SET).await.expect("the set stores");
+  let payload = without_echoes(&response);
+  let meta = home.meta(&sid).await;
+  require_stored_readback(&meta, &payload, &sid).expect("the stored table matches the write");
+
+  let mut diverged = meta.clone();
+  diverged.extra.insert(STATUS_FIELD.to_string(), json!({"now": "Other"}));
+  let error = require_stored_readback(&diverged, &payload, &sid).expect_err("a divergent read-back fails");
+  assert!(matches!(error, WebReplyError::Failed(_)), "{error:?}");
+
+  let mut missing = meta.clone();
+  missing.extra.insert(STATUS_FIELD.to_string(), json!(null));
+  assert!(require_stored_readback(&missing, &payload, &sid).is_err(), "a missing status fails");
+}
+
+#[tokio::test]
 async fn a_null_goal_is_refused_and_the_stored_goal_stays() {
   let home = Home::new();
   let sid = home.manager("session", None).await;

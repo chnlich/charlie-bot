@@ -20,8 +20,9 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use serde_yaml::Mapping;
 
-use super::cold_read_probe_failure::{is_standalone_quota_error, parse_reset_duration, resets_at};
+use super::cold_read_probe_failure::is_standalone_quota_error;
 use super::*;
+use charliebot_agents::provider_refusal::{reset_duration as parse_reset_duration, resets_at};
 use charliebot_agents::slot_selector::SelectionContext;
 
 /// A backend whose one-shot answers with `message` as an error; nothing starts a process.

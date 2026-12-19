@@ -268,6 +268,53 @@ fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
 
 #[test]
 #[ignore = "integration"]
+fn test_delegation_passes_on_a_devin_print_export_event_log() {
+  // The 12-19 incident's log shape: a devin run's flat tool rows carry the exec call's workdir, which the check
+  // reads as the first command's cwd.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("first_command_shape", json!("devin-export")),
+  ]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: passed: run task-run ended success; worktree "),
+    "{}",
+    run.describe()
+  );
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_passes_on_a_devin_acp_event_log() {
+  // The ACP rows carry no workdir, so the check falls back to the run's worktree for the first command's cwd.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("first_command_shape", json!("devin-acp")),
+  ]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: passed: run task-run ended success; worktree "),
+    "{}",
+    run.describe()
+  );
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_delegation_keeps_the_worktree_and_branch_when_a_failover_run_starts_before_the_removal() {
   // The 11-23 case: the task's run failed, the check's clear pass found no live run, and then the server started a
   // failover run for the same task in the task's worktree. The removal reads the session's runs again, finds that run
@@ -547,8 +594,8 @@ fn test_delegation_fails_when_the_run_succeeds_without_a_tool_call() {
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
     run.stdout.contains(
-      "delegation: step run failed: run task-run ended success; backend fake-backend's event log holds no init cwd or no \
-       tool result"
+      "delegation: step run failed: run task-run ended success; backend fake-backend's event log holds no first-command \
+       cwd or no tool result"
     ),
     "{}",
     run.describe()
@@ -784,7 +831,7 @@ fn test_switch_switches_back_when_the_run_makes_no_tool_call_and_names_its_backe
   assert!(
     world.report(&run).contains(&format!(
       "delegation: step run failed: run task-run did not end within {EXPIRING_WAIT_S}s; backend fake-backend's event \
-       log holds no init cwd or no tool result"
+       log holds no first-command cwd or no tool result"
     )),
     "{}",
     world.report(&run)

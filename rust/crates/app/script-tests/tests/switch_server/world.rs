@@ -2080,6 +2080,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "worktree": "created",
     "task_error": "",
     "first_command": "ok",
+    "first_command_shape": "claude",
     "adds_config_key": "",
     "reaches_ready": true,
     "refuses_config_key": "",

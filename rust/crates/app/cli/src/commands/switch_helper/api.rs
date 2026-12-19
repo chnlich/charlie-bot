@@ -16,7 +16,9 @@ use charliebot_core::logline;
 use charliebot_core::paging;
 use charliebot_core::text_repr;
 use charliebot_store::layout;
-use charliebot_store::metadata::{BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD, TaskType};
+use charliebot_store::metadata::{
+  BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, OBSERVATION_WORKTREE_PATH, REPO_PATH_FIELD, TASK_TYPE_FIELD, TaskType,
+};
 use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_event_scan::parse_event_line;
 use charliebot_store::run_logs;
@@ -219,9 +221,10 @@ fn last_error_message(events: &[Value]) -> Option<String> {
 }
 
 /// `run-first-command HOME SESSION RUN`: the run's first command as three fields joined by the unit separator (0x1f).
-/// The fields are the cwd of the log's first init event, the kind of its first tool result (see `first_command`), and
-/// the run's backend from its metadata. The log is read under the skip contract, so a line the backend is still
-/// writing does not fail the read. A log not written yet leaves the first two fields empty.
+/// The fields are the cwd of the log's first init event — or, for a log that records no init cwd, the working
+/// directory its flat tool call names or the run's worktree — the kind of its first tool result (see
+/// `first_command`), and the run's backend from its metadata. The log is read under the skip contract, so a line the
+/// backend is still writing does not fail the read. A log not written yet leaves the first two fields empty.
 pub fn run_first_command(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let dir = run_dir(&home, &session_id, &run_id);
@@ -238,25 +241,42 @@ pub fn run_first_command(args: &[OsString]) -> Result<(), CliExit> {
     .get("backend")
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::error(format!("{} has no backend", metadata_path.display())))?;
-  let (cwd, kind) = first_command(&events);
+  let fallback_cwd = metadata.get(OBSERVATION_WORKTREE_PATH).and_then(Value::as_str);
+  let (cwd, kind) = first_command(&events, fallback_cwd);
   println!("{cwd}\u{1f}{kind}\u{1f}{backend}");
   Ok(())
 }
 
 /// The cwd of the log's first init event, and the kind of its first tool result. The kinds are `command-ok` for a
-/// Bash command that did not error and printed output, `command-no-output` for a Bash command that did not error and
-/// printed nothing, `command-failed` for a Bash command that errored, and `not-command` for any other tool. A tool
-/// result is either a user message's `tool_result` block or a top-level `tool_result` event. The block
-/// names its tool by the `tool_use_id` of an earlier assistant `tool_use` block, and the event names its tool in
-/// `tool_name`. Each part is empty while the log holds no such event.
-fn first_command(events: &[Value]) -> (String, String) {
+/// shell command (`Bash` or Devin's `exec`) that did not error and printed output, `command-no-output` for a shell
+/// command that did not error and printed nothing, `command-failed` for a shell command that errored, and
+/// `not-command` for any other tool. A tool result is either a user message's `tool_result` block or a top-level
+/// `tool_result` event. The block names its tool by the `tool_use_id` of an earlier assistant `tool_use` block, and
+/// the event names its tool in `tool_name`. A log with no init event — the flat `tool_use`/`tool_result` rows a
+/// streaming backend writes — takes its cwd from a flat tool call's `input.workdir`, or, when its flat shell call
+/// records no working directory, from `fallback_cwd`, the run's worktree. Each part is empty while the log holds no
+/// such event.
+fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, String) {
   let mut cwd: Option<String> = None;
+  let mut flat_shell_call = false;
   let mut kind: Option<&'static str> = None;
   let mut tool_names: BTreeMap<String, String> = BTreeMap::new();
   for event in events {
     match event.get("type").and_then(Value::as_str) {
       Some(event_types::SYSTEM) if cwd.is_none() && event.get("subtype").and_then(Value::as_str) == Some("init") => {
         cwd = Some(event.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string());
+      }
+      Some(event_types::TOOL_USE) => {
+        // A flat tool_use row: the print/export and ACP dialects of Devin, and the other streaming backends, write
+        // the call at the top level with its input beside its name. A `workdir` input is the call's working
+        // directory; a shell call without one leaves the cwd to the run's worktree fallback below.
+        let name = event.get("name").and_then(Value::as_str).unwrap_or_default();
+        flat_shell_call |= matches!(name, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
+        if cwd.is_none()
+          && let Some(workdir) = event.pointer("/input/workdir").and_then(Value::as_str).filter(|dir| !dir.is_empty())
+        {
+          cwd = Some(workdir.to_string());
+        }
       }
       Some(event_types::ASSISTANT) => {
         for block in content_blocks(event) {
@@ -285,16 +305,22 @@ fn first_command(events: &[Value]) -> (String, String) {
       _ => {}
     }
   }
+  // The worktree fallback answers only a flat shell call that recorded no working directory of its own: an init
+  // cwd or a `workdir` input already set `cwd`, and a log with no flat shell call keeps its empty cwd.
+  if cwd.is_none() && flat_shell_call {
+    cwd = fallback_cwd.map(str::to_string);
+  }
   (cwd.unwrap_or_default(), kind.unwrap_or_default().to_string())
 }
 
 /// The kind of the first tool result it is given. Later results change nothing.
 fn record_first_result(kind: &mut Option<&'static str>, tool: &str, is_error: bool, has_output: bool) {
   if kind.is_none() {
-    *kind = Some(match (tool, is_error, has_output) {
-      (event_types::SHELL_TOOL, false, true) => "command-ok",
-      (event_types::SHELL_TOOL, false, false) => "command-no-output",
-      (event_types::SHELL_TOOL, true, _) => "command-failed",
+    let shell = matches!(tool, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
+    *kind = Some(match (shell, is_error, has_output) {
+      (true, false, true) => "command-ok",
+      (true, false, false) => "command-no-output",
+      (true, true, _) => "command-failed",
       _ => "not-command",
     });
   }
@@ -423,7 +449,39 @@ mod tests {
       r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"abc1234","is_error":false}]}}"#,
       r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Rep"#,
     ]);
-    assert_eq!(first_command(&events), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    assert_eq!(first_command(&events, None), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    // The worktree fallback never reaches a claude log: it holds no flat shell call.
+    assert_eq!(first_command(&events, Some("/wt/fallback")), ("/wt/task-1".to_string(), "command-ok".to_string()));
+  }
+
+  #[test]
+  fn the_first_command_reads_a_devin_print_export_log() {
+    // Lines of a devin print/export run as its event log holds them: a session attach, then flat tool rows whose
+    // exec input names the command's workdir.
+    let events = events_of(&[
+      r#"{"type":"session_attached","session_id":"veil-eggnog"}"#,
+      r#"{"type":"tool_use","name":"exec","input":{"command":"git rev-parse --short HEAD","workdir":"/wt/task-1"}}"#,
+      r#"{"type":"tool_result","tool_name":"exec","content":"Output from command in shell 81ca6f:\nb9a8346660\n\n\nExit code: 0"}"#,
+      r#"{"type":"assistant","message":{"content":[{"type":"text","text":"`b9a8346660`"}]}}"#,
+      r#"{"type":"result","result":"`b9a8346660`"}"#,
+    ]);
+    assert_eq!(first_command(&events, None), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    // A workdir input is stronger evidence than the run's worktree fallback.
+    assert_eq!(first_command(&events, Some("/wt/fallback")), ("/wt/task-1".to_string(), "command-ok".to_string()));
+  }
+
+  #[test]
+  fn the_first_command_reads_a_devin_acp_log_with_the_worktree_fallback() {
+    // Lines of a devin ACP run: the flat tool_use input carries only the command and its timeout, so the cwd falls
+    // back to the run's worktree.
+    let events = events_of(&[
+      r#"{"type":"session_attached","session_id":"devin-acp-1"}"#,
+      r#"{"type":"tool_use","id":"call-1","name":"exec","input":{"command":"git rev-parse --short HEAD","timeout":1000}}"#,
+      r#"{"type":"tool_result","tool_use_id":"call-1","tool_name":"exec","content":"b9a8346660","is_error":false}"#,
+    ]);
+    assert_eq!(first_command(&events, Some("/wt/task-1")), ("/wt/task-1".to_string(), "command-ok".to_string()));
+    // With no fallback the log still reports its kind, and an empty cwd.
+    assert_eq!(first_command(&events, None), (String::new(), "command-ok".to_string()));
   }
 
   #[test]
@@ -435,7 +493,7 @@ mod tests {
     let failed_bash = r#"{"type":"tool_result","tool_name":"Bash","content":"fatal","is_error":true}"#;
     let bash_ok = r#"{"type":"tool_result","tool_name":"Bash","content":"abc"}"#;
 
-    let kind = |lines: &[&str]| first_command(&events_of(lines)).1;
+    let kind = |lines: &[&str]| first_command(&events_of(lines), None).1;
     assert_eq!(kind(&[init, read, read_result]), "not-command");
     assert_eq!(kind(&[init, failed_bash, bash_ok]), "command-failed");
     // A top-level result carries no is_error when the backend does not report one, which reads as no error.
@@ -450,7 +508,29 @@ mod tests {
     assert_eq!(kind(&[init, no_content]), "command-no-output");
     // A content list passes on its text block.
     assert_eq!(kind(&[init, text_block]), "command-ok");
-    assert_eq!(first_command(&events_of(&[])), (String::new(), String::new()));
-    assert_eq!(first_command(&events_of(&[init])), ("/wt".to_string(), String::new()));
+    assert_eq!(first_command(&events_of(&[]), None), (String::new(), String::new()));
+    assert_eq!(first_command(&events_of(&[init]), None), ("/wt".to_string(), String::new()));
+    // Devin's exec result classifies like Bash's: empty output is no output, a truthy is_error is a failure, and
+    // another tool is not a command.
+    let exec = r#"{"type":"tool_use","name":"exec","input":{"command":"ls"}}"#;
+    let exec_blank = r#"{"type":"tool_result","tool_name":"exec","content":""}"#;
+    let exec_failed = r#"{"type":"tool_result","tool_name":"exec","content":"boom","is_error":true}"#;
+    let exec_ok = r#"{"type":"tool_result","tool_name":"exec","content":"abc"}"#;
+    let write = r#"{"type":"tool_use","name":"write","input":{"path":"f"}}"#;
+    let write_result = r#"{"type":"tool_result","tool_name":"write","content":"wrote f"}"#;
+    assert_eq!(kind(&[exec, exec_blank]), "command-no-output");
+    assert_eq!(kind(&[exec, exec_failed]), "command-failed");
+    assert_eq!(kind(&[exec, exec_ok]), "command-ok");
+    assert_eq!(kind(&[write, write_result]), "not-command");
+    // A non-shell flat call alone earns no worktree fallback.
+    assert_eq!(
+      first_command(&events_of(&[write, write_result]), Some("/wt/fallback")),
+      (String::new(), "not-command".to_string())
+    );
+    // An init cwd is stronger than the fallback even beside a flat shell call.
+    assert_eq!(
+      first_command(&events_of(&[init, exec, exec_ok]), Some("/wt/fallback")),
+      ("/wt".to_string(), "command-ok".to_string())
+    );
   }
 }

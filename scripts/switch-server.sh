@@ -126,12 +126,12 @@
 # does not exercise. The check opens a session of its own, then delegates one script-run task on the runtime clone, with
 # base branch main and the probe backend. It waits up to CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for its run to end. The
 # run's event log gives the first tool result, and the check passes only when the run ends success with an assistant
-# message, that first command was a Bash command that did not error, printed output and ran in a worktree of the runtime
-# clone, and the worktree the record names exists. A run that ends failed fails the check. When the wait ends first, the
-# check fails: a backend whose event log holds no init cwd or no tool result is named with its backend. Pass or fail,
-# its cleanup runs after the verdict: it stops any run that is still open, removes the worktree and its branch unless
-# a live run still uses the worktree, and archives its session. A step that fails is retried, then left over as the
-# probe's is.
+# message, that first command was a shell command that did not error, printed output and ran in a worktree of the
+# runtime clone, and the worktree the record names exists. A run that ends failed fails the check. When the wait ends
+# first, the check fails: a backend whose event log holds no first-command cwd or no tool result is named with its
+# backend. Pass or fail, its cleanup runs after the verdict: it stops any run that is still open, removes the worktree
+# and its branch unless a live run still uses the worktree, and archives its session. A step that fails is retried, then
+# left over as the probe's is.
 #
 # Environment: CHARLIEBOT_REPO_ROOT is the runtime clone this switch moves; unset means the script's parent
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
@@ -997,9 +997,9 @@ model_side_error() {
   return 1
 }
 
-# delegation_read_first_command: reads the check's run first command from its event log into FIRST_CWD (the init cwd),
-# FIRST_RESULT (command-ok, command-no-output, command-failed, not-command, or empty while the log holds no tool result)
-# and RUN_BACKEND. A log or record that cannot be read fails the check.
+# delegation_read_first_command: reads the check's run first command from its event log into FIRST_CWD (the first
+# command's cwd), FIRST_RESULT (command-ok, command-no-output, command-failed, not-command, or empty while the log
+# holds no tool result) and RUN_BACKEND. A log or record that cannot be read fails the check.
 delegation_read_first_command() {
   local fields
   fields="$(helper run-first-command "$HOME_DIR" "$DELEG_CHILD" "$DELEG_RUN")" || {
@@ -1009,7 +1009,7 @@ delegation_read_first_command() {
   IFS=$'\x1f' read -r FIRST_CWD FIRST_RESULT RUN_BACKEND <<<"$fields"
 }
 
-# delegation_first_command_passed: the first tool result is a Bash command that did not error and printed output, and
+# delegation_first_command_passed: the first tool result is a shell command that did not error and printed output, and
 # it ran in a worktree of the runtime clone. The clone's own directory is not a worktree the server made, so it does
 # not pass. The grep reads the whole listing and does not quit at its first match: under pipefail (line 141), a grep
 # that quits early kills git with SIGPIPE on a listing longer than a pipe buffer (71 KB for 450 worktrees), and the
@@ -1020,12 +1020,12 @@ delegation_first_command_passed() {
 }
 
 # delegation_no_pass WHEN: the first command did not pass, and the run is at WHEN (the wait ended, or the run ended). A
-# log that holds no init cwd or no tool result is named with its backend, since the check can read no first command from
-# it. Otherwise the log names the first tool result and its cwd.
+# log that holds no first-command cwd or no tool result is named with its backend, since the check can read no first
+# command from it. Otherwise the log names the first tool result and its cwd.
 delegation_no_pass() {
   if [ -z "$FIRST_CWD" ] || [ -z "$FIRST_RESULT" ]; then
-    delegation_fail run "run $CHECK_RUN $1; backend $RUN_BACKEND's event log holds no init cwd or no tool result, "\
-"so no first command was read"
+    delegation_fail run "run $CHECK_RUN $1; backend $RUN_BACKEND's event log holds no first-command cwd or no tool "\
+"result, so no first command was read"
   else
     delegation_fail run "run $CHECK_RUN $1; its first tool result was $FIRST_RESULT in $FIRST_CWD"
   fi

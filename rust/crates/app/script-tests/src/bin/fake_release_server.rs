@@ -24,7 +24,7 @@ use charliebot_agents::call_resolve::RESOLVE_PATH;
 use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
-use charliebot_core::event_types::{self, READ_TOOL, SHELL_TOOL};
+use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
@@ -103,9 +103,14 @@ struct Behavior {
   worktree: String,
   task_error: String,
   /// The first tool result written to the delegated run's event log.
-  /// Its value is `none`, `ok` (a Bash command that did not error and printed output), `ok-no-output` (a Bash command
-  /// that did not error and printed nothing), `failed` (a Bash command that errored) or `not-command` (another tool).
+  /// Its value is `none`, `ok` (a shell command that did not error and printed output), `ok-no-output` (a shell
+  /// command that did not error and printed nothing), `failed` (a shell command that errored) or `not-command`
+  /// (another tool).
   first_command: String,
+  /// The event-log dialect the delegated run's rows are written in: `claude` (Claude Code's init event and
+  /// assistant/user blocks), `devin-export` (Devin's print/export flat rows, whose exec input names `workdir`) or
+  /// `devin-acp` (the ACP flat rows, whose input names no workdir).
+  first_command_shape: String,
   /// A top-level key appended to config.yaml when the server starts, as an edit another session makes during a switch.
   /// Empty appends nothing.
   adds_config_key: String,
@@ -800,16 +805,20 @@ impl Server {
       task[OBSERVATION_BRANCH_NAME] = json!("charliebot/task-switch-check");
       task[OBSERVATION_WORKTREE_PATH] = json!(fs::canonicalize(&worktree)?.display().to_string());
     }
-    // The run's record names a backend. Its ended_at is set, so the switch's scan does not take the stand-in's run for
-    // a live one after the check.
+    // The run's record names a backend and its worktree. Its ended_at is set, so the switch's scan does not take
+    // the stand-in's run for a live one after the check.
     let cwd = task[OBSERVATION_WORKTREE_PATH].as_str().unwrap_or(repo).to_string();
     let run_dir = layout::runs_dir(&sessions_dir_in(&self.home).join(CHILD_SESSION)).join(TASK_RUN);
     fs::create_dir_all(&run_dir)?;
-    let metadata =
-      json!({"id": TASK_RUN, "backend": "fake-backend", (ENDED_AT_FIELD): "2026-11-03T00:00:00Z"});
+    let metadata = json!({
+      "id": TASK_RUN,
+      "backend": "fake-backend",
+      (ENDED_AT_FIELD): "2026-11-03T00:00:00Z",
+      (OBSERVATION_WORKTREE_PATH): task[OBSERVATION_WORKTREE_PATH],
+    });
     fs::write(layout::metadata_path(&run_dir), metadata.to_string())?;
-    let mut events = event_line(&json!({"type": "system", "subtype": "init", "cwd": cwd}));
-    events.extend(first_command_lines(&self.behavior.first_command)?);
+    let mut events =
+      task_event_lines(&self.behavior.first_command, &self.behavior.first_command_shape, &cwd)?;
     if !self.behavior.task_error.is_empty() {
       events.extend(event_line(&json!({"type": "error", "message": self.behavior.task_error})));
     }
@@ -843,30 +852,76 @@ fn append_config_key(home: &Path, key: &str) -> io::Result<()> {
   writeln!(config, "{key}:\n  enabled: true")
 }
 
-/// The event lines of the stand-in's first tool result, in the shape a claude-code run writes them: the assistant's
-/// tool call, then the user's tool result that names it. `none` writes no result.
-fn first_command_lines(kind: &str) -> io::Result<Vec<u8>> {
+/// The event lines of the stand-in's delegated run, in the dialect `shape` writes them. `claude` opens with the
+/// init event and wraps the call and its result in assistant and user messages. `devin-export` and `devin-acp` open
+/// with the session attach and write Devin's flat tool rows: the print/export rows carry the call's `workdir`, the
+/// ACP rows an id and no workdir. `cwd` is the run's working directory, which the export rows name as `workdir`.
+/// `none` writes the dialect's opening row alone.
+fn task_event_lines(kind: &str, shape: &str, cwd: &str) -> io::Result<Vec<u8>> {
+  let (shell, other) = match shape {
+    "claude" => (event_types::SHELL_TOOL, event_types::READ_TOOL),
+    "devin-export" | "devin-acp" => (event_types::DEVIN_SHELL_TOOL, "read_file"),
+    other => return Err(io::Error::other(format!("no first command shape {other:?}"))),
+  };
+  if kind == "failed" && shape == "devin-export" {
+    // The print/export tool_result carries no is_error, so the dialect cannot write a failed command.
+    return Err(io::Error::other("the devin-export shape writes no failed first command"));
+  }
+  let mut lines = Vec::new();
+  match shape {
+    "claude" => lines.extend(event_line(&json!({"type": "system", "subtype": "init", "cwd": cwd}))),
+    _ => lines.extend(event_line(&json!({
+      "type": event_types::SESSION_ATTACHED,
+      "session_id": "fake-devin-session",
+    }))),
+  }
   let (tool, is_error, output) = match kind {
-    "none" => return Ok(Vec::new()),
-    "ok" => (SHELL_TOOL, false, "abc1234"),
-    "ok-no-output" => (SHELL_TOOL, false, ""),
-    "failed" => (SHELL_TOOL, true, "abc1234"),
-    "not-command" => (READ_TOOL, false, "abc1234"),
+    "none" => return Ok(lines),
+    "ok" => (shell, false, "abc1234"),
+    "ok-no-output" => (shell, false, ""),
+    "failed" => (shell, true, "abc1234"),
+    "not-command" => (other, false, "abc1234"),
     other => return Err(io::Error::other(format!("no first command kind {other:?}"))),
   };
-  let call = json!({"type": "assistant", "message": {"content": [
-    {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}},
-  ]}});
-  let result = json!({"type": "user", "message": {"content": [
-    {
-      "type": "tool_result",
-      (event_types::TOOL_USE_ID): "toolu_1",
-      "content": output,
-      (event_types::IS_ERROR): is_error,
-    },
-  ]}});
-  let mut lines = event_line(&call);
-  lines.extend(event_line(&result));
+  match shape {
+    "claude" => {
+      let call = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}},
+      ]}});
+      let result = json!({"type": "user", "message": {"content": [
+        {
+          "type": "tool_result",
+          (event_types::TOOL_USE_ID): "toolu_1",
+          "content": output,
+          (event_types::IS_ERROR): is_error,
+        },
+      ]}});
+      lines.extend(event_line(&call));
+      lines.extend(event_line(&result));
+    }
+    "devin-export" => {
+      let call =
+        json!({"type": "tool_use", "name": tool, "input": {"command": "stand-in", "workdir": cwd}});
+      let result =
+        json!({"type": "tool_result", (event_types::TOOL_NAME): tool, "content": output});
+      lines.extend(event_line(&call));
+      lines.extend(event_line(&result));
+    }
+    "devin-acp" => {
+      let call =
+        json!({"type": "tool_use", "id": "call-1", "name": tool, "input": {"command": "stand-in"}});
+      let result = json!({
+        "type": "tool_result",
+        (event_types::TOOL_USE_ID): "call-1",
+        (event_types::TOOL_NAME): tool,
+        "content": output,
+        (event_types::IS_ERROR): is_error,
+      });
+      lines.extend(event_line(&call));
+      lines.extend(event_line(&result));
+    }
+    _ => unreachable!("the shape was checked above"),
+  }
   Ok(lines)
 }
 

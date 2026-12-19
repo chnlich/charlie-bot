@@ -3,7 +3,7 @@
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::ffi::{CString, OsStr};
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -339,7 +339,7 @@ fn attach_pid(cgroup_dir: &Path, pid: u32) -> io::Result<()> {
 /// with its limits, its counters restart from zero, and the attach is repeated once.
 fn attach_recreating(pid: u32, cgroup: &mut SessionCgroup) -> io::Result<()> {
   match attach_pid(&cgroup.path, pid) {
-    Err(error) if error.kind() == io::ErrorKind::NotFound && !cgroup.path.is_dir() => {
+    Err(error) if error.kind() == ErrorKind::NotFound && !cgroup.path.is_dir() => {
       cgroup.path = ensure_session_cgroup(&cgroup.config, &cgroup.session_id)?;
       cgroup.events_before = read_memory_events(&cgroup.path);
       attach_pid(&cgroup.path, pid)

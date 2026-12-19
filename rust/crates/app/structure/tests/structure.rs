@@ -2256,6 +2256,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::github_rest::API_BASE`, and append the request path to it.",
   },
   OwnerRow {
+    name: "https://slack.com/archives/{channel}/p{}",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::slack_permalink::message_link`, which builds a Slack message's permalink.",
+  },
+  OwnerRow {
     name: "application/vnd.github+json",
     owner: "infra/core",
     hint: "Use `charliebot_core::github_rest::ACCEPT_JSON`, the Accept media type of a GitHub REST JSON call.",

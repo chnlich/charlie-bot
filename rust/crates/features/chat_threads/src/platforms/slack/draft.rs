@@ -21,7 +21,6 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::answer_check;
-use crate::platforms::slack::auto_reply::message::message_url;
 use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::auto_reply::ts::SlackTs;
 use crate::platforms::slack::draft_target;
@@ -77,7 +76,7 @@ impl SlackDraftSender {
       .and_then(Value::as_str)
       .filter(|ts| !ts.is_empty())
       .ok_or_else(|| DraftSendFailure::rejected(format!("{CHAT_POST_MESSAGE}: no ts")))?;
-    Ok(DraftSent { sender, url: message_url(&channel, ts) })
+    Ok(DraftSent { sender, url: charliebot_core::slack_permalink::message_link(&channel, ts) })
   }
 
   /// The reader of the conversations this sender posts to, under the same user token.

@@ -8,7 +8,6 @@ use charliebot_services::draft::AnswerVerdict;
 use serde_json::Value;
 
 use super::super::answer_check::check;
-use super::message::message_url;
 use super::reader::SlackReader;
 use super::tests::{COLLEAGUE, OPERATOR, SlackWorld, message, serve_slack, thread_reply};
 use super::ts::SlackTs;
@@ -68,7 +67,10 @@ async fn the_proposal_case_is_held_and_the_readback_lists_both_operator_posts() 
   let AnswerVerdict::Held(held) = verdict else {
     panic!("the verdict holds");
   };
-  assert_eq!(held.posts[0].url, message_url(CHANNEL, ANSWER_1212));
+  assert_eq!(
+    held.posts[0].url,
+    charliebot_core::slack_permalink::message_link(CHANNEL, ANSWER_1212)
+  );
   assert_eq!(held.posts[0].at, ts(ANSWER_1212).rfc3339().expect("the time formats"));
 }
 

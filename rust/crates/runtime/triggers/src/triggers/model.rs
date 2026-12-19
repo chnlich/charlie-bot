@@ -1,7 +1,9 @@
 //! The trigger types, constants and helpers that the manager and its submodules share.
 
 use std::collections::HashMap;
+use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
+use std::process::ExitStatus;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -13,9 +15,12 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use charliebot_tasks::dispatch::Dispatcher;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 use super::renewal_record::RenewalState;
-use crate::end_record::{self, EndSource, RemoteTargetEnd};
+use crate::end_record::{EndSource, PidProbeRead, RemoteTargetEnd, SacctProbePrefix};
 use crate::held_session::HeldSessions;
 use crate::trigger_index::TriggerIndexRow;
 
@@ -48,8 +53,8 @@ pub(super) const PROBE_DEAD_WORD: &str = "DEAD";
 /// The report word for a probe that gave no answer.
 pub(super) const PROBE_ERROR_WORD: &str = "ERROR";
 
-impl std::fmt::Display for ProbeStatus {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for ProbeStatus {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(match self {
       Self::Alive => PROBE_ALIVE_WORD,
       Self::Dead => PROBE_DEAD_WORD,
@@ -74,8 +79,8 @@ pub(super) enum SshPurpose {
   End,
 }
 
-impl std::fmt::Display for SshPurpose {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for SshPurpose {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(match self {
       Self::Verify => "verify",
       Self::Probe => "probe",
@@ -97,7 +102,7 @@ pub(super) struct RecorderStart<'a> {
 pub(super) struct PidProbeOutcome {
   pub(super) status: ProbeStatus,
   pub(super) raw: String,
-  pub(super) read: end_record::PidProbeRead,
+  pub(super) read: PidProbeRead,
   /// The probe ssh's local midpoint, in server-clock epoch ns.
   pub(super) local_mid_ns: Option<i128>,
 }
@@ -107,7 +112,7 @@ impl PidProbeOutcome {
     PidProbeOutcome {
       status: ProbeStatus::Error,
       raw,
-      read: end_record::PidProbeRead { now_ns: None, end_ns: None },
+      read: PidProbeRead { now_ns: None, end_ns: None },
       local_mid_ns: None,
     }
   }
@@ -201,8 +206,8 @@ pub enum TriggerCreateError {
   Failure(anyhow::Error),
 }
 
-impl std::fmt::Display for TriggerCreateError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for TriggerCreateError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Verify(message) | Self::Archived(message) | Self::PendingLimit(message) | Self::Runtime(message) => {
         f.write_str(message)
@@ -219,8 +224,8 @@ pub struct TriggerManager {
   pub(super) features: Arc<FeatureContext>,
   /// The dispatcher a task-tree trigger admits its message through.
   pub(super) dispatcher: Arc<Dispatcher>,
-  pub(super) tasks: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
-  pub(super) create_locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+  pub(super) tasks: StdMutex<HashMap<String, JoinHandle<()>>>,
+  pub(super) create_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(super) probe_programs: ProbePrograms,
   pub(super) ssh_control_dir: Option<PathBuf>,
   pub(super) timing: Timing,
@@ -257,8 +262,8 @@ pub(super) enum WaitReason {
   Timeout,
 }
 
-impl std::fmt::Display for WaitReason {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for WaitReason {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     f.write_str(match self {
       Self::Completed => "completed",
       Self::WatchFailed => "watch failed",
@@ -317,7 +322,7 @@ pub(super) struct SacctReading {
   pub(super) states: HashMap<i64, SlurmRow>,
   pub(super) reasons: HashMap<i64, String>,
   pub(super) error: Option<String>,
-  pub(super) prefix: end_record::SacctProbePrefix,
+  pub(super) prefix: SacctProbePrefix,
   pub(super) local_mid_ns: Option<i128>,
 }
 
@@ -327,7 +332,7 @@ impl SacctReading {
       states: HashMap::new(),
       reasons: HashMap::new(),
       error: Some(error),
-      prefix: end_record::SacctProbePrefix { now_ns: None, zone_seconds: None },
+      prefix: SacctProbePrefix { now_ns: None, zone_seconds: None },
       local_mid_ns: None,
     }
   }
@@ -351,7 +356,7 @@ pub(super) struct SlurmRow {
 /// The remote-end fields one `trigger_fired` line of a remote-target trigger gains. `end` is set when at least one
 /// remote target recorded an end. `seen_gone_at` is set when the server saw any remote target gone.
 pub(super) struct FireLog {
-  pub(super) seen_gone_at: Option<time::OffsetDateTime>,
+  pub(super) seen_gone_at: Option<OffsetDateTime>,
   pub(super) end: Option<EndFields>,
   pub(super) recovered: bool,
   pub(super) wait_s: f64,
@@ -359,7 +364,7 @@ pub(super) struct FireLog {
 
 /// The end-derived fields: they appear on the `trigger_fired` line only when an end was recorded.
 pub(super) struct EndFields {
-  pub(super) end_at: time::OffsetDateTime,
+  pub(super) end_at: OffsetDateTime,
   pub(super) source: EndSource,
   pub(super) lag_ms: i64,
   pub(super) clock_offset_ms: i64,
@@ -420,7 +425,7 @@ pub struct SlurmJob {
 pub(super) struct ProbeOutput {
   pub(super) stdout: Vec<u8>,
   pub(super) stderr: Vec<u8>,
-  pub(super) status: std::process::ExitStatus,
+  pub(super) status: ExitStatus,
 }
 
 /// One Slurm probe's parsed answer: the sacct row of each job and the squeue pending reason of each job.
@@ -440,7 +445,7 @@ pub(super) struct SessionTriggers {
   pub(super) triggers: Vec<(PathBuf, anyhow::Result<PendingTrigger>)>,
   /// The non-pending files this session's walk proved, for the next boot's index.
   pub(super) index_rows: Vec<TriggerIndexRow>,
-  pub(super) read_time: std::time::Duration,
+  pub(super) read_time: Duration,
 }
 
 /// The sessions [`read_session_triggers`] read, the rows they proved, and how the walk ended: an error ends it at the
@@ -462,7 +467,7 @@ pub const CANCEL_TRIGGER_PATH: &str = "/api/internal/triggers/{session_id}/{trig
 pub const ROUTE_PATTERNS: &[&str] = &[SCHEDULE_TRIGGER_PATH, CANCEL_TRIGGER_PATH];
 
 pub(super) fn remaining_until(deadline: UtcDateTime) -> Duration {
-  let remaining = deadline.into_inner() - time::OffsetDateTime::now_utc();
+  let remaining = deadline.into_inner() - OffsetDateTime::now_utc();
   let nanos = remaining.whole_nanoseconds().max(0).min(u64::MAX as i128) as u64;
   Duration::from_nanos(nanos)
 }

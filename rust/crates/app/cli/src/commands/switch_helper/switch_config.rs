@@ -11,6 +11,7 @@ use std::process::{Command, Stdio, exit};
 use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::CONFIG_FILENAME;
+use charliebot_core::fsutil;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use tempfile::Builder;
@@ -97,10 +98,10 @@ pub fn replace(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn replace_config(source: &Path, home: &Path) -> Result<()> {
-  let staged = new_file_in(home, ".config.yaml.switch.")?;
-  fs::copy(source, &staged).context("copy the new config.yaml")?;
-  fs::rename(&staged, home.join(CONFIG_FILENAME)).context("rename the new config.yaml into place")?;
-  Ok(())
+  // The sibling starts owner-only; the copy then sets the source's bits, which the replaced file keeps.
+  fsutil::atomic_build_mode(&home.join(CONFIG_FILENAME), 0o600, |staged| {
+    fs::copy(source, staged).map(drop).context("copy the new config.yaml")
+  })
 }
 
 /// `config-view CONFIG_FILE HOME WORK`: the home a `--config` check reads. WORK/target-config.yaml is a copy of
@@ -140,4 +141,31 @@ fn new_file_in(dir: &Path, prefix: &str) -> Result<PathBuf> {
     .keep()
     .with_context(|| format!("keep a file in {}", dir.display()))?;
   Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs::{self, Permissions};
+  use std::os::unix::fs::PermissionsExt as _;
+
+  use super::*;
+
+  #[test]
+  fn replace_takes_the_source_content_and_mode_and_leaves_no_sibling() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let source = dir.path().join("source.yaml");
+    let home = dir.path().join("home");
+    fs::create_dir(&home).expect("home directory");
+    fs::write(&source, "new: true\n").expect("source");
+    fs::set_permissions(&source, Permissions::from_mode(0o644)).expect("source mode");
+    let config = home.join(CONFIG_FILENAME);
+    fs::write(&config, "old: true\n").expect("old config");
+    fs::set_permissions(&config, Permissions::from_mode(0o600)).expect("old config mode");
+
+    replace_config(&source, &home).expect("replace");
+
+    assert_eq!(fs::read_to_string(&config).expect("read config"), "new: true\n");
+    assert_eq!(fs::metadata(&config).expect("config metadata").permissions().mode() & 0o777, 0o644);
+    assert_eq!(fs::read_dir(&home).expect("list home").count(), 1);
+  }
 }

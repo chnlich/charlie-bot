@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, bail};
+use charliebot_core::fsutil;
 use charliebot_core::home::{SLACK_AUTO_REPLY_FILE_NAME, charliebot_home_dir};
 
 const HEADING: &str = "# Slack auto-reply rules";
@@ -74,9 +75,7 @@ fn write_rules(path: &Path, rules: &[String]) -> anyhow::Result<()> {
     text.push_str(rule);
     text.push('\n');
   }
-  let temporary = path.with_extension("md.tmp");
-  fs::write(&temporary, text).with_context(|| format!("writing {}", temporary.display()))?;
-  fs::rename(&temporary, path).with_context(|| format!("replacing {}", path.display()))?;
+  fsutil::atomic_write_text(path, &text).with_context(|| format!("writing {}", path.display()))?;
   Ok(())
 }
 

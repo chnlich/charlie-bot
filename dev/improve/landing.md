@@ -319,6 +319,11 @@ The launch exits 7 when a round dependency is missing, and its stderr names the 
 Neither exit starts a round.
 An exit 8 moves the round to another pool member when the pool has one; an exit 7 does not, because another member would miss the same item.
 
+Right after the host answers the preflight's ssh check, the launch reads the host's five-minute load average, the second field of the host's `/proc/loadavg`, before it resolves the direction, builds the payload or starts the runner.
+A read that fails or an answer that does not parse fails the preflight with exit 3, as an unanswered ssh call does.
+At 10.00 or higher the launch exits 10: no agent and no scope start, no input beyond the preflight's ssh answer and load read reaches the host, and stderr names the host, the measured load5, the fixed threshold of 10 and that the round was not started.
+Exit 10 is a host-capacity skip, not a defect in the round's content: the threshold is one fixed value for every direction and member, and a later launch runs the round once the host's load falls below it.
+
 ## A dropped connection
 
 The connection that carries a round can drop while the round runs.

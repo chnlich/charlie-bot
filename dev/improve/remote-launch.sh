@@ -55,9 +55,12 @@
 # round of this direction still runs; 6 the round's direction
 # cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr
 # names it; 8 the member's login has less access-token life than a round needs, and stderr names the login and its
-# minutes left; 9 the round's runner ended with no status after a dropped connection, and stderr names the launch id.
-# Codes 4 to 8 start no agent
-# and no scope, and codes 7 and 8 send nothing to the host. Codes 3 and 9 after a dropped connection come from a round that
+# minutes left; 9 the round's runner ended with no status after a dropped connection, and stderr names the launch id;
+# 10 the improve host's five-minute load average is at or above the fixed threshold of 10, a host-capacity skip rather
+# than a defect of the round's content, and stderr names the host, the measured load5 and that no round started.
+# Codes 4 to 8 and 10 start no agent and no scope, codes 7 and 8 send nothing to the host, and 10 sends only the
+# preflight's ssh answer and load read.
+# Codes 3 and 9 after a dropped connection come from a round that
 # the launch started; the reattach contract in landing.md states when each applies. Code 7 also covers the review backend: an
 # unresolved `backends.calls.improve_review`, a missing key or login, or a login with too little life; and the probe: a
 # `backends.calls.probe` target with no member that names an api_base. The review never exits 8,
@@ -573,6 +576,29 @@ preflight_status=$?
 set -e
 if (( preflight_status != 0 )); then
   fail_ssh_call 'preflight' "$preflight_output" "no answer within ${PREFLIGHT_SECONDS} s"
+fi
+
+# The host's capacity gates the round: its five-minute load average, the second field of /proc/loadavg, at the fixed
+# threshold of 10 or more means the host has no room for a round, and the launch exits 10 before any input is sent.
+# The capacity owner set one threshold for every direction and member, so it is a literal here, not a setting.
+set +e
+loadavg_output=$(timeout "$PREFLIGHT_SECONDS" "${SSH[@]}" -n "$REMOTE_HOST" 'cat /proc/loadavg' 2>&1)
+loadavg_status=$?
+set -e
+if (( loadavg_status != 0 )); then
+  fail_ssh_call 'preflight' "$loadavg_output" "no answer within ${PREFLIGHT_SECONDS} s"
+fi
+# The answer's load-average line is the one whose first fields are the three load averages and whose fourth is the
+# running/total count; anything else, or no such line, fails the preflight. ssh's own stderr shares the capture, so
+# the fields pick the line rather than the first line of the answer.
+load5=$(awk '$1 ~ /^[0-9]+\.[0-9]+$/ && $2 ~ /^[0-9]+\.[0-9]+$/ && $4 ~ /^[0-9]+\/[0-9]+$/ { print $2; exit }' \
+  <<<"$loadavg_output")
+if [[ ! $load5 =~ ^[0-9]+\.[0-9]+$ ]]; then
+  fail_ssh_call 'preflight' "$loadavg_output" 'the host printed no five-minute load average'
+fi
+if awk -v load5="$load5" 'BEGIN { exit !(load5 >= 10) }'; then
+  fail 10 "capacity-skip: the improve host $REMOTE_HOST reports load5 $load5, at or above the fixed" \
+    "threshold 10; the round was not started"
 fi
 
 # ---------- 3. Direction ----------

@@ -6,6 +6,7 @@
 //! The tests that assert a bound on time measure it: the approval preflight must finish inside five seconds.
 
 mod evidence_age;
+mod load_gate;
 #[path = "../common/world.rs"]
 mod shared_world;
 mod side_binary;

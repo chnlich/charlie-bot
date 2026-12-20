@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_yaml::{Mapping, Value};
 
 use crate::config::{self, CREDENTIALS_FILENAME, ConfigError};
+use crate::yaml_scalar::dump_scalar;
 use crate::{fsutil, paths};
 
 /// The text a redacted secret becomes. Every crate that replaces a secret before it reaches a log, a transcript or an
@@ -194,7 +195,7 @@ pub fn with_credential_values(
         let body = trim_line_end(&lines[index]);
         let indent = &body[..body.len() - body.trim_start_matches([' ', '\t']).len()];
         let newline = &lines[index][body.len()..];
-        lines[index] = format!("{indent}{key}: {}{newline}", yaml_scalar(value));
+        lines[index] = format!("{indent}{key}: {}{newline}", dump_scalar(value, 0, false, None));
       }
       None => missing.push((key, value)),
     }
@@ -205,7 +206,7 @@ pub fn with_credential_values(
       added.push("\n".to_string());
     }
     for (key, value) in missing {
-      added.push(format!("  {key}: {}\n", yaml_scalar(value)));
+      added.push(format!("  {key}: {}\n", dump_scalar(value, 0, false, None)));
     }
     lines.splice(end..end, added);
   }
@@ -255,23 +256,6 @@ fn is_value_line(line: &str, key: &str) -> bool {
 
 fn trim_line_end(line: &str) -> &str {
   line.trim_end_matches(['\r', '\n'])
-}
-
-/// A YAML scalar for one value: the token itself when it is a plain scalar, otherwise a quoted string.
-fn yaml_scalar(value: &str) -> String {
-  let plain = !value.is_empty()
-    && !matches!(
-      value.to_ascii_lowercase().as_str(),
-      "null" | "true" | "false" | "yes" | "no" | "on" | "off"
-    )
-    && value
-      .chars()
-      .all(|character| character.is_ascii_alphanumeric() || "-_.~+/=".contains(character));
-  if plain {
-    value.to_string()
-  } else {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-  }
 }
 
 /// A mapping key as its text form prints the value loaded for it.
@@ -420,15 +404,16 @@ mod tests {
   }
 
   #[test]
-  fn an_unsafe_value_is_written_as_a_quoted_scalar() {
-    let home = tempfile::tempdir().unwrap();
-    let updated =
-      with_credential_values(TOKENS, "feishu", &[("refresh_token", "two words")]).unwrap();
-    std::fs::write(home.path().join(CREDENTIALS_FILENAME), &updated).unwrap();
-    assert_eq!(
-      load_credentials(home.path()).unwrap().require("feishu", "refresh_token").unwrap(),
-      "two words"
-    );
+  fn values_that_plain_yaml_would_change_read_back_unchanged() {
+    for value in ["two words", "123456", "yes"] {
+      let home = tempfile::tempdir().unwrap();
+      let updated = with_credential_values(TOKENS, "feishu", &[("refresh_token", value)]).unwrap();
+      std::fs::write(home.path().join(CREDENTIALS_FILENAME), &updated).unwrap();
+      assert_eq!(
+        load_credentials(home.path()).unwrap().require("feishu", "refresh_token").unwrap(),
+        value
+      );
+    }
   }
 
   #[test]

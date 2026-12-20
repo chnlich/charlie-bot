@@ -959,7 +959,6 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-core",
  "clap",
- "fancy-regex",
  "reqwest 0.13.5",
  "serde_json",
  "serde_yaml",

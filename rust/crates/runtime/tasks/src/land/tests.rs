@@ -7,7 +7,7 @@ use super::ci_gate::{
   newest_pull_request_runs, read_check_runs, workflow_jobs,
 };
 use super::delivery::ignored_note;
-use super::expectation::parse_required_checks;
+use super::expectation::{parse_all_checks, parse_pre_merge_checks};
 use super::failure_key::failure_details;
 use super::job_rerun::Reruns;
 use super::junit::{JobFailures, TestId, failing_tests};
@@ -784,7 +784,8 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     .filter(|job| !STATUS_JOBS.contains(&job.as_str()) && !DEPENDENCY_JOBS.contains(&job.as_str()))
     .collect();
   jobs.sort();
-  let mut required = parse_required_checks(include_str!("../../../../../../dev/required-checks.txt"));
+  let mut required =
+    parse_all_checks(include_str!("../../../../../../dev/required-checks.txt")).expect("the required list parses");
   required.sort();
   assert_eq!(required, jobs);
   assert_eq!(required.len(), 8);
@@ -855,7 +856,8 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
     workflows.push((format!(".github/workflows/{}", path.file_name().unwrap().to_string_lossy()), content));
   }
   let jobs = workflow_jobs(&workflows).expect("the workflows parse");
-  let required = parse_required_checks(include_str!("../../../../../../dev/required-checks.txt"));
+  let required = parse_pre_merge_checks(include_str!("../../../../../../dev/required-checks.txt"))
+    .expect("the required list parses");
   let expectation = Expectation::of(&required, &jobs).expect("the required checks run on landing events");
   for (check, dep) in [
     ("rust-integration", "rust-integration-shard"),
@@ -867,6 +869,33 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
   }
   for name in ["rust-integration", "node-integration", "rust-test", "contract-check"] {
     assert!(!expectation.is_dependency(name), "{name} is no dependency");
+  }
+}
+
+/// The `release-only` marker of a required-checks line splits the checks the landing waits for from the ones only the
+/// release gate reads.
+#[test]
+fn the_required_list_marks_checks_release_only() {
+  let text = "# a comment\n\n  frontend-test  \nrust-integration   release-only\n";
+  assert_eq!(parse_pre_merge_checks(text).expect("the list parses"), ["frontend-test"]);
+  assert_eq!(parse_all_checks(text).expect("the list parses"), ["frontend-test", "rust-integration"]);
+}
+
+/// A bare `release-only` names no check, and `release-only` as the first field marks nothing.
+#[test]
+fn a_bare_release_only_line_is_refused() {
+  for text in ["release-only\n", "  release-only  \n", "release-only release-only\n"] {
+    assert!(parse_pre_merge_checks(text).is_err(), "{text:?}");
+    assert!(parse_all_checks(text).is_err(), "{text:?}");
+  }
+}
+
+/// A line that is not a check name or a name with the `release-only` marker is refused with the line named.
+#[test]
+fn a_malformed_required_line_is_refused_naming_the_line() {
+  for text in ["rust-test nightly\n", "rust-test release-only extra\n", "a b c\n"] {
+    let error = parse_all_checks(text).expect_err("a malformed line is refused");
+    assert!(format!("{error:#}").contains(text.trim()), "the error names the line: {error:#}");
   }
 }
 

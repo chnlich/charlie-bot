@@ -7,10 +7,11 @@
 #     1  a required check has a run that failed, was cancelled, timed out or was not run (its run URL is printed; a
 #        check with no passing run once every workflow run of COMMIT completed names the commit's checks page), or
 #        the checks are still running after RELEASE_CHECK_WAIT_SECS;
-#     3  a gh call failed, or the names cannot be read at COMMIT: gh's or git's own error is on stderr.
+#     3  a gh call failed, or the names cannot be read at COMMIT: gh's, git's or awk's own error is on stderr.
 #
-# The required names are the lines of dev/required-checks.txt at COMMIT, without blanks and `#` comments. A check run
-# is matched by its name; gh api pages through the check runs of the commit. A run still queued or in progress is
+# The required names are every check name of dev/required-checks.txt at COMMIT: a line holds a check name, or a check
+# name followed by `release-only`, without blanks and `#` comments. A check run is matched by its name; gh api pages
+# through the check runs of the commit. A run still queued or in progress is
 # waited for, one poll every RELEASE_CHECK_POLL_SECS (default 120 seconds, because the agents on one account share a
 # quota of 5,000 REST calls an hour). The gate never retries a red run: a flake is handled outside this script.
 #
@@ -28,12 +29,17 @@ REQUIRED_CHECKS_FILE="dev/required-checks.txt"
 # The longest the gate waits for running checks before it refuses.
 readonly RELEASE_CHECK_WAIT_SECS=5400
 
-# Prints the required check names of COMMIT, one per line. A failed git read returns 3 with git's error on stderr.
+# Prints the required check names of COMMIT, one per line. A failed git read or an invalid line returns 3, with git's
+# or awk's error on stderr.
 required_check_names() {
   local commit=$1 text
   text="$(git -C "$REPO_ROOT" show "$commit:$REQUIRED_CHECKS_FILE")" || return 3
-  printf '%s\n' "$text" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' \
-    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  printf '%s\n' "$text" | awk -v file="$REQUIRED_CHECKS_FILE" '
+    /^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+    NF == 1 && $1 != "release-only" { print $1; next }
+    NF == 2 && $1 != "release-only" && $2 == "release-only" { print $1; next }
+    { printf "%s: invalid line: %s\n", file, $0 > "/dev/stderr"; exit 1 }
+  ' || return 3
 }
 
 # judge_check_runs NAMES RUNS EVENTS: NAMES holds the required names and RUNS the check runs, one per line, as name,

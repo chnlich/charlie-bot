@@ -404,14 +404,15 @@ pub fn shipped_prompt_files() -> Vec<String> {
   files
 }
 
-/// The required check names of this repository, read from dev/required-checks.txt.
+/// The required check names of this repository, read from dev/required-checks.txt: each listed name, without the
+/// optional `release-only` marker.
 pub fn required_check_names() -> Vec<String> {
   fs::read_to_string(harness::repo_root().join("dev/required-checks.txt"))
     .expect("the required list reads")
     .lines()
     .map(str::trim)
     .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    .map(str::to_string)
+    .map(|line| line.split_whitespace().next().expect("a listed line names a check").to_string())
     .collect()
 }
 

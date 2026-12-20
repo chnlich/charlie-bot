@@ -653,6 +653,136 @@ run_list
 [[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
 expect_claim chunks/committed.txt charliebot/task-chunks
 
+# k137: a registered worktree whose directory exists but whose .git entry is absent has no git-defined uncommitted
+# state. The scan skips its dirty-path read with a notice naming the worktree, the branch and the reason, exits 0,
+# and the branch's committed claim still prints.
+new_case k137-missing-git-entry
+tagged_worktree a1b2c3d4 charliebot/task-k137-stale
+write_files "$WT" k137/committed.txt
+commit_at "$WT" "$OLD_WORK" "k137: committed work" k137/committed.txt
+session_with_run task-k137 a1b2c3d4 "$WT"
+rm -f -- "$WT/.git"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim k137/committed.txt charliebot/task-k137-stale
+expect_notice "inflight-files: skipped the dirty-path scan of worktree $WT (branch charliebot/task-k137-stale): its .git entry is absent"
+
+# The same stale registration with ordinary files in its directory: they are not a dirty checkout, so the list names
+# no path for them and still exits 0.
+new_case k137-ordinary-files
+tagged_worktree b2c3d4e5 charliebot/task-k137-files
+write_files "$WT" k137-files/ordinary.txt k137-files/other.txt
+session_with_run task-k137-files b2c3d4e5 "$WT"
+rm -f -- "$WT/.git"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+[[ -z $RUN_OUT ]] || fail "the list claims ordinary files of a worktree with no .git entry: $RUN_OUT"
+expect_notice "inflight-files: skipped the dirty-path scan of worktree $WT (branch charliebot/task-k137-files): its .git entry is absent"
+
+# A .git entry that exists but points nowhere is not the absent case: the dirty read still fails closed, and the
+# failure names the worktree.
+new_case k137-malformed-git-entry
+tagged_worktree c3d4e5f6 charliebot/task-k137-bad
+write_files "$WT" k137-bad/committed.txt
+commit_at "$WT" "$OLD_WORK" "k137-bad: committed work" k137-bad/committed.txt
+session_with_run task-k137-bad c3d4e5f6 "$WT"
+printf 'gitdir: /nonexistent\n' >"$WT/.git"
+run_list
+[[ $RUN_STATUS != 0 ]] || fail "the list exited 0 after a malformed .git entry"
+expect_notice "cannot read the changed paths of worktree $WT"
+
+# A worktree directory removed after its registration does not stop the list: the dirty read's directory guard
+# already skips it, and the branch's committed claim still prints.
+new_case k137-removed-directory
+tagged_worktree d4e5f6a7 charliebot/task-k137-gone
+write_files "$WT" k137-gone/committed.txt
+commit_at "$WT" "$OLD_WORK" "k137-gone: committed work" k137-gone/committed.txt
+session_with_run task-k137-gone d4e5f6a7 "$WT"
+rm -rf -- "$WT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim k137-gone/committed.txt charliebot/task-k137-gone
+
+# A registered path replaced by a regular file is no directory, so it has no dirty state: the list skips its dirty read
+# as it does for a removed directory, and the branch's committed claim still prints, alone.
+new_case k137-path-is-a-file
+tagged_worktree 4a5b6c7d charliebot/task-k137-file
+write_files "$WT" k137-file/committed.txt
+commit_at "$WT" "$OLD_WORK" "k137-file: committed work" k137-file/committed.txt
+session_with_run task-k137-file 4a5b6c7d "$WT"
+rm -rf -- "$WT"
+printf 'not a checkout\n' >"$WT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim k137-file/committed.txt charliebot/task-k137-file
+[[ $(grep -c . <<<"$RUN_OUT") == 1 ]] || fail "the list names more than the committed claim: $RUN_OUT"
+
+# The dirty-mtime read of the no-record rule skips the same way: a stale worktree that no task names keeps no claim
+# from the ordinary files in its directory, its old commit alone decides the window, and stderr names both notices.
+new_case k137-no-record-mtime
+add_worktree plainwt charliebot/task-k137-plain
+write_files "$WT" k137-plain/committed.txt
+commit_at "$WT" "$OLD_WORK" "k137-plain: committed work" k137-plain/committed.txt
+write_files "$WT" k137-plain/ordinary.txt
+rm -f -- "$WT/.git"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_no_claim charliebot/task-k137-plain
+expect_notice "inflight-files: skipped the dirty-path scan of worktree $WT (branch charliebot/task-k137-plain): its .git entry is absent"
+expect_notice "inflight-files: dropped the claim of worktree $WT (branch charliebot/task-k137-plain;"
+
+# A registered worktree with no .git entry, inside another git repository: git would read that enclosing repository,
+# so its dirty file and the worktree's ordinary files would be claimed for the branch. The scan skips the dirty read
+# instead, and the list prints nothing.
+new_case k137-enclosing-repository
+git init -q --initial-branch=main "$CASE_DIR/worktrees"
+write_files "$CASE_DIR/worktrees" enclosing.txt
+commit_at "$CASE_DIR/worktrees" "$OLD_WORK" "enclosing repository" enclosing.txt
+printf 'changed\n' >"$CASE_DIR/worktrees/enclosing.txt"
+tagged_worktree e5f6a7b8 charliebot/task-k137-enclosing
+write_files "$WT" k137-enclosing/ordinary.txt
+session_with_run task-k137-enclosing e5f6a7b8 "$WT"
+rm -f -- "$WT/.git"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+[[ -z $RUN_OUT ]] || fail "the list claims paths of an enclosing repository or ordinary files: $RUN_OUT"
+expect_notice "inflight-files: skipped the dirty-path scan of worktree $WT (branch charliebot/task-k137-enclosing): its .git entry is absent"
+
+# A worktree directory that cannot be searched, or one below such a directory, has an unreadable .git entry, not an
+# absent one: git fails on it, so the list fails closed as it does for any other unreadable checkout. The modes go back
+# before the checks, so the suite's cleanup can remove the directories. Root searches every directory, so the cases run
+# only for a user that is not root.
+if (( EUID != 0 )); then
+  new_case k137-unsearchable-directory
+  tagged_worktree f6a7b8c9 charliebot/task-k137-locked
+  write_files "$WT" k137-locked/committed.txt
+  commit_at "$WT" "$OLD_WORK" "k137-locked: committed work" k137-locked/committed.txt
+  session_with_run task-k137-locked f6a7b8c9 "$WT"
+  chmod 000 -- "$WT"
+  run_list
+  chmod 755 -- "$WT"
+  [[ $RUN_STATUS != 0 ]] || fail "the list exited 0 with a worktree directory that cannot be searched"
+  expect_notice "cannot read the changed paths of worktree $WT"
+
+  # A worktree below a directory that cannot be searched looks missing to the shell, but its absence is not proven, so
+  # the list fails closed rather than skipping its dirty read as an absent checkout.
+  new_case k137-unsearchable-parent
+  mkdir -p -- "$CASE_DIR/locked"
+  WT=$CASE_DIR/locked/charliebot-task-1796000100-0a1b2c3d
+  git -C "$CASE_REPO" worktree add -q -b charliebot/task-k137-parent "$WT" main
+  write_files "$WT" k137-parent/committed.txt
+  commit_at "$WT" "$OLD_WORK" "k137-parent: committed work" k137-parent/committed.txt
+  session_with_run task-k137-parent 0a1b2c3d "$WT"
+  chmod 000 -- "$CASE_DIR/locked"
+  run_list
+  chmod 755 -- "$CASE_DIR/locked"
+  [[ $RUN_STATUS != 0 ]] || fail "the list exited 0 with a worktree below a directory that cannot be searched"
+  expect_notice "cannot read the changed paths of worktree $WT"
+  expect_no_notice "its directory is absent"
+else
+  printf 'inflight-files test: the k137 unsearchable cases are not run as root, which searches every directory\n' >&2
+fi
+
 # The direct cases run the functions the script defines when it is sourced. print_claim prints one claim per path, and
 # parallel_print_claims prints the same claims for the same paths from one cat-file. Both forms keep the order of the
 # paths, flag the path that main lacks on its own line, and refuse an unreadable repository with the same message.

@@ -295,8 +295,13 @@ parallel_list_committed_paths() {
 parallel_list_dirty_paths() {
   local worktree=$1
   local branch=$2
-  local listing
-  listing=$(dirty_paths "$worktree") || exit 1
+  local listing status=0
+  listing=$(dirty_paths "$worktree" "$branch") || status=$?
+  if (( status == 2 )); then
+    return 0
+  elif (( status != 0 )); then
+    exit 1
+  fi
   parallel_print_claims "$worktree" "$branch" yes <<<"$listing"
 }
 
@@ -376,7 +381,7 @@ parallel_claim_live_worktree() {
   if ! branch_landed_by_merge "$main_root" "$worktree" "$branch"; then
     parallel_list_committed_paths "$main_root" "${live_bases[index]}" "$branch"
   fi
-  if [[ -d $worktree ]]; then
+  if [[ -d $worktree ]] || path_hidden_by_unsearchable_dir "$worktree"; then
     parallel_list_dirty_paths "$worktree" "$branch"
   fi
 }

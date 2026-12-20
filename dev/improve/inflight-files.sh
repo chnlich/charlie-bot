@@ -32,7 +32,13 @@
 #     in it. No process means no claim, whether or
 #     not its branch landed.
 # A worktree that no rule above keeps claims no path. A condition that cannot be read stops the script with an error
-# naming the condition.
+# naming the condition, with one bounded exception: a registered path with no git-defined uncommitted state skips its
+# dirty-path scan and its dirty-mtime read, while the branch's committed paths are still judged under the rules above.
+# A path that is absent or is no directory is skipped silently, as before. A directory with no .git entry is skipped
+# with one stderr notice naming the worktree, the branch and the reason, and so is a directory that vanishes between the
+# listing and the read, once a re-check confirms that the directory or its .git entry is absent. A .git entry that
+# exists, malformed or unreadable, and a path whose absence cannot be proven because an unsearchable directory hides it,
+# keep the fail-closed rule.
 #
 # A local branch whose head has a merged pull request claims no committed path, unless a commit of the branch is later
 # than that merge (the earliest merge, when the head has several). Squash-landed work never becomes an ancestor of
@@ -386,26 +392,92 @@ list_committed_paths() {
   done <<<"$changed_paths"
 }
 
-# Print the tracked changes from HEAD and every untracked path of one checkout, one path per line. A checkout
-# whose paths cannot be read stops the script, because a claim it cannot state would be guessed.
+# path_hidden_by_unsearchable_dir <path>: return success when the path cannot be stat'ed and the nearest ancestor that can
+# is a directory the shell cannot search. -e reads such a path as missing, so its absence is unproven. Below a
+# searchable directory, or where the nearest ancestor is no directory, a missing entry is absent, and this returns
+# failure.
+path_hidden_by_unsearchable_dir() {
+  local path=$1 ancestor
+  if [[ -e $path || -L $path ]]; then
+    return 1
+  fi
+  ancestor=$(dirname -- "$path")
+  while [[ $ancestor != / && $ancestor != . && ! -e $ancestor && ! -L $ancestor ]]; do
+    ancestor=$(dirname -- "$ancestor")
+  done
+  [[ -d $ancestor && ! -x $ancestor ]]
+}
+
+# worktree_git_absence_reason <worktree>: print the reason the worktree has no git-defined uncommitted state -- its
+# directory is absent, or the directory holds no .git entry -- and nothing otherwise. The check runs before each dirty
+# read, because git would otherwise read an enclosing repository, and again at the point of a failed read, so a
+# worktree whose directory or link vanished after `git worktree list` skips the same way. A .git entry that exists, a
+# malformed or unreadable link included, prints nothing. So does a path whose absence is unproven, hidden by an
+# unsearchable directory: its .git entry is unreadable, not absent, so the read keeps its fail-closed rule. A path that
+# exists but is no directory prints nothing.
+worktree_git_absence_reason() {
+  local worktree=$1
+  if [[ ! -e $worktree && ! -L $worktree ]] && ! path_hidden_by_unsearchable_dir "$worktree"; then
+    printf 'its directory is absent'
+  elif [[ -d $worktree && -x $worktree && ! -e $worktree/.git && ! -L $worktree/.git ]]; then
+    printf 'its .git entry is absent'
+  fi
+}
+
+# skip_dirty_scan <worktree> <branch> <reason>: the one stderr notice of a checkout whose dirty-path scan is skipped.
+skip_dirty_scan() {
+  printf 'inflight-files: skipped the dirty-path scan of worktree %s (branch %s): %s\n' "$1" "$2" "$3" >&2
+}
+
+# Print the tracked changes from HEAD and every untracked path of one checkout, one path per line. A checkout whose
+# directory or .git entry is absent has no git-defined uncommitted state, and git would read an enclosing repository
+# instead, so the scan prints one notice (skip_dirty_scan) and returns status 2 for the caller to continue without
+# uncommitted claims. A read that fails with the directory or .git entry absent at the point of failure takes the same
+# skip, and git's own error stays off the list's stderr. Any other unreadable condition stops the script, because a
+# claim it cannot state would be guessed.
 dirty_paths() {
   local worktree=$1
-  local listing
-  if ! listing=$(git -C "$worktree" diff --name-only HEAD \
-    && git -C "$worktree" ls-files --others --exclude-standard); then
+  local branch=$2
+  local listing git_err reason
+  reason=$(worktree_git_absence_reason "$worktree")
+  if [[ -n $reason ]]; then
+    skip_dirty_scan "$worktree" "$branch" "$reason"
+    return 2
+  fi
+  git_err="${TMPDIR:-/tmp}/inflight-files-dirty.$BASHPID"
+  if ! listing=$(git -C "$worktree" diff --name-only HEAD 2>"$git_err" \
+    && git -C "$worktree" ls-files --others --exclude-standard 2>>"$git_err"); then
+    reason=$(worktree_git_absence_reason "$worktree")
+    if [[ -n $reason ]]; then
+      rm -f -- "$git_err"
+      skip_dirty_scan "$worktree" "$branch" "$reason"
+      return 2
+    fi
+    cat -- "$git_err" >&2
+    rm -f -- "$git_err"
     printf 'cannot read the changed paths of worktree %s\n' "$worktree" >&2
     exit 1
   fi
+  if [[ -s $git_err ]]; then
+    cat -- "$git_err" >&2
+  fi
+  rm -f -- "$git_err"
   printf '%s\n' "$listing"
 }
 
 # Print each dirty path with the branch that carries the checkout's dirty work. Uncommitted work is on no
-# branch's main comparison, so it prints with that branch, never as landed work.
+# branch's main comparison, so it prints with that branch, never as landed work. A checkout with no git-defined
+# uncommitted state (dirty_paths' status 2) prints no dirty path; its committed paths are judged separately.
 list_dirty_paths() {
   local worktree=$1
   local branch=$2
-  local path listing
-  listing=$(dirty_paths "$worktree") || exit 1
+  local path listing status=0
+  listing=$(dirty_paths "$worktree" "$branch") || status=$?
+  if (( status == 2 )); then
+    return 0
+  elif (( status != 0 )); then
+    exit 1
+  fi
   while IFS= read -r path; do
     [[ -n $path ]] || continue
     print_claim "$worktree" "$path" "$branch" yes
@@ -413,12 +485,19 @@ list_dirty_paths() {
 }
 
 # Print the newest change time, in epoch seconds, of one checkout's changed, uncommitted and untracked paths, or
-# `none` when it has none. A deleted path has no file to time, so its deletion takes the time of the nearest
-# directory that still exists, because removing an entry changes that directory.
+# `none` when it has none or when the checkout has no git-defined uncommitted state (dirty_paths' status 2: its
+# directory or .git entry is absent). A deleted path has no file to time, so its deletion takes the time of the
+# nearest directory that still exists, because removing an entry changes that directory.
 newest_change_time() {
   local worktree=$1
-  local listing path target mtime newest=none
-  listing=$(dirty_paths "$worktree") || exit 1
+  local branch=$2
+  local listing= path target mtime newest=none status=0
+  listing=$(dirty_paths "$worktree" "$branch") || status=$?
+  if (( status == 2 )); then
+    listing=
+  elif (( status != 0 )); then
+    exit 1
+  fi
   while IFS= read -r path; do
     [[ -n $path ]] || continue
     target=$worktree/$path
@@ -455,8 +534,8 @@ no_record_worktree_is_live() {
     return 0
   fi
 
-  if [[ -d $worktree ]]; then
-    changed_epoch=$(newest_change_time "$worktree") || exit 1
+  if [[ -d $worktree ]] || path_hidden_by_unsearchable_dir "$worktree"; then
+    changed_epoch=$(newest_change_time "$worktree" "$branch") || exit 1
   fi
   if [[ $changed_epoch != none ]] && (( changed_epoch >= cutoff )); then
     return 0
@@ -720,7 +799,9 @@ list_worktree_branches() {
     if ! branch_landed_by_merge "$main_root" "$worktree" "$branch"; then
       list_committed_paths "$main_root" "${live_bases[index]}" "$branch"
     fi
-    if [[ -d $worktree ]]; then
+    # A path that is no directory has no dirty state to read. A path that an unsearchable directory hides is read, so
+    # its unreadable state stops the list.
+    if [[ -d $worktree ]] || path_hidden_by_unsearchable_dir "$worktree"; then
       list_dirty_paths "$worktree" "$branch"
     fi
   done

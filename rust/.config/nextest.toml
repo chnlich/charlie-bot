@@ -36,6 +36,11 @@ inherits = "ci"
 [profile.integration.junit]
 path = "junit.xml"
 
+[[profile.integration.overrides]]
+platform = { host = 'aarch64-unknown-linux-gnu' }
+filter = 'binary_id(=charliebot-script-tests::improve_remote)'
+threads-required = "num-test-threads"
+
 # The profile the unit-test time check uses for each isolated round. One test thread keeps selected tests serial;
 # fail-fast stays off so every selected test has a JUnit row even when a test fails.
 [profile.check]

@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use charliebot_core::RepoRoot;
-use tokio::sync::watch;
+use tokio::sync::watch::{self, Sender};
 
 use crate::child_env::AgentBaseEnvironment;
 use crate::startup_stop::StartupStop;
@@ -29,7 +29,7 @@ pub struct RuntimeServices {
   /// completes.
   pub ready_at: OnceLock<Instant>,
   /// Turned on once the listener is bound. Work that may run after the port opens waits for it.
-  port_open: watch::Sender<bool>,
+  port_open: Sender<bool>,
 }
 
 impl RuntimeServices {

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::process::Command;
 
 /// The longest one `gh` process may run before it is killed.
@@ -149,7 +150,7 @@ fn secondary_reset(endpoint: &str, head: &str) -> anyhow::Result<i64> {
   let seconds = retry_after
     .parse::<i64>()
     .with_context(|| format!("gh api {endpoint} answered a Retry-After that is not a number of seconds"))?;
-  Ok(time::OffsetDateTime::now_utc().unix_timestamp() + seconds)
+  Ok(OffsetDateTime::now_utc().unix_timestamp() + seconds)
 }
 
 /// The header block and the body of a `gh api -i` stdout, split at the first blank line.

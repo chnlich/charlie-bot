@@ -1,5 +1,6 @@
 //! A listed usage log that a disk sweep deleted before the read reached it.
 
+use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 
 /// A listed log that is gone at its stat or open, because a disk sweep deleted it after the
@@ -10,8 +11,8 @@ pub struct LogVanished {
   pub path: PathBuf,
 }
 
-impl std::fmt::Display for LogVanished {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for LogVanished {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     write!(f, "{} was deleted after its listing", self.path.display())
   }
 }

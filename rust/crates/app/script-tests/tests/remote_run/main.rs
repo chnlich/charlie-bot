@@ -61,6 +61,10 @@ fn refuse_sh() -> PathBuf {
   harness::repo_root().join("dev/local-work-guard/refuse.sh")
 }
 
+fn capture_sh() -> PathBuf {
+  harness::repo_root().join("dev/readme-screenshots/capture.sh")
+}
+
 /// The CharlieBot home's config that the runner reads on each run: the build host, and the address the stop text links.
 const CONFIG: &str =
   "server:\n  public_url: https://charlie.example.test:18498\nremote_run:\n  hosts: [build-host]\n";
@@ -5016,6 +5020,37 @@ fn refuse(env: &Env, tool: &str) -> harness::Run {
   harness::run(&mut command)
 }
 
+/// capture.sh under exactly `env`. Its caller-host guard runs before the browser lookup, the build
+/// and the trial server, so a refusal prints only on stderr and a pass reaches the browser lookup.
+fn run_capture(env: &Env) -> harness::Run {
+  let mut command = Command::new("bash");
+  command.arg(capture_sh());
+  command.env_clear();
+  command.envs(env);
+  harness::run(&mut command)
+}
+
+/// Stubs for capture.sh's build and server steps, each appending its name to `capture-calls.log`
+/// under the sandbox root, so a run that got past the guard leaves its side effects in the log.
+fn install_capture_probes(sandbox: &Sandbox) {
+  let log = sandbox.root().join("capture-calls.log");
+  for tool in ["cargo", "systemd-run"] {
+    sandbox.stub(tool, &format!("printf '%s\\n' '{tool}' >> '{}'\n", log.display()));
+  }
+}
+
+/// The browser names capture.sh probes, stubbed to fail `--version`, so a run that passes the guard
+/// stops at the browser lookup on any host.
+fn install_no_browser(sandbox: &Sandbox) {
+  for browser in ["google-chrome", "chromium-browser", "chromium"] {
+    sandbox.stub(browser, "exit 1\n");
+  }
+}
+
+fn capture_calls_logged(sandbox: &Sandbox) -> bool {
+  sandbox.root().join("capture-calls.log").exists()
+}
+
 #[test]
 #[ignore = "integration"]
 fn the_refusal_names_the_build_host_from_config() {
@@ -5046,6 +5081,78 @@ fn the_refusal_prints_in_full_and_names_the_key_while_the_host_is_unset() {
     "the refusal is not the four-line text: {}",
     run.describe()
   );
+}
+
+#[test]
+#[ignore = "integration"]
+fn capture_refuses_a_direct_run_on_a_cli_host_before_any_side_effect() {
+  let sandbox = Sandbox::new();
+  install_cli(&sandbox);
+  install_capture_probes(&sandbox);
+  install_no_browser(&sandbox);
+  let mut env = run_env(&sandbox, CONFIG);
+  // A run started inside remote-run's own execution environment inherits the marker; the test
+  // removes it so the refusal is the direct run's own. README_CAPTURE_CHROME would name a real
+  // browser past the stubs, so it goes too.
+  env.remove("REMOTE_RUN_EXEC");
+  env.remove("README_CAPTURE_CHROME");
+  let run = run_capture(&env);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.contains("dev/remote-run/run.sh dev/readme-screenshots/capture.sh"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.is_empty(), "a refused run printed a stage line: {}", run.describe());
+  assert!(!capture_calls_logged(&sandbox), "a refused run built or started a server");
+}
+
+#[test]
+#[ignore = "integration"]
+fn capture_refusal_names_the_config_key_while_the_host_is_unset() {
+  let sandbox = Sandbox::new();
+  install_cli(&sandbox);
+  let mut env = run_env(&sandbox, "server:\n  public_url: https://charlie.example.test:18498\n");
+  env.remove("REMOTE_RUN_EXEC");
+  env.remove("README_CAPTURE_CHROME");
+  let run = run_capture(&env);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("remote_run.hosts"), "{}", run.describe());
+  assert!(run.stderr.contains("config.yaml"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn capture_runs_inside_the_remote_run_execution_environment() {
+  let sandbox = Sandbox::new();
+  install_cli(&sandbox);
+  install_capture_probes(&sandbox);
+  install_no_browser(&sandbox);
+  let mut env = run_env(&sandbox, CONFIG);
+  env.insert("REMOTE_RUN_EXEC".to_string(), "1".to_string());
+  env.remove("README_CAPTURE_CHROME");
+  let run = run_capture(&env);
+  // Past the guard the run stops at the browser lookup: exit 1 with the browser diagnostic, not the refusal.
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("no browser binary"), "{}", run.describe());
+  assert!(!run.stderr.contains("remote runner"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn capture_runs_directly_on_a_host_without_the_cli() {
+  let sandbox = Sandbox::new();
+  install_capture_probes(&sandbox);
+  install_no_browser(&sandbox);
+  let mut env = sandbox.env();
+  env.remove("REMOTE_RUN_EXEC");
+  env.remove("README_CAPTURE_CHROME");
+  // A build host has no charliebot CLI on PATH: the stub directory and the system directories only.
+  env.insert("PATH".to_string(), format!("{}:/usr/bin:/bin", sandbox.bin().display()));
+  let run = run_capture(&env);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("no browser binary"), "{}", run.describe());
+  assert!(!run.stderr.contains("remote runner"), "{}", run.describe());
 }
 
 /// The payload run.sh sends: NUL-separated tree, directory, Python version, and command words,
@@ -5144,6 +5251,21 @@ fn a_command_gets_a_short_tmpdir_and_its_own_exit_code() {
   assert_eq!(run.code, 42, "{}", run.describe());
   assert!(run.stdout.starts_with("/dev/shm/r"), "{}", run.describe());
   assert!(run.stdout.len() <= 25, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_command_gets_the_remote_run_exec_marker() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let mut env = remote_exec_env(&sandbox);
+  // A run started inside remote-run's own execution environment inherits the marker; the test
+  // removes it so the value the command sees is the one remote-exec sets.
+  env.remove("REMOTE_RUN_EXEC");
+  let payload = payload(".", "", &["sh", "-c", "printf '%s' \"$REMOTE_RUN_EXEC\""]);
+  let run = run_remote_exec(&env, &payload);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "1", "{}", run.describe());
 }
 
 #[test]

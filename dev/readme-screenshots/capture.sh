@@ -5,7 +5,10 @@
 #   dev/remote-run/run.sh dev/readme-screenshots/capture.sh
 #
 # It runs on the build host through the remote runner: it builds the server there, and the headless
-# browser lives there too. Steps, in order:
+# browser lives there too. The script starts a server, so AGENTS.md "Live Verification" applies: on a
+# host with the charliebot CLI it runs only inside the runner's execution environment — remote-exec
+# exports REMOTE_RUN_EXEC=1 into every command it runs — and a direct run refuses before any build or
+# server start. A build host has no CLI and runs the script directly. Steps, in order:
 #
 #   1. build rust/target/release/{charliebot,charliebot-server,mock-home} when they are missing;
 #   2. write the fabricated session home with `mock-home generate` (240 sessions, view shape, seed 1, English
@@ -127,14 +130,43 @@ status_text() { # goal now waiting_json
     '{goal: $goal, now: $now, waiting: $waiting}'
 }
 
+# Each Waiting on you item links the waiting page that holds its decision: the server stores an
+# item only when its link is a decision page that exists, so the page is written before the status
+# set. The link is the file-server URL of the page under this server's own origin.
+waiting_page() { # sid slug title -> prints the page's file-server link
+  local file="$SESSIONS_DIR/$1/artifacts/waiting_$2.html"
+  mkdir -p "$(dirname "$file")"
+  cat > "$file" <<PAGE
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>$3</title></head>
+<body><h1>$3</h1><p>The decision this page holds waits for you.</p></body>
+</html>
+PAGE
+  printf '%s\n' "$URL/absolute_filepath/${file#/}"
+}
+
+# One waiting list for status_text: the item's text, its user-only kind, its context and its link.
+waiting_list() { # text kind context link
+  jq -n --arg text "$1" --arg kind "$2" --arg context "$3" --arg link "$4" \
+    '[{text: $text, kind: $kind, context: $context, link: $link}]'
+}
+
+MAIN_LINK=$(waiting_page "$MAIN" publish-readme 'Approve the README delivery page publish')
+WAIT_B_LINK=$(waiting_page "$WAIT_B" release-verdict 'Confirm the release trial verdict')
+WAIT_C_LINK=$(waiting_page "$WAIT_C" daily-summary 'Read the release trial log')
+
 # Store one session's status. Every Waiting on you item needs a recorded cold read before the server
-# stores it, so each unread item first gets one `ask` cold-read record.
+# stores it, so each unread item first gets one `ask` cold-read record. The server stores an item only
+# under a user-only kind, and the read's answer judges that kind on a `KIND:` line and lists no codes
+# on a `CODES:` line, so the canned answer carries both for the item's own kind.
 set_status() { # sid text
-  local sid=$1 text=$2 body unread item answer payload
+  local sid=$1 text=$2 body unread item kind answer payload
   body=$(jq -n --arg sid "$sid" --arg text "$text" '{session_id: $sid, text: $text}')
   unread=$(api POST /api/internal/web/status/unread "$body" | jq '.unread')
   while IFS= read -r item; do
-    answer="The item's context reads as its description states."
+    kind=$(jq -r '.kind' <<<"$item")
+    answer=$(printf "The item's context reads as its description states.\nKIND: %s\nCODES: none" "$kind")
     payload=$(jq -n --arg sid "$sid" --argjson item "$item" --arg backend "readme-demo" --arg answer "$answer" \
       '{session_id: $sid, name: "ask", item: $item, backend: $backend, answer: $answer}')
     api POST /api/internal/web/cold-read-check "$payload" >/dev/null
@@ -144,15 +176,18 @@ set_status() { # sid text
 set_status "$MAIN" "$(status_text \
   'Land the README refresh: rewritten entry docs, five new screenshots, and the delivery page.' \
   'The reviewer is checking the screenshots and the fact list against main.' \
-  '[{"text": "Approve the delivery page publish", "context": "Publishing puts the page at a URL beyond your devices, so the step waits for you."}]')"
+  "$(waiting_list 'Approve the delivery page publish' takeoff \
+    'Publishing puts the page at a URL beyond your devices, so the step waits for you.' "$MAIN_LINK")")"
 set_status "$WAIT_B" "$(status_text \
   'Prepare the release that carries the README refresh.' \
   'The release trial runs on the build host.' \
-  '[{"text": "Confirm the release trial verdict", "context": "The trial log ends in the verdict; the release waits on it."}]')"
+  "$(waiting_list 'Confirm the release trial verdict' user_action \
+    'The trial log ends in the verdict; the release waits on it.' "$WAIT_B_LINK")")"
 set_status "$WAIT_C" "$(status_text \
   'Keep the daily summary current while the README refresh lands.' \
   "Yesterday's summary went out with the digest attached." \
-  '[{"text": "Read the release trial log", "context": "The log names the stage verdicts; the summary quotes them."}]')"
+  "$(waiting_list 'Read the release trial log' user_action \
+    'The log names the stage verdicts; the summary quotes them.' "$WAIT_C_LINK")")"
 
 # Freeze the fabricated timestamps: the Status view renders the stored updated_at and the item
 # ages verbatim, so run-time stamps would age the view while it sits in the repository. The store
@@ -325,9 +360,10 @@ class Cdp {
 
 async function launchBrowser(binary) {
   // Chrome places its process-singleton socket under TMPDIR, and the trial points TMPDIR into its own
-  // tree, which is too long for the socket's 108-byte path. The caller's short TMPDIR comes back in
-  // README_CAPTURE_TMPDIR, so the profile goes there and the browser takes it as its TMPDIR.
-  const shortTmp = process.env.README_CAPTURE_TMPDIR || process.env.TMPDIR || '/tmp';
+  // tree, which is too long for the socket's 108-byte path. The browser's own tmp comes back in
+  // README_CAPTURE_TMPDIR — /tmp, because the snap-confined browser refuses the runner's /dev/shm
+  // TMPDIR — so the profile goes there and the browser takes it as its TMPDIR.
+  const shortTmp = process.env.README_CAPTURE_TMPDIR || '/tmp';
   const userDataDir = fs.mkdtempSync(path.join(shortTmp, 'shoot-profile.'));
   const logPath = path.join(process.env.SHOOT_LOG || shortTmp, 'chrome.log');
   const log = fs.openSync(logPath, 'a');
@@ -361,6 +397,7 @@ async function launchBrowser(binary) {
       try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
       await exited;
       cdp.close();
+      fs.rmSync(userDataDir, { recursive: true, force: true });
     },
   };
 }
@@ -478,6 +515,25 @@ INNER
   exit $?
 fi
 
+# A verification that starts a server runs on a build host through the remote runner (AGENTS.md "Live
+# Verification"), so on a caller host — one with the charliebot CLI — this script runs only inside
+# remote-run's execution environment, which remote-exec marks with REMOTE_RUN_EXEC=1. The refusal comes
+# before the browser lookup, the build and the trial server; a build host has no CLI and runs it directly.
+if [[ ${REMOTE_RUN_EXEC:-} != 1 ]] && command -v charliebot >/dev/null 2>&1; then
+  if hosts=$(charliebot config get remote_run.hosts 2>&1); then
+    printf 'capture: this script starts a server, so on this host it runs only through the remote runner:\n' >&2
+    printf '  dev/remote-run/run.sh dev/readme-screenshots/capture.sh\n' >&2
+  elif [[ $hosts == *'config key remote_run.hosts is unset'* ]]; then
+    printf 'capture: this script starts a server, so on this host it runs only through the remote runner,\n' >&2
+    printf 'and remote_run.hosts is unset: set remote_run.hosts in config.yaml to the ssh aliases of the\n' >&2
+    printf 'build hosts, in the order to try them, then run dev/remote-run/run.sh dev/readme-screenshots/capture.sh\n' >&2
+  else
+    printf '%s\n' "$hosts" >&2
+    printf 'capture: cannot read remote_run.hosts from config.yaml; refusing to start a server on this host\n' >&2
+  fi
+  exit 2
+fi
+
 CHROME=$(resolve_chrome) || { printf 'capture: no browser binary; set README_CAPTURE_CHROME\n' >&2; exit 1; }
 printf 'browser: %s (%s)\n' "$CHROME" "$("$CHROME" --version 2>/dev/null | head -1)"
 
@@ -487,7 +543,9 @@ COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD)
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { printf 'capture: %s is not a full commit sha\n' "$COMMIT" >&2; exit 1; }
 
 # The trial reads the operator's config through CHARLIEBOT_HOME, so on a build host with no profile
-# home this script writes a bench-owned one: a stand-in endpoint the served command never calls.
+# home this script writes a bench-owned one: a stand-in endpoint the served command never calls. The
+# bench home runs no server, so the trial's probe answer comes from a file through
+# CHARLIEBOT_TRIAL_PROBE_ANSWER, the same stand-in option the config names.
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/readme-shots.XXXXXX")
 mkdir -p "$SCRATCH/live-home"
 cat > "$SCRATCH/live-home/config.yaml" <<'YAML'
@@ -499,6 +557,9 @@ backends:
       model: capture/stub
       api_base: http://127.0.0.1:9/v1
 YAML
+cat > "$SCRATCH/live-home/probe-answer.json" <<'JSON'
+{"option": {"id": "readme-capture-endpoint", "model": "capture/stub", "api_base": "http://127.0.0.1:9/v1"}}
+JSON
 cleanup() {
   if [[ $1 == 0 ]]; then
     rm -rf -- "$SCRATCH"
@@ -513,11 +574,15 @@ printf 'mock home: generating %s sessions (seed %s, view shape, English prose)\n
   --language english
 
 printf 'trial: starting the isolated server for commit %s\n' "$COMMIT"
-mkdir -p "$SCRATCH/tree"
+# No --tree-root: trial.sh's default temp root is a short sibling of the tree, and the runner's TMPDIR
+# is long enough that a tree-rooted temp root would overflow the socket-path preflight.
 # The server walks the mock home at boot inside the caller's scope, as the browser bench's trial does.
-README_CAPTURE_TMPDIR="${TMPDIR:-/tmp}" CHARLIEBOT_HOME="$SCRATCH/live-home" \
+# The browser's tmp is /tmp, not $TMPDIR: the runner's TMPDIR is /dev/shm, which the snap-confined
+# browser cannot write, and /tmp keeps the singleton socket short on every host.
+README_CAPTURE_TMPDIR=/tmp CHARLIEBOT_HOME="$SCRATCH/live-home" \
+  CHARLIEBOT_TRIAL_PROBE_ANSWER="$SCRATCH/live-home/probe-answer.json" \
   systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 --unit="readme-shots-$$" \
-  "$REPO_ROOT/scripts/release/trial.sh" --serve --in-caller-scope --tree-root "$SCRATCH/tree" \
+  "$REPO_ROOT/scripts/release/trial.sh" --serve --in-caller-scope \
   --seed-home "$SCRATCH/mock-home" "$COMMIT" "$BIN/charliebot-server" \
   -- "$SCRIPT_PATH/capture.sh" --inner "$SCRATCH" "$REPO_ROOT" "$CHROME"
 

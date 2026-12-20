@@ -7,10 +7,10 @@ the original directory. Before a command that needs room starts, the first liste
 least recently used build directories until `remote_run.min_free_gib` is free; a host that stays short hands the run to the
 next listed host (see "Build hosts").
 
-Two dev entries still start a server on the caller host; `AGENTS.md` "Live Verification" covers them, and
-moving them to this route is a separate task. `dev/release-lab/run.sh` serves its stand-in server from a tmux
-pane there. `dev/readme-screenshots/capture.sh` starts its trial server wherever it is invoked; its documented
-invocation is through this runner, and nothing enforces it.
+One dev entry still starts a server on the caller host; `AGENTS.md` "Live Verification" covers it, and
+moving it to this route is a separate task. `dev/release-lab/run.sh` serves its stand-in server from a tmux
+pane there. `dev/readme-screenshots/capture.sh` starts its trial server only inside this runner's execution
+environment or on a CLI-less build host: the script refuses a direct run on a host with the charliebot CLI.
 
 ## Invoke
 
@@ -343,7 +343,7 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
      `~/.pixi/bin`, and `~/.local/bin`.
 7. The command: cargo and cargo-capable uv commands take one of four build slots, get sccache and
    `CARGO_BUILD_JOBS=4`, and log their slot wait to `slot-waits.log`; every command runs under
-   `nice -n 19`.
+   `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint.
 8. The copy-back: rsync of the command's changes to the original directory. Its failure is printed, and the run's
    status follows the Exit codes table. A login link that stops it exits 86 and names the command's finished status;
    the command's changes stay on the build host.

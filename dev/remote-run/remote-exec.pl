@@ -9,7 +9,8 @@
 #   preflight and a test's fsync does not wait on the build host's disk;
 # - node_modules, when the tree has a package lockfile and no node_modules;
 # - a rust-toolchain.toml's channel with its components and targets, and its targets otherwise;
-# - the environment: the runner's cargo, uv, and node, then ~/.local/go/bin and ~/.pixi/bin;
+# - the environment: the runner's cargo, uv, and node, then ~/.local/go/bin and ~/.pixi/bin, marked
+#   REMOTE_RUN_EXEC=1 as this runner's execution endpoint;
 # - a build slot with sccache for cargo and cargo-capable uv commands.
 #
 # A command run makes this process a child subreaper, so tmux servers and other daemons are adopted
@@ -841,6 +842,9 @@ sub build_environment {
     "$ENV{HOME}/.local/go/bin", "$ENV{HOME}/.pixi/bin", "$ENV{HOME}/.local/bin", $env{PATH};
   $env{UV_PYTHON} = $python_version if $python_version ne '';
   $env{TMPDIR} = $temp_dir;
+  # Marks the command's environment as this runner's execution endpoint, so a script that must not run
+  # on a caller host — dev/readme-screenshots/capture.sh — can tell the two apart.
+  $env{REMOTE_RUN_EXEC} = '1';
   return \%env;
 }
 

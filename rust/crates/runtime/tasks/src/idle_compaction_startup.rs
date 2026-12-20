@@ -2,6 +2,7 @@
 //! its idle timer from the session's stored last request time, as the round's end would have armed it.
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -175,7 +176,7 @@ fn chat_log_within_window(runtime: &TaskRuntime, session_id: &str, now: SystemTi
   let path = runtime.features.store.chat_events_path(session_id);
   let modified = match std::fs::metadata(&path) {
     Ok(metadata) => metadata.modified()?,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => {
       return Err(error).with_context(|| format!("reading the chat log at {}", path.display()));
     }

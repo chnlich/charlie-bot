@@ -20,7 +20,7 @@ use charliebot_agents::cli_host::CliHost;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
 use tokio::runtime::Builder;
 
-use crate::cold_read::{self, OPENING, VISIBLE_TEXT_HEADER};
+use crate::cold_read::{self, OPENING, VISIBLE_TEXT_HEADER, VisibleText};
 use crate::cold_read_advice::{AGENT_WORK_ADVICE, PLAIN_WORDS_ADVICE};
 use crate::cold_read_coined;
 use crate::cold_read_judge_vote::{self, CandidateVote};
@@ -203,7 +203,7 @@ pub fn check_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyho
 /// last off-form read ends the check with a reader-fault error.
 pub fn trace_opening(host: &CliHost, opening: &str, session_dir: &Path) -> anyhow::Result<OpeningTrace> {
   let budget = ReadBudget::new(cold_read::COLD_READ_TOTAL_TIMEOUT);
-  let cold_read::VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
+  let VisibleText { text: visible, code_spans } = cold_read::visible_page(opening)?;
   let vocabulary =
     reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
   let (judge_system, judge_questions) =

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::Context as _;
 use charliebot_core::text_repr::string_field;
@@ -190,7 +191,7 @@ struct ScratchDir(PathBuf);
 
 impl ScratchDir {
   fn create() -> anyhow::Result<Self> {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
     let path = std::env::temp_dir().join(format!("charliebot-junit-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
     Ok(Self(path))

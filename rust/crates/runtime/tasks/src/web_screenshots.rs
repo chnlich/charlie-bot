@@ -57,7 +57,8 @@
 //! before it captures that view.
 
 use std::collections::BTreeSet;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -89,8 +90,8 @@ pub struct WindowSize {
   pub touch: bool,
 }
 
-impl fmt::Display for WindowSize {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for WindowSize {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.write_str(&size_label((self.width, self.height)))
   }
 }
@@ -420,7 +421,7 @@ fn size_label(size: (u32, u32)) -> String {
 /// The pixel width and height of a PNG file, read from its IHDR chunk (`png_size`).
 fn png_size(path: &Path) -> anyhow::Result<(u32, u32)> {
   let mut header = [0u8; PNG_HEADER_LEN];
-  std::fs::File::open(path)
+  File::open(path)
     .and_then(|mut file| file.read_exact(&mut header))
     .with_context(|| format!("cannot read screenshot {}", path.display()))?;
   if header[..8] != PNG_SIGNATURE || header[12..16] != *b"IHDR" {

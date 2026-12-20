@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_core::headers::X_GOOG_API_KEY;
 use charliebot_core::timefmt::iso_from_system_time;
 use reqwest::Client;
 use reqwest::header::CONTENT_TYPE;
@@ -21,7 +22,6 @@ use super::live_relay::RELAY_PATH;
 use super::live_shared::{TOKEN_LIFETIME, live_url, scrub};
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const KEY_HEADER: &str = "x-goog-api-key";
 /// The one tool the session has: the page sends the confirmed text to the chief through it.
 pub(crate) const SEND_TOOL: &str = "send_to_chief";
 
@@ -117,7 +117,7 @@ async fn post_json(client: &Client, url: &str, key: &str, body: &Value) -> Resul
   let response = client
     .post(url)
     .timeout(REQUEST_TIMEOUT)
-    .header(KEY_HEADER, key)
+    .header(X_GOOG_API_KEY, key)
     .header(CONTENT_TYPE, APPLICATION_JSON)
     .body(payload)
     .send()

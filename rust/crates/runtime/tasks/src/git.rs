@@ -42,7 +42,7 @@ const GIT_REMOTE_MAX_ATTEMPTS: usize = 3;
 
 /// Cache, env and build directory names removed from a worktree before `git worktree remove`.
 const WORKTREE_LOCAL_ARTIFACT_NAMES: [&str; 6] =
-  [".pixi", ".pixi-cache", ".uv-cache", paths::VENV_DIR_NAME, ".local", "build"];
+  [paths::PIXI_ENV_DIR_NAME, ".pixi-cache", ".uv-cache", paths::VENV_DIR_NAME, ".local", "build"];
 /// Stderr markers of git's lock-class errors, the only worktree-add failures that retry.
 const WORKTREE_LOCK_RETRY_MARKERS: [&str; 3] = ["could not lock", "unable to create", "file exists"];
 /// The first invocation plus 3 retries.

@@ -59,9 +59,14 @@ const SIDEBAR_SWEEP_SLICE: usize = 1024;
 /// threads. The self-heal sweep already runs the same probes on its own thread beside the request threads.
 const SIDEBAR_PROBE_THREADS: usize = 8;
 
-/// The fewest sessions worth splitting. A poll over the rows one view paints stays on its own thread, because the
-/// threads cost more than the probes they carry.
-const SIDEBAR_PROBE_SPLIT_MIN: usize = 256;
+/// The fewest sessions worth splitting.
+///
+/// A process's first sidebar read has no stored signatures or snapshots, so it probes every active session, and a
+/// cold probe of a long-lived session walks that session's run-record directory. The live corpus's roughly hundred
+/// active rows are what that cold read probes, so the split engages below that size. A poll over the rows one view
+/// paints stays under this size, where the threads cost more than the probes they carry, so that poll keeps its
+/// own thread.
+const SIDEBAR_PROBE_SPLIT_MIN: usize = 32;
 
 /// How many corpora keep their sweep rotation.
 ///
@@ -574,6 +579,29 @@ mod tests {
       spread_across_threads(&small, |value| value + 1),
       vec![4, 2, 3],
       "a small set runs in place"
+    );
+  }
+
+  #[test]
+  fn a_batch_of_32_items_leaves_the_caller_thread() {
+    let caller = std::thread::current().id();
+    let batch: Vec<usize> = (0..32).collect();
+    let workers: Vec<std::thread::ThreadId> =
+      spread_across_threads(&batch, |_| std::thread::current().id());
+    let distinct: HashSet<_> = workers.iter().collect();
+    assert!(distinct.len() > 1, "a batch of 32 items runs on more than one thread");
+    assert!(!workers.contains(&caller), "a split batch leaves the caller thread");
+  }
+
+  #[test]
+  fn a_batch_below_the_split_threshold_stays_on_the_caller_thread() {
+    let caller = std::thread::current().id();
+    let batch: Vec<usize> = (0..SIDEBAR_PROBE_SPLIT_MIN - 1).collect();
+    let workers: Vec<std::thread::ThreadId> =
+      spread_across_threads(&batch, |_| std::thread::current().id());
+    assert!(
+      workers.iter().all(|worker| *worker == caller),
+      "a batch below the split threshold runs on the caller thread"
     );
   }
 

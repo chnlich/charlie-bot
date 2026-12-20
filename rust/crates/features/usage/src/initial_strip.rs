@@ -12,8 +12,8 @@ use charliebot_html::{EscapeContext, escape};
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::TemplateValue;
 use charliebot_services::usage::{
-  PANEL_EXPIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+  CLAUDE_PROVIDER_ID, PANEL_EXPIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL,
+  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
 };
 use charliebot_store::metadata::UtcDateTime;
 use jiff::Timestamp;
@@ -207,7 +207,7 @@ fn summary_segments<'a>(
 
   let mut segments = Vec::new();
   for (provider, accounts) in &groups {
-    if *provider == "claude" {
+    if *provider == CLAUDE_PROVIDER_ID {
       let quota = quota.ok_or("ext_usage: a Claude login has no quota line")?;
       segments.push(Segment {
         key: format!("{provider}:pool"),

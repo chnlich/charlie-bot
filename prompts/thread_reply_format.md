@@ -58,6 +58,10 @@ session holds no such picture, it captures one; when it cannot, the reply says s
 A reply the platform refuses with `stale_thread` (412) is not posted. The refusal lists the thread messages the session has
 not read; the session reads them through the platform's contract, and the same reply then goes out.
 
+A reply to a thread that holds a message from another person is read against this turn's record before it posts. A held
+reply (exit 3) is not posted and names each factual sentence without a basis; read its source in this turn, or give the
+sentence its label, then submit the reply again.
+
 Every sentence of the reply speaks to the thread, answers the summoner, or names an action only the operator can take.
 
 Write plain prose, with links spelled out as full URLs. Each factual sentence of the reply carries the mark that

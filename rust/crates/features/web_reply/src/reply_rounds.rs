@@ -1,10 +1,4 @@
-//! The cold-read rounds of a web reply.
-//!
-//! The first read holds a reply on any finding. A first read with a finding leads to a second read,
-//! which also holds on any finding. If both reads find something, the next submission posts with
-//! their findings recorded. A read with no findings posts immediately. Every submission that a wording
-//! hold refuses is recorded too, with its findings and no read, so each submission counts once. A
-//! boundary refusal (a dead link, a taste page that fails its delivery gate) records nothing.
+//! The web reply's cold-read findings and read history.
 
 use std::sync::Arc;
 
@@ -14,6 +8,7 @@ use charliebot_core::event_types::{
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
+pub(crate) use charliebot_tasks::reply_rounds::{CheckRecord, Round, recorded_findings, round_of};
 use charliebot_tasks::{cold_read, cold_read_advice, cold_read_answer, cold_read_shorthand};
 
 use crate::cold_read_record;
@@ -31,41 +26,6 @@ pub(crate) fn unanswered_finding(reason: &str) -> String {
 
 /// The backend that an unanswered read records in place of an answering backend's name.
 pub(crate) const UNANSWERED_READ_BACKEND: &str = "none";
-
-/// One recorded submission of a reply: the findings it records. A held submission has findings and no read.
-pub(crate) struct CheckRecord {
-  pub(crate) findings: Vec<String>,
-}
-
-/// What the next submission of a reply does: read it cold in round `round`, or post it with `findings` recorded.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Round {
-  Read { round: usize },
-  Post { findings: Vec<String> },
-}
-
-/// The round of the next submission, from the reply's recorded submissions (oldest first). One submission with a finding
-/// is followed by the second read; any other history posts with the findings of its submissions recorded.
-pub(crate) fn round_of(records: &[CheckRecord]) -> Round {
-  match records {
-    [] => Round::Read { round: 1 },
-    [only] if !only.findings.is_empty() => Round::Read { round: 2 },
-    _ => Round::Post { findings: recorded_findings(records) },
-  }
-}
-
-/// The findings a reply records: the union of its submissions' findings. Empty when the reply has no submission.
-pub(crate) fn recorded_findings(records: &[CheckRecord]) -> Vec<String> {
-  let mut findings: Vec<String> = Vec::new();
-  for record in records {
-    for finding in &record.findings {
-      if !findings.contains(finding) {
-        findings.push(finding.clone());
-      }
-    }
-  }
-  findings
-}
 
 /// The model read that a cold-read event records: its findings. A round count reads each record through this.
 pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {

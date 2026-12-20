@@ -468,7 +468,7 @@ mod tests {
 
   #[test]
   fn a_tmpfs_output_inside_the_task_repo_path_is_admitted_and_an_unrelated_one_refused() {
-    let repo = tempfile::Builder::new().prefix("repo-").tempdir().unwrap();
+    let repo = tempfile::Builder::new().prefix("repo-").tempdir_in("/tmp").expect("the tmpfs fixture is available");
     assert!(paths::tmpfs_outside(repo.path(), &[]), "TMPDIR must resolve under a tmpfs root");
     let repo_path = std::fs::canonicalize(repo.path()).unwrap();
     let report = repo_path.join("report.md");

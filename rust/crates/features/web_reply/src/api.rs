@@ -25,6 +25,7 @@ use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::cold_read_record;
 use crate::draft_rounds;
 use crate::now_rounds;
 use crate::remaining_reminder;
@@ -305,6 +306,7 @@ struct ColdReadCheckBody {
   findings: Option<Vec<String>>,
   page: Option<String>,
   answer: Option<String>,
+  target: Option<String>,
 }
 
 impl ColdReadCheckBody {
@@ -313,11 +315,14 @@ impl ColdReadCheckBody {
   fn validate(json: Option<Value>) -> Result<Self, Box<Response>> {
     let ValidatedJson(body) = ValidatedJson::<Self>::from_json(json)?;
     let (forbidden, required): (&[&str], &[&str]) = match body.name.as_str() {
-      cold_read::REPLY => (&["item", "page"], &["text", "findings"]),
-      cold_read::REMAINING | cold_read::NOW => (&["item", "findings", "page"], &["text", "answer"]),
-      cold_read::DRAFT => (&["item", "page"], &["text", "findings", "answer"]),
-      cold_read::PAGE => (&["text", "item", "findings"], &["page", "answer"]),
-      _ => (&["text", "findings", "page"], &["item", "answer"]),
+      cold_read::REPLY => (&["item", "page", "target"], &["text", "findings"]),
+      cold_read::THREAD_REPLY => (&["item", "page"], &["text", "findings", "target"]),
+      cold_read::REMAINING | cold_read::NOW => {
+        (&["item", "findings", "page", "target"], &["text", "answer"])
+      }
+      cold_read::DRAFT => (&["item", "page", "target"], &["text", "findings", "answer"]),
+      cold_read::PAGE => (&["text", "item", "findings", "target"], &["page", "answer"]),
+      _ => (&["text", "findings", "page", "target"], &["item", "answer"]),
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
       let message = EXTRA_FORBIDDEN.to_string();
@@ -341,6 +346,7 @@ impl ColdReadCheckBody {
       "item" => self.item.is_some(),
       "findings" => self.findings.is_some(),
       "page" => self.page.is_some(),
+      "target" => self.target.is_some(),
       _ => self.answer.is_some(),
     }
   }
@@ -364,6 +370,29 @@ async fn dispatch(
         run_id,
       )
       .await
+    }
+    cold_read::THREAD_REPLY => {
+      let text = model.text.as_deref().expect("a validated thread-reply check carries its text");
+      let digest = reply::reply_sha256(text);
+      cold_read_record::record(
+        features,
+        &model.session_id,
+        cold_read_record::CheckRecord {
+          name: cold_read::THREAD_REPLY,
+          backend: &model.backend,
+          answer: model.answer.as_deref(),
+          digest_field: cold_read::REPLY_SHA256_FIELD,
+          digest: &digest,
+          findings: Some(
+            model.findings.as_deref().expect("a validated thread-reply check carries its findings"),
+          ),
+          run: None,
+          link: None,
+          target: model.target.as_deref(),
+        },
+      )
+      .await?;
+      Ok(json!({ cold_read::REPLY_SHA256_FIELD: digest }))
     }
     cold_read::PAGE => {
       page_read::record_check(
@@ -494,6 +523,34 @@ mod tests {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "missing");
     assert_eq!(detail["detail"][0]["loc"], json!(["body", "answer"]));
+  }
+
+  #[tokio::test]
+  async fn a_thread_reply_check_requires_and_records_its_target() {
+    let home = Home::new();
+    let sid = home.manager("thread reply check", None).await;
+    let path = "/api/internal/web/cold-read-check";
+    let body = json!({
+      "session_id": sid,
+      "name": "thread_reply",
+      "backend": "synthetic-reader",
+      "text": "Synthetic reply.",
+      "findings": ["Synthetic factual sentence."],
+    });
+    let (status, detail) = home.send(Method::POST, path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(detail["detail"][0]["loc"], json!(["body", "target"]));
+
+    let mut body = body;
+    body["target"] = json!("synthetic:thread");
+    let (status, _) = home.send(Method::POST, path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let check = home
+      .events(&sid)
+      .into_iter()
+      .find(|event| event["type"] == "cold_read_check" && event["name"] == "thread_reply")
+      .expect("the thread reply check is recorded");
+    assert_eq!(check["target"], "synthetic:thread");
   }
 
   #[tokio::test]

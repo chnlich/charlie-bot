@@ -4,9 +4,10 @@
 
 use std::ffi::OsString;
 
+use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::{
-  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply,
+  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read,
 };
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
@@ -19,12 +20,15 @@ use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
-use crate::platforms::feishu::api::{CHECK_PATH, DOWNLOAD_PATH, READ_PATH, REPLY_PATH};
+use crate::platforms::feishu::api::{
+  CHECK_PATH, DOWNLOAD_PATH, READ_PATH, REPLY_CHECK_PATH, REPLY_PATH,
+};
 use crate::platforms::feishu::fields::{
   DOWNLOAD_KINDS, FILE_KEY, KIND, MESSAGE_ID, OUTPUT, PAGE, READ_MODE, READ_MODE_CHAT,
   READ_MODE_TOPIC, TOPIC_ID,
 };
 use crate::platforms::feishu::user_token::{self, Endpoints};
+use crate::thread_reply_cli;
 
 #[derive(Parser)]
 #[command(name = "feishu", subcommand_required = true, arg_required_else_help = true)]
@@ -35,7 +39,7 @@ struct FeishuCli {
 
 #[derive(Subcommand)]
 enum FeishuCommand {
-  /// A reply on this session's Feishu thread, or to a group's `--thread`
+  /// A reply on this session's Feishu thread, or to a group's `--thread`; exits 3 when the cold read holds it
   Reply(FeishuReplyArgs),
   /// Attach this session to a Feishu chat or topic link; `--move` takes it from the session that holds it
   Listen(ListenArgs),
@@ -121,10 +125,10 @@ struct ExchangeCodeArgs {
 
 /// The Feishu argument parse, then the run of one verb. Parser errors print and exit on their own
 /// (argparse-compatible: help 0, usage error 2).
-pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: FeishuCli = cli_args::parse("charliebot feishu", args);
   match cli.command {
-    FeishuCommand::Reply(args) => reply(&args),
+    FeishuCommand::Reply(args) => reply(&args, host),
     FeishuCommand::Read(args) => read(&args),
     FeishuCommand::Listen(args) => {
       listen::listen("feishu", &args.link, args.move_place, args.session.as_deref())
@@ -151,10 +155,18 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-fn reply(args: &FeishuReplyArgs) -> Result<(), CliExit> {
+fn reply(args: &FeishuReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
   let extra =
     args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
-  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
+  thread_reply_cli::post_reply(
+    host,
+    REPLY_CHECK_PATH,
+    REPLY_PATH,
+    args.reply.session.as_deref(),
+    &args.reply.file,
+    extra.clone(),
+    extra,
+  )
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {

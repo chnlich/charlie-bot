@@ -169,6 +169,38 @@ where
   reply_response(post(session_id, text, thread, request_id, run_started_at).await)
 }
 
+/// The answer of a reply's read check: resolve the same caller context as the post route, then ask whether a current-turn
+/// read is required before the reply is sent.
+pub async fn check_reply_response<F, Fut>(
+  features: &FeatureContext,
+  request: Request<Body>,
+  verb: &str,
+  check: F,
+) -> Response
+where
+  F: FnOnce(String, String, Option<String>, Option<String>) -> Fut,
+  Fut: Future<Output = Result<Value, ThreadReplyError>>,
+{
+  let (parts, stream) = request.into_parts();
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
+    Err(response) => return *response,
+  };
+  let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
+    Ok(body) => body,
+    Err(response) => return *response,
+  };
+  let identity = match caller::resolve_caller(&parts.headers, features) {
+    Ok(identity) => identity,
+    Err(response) => return response,
+  };
+  let (request_id, _) = match identity.reply_context(&features.store, verb, &session_id, &text) {
+    Ok(context) => context,
+    Err(response) => return response,
+  };
+  reply_response(check(session_id, text, thread, request_id).await)
+}
+
 /// The check route's request model: the request carries no fields.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

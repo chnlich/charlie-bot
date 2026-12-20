@@ -28,6 +28,7 @@ pub mod thread_entry;
 mod thread_event;
 mod thread_message;
 pub mod thread_read;
+mod thread_reply_cli;
 pub mod turn_contribution;
 
 pub use entry::register;

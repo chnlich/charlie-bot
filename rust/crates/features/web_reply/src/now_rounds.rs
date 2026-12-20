@@ -61,6 +61,7 @@ pub(crate) async fn record_check(
       findings: Some(&findings),
       run: None,
       link: None,
+      target: None,
     },
   )
   .await

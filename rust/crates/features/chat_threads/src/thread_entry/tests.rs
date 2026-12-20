@@ -209,6 +209,123 @@ async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
 }
 
 #[tokio::test]
+async fn reply_preflight_requires_a_read_only_for_a_stored_other_message_in_its_target_thread() {
+  let home = Home::new();
+  home.thread_session("reply-preflight", origin()).await;
+  let adapter = FakeAdapter::with_thread(&[]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter;
+  home
+    .append(
+      "reply-preflight",
+      json!({
+        "type": "user",
+        "content": "message from the operator",
+        "fakechat": {"channel_id": "c1", "thread_ts": "t1", "message_id": "101", "sender_role": "operator"},
+      }),
+    )
+    .await;
+  let operator_message = check_reply_to_thread(
+    &dyn_adapter,
+    &home.handles,
+    "reply-preflight",
+    "synthetic reply",
+    None,
+    None,
+  )
+  .await
+  .expect("the operator-only thread check reads");
+  assert_eq!(operator_message["read_required"], false);
+
+  home
+    .append(
+      "reply-preflight",
+      json!({
+        "type": "user",
+        "content": "message from another person in another thread",
+        "fakechat": {"channel_id": "c1", "thread_ts": "t2", "message_id": "102", "sender_role": "other"},
+      }),
+    )
+    .await;
+  let other_thread = check_reply_to_thread(
+    &dyn_adapter,
+    &home.handles,
+    "reply-preflight",
+    "synthetic reply",
+    None,
+    None,
+  )
+  .await
+  .expect("the other thread does not affect the target");
+  assert_eq!(other_thread["read_required"], false);
+
+  home
+    .append(
+      "reply-preflight",
+      json!({
+        "type": "user",
+        "content": "message from another person",
+        "fakechat": {"channel_id": "c1", "thread_ts": "t1", "message_id": "103", "sender_role": "other"},
+      }),
+    )
+    .await;
+  let other_message = check_reply_to_thread(
+    &dyn_adapter,
+    &home.handles,
+    "reply-preflight",
+    "synthetic reply",
+    None,
+    None,
+  )
+  .await
+  .expect("the thread with another person's message needs a read");
+  assert_eq!(other_message["read_required"], true);
+  assert!(other_message["turn_text"].as_str().is_some(), "{other_message}");
+}
+
+#[tokio::test]
+async fn the_posted_reply_carries_findings_from_its_held_thread_reply_reads() {
+  let home = Home::new();
+  home.thread_session("reply-findings", origin()).await;
+  store_summon(&home, "reply-findings", "201").await;
+  let text = "Synthetic reply with a finding.";
+  let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
+  for finding in ["first finding", "second finding"] {
+    home
+      .append(
+        "reply-findings",
+        json!({
+          "type": event_types::COLD_READ_CHECK,
+          "name": "thread_reply",
+          "reply_sha256": digest,
+          "target": "fakechat:t1",
+          "findings": [finding],
+        }),
+      )
+      .await;
+  }
+  let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter;
+  post_reply_with_request_id(
+    &dyn_adapter,
+    &home.handles,
+    "reply-findings",
+    text,
+    Some("reply-findings-request"),
+  )
+  .await
+  .expect("the third submission posts");
+  let reply = home
+    .events("reply-findings")
+    .into_iter()
+    .find(|event| event["type"] == FAKECHAT.reply_event_type)
+    .expect("the reply event is stored");
+  assert_eq!(
+    reply[FAKECHAT.reply_event_type]["findings"],
+    json!(["first finding", "second finding"])
+  );
+}
+
+#[tokio::test]
 async fn thread_replies_and_assistant_errors_do_not_notify_task_tree_changes() {
   let home = Home::new();
   home.thread_session("reply-session", origin()).await;

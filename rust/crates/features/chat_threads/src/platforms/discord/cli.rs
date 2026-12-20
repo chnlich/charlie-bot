@@ -8,16 +8,18 @@
 
 use std::ffi::OsString;
 
+use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::{
-  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply,
+  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read,
 };
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, json};
 
-use crate::platforms::discord::api::{CHECK_PATH, READ_PATH, REPLY_PATH};
+use crate::platforms::discord::api::{CHECK_PATH, READ_PATH, REPLY_CHECK_PATH, REPLY_PATH};
+use crate::thread_reply_cli;
 
 #[derive(Parser)]
 #[command(name = "discord", about = "CharlieBot Discord thread verbs")]
@@ -28,7 +30,7 @@ struct DiscordCli {
 
 #[derive(Subcommand)]
 enum DiscordCommand {
-  /// Post a reply to this session's Discord thread, or to a channel listener's `--thread`
+  /// Post a reply to this session's Discord thread, or to a channel listener's `--thread`; exits 3 when the cold read holds it
   Reply(DiscordReplyArgs),
   /// Attach this session to a Discord channel or thread link; `--move` takes it from the session that holds it
   Listen(ListenArgs),
@@ -68,10 +70,10 @@ struct ReadArgs {
 
 /// The Discord CLI entry point, which parses the arguments and runs one verb. Parser errors print and exit on their
 /// own (argparse-compatible: help 0, usage error 2).
-pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: DiscordCli = cli_args::parse("charliebot discord", args);
   match cli.command {
-    DiscordCommand::Reply(args) => reply(&args),
+    DiscordCommand::Reply(args) => reply(&args, host),
     DiscordCommand::Read(args) => read(&args),
     DiscordCommand::Listen(args) => {
       listen::listen("discord", &args.link, args.move_place, args.session.as_deref())
@@ -80,10 +82,18 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-fn reply(args: &DiscordReplyArgs) -> Result<(), CliExit> {
+fn reply(args: &DiscordReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
   let extra =
     args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
-  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
+  thread_reply_cli::post_reply(
+    host,
+    REPLY_CHECK_PATH,
+    REPLY_PATH,
+    args.reply.session.as_deref(),
+    &args.reply.file,
+    extra.clone(),
+    extra,
+  )
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {

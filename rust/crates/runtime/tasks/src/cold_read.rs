@@ -34,6 +34,9 @@ const ASK_OPTIONAL_QUESTIONS_SECTION: &str = "ask_optional";
 /// The reply prompt pair under `prompts/cold_read.md`; a draft's cold read reads its system prompt and questions too.
 pub const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
 pub const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
+/// The thread-reply prompt pair under `prompts/cold_read.md`.
+pub const THREAD_REPLY_SYSTEM_SECTION: &str = "thread_reply_system_prompt";
+pub const THREAD_REPLY_QUESTIONS_SECTION: &str = "thread_reply_questions";
 /// The Now-status prompt pair under `prompts/cold_read.md`.
 pub const NOW_SYSTEM_SECTION: &str = "now_system_prompt";
 pub const NOW_QUESTIONS_SECTION: &str = "now_questions";
@@ -60,6 +63,8 @@ pub const REPLY_UNDO_QUESTION_NUMBER: usize = 12;
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
 pub const REPLY: &str = "reply";
+/// A thread reply's cold read against the current turn record.
+pub const THREAD_REPLY: &str = "thread_reply";
 pub const ASK: &str = "ask";
 pub const ASK_OPTIONAL: &str = "ask_optional";
 /// Advisory: the answers of `settle` and `remaining` are recorded as the probe returns them, outside the reread path.
@@ -101,7 +106,7 @@ pub struct ColdReadRow {
 
 /// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
 /// reads the reply questions, so it is named by `DRAFT` and has no row here.
-pub const REGISTRY: [ColdReadRow; 8] = [
+pub const REGISTRY: [ColdReadRow; 9] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
@@ -112,6 +117,12 @@ pub const REGISTRY: [ColdReadRow; 8] = [
     name: REPLY,
     system_section: REPLY_SYSTEM_SECTION,
     questions_section: REPLY_QUESTIONS_SECTION,
+    refusal: RefusalRule::HoldOnFindings,
+  },
+  ColdReadRow {
+    name: THREAD_REPLY,
+    system_section: THREAD_REPLY_SYSTEM_SECTION,
+    questions_section: THREAD_REPLY_QUESTIONS_SECTION,
     refusal: RefusalRule::HoldOnFindings,
   },
   ColdReadRow {
@@ -165,7 +176,9 @@ impl ColdReadRow {
 }
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
-pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW];
+pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW];
+/// The event field that hashes a cold-read reply's text.
+pub const REPLY_SHA256_FIELD: &str = "reply_sha256";
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -396,6 +409,11 @@ pub const REPLY_UNDO_QUESTION_SECTION: &str = "reply_undo_question";
 /// block, then the questions.
 pub fn draft_probe_input(text: &str, vocabulary_block: &str, rule: &str, questions: &str) -> String {
   format!("{text}\n\n{vocabulary_block}\n\n{rule}\n\n{questions}")
+}
+
+/// The whole input for a cold read of a thread reply: the reply text, the current turn record, then the questions.
+pub fn thread_reply_probe_input(text: &str, turn_text: &str, questions: &str) -> String {
+  format!("{text}\n\n{TURN_RECORD_HEADER}\n{turn_text}\n\n{questions}")
 }
 
 /// The turn that a web reply's probe reads: the TURN RECORD block, the RECENT WEB REPLIES block when `recent_replies` is
@@ -760,6 +778,7 @@ mod tests {
     let expected = [
       (PAGE, RefusalRule::RecordForGate),
       (REPLY, RefusalRule::HoldOnFindings),
+      (THREAD_REPLY, RefusalRule::HoldOnFindings),
       (ASK, RefusalRule::RequireRecord),
       (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
       (SETTLE, RefusalRule::RequireRecordSinceInput),
@@ -775,7 +794,7 @@ mod tests {
       assert_eq!((registered.name, registered.refusal), (name, refusal));
     }
     assert!(row("unknown-check").is_none());
-    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW]);
+    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW]);
   }
 
   /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.
@@ -845,6 +864,14 @@ mod tests {
     assert_eq!(
       input,
       "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nACTION BOUNDARIES\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
+    );
+  }
+
+  #[test]
+  fn the_thread_reply_probe_input_is_the_reply_then_turn_record_then_questions() {
+    assert_eq!(
+      thread_reply_probe_input("reply", "[time] agent: result", "questions"),
+      "reply\n\nTURN RECORD\n[time] agent: result\n\nquestions"
     );
   }
 

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::channel_verb::{ReplyArgs, post_reply};
+use charliebot_cli_common::channel_verb::ReplyArgs;
 use charliebot_cli_common::client;
 use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::CliExit;
@@ -35,7 +35,7 @@ use reqwest::Url;
 use serde_json::{Map, Value, json};
 
 use crate::listener::sender_role::SenderRole;
-use crate::platforms::slack::api::{ACK_PATH, PICTURES, REPLY_PATH, THREAD};
+use crate::platforms::slack::api::{ACK_PATH, PICTURES, REPLY_CHECK_PATH, REPLY_PATH, THREAD};
 use crate::platforms::slack::auto_reply::cli::{AutoReplyCommand, auto_reply};
 use crate::platforms::slack::config::{NAME as SLACK_SECTION, SlackConfig};
 use crate::platforms::slack::download;
@@ -44,6 +44,7 @@ use crate::platforms::slack::draft_target;
 use crate::platforms::slack::slack_client::USER;
 use crate::platforms::slack::token::{self, TokenKind};
 use crate::thread_entry::MESSAGE_IDS;
+use crate::thread_reply_cli;
 
 #[derive(Parser)]
 #[command(name = "slack", about = "CharlieBot Slack thread verbs")]
@@ -54,7 +55,7 @@ struct SlackCli {
 
 #[derive(Subcommand)]
 enum SlackCommand {
-  /// Post a reply to this session's Slack thread
+  /// Post a reply to this session's Slack thread; exits 3 when the cold read holds it
   Reply(SlackReplyArgs),
   /// Mark thread messages read by their ids, which releases a reply refused for them
   Ack(AckArgs),
@@ -148,7 +149,7 @@ struct DraftArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: SlackCli = cli_args::parse("charliebot slack", args);
   match cli.command {
-    SlackCommand::Reply(args) => reply(&args),
+    SlackCommand::Reply(args) => reply(&args, host),
     SlackCommand::Ack(args) => ack(&args),
     SlackCommand::Listen(args) => {
       listen::listen("slack", &args.link, args.move_place, args.session.as_deref())
@@ -292,10 +293,12 @@ fn slack_error(body: &[u8]) -> bool {
     == Some(false)
 }
 
-fn reply(args: &SlackReplyArgs) -> Result<(), CliExit> {
-  let mut extra = Map::new();
+fn reply(args: &SlackReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
+  let mut check_extra = Map::new();
+  let mut post_extra = Map::new();
   if let Some(thread) = &args.thread {
-    extra.insert(THREAD.to_string(), json!(thread));
+    check_extra.insert(THREAD.to_string(), json!(thread));
+    post_extra.insert(THREAD.to_string(), json!(thread));
   }
   // The server reads the pictures from this host's disk, so each path travels absolute.
   let pictures = args
@@ -309,8 +312,16 @@ fn reply(args: &SlackReplyArgs) -> Result<(), CliExit> {
       })
     })
     .collect::<Result<Vec<String>, CliExit>>()?;
-  extra.insert(PICTURES.to_string(), json!(pictures));
-  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, Some(extra))
+  post_extra.insert(PICTURES.to_string(), json!(pictures));
+  thread_reply_cli::post_reply(
+    host,
+    REPLY_CHECK_PATH,
+    REPLY_PATH,
+    args.reply.session.as_deref(),
+    &args.reply.file,
+    Some(check_extra),
+    Some(post_extra),
+  )
 }
 
 fn ack(args: &AckArgs) -> Result<(), CliExit> {

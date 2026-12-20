@@ -95,6 +95,8 @@ mod file_links;
 pub use file_links::{application_route_links, assert_no_file_server_links, operator_only_note};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
+mod thread_reply;
+pub(crate) use thread_reply::{check_reply_to_thread, recorded_findings_for, target_key};
 mod pictures;
 mod quiet_round;
 
@@ -642,6 +644,7 @@ pub async fn post_reply_to_thread(
   }
   let platform = adapter.platform();
   let reply_target = reply::reply_target(features, platform, session_id, thread).await?;
+  let thread_reply_target = target_key(platform, &reply_target.origin)?;
   if str_methods::strip(text).is_empty() {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
@@ -684,6 +687,8 @@ pub async fn post_reply_to_thread(
       return Ok(reply_receipt(&existing, &operator_only_links, platform));
     }
   }
+  let thread_reply_findings =
+    recorded_findings_for(features, session_id, text, &thread_reply_target)?;
 
   let thread_messages =
     reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config)
@@ -734,7 +739,10 @@ pub async fn post_reply_to_thread(
   drop(bound);
   // The store appends to its cached event list in place. Release the Arc before the same write.
   drop(chat_events);
-  let payload = json!({"chars": chars, "chunks": bodies.len()});
+  let mut payload = json!({"chars": chars, "chunks": bodies.len()});
+  if !thread_reply_findings.is_empty() {
+    payload["findings"] = json!(thread_reply_findings);
+  }
   let _event = if let (Some(request_id), Some(event_id)) = (request_id, event_id.as_deref()) {
     let event = json!({
       "id": event_id,

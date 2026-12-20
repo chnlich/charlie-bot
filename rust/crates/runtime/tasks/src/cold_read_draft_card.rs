@@ -7,6 +7,7 @@
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::{client, draft as draft_register, resolve};
+use charliebot_core::config::CallClass;
 use serde_json::{Value, json};
 
 use crate::cold_read;
@@ -86,7 +87,8 @@ fn read_draft(lazy_host: &LazyHost, body: &str) -> Result<DraftReading, CliExit>
   let checkout = host.repo_root.clone();
   let (system_prompt, questions) = cold_read_draft::draft_prompt_pair(&checkout).map_err(anyhow_exit)?;
   let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
-  let probe = read_probe(host, &probe_prompt, &system_prompt, cold_read_draft::draft_findings).map_err(anyhow_exit)?;
+  let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, cold_read_draft::draft_findings)
+    .map_err(anyhow_exit)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
     return Err(CliExit::error(no_backend_message(&probe.attempts)));
   };

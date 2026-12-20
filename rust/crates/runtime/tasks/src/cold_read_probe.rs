@@ -1,4 +1,4 @@
-//! The light-backend probe of a cold read: one prompt, tried on each member of the `backends.calls.probe` target in turn.
+//! The configured one-shot probe a cold read uses, tried on each member of its call class's target in turn.
 //!
 //! A read that belongs to a cold read's budget runs every member attempt inside that budget. A cold read that no model
 //! answers in time therefore ends at the budget's limit with an error that names the limit, instead of waiting on each
@@ -47,7 +47,7 @@ pub struct LightProbe {
 /// `PROBE_TIMEOUT`. A backend that fails is recorded and the next member tried; a quota failure cools that member. Fails
 /// when the key is unset.
 pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
-  probe_members(host, prompt, system_prompt, None, PROBE_TIMEOUT).await
+  probe_members(host, CallClass::Probe, prompt, system_prompt, None, PROBE_TIMEOUT).await
 }
 
 /// `run_probe` inside a cold read's budget: each attempt is bounded by `PROBE_TIMEOUT` and by the time left in
@@ -59,7 +59,7 @@ pub async fn run_probe_within(
   system_prompt: &str,
   budget: &ReadBudget,
 ) -> anyhow::Result<LightProbe> {
-  run_probe_within_limit(host, prompt, system_prompt, budget, PROBE_TIMEOUT).await
+  run_probe_within_class(host, CallClass::Probe, prompt, system_prompt, budget, PROBE_TIMEOUT).await
 }
 
 /// `run_probe_within` with each attempt bounded by `attempt_limit` instead of `PROBE_TIMEOUT`. An attempt is still
@@ -71,22 +71,35 @@ pub async fn run_probe_within_limit(
   budget: &ReadBudget,
   attempt_limit: Duration,
 ) -> anyhow::Result<LightProbe> {
-  probe_members(host, prompt, system_prompt, Some(budget), attempt_limit).await
+  run_probe_within_class(host, CallClass::Probe, prompt, system_prompt, budget, attempt_limit).await
+}
+
+/// One probe through `call_class`, bounded by the read's remaining budget and `attempt_limit`.
+async fn run_probe_within_class(
+  host: &CliHost,
+  call_class: CallClass,
+  prompt: &str,
+  system_prompt: &str,
+  budget: &ReadBudget,
+  attempt_limit: Duration,
+) -> anyhow::Result<LightProbe> {
+  probe_members(host, call_class, prompt, system_prompt, Some(budget), attempt_limit).await
 }
 
 async fn probe_members(
   host: &CliHost,
+  call_class: CallClass,
   prompt: &str,
   system_prompt: &str,
   budget: Option<&ReadBudget>,
   attempt_limit: Duration,
 ) -> anyhow::Result<LightProbe> {
-  let target = host.cfg.backends.calls.get(CallClass::Probe);
+  let target = host.cfg.backends.calls.get(call_class);
   if target.is_none() {
-    bail!("no probe backend resolvable: backends.calls.probe is unset");
+    bail!("no {} backend resolvable: backends.calls.{} is unset", call_class.key(), call_class.key());
   }
   let mut attempts = Vec::new();
-  for choice in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), CallClass::Probe.key(), target) {
+  for choice in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), call_class.key(), target) {
     let choice = choice?;
     let option = choice.option;
     let timeout = match budget {
@@ -199,14 +212,18 @@ pub fn read_until_answer<T>(
   )
 }
 
-/// One cold-read probe of a status, reply or draft check, read until `parse` accepts its answer.
+/// One cold-read probe through its configured call class, read until `parse` accepts its answer.
 pub fn read_probe<T>(
   host: &CliHost,
+  call_class: CallClass,
   prompt: &str,
   system_prompt: &str,
   parse: impl Fn(&str) -> anyhow::Result<T>,
 ) -> anyhow::Result<LightProbe> {
-  read_until_answer(|budget| block_on(run_probe_within(host, prompt, system_prompt, budget)), parse)
+  read_until_answer(
+    |budget| block_on(run_probe_within_class(host, call_class, prompt, system_prompt, budget, PROBE_TIMEOUT)),
+    parse,
+  )
 }
 
 /// The probe input of a draft card: the text, the READER VOCABULARY block, the SHORTHAND RULE block, then `questions`.

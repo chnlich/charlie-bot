@@ -5,6 +5,7 @@
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::config::CallClass;
 use charliebot_tasks::cold_read_probe::{ReadBudgetSpent, ReaderFaultSpent, read_probe};
 use charliebot_tasks::on_demand_context::{
   UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX,
@@ -99,7 +100,7 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     reply_turn,
     &questions,
   );
-  let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
+  let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, |answer| {
     reply_rounds::read_findings(answer, &numbers, page_genre, &vocabulary.known_terms)
   })?;
   let Some(backend) = probe.backend_id else {

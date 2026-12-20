@@ -262,6 +262,7 @@ pub async fn record_reply_check(
       findings: Some(findings),
       run,
       link: None,
+      target: None,
     },
   )
   .await?;

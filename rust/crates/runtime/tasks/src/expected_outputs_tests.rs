@@ -73,8 +73,11 @@ fn task_validation_returns_the_parsed_entries() {
 fn tmpfs_expected_outputs_are_refused_outside_the_allowed_root() {
   use std::os::unix::fs::symlink;
 
-  let home = tempfile::Builder::new().prefix("outputs-home-").tempdir().expect("a temporary home");
-  let outside = tempfile::Builder::new().prefix("outputs-outside-").tempdir().expect("a separate temporary directory");
+  let home = tempfile::Builder::new().prefix("outputs-home-").tempdir_in("/tmp").expect("a temporary home on tmpfs");
+  let outside = tempfile::Builder::new()
+    .prefix("outputs-outside-")
+    .tempdir_in("/tmp")
+    .expect("a separate temporary directory on tmpfs");
   let worktrees = home.path().join("worktrees");
   let allowed_file = home.path().join("sessions/s1/data/runs/r1/report.md");
   let outside_file = outside.path().join("report.md");
@@ -102,8 +105,12 @@ fn tmpfs_expected_outputs_are_refused_outside_the_allowed_root() {
 
 #[test]
 fn configured_repository_root_is_allowed_without_allowing_other_tmpfs_paths() {
-  let repo = tempfile::Builder::new().prefix("outputs-repo-").tempdir().expect("a temporary repository");
-  let outside = tempfile::Builder::new().prefix("outputs-outside-").tempdir().expect("an unrelated temporary root");
+  let repo =
+    tempfile::Builder::new().prefix("outputs-repo-").tempdir_in("/tmp").expect("a temporary repository on tmpfs");
+  let outside = tempfile::Builder::new()
+    .prefix("outputs-outside-")
+    .tempdir_in("/tmp")
+    .expect("an unrelated temporary root on tmpfs");
   let repo_output = repo.path().join("artifacts/report.md");
   let outside_output = outside.path().join("other.md");
   let repo_spec = format!("## Expected Outputs\n- {}", repo_output.display());

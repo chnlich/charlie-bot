@@ -70,6 +70,7 @@ pub fn remaining_read_text(remaining: &[Value], previous: Option<&[Value]>) -> S
 fn content(name: &str) -> &'static str {
   match name {
     cold_read::REPLY => "web reply check",
+    cold_read::THREAD_REPLY => "thread reply check",
     cold_read::ASK => "Cold read of a Waiting on you item",
     cold_read::SETTLE => "Cold read of the kept Waiting on you items",
     cold_read::REMAINING => "Cold read of the Remaining list",
@@ -90,6 +91,7 @@ pub struct CheckRecord<'a> {
   pub findings: Option<&'a [String]>,
   pub run: Option<(&'a str, usize)>,
   pub link: Option<&'a str>,
+  pub target: Option<&'a str>,
 }
 
 /// Record one `cold_read_check` event and name its check.
@@ -116,6 +118,9 @@ pub async fn record(
   }
   if let Some(link) = record.link {
     event.insert("link".to_string(), json!(link));
+  }
+  if let Some(target) = record.target {
+    event.insert("target".to_string(), json!(target));
   }
   features.store.persist_and_broadcast(session_id, Value::Object(event)).await?;
   tracing::info!(

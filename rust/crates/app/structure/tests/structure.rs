@@ -2352,6 +2352,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/cli-common",
     hint: "Use `charliebot_cli_common::draft::REPLY_TO`, the draft event's Slack message field.",
   },
+  OwnerRow {
+    name: "is_api_error_message",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::IS_API_ERROR_MESSAGE`, the Claude Code field that marks a synthetic API \
+           error message.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

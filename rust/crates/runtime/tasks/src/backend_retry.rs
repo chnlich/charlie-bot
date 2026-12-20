@@ -61,7 +61,7 @@ pub(crate) fn is_temporary_failure(event: &Value, message: &str) -> bool {
 /// Whether a stream event is a synthetic API error message emitted by Claude Code before its `result` error event.
 pub(crate) fn is_synthetic_api_error(event: &Value) -> bool {
   event.get("type").and_then(Value::as_str) == Some(ET::ASSISTANT)
-    && event.get("is_api_error_message").and_then(Value::as_bool) == Some(true)
+    && event.get(ET::IS_API_ERROR_MESSAGE).and_then(Value::as_bool) == Some(true)
 }
 
 /// Whether a stream event is output that a rerun would repeat: an assistant text block with words, or a tool call.

@@ -11,9 +11,9 @@ use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::accounts::{CONFIG_DIR_FIELD, ClaudeAccount};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
-  API_ERROR_STATUS, ASSISTANT, IS_ERROR, MESSAGE_CONTENT_POINTER, RATE_LIMIT_EVENT,
-  RATE_LIMIT_INFO, RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_ALLOWED_WARNING,
-  RATE_LIMIT_STATUS_REJECTED, RESULT, TOOL_RESULT, USER,
+  API_ERROR_STATUS, ASSISTANT, IS_API_ERROR_MESSAGE, IS_ERROR, MESSAGE_CONTENT_POINTER,
+  RATE_LIMIT_EVENT, RATE_LIMIT_INFO, RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS,
+  RATE_LIMIT_STATUS_ALLOWED_WARNING, RATE_LIMIT_STATUS_REJECTED, RESULT, TOOL_RESULT, USER,
 };
 use charliebot_services::backend::{
   IMPROVE_TOKEN_MIN_SECONDS, LaunchRefused, LaunchWatch as LaunchWatchTrait, MemberFailure,
@@ -224,7 +224,7 @@ fn is_tool_result_event(event: &Value) -> bool {
 
 fn is_lost_login_event(event: &Value) -> bool {
   if event.get("type").and_then(Value::as_str) != Some(ASSISTANT)
-    || event.get("is_api_error_message").and_then(Value::as_bool) != Some(true)
+    || event.get(IS_API_ERROR_MESSAGE).and_then(Value::as_bool) != Some(true)
     || event.get("error").and_then(Value::as_str) != Some("authentication_failed")
   {
     return false;

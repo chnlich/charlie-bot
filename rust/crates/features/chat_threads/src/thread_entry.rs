@@ -17,7 +17,7 @@
 //!   else the repo's `prompts/<scope_doc>`. The red line and the reply format always come from the repo.
 //! - Pure helpers: `follow_wake_label`, `chunk_text`, `event_by_id`, `summon_of`, `newest_thread_input`,
 //!   `replied`, `noticed`, `lost_summons`, `unread_after`.
-//! - Round side: `load_chat_events`, `pending_summon_mention_ids`, `post_with_retry`, `ack_clear`, `unread_messages`,
+//! - Round side: `load_chat_events`, `pending_summon_mention_ids`, `post_with_retry`, `ack_clear`,
 //!   `assert_thread_fresh` (the reply gate), `post_reply`, `ack_messages` (`thread_entry/ack.rs`), `check_thread_reply`,
 //!   `show_turn_notice`,
 //!   `backfill_lost_summons`.
@@ -514,26 +514,6 @@ pub fn ack_clear(adapter: &Arc<dyn ThreadAdapter>, block: &Value, session_id: &s
   spawn_logged(format!("{}-ack-clear-{session_id}", platform.name), async move {
     adapter.remove_ack(&block).await
   });
-}
-
-/// The thread's messages above `read_point`. None passes all (`unread_messages`).
-pub async fn unread_messages(
-  adapter: &dyn ThreadAdapter,
-  origin: &Value,
-  config: &CharlieBotConfig,
-  read_point: Option<&str>,
-) -> anyhow::Result<Vec<ThreadMessage>> {
-  let messages = adapter.read_thread(origin, config).await?;
-  let Some(read_point) = read_point else {
-    return Ok(messages);
-  };
-  let floor = adapter.platform().id_key.key(read_point);
-  Ok(
-    messages
-      .into_iter()
-      .filter(|message| adapter.platform().id_key.key(&message.id) > floor)
-      .collect(),
-  )
 }
 
 /// A session with its thread origin, as the reply path reads it (`require_thread_session`).

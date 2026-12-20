@@ -4,7 +4,8 @@
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
 //! from it, the ref a local branch lives at, the environment variables that point a git call at a repository or turn
-//! its optional locks off, and the git executable's name with the git URL scheme.
+//! its optional locks off, the names of the git hooks that the commit and push gates read, and the git executable's name
+//! with the git URL scheme.
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -29,6 +30,13 @@ pub const TRASH_DIR_NAME: &str = ".trash";
 /// The metadata entry that git writes at a checkout's root: a directory in a repository, a file in a linked worktree.
 /// A remote URL's repository name ends with the same spelling.
 pub const GIT_DIR_NAME: &str = ".git";
+
+/// The git hook that runs before each commit.
+pub const PRE_COMMIT_HOOK: &str = "pre-commit";
+/// The git hook that runs on a commit message before the commit is made.
+pub const COMMIT_MSG_HOOK: &str = "commit-msg";
+/// The git hook that runs before a push is sent.
+pub const PRE_PUSH_HOOK: &str = "pre-push";
 
 /// The environment variable that names a repository's git directory. A git call that reads a repository other than
 /// the process's own removes it, so the inherited value does not name that repository.

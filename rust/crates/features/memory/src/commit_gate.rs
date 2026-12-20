@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 use charliebot_core::{fsutil, git};
 
-/// The hook git runs before each commit.
-const PRE_COMMIT_HOOK: &str = "pre-commit";
 /// The binary the hook runs: the one beside the running executable, which the server and the CLI both ship with.
 const CHARLIEBOT_BINARY: &str = "charliebot";
 
@@ -24,7 +22,7 @@ pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
   let charliebot = charliebot_beside_current_exe()?;
   let hooks = hooks_dir(memory_dir)?;
   fs::create_dir_all(&hooks).with_context(|| format!("create {}", hooks.display()))?;
-  let hook = hooks.join(PRE_COMMIT_HOOK);
+  let hook = hooks.join(git::PRE_COMMIT_HOOK);
   let body = pre_commit_body(&charliebot);
   if hook_is_current(&hook, body.as_bytes()) {
     return Ok(());
@@ -75,7 +73,7 @@ fn charliebot_beside_current_exe() -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::git::GIT_DIR_NAME;
+  use charliebot_core::git::{GIT_DIR_NAME, PRE_COMMIT_HOOK};
 
   use super::*;
   use crate::memory::ensure_store;

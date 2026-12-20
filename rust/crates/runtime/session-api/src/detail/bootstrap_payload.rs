@@ -16,7 +16,7 @@ use charliebot_core::timefmt;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
-use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, path_error};
+use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, TaskTreeActivity, path_error};
 use serde_json::{Map, Value};
 
 use super::live_state::LiveState;
@@ -419,6 +419,7 @@ pub(super) struct PageBootstrapKey {
   meta: SessionMetadata,
   run_backend: Option<String>,
   thinking_since: Option<UtcDateTime>,
+  activity: TaskTreeActivity,
   backend: Map<String, Value>,
   listener: Option<Value>,
   config: Arc<CharlieBotConfig>,
@@ -434,6 +435,7 @@ pub(super) struct PageBootstrapInputs<'a> {
   meta: &'a SessionMetadata,
   run_backend: Option<String>,
   thinking_since: Option<UtcDateTime>,
+  activity: TaskTreeActivity,
   backend: Map<String, Value>,
   listener: Option<Value>,
   config: &'a Arc<CharlieBotConfig>,
@@ -450,6 +452,7 @@ impl PageBootstrapKey {
       meta: inputs.meta.clone(),
       run_backend: inputs.run_backend.clone(),
       thinking_since: inputs.thinking_since,
+      activity: inputs.activity.clone(),
       backend: inputs.backend.clone(),
       listener: inputs.listener.clone(),
       config: Arc::clone(inputs.config),
@@ -465,6 +468,7 @@ impl PageBootstrapKey {
       && self.meta == *inputs.meta
       && self.run_backend == inputs.run_backend
       && self.thinking_since == inputs.thinking_since
+      && self.activity == inputs.activity
       && self.backend == inputs.backend
       && self.listener == inputs.listener
       && Arc::ptr_eq(&self.config, inputs.config)
@@ -499,6 +503,7 @@ pub(super) fn page_bootstrap_inputs<'a>(
     meta,
     run_backend: listing::run_backend(store, meta)?,
     thinking_since: store.busy_since(&meta.id),
+    activity: store.task_tree_activity(&meta.id)?,
     backend,
     listener,
     config: cfg,
@@ -600,5 +605,9 @@ pub(crate) fn response_metadata(
   let mut response_meta = meta.clone();
   response_meta.run_backend = listing::run_backend(store, meta)?;
   response_meta.thinking_since = store.busy_since(&meta.id);
+  // The stored record carries no activity: the verdict the status answer reads is its live value.
+  let activity = store.task_tree_activity(&meta.id)?;
+  response_meta.has_running_tasks = activity.has_running_tasks;
+  response_meta.work_state = Some(activity.work_state);
   Ok(response_meta)
 }

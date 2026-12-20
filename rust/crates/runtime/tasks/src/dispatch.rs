@@ -22,6 +22,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use crate::midturn_delivery::ClaimEchoedInputs;
+use crate::running_changed::broadcast_running_changed;
 use crate::turn_merge;
 
 mod admission;
@@ -979,6 +980,8 @@ async fn note_run_liveness_inner(store: &Store, session_id: &str, run: &RunRecor
   if meta.profile == TaskProfile::Worker {
     let started_at = run.started_at.unwrap_or_else(UtcDateTime::now);
     store.mark_run_busy(session_id, &run.id, started_at);
+    // The row leaves the queued verdict at once, as a manager turn's start repaints: no poll waits for the start.
+    broadcast_running_changed(store, session_id, true, store.busy_since(session_id)).await?;
   }
   Ok(())
 }

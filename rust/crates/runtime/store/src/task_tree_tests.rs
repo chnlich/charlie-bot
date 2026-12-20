@@ -1998,6 +1998,33 @@ async fn launched_run_with_a_live_pid_and_no_terminal_fact_is_running_and_caches
 }
 
 #[tokio::test]
+async fn detail_of_a_running_worker_carries_the_same_live_fields_as_the_status_answer() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let worker = queued_worker(&store).await;
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-live"), None).await.unwrap();
+  drop(guard);
+  let pid = std::process::id();
+  let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
+  store.record_launch(&worker.id, "r-live", pid, &pid_start).await.unwrap();
+  // The start the worker's launch opens, as note_run_liveness opens it.
+  store.mark_run_busy(&worker.id, "r-live", UtcDateTime::now());
+
+  let detail = store.session_detail(&worker.id).unwrap();
+  let activity = store.task_tree_activity(&worker.id).unwrap();
+  let busy_since = store.busy_since(&worker.id).expect("the launched run opened a busy interval");
+  assert!(activity.has_running_tasks);
+  assert_eq!(detail["has_running_tasks"], json!(activity.has_running_tasks), "the detail's flag is the activity's");
+  assert_eq!(detail["work_state"], json!(activity.work_state));
+  assert_eq!(
+    detail["thinking_since"],
+    json!(busy_since.to_isoformat_text()),
+    "the detail's timer is the busy interval's"
+  );
+}
+
+#[tokio::test]
 async fn run_with_ended_at_is_settled_without_reading_its_history() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());

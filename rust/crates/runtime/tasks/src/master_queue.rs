@@ -14,10 +14,10 @@ use charliebot_services::backend::{
   BackendLifecycle, EmitFn, Env, IdleArmContext, IdleStartGate, SessionContextStateFn,
 };
 use charliebot_services::hooks::FeatureContext;
-use charliebot_store::metadata::{HAS_RUNNING_TASKS, NATIVE_BACKEND, SessionMetadata, THINKING_SINCE, UtcDateTime};
+use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, UtcDateTime};
 use charliebot_store::run_logs;
 use futures_util::future::BoxFuture;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::watch::Sender;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -26,6 +26,7 @@ use crate::autonamer;
 use crate::master_run;
 use crate::master_run::{TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRequest, MasterTurnRequest, WorkItem};
+use crate::running_changed::broadcast_running_changed;
 use crate::turn_hooks;
 use crate::turn_hooks::Checkpoint;
 
@@ -334,7 +335,7 @@ impl MasterQueue {
       (thinking_since, created)
     };
     if created {
-      broadcast_running_changed(&callbacks, &session_id, true, Some(thinking_since)).await?;
+      broadcast_running_changed(&callbacks.features.store, &session_id, true, Some(thinking_since)).await?;
     }
     Ok(())
   }
@@ -404,7 +405,8 @@ impl MasterQueue {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "task_tree_activity_failed");
     }
     let has_running_tasks = active.unwrap_or(false);
-    if let Err(error) = broadcast_running_changed(&callbacks, &session_id, has_running_tasks, None).await {
+    if let Err(error) = broadcast_running_changed(&callbacks.features.store, &session_id, has_running_tasks, None).await
+    {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "master_queue_running_changed_failed");
     }
   }
@@ -871,22 +873,6 @@ async fn persist_mismatch(
     json!({"type": event_types::ERROR, "source": source, "message": message}),
   )
   .await
-}
-
-async fn broadcast_running_changed(
-  callbacks: &SessionCallbacks,
-  session_id: &str,
-  has_running_tasks: bool,
-  thinking_since: Option<UtcDateTime>,
-) -> anyhow::Result<()> {
-  let mut fields = Map::new();
-  fields.insert(HAS_RUNNING_TASKS.to_string(), json!(has_running_tasks));
-  fields.insert(
-    THINKING_SINCE.to_string(),
-    thinking_since.map(|value| json!(value.to_isoformat_text())).unwrap_or(Value::Null),
-  );
-  callbacks.features.store.broadcast_sidebar(session_id, event_types::RUNNING_CHANGED, fields).await?;
-  Ok(())
 }
 
 #[cfg(test)]

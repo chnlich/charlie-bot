@@ -454,8 +454,10 @@ test('a status reply that a row merge precedes leaves the merged indicator uncha
   context.fetch = (url) => new Promise((resolve) => pending.push(resolve));
 
   const poll = context.Sidebar.pollSessionStatus();
-  // The row merge paints a newer list while the poll is on the link.
-  context.mergeRowsIntoRenderedList([row('r', null, {thinking_since: at(10), updated_at: at(11)})], []);
+  // The row refresh applies its fetched row as facts, then merges it into the list while the poll is on the link.
+  const refreshed = [row('r', null, {thinking_since: at(10), updated_at: at(11)})];
+  context.Sidebar.applyListingFacts(refreshed, context.factSeqAtRequest());
+  context.mergeRowsIntoRenderedList(refreshed, []);
   context.refreshSessionIndicator('r');
   assert.deepEqual(shown('r'), {...IDLE_ICONS, spinner: true});
 
@@ -866,4 +868,101 @@ test('a status reply that a newer listing fact precedes leaves the fact in place
   await poll;
   context.renderSessionList(held, 'all');
   assert.equal(renderedHidden(nav, 'waiting-marker-a'), false, 'the older reply is refused; the listing fact stands');
+});
+
+// ---------------------------------------------------------------------------
+// A worker's queued and running states across the paints that read its row.
+// The listing, the status poll and a row merge all write the row's activity
+// fact. A paint built from an older payload must not repaint a state the page
+// already applied, and a refused reply must not consume the delta it carried.
+// ---------------------------------------------------------------------------
+
+const QUEUED = {work_state: 'waiting', has_running_tasks: false, thinking_since: null};
+const RUNNING = {work_state: 'running', has_running_tasks: true, thinking_since: at(10)};
+
+function pollableIds(context, ids) {
+  context.document.querySelectorAll = (selector) => (
+    selector === 'a[id^="session-"]' ? ids.map((id) => ({id: 'session-' + id})) : []
+  );
+}
+
+test('a row merge keeps a worker’s applied start; the hourglass returns only while the run is queued', async () => {
+  const {context, shown, nav} = buildSidebarIndicatorContext(['p', 'w', 'x']);
+  paintListReply(context, [row('p', null), row('w', 'p', QUEUED), row('x', null)], 'all');
+  context.Sidebar.expandTreeNode('p');
+  assert.equal(renderedHidden(nav, 'waiting-indicator-w'), false, 'queued: the hourglass');
+  pollableIds(context, ['p', 'w', 'x']);
+  context.fetch = async () => ({ok: true, json: async () => statusAnswer({w: RUNNING})});
+
+  await context.Sidebar.pollSessionStatus();
+  assert.deepEqual(shown('w'), {...IDLE_ICONS, spinner: true}, 'the poll applies the start');
+
+  // The merge repaints the grouped list from the payloads it painted before the start.
+  context.mergeRowsIntoRenderedList([row('x', null, {updated_at: at(11)})], []);
+  assert.equal(renderedHidden(nav, 'waiting-indicator-w'), true, 'the merge does not bring the hourglass back');
+  assert.equal(renderedHidden(nav, 'spinner-w'), false, 'the merged row keeps the applied start');
+  assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'the parent keeps the running descendant’s gear');
+});
+
+test('a listing fetched before a status reply does not repaint the row over that reply', async () => {
+  const {context, shown, nav} = buildSidebarIndicatorContext(['w']);
+  paintListReply(context, [row('w', null, QUEUED)], 'all');
+  pollableIds(context, ['w']);
+  const listingSeq = context.factSeqAtRequest();
+  context.fetch = async () => ({ok: true, json: async () => statusAnswer({w: RUNNING})});
+
+  await context.Sidebar.pollSessionStatus();
+  assert.deepEqual(shown('w'), {...IDLE_ICONS, spinner: true});
+
+  const stale = [row('w', null, QUEUED)];
+  context.applyListingFacts(stale, listingSeq);
+  context.renderSessionList(stale, 'all');
+  assert.equal(renderedHidden(nav, 'waiting-indicator-w'), true, 'the older listing paints no hourglass');
+  assert.equal(renderedHidden(nav, 'spinner-w'), false, 'the older listing leaves the applied start');
+});
+
+test('a status reply refused as older than a newer fact leaves its delta to the next poll', async () => {
+  const {context, shown} = buildSidebarIndicatorContext(['w']);
+  context.SESSION_ID = 'w';
+  paintListReply(context, [row('w', null, QUEUED)], 'all');
+  pollableIds(context, ['w']);
+  const urls = [];
+  const replies = [];
+  context.fetch = (url) => {
+    urls.push(url);
+    return new Promise((resolve) => replies.push(resolve));
+  };
+
+  const first = context.Sidebar.pollSessionStatus();
+  replies.shift()({ok: true, json: async () => ({token: 'T0', rows: {}, gone: []})});
+  await first;
+
+  const second = context.Sidebar.pollSessionStatus();
+  context.applyRunningChanged({session_id: 'w', ...RUNNING});
+  replies.shift()({ok: true, json: async () => ({token: 'T1', rows: {w: QUEUED}, gone: []})});
+  await second;
+  assert.deepEqual(shown('w'), {...IDLE_ICONS, spinner: true}, 'the reply older than the start is refused');
+
+  const third = context.Sidebar.pollSessionStatus();
+  replies.shift()({ok: true, json: async () => ({token: 'T2', rows: {}, gone: []})});
+  await third;
+  assert.match(urls[2], /[?&]since=T0(&|$)/, 'the next poll asks for the delta since the last token the page applied');
+});
+
+test('a parent shows the gear only while its worker runs; a queued worker stands in for nothing', () => {
+  const {context, shown} = buildSidebarIndicatorContext(['p', 'w', 'x']);
+  paintListReply(context, [row('p', null), row('w', 'p', QUEUED), row('x', null)], 'all');
+  context.Sidebar.expandTreeNode('p');
+  assert.deepEqual(shown('p'), IDLE_ICONS, 'a queued child shows the parent nothing');
+
+  context.setSessionIndicator('w', 'thinking');
+  assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'the running worker shows the parent its gear');
+  assert.deepEqual(shown('w'), {...IDLE_ICONS, spinner: true});
+
+  context.mergeRowsIntoRenderedList([row('x', null, {updated_at: at(11)})], []);
+  assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'a stale row merge keeps the worker’s applied start');
+  assert.deepEqual(shown('w'), {...IDLE_ICONS, spinner: true});
+
+  context.setSessionIndicator('w', 'idle');
+  assert.deepEqual(shown('p'), IDLE_ICONS, 'the gear leaves the parent when the worker ends');
 });

@@ -34,7 +34,7 @@ pub fn count_v1_sessions(sessions_dir: &Path) -> Result<usize, String> {
 /// Whether `session_dir` is a session directory whose metadata has no non-null `profile` field.
 fn is_v1_session(session_dir: &Path) -> Result<bool, String> {
   let name = session_dir.file_name().expect("a directory entry names a file").to_string_lossy();
-  if !session_dir.is_dir() || (name.starts_with(".task-") && name.ends_with(".tmp")) {
+  if !session_dir.is_dir() || crate::task_tree::is_staging_name(&name) {
     return Ok(false);
   }
   let path = crate::layout::metadata_path(session_dir);

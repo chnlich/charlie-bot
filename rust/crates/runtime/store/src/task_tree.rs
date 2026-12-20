@@ -31,8 +31,9 @@ use crate::events::LiveHistory;
 use crate::layout;
 use crate::lifecycle_replay::{LIFECYCLE_STATE_TYPES, replays_lifecycle_fact};
 use crate::metadata::{
-  EventRef, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD, SUCCESSOR_SESSION_ID, SessionMetadata,
-  SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE, TaskApprover, TaskProfile, TaskSpec, UtcDateTime, WORK_STATE,
+  EventRef, HAS_RUNNING_TASKS, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD, SUCCESSOR_SESSION_ID,
+  SessionMetadata, SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE, THINKING_SINCE, TaskApprover, TaskProfile, TaskSpec,
+  UtcDateTime, WORK_STATE,
 };
 use crate::path_error;
 use crate::run_facts::{CachedRunFacts, RunFacts};
@@ -2255,7 +2256,15 @@ impl Store {
       trigger_files::pending_trigger_state(layout::triggers_dir(&self.session_dir(session_id)));
     object.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(pending_trigger_count));
     object.insert(TASK_STATE.to_string(), Value::String(reads.task_state(session_id)?));
-    object.insert(WORK_STATE.to_string(), Value::String(reads.activity(session_id)?.work_state));
+    // The live fields are the status answer's: its activity verdict and its busy interval. The stored record carries
+    // none of them, so its serialized defaults would contradict the status answer.
+    let activity = reads.activity(session_id)?;
+    object.insert(HAS_RUNNING_TASKS.to_string(), Value::Bool(activity.has_running_tasks));
+    object.insert(WORK_STATE.to_string(), Value::String(activity.work_state));
+    object.insert(
+      THINKING_SINCE.to_string(),
+      self.busy_since(session_id).map_or(Value::Null, |since| json!(since.to_isoformat_text())),
+    );
     object.insert("archived".to_string(), Value::Bool(reads.archived(&index, session_id, &mut HashMap::new())?));
 
     let mut ancestors = Vec::new();

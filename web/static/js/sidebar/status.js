@@ -45,9 +45,10 @@ function isTaskTreeRow(session) {
 
 function recordRenderedSessionStatus(session) {
   renderedSessionStatuses[session.id] = (session && session.status) || 'active';
-  // The row's own activity as painted. The indicator aggregation reads it.
-  ownIndicatorState[session.id] = getSessionIndicatorState(session);
-  stampFactSeq('indicator', session.id);
+  // A paint takes no activity fact from its payload: the payload may be older than the facts the page applied since
+  // it was fetched, and a grouped re-render repaints every row from the payloads it painted before. A row the page
+  // holds no fact for takes its painted state as the seed the parent aggregation reads.
+  if (!(session.id in ownIndicatorState)) ownIndicatorState[session.id] = getSessionIndicatorState(session);
   if (session && session.profile === 'worker') renderedWorkerRows.add(session.id);
   else renderedWorkerRows.delete(session.id);
   recordPausedWorkerFact(session.id,
@@ -290,6 +291,12 @@ function recordWaitingFact(sessionId, hasWaiting) {
   stampFactSeq('waiting', sessionId);
 }
 
+// The activity fact: the row's own state (idle | thinking | worker_only | waiting). Only the fact writers below set it.
+function recordActivityFact(sessionId, state) {
+  ownIndicatorState[sessionId] = state;
+  stampFactSeq('indicator', sessionId);
+}
+
 // The Status view's done boxes of the open session: the page where an item is checked shows that session's mark
 // from those boxes at once, before the click's reply lands. An unchecked box, or a click that fails, puts the mark
 // back. The write is stamped like any other waiting fact, so a listing row or poll reply captured before it is
@@ -310,6 +317,7 @@ function applyListingFacts(rows, requestSeq) {
     if (replyIsCurrent('waiting', row.id, requestSeq)) {
       recordWaitingFact(row.id, row.status !== 'archived' && row.has_waiting_items);
     }
+    if (replyIsCurrent('indicator', row.id, requestSeq)) recordActivityFact(row.id, getSessionIndicatorState(row));
   });
 }
 
@@ -367,7 +375,8 @@ const SUBTREE_UNREAD_TITLE = 'Unread reply in subtasks';
 // header indicators. setSessionIndicator toggles each element by id, so the id
 // prefixes are pinned.
 function renderSessionIndicators(session) {
-  const ownState = getSessionIndicatorState(session);
+  // renderSessionItem seeds the row's activity fact before it paints the row, so the paint shows the applied state.
+  const ownState = ownIndicatorState[session.id];
   const indicatorState = displayIndicatorState(session.id, ownState);
   return `${cbIcon('loading', 16, `animate-spin text-yellow-400 flex-shrink-0 ${indicatorState === 'thinking' ? '' : 'hidden'}`,
     `id="spinner-${session.id}" title="${escapeHtmlAttr(SPINNER_TITLE)}"${spinnerPhaseDelay()}`)}
@@ -454,10 +463,10 @@ function updateSidebarHighlight(newSessionId) {
 // trigger). The waiting icon never stands in for a subtree. The unread family reads the unread facts
 // alone, gated by no activity state. The row's own unread paints the filled dot, otherwise an
 // unread reply anywhere below paints the subtree's hollow mark. The facts are the latest
-// applied state per row, from the list paint, the status poll, and the task_tree_changed /
-// running_changed broadcasts. They also include the paused-worker fact that the list paint and
-// the status poll record, and the shared unread map. The tree shape comes from the last grouped
-// paint, which groups.js records here.
+// applied state per row, from the fetched list (applyListingFacts), the status poll, and the running_changed
+// broadcasts; a paint only seeds a row it holds no fact for. They also include the paused-worker fact that the list
+// paint and the status poll record, and the shared unread map. The tree shape comes from the last grouped paint,
+// which groups.js records here.
 const ownIndicatorState = {};
 let lastTreeChildrenOf = new Map();
 let lastTreeParentOf = new Map();
@@ -569,8 +578,7 @@ function refreshSessionIndicator(sid) {
 }
 
 function setSessionIndicator(sid, state) {
-  ownIndicatorState[sid] = state;
-  stampFactSeq('indicator', sid);
+  recordActivityFact(sid, state);
   refreshSessionIndicator(sid);
 }
 
@@ -630,13 +638,16 @@ let statusPollInflight = false;
 let statusPollPromise = Promise.resolve(false);
 let statusPollQueued = false;
 
+// Returns false when a domain refused the reply: the page holds a newer fact for the row than the reply carries.
 function applySessionStatus(sid, status, requestSeq) {
   // Each domain refuses a reply captured before its newest applied fact: the
   // poll's snapshot can predate an unread_changed broadcast or a
   // running_changed frame the page already rendered.
-  if (replyIsCurrent('unread', sid, requestSeq)) recordUnreadFact(sid, status.has_unread);
+  const unreadCurrent = replyIsCurrent('unread', sid, requestSeq);
+  if (unreadCurrent) recordUnreadFact(sid, status.has_unread);
   // The waiting fact repaints the row and its ancestors: their subtree marks read it.
-  if (replyIsCurrent('waiting', sid, requestSeq)) {
+  const waitingCurrent = replyIsCurrent('waiting', sid, requestSeq);
+  if (waitingCurrent) {
     recordWaitingFact(sid, renderedSessionStatuses[sid] !== 'archived' && status.has_waiting_items);
     refreshSessionIndicator(sid);
   }
@@ -644,13 +655,13 @@ function applySessionStatus(sid, status, requestSeq) {
   // reply carries no profile, so the worker identity comes from the list
   // paint's renderedWorkerRows.
   recordPausedWorkerFact(sid, renderedWorkerRows.has(sid), !!(status && status.has_pending_trigger));
-  if (replyIsCurrent('indicator', sid, requestSeq)) {
-    globalThis.setSessionIndicator(sid, getSessionIndicatorState(status));
-  }
+  const indicatorCurrent = replyIsCurrent('indicator', sid, requestSeq);
+  if (indicatorCurrent) globalThis.setSessionIndicator(sid, getSessionIndicatorState(status));
   globalThis.setSessionPendingTriggerIndicator(sid, status);
   globalThis.setSessionPendingTriggerTrayStatus(sid, status);
   globalThis.setSessionPendingPlanApprovalIndicator(sid, status);
   paintDelegateCardState(sid, status);
+  return unreadCurrent && waitingCurrent && indicatorCurrent;
 }
 
 // The running_changed seam. A worker row's Run ending usually means a pause.
@@ -729,13 +740,17 @@ function pollSessionStatus() {
   const since = scoped && ids.every(sid => sid in appliedSessionStatus) ? statusPollToken : '';
   statusPollPromise = fetchStatusUrls(sidebarStatusUrls('/api/sessions/status', ids, since))
     .then(answers => {
+      let refused = false;
       for (const answer of answers) {
         for (const [sid, st] of Object.entries(answer.rows || {})) {
           appliedSessionStatus[sid] = st;
-          applySessionStatus(sid, st, requestSeq);
+          if (!applySessionStatus(sid, st, requestSeq)) refused = true;
         }
         for (const sid of answer.gone || []) delete appliedSessionStatus[sid];
-        if (scoped && answer.token) statusPollToken = answer.token;
+        // A refused row's newer state never reached the page, and a token past it would leave the server's delta
+        // without that row for good. The token stays, so the next poll asks for the delta again; its request comes
+        // after the newer fact, so it is applied.
+        if (scoped && answer.token && !refused) statusPollToken = answer.token;
       }
       return anyRunningSession();
     })

@@ -13,7 +13,7 @@ use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunKind, run_record_text};
 use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel};
-use serde_json::Map;
+use serde_json::{Map, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -569,6 +569,50 @@ async fn arm_round(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, ses
   )
   .await
   .unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_run_start_sends_the_running_frame_its_manager_turn_start_sends() {
+  let home = tempfile::tempdir().unwrap();
+  let features = context_features(home.path());
+  let parent =
+    test_fixtures::manager_session(&features, "running-frame-parent", "synthetic-resolver", None, "cc-frame").await;
+  let worker = test_fixtures::dispatched_worker_session(
+    &features,
+    &parent.id,
+    "running-frame-worker",
+    "Running frame worker",
+    "/synthetic/worker-checkout",
+  )
+  .await;
+  let run_id = "run-running-frame";
+  let guard = features.store.control_lock().await;
+  features
+    .store
+    .register_run_locked(&guard, &worker.id, test_fixtures::run_record(&worker.id, run_id, RunKind::Work), None)
+    .await
+    .unwrap();
+  drop(guard);
+  let pid = std::process::id();
+  let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
+  let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
+
+  let launched = features.store.record_launch(&worker.id, run_id, pid, &pid_start).await.unwrap();
+  crate::dispatch::note_run_liveness(&features.store, &worker.id, &launched).await;
+
+  let frame = loop {
+    let frame = tokio::time::timeout(Duration::from_secs(1), sidebar.recv())
+      .await
+      .expect("the worker's start sends a running_changed frame")
+      .unwrap();
+    let value: Value = serde_json::from_str(&frame).unwrap();
+    if value["type"] == "running_changed" && value["session_id"] == worker.id.as_str() {
+      break value;
+    }
+  };
+  let busy_since = features.store.busy_since(&worker.id).expect("the start opened the busy interval");
+  assert_eq!(frame["has_running_tasks"], json!(true));
+  assert_eq!(frame["thinking_since"], json!(busy_since.to_isoformat_text()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

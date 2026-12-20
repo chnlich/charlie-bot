@@ -79,14 +79,16 @@ sub room_is_build_dir {
   return -f $marker_path && !-l $marker_path ? 1 : 0;
 }
 
-# The current owner records of the caller host, each with its tree's name and last use, least recently used first. A
-# tree without a last-use record is left out, and make_room skips a tree without a build directory. The records are
-# read under the owner lock, so a claim's write is never seen half done.
+# The current owner records of the caller host, each with its tree's name and last use, least recently used first, as an
+# array reference. A tree without a last-use record is left out, and make_room skips a tree without a build directory.
+# The records are read under the owner lock, so a claim's write is never seen half done. The result is undef when the
+# lock stayed held to $deadline (epoch seconds, or undef for no bound).
 sub room_candidates {
-  my ($base_dir, $caller_host, $own_name) = @_;
+  my ($base_dir, $caller_host, $own_name, $deadline) = @_;
   my $owners = "$base_dir/tree-owners";
-  return () unless -d $owners;
-  my $lock = lock_tree_owners();
+  return [] unless -d $owners;
+  my $lock = lock_tree_owners($deadline);
+  return undef unless defined $lock;
   opendir my $dir, $owners or fail(2, "cannot read build host owner records $owners: $!");
   my @names = grep { !/\A\.\.?\z/ } readdir $dir;
   closedir $dir;
@@ -99,7 +101,7 @@ sub room_candidates {
     next unless defined $last_use;
     push @candidates, { name => $owner, last_use => $last_use };
   }
-  return sort { $a->{last_use} <=> $b->{last_use} || $a->{name} cmp $b->{name} } @candidates;
+  return [sort { $a->{last_use} <=> $b->{last_use} || $a->{name} cmp $b->{name} } @candidates];
 }
 
 # The lock that serializes the cleaning passes of delete-mode requests for one own tree on this host. Its file is
@@ -119,32 +121,45 @@ sub lock_make_room {
 }
 
 # Makes room on this host. Prints each dry-run removal on stdout and each removal on stderr, then one summary line on
-# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N cut=<0|1>. Floor 0 is always enough.
-# The budget is in seconds from the call. The first removal is always made, so a sweep whose trees used up their share
-# still makes room; once the budget ends after that removal, no further build directory is taken, and cut is 1.
+# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N cut=<0|1> lock=<0|1>.
+# Floor 0 is always enough. The budget is in seconds from the call. The first removal is always made, so a sweep whose
+# trees used up their share still makes room; once the budget ends after that removal, no further build directory is
+# taken, and cut is 1. The owner_wait argument is budget or unbounded: budget ends each wait for the tree owner lock at
+# the budget's deadline, and lock is 1 when the lock stayed held to it, which also makes cut 1. unbounded waits for the
+# lock as long as it takes.
 sub make_room {
-  my ($base_dir, $caller_host, $floor_kib, $own_arg, $mode, $budget_seconds) = @_;
+  my ($base_dir, $caller_host, $floor_kib, $own_arg, $mode, $budget_seconds, $owner_wait) = @_;
   fail(2, "invalid caller host: $caller_host") unless $caller_host =~ /\A[A-Za-z0-9._-]+\z/;
   fail(2, 'the free-space floor must be a whole number of KiB: ' . $floor_kib) unless $floor_kib =~ /\A[0-9]+\z/;
   fail(2, "make-room mode must be delete, dry-run or read-only: $mode") unless $ROOM_MODES{$mode};
   fail(2, "the make-room budget must be a whole number of seconds: $budget_seconds")
     unless $budget_seconds =~ /\A[0-9]+\z/;
+  fail(2, "the owner lock wait must be budget or unbounded: $owner_wait")
+    unless $owner_wait =~ /\A(?:budget|unbounded)\z/;
   my $deadline = time() + $budget_seconds;
+  my $owner_deadline = $owner_wait eq 'budget' ? $deadline : undef;
   my $cut = 0;
+  my $lock_held = 0;
   my $own_name = $own_arg eq '-' ? undef : $own_arg;
   # The room lock comes before the first free-space read: a same-tree request that waited for it reads the space only
   # once the holder's pass ended, so it never decides from a reading taken before its wait.
   my $room_lock = $mode eq 'delete' && defined $own_name ? lock_make_room($base_dir, $own_name) : undef;
   my $free = room_free_kib($base_dir);
   my %count = (removed => 0, in_use => 0, recent => 0);
-  my @candidates = $mode eq 'read-only' ? () : room_candidates($base_dir, $caller_host, $own_name);
+  my $found = $mode eq 'read-only' ? [] : room_candidates($base_dir, $caller_host, $own_name, $owner_deadline);
+  $lock_held = 1 unless defined $found;
+  my @candidates = $lock_held ? () : @$found;
   for my $candidate (@candidates) {
     last if $free >= $floor_kib;
     if ($count{removed} && time() >= $deadline) {
       $cut = 1;
       last;
     }
-    my $lock = lock_tree_owners();
+    my $lock = lock_tree_owners($owner_deadline);
+    if (!defined $lock) {
+      $lock_held = 1;
+      last;
+    }
     my $name = $candidate->{name};
     my $owner_path = "$base_dir/tree-owners/$name";
     next unless -f $owner_path;
@@ -190,10 +205,11 @@ sub make_room {
       $count{removed}++;
     }
   }
+  $cut = 1 if $lock_held;
   my $outcome = $free >= $floor_kib ? 'enough' : 'short';
   room_log_row($base_dir, $outcome, $own_name // '-', undef, $free) unless $mode eq 'dry-run';
   print "make-room: $outcome free_kib=$free removed=$count{removed} in_use=$count{in_use} "
-    . "recent=$count{recent} cut=$cut\n";
+    . "recent=$count{recent} cut=$cut lock=$lock_held\n";
 }
 
 1;

@@ -221,7 +221,7 @@ remote_run_room_step() {
   local host=$1 floor=$2 mode status=0
   mode=$(remote_run_room_mode "$host")
   remote_run_make_room "$host" "$mode" "$floor" "$REMOTE_RUN_TREE_NAME" "$REMOTE_RUN_COMMAND_ROOM_BUDGET_SECS" \
-    || status=$?
+    unbounded || status=$?
   if (( status == 0 )); then
     return 0
   fi

@@ -42,6 +42,7 @@ use charliebot_shell_harness::{self as harness, Env, Sandbox};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
+mod sweep_owner_lock;
 mod sweep_shares;
 
 const HOST: &str = "build-host";
@@ -1630,7 +1631,15 @@ fn spawn_make_room_in_mode(env: &Env, mode: &str) -> std::process::Child {
 fn spawn_make_room_for(env: &Env, own: &str, mode: &str) -> std::process::Child {
   let floor = (100 * GIB_KIB).to_string();
   let mut command = Command::new("perl");
-  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), own, mode, "3600"]);
+  command.arg(remote_exec_pl()).args([
+    "--make-room",
+    "host-a",
+    floor.as_str(),
+    own,
+    mode,
+    "3600",
+    "unbounded",
+  ]);
   command.env_clear();
   command.envs(env);
   command.stdout(Stdio::piped()).stderr(Stdio::piped());

@@ -236,6 +236,14 @@ cleaning and the sweep. The claim takes the activity lock without waiting, so a 
 exits 2 with `build host tree <name>: its activity lock is held` and writes no owner record. A command's own run waits
 for its activity lock, as before.
 
+The hourly sweep's waits on `tree-owners.lock` end at the budget of the call that waits: its batch, and its cleaning
+request, which takes the lock to read the owner records and again before each removal. Its listing takes no owner lock.
+A tree whose batch wait reaches the call's deadline is not changed and counts in `not reached`, and the call stops
+there. A cleaning request whose wait reaches its deadline stops too. The first such stop of a sweep prints
+`sweep: build host <host>: the tree owner lock stayed held past the sweep budget, so the sweep stopped there` on stderr,
+and the result line names the host (see "The hourly sweep"). A command's own claim, sync and cleaning keep their
+unbounded wait on the lock.
+
 ## Module checks
 
 A module under `dev/` may ship `dev/<module>/remote-run-check.sh` for a command it owns. Before a run's first remote call,
@@ -390,11 +398,14 @@ repository.
   that read ends, and the batch of the trees 70% of it, both inside the budget. Each host's room then gets the time left
   divided by the hosts still to do, this host included, so a slow host leaves each later host its part. The listing and
   batch shares end at the same times for every host, so a host's trees may get less of them when an earlier host has
-  used its share; its room still gets its part of the time that is left. Each remote call still handles its first tree,
-  so a sweep always makes progress. A sweep that runs past the 600-second cap anyway is stopped: the handler kills run.sh's process
-  group, which holds run.sh and the ssh processes it started, and records the fire as failed with
-  `exceeded 600 seconds, stopped run.sh`. The connectivity check runs under `timeout` in a group of its own; that group
-  ends at its own 60-second limit, at most 65 seconds later.
+  used its share; its room still gets its part of the time that is left. Each remote call handles its first tree, so a
+  sweep makes progress whenever the tree owner lock is free. A wait for that lock ends at the budget of the call that
+  waits (see the lock paragraph in "Configuration"), so a lock that another process holds for a long removal ends the
+  sweep at its share, not at the cap. A sweep that still runs past the 600-second cap is stopped: the handler kills
+  run.sh's process group, which holds run.sh and the ssh processes it started, and records the fire as failed with
+  `exceeded 600 seconds, stopped run.sh`, followed by the last stderr lines that run.sh wrote before the stop. The
+  connectivity check runs under `timeout` in a group of its own; that group ends at its own 60-second limit, at most
+  65 seconds later.
 - A sweep makes a fixed number of remote calls on each host: the state read, the listing of the gone and closed trees,
   the batch that decides the other trees, and the cleaning request. The number does not grow with the trees. The tree
   work runs in one child process per tree on the build host, and a tree's removal finishes before the call stops.
@@ -406,7 +417,8 @@ repository.
   space. A host still short after cleaning is not a sweep failure: the next command goes to another listed host with the
   floor free, or stops with exit 87 when none has it.
 - The result line is `sweep: removed N trees, kept M trees, not reached K trees, room: <room>, cut short: <yes|no>`,
-  with `, closed task roots read cut short` appended when the closed roots read reached its limit.
+  with `, closed task roots read cut short` appended when the closed roots read reached its limit, and
+  `, the tree owner lock stayed held on <host>` appended when a sweep call stopped at that host's tree owner lock.
   `removed` and `kept` count the trees the sweep decided, and `not reached` the trees the budget ended before. `room` is
   `removed J build directories, free X GiB on <host>, floor reached` or `... floor not reached`, or `none` when no
   cleaning request ran. `cut short` is `yes` when a tree was not reached, a room stopped at its share, or the closed

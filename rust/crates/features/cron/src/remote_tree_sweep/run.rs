@@ -1,7 +1,6 @@
 //! Runs the remote runner's `--sweep` in the checkout, in a process group of its own, and kills that group at the cap or
 //! when the sweep is dropped before it ends.
 
-use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -11,7 +10,7 @@ use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 /// The runner's script, relative to the checkout's root.
@@ -22,10 +21,12 @@ const STDERR_TAIL_LINES: usize = 5;
 /// before its closed roots read.
 const SWEEP_BUDGET_ENV: &str = "REMOTE_RUN_SWEEP_BUDGET_SECS";
 
-/// Runs `run.sh --sweep` in `repo_root` with `CHARLIEBOT_HOME` set to `charliebot_home`, and returns its stdout summary
-/// with the time it took. The sweep gets `budget` as its time budget, which the caller sets below `cap` so the run stops
-/// its own work in time. A non-zero exit is an error with the exit status and the last stderr lines. A run still going
-/// at `cap` is killed with its whole process group, and that is an error too.
+/// Runs `run.sh --sweep` in `repo_root` with `CHARLIEBOT_HOME` set to `charliebot_home`, and returns
+/// its stdout summary with the time it took. The sweep gets `budget` as its time budget, which the
+/// caller sets below `cap` so the run stops its own work in time. A non-zero exit is an error with
+/// the exit status and the last stderr lines. A run still going at `cap` is killed with its whole
+/// process group, and that is an error too: it starts with the cap and carries the last stderr lines
+/// that the run wrote before the stop.
 ///
 /// The group matters because run.sh starts ssh processes of its own: killing only run.sh would leave them connected.
 /// The connectivity check runs under `timeout`, which puts it in a group of its own, so that check ends at its own limit.
@@ -49,15 +50,22 @@ pub(crate) async fn run_sweep(
     .with_context(|| format!("cannot start {RUNNER} --sweep"))?;
   let group =
     Pid::from_raw(i32::try_from(child.id().context("the started run.sh has no process id")?)?);
-  let stdout = child.stdout.take().context("the run.sh stdout is not piped")?;
-  let stderr = child.stderr.take().context("the run.sh stderr is not piped")?;
+  let mut stdout = child.stdout.take().context("the run.sh stdout is not piped")?;
+  let mut stderr = child.stderr.take().context("the run.sh stderr is not piped")?;
+  // The pipes are read into buffers that the cap does not drop, so the stderr that run.sh wrote before the cap is kept.
+  let mut stdout_bytes = Vec::new();
+  let mut stderr_bytes = Vec::new();
 
   let mut guard = GroupGuard(Some(group));
   let finished = tokio::time::timeout(cap, async {
-    tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr))
+    tokio::join!(
+      child.wait(),
+      stdout.read_to_end(&mut stdout_bytes),
+      stderr.read_to_end(&mut stderr_bytes),
+    )
   })
   .await;
-  let (status, stdout, stderr) = match finished {
+  let (status, stdout_read, stderr_read) = match finished {
     Ok(results) => {
       guard.disarm();
       results
@@ -66,24 +74,21 @@ pub(crate) async fn run_sweep(
       guard.disarm();
       kill_group(group)?;
       child.wait().await.context("cannot reap the stopped run.sh")?;
-      bail!("exceeded {} seconds, stopped run.sh", cap.as_secs());
+      let tail = stderr_tail(&stderr_bytes);
+      if tail.is_empty() {
+        bail!("exceeded {} seconds, stopped run.sh", cap.as_secs());
+      }
+      bail!("exceeded {} seconds, stopped run.sh: {tail}", cap.as_secs());
     }
   };
   let status = status.with_context(|| format!("cannot wait for {RUNNER} --sweep"))?;
-  let stdout = stdout.with_context(|| format!("cannot read the stdout of {RUNNER} --sweep"))?;
-  let stderr = stderr.with_context(|| format!("cannot read the stderr of {RUNNER} --sweep"))?;
+  stdout_read.with_context(|| format!("cannot read the stdout of {RUNNER} --sweep"))?;
+  stderr_read.with_context(|| format!("cannot read the stderr of {RUNNER} --sweep"))?;
   if !status.success() {
-    bail!("{RUNNER} --sweep failed with {}: {}", describe_exit(status), stderr_tail(&stderr));
+    bail!("{RUNNER} --sweep failed with {}: {}", describe_exit(status), stderr_tail(&stderr_bytes));
   }
-  let summary = String::from_utf8_lossy(&stdout).trim().to_owned();
+  let summary = String::from_utf8_lossy(&stdout_bytes).trim().to_owned();
   Ok(format!("{summary} in {:.1} s", started.elapsed().as_secs_f64()))
-}
-
-/// Reads a child's pipe to its end.
-async fn read_pipe<R: AsyncRead + Unpin>(mut pipe: R) -> io::Result<Vec<u8>> {
-  let mut bytes = Vec::new();
-  pipe.read_to_end(&mut bytes).await?;
-  Ok(bytes)
 }
 
 /// Kills the process group of a run.sh when dropped, unless disarmed. A sweep whose future is dropped before its end, as the
@@ -198,6 +203,24 @@ mod tests {
     let message = error.to_string();
     assert!(message.contains("failed with exit status 87"), "{message}");
     assert!(message.contains("The connectivity check to build-host failed (exit 7)."), "{message}");
+  }
+
+  #[tokio::test]
+  async fn a_sweep_past_its_cap_reports_the_stderr_it_wrote_before_the_stop() {
+    let root = checkout_with_runner(
+      "#!/usr/bin/env bash\necho 'sweep: build host host3: the tree owner lock stayed held' >&2\nsleep 30\n",
+    );
+
+    let error = run_sweep(root.path(), root.path(), Duration::from_millis(50), Duration::ZERO)
+      .await
+      .expect_err("the cap stops the sweep");
+
+    let message = error.to_string();
+    assert!(message.starts_with("exceeded 0 seconds, stopped run.sh"), "{message}");
+    assert!(
+      message.contains("sweep: build host host3: the tree owner lock stayed held"),
+      "{message}"
+    );
   }
 
   /// Waits out the two-second cap while a real runner runs, so it is an integration test: a unit test must finish

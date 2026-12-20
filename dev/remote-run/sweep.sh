@@ -15,7 +15,9 @@
 # passed its share, and always handles its first tree. Each host's room runs after its trees, also when they failed or
 # were cut short. It gets an equal part of the budget that is left: the time left divided by the hosts still to do,
 # this one included, so a slow host leaves each later host its part. The trees a call reached have their owner records
-# touched, so the next sweep, which reads the owner records oldest first, reaches the trees this one did not.
+# touched, so the next sweep, which reads the owner records oldest first, reaches the trees this one did not. A wait for
+# the tree owner lock, in a batch or in a room, ends at the budget of its call too: a tree whose wait reaches it is not
+# reached, the call stops there, and the sweep names the host on stderr once and in its result line.
 #
 # The rules that select a tree are the ones the sweep has always had: sweep-plan.pl applies the run-side part, and
 # remote-exec.pl's sweep_build_tree applies the build host part with the activity lock, the in-use check and the checks
@@ -29,6 +31,8 @@ REMOTE_RUN_SWEEP_KEPT=0
 REMOTE_RUN_SWEEP_UNDECIDED=0
 REMOTE_RUN_SWEEP_ROOM=''
 REMOTE_RUN_SWEEP_ROOM_CUT=0
+# The first host whose tree owner lock stayed held to a call's budget, or empty; run.sh names it in the result line.
+REMOTE_RUN_SWEEP_LOCK_HOST=''
 # The first failure of a tree part, which run.sh exits with after the room of every host.
 REMOTE_RUN_SWEEP_STATUS=0
 # The clock at the sweep's start, at the end of the closed roots read, and at the budget's end.
@@ -56,6 +60,7 @@ remote_run_sweep_hosts() {
   REMOTE_RUN_SWEEP_UNDECIDED=0
   REMOTE_RUN_SWEEP_ROOM=''
   REMOTE_RUN_SWEEP_ROOM_CUT=0
+  REMOTE_RUN_SWEEP_LOCK_HOST=''
   REMOTE_RUN_SWEEP_STATUS=0
   REMOTE_RUN_SWEEP_STARTED=$(date +%s)
   REMOTE_RUN_SWEEP_BUDGET_END=$(( REMOTE_RUN_SWEEP_STARTED + REMOTE_RUN_SWEEP_BUDGET_SECS ))
@@ -95,14 +100,14 @@ remote_run_sweep_hosts() {
 #
 # Makes room on one host with its part of the budget that is left (sweep_room_share). The first listed host removes
 # build directories; the others only measure. A Tailscale approval skips the host. The room's floor state and its cut
-# are kept for the result line.
+# are kept for the result line. Its owner lock waits end at the part's end.
 remote_run_sweep_make_room() {
   local host=$1 tree_name=$2 hosts_left=$3 mode=read-only status=0 floor_state='floor not reached'
   if [[ "$host" == "$REMOTE_RUN_FIRST_HOST" ]]; then
     mode=delete
   fi
   REMOTE_RUN_SWEEP_LEFT=$(sweep_room_share "$REMOTE_RUN_SWEEP_BUDGET_END" "$(date +%s)" "$hosts_left")
-  remote_run_make_room "$host" "$mode" "$REMOTE_RUN_MIN_FREE_GIB" "${tree_name:--}" "$REMOTE_RUN_SWEEP_LEFT" \
+  remote_run_make_room "$host" "$mode" "$REMOTE_RUN_MIN_FREE_GIB" "${tree_name:--}" "$REMOTE_RUN_SWEEP_LEFT" budget \
     || status=$?
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
     remote_run_skip_host "$host" "$status"
@@ -111,12 +116,27 @@ remote_run_sweep_make_room() {
   if [[ "$mode" != delete ]]; then
     return 0
   fi
+  if (( REMOTE_RUN_ROOM_LOCK_HELD == 1 )); then
+    remote_run_sweep_lock_stop "$host"
+  fi
   if (( status == 0 )); then
     floor_state='floor reached'
   fi
   local free_gib=$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))
   REMOTE_RUN_SWEEP_ROOM="removed $REMOTE_RUN_ROOM_REMOVED build directories, free $free_gib GiB on $host, $floor_state"
   REMOTE_RUN_SWEEP_ROOM_CUT=$REMOTE_RUN_ROOM_CUT
+}
+
+# remote_run_sweep_lock_stop <host>: a call's wait for the tree owner lock stayed held to its budget on $host. The first
+# such stop of a sweep names the host on stderr and is kept for the result line; later stops say nothing more.
+remote_run_sweep_lock_stop() {
+  local host=$1
+  if [[ -n "$REMOTE_RUN_SWEEP_LOCK_HOST" ]]; then
+    return 0
+  fi
+  REMOTE_RUN_SWEEP_LOCK_HOST=$host
+  printf 'sweep: build host %s: the tree owner lock stayed held past the sweep budget, so the sweep stopped there\n' \
+    "$host" >&2
 }
 
 # Sets REMOTE_RUN_SWEEP_LEFT to the seconds left until the share of the time after the closed roots read that $1 percent
@@ -422,6 +442,10 @@ ${keep_status[$name]}"
   fi
   while IFS=$'\t' read -r name outcome; do
     if [[ -z "$outcome" ]]; then
+      continue
+    fi
+    if [[ "$outcome" == lock-held ]]; then
+      remote_run_sweep_lock_stop "$REMOTE_RUN_HOST"
       continue
     fi
     decided=$((decided + 1))

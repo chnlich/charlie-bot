@@ -7,10 +7,10 @@ the original directory. Before a command that needs room starts, the first liste
 least recently used build directories until `remote_run.min_free_gib` is free; a host that stays short hands the run to the
 next listed host (see "Build hosts").
 
-One dev entry still starts a server on the caller host; `AGENTS.md` "Live Verification" covers it, and
-moving it to this route is a separate task. `dev/release-lab/run.sh` serves its stand-in server from a tmux
-pane there. `dev/readme-screenshots/capture.sh` starts its trial server only inside this runner's execution
-environment or on a CLI-less build host: the script refuses a direct run on a host with the charliebot CLI.
+The release lab's caller entry is `dev/release-lab/remote.sh`: it sends its whole measurement here, pinned to one
+listed build host, so the lab starts no server on the caller host. `dev/readme-screenshots/capture.sh` starts its trial
+server only inside this runner's execution environment or on a CLI-less build host: the script refuses a direct run on
+a host with the charliebot CLI.
 
 ## Invoke
 

@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, Metadata};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -103,7 +104,7 @@ fn unit_dir_files(dir: &Path) -> Result<Vec<PathBuf>> {
   for sub in subdirectories(dir)? {
     let name = name_of(&sub);
     if name.ends_with(".wants") {
-      files.extend(regular_files(&sub, |_| true)?);
+      files.extend(unit_links(&sub)?);
     } else if name.ends_with(".d") {
       files.extend(regular_files(&sub, |file| file.ends_with(".conf"))?);
     }
@@ -214,6 +215,35 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
   }
   paths.sort();
   Ok(paths)
+}
+
+/// The unit files one `*.wants` directory links, sorted by path. A dangling link names no unit: the unit it would
+/// enable is not installed, so there is no unit text whose paths the guard can keep. The link itself is a listed entry:
+/// its disappearance fails the run, and so does a target that exists but cannot be inspected or read.
+fn unit_links(dir: &Path) -> Result<Vec<PathBuf>> {
+  let mut files = Vec::new();
+  for path in entries(dir)? {
+    let own = match fs::symlink_metadata(&path) {
+      Ok(metadata) => metadata,
+      Err(error) if error.kind() == ErrorKind::NotFound => {
+        bail!("{} vanished after the sweep listed it", path.display())
+      }
+      Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
+    };
+    let metadata = match fs::metadata(&path) {
+      Ok(metadata) => metadata,
+      Err(error) if error.kind() == ErrorKind::NotFound && own.file_type().is_symlink() => continue,
+      Err(error) if error.kind() == ErrorKind::NotFound => {
+        bail!("{} vanished while the sweep read its guard records", path.display())
+      }
+      Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
+    };
+    if metadata.is_file() {
+      files.push(path);
+    }
+  }
+  files.sort();
+  Ok(files)
 }
 
 /// The regular files directly under `dir` whose names `keep` accepts, sorted by path. A symbolic link is judged by its

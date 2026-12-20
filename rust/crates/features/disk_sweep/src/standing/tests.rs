@@ -2255,6 +2255,22 @@ fn test_drop_ins_wants_links_and_system_units_keep_the_paths_they_name_and_other
 }
 
 #[test]
+fn test_a_wants_link_whose_target_is_absent_names_nothing() {
+  let (base, _root) = temp_root();
+  let user = base.path().join("user");
+  let scripts = scripts_with_old_trees(&user, &["old"]);
+  let units = user.join(".config/systemd/user");
+  fs::create_dir_all(units.join("default.target.wants")).unwrap();
+  symlink(units.join("missing.service"), units.join("default.target.wants/missing.service"))
+    .unwrap();
+
+  let inputs =
+    host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
+  let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("old")]);
+}
+
+#[test]
 fn test_the_user_crontab_and_the_system_crontabs_keep_the_paths_they_name_through_the_home() {
   let (base, _root) = temp_root();
   let user = base.path().join("user");

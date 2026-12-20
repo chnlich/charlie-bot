@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Build one commit's release binaries on the build host and install them into the release lab.
+# Build one commit's release binaries on the pinned build host and install them into the release lab.
 #
 #   dev/release-lab/build.sh <worktree at the commit> <lab bin dir on the build host>
 #
 # The worktree's HEAD names the commit, and its files are what the build compiles. The build goes through
-# dev/remote-run/cargo-slot.sh, so it runs on the build host with a build slot; the install goes through
-# dev/remote-run/run.sh, whose synced tree still holds rust/target. The install writes:
+# dev/remote-run/cargo-slot.sh, so it runs on the pinned build host with a build slot; the install goes through
+# dev/remote-run/run.sh, whose synced tree still holds rust/target. The pin is REMOTE_RUN_BUILD_HOST with
+# ENABLE_BUILD_HOST_FAILOVER=0, so the build lands beside the measurement it serves. The install writes:
 #   <lab bin dir>/release/{charliebot-server,charliebot,release.log,sha256sums.txt}   the CI artifact's files
 #   <lab bin dir>/tools/{mock-home,startup-lab-launcher}                             the lab's own tools
 #   <lab bin dir>/COMMIT                                                             the commit they were built from
@@ -13,7 +14,9 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
-REPO=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+# shellcheck source=dev/release-lab/pin.sh
+source "$SCRIPT_DIR/pin.sh"
+release_lab_require_pinned_host
 
 fail() {
   printf 'build.sh: %s\n' "$1" >&2

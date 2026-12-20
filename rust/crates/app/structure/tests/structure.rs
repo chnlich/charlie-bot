@@ -2342,6 +2342,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::gh::GH_PROGRAM`, the GitHub CLI's executable name.",
   },
+  OwnerRow {
+    name: "draft_id",
+    owner: "infra/cli-common",
+    hint: "Use `charliebot_cli_common::draft::DRAFT_ID`, the draft's id field.",
+  },
+  OwnerRow {
+    name: "reply_to",
+    owner: "infra/cli-common",
+    hint: "Use `charliebot_cli_common::draft::REPLY_TO`, the draft event's Slack message field.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

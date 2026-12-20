@@ -1,6 +1,7 @@
 //! The bootstrap payload that the session page and the bootstrap route serve: the payload's build, its trim to the
 //! first-screen budget, and the inputs its memos key on.
 
+use std::fmt::Display;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -278,7 +279,7 @@ fn plan_file_identities(
   answer.files.iter().map(|file| file_identity(&session_dir.join(file))).collect()
 }
 
-fn plan_failure(error: impl std::fmt::Display) -> StoreError {
+fn plan_failure(error: impl Display) -> StoreError {
   StoreError::Failure(format!("{error:#}"))
 }
 

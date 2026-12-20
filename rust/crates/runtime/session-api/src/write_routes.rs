@@ -36,6 +36,7 @@ use charliebot_tasks::routes::ColdReadSpecBody;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::detail::response_metadata;
 use crate::route_support::store_error;
@@ -306,7 +307,7 @@ async fn create(
   .map_err(store_error)?;
   tracing::info!(target: LOG_TARGET, backend = %backend, name = ?fields.name, "creating_session");
   let request = CreateTask {
-    request_id: format!("operator-create-{}", uuid::Uuid::new_v4()),
+    request_id: format!("operator-create-{}", Uuid::new_v4()),
     task_parent_id: None,
     profile: TaskProfile::Manager,
     task: None,

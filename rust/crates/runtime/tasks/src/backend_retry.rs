@@ -16,6 +16,7 @@ use charliebot_services::backend::{CLAUDE_SESSION_ID_FIELD, LaunchWatch};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata};
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::spawner_backends;
 
@@ -276,7 +277,7 @@ pub(crate) fn rotate_preassigned_session_id(
   if !backend_kwargs.contains_key(CLAUDE_SESSION_ID_FIELD) {
     return Ok(());
   }
-  let fresh_id = uuid::Uuid::new_v4().to_string();
+  let fresh_id = Uuid::new_v4().to_string();
   backend_kwargs.insert(CLAUDE_SESSION_ID_FIELD.to_string(), json!(fresh_id));
   if let Some(backend_type) = backend_type {
     let lifecycle = features.hooks.lifecycle_for(backend_type)?;

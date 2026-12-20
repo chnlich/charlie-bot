@@ -20,7 +20,7 @@ use crate::platforms::slack::metadata::{SlackOrigin, slack_origin};
 use crate::platforms::slack::slack_listener;
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::platforms::slack::thread_contract::{
-  SLACK, channel_contract_part, thread_contract_part,
+  SLACK, channel_contract_part, operator_mention, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
@@ -55,12 +55,13 @@ impl ChannelDriver for SlackDriver {
     meta: &SessionMetadata,
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
+    let mention = operator_mention(cfg);
     if let Some(origin) = answered_thread(meta, cfg)? {
-      return Ok(Some(thread_contract_part(&origin)));
+      return Ok(Some(thread_contract_part(&origin, mention.as_deref())));
     }
     Ok(
       whole_channel_id(&cfg.charliebot_home, &SLACK, &meta.id)?
-        .map(|channel_id| channel_contract_part(&channel_id)),
+        .map(|channel_id| channel_contract_part(&channel_id, mention.as_deref())),
     )
   }
 
@@ -149,8 +150,10 @@ mod tests {
       channel_id: "C1".into(),
       thread_ts: "1700000000.000100".into(),
     };
-    let part = thread_contract_part(&origin);
+    let part = thread_contract_part(&origin, Some("<@U0SYNTHETIC>"));
     assert!(part.contains("C1") && part.contains("1700000000.000100"), "{part}");
+    assert!(part.contains("操作者的提及形式是 `<@U0SYNTHETIC>`"), "{part}");
+    assert!(!thread_contract_part(&origin, None).contains("提及形式"));
   }
 }
 

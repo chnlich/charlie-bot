@@ -12,7 +12,7 @@ const WORKER_INSTRUCTION: &str = concat!(
   "two or three sentences on where things stand and the conventions in ",
   "force. When your rules open the reply with a status block, put these ",
   "sentences after the block. Then respond to what follows. A Slack, Discord, or ",
-  "Feishu thread post carries only the answer that ",
+  "Feishu thread post carries only what ",
   "`prompts/thread_reply_format.md` defines."
 );
 
@@ -89,7 +89,7 @@ fn manager_reset_note(session_id: &str, reason: &str, history: &str) -> String {
      Then sort the parts of your task, as Role: Manager directs after a context reset.\n\
      Then write two or three sentences on where things stand after the sort.\n\
      Then respond to what follows.\n\
-     A Slack, Discord, or Feishu thread post carries only the answer that `prompts/thread_reply_format.md` defines.]"
+     A Slack, Discord, or Feishu thread post carries only what `prompts/thread_reply_format.md` defines.]"
   )
 }
 
@@ -109,7 +109,7 @@ mod tests {
       "[Context reset: synthetic reason.\nEarlier turns' history remains \
        readable"
     ));
-    assert!(note.ends_with("`prompts/thread_reply_format.md` defines.]"));
+    assert!(note.ends_with("carries only what `prompts/thread_reply_format.md` defines.]"));
   }
 
   /// The Goals reach a manager through its prompt, so the reset note carries no goal line of either kind.
@@ -169,7 +169,7 @@ mod tests {
        session just took, so you continue the work without repeating them. A larger `--turns` value reads earlier turns. \
        Then write two or three sentences on where things stand and the conventions in force. When your rules open the \
        reply with a status block, put these sentences after the block. Then respond to what follows. A Slack, Discord, or \
-       Feishu thread post carries only the answer that `prompts/thread_reply_format.md` defines.]"
+       Feishu thread post carries only what `prompts/thread_reply_format.md` defines.]"
     );
   }
 

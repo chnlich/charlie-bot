@@ -1,7 +1,10 @@
 //! The Slack part of the thread reply contract: the thread's address, the read sentence and the wake sentence. The
 //! shared contract supplies the platform line and joins the part with the common docs.
 
+use charliebot_core::config::CharlieBotConfig;
+
 use crate::listener::arrival::SENDER_USER_ID;
+use crate::platforms::slack::config::{self, SlackConfig};
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 
@@ -38,8 +41,16 @@ pub const SLACK: ThreadPlatform = ThreadPlatform {
 /// The trigger-label prefix of a session's armed thread-follow record.
 pub(crate) const FOLLOW_TRIGGER_PREFIX: &str = "slack-thread-follow";
 
+/// The operator mention the contract states: the `<@id>` form of the first `slack.allowed_user_ids` entry, or None
+/// when the section names no operator.
+pub fn operator_mention(cfg: &CharlieBotConfig) -> Option<String> {
+  let section = cfg.section_value(config::NAME)?;
+  let config = section.downcast_ref::<SlackConfig>().expect("slack is parsed as SlackConfig");
+  config.allowed_user_ids.first().map(|user_id| slack_mention(user_id))
+}
+
 /// The Slack part of the contract for the thread `origin` names (`thread_contract_part`).
-pub fn thread_contract_part(origin: &SlackOrigin) -> String {
+pub fn thread_contract_part(origin: &SlackOrigin, mention: Option<&str>) -> String {
   format!(
     "{}\n\
      本线程：channel `{}`、thread_ts `{}`；\
@@ -49,12 +60,12 @@ pub fn thread_contract_part(origin: &SlackOrigin) -> String {
     SLACK.platform_line(),
     origin.channel_id,
     origin.thread_ts,
-    reply_rules(),
+    reply_rules(mention),
   )
 }
 
 /// The Slack part of the contract for a session that listens to the channel `channel_id` as a whole.
-pub fn channel_contract_part(channel_id: &str) -> String {
+pub fn channel_contract_part(channel_id: &str, mention: Option<&str>) -> String {
   format!(
     "{}\n\
      本频道：channel `{channel_id}`，整个频道的监听；\
@@ -62,12 +73,14 @@ pub fn channel_contract_part(channel_id: &str) -> String {
      本次召唤是频道里最新一条 @ 机器人的消息，或挂着的监听收到的新消息。\n\
      {}",
     SLACK.platform_line(),
-    reply_rules(),
+    reply_rules(mention),
   )
 }
 
 /// The reply, acknowledgement and follow-wake rules both Slack contract parts share.
-fn reply_rules() -> String {
+fn reply_rules(mention: Option<&str>) -> String {
+  let mention_line =
+    mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
   format!(
     "回复命令挂着整个频道时带 `--thread <ts>`（ts 是要回复的那条消息），挂着一个线程时不带。\n\
      回复返回 412（`stale_thread`）时，这条回复未发出；确认 412 列出的每条消息后，回复放行。\n\
@@ -75,6 +88,7 @@ fn reply_rules() -> String {
      线程挂着整个频道时，确认带上回复用的 `--thread <ts>`。\n\
      确认返回 422 时，确认它点名的消息。\n\
      对话的成员只有操作者和机器人自己时，回复可以链接 CharlieBot 页面或文件。\n\
+     {mention_line}\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 slack 技能读\
      （conversations.replies）。"
   )

@@ -23,7 +23,7 @@ use crate::platforms::feishu::metadata::feishu_origin;
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::thread_contract::{
-  FEISHU, channel_contract_part, thread_contract_part,
+  FEISHU, channel_contract_part, operator_mention, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
@@ -56,13 +56,17 @@ impl ChannelDriver for FeishuDriver {
     meta: &SessionMetadata,
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
+    let mention = operator_mention(cfg);
     if feishu_origin(meta)?.is_some() {
-      return Ok(Some(thread_contract_part()));
+      return Ok(Some(thread_contract_part(mention.as_deref())));
     }
     if let Some(chat_id) = whole_channel_id(&cfg.charliebot_home, &FEISHU, &meta.id)? {
-      return Ok(Some(channel_contract_part(&chat_id)));
+      return Ok(Some(channel_contract_part(&chat_id, mention.as_deref())));
     }
-    Ok(listens_to_place(&cfg.charliebot_home, FEISHU.name, &meta.id)?.then(thread_contract_part))
+    Ok(
+      listens_to_place(&cfg.charliebot_home, FEISHU.name, &meta.id)?
+        .then(|| thread_contract_part(mention.as_deref())),
+    )
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {

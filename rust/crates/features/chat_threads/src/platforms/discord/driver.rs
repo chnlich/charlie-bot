@@ -22,7 +22,7 @@ use crate::platforms::discord::listener_intake;
 use crate::platforms::discord::listener_platform;
 use crate::platforms::discord::metadata::discord_origin;
 use crate::platforms::discord::thread_contract::{
-  DISCORD, channel_contract_part, thread_contract_part,
+  DISCORD, channel_contract_part, operator_mention, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
@@ -55,13 +55,17 @@ impl ChannelDriver for DiscordDriver {
     meta: &SessionMetadata,
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
+    let mention = operator_mention(cfg);
     if discord_origin(meta)?.is_some() {
-      return Ok(Some(thread_contract_part()));
+      return Ok(Some(thread_contract_part(mention.as_deref())));
     }
     if let Some(channel_id) = whole_channel_id(&cfg.charliebot_home, &DISCORD, &meta.id)? {
-      return Ok(Some(channel_contract_part(&channel_id)));
+      return Ok(Some(channel_contract_part(&channel_id, mention.as_deref())));
     }
-    Ok(listens_to_place(&cfg.charliebot_home, DISCORD.name, &meta.id)?.then(thread_contract_part))
+    Ok(
+      listens_to_place(&cfg.charliebot_home, DISCORD.name, &meta.id)?
+        .then(|| thread_contract_part(mention.as_deref())),
+    )
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {

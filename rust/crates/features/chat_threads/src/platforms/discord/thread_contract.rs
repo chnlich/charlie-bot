@@ -4,8 +4,10 @@
 use crate::listener::arrival::SENDER_USER_ID;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
 
+use crate::platforms::discord::config::{self, DiscordConfig};
 use crate::platforms::discord::metadata::DISCORD_ORIGIN;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 
@@ -48,18 +50,28 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   listener: listener_place::<DiscordShape>(),
 };
 
+/// The operator mention the contract states: the `<@id>` form of the first key of `discord.allowed_users`, or None
+/// when the map names no operator.
+pub fn operator_mention(cfg: &CharlieBotConfig) -> Option<String> {
+  let section = cfg.section_value(config::NAME)?;
+  let config = section.downcast_ref::<DiscordConfig>().expect("discord is parsed as DiscordConfig");
+  config.allowed_users.keys().next().map(|user_id| discord_mention(user_id))
+}
+
 /// The Discord part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
-pub fn thread_contract_part() -> String {
-  contract_part(None)
+pub fn thread_contract_part(mention: Option<&str>) -> String {
+  contract_part(None, mention)
 }
 
 /// The Discord contract for a session that listens to the channel `channel_id` as a whole.
-pub fn channel_contract_part(channel_id: &str) -> String {
-  contract_part(Some(channel_id))
+pub fn channel_contract_part(channel_id: &str, mention: Option<&str>) -> String {
+  contract_part(Some(channel_id), mention)
 }
 
-fn contract_part(channel_id: Option<&str>) -> String {
+fn contract_part(channel_id: Option<&str>, mention: Option<&str>) -> String {
   let channel_line = channel_id.map(|id| format!("本频道：channel `{id}`。\n")).unwrap_or_default();
+  let mention_line =
+    mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
   format!(
     "{}\n\
      {channel_line}\
@@ -67,6 +79,7 @@ fn contract_part(channel_id: Option<&str>) -> String {
      回复挂着整个频道的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个线程时不带。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息是本轮的召唤；是否回复见 `thread_reply_format.md` 的 Summons and replies 一节。\n\
+     {mention_line}\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 `{READ_COMMAND}` 读。",
     DISCORD.platform_line()
   )
@@ -83,8 +96,10 @@ mod tests {
 
   #[test]
   fn a_whole_channel_contract_names_the_channel_and_reply_target() {
-    let part = channel_contract_part("900000000000000020");
+    let part = channel_contract_part("900000000000000020", Some("<@700000000000000001>"));
     assert!(part.contains("channel `900000000000000020`"), "{part}");
     assert!(part.contains("--thread <MESSAGE_ID>"), "{part}");
+    assert!(part.contains("操作者的提及形式是 `<@700000000000000001>`"), "{part}");
+    assert!(!channel_contract_part("900000000000000020", None).contains("提及形式"));
   }
 }

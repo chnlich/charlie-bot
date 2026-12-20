@@ -123,7 +123,7 @@ fn ambiguity_key(key: &str) -> Vec<String> {
 }
 
 /// Whether a candidate key is `all` in any ASCII case.
-fn is_all(key: &str) -> bool {
+pub(crate) fn is_all(key: &str) -> bool {
   key.eq_ignore_ascii_case("all")
 }
 

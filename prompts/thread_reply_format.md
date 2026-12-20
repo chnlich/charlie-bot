@@ -1,7 +1,7 @@
 # Thread reply format
 
 A reply is the message a reader of the thread reads. A reply within the platform's per-message limit, stated on the
-platform line of this session's thread reply contract, goes out as one message. Write the reply as the answer itself: a
+platform line of this session's thread reply contract, goes out as one message. Write the answer itself: a
 few sentences that answer the question asked, conclusion first. Keep it under 500 characters, and put anything past that
 on a page.
 
@@ -45,7 +45,10 @@ The reply reaches the thread through the reply command named on the platform lin
 contract, run from the session directory with `--file <path>`: the command posts the file's text to the thread of the
 message the reply answers and prints a readback with the character count. A wake with a blocker report for an action
 only the operator can take posts a reply that names the action and includes the full URL named in that report, if it has
-one. Every other line addressed to the operator stays in the session. A reply links only a published page or an
+one. In the same turn, a session answering one thread posts one line there for each new or changed Waiting on you item,
+each finished operator request, and each requested result. The line says what waits or what finished, uses the contract's
+operator mention, and links the published page or application-route URL the operator acts on. A same-turn post covering
+it counts. Every other line addressed to the operator stays in the session. A reply links only a published page or an
 application-route URL. The reply path posts your text as written, so a CharlieBot file-server link refuses the whole
 reply. One exception: on Slack, in a conversation whose only members are the operator and the bot, a reply may also link
 a CharlieBot page or file.

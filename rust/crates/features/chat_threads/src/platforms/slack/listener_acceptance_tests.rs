@@ -1196,6 +1196,7 @@ async fn a_whole_channel_or_thread_listener_gets_its_contract_part_and_turn_end_
     .expect("a channel listener gets one");
   assert!(part.contains("本频道：channel `C_TEST`"), "{part}");
   assert!(part.contains("--thread <ts>"), "{part}");
+  assert!(part.contains("操作者的提及形式是 `<@U_ALLOWED>`"), "{part}");
   assert!(turn.applies_to_turn(&home.features, &channel).expect("the turn check reads"));
 
   let thread = SessionMetadata::new("s-thread", "Slack thread", TaskProfile::Manager);
@@ -1203,6 +1204,7 @@ async fn a_whole_channel_or_thread_listener_gets_its_contract_part_and_turn_end_
     .expect("the contract reads")
     .expect("a thread listener gets one");
   assert!(part.contains("本线程：channel `C_TEST`"), "{part}");
+  assert!(part.contains("操作者的提及形式是 `<@U_ALLOWED>`"), "{part}");
   assert!(turn.applies_to_turn(&home.features, &thread).expect("the turn check reads"));
 }
 

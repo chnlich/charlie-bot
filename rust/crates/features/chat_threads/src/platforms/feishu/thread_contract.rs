@@ -5,11 +5,14 @@ use crate::listener::arrival::SENDER_USER_ID;
 use crate::listener::sender_role::BOT_NAME;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
 
+use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::fields::{
   BOT_NAME as READ_BOT_NAME, CHAT_ID, ROOT_ID, SELF_POST, TENANT_KEY,
 };
+use crate::platforms::feishu::mentions::is_all;
 use crate::platforms::feishu::package::NAME;
 
 /// Feishu's origin fields: the tenant, the chat, and the root message the thread hangs from.
@@ -49,18 +52,32 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
   listener: listener_place::<FeishuShape>(),
 };
 
+/// The operator mention the contract states: the `@alias` form of the first alias of `feishu.allowed_users` that the
+/// reply rewrite resolves, or None when the map names no operator.
+pub fn operator_mention(cfg: &CharlieBotConfig) -> Option<String> {
+  let section = cfg.section_value(NAME)?;
+  let config = section.downcast_ref::<FeishuConfig>().expect("feishu is parsed as FeishuConfig");
+  config
+    .allowed_users
+    .values()
+    .find(|alias| !alias.is_empty() && !is_all(alias))
+    .map(|alias| format!("@{alias}"))
+}
+
 /// The Feishu part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
-pub fn thread_contract_part() -> String {
-  contract_part(None)
+pub fn thread_contract_part(mention: Option<&str>) -> String {
+  contract_part(None, mention)
 }
 
 /// The Feishu contract for a session that listens to the chat `chat_id` as a whole.
-pub fn channel_contract_part(chat_id: &str) -> String {
-  contract_part(Some(chat_id))
+pub fn channel_contract_part(chat_id: &str, mention: Option<&str>) -> String {
+  contract_part(Some(chat_id), mention)
 }
 
-fn contract_part(chat_id: Option<&str>) -> String {
+fn contract_part(chat_id: Option<&str>, mention: Option<&str>) -> String {
   let channel_line = chat_id.map(|id| format!("本群：chat `{id}`。\n")).unwrap_or_default();
+  let mention_line =
+    mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
   format!(
     "{}\n\
      {channel_line}\
@@ -72,6 +89,7 @@ fn contract_part(chat_id: Option<&str>) -> String {
      `{READ_COMMAND}` 返回顶层的 `bot`（飞书名与 open_id）、`{READ_BOT_NAME}` 和 `members`（群成员的真实飞书名、open_id 与 \
      operator 标记）。消息的 `{SELF_POST}: true` 表示它由本机器人发出；`bot.name` 和 `{READ_BOT_NAME}` 都是本机器人的飞书名。\n\
      `{REPLY_COMMAND}` 会把回复文本中匹配群成员的 `@<飞书名>` 或 operator 别名转成飞书提及 `<at user_id=\"...\">...</at>`。已有 `<at>` 标签、`@all` 和邮箱地址保持原样。\n\
+     {mention_line}\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；话题里的其余消息用 `{READ_COMMAND}` 读。",
     FEISHU.platform_line()
   )
@@ -88,16 +106,20 @@ mod tests {
 
   #[test]
   fn a_whole_chat_contract_names_the_chat_and_reply_target() {
-    let part = channel_contract_part("oc_synthetic_chat");
+    let part = channel_contract_part("oc_synthetic_chat", Some("@tester"));
     assert!(part.contains("chat `oc_synthetic_chat`"), "{part}");
     assert!(part.contains("--thread <MESSAGE_ID>"), "{part}");
+    assert!(part.contains("操作者的提及形式是 `@tester`"), "{part}");
+    assert!(!channel_contract_part("oc_synthetic_chat", None).contains("提及形式"));
   }
 
   #[test]
   fn a_feishu_contract_documents_automatic_name_and_alias_mentions() {
     let mention = feishu_mention("<author_id>");
     assert_eq!(mention, "<at user_id=\"<author_id>\"></at>");
-    for part in [contract_part(None), contract_part(Some("oc_synthetic_chat"))] {
+    for part in
+      [contract_part(None, Some("@tester")), contract_part(Some("oc_synthetic_chat"), None)]
+    {
       assert!(part.contains("@<飞书名>"), "{part}");
       assert!(part.contains("operator 别名"), "{part}");
       assert!(part.contains(r#"<at user_id="...">...</at>"#), "{part}");
@@ -106,7 +128,7 @@ mod tests {
 
   #[test]
   fn a_feishu_contract_says_the_bot_name_and_self_mark_mean_the_agent() {
-    let part = contract_part(None);
+    let part = contract_part(None, None);
     assert!(part.contains("`self: true`"), "{part}");
     assert!(part.contains("`bot_name`"), "{part}");
   }

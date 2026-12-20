@@ -716,7 +716,8 @@ async fn test_text_channel_summon_starts_thread_and_session() {
 
 #[test]
 fn test_contract_part_names_the_read_command_and_the_summon_mark() {
-  let contract = crate::platforms::discord::thread_contract::thread_contract_part();
+  let contract =
+    crate::platforms::discord::thread_contract::thread_contract_part(Some("<@700000000000000001>"));
   assert!(contract.contains(READ_COMMAND));
   assert!(contract.contains("summon: true"));
   assert!(contract.contains(FOLLOW_TRIGGER_PREFIX));

@@ -22,7 +22,8 @@
 # then creates the tree, and a sweep drops a record whose tree is missing or removes the tree and then its records.
 # The sweep therefore never sees a claim half done. A tree's last-use record is written as the runner claims, syncs or
 # runs in the tree, and the sweep reads it without walking the tree. The owner lock is always taken before a tree's
-# activity lock, and a claim takes the activity lock without waiting.
+# activity lock, and a claim takes the activity lock without waiting. The hourly sweep's waits on the owner lock end at
+# its call's budget; a command's waits do not.
 #
 # The --make-room mode removes the build directories of the caller's least recently used trees (see @ROOM_TARGETS in
 # remote-exec.room.pl); its code is that file, which this program loads and which is synced beside it.
@@ -44,6 +45,7 @@ use Time::HiRes qw(time clock_gettime CLOCK_MONOTONIC);
 my $STOP_WAIT_SECONDS = 8.0;
 my $TERM_PHASE_SECONDS = 2.0;
 my $SLOT_POLL_SECONDS = 0.5;
+my $OWNER_LOCK_POLL_SECONDS = 0.2;
 my $SLOT_WARN_AFTER_SECONDS = 5.0;
 my $SLOT_COUNT = 4;
 my $SCCACHE_CACHE_SIZE = '50G';
@@ -490,11 +492,19 @@ sub process_uses_tree {
   return;
 }
 
-# Serializes every change to an owner record and its tree. The pre-sync check changes neither.
+# Serializes every change to an owner record and its tree. The pre-sync check changes neither. Without a deadline (epoch
+# seconds) the wait is unbounded. With one, the wait ends at the deadline and the result is undef when the lock stayed
+# held to it; the first attempt does not wait, so a free lock is taken even past the deadline.
 sub lock_tree_owners {
+  my ($deadline) = @_;
   my $path = "$base/tree-owners.lock";
   sysopen my $handle, $path, O_RDWR | O_CREAT, 0600 or fail(2, "cannot open the tree owner lock $path: $!");
-  flock $handle, LOCK_EX or fail(2, "cannot lock the tree owners at $path: $!");
+  while (!flock($handle, LOCK_EX | (defined $deadline ? LOCK_NB : 0))) {
+    fail(2, "cannot lock the tree owners at $path: $!") unless defined $deadline && ($!{EWOULDBLOCK} || $!{EAGAIN});
+    my $left = $deadline - time();
+    return undef if $left <= 0;
+    select(undef, undef, undef, $left < $OWNER_LOCK_POLL_SECONDS ? $left : $OWNER_LOCK_POLL_SECONDS);
+  }
   return $handle;
 }
 
@@ -617,7 +627,7 @@ sub remove_tree_and_record {
 # the retention age. Each removal passes the activity-lock and process checks, and this sweep never stops a process.
 # A missing tree drops its record whatever the root state, because no tree is then shared.
 sub sweep_build_tree {
-  my ($caller_host, $requested_tree, $root_state, $retention_days, $dry_run, $listing_digest) = @_;
+  my ($caller_host, $requested_tree, $root_state, $retention_days, $dry_run, $listing_digest, $lock_deadline) = @_;
   fail(2, "the recorded local directory must be live, closed or gone: $root_state")
     unless $root_state =~ /\A(?:live|closed|gone)\z/;
   fail(2, "tree retention age must be a positive whole number of days: $retention_days")
@@ -627,7 +637,8 @@ sub sweep_build_tree {
   fail(2, 'tree listing digest must be a SHA-256 digest or -')
     unless defined($listing_digest) && $listing_digest =~ /\A(?:[0-9a-f]{64}|-)\z/;
   my ($name, $base_uid) = tree_request($caller_host, $requested_tree);
-  my $lock = lock_tree_owners();
+  my $lock = lock_tree_owners($lock_deadline);
+  return 'lock-held' unless defined $lock;
   my $owner_path = "$base/tree-owners/$name";
   my $owner_format = 'none';
   if (-e $owner_path || -l $owner_path) {
@@ -966,8 +977,9 @@ sub main {
     return 0;
   }
   if (@ARGV && $ARGV[0] eq '--make-room') {
-    fail(2, 'usage: remote-exec --make-room <caller> <floor KiB> <own tree or -> <mode> <budget seconds>')
-      unless @ARGV == 6;
+    fail(2, 'usage: remote-exec --make-room <caller> <floor KiB> <own tree or -> <mode> <budget seconds> '
+        . '<budget or unbounded owner lock wait>')
+      unless @ARGV == 7;
     shift @ARGV;
     install_signal_handlers();
     $base = resolve_base();

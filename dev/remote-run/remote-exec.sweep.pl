@@ -21,6 +21,10 @@ use Time::HiRes ();
 # remote-exec.pl's lexicals, so the variable is a package variable there.
 our $base;
 
+# The exit status of a tree's child when the tree owner lock stayed held to the batch's deadline. The child exits with
+# it before any change, so the parent reports the tree as not reached.
+my $LOCK_HELD_EXIT = 75;
+
 # Writes to the caller. A failed write ends the call with its status, after the tree in progress has finished.
 sub out {
   print @_ or fail(2, "cannot write the sweep result: $!");
@@ -164,7 +168,9 @@ sub touch_owner_record {
 
 # Decides and removes each tree on stdin's lines "<name>\t<root state>\t<listing digest or ->", in the order given.
 # Prints "<name>\t<outcome>" for each tree decided, "<name>\terror:<status>" for a tree whose decision failed, then
-# "done", or "cut" when the budget ended the call first.
+# "done", or "cut" when the budget ended the call first. The wait for the tree owner lock ends at the same deadline: a
+# tree whose wait reaches it is not changed, the call prints "<name>\tlock-held" and stops, and no "done" follows.
+# A tree's owner record is touched only after its decision, so an unreached tree keeps its place in the next sweep.
 sub sweep_batch {
   my ($caller_host, $budget_seconds, $retention_days, $dry_run) = @_;
   fail(2, "the batch budget must be a whole number of seconds: $budget_seconds")
@@ -184,12 +190,17 @@ sub sweep_batch {
       out("cut\n");
       return;
     }
-    touch_owner_record($name) unless $dry_run;
     my $status = run_tree_in_child(sub {
       my $outcome = sweep_build_tree($caller_host, "$base/trees/$name", $root_state, $retention_days, $dry_run,
-        $digest);
+        $digest, $deadline);
+      exit $LOCK_HELD_EXIT if $outcome eq 'lock-held';
       out("$name\t$outcome\n");
     });
+    if (child_exit_code($status) == $LOCK_HELD_EXIT) {
+      out("$name\tlock-held\n");
+      return;
+    }
+    touch_owner_record($name) unless $dry_run;
     out("$name\terror:" . child_exit_code($status) . "\n") if $status != 0;
     $decided++;
   }

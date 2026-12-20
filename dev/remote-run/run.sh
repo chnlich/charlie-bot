@@ -240,9 +240,13 @@ if (( sweep_only )); then
   if (( REMOTE_RUN_CLOSED_CUT == 1 )); then
     sweep_closed_clause=', closed task roots read cut short'
   fi
-  printf 'sweep: removed %s trees, kept %s trees, not reached %s trees, room: %s, cut short: %s%s\n' \
+  sweep_lock_clause=''
+  if [[ -n "$REMOTE_RUN_SWEEP_LOCK_HOST" ]]; then
+    sweep_lock_clause=", the tree owner lock stayed held on $REMOTE_RUN_SWEEP_LOCK_HOST"
+  fi
+  printf 'sweep: removed %s trees, kept %s trees, not reached %s trees, room: %s, cut short: %s%s%s\n' \
     "$REMOTE_RUN_SWEEP_REMOVED" "$REMOTE_RUN_SWEEP_KEPT" "$REMOTE_RUN_SWEEP_UNDECIDED" \
-    "${REMOTE_RUN_SWEEP_ROOM:-none}" "$sweep_cut_short" "$sweep_closed_clause"
+    "${REMOTE_RUN_SWEEP_ROOM:-none}" "$sweep_cut_short" "$sweep_closed_clause" "$sweep_lock_clause"
   remote_run_exit_after_sweep "$sweep_status"
 fi
 if (( sweep_status != 0 )); then

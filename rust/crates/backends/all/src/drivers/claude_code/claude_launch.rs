@@ -140,8 +140,7 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
     .insert(PRE_TOOL_USE_HOOK_EVENT.to_string(), json!(entries));
 }
 
-/// The read-budget hook entry: one command that checks this run's counted total on every tool
-/// result and on a compaction.
+/// The read-budget hook entry: one command that checks each tool result against the per-output limit.
 fn read_budget_hook(session_id: &str, run_id: &str, agent_tool: bool, can_delegate: bool) -> Value {
   let mut command = format!(
     "charliebot read-budget --session {} --run {}",
@@ -157,9 +156,8 @@ fn read_budget_hook(session_id: &str, run_id: &str, agent_tool: bool, can_delega
   json!({"type": "command", "command": command})
 }
 
-/// The read-budget hook entries a manager turn's guarded settings carry: every tool result's
-/// PostToolUse and PostToolUseFailure, and the SessionStart a compaction fires, whose event resets
-/// the counted total.
+/// The read-budget hook entries a manager turn's guarded settings carry: every tool result's PostToolUse and
+/// PostToolUseFailure.
 fn add_read_budget_hooks(
   settings: &mut Map<String, Value>,
   session_id: &str,
@@ -174,21 +172,10 @@ fn add_read_budget_hooks(
   ];
   let event_hooks =
     settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
-  {
-    let hooks = event_hooks.as_object_mut().expect("Claude hook settings are an object");
-    for (event, entry) in entries {
-      hooks.insert(event.to_string(), entry);
-    }
-  }
-  // The compaction-context hooks are already in the SessionStart array. The read-budget entry joins
-  // them, so one compaction resets the counted total beside the skill re-attachment.
   let hooks = event_hooks.as_object_mut().expect("Claude hook settings are an object");
-  let session_start = hooks
-    .entry(SESSION_START_HOOK_EVENT.to_string())
-    .or_insert_with(|| Value::Array(Vec::new()))
-    .as_array_mut()
-    .expect("SessionStart hook entries are an array");
-  session_start.push(json!({"matcher": "compact", "hooks": [hook]}));
+  for (event, entry) in entries {
+    hooks.insert(event.to_string(), entry);
+  }
 }
 
 /// The `--disallowed-tools` rules a review run carries when its backend rejects image and document content blocks:

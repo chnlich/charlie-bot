@@ -94,9 +94,8 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
       .unwrap()
       .clone()
   );
-  let [compaction, read_budget] = settings["hooks"]["SessionStart"].as_array().unwrap().as_slice()
-  else {
-    panic!("the compaction-context entry and the read-budget entry");
+  let [compaction] = settings["hooks"]["SessionStart"].as_array().unwrap().as_slice() else {
+    panic!("the compaction-context entry alone");
   };
   assert_eq!(compaction["matcher"], "compact");
   let hooks = compaction["hooks"].as_array().unwrap();
@@ -107,10 +106,6 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
     .collect();
   assert_eq!(commands, expected);
   let read_budget_command = "charliebot read-budget --session manager-session --run manager-run --agent-tool --can-delegate";
-  assert_eq!(
-    read_budget,
-    &serde_json::json!({"matcher": "compact", "hooks": [{"type": "command", "command": read_budget_command}]})
-  );
   assert_eq!(
     settings["hooks"]["PreToolUse"],
     serde_json::json!([{

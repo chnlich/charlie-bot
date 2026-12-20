@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use super::super::{STATE_FILE_NAME, run};
+use super::super::{OUTPUT_LIMIT_CHARS, STATE_FILE_NAME, run};
 use super::{RunHome, bash_event, run_event};
 
 /// A failed state write (disk full, modeled as a file-size limit of 0) keeps the previous complete state. The write
@@ -11,7 +11,7 @@ use super::{RunHome, bash_event, run_event};
 fn a_failed_state_write_keeps_the_previous_state() {
   const CHILD_RUN_DIR: &str = "CHARLIEBOT_TEST_READ_BUDGET_RUN_DIR";
   if let Some(run_dir) = std::env::var_os(CHILD_RUN_DIR) {
-    let event = bash_event("fitting", "x".repeat(6_000));
+    let event = bash_event("withheld", "x".repeat(OUTPUT_LIMIT_CHARS + 1));
     let mut output = Vec::new();
     let result = run(
       &mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()),
@@ -26,7 +26,9 @@ fn a_failed_state_write_keeps_the_previous_state() {
     return;
   }
   let home = RunHome::new();
-  home.seed_counted(10_000);
+  // The first withheld output writes the state, so the child's write below changes a state that exists.
+  let (result, _) = run_event(&home, &bash_event("first", "x".repeat(OUTPUT_LIMIT_CHARS + 1)));
+  result.unwrap();
   let state_path = home.run_dir.join(STATE_FILE_NAME);
   let before = std::fs::read(&state_path).unwrap();
   let mut command = std::process::Command::new(std::env::current_exe().unwrap());

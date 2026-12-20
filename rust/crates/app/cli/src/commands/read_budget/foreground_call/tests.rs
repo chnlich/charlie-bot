@@ -2,7 +2,7 @@ use charliebot_agents::foreground::call_command;
 use serde_json::json;
 
 use super::super::tests::{RunHome, bash_event, run_event};
-use super::super::{BUDGET_CHARS, exempt_class};
+use super::super::{OUTPUT_LIMIT_CHARS, exempt_class};
 use super::judged_input;
 
 /// The Direct Work class of a Bash command as the hook judges it: a call line is decoded first.
@@ -17,17 +17,15 @@ fn exemption(command: &str) -> Option<String> {
 #[test]
 fn a_lone_charliebot_write_or_status_read_passes_whole_in_both_forms() {
   let home = RunHome::new();
-  home.seed_counted(BUDGET_CHARS);
   for command in
     ["charliebot web reply --file x.md", "charliebot web status set --file x.json", "charliebot web status show"]
   {
     for written in [command.to_string(), call_command(command)] {
-      let (result, output) = run_event(&home, &bash_event(written.clone(), "r".repeat(5_000)));
+      let (result, output) = run_event(&home, &bash_event(written.clone(), "r".repeat(20_000)));
       result.unwrap();
       assert!(output.is_empty(), "{written}");
     }
   }
-  assert_eq!(home.state().counted, BUDGET_CHARS);
   assert!(home.state().withheld.is_empty());
 }
 
@@ -35,19 +33,17 @@ fn a_lone_charliebot_write_or_status_read_passes_whole_in_both_forms() {
 /// original form: the call line decodes to the whole compound, which is judged as one command, and a withheld write
 /// receipt never leaves the call looking like an exit-0 success.
 #[test]
-fn a_compound_with_a_charliebot_write_counts_in_the_rewritten_form() {
+fn a_compound_with_a_charliebot_write_is_ordinary_material_in_the_rewritten_form() {
   let home = RunHome::new();
-  home.seed_counted(BUDGET_CHARS);
   let compounds =
     ["cat a && charliebot web status set --file x.json", "charliebot web status set --file x.json; cat big.txt"];
   for command in compounds {
-    let (result, output) = run_event(&home, &bash_event(call_command(command), "b".repeat(3_000)));
+    let (result, output) = run_event(&home, &bash_event(call_command(command), "b".repeat(OUTPUT_LIMIT_CHARS + 1)));
     let error = result.expect_err("a withheld MixedWrite fails the hook");
     assert_eq!(error.code, 2, "{command}");
     assert!(error.body["error"].as_str().unwrap().contains("write's receipt"), "{command}: {error:?}");
     assert!(output.is_empty(), "{command}");
   }
-  assert_eq!(home.state().counted, BUDGET_CHARS);
   assert_eq!(home.state().withheld.len(), compounds.len());
 }
 
@@ -82,20 +78,18 @@ fn each_exemption_class_holds_on_the_rewritten_form() {
   assert_eq!(exemption(&call_then_read), None);
 }
 
-/// The status flow at a spent budget passes whole in the rewritten form too: the call line decodes to the command, and
-/// the decorated command keeps its exemption.
+/// The status flow passes whole at any size in the rewritten form too: the call line decodes to the command, and the
+/// decorated command keeps its exemption.
 #[test]
-fn the_status_flow_forms_pass_whole_on_the_rewritten_form_at_a_spent_budget() {
+fn the_status_flow_forms_pass_whole_on_the_rewritten_form_at_any_size() {
   let home = RunHome::new();
-  home.seed_counted(BUDGET_CHARS);
   for command in [
     "cd /charliebot/sessions/s && charliebot web status show | head -n 3",
     "charliebot web status show > /dev/null && charliebot web status set --file tmp/status_1418.json",
   ] {
-    let (result, output) = run_event(&home, &bash_event(call_command(command), "s".repeat(5_000)));
+    let (result, output) = run_event(&home, &bash_event(call_command(command), "s".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty(), "{command}");
   }
-  assert_eq!(home.state().counted, BUDGET_CHARS);
   assert!(home.state().withheld.is_empty());
 }

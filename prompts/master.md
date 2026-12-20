@@ -114,9 +114,9 @@ user's choice.
 
 ## Direct Work
 
-- A lead (a manager that keeps a line or coordinates parallel workers) reads small material itself, within 16,000 characters
-  per turn, since each later model call re-reads it. Past that total the runtime withholds Bash or Read output over 2,000
-  characters, until the total reaches 32,000.
+- A lead (a manager that keeps a line or coordinates parallel workers) reads small material itself and hands large
+  material on, since each later model call re-reads it. The runtime withholds a single Bash or Read output over 12,000
+  characters; read what you need of it in parts within that size.
 - A lead always reads, at any size, what decides its next step: the user's words and decisions, its memo, its children's
   conclusions and status, the rules and LESSONS.md entries that govern it, and each decision's approval object, which no
   worker summary replaces.

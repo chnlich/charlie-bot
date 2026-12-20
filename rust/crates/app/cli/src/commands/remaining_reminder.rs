@@ -75,8 +75,7 @@ fn log_holds_remaining_read(session_dir: &Path) -> Result<bool, CliExit> {
   Ok(false)
 }
 
-/// The hook output with the reminder added as `additionalContext`. A notice already in the output keeps its text, and
-/// the reminder follows it after a blank line. With no decision, the reminder alone is the output.
+/// The hook output with the reminder added as `additionalContext`. With no decision, the reminder alone is the output.
 pub fn with_reminder(decision: Option<Value>, reminder: Option<String>, hook_event: &str) -> Option<Value> {
   let Some(reminder) = reminder else {
     return decision;
@@ -86,11 +85,7 @@ pub fn with_reminder(decision: Option<Value>, reminder: Option<String>, hook_eve
     .get_mut(HOOK_SPECIFIC_OUTPUT_FIELD)
     .and_then(Value::as_object_mut)
     .expect("a read-budget decision carries a hookSpecificOutput object");
-  let context = match output.get(ADDITIONAL_CONTEXT_FIELD).and_then(Value::as_str) {
-    Some(notice) => format!("{notice}\n\n{reminder}"),
-    None => reminder,
-  };
-  output.insert(ADDITIONAL_CONTEXT_FIELD.to_string(), json!(context));
+  output.insert(ADDITIONAL_CONTEXT_FIELD.to_string(), json!(reminder));
   Some(decision)
 }
 
@@ -128,16 +123,9 @@ mod tests {
   }
 
   #[test]
-  fn the_reminder_follows_a_notice_after_a_blank_line() {
-    let notice = json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "notice"}});
-    let output = with_reminder(Some(notice), Some("reminder".to_string()), "PostToolUse").unwrap();
-    assert_eq!(output["hookSpecificOutput"]["additionalContext"], json!("notice\n\nreminder"));
-  }
-
-  #[test]
   fn no_reminder_leaves_the_decision_as_it_was() {
-    let notice = json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "notice"}});
-    assert_eq!(with_reminder(Some(notice.clone()), None, "PostToolUse"), Some(notice));
+    let decision = json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "notice"}});
+    assert_eq!(with_reminder(Some(decision.clone()), None, "PostToolUse"), Some(decision));
     assert_eq!(with_reminder(None, None, "PostToolUse"), None);
   }
 

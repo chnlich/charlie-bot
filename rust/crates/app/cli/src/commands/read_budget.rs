@@ -1,39 +1,35 @@
-//! The read-budget hook for manager turns: it holds each turn's direct reads within the
-//! 16,000-character small-material budget of Direct Work (`prompts/master.md`).
+//! The read-budget hook for manager turns: it withholds a successful Bash or Read output over the per-output limit,
+//! `OUTPUT_LIMIT_CHARS` characters (Direct Work, `prompts/master.md`).
 //!
 //! `charliebot read-budget --session SID --run RUN` is the Claude Code hook that the manager turn's
-//! settings register under PostToolUse (matcher *), PostToolUseFailure (matcher *) and
-//! SessionStart (matcher compact). Each event adds one tool result's text to the run's counted
-//! total in `sessions/<sid>/data/runs/<run>/read_budget.json`, under an exclusive `flock`, and the
-//! total restarts at zero when compaction fires SessionStart. A result that does not fit the
-//! remaining budget is withheld when it is a large successful Bash or Read output: `updatedToolOutput`
-//! replaces the text the model reads with the withhold notice, and the result counts nothing. A
-//! small output, of at most `SMALL_OUTPUT_CHARS` characters, passes whole with the budget spent: the
-//! call already ran, and the model needs its verdict or id. It is counted and carries the
-//! small-output notice as `additionalContext`. Small outputs pass until the counted total reaches
-//! `SMALL_OUTPUT_CEILING_CHARS`; past that ceiling every counted Bash or Read output is withheld (`small_output.rs`). A
-//! failure or another tool's output passes whole, is counted, and carries the over-budget notice as
-//! `additionalContext`. Exempt material — whole reads of rule and skill files, child conclusions and
-//! session status, approval objects, the user's decisions, and the outcome of a CharlieBot write command whose call has
-//! no other material — is never counted and never withheld, unless a glob or a `$` word names its decision path: the
-//! hook cannot resolve that word, so the read counts. A write's outcome stays exempt whatever its arguments name. A
-//! Bash call's `cd`, a command whose output is discarded to `/dev/null` or a file, and a stdin-only filter of an exempt
-//! read's output bring no material (`material.rs`). A Bash command is judged as the agent wrote it: the foreground cap
-//! rewrites it into a call line before this hook reads it, and `foreground_call::judged_input` decodes that line first.
+//! settings register under PostToolUse (matcher *) and PostToolUseFailure (matcher *). Each event reads one
+//! tool result. A successful Bash or Read result that puts more than `OUTPUT_LIMIT_CHARS` characters in front of the
+//! model is withheld wherever it falls in the turn: `updatedToolOutput` replaces the text the model reads with the
+//! withhold notice (`output_limit.rs`). The call already ran, so the notice names how to reach the content. Every
+//! other result passes whole with no notice: a result within the limit, a failure, and a tool other than Bash or
+//! Read. Exempt material — whole reads of rule and skill files, child conclusions and session status, approval
+//! objects, the user's decisions, and the outcome of a CharlieBot write command whose call has no other material — is
+//! never withheld, at any size, unless a glob or a `$` word names its decision path: the hook cannot resolve that
+//! word, so the read is judged as ordinary material. A write's outcome stays exempt whatever its arguments name. A
+//! Bash call's `cd`, a command whose output is discarded to `/dev/null` or a file, and a stdin-only filter of an
+//! exempt read's output bring no material (`material.rs`). A Bash command is judged as the agent wrote it: the
+//! foreground cap rewrites it into a call line before this hook reads it, and `foreground_call::judged_input` decodes
+//! that line first.
 //!
 //! The session's own rule files are the markdown files its `CLAUDE.md` names in backticks and the
-//! rule files those files name in backticks, transitively. A partial read of one of them counts.
+//! rule files those files name in backticks, transitively. A partial read of one of them is not exempt.
 //!
 //! Persisted output: when a Bash output exceeds the inline limit, the model reads only the
 //! `<persisted-output>` wrapper with a first-2KB preview, and the full text is saved at the
 //! response's `persistedOutputPath` (`tool-results/<id>.txt` beside the transcript). The hook
-//! counts the wrapper and the preview for the persisted call, and records the path with the source
+//! measures the wrapper and the preview for the persisted call, and records the path with the source
 //! call's exemption class. That recorded path is the link from a read-back to its source: when a
 //! later Read names a recorded `persistedOutputPath`, the read-back keeps the exemption of the item
 //! the source call read (a Bash text extract of an approval page stays exempt), and a read-back of
-//! a counted source is its own counted read, withheld when it does not fit. A Bash command that
-//! reads the saved file counts through the normal Bash rules. A missing or malformed field, a
-//! missing run directory and a state-file failure exit 2 with the error on stderr, which Claude
+//! a non-exempt source is its own read, withheld when it is over the limit. A Bash command that
+//! reads the saved file is judged through the normal Bash rules. A SessionStart event, which a turn
+//! started before the hook dropped its compaction reset still registers, passes nothing. A missing or malformed
+//! field, a missing run directory and a state-file failure exit 2 with the error on stderr, which Claude
 //! Code shows to the model.
 
 use std::collections::HashSet;
@@ -46,13 +42,9 @@ use charliebot_backends::drivers::claude_code::claude_launch;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
-use charliebot_core::event_types::{
-  self, EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH,
-  WRITE_TOOL,
-};
+use charliebot_core::event_types::{self, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH};
 use charliebot_core::fsutil::{self, ExclusiveLock};
 use charliebot_core::home;
-use charliebot_core::hooks::ADDITIONAL_CONTEXT_FIELD;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
@@ -67,30 +59,24 @@ mod foreground_call;
 use foreground_call::judged_input;
 mod material;
 mod mixed_write;
-mod small_output;
+mod output_limit;
 use super::hook_io;
 use super::remaining_reminder;
-use small_output::{WithheldSize, small_output_notice, small_output_room};
-
-/// The small-material budget of one turn, in characters (Direct Work, `prompts/master.md`).
-pub const BUDGET_CHARS: usize = 16_000;
+use output_limit::{OUTPUT_LIMIT_CHARS, withhold_notice};
 
 /// The state file under the run directory, and the lock that serializes its read-modify-write.
 const STATE_FILE_NAME: &str = "read_budget.json";
 const LOCK_FILE_NAME: &str = "read_budget.lock";
 
 /// The tools whose successful output Claude Code replaces through `updatedToolOutput` (tested on
-/// Claude Code 2.1.319). Any other tool's over-budget output passes whole and carries the notice.
+/// Claude Code 2.1.319). Only these tools' outputs are withheld; any other tool's output passes whole.
 const WITHHOLDABLE_TOOLS: [&str; 2] = [SHELL_TOOL, READ_TOOL];
-
-/// The tools whose `tool_response` echoes written content the model never reads, so they count 0.
-const WRITING_TOOLS: [&str; 4] = [WRITE_TOOL, EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL];
 
 /// Claude Code's persisted-output preview holds at most this many characters of the output ("first
 /// 2KB"), cut back to the last line end when that line end lies past the preview's halfway mark.
 const PERSISTED_PREVIEW_CHARS: usize = 2000;
 
-/// The paths of rule and skill material, whose whole reads Direct Work keeps outside the budget.
+/// The paths of rule and skill material, whose whole reads Direct Work keeps outside the per-output limit.
 const RULE_PATH: &str = r"(/skills/|(^|[\s:/])prompts/|SKILL\.md|LESSONS\.md|CLAUDE\.md|AGENTS\.md|\.claude/rules/)";
 
 /// The file that states a session's effective rules, in its session directory. The markdown files it
@@ -119,7 +105,7 @@ const SESSION_DIALOG: &str = "dialog";
 const SESSION_CONCLUSION: &str = "conclusion";
 
 /// The CharlieBot verbs whose call writes its record and prints that write's own outcome. A call of one of them, as
-/// the only command of its Bash call that brings material, passes uncounted and unwithheld. A `--help` call is not a
+/// the only command of its Bash call that brings material, passes unwithheld. A `--help` call is not a
 /// write: it prints static help. `artifact wrap` prints a whole page and `artifact check` prints a page check's report,
 /// so neither is listed. The `plan` verbs print plan records, which this list does not measure, so they keep the
 /// coordination class.
@@ -145,7 +131,7 @@ const WRITE_VERBS: &[&[&str]] = &[
   &["improve", "stop"],
 ];
 
-/// The shell readers whose presence in a Bash command keeps a rule-path read counted: their output
+/// The shell readers whose presence in a Bash command keeps a rule-path read subject to the limit: their output
 /// is a selection of the material, not the material itself.
 const SHELL_READERS: &str = r"\bgrep\b|\brg\b|\bfind\b|\bdiff\b|git (log|diff)";
 
@@ -158,10 +144,7 @@ const DECISION_NAME: &str = concat!(
 );
 
 #[derive(Parser)]
-#[command(
-  name = "read-budget",
-  about = "Hold a manager turn's direct reads within the 16,000-character small-material budget"
-)]
+#[command(name = "read-budget", about = "Withhold a manager turn's Bash or Read output over the per-output limit")]
 struct ReadBudgetCli {
   /// CharlieBot session id
   #[arg(long)]
@@ -177,14 +160,10 @@ struct ReadBudgetCli {
   can_delegate: bool,
 }
 
-/// The run's budget state. `counted` is this turn segment's counted total; `notices` counts the
-/// over-budget notices of the whole run; `withheld` records each withheld output; `persisted`
-/// records each persisted Bash output's saved path with the source call's exemption class, which
-/// links a later read-back of that path to its source.
+/// The run's state. `withheld` records each withheld output; `persisted` records each persisted Bash output's saved path
+/// with the source call's exemption class, which links a later read-back of that path to its source.
 #[derive(Serialize, Deserialize, Default, PartialEq)]
 struct BudgetState {
-  counted: usize,
-  notices: usize,
   withheld: Vec<WithheldOutput>,
   persisted: Vec<PersistedOutput>,
 }
@@ -199,7 +178,7 @@ struct WithheldOutput {
 #[derive(Serialize, Deserialize, PartialEq)]
 struct PersistedOutput {
   path: String,
-  /// The Direct Work item the source call read, `None` when its output counts toward the budget.
+  /// The Direct Work item the source call read, `None` when its output is not exempt.
   exempt: Option<String>,
 }
 
@@ -232,11 +211,11 @@ fn run<R: Read, W: Write>(
     return Err(CliExit::usage(format!("run directory {} does not exist", run_dir.display())));
   }
   let decision = match event_name(&event)? {
-    claude_launch::SESSION_START_HOOK_EVENT => session_start(&event, run_dir)?,
     claude_launch::POST_TOOL_USE_HOOK_EVENT | claude_launch::POST_TOOL_USE_FAILURE_HOOK_EVENT => {
       tool_result(&event, run_dir, agent_tool, can_delegate)?
     }
-    // The settings register only the three events above; anything else reads nothing.
+    // The settings register only the two tool-result events above; a SessionStart from a turn started before the
+    // compaction reset was dropped, and any other event, reads nothing.
     _ => None,
   };
   if let Some(decision) = decision {
@@ -253,22 +232,7 @@ fn event_name(event: &Value) -> Result<&str, CliExit> {
     .ok_or_else(|| CliExit::usage("hook input must include a string hook_event_name"))
 }
 
-/// SessionStart (compact): compaction dropped the old material from the context, so the counted
-/// total restarts at zero. The withheld list, the notices and the persisted paths stay: they are
-/// run records, and a persisted path's exemption does not depend on the turn.
-fn session_start(event: &Value, run_dir: &Path) -> Result<Option<Value>, CliExit> {
-  let source = event
-    .get("source")
-    .and_then(Value::as_str)
-    .ok_or_else(|| CliExit::usage("SessionStart hook input must include a string source"))?;
-  if source != "compact" {
-    return Ok(None);
-  }
-  update_state(run_dir, |state| state.counted = 0)?;
-  Ok(None)
-}
-
-/// One tool result: count it, and decide whether the model reads it whole, a notice, or nothing.
+/// One tool result: decide whether the model reads it whole or the hook withholds it.
 fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bool) -> Result<Option<Value>, CliExit> {
   let hook_event = event_name(event)?;
   let failure = hook_event == claude_launch::POST_TOOL_USE_FAILURE_HOOK_EVENT;
@@ -317,44 +281,25 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     }
     let exempt = read_back_exemption(tool_name, &judged, state)
       .unwrap_or_else(|| exempt_class(tool_name, &judged, cwd, &session_rules));
-    if exempt.is_some() {
+    // A failure, a tool other than Bash or Read, and an output within the limit pass whole.
+    if exempt.is_some() || failure || !WITHHOLDABLE_TOOLS.contains(&tool_name) {
       return;
     }
-    let size = if failure {
-      response.get("error").and_then(Value::as_str).unwrap_or("").chars().count()
+    let size = result_chars(tool_name, response);
+    if size <= OUTPUT_LIMIT_CHARS {
+      return;
+    }
+    state.withheld.push(WithheldOutput {
+      tool_use_id: tool_use_id.to_string(),
+      tool_name: tool_name.to_string(),
+      chars: size,
+    });
+    if mixed_write {
+      mixed_withheld = Some(mixed_write::withheld_failure(lead_handoff(agent_tool, can_delegate)));
     } else {
-      result_chars(tool_name, response)
-    };
-    // A result the model reads nothing of changes neither the total nor the notices.
-    if size == 0 {
-      return;
+      let notice = withhold_notice(size, agent_tool, can_delegate);
+      decision = Some(withhold_decision(tool_name, response, &notice));
     }
-    if state.counted + size > BUDGET_CHARS {
-      let withholdable = !failure && WITHHOLDABLE_TOOLS.contains(&tool_name);
-      if withholdable && size > small_output_room(state.counted) {
-        state.withheld.push(WithheldOutput {
-          tool_use_id: tool_use_id.to_string(),
-          tool_name: tool_name.to_string(),
-          chars: size,
-        });
-        if mixed_write {
-          mixed_withheld = Some(mixed_write::withheld_failure(lead_handoff(agent_tool, can_delegate)));
-        } else {
-          let notice = withhold_notice(size, state.counted, agent_tool, can_delegate);
-          decision = Some(withhold_decision(tool_name, response, &notice));
-        }
-        return;
-      }
-      state.notices += 1;
-      let total = state.counted + size;
-      let notice = if withholdable {
-        small_output_notice(total, lead_handoff(agent_tool, can_delegate))
-      } else {
-        over_budget_notice(total, agent_tool, can_delegate)
-      };
-      decision = Some(notice_decision(hook_event, &notice));
-    }
-    state.counted += size;
   })?;
   if let Some(failure) = mixed_withheld {
     return Err(failure);
@@ -407,41 +352,7 @@ fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &st
   hook_io::hook_output(claude_launch::POST_TOOL_USE_HOOK_EVENT, [("updatedToolOutput", Value::Object(map))])
 }
 
-/// The over-budget notice decision for a failure or a non-withholdable tool's output.
-fn notice_decision(hook_event: &str, notice: &str) -> Value {
-  hook_io::hook_output(hook_event, [(ADDITIONAL_CONTEXT_FIELD, json!(notice))])
-}
-
-/// The notice that replaces a withheld output. It names the size a rerun must stay within, which is the larger of the
-/// budget left and the small-output room. When both are zero it names no rerun: nothing counted passes.
-fn withhold_notice(size: usize, counted: usize, agent_tool: bool, can_delegate: bool) -> String {
-  let WithheldSize { reason, part, cap } = small_output::withheld_size(size, counted, BUDGET_CHARS);
-  let handoff = match (agent_tool, can_delegate) {
-    (true, true) => {
-      "To read all of it, hand the read to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`."
-    }
-    (true, false) => "To read all of it, hand the read to a subagent (the `Agent` tool).",
-    (false, true) => "To read all of it, hand the read to a repo-less worker with `--task-type script-run`.",
-    (false, false) if cap == 0 => {
-      "The runtime refuses a worker handoff on this line, so decide from the material already in this turn and the \
-      uncounted reads below."
-    }
-    (false, false) => "The runtime refuses a worker handoff on this line, so read large material in capped parts.",
-  };
-  format!(
-    "Output withheld: {reason} The call already ran; only its output is withheld. {part} {handoff}\n\
-    The budget does not count these reads of decision material:\n\
-    - a child's conclusion, through `charliebot session conclusion --session <child id>`;\n\
-    - the user's words, through `charliebot session dialog --from user`;\n\
-    - your session memo, `memo.md` in the session directory;\n\
-    - a plan or understanding page through its file under artifacts/, and a rule or skill file read whole.\n\
-    The budget does not count the output of a CharlieBot write command that is the only command of its call, such as \
-    `charliebot web reply --file <file>`."
-  )
-}
-
-/// The handoff sentence of a notice that rides a passed output, with its leading space. Empty when the line can hand a
-/// read to nobody.
+/// The handoff sentence of a MixedWrite failure, with its leading space. Empty when the line can hand a read to nobody.
 fn lead_handoff(agent_tool: bool, can_delegate: bool) -> &'static str {
   match (agent_tool, can_delegate) {
     (true, true) => {
@@ -455,14 +366,6 @@ fn lead_handoff(agent_tool: bool, can_delegate: bool) -> &'static str {
     }
     (false, false) => "",
   }
-}
-
-fn over_budget_notice(total: usize, agent_tool: bool, can_delegate: bool) -> String {
-  let handoff = lead_handoff(agent_tool, can_delegate);
-  format!(
-    "This turn's material totals {total} characters, over the 16,000-character small-material budget of Direct \
-    Work (prompts/master.md). Each later model call re-reads this material. Cap each further read by its form.{handoff}"
-  )
 }
 
 /// The session directory of a run directory: `sessions/<sid>/data/runs/<run>`.
@@ -517,7 +420,7 @@ fn is_session_rule_file(path: &str, cwd: Option<&str>, session_rules: &[String])
 }
 
 /// The class of a Read: the path's own class, or a session rule file read whole. A read with `offset`
-/// or `limit` is partial, so a partial read of a session rule file counts.
+/// or `limit` is partial, so a partial read of a session rule file is not exempt.
 fn read_class(
   path: &str,
   tool_input: &Map<String, Value>,
@@ -550,7 +453,7 @@ fn is_whole_cat_of_rule_file(command: &str, cwd: Option<&str>, session_rules: &[
   }
 }
 
-/// The Direct Work item a tool call reads, or `None` when its output counts toward the budget.
+/// The Direct Work item a tool call reads, or `None` when its output is not exempt and the per-output limit applies.
 fn exempt_class(
   tool_name: &str,
   tool_input: &Map<String, Value>,
@@ -628,7 +531,7 @@ fn bash_class(command: &str, cwd: Option<&str>) -> Option<&'static str> {
     CharlieCalls::Coordination => return Some("status_decision"),
     CharlieCalls::Other => {}
   }
-  // A run log is never a decision read: a command that names one counts, whatever else it names.
+  // A run log is never a decision read: a command that names one is not exempt, whatever else it names.
   if names_run_log(command) {
     return None;
   }
@@ -723,8 +626,6 @@ fn names_unresolved_decision_path(text: &str) -> bool {
   text.split_whitespace().any(|token| token.contains(['*', '?', '[', '$']) && decision_name_pattern().is_match(token))
 }
 
-/// Whether the command has shell syntax beyond one command: a pipeline (`|`), command list (`;`, `&&`, `||`),
-/// background operator (`&`), newline, redirection in (`<`), or subshell or substitution (`(`, `)`, a backtick).
 /// Whether the command names a run log, `events.jsonl` or `agent.raw.ndjson`. Quotes and backslashes go
 /// first, as the shell would remove them, so `ev""ents.jsonl` names one too.
 fn names_run_log(command: &str) -> bool {
@@ -868,16 +769,11 @@ fn resolved_class(paths: &[String], cwd: Option<&str>) -> Option<&'static str> {
   None
 }
 
-/// The text of one successful tool result that the hook adds to the counted total. Bash reads its
-/// `stdout` and `stderr`; a persisted output counts the `<persisted-output>` wrapper and the
-/// first-2KB preview the model reads instead of the whole `stdout`. A Read counts its
-/// `file.content` for a text result and nothing for an image or PDF. The writing tools echo
-/// content the model never reads. Every other tool counts all string values of its response,
-/// except base64 data. A failure counts its error text in the caller.
+/// The characters a successful Bash or Read result puts in front of the model, which the per-output limit measures. Bash
+/// reads its `stdout` and `stderr`; a persisted output measures the `<persisted-output>` wrapper and the first-2KB preview
+/// the model reads instead of the whole `stdout`. A Read measures its `file.content` for a text result and nothing for
+/// an image or PDF; any other Read result measures all its string values, except base64 data.
 fn result_chars(tool_name: &str, response: &Map<String, Value>) -> usize {
-  if WRITING_TOOLS.contains(&tool_name) {
-    return 0;
-  }
   if tool_name == SHELL_TOOL {
     let stderr = response.get("stderr").and_then(Value::as_str).unwrap_or("");
     let stderr = stderr.chars().count();
@@ -891,16 +787,13 @@ fn result_chars(tool_name: &str, response: &Map<String, Value>) -> usize {
       None => stdout.chars().count() + stderr,
     };
   }
-  if tool_name == READ_TOOL {
-    return match response.get("type").and_then(Value::as_str).unwrap_or("") {
-      "text" => {
-        response.get("file").and_then(|file| file.get("content")).and_then(Value::as_str).unwrap_or("").chars().count()
-      }
-      "image" | "pdf" => 0,
-      _ => map_leaves(response, None),
-    };
+  match response.get("type").and_then(Value::as_str).unwrap_or("") {
+    "text" => {
+      response.get("file").and_then(|file| file.get("content")).and_then(Value::as_str).unwrap_or("").chars().count()
+    }
+    "image" | "pdf" => 0,
+    _ => map_leaves(response, None),
   }
-  map_leaves(response, None)
 }
 
 /// The characters of the `<persisted-output>` wrapper Claude Code renders around the preview: the
@@ -1055,17 +948,6 @@ mod tests {
     fn session_dir(&self) -> &Path {
       session_dir_of(&self.run_dir)
     }
-
-    pub(super) fn seed_counted(&self, counted: usize) {
-      // Keep the rest of the state: the persisted records outlive a seeded total.
-      let mut state = match std::fs::read(self.run_dir.join(STATE_FILE_NAME)) {
-        Ok(bytes) => serde_json::from_slice::<BudgetState>(&bytes).unwrap(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BudgetState::default(),
-        Err(error) => panic!("{error}"),
-      };
-      state.counted = counted;
-      std::fs::write(self.run_dir.join(STATE_FILE_NAME), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-    }
   }
 
   pub(super) fn run_event(home: &RunHome, event: &Value) -> (Result<(), CliExit>, Vec<u8>) {
@@ -1135,51 +1017,108 @@ mod tests {
     serde_json::from_slice(output).unwrap()
   }
 
-  /// The withheld notice of an output of `size` characters at a counted total, on a line with no handoff.
-  fn withhold_text(size: usize, counted: usize) -> String {
-    withhold_notice(size, counted, false, false)
+  /// The withheld notice of an output of `size` characters, on a line with no handoff.
+  fn withhold_text(size: usize) -> String {
+    withhold_notice(size, false, false)
   }
 
   #[test]
-  fn an_over_budget_bash_output_is_replaced_by_the_withhold_notice_and_counts_nothing() {
+  fn a_bash_output_at_the_limit_passes_whole_and_prints_nothing() {
     let home = RunHome::new();
-    home.seed_counted(10_000);
-    let stdout = "x".repeat(6_001);
+    let (result, output) = run_event(&home, &bash_event("at-limit", "x".repeat(OUTPUT_LIMIT_CHARS)));
+    result.unwrap();
+    assert!(output.is_empty());
+    // The limit is per output: a second output of the same size, after the first, passes too.
+    let (result, output) = run_event(&home, &bash_event("at-limit-again", "x".repeat(OUTPUT_LIMIT_CHARS)));
+    result.unwrap();
+    assert!(output.is_empty());
+    assert!(home.state().withheld.is_empty());
+  }
+
+  #[test]
+  fn a_bash_output_one_character_over_the_limit_is_withheld_with_the_notice() {
+    let home = RunHome::new();
+    let stdout = "x".repeat(OUTPUT_LIMIT_CHARS + 1);
     let (result, output) = run_event(&home, &bash_event("big", &stdout));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert_eq!(replaced["stdout"].as_str().unwrap(), withhold_text(6_001, 10_000));
-    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 6001 characters exceed the 6000"));
+    assert_eq!(replaced["stdout"].as_str().unwrap(), withhold_text(OUTPUT_LIMIT_CHARS + 1));
+    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 12001 characters"));
     assert_eq!(replaced["stderr"].as_str().unwrap(), "");
     assert_eq!(replaced["interrupted"], json!(false));
     assert_eq!(decision["hookSpecificOutput"]["hookEventName"], json!("PostToolUse"));
     let state = home.state();
-    assert_eq!(state.counted, 10_000);
     assert_eq!(state.withheld.len(), 1);
     assert_eq!(state.withheld[0].tool_use_id, "toolu_01");
-    assert_eq!(state.withheld[0].chars, 6_001);
-    assert_eq!(state.notices, 0);
+    assert_eq!(state.withheld[0].chars, OUTPUT_LIMIT_CHARS + 1);
   }
 
   #[test]
-  fn a_fitting_bash_output_counts_and_prints_nothing() {
+  fn a_first_output_of_20000_characters_is_withheld() {
     let home = RunHome::new();
-    home.seed_counted(10_000);
-    let stdout = "x".repeat(6_000);
-    let (result, output) = run_event(&home, &bash_event("fitting", &stdout));
+    let (result, output) = run_event(&home, &bash_event("first", "x".repeat(20_000)));
+    result.unwrap();
+    assert!(
+      decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+        .as_str()
+        .unwrap()
+        .starts_with("Output withheld: 20000 characters")
+    );
+  }
+
+  #[test]
+  fn a_read_at_the_limit_passes_and_one_character_over_is_withheld() {
+    let home = RunHome::new();
+    let (result, output) = run_event(&home, &read_event("/repo/notes/at.md", &"y".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 16_000);
+    let (result, output) = run_event(&home, &read_event("/repo/notes/over.md", &"y".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    result.unwrap();
+    assert!(
+      decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("Output withheld: 12001 characters")
+    );
+  }
+
+  /// The limit counts characters: 12,000 Chinese characters are 36,000 bytes and still pass whole.
+  #[test]
+  fn the_limit_counts_characters_not_bytes() {
+    let home = RunHome::new();
+    let (result, output) = run_event(&home, &bash_event("zh-at", "中".repeat(OUTPUT_LIMIT_CHARS)));
+    result.unwrap();
+    assert!(output.is_empty());
+    let (result, output) = run_event(&home, &bash_event("zh-over", "中".repeat(OUTPUT_LIMIT_CHARS + 1)));
+    result.unwrap();
+    assert!(
+      decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+        .as_str()
+        .unwrap()
+        .starts_with("Output withheld: 12001 characters")
+    );
+  }
+
+  /// A state file the previous build wrote, with its spent total and notice count, is read without error, and a small
+  /// output passes under it.
+  #[test]
+  fn a_state_file_from_the_previous_build_is_read_and_a_small_output_passes() {
+    let home = RunHome::new();
+    let previous = json!({"counted": 20_000, "notices": 2, "withheld": [], "persisted": []});
+    std::fs::write(home.run_dir.join(STATE_FILE_NAME), previous.to_string()).unwrap();
+    let (result, output) = run_event(&home, &bash_event("small", "s".repeat(100)));
+    result.unwrap();
+    assert!(output.is_empty());
+    assert!(home.state().withheld.is_empty());
   }
 
   #[test]
-  fn an_exempt_read_of_a_skill_file_passes_uncounted() {
+  fn an_exempt_read_of_a_skill_file_passes_at_any_size() {
     let home = RunHome::new();
     let (result, output) = run_event(&home, &read_event("/repo/skills/charliebot/SKILL.md", &"y".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 0);
     assert!(home.state().withheld.is_empty());
   }
 
@@ -1201,17 +1140,15 @@ mod tests {
   }
 
   #[test]
-  fn a_session_rule_file_read_whole_passes_uncounted() {
+  fn a_session_rule_file_read_whole_passes_at_any_size() {
     let home = RunHome::new();
     let (line_rules, common_rules) = session_with_rules(&home, "The rules are `LINE_RULES` and `COMMON_RULES`.");
-    home.seed_counted(14_000);
-    let (result, output) = run_event(&home, &read_event(&line_rules, &"x".repeat(3_000)));
+    let (result, output) = run_event(&home, &read_event(&line_rules, &"x".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
-    let (result, output) = run_event(&home, &read_event(&common_rules, &"y".repeat(4_000)));
+    let (result, output) = run_event(&home, &read_event(&common_rules, &"y".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 14_000);
     assert!(home.state().withheld.is_empty());
   }
 
@@ -1239,92 +1176,99 @@ mod tests {
     assert_eq!(rules.len(), 4);
     assert!(!rules.contains(&memo.to_string_lossy().into_owned()));
     for path in [&b, &c, &d] {
-      let (result, output) = run_event(&home, &read_event(&path.to_string_lossy(), &"x".repeat(1_000)));
+      let (result, output) = run_event(&home, &read_event(&path.to_string_lossy(), &"x".repeat(20_000)));
       result.unwrap();
       assert!(output.is_empty());
-      assert_eq!(home.state().counted, 0);
     }
-    let (result, _) = run_event(&home, &read_event(&e.to_string_lossy(), &"x".repeat(1_000)));
+    // An unlisted file is ordinary material: over the limit, it is withheld.
+    let (result, output) = run_event(&home, &read_event(&e.to_string_lossy(), &"x".repeat(20_000)));
     result.unwrap();
-    assert_eq!(home.state().counted, 1_000);
-    let mut partial = read_event(&a.to_string_lossy(), &"x".repeat(500));
-    partial["tool_input"]["limit"] = json!(40);
-    let (result, _) = run_event(&home, &partial);
-    result.unwrap();
-    assert_eq!(home.state().counted, 1_500);
-  }
-
-  #[test]
-  fn a_partial_read_of_a_session_rule_file_counts() {
-    let home = RunHome::new();
-    let (line_rules, _) = session_with_rules(&home, "The rules are `LINE_RULES`.");
-    let mut partial = read_event(&line_rules, &"x".repeat(1_000));
+    assert!(output.starts_with(b"{"), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(home.state().withheld.len(), 1);
+    // A partial read of a listed rule file is not exempt, so it is withheld over the limit too.
+    let mut partial = read_event(&a.to_string_lossy(), &"x".repeat(20_000));
     partial["tool_input"]["limit"] = json!(40);
     let (result, output) = run_event(&home, &partial);
     result.unwrap();
-    assert!(output.is_empty());
-    assert_eq!(home.state().counted, 1_000);
+    assert!(output.starts_with(b"{"), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(home.state().withheld.len(), 2);
   }
 
   #[test]
-  fn partial_reads_of_path_matched_rule_and_skill_files_count() {
-    let home = RunHome::new();
-    let mut partial = read_event("/repo/prompts/master.md", &"x".repeat(200));
-    partial["tool_input"]["offset"] = json!(10);
-    let (result, _) = run_event(&home, &partial);
-    result.unwrap();
-    assert_eq!(home.state().counted, 200);
-
-    let mut partial = read_event("/repo/skills/charliebot/SKILL.md", &"y".repeat(300));
-    partial["tool_input"]["limit"] = json!(40);
-    let (result, _) = run_event(&home, &partial);
-    result.unwrap();
-    assert_eq!(home.state().counted, 500);
-
-    let (result, _) = run_event(&home, &bash_event("sed -n '1,5p' /repo/CLAUDE.md", "z".repeat(400)));
-    result.unwrap();
-    assert_eq!(home.state().counted, 900);
-  }
-
-  #[test]
-  fn a_whole_cat_of_a_session_rule_file_passes_and_a_piped_one_counts() {
+  fn a_partial_read_of_a_session_rule_file_is_withheld_over_the_limit() {
     let home = RunHome::new();
     let (line_rules, _) = session_with_rules(&home, "The rules are `LINE_RULES`.");
-    let (result, _) = run_event(&home, &bash_event(format!("cat {line_rules}"), "x".repeat(3_000)));
+    let mut partial = read_event(&line_rules, &"x".repeat(OUTPUT_LIMIT_CHARS + 1));
+    partial["tool_input"]["limit"] = json!(40);
+    let (result, output) = run_event(&home, &partial);
     result.unwrap();
-    assert_eq!(home.state().counted, 0);
-    let (result, _) = run_event(&home, &bash_event(format!("cat {line_rules} | head -5"), "x".repeat(300)));
-    result.unwrap();
-    assert_eq!(home.state().counted, 300);
+    assert!(
+      decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("Output withheld")
+    );
   }
 
   #[test]
-  fn a_markdown_file_the_session_rules_do_not_name_counts() {
+  fn partial_reads_of_path_matched_rule_and_skill_files_are_withheld_over_the_limit() {
+    let home = RunHome::new();
+    let mut partial = read_event("/repo/prompts/master.md", &"x".repeat(20_000));
+    partial["tool_input"]["offset"] = json!(10);
+    let (result, output) = run_event(&home, &partial);
+    result.unwrap();
+    assert!(!output.is_empty());
+
+    let mut partial = read_event("/repo/skills/charliebot/SKILL.md", &"y".repeat(20_000));
+    partial["tool_input"]["limit"] = json!(40);
+    let (result, output) = run_event(&home, &partial);
+    result.unwrap();
+    assert!(!output.is_empty());
+
+    let (result, output) = run_event(&home, &bash_event("sed -n '1,5p' /repo/CLAUDE.md", "z".repeat(20_000)));
+    result.unwrap();
+    assert!(!output.is_empty());
+    assert_eq!(home.state().withheld.len(), 3);
+  }
+
+  #[test]
+  fn a_whole_cat_of_a_session_rule_file_passes_and_a_piped_one_is_withheld_over_the_limit() {
+    let home = RunHome::new();
+    let (line_rules, _) = session_with_rules(&home, "The rules are `LINE_RULES`.");
+    let (result, output) = run_event(&home, &bash_event(format!("cat {line_rules}"), "x".repeat(20_000)));
+    result.unwrap();
+    assert!(output.is_empty());
+    let (result, output) = run_event(&home, &bash_event(format!("cat {line_rules} | head -5"), "x".repeat(20_000)));
+    result.unwrap();
+    assert!(!output.is_empty());
+  }
+
+  #[test]
+  fn a_markdown_file_the_session_rules_do_not_name_is_withheld_over_the_limit() {
     let home = RunHome::new();
     session_with_rules(&home, "The rules are `skills/x/y.md` and nothing else.");
     let stray = home.session_dir().join("ledger.md");
-    std::fs::write(&stray, "z".repeat(2_000)).unwrap();
-    let (result, _) = run_event(&home, &read_event(&stray.to_string_lossy(), &"z".repeat(2_000)));
+    std::fs::write(&stray, "z".repeat(20_000)).unwrap();
+    let (result, output) = run_event(&home, &read_event(&stray.to_string_lossy(), &"z".repeat(20_000)));
     result.unwrap();
-    assert_eq!(home.state().counted, 2_000);
+    assert!(!output.is_empty());
   }
 
   #[test]
-  fn an_over_budget_read_is_replaced_in_file_content() {
+  fn an_over_limit_read_is_replaced_in_file_content() {
     let home = RunHome::new();
     let path = "/repo/notes/material.md";
     let (result, output) = run_event(&home, &read_event(path, &"y".repeat(20_000)));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert_eq!(replaced["file"]["content"].as_str().unwrap(), withhold_text(20_000, 0));
+    assert_eq!(replaced["file"]["content"].as_str().unwrap(), withhold_text(20_000));
     assert_eq!(replaced["file"]["filePath"].as_str().unwrap(), path);
-    assert_eq!(home.state().counted, 0);
     assert_eq!(home.state().withheld[0].tool_name, "Read");
   }
 
   #[test]
-  fn an_over_budget_failure_counts_and_appends_the_over_budget_notice() {
+  fn a_failure_passes_whole_at_any_size_with_no_notice() {
     let home = RunHome::new();
     let error = "e".repeat(20_000);
     let event = json!({
@@ -1336,17 +1280,12 @@ mod tests {
     });
     let (result, output) = run_event(&home, &event);
     result.unwrap();
-    let decision = decision_of(&output);
-    assert_eq!(decision["hookSpecificOutput"]["hookEventName"], json!("PostToolUseFailure"));
-    let notice = decision["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-    assert!(notice.starts_with("This turn's material totals 20000 characters, over the 16,000-character"));
-    let state = home.state();
-    assert_eq!(state.counted, 20_000);
-    assert_eq!(state.notices, 1);
+    assert!(output.is_empty());
+    assert!(home.state().withheld.is_empty());
   }
 
   #[test]
-  fn an_over_budget_non_withholdable_tool_output_counts_and_appends_the_notice() {
+  fn a_non_withholdable_tool_output_passes_whole_at_any_size_with_no_notice() {
     let home = RunHome::new();
     let event = json!({
       "hook_event_name": "PostToolUse",
@@ -1357,25 +1296,18 @@ mod tests {
     });
     let (result, output) = run_event(&home, &event);
     result.unwrap();
-    let decision = decision_of(&output);
-    assert!(
-      decision["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap()
-        .starts_with("This turn's material totals 20000 characters")
-    );
-    assert!(decision["hookSpecificOutput"].get("updatedToolOutput").is_none());
-    assert_eq!(home.state().counted, 20_000);
+    assert!(output.is_empty());
+    assert!(home.state().withheld.is_empty());
   }
 
   #[test]
-  fn eight_concurrent_small_outputs_all_count() {
+  fn eight_concurrent_over_limit_outputs_are_all_withheld_and_recorded() {
     let home = RunHome::new();
     let barrier = std::sync::Arc::new(Barrier::new(8));
     let mut handles = Vec::new();
     for index in 0..8 {
       let run_dir = home.run_dir.clone();
-      let stdout = "z".repeat(1_000);
+      let stdout = "z".repeat(OUTPUT_LIMIT_CHARS + 1);
       let barrier = std::sync::Arc::clone(&barrier);
       handles.push(std::thread::spawn(move || {
         let _ = barrier.wait();
@@ -1387,41 +1319,26 @@ mod tests {
           "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false}
         });
         let mut output = Vec::new();
-        run(&mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()), &run_dir, false, false, &mut output).unwrap();
+        run(&mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()), &run_dir, false, false, &mut output)
+          .unwrap();
         output
       }));
     }
     for handle in handles {
-      assert!(handle.join().unwrap().is_empty());
+      assert!(!handle.join().unwrap().is_empty());
     }
-    assert_eq!(home.state().counted, 8_000);
+    assert_eq!(home.state().withheld.len(), 8);
   }
 
+  /// A SessionStart from a turn started before the compaction reset was dropped is accepted and passes nothing.
   #[test]
-  fn a_compact_session_start_resets_the_counted_total() {
+  fn a_session_start_event_is_accepted_and_passes_nothing() {
     let home = RunHome::new();
-    home.seed_counted(15_000);
     let event = json!({"hook_event_name": "SessionStart", "source": "compact", "session_id": "synthetic"});
     let (result, output) = run_event(&home, &event);
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 0);
-    // The budget then starts over: a 14,000-character read fits again.
-    let (result, output) = run_event(&home, &read_event("/repo/notes/more.md", &"y".repeat(14_000)));
-    result.unwrap();
-    assert!(output.is_empty());
-    assert_eq!(home.state().counted, 14_000);
-  }
-
-  #[test]
-  fn a_session_start_without_compact_changes_nothing() {
-    let home = RunHome::new();
-    home.seed_counted(15_000);
-    let event = json!({"hook_event_name": "SessionStart", "source": "resume", "session_id": "synthetic"});
-    let (result, output) = run_event(&home, &event);
-    result.unwrap();
-    assert!(output.is_empty());
-    assert_eq!(home.state().counted, 15_000);
+    assert!(!home.run_dir.join(STATE_FILE_NAME).exists(), "the event writes no state");
   }
 
   #[test]
@@ -1436,7 +1353,6 @@ mod tests {
       (json!({"no_event": true}), home.run_dir.clone(), "hook_event_name"),
       (json!({"hook_event_name": "PostToolUse"}), home.run_dir.clone(), "tool_name"),
       (no_run_id, home.run_dir.clone(), "tool_use_id"),
-      (json!({"hook_event_name": "SessionStart"}), home.run_dir.clone(), "source"),
       (bash_event("ls", "out"), run_dir, "run directory"),
     ];
     for (event, run_dir, needle) in cases {
@@ -1464,17 +1380,18 @@ mod tests {
   }
 
   #[test]
-  fn a_persisted_bash_output_counts_its_wrapper_and_preview_not_the_whole_stdout() {
+  fn a_persisted_bash_output_measures_its_wrapper_and_preview_not_the_whole_stdout() {
     let home = RunHome::new();
     let saved = "/claude/projects/cwd/session/tool-results/b5ddrnipe.txt";
     let stdout = "x".repeat(20_000);
-    let (result, output) = run_event(&home, &persisted_bash_event("big-report", &stdout, saved, 157_913));
-    result.unwrap();
-    assert!(output.is_empty(), "the preview fits the fresh budget");
+    let event = persisted_bash_event("big-report", &stdout, saved, 157_913);
     // The wrapper (framing, size sentence with the saved path, ellipsis line) plus the 2,000-char
     // preview, and not the 20,000-character stdout.
     let expected = persisted_wrapper_chars(saved, Some(157_913)) + 2_000;
-    assert_eq!(home.state().counted, expected);
+    assert_eq!(result_chars(SHELL_TOOL, event["tool_response"].as_object().unwrap()), expected);
+    let (result, output) = run_event(&home, &event);
+    result.unwrap();
+    assert!(output.is_empty(), "the model reads the wrapper and the preview, which fit the limit");
     assert_eq!(home.state().persisted.len(), 1);
     assert_eq!(home.state().persisted[0].path, saved);
     assert_eq!(home.state().persisted[0].exempt, None);
@@ -1503,27 +1420,23 @@ mod tests {
   }
 
   #[test]
-  fn a_read_of_a_recorded_persisted_path_is_its_own_counted_read() {
+  fn a_read_of_a_recorded_persisted_path_is_its_own_read_withheld_over_the_limit() {
     let home = RunHome::new();
     let saved = "/claude/projects/cwd/session/tool-results/bnf8vgdna.txt";
     let stdout = "x".repeat(20_000);
     let (result, output) = run_event(&home, &persisted_bash_event("big-grep", &stdout, saved, 36_791));
     result.unwrap();
     assert!(output.is_empty());
-    let counted_after_persist = home.state().counted;
-    // The large read-back arrives over budget, so it is withheld like any counted read.
-    home.seed_counted(15_500);
-    let (result, output) = run_event(&home, &read_event(saved, &"y".repeat(3_000)));
+    // The read-back of a non-exempt source is its own read: over the limit, it is withheld.
+    let (result, output) = run_event(&home, &read_event(saved, &"y".repeat(OUTPUT_LIMIT_CHARS + 1)));
     result.unwrap();
     let decision = decision_of(&output);
     assert_eq!(
       decision["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"].as_str().unwrap(),
-      withhold_text(3_000, 15_500)
+      withhold_text(OUTPUT_LIMIT_CHARS + 1)
     );
-    assert_eq!(home.state().counted, 15_500);
     // The record of the source call stays.
     assert_eq!(home.state().persisted[0].path, saved);
-    assert_eq!(counted_after_persist, persisted_wrapper_chars(saved, Some(36_791)) + 2_000);
   }
 
   #[test]
@@ -1535,26 +1448,24 @@ mod tests {
     let stdout = "x".repeat(20_000);
     let (result, output) = run_event(&home, &persisted_bash_event(&command, &stdout, saved, 50_000));
     result.unwrap();
-    assert!(output.is_empty(), "an exempt source counts nothing");
-    assert_eq!(home.state().counted, 0);
+    assert!(output.is_empty(), "an exempt source is not withheld");
     assert_eq!(home.state().persisted[0].exempt.as_deref(), Some("approval_object"));
     // The read-back of the exempt source stays readable at any size.
     let (result, output) = run_event(&home, &read_event(saved, &"y".repeat(20_000)));
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 0);
     assert!(home.state().withheld.is_empty());
   }
 
   #[test]
-  fn a_non_persisted_bash_output_counts_stdout_and_stderr() {
+  fn a_non_persisted_bash_output_is_measured_as_stdout_plus_stderr() {
     let home = RunHome::new();
-    let mut event = bash_event("echo hi", "s".repeat(100));
+    let mut event = bash_event("echo hi", "s".repeat(OUTPUT_LIMIT_CHARS - 10));
     event["tool_response"]["stderr"] = json!("w".repeat(50));
     let (result, output) = run_event(&home, &event);
     result.unwrap();
-    assert!(output.is_empty());
-    assert_eq!(home.state().counted, 150);
+    assert!(!output.is_empty(), "stdout and stderr together are over the limit");
+    assert_eq!(home.state().withheld[0].chars, OUTPUT_LIMIT_CHARS + 40);
   }
 
   #[test]
@@ -1573,7 +1484,7 @@ mod tests {
       ("Bash", json!({"command": "charliebot session dialog s"}), None),
       ("Bash", json!({"command": "charliebot taste query --domain app"}), Some("status_decision")),
       ("Bash", json!({"command": "cat /repo/CLAUDE.md"}), Some("rule_skill")),
-      // A reader's selection of a rule file counts: its output is a selection, not the material.
+      // A reader's selection of a rule file is not exempt: its output is a selection, not the material.
       ("Bash", json!({"command": "grep -n budget /repo/CLAUDE.md"}), None),
       ("Bash", json!({"command": "git log -- prompts/"}), None),
       ("Bash", json!({"command": format!("cat {plan}")}), Some("approval_object")),
@@ -1586,9 +1497,10 @@ mod tests {
     }
   }
 
-  /// The session memo is decision material: its read counts nothing, while a `session dialog` read still counts.
+  /// The session memo is decision material: its read passes at any size, while a `session dialog` read is ordinary
+  /// material and is withheld over the limit.
   #[test]
-  fn a_read_of_the_session_memo_counts_nothing_and_a_session_dialog_read_still_counts() {
+  fn a_read_of_the_session_memo_passes_at_any_size_and_a_session_dialog_read_is_withheld_over_the_limit() {
     let home = RunHome::new();
     let session_dir = home.run_dir.ancestors().nth(3).unwrap().to_path_buf();
     let memo = layout::memo_path(&session_dir);
@@ -1603,17 +1515,18 @@ mod tests {
       let (result, output) = run_event(&home, &event);
       result.unwrap();
       assert!(output.is_empty(), "the {case} memo read is not withheld");
-      assert_eq!(home.state().counted, 0, "the {case} memo read counts nothing");
     }
 
-    let (result, _output) =
-      run_event(&home, &bash_event_with_cwd("charliebot session dialog --turns 2", "d".repeat(1_000), &cwd));
+    let (result, output) = run_event(
+      &home,
+      &bash_event_with_cwd("charliebot session dialog --turns 2", "d".repeat(OUTPUT_LIMIT_CHARS + 1), &cwd),
+    );
     result.unwrap();
-    assert_eq!(home.state().counted, 1_000);
+    assert!(!output.is_empty(), "a session dialog read is withheld over the limit");
   }
 
   #[test]
-  fn the_write_tools_and_base64_data_count_nothing() {
+  fn the_write_tools_and_base64_data_are_never_withheld() {
     let home = RunHome::new();
     let event = json!({
       "hook_event_name": "PostToolUse",
@@ -1625,7 +1538,6 @@ mod tests {
     let (result, output) = run_event(&home, &event);
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 0);
 
     let event = json!({
       "hook_event_name": "PostToolUse",
@@ -1637,7 +1549,7 @@ mod tests {
     let (result, output) = run_event(&home, &event);
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 0);
+    assert!(home.state().withheld.is_empty());
   }
 
   #[test]
@@ -1653,73 +1565,6 @@ mod tests {
     assert_eq!(persisted_size_text(36_791), "35.9KB");
     assert_eq!(persisted_size_text(115_815), "113.1KB");
     assert_eq!(persisted_size_text(2_000), "2KB");
-  }
-
-  #[test]
-  fn notice_variants_match_section_4_1_word_for_word() {
-    let size = 20_000;
-    let counted = 15_000;
-    let total = 20_000;
-
-    // Variant 1: Neither flag
-    let v1_withhold = withhold_notice(size, counted, false, false);
-    let expected_v1_withhold = "\
-Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. An output of at most 2000 characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. The runtime refuses a worker handoff on this line, so read large material in capped parts.
-The budget does not count these reads of decision material:
-- a child's conclusion, through `charliebot session conclusion --session <child id>`;
-- the user's words, through `charliebot session dialog --from user`;
-- your session memo, `memo.md` in the session directory;
-- a plan or understanding page through its file under artifacts/, and a rule or skill file read whole.
-The budget does not count the output of a CharlieBot write command that is the only command of its call, such as `charliebot web reply --file <file>`.";
-    assert_eq!(v1_withhold, expected_v1_withhold);
-
-    let v1_over_budget = over_budget_notice(total, false, false);
-    let expected_v1_over_budget = "\
-This turn's material totals 20000 characters, over the 16,000-character small-material budget of Direct Work (prompts/master.md). Each later model call re-reads this material. Cap each further read by its form.";
-    assert_eq!(v1_over_budget, expected_v1_over_budget);
-
-    // Variant 2: Only --can-delegate
-    let v2_withhold = withhold_notice(size, counted, false, true);
-    let expected_v2_withhold = "\
-Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. An output of at most 2000 characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. To read all of it, hand the read to a repo-less worker with `--task-type script-run`.
-The budget does not count these reads of decision material:
-- a child's conclusion, through `charliebot session conclusion --session <child id>`;
-- the user's words, through `charliebot session dialog --from user`;
-- your session memo, `memo.md` in the session directory;
-- a plan or understanding page through its file under artifacts/, and a rule or skill file read whole.
-The budget does not count the output of a CharlieBot write command that is the only command of its call, such as `charliebot web reply --file <file>`.";
-    assert_eq!(v2_withhold, expected_v2_withhold);
-
-    let v2_over_budget = over_budget_notice(total, false, true);
-    let expected_v2_over_budget = "\
-This turn's material totals 20000 characters, over the 16,000-character small-material budget of Direct Work (prompts/master.md). Each later model call re-reads this material. Cap each further read by its form. When you act as a lead, hand each further read of large material to a repo-less worker with `--task-type script-run`.";
-    assert_eq!(v2_over_budget, expected_v2_over_budget);
-
-    // Variant 3: Both flags (--agent-tool and --can-delegate)
-    let v3_withhold = withhold_notice(size, counted, true, true);
-    let expected_v3_withhold = "\
-Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. An output of at most 2000 characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. To read all of it, hand the read to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`.
-The budget does not count these reads of decision material:
-- a child's conclusion, through `charliebot session conclusion --session <child id>`;
-- the user's words, through `charliebot session dialog --from user`;
-- your session memo, `memo.md` in the session directory;
-- a plan or understanding page through its file under artifacts/, and a rule or skill file read whole.
-The budget does not count the output of a CharlieBot write command that is the only command of its call, such as `charliebot web reply --file <file>`.";
-    assert_eq!(v3_withhold, expected_v3_withhold);
-
-    let v3_over_budget = over_budget_notice(total, true, true);
-    let expected_v3_over_budget = "\
-This turn's material totals 20000 characters, over the 16,000-character small-material budget of Direct Work (prompts/master.md). Each later model call re-reads this material. Cap each further read by its form. When you act as a lead, hand each further read of large material to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`.";
-    assert_eq!(v3_over_budget, expected_v3_over_budget);
-
-    // Bonus: Only --agent-tool
-    let v4_withhold = withhold_notice(size, counted, true, false);
-    assert!(v4_withhold.contains("To read all of it, hand the read to a subagent (the `Agent` tool)."));
-    let v4_over_budget = over_budget_notice(total, true, false);
-    assert!(
-      v4_over_budget
-        .contains("When you act as a lead, hand each further read of large material to a subagent (the `Agent` tool).")
-    );
   }
 
   #[test]
@@ -1743,16 +1588,16 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     // 2. `cd /x/artifacts && cat plan_y.html` (cwd in other place) is exempt
     assert_eq!(bash_class("cd /x/artifacts && cat plan_y.html", Some("/other/cwd")), Some("approval_object"));
 
-    // 3. `cat tmp/plan_v1.html` is counted (tmp is not artifacts/)
+    // 3. `cat tmp/plan_v1.html` is not exempt (tmp is not artifacts/)
     assert_eq!(bash_class("cat tmp/plan_v1.html", Some(cwd_str)), None);
 
-    // 4. `cat $d/report.md` is counted (unexpanded variable)
+    // 4. `cat $d/report.md` is not exempt (unexpanded variable)
     assert_eq!(bash_class("cat $d/report.md", Some(cwd_str)), None);
 
     // 5. `cd /s/data/runs/r && cat report.md` is exempt
     assert_eq!(bash_class("cd /s/data/runs/r && cat report.md", Some(cwd_str)), Some("child_conclusion"));
 
-    // 6. `wc -c artifacts/understanding_x.html; ls specs` (specs exists on disk) is counted
+    // 6. `wc -c artifacts/understanding_x.html; ls specs` (specs exists on disk) is not exempt
     assert_eq!(bash_class("wc -c artifacts/understanding_x.html; ls specs", Some(cwd_str)), None);
 
     // 7. `charliebot session conclusion --session s` is exempt
@@ -1764,10 +1609,10 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
       Some("child_conclusion")
     );
 
-    // 9. `charliebot session conclusion --session s; cat events.jsonl` is counted
+    // 9. `charliebot session conclusion --session s; cat events.jsonl` is not exempt
     assert_eq!(bash_class("charliebot session conclusion --session s; cat events.jsonl", Some(cwd_str)), None);
 
-    // 10. `jq select(.type=="result")` is counted (old exemption deleted)
+    // 10. `jq select(.type=="result")` is not exempt (old exemption deleted)
     assert_eq!(
       bash_class(
         r#"jq -r 'select(.type=="result") | .result' /home/sessions/s/data/runs/r/events.jsonl"#,
@@ -1780,12 +1625,12 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert_eq!(bash_class("charliebot session dialog --from user", Some(cwd_str)), Some("user_words"));
     assert_eq!(bash_class("charliebot session dialog s --from user | head -n 20", Some(cwd_str)), Some("user_words"));
 
-    // 12. `charliebot session dialog --turns 5` is counted
+    // 12. `charliebot session dialog --turns 5` is not exempt
     assert_eq!(bash_class("charliebot session dialog --turns 5", Some(cwd_str)), None);
   }
 
   #[test]
-  fn a_command_that_reads_beyond_the_named_read_counts() {
+  fn a_command_that_reads_beyond_the_named_read_is_not_exempt() {
     let temp_session = tempfile::tempdir().unwrap();
     let session_path = temp_session.path();
     let artifacts_dir = session_path.join("artifacts");
@@ -1800,7 +1645,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
       bash_class("charliebot session dialog --from user | head -c 100 </abs/events.jsonl", Some(cwd_str)),
       None
     );
-    // A run log named beside a decision read, a child report or a rule file counts whole, glob or not.
+    // A run log named beside a decision read, a child report or a rule file is not exempt, glob or not.
     assert_eq!(bash_class("cat artifacts/plan_x.html; cat /abs/data/runs/*/events.jsonl", Some(cwd_str)), None);
     assert_eq!(bash_class("cat /abs/data/runs/r/report.md; cat /abs/data/runs/r/events.jsonl", Some(cwd_str)), None);
     assert_eq!(bash_class("cat /repo/CLAUDE.md; cat /abs/data/runs/r/agent.raw.ndjson", Some(cwd_str)), None);
@@ -1845,9 +1690,9 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
   }
 
   /// An exemption that rests on a decision path holds only for a literal path. A glob or a `$` word beside the
-  /// path counts the read, for a Bash command of any class and for a Read.
+  /// path leaves the read unexempt, for a Bash command of any class and for a Read.
   #[test]
-  fn a_glob_or_dollar_word_beside_a_decision_path_counts() {
+  fn a_glob_or_dollar_word_beside_a_decision_path_is_not_exempt() {
     let temp_session = tempfile::tempdir().unwrap();
     let session_path = temp_session.path();
     std::fs::create_dir_all(session_path.join("artifacts")).unwrap();
@@ -1908,32 +1753,30 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
 
     // Full hook event execution for R10, R55, and 0ad72837
     let home = RunHome::new();
-    home.seed_counted(12_226); // 16,000 - 3,774 left
 
-    // R10 passes without being counted because it is exempt (approval_object)
+    // R10 passes because it is exempt (approval_object), at any size
     let (res, out) =
       run_event_with_flags(&home, &bash_event_with_cwd(r10_cmd, "x".repeat(4_610), cwd_str), false, true);
     res.unwrap();
     assert!(out.is_empty(), "R10 is exempt and passes unwithheld");
-    assert_eq!(home.state().counted, 12_226);
 
-    // R55: counted was 12,439 in replay, 1,487 fits within budget (12,439 + 1,487 = 13,926 <= 16,000)
-    home.seed_counted(12_439);
+    // R55: 1,487 characters are within the limit, so it passes
     let (res, out) =
       run_event_with_flags(&home, &bash_event_with_cwd(r55_cmd, "x".repeat(1_487), cwd_str), false, true);
     res.unwrap();
-    assert!(out.is_empty(), "R55 fits within budget and passes unwithheld");
-    assert_eq!(home.state().counted, 13_926);
+    assert!(out.is_empty(), "R55 is within the limit and passes unwithheld");
 
-    // 0ad72837: 3,433 characters exceed remaining budget (left: 2,208) -> withheld
-    home.seed_counted(13_792); // 16,000 - 2,208 left
-    let (res, out) =
-      run_event_with_flags(&home, &bash_event_with_cwd(cmd_0ad72837, "x".repeat(3_433), cwd_str), false, true);
+    // 0ad72837: 12,001 characters are over the limit -> withheld
+    let (res, out) = run_event_with_flags(
+      &home,
+      &bash_event_with_cwd(cmd_0ad72837, "x".repeat(OUTPUT_LIMIT_CHARS + 1), cwd_str),
+      false,
+      true,
+    );
     res.unwrap();
     let decision = decision_of(&out);
     let replaced = decision["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap();
-    assert_eq!(replaced, withhold_notice(3_433, 13_792, false, true));
-    assert_eq!(home.state().counted, 13_792);
+    assert_eq!(replaced, withhold_notice(OUTPUT_LIMIT_CHARS + 1, false, true));
 
     // Read tool with relative artifacts path
     let rel_read = read_event_with_cwd("artifacts/plan_x.html", &"x".repeat(20_000), cwd_str);
@@ -1942,38 +1785,32 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert!(out.is_empty(), "relative Read of approval object is exempt");
   }
 
-  /// A CharlieBot write that is the only command of its call passes whole with the budget spent: its output is the
-  /// agent's own outcome, so the budget neither counts it nor withholds it.
+  /// A CharlieBot write that is the only command of its call passes whole at any size: its output is the agent's own
+  /// outcome, so the per-output limit does not withhold it.
   #[test]
-  fn a_charliebot_write_passes_whole_with_the_budget_spent() {
+  fn a_charliebot_write_passes_whole_at_any_size() {
     let home = RunHome::new();
-    home.seed_counted(BUDGET_CHARS);
     for command in ["charliebot web reply --file x", "charliebot web status set --file x"] {
-      let (result, output) = run_event(&home, &bash_event(command, "r".repeat(5_000)));
+      let (result, output) = run_event(&home, &bash_event(command, "r".repeat(20_000)));
       result.unwrap();
       assert!(output.is_empty(), "{command}");
     }
-    assert_eq!(home.state().counted, BUDGET_CHARS);
     assert!(home.state().withheld.is_empty());
   }
 
-  /// A `session dialog` read counts as before: it counts while the budget has room, and a large one is withheld once
-  /// the budget is spent.
+  /// A `session dialog` read is ordinary material: it passes within the limit and is withheld over it.
   #[test]
-  fn a_session_dialog_read_stays_counted() {
+  fn a_session_dialog_read_is_withheld_only_over_the_limit() {
     let home = RunHome::new();
     let command = "charliebot session dialog --turns 2";
-    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(1_000)));
+    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(OUTPUT_LIMIT_CHARS)));
     result.unwrap();
     assert!(output.is_empty());
-    assert_eq!(home.state().counted, 1_000);
-    home.seed_counted(BUDGET_CHARS);
-    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(3_000)));
+    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(OUTPUT_LIMIT_CHARS + 1)));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 3000 characters"));
-    assert_eq!(home.state().counted, BUDGET_CHARS);
+    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 12001 characters"));
   }
 
   /// The Direct Work class of each CharlieBot call, by its parsed segments. A write verb run alone is `write_outcome`,

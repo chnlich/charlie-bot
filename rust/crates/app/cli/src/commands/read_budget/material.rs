@@ -2,7 +2,8 @@
 //! pipe operators. Each command keeps its words without the stream redirects, and records whether the call shows its
 //! output to the model. `material_commands` then drops each command that brings no material: a `cd`, a command whose
 //! output is discarded to `/dev/null` or a file, and a filter that reads only its stdin and narrows an exempt read's
-//! output. The commands that remain are the call's material, which `read_budget.rs` classifies.
+//! output. The commands that remain are the call's material, which `read_budget.rs` classifies: exempt, or subject to
+//! the per-output limit.
 //!
 //! This module reads shell text only. The caller passes the test for an exempt read, so the CharlieBot verb tables stay
 //! in `read_budget.rs`.
@@ -17,7 +18,7 @@ pub(super) struct Command {
   /// The command's words, quotes removed, without its redirect operators and their targets.
   pub(super) words: Vec<String>,
   /// Whether the tool shows the command's output to the model: its stdout, or the stderr it sends to the stdout.
-  /// A stderr that keeps its own stream is not counted here: a read's stderr is empty or a short error.
+  /// A stderr that keeps its own stream is not measured here: a read's stderr is empty or a short error.
   shown: bool,
   /// Whether every redirect of the command is one this module models. A command with an input redirect or a heredoc,
   /// or a duplicate of a stream it does not model, passes as written.

@@ -39,11 +39,11 @@ pub const DEVIN_SHELL_TOOL: &str = "exec";
 pub const DEVIN_WRITE_TOOL: &str = "write";
 /// The Devin tool that replaces a string in a file. Its `tool_input` names the file through `TOOL_INPUT_FILE_PATH`.
 pub const DEVIN_EDIT_TOOL: &str = "edit";
-/// The Claude Code tool that reads a file. The read-budget hook counts its `file.content` and a read-only one-shot
+/// The Claude Code tool that reads a file. The read-budget hook measures its `file.content` and a read-only one-shot
 /// disallows it.
 pub const READ_TOOL: &str = "Read";
 /// The Claude Code tool that writes a whole file. Its output echoes the written content, which the model never
-/// reads, so the read-budget hook counts nothing for it.
+/// reads, so the read-budget hook never withholds it.
 pub const WRITE_TOOL: &str = "Write";
 /// The Claude Code tool that replaces a string in a file. Its input names the file through `TOOL_INPUT_FILE_PATH`.
 pub const EDIT_TOOL: &str = "Edit";

@@ -30,7 +30,7 @@ Read messages, search conversations, and look up users in the configured Slack w
 - Auth: `auth.test`.
 - Users: `users.list?limit=200`. Match a name against `real_name`, `name`, and `profile.display_name` (case-insensitive).
 - Channels: `conversations.list?types=public_channel,private_channel&limit=200`.
-- Direct messages: `conversations.list?types=im&limit=200`. Each DM channel's `user` field holds the peer's user id.
+- Direct messages: `conversations.list?types=im&limit=200` with `slack.user_token` lists the operator's DM channels; each channel's `user` field holds the peer's user id from the operator's view.
 - Read: `conversations.history?channel=CHANNEL_ID&limit=50`, and `conversations.replies?channel=CHANNEL_ID&ts=THREAD_TS` for a thread. Use `oldest` and `latest` (Unix timestamps) for a date range and `cursor` to paginate. A `conversations.replies` response gives each message a `role` (`operator`, `colleague` or `other`), taken from the sender's listing in the server's Slack config.
 - Search: `search.messages?query=QUERY`. Modifiers include `from:username`, `in:#channel`, `before:2026-01-01`, `after:2026-01-01`, and `has:link`. A page holds at most 100 messages: `count` defaults to 20 and takes up to 100. To read a whole window, send the same `query` with `count=100`, and raise `page` from 1 until it reaches `pagination.page_count`.
   Source: https://docs.slack.dev/reference/methods/search.messages.
@@ -38,8 +38,9 @@ Read messages, search conversations, and look up users in the configured Slack w
 
 ## Important Workarounds
 
-- DM listing: use `conversations.list?types=im`, and find the channel by user id (`conversations.open` needs `im:write`).
-- A DM to another person opens a group DM with that person and the operator: bot-token `conversations.open` with both user ids. The Slack app needs the scope `mpim:write`.
+- Find a DM channel in the user-token DM list by its `user` field, the peer's user id. The operator-bot DM is the channel whose `user` is the bot's user id; resolve that id from bot-token `auth.test` (`user_id`) rather than hard-coding it. The channel whose `user` is the operator's own id is the operator's self-DM, where the bot cannot post.
+- A one-person bot DM opens or resumes through bot-token `conversations.open` with the recipient's user id in `users` (`im:write`); the bot posts to the returned channel, not one derived from the operator's self-DM.
+- A DM to another person that the operator must follow opens a group DM with that person and the operator: bot-token `conversations.open` with both user ids. The Slack app needs the scope `mpim:write`. This group shape differs from the one-person bot DM.
 - Resolve a private channel by its ID, because channel listings can omit it while its history stays readable.
 - The bot-token listing shows which private channels allow posting; a channel member runs `/invite @<bot>` to let the bot post in one. Public channels accept posts without bot membership.
 - A mention notifies only the conversation's members.

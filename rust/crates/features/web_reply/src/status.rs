@@ -11,6 +11,7 @@ use std::fs;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use charliebot_compat::extract::{EXTRA_FORBIDDEN, FIELD_REQUIRED};
 use charliebot_compat::file_urls;
 use charliebot_compat::file_urls::ScanContext;
 use charliebot_core::config::sessions_dir_in;
@@ -83,8 +84,6 @@ const MUST_NOT_BE_BLANK: &str = "Value error, must not be blank";
 const NOT_A_STRING: &str = "Input should be a valid string";
 const NOT_A_LIST: &str = "Input should be a valid list";
 const NOT_A_WAITING_ITEM: &str = "Input should be a valid dictionary or instance of WaitingItem";
-const FIELD_REQUIRED: &str = "Field required";
-const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
 const NOW_BUDGET_CHARS: usize = 200;
 /// The item fields that only the server writes; a set file carries neither.
 const SERVER_WRITTEN_ITEM_FIELDS: [&str; 2] = ["since", "since_exact"];

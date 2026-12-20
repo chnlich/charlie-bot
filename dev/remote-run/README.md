@@ -1,9 +1,16 @@
 # Remote runner
 
-The runner compiles and tests a local tree on a build host. It syncs the tree, runs the command there, and copies the
-results back to the original directory. Before a command that needs room starts, the first listed build host removes its
+The runner compiles and tests a local tree on a build host, and runs there the verifications that start, stop,
+restart or kill a server process: `AGENTS.md` "Live Verification" routes that class here so a server never
+starts or dies on the caller host. It syncs the tree, runs the command there, and copies the results back to
+the original directory. Before a command that needs room starts, the first listed build host removes its
 least recently used build directories until `remote_run.min_free_gib` is free; a host that stays short hands the run to the
 next listed host (see "Build hosts").
+
+Two dev entries still start a server on the caller host; `AGENTS.md` "Live Verification" covers them, and
+moving them to this route is a separate task. `dev/release-lab/run.sh` serves its stand-in server from a tmux
+pane there. `dev/readme-screenshots/capture.sh` starts its trial server wherever it is invoked; its documented
+invocation is through this runner, and nothing enforces it.
 
 ## Invoke
 
@@ -343,7 +350,8 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
 
 `remote-exec.pl` makes itself a child subreaper on the build host, so daemons the command starts,
 tmux servers included, are adopted instead of reparented away. It stops every descendant when the
-command exits or receives a signal, and treats a closed SSH output channel as a caller disconnect.
+command exits or receives a signal, so a server a verification starts ends with its run, and treats a
+closed SSH output channel as a caller disconnect.
 Stopping sends SIGTERM, then SIGKILL two seconds later; any process still alive after eight seconds
 is named in the error output. Its pre-sync check and sweep both keep a tree whose activity lock or any process cwd,
 executable, open fd or command line uses it. Neither stops a process. Its TMPDIR directories under `/dev/shm`

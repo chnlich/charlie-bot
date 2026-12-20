@@ -26,7 +26,8 @@ The screen space then goes to content and controls.
   run them through `dev/remote-run/`, which picks the host for the run by its tree and free space (see its README,
   "Build hosts"), using `run.sh` for any command and `cargo-slot.sh` for Cargo. When no charliebot CLI is on `PATH`
   (a build host) or the config reports the key unset, run them directly from the worktree with the toolchain on
-  `PATH`, Cargo as plain `cargo`.
+  `PATH`, Cargo as plain `cargo`. The fallback covers compiles and tests only; "Live Verification" routes a
+  verification that starts, stops, restarts or kills a server process.
 - The Rust suite is `cargo test --workspace --locked` from `rust/`. It skips the `#[ignore = "integration"]` tests;
   `dev/check-pre-land.sh` runs the static checks that CI runs before any build (`dev/check-static.sh --list`), then
   `cargo fmt --check` and the structure tests with the ignored tests included. Both cargo groups take the route above,
@@ -53,8 +54,14 @@ The screen space then goes to content and controls.
 
 ### Live Verification
 
-- Verify changes on a synthetic `CHARLIEBOT_HOME`.
-- Use a trial home with `charliebot-server` to test real delayed triggers.
+- Verify changes on a synthetic `CHARLIEBOT_HOME`. A verification that starts, stops, restarts or kills a
+  server process (a trial server on that home included) runs on a build host through `dev/remote-run/`.
+  On a host with the charliebot CLI, the caller host keeps read-only verification (reading state, logs and
+  API replies), and an unset `remote_run.hosts` refuses the run; the "Test and Verification" fallback for
+  compiles and tests does not reach this class. On a host without the CLI (a build host, the execution
+  endpoint itself) the command runs directly. The improve kit's serve trials are the kit's mechanism on
+  the round host (`dev/improve/landing.md`), not this verification.
+- Use a trial home with `charliebot-server` to test real delayed triggers, through `dev/remote-run/`.
 - Copy a session directory with its CLI continuity files when staging it in another home.
 - Child agents inherit the server's environment through `agent_environment` (`rust/crates/runtime/agents/src/agent_environment.rs`).
 - `child_env` in `rust/crates/runtime/tasks/src/execution.rs` sets `CHARLIEBOT_HOME` in each run to the server's resolved profile home.

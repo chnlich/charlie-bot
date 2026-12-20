@@ -44,7 +44,7 @@ signal, no edit.
 
 For large "elephant" improvements, split planning from execution:
 
-- **Planner**: Optional pre-loop delegation orchestrated by the master. Use a separate `script-run` task to profile the repo, identify prioritized levers by impact/headroom, and write acceptance criteria for each lever. The deliverable is `plan.md`, passed to the loop with `--plan-file`. The planner may use a different backend/model through `delegate --backend <id>`.
+- **Planner**: Optional pre-loop planning orchestrated by the master. A separate `script-run` task may profile the repo and return its reading in small material. The levers in `plan.md` and their acceptance criteria are the master's own, never a worker's: the master writes `plan.md`, passed to the loop with `--plan-file`. The profiling task may use a different backend/model through `delegate --backend <id>`.
 - **Executor**: Improve loop iterations read `goal.md`, optional `plan.md`, and previous iteration summaries. Each worker decides how to implement the current highest-priority incomplete lever, not what to tackle. Ordering comes from `plan.md`.
 - **Elephants first**: Order levers by impact/headroom, not ease. Multi-iteration levers are expected and normal.
 - **Plan is optional**: Small tasks can skip the planner and omit `--plan-file`, preserving the original thin-goal behavior.

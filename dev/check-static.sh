@@ -18,6 +18,7 @@ STEPS=(
   check-skills-host-leak
   check-session-origin
   check-workflow-names
+  check-lead-dispatch-rules
   check-key-file-growth-self-test
   check-key-file-growth
   check-rust-width-self-test
@@ -85,6 +86,7 @@ run_step() {  # <step> [<base-ref>]
     check-skills-host-leak) dev/check-skills-host-leak.sh ;;
     check-session-origin) dev/check-session-origin.sh && dev/check-session-origin.sh --self-test ;;
     check-workflow-names) dev/check-workflow-names.sh && dev/check-workflow-names.sh --self-test ;;
+    check-lead-dispatch-rules) dev/check-lead-dispatch-rules.sh && dev/check-lead-dispatch-rules.sh --self-test ;;
     check-key-file-growth-self-test) dev/check-key-file-growth.sh --self-test ;;
     check-key-file-growth) dev/check-key-file-growth.sh "$base" ;;
     check-rust-width-self-test) dev/check-rust-width.sh --self-test ;;

@@ -53,6 +53,7 @@ missing, follow the usual stranded-commit recovery: cherry-pick it from the loca
 
 ### Delegation authoring
 
+- Before a spec is sent, each choice it makes is precedent-checked against the matching taste rows and the line's earlier user answers (the taste rule of `prompts/master.md`); a choice that conflicts with them goes to the user first, not into the spec. The check is a step of authoring; `charliebot delegate` carries no gate.
 - Include code in a task spec only after verifying it. Validate spec-embedded tests and patches in an isolated copy outside the repository first, checking the red and green states and the patch's applicability. Otherwise describe the check or point to prior art.
 - Some backends cap output below their advertised limit, so splitting a task does not remove the cap. For implementation delegations to those backends, attach the verified patch file so the worker applies it directly.
 - Put patch-created files in a side note.

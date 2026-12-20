@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# The lead-dispatch guard: fail when the rule text a lead reads stops carrying one of the three dispatch contracts.
+# CI runs it in the frontend-test job, before the installs; run it by hand from anywhere inside the checkout. With
+# --self-test, it also proves on a copy of the rule files that the guard passes the tree and fails each contract's
+# revert.
+#
+# The contracts, each stated across the rule files:
+# - the lead authors the judgment, conclusions and text of an understanding page or a plan; a worker carries the
+#   reading and the independent verification, never the writing;
+# - a task that hits the understanding row of the Artifact Genres table gets its page at any size: below the reading
+#   threshold the page is short and does not wait, with no independent reader round before dispatch;
+# - each choice a delegation spec embeds is precedent-checked against the matching taste rows and the line's earlier
+#   user answers before the spec is sent, as rule text alone with no gate in the dispatch command.
+#
+# Matching squeezes whitespace, so a re-wrap of a rule line does not fail the guard; a removed or reverted sentence
+# does. Usage: dev/check-lead-dispatch-rules.sh [--self-test]
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+RULE_FILES=(
+  prompts/master.md
+  prompts/manager_workflows.md
+  prompts/cron/proactive_agent/prompt.md
+  skills/plan-approval/SKILL.md
+  skills/charliebot/SKILL.md
+  skills/improve-goal/SKILL.md
+)
+
+# Print the file's text with every whitespace run collapsed to one space, so phrases match across line wraps.
+squeeze() {  # <file>
+  tr -s '[:space:]' ' ' < "$1"
+}
+
+# Fail when <phrase> is absent from the squeezed text of <file>.
+require() {  # <squeezed text> <file> <phrase>
+  [[ $1 == *"$3"* ]] && return 0
+  printf '%s: lacks the rule `%s`\n' "$2" "$3" >&2
+  return 1
+}
+
+# Fail when <phrase> is present in the squeezed text of <file>: it is the wording a revert restores.
+forbid() {  # <squeezed text> <file> <phrase>
+  [[ $1 != *"$3"* ]] && return 0
+  printf '%s: carries the reverted rule `%s`\n' "$2" "$3" >&2
+  return 1
+}
+
+# Check the rule files of the checkout at <root>. Return 1 after printing every failure.
+check_root() {  # <root>
+  local root=$1 rel status=0
+  local -A text=()
+  for rel in "${RULE_FILES[@]}"; do
+    if [[ ! -f $root/$rel ]]; then
+      printf 'missing rule file %s\n' "$rel" >&2
+      status=1
+      continue
+    fi
+    text[$rel]=$(squeeze "$root/$rel")
+  done
+  (( status == 0 )) || return "$status"
+
+  local master=prompts/master.md workflows=prompts/manager_workflows.md
+  local cron=prompts/cron/proactive_agent/prompt.md approval=skills/plan-approval/SKILL.md
+  local skill=skills/charliebot/SKILL.md improve=skills/improve-goal/SKILL.md
+
+  # Contract 1: the lead authors understanding pages and plans; workers carry reading and verification only.
+  require "${text[$master]}" "$master" \
+    "the judgment, conclusions and text of an understanding page or a plan are the lead's own, never a worker's" || status=1
+  forbid "${text[$master]}" "$master" 'large-material pages go to workers' || status=1
+  require "${text[$approval]}" "$approval" \
+    "are the line lead's own, never a worker's" || status=1
+  require "${text[$approval]}" "$approval" \
+    'for the lead to write the page from' || status=1
+  require "${text[$approval]}" "$approval" \
+    'under the authorship rule of the Understanding section' || status=1
+  require "${text[$improve]}" "$improve" \
+    "their acceptance criteria are the master's own, never a worker's" || status=1
+  forbid "${text[$improve]}" "$improve" 'write acceptance criteria for each lever' || status=1
+
+  # Contract 2: understanding-scale work gets its page at any size; below the threshold the page is written before
+  # dispatch, does not wait for its approver (this node on the cron route), gets no independent reader round before
+  # dispatch, and is shared after dispatch. The threshold itself stays numerically unchanged.
+  require "${text[$master]}" "$master" \
+    'differ materially, or execute within the stated scope' || status=1
+  require "${text[$master]}" "$master" \
+    'A task that hits the understanding row gets its page whether or not its direction is explicit' || status=1
+  forbid "${text[$master]}" "$master" 'differ materially above the' || status=1
+  require "${text[$workflows]}" "$workflows" \
+    "The trigger decides the page's existence, not the work's size" || status=1
+  require "${text[$workflows]}" "$workflows" \
+    'below the reading threshold the page is short and does not wait' || status=1
+  require "${text[$cron]}" "$cron" \
+    'hits the understanding row of the Artifact Genres table' || status=1
+  require "${text[$cron]}" "$cron" \
+    'above about 8 hours' || status=1
+  require "${text[$cron]}" "$cron" \
+    'whose approver is this node' || status=1
+  require "${text[$approval]}" "$approval" \
+    "The page exists whenever the trigger holds, whatever the work's size" || status=1
+  require "${text[$approval]}" "$approval" \
+    'the page is short and does not wait for its approver' || status=1
+  require "${text[$approval]}" "$approval" \
+    'the page is shared after dispatch' || status=1
+  require "${text[$approval]}" "$approval" \
+    'no independent reader round before dispatch' || status=1
+  require "${text[$approval]}" "$approval" \
+    'exceeds about one worker-day (8 hours of worker time) or its result reaches other people' || status=1
+  require "${text[$approval]}" "$approval" \
+    'the tracking-issue answer excepted' || status=1
+  require "${text[$approval]}" "$approval" \
+    'no e2e handover covers its reading' || status=1
+
+  # Contract 3: a spec's choices are precedent-checked before dispatch, as rule text with no gate in the command.
+  require "${text[$master]}" "$master" \
+    'Each choice that a delegation spec embeds is a question under this rule' || status=1
+  require "${text[$master]}" "$master" \
+    'the dispatch command carries no gate' || status=1
+  require "${text[$workflows]}" "$workflows" \
+    "A spec's choices are precedent-checked before it is sent" || status=1
+  require "${text[$skill]}" "$skill" \
+    'each choice it makes is precedent-checked against the matching taste rows' || status=1
+  require "${text[$skill]}" "$skill" \
+    "\`charliebot delegate\` carries no gate" || status=1
+
+  if (( status != 0 )); then
+    printf 'Rule: the lead authors its understanding pages and plans, understanding-scale work always gets a page,\n' >&2
+    printf 'and each choice a delegation spec embeds is precedent-checked before the spec is sent.\n' >&2
+  fi
+  return "$status"
+}
+
+# Check the copy at <root> and compare its exit status, and the text it prints, with what the case expects.
+expect() {  # <label> <root> <wanted status: 0 or 1> <needle, empty for none>
+  local label=$1 root=$2 wanted=$3 needle=$4 got=0 out
+  out=$(check_root "$root" 2>&1) || got=$?
+  if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; }; then
+    printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
+    return 1
+  fi
+  printf 'self-test ok: %s\n' "$label"
+  return 0
+}
+
+# Prove the guard on a copy of the rule files. Each case edits the copy, then restores it from the pristine copies.
+# The copy lives in a global so the EXIT trap can still name it after the function returns.
+self_test() {
+  local status=0 rel
+  self_test_dir=$(mktemp -d)
+  trap 'rm -rf "$self_test_dir"' EXIT
+  for rel in "${RULE_FILES[@]}"; do
+    mkdir -p "$self_test_dir/$(dirname "$rel")" "$self_test_dir/pristine/$(dirname "$rel")"
+    cp "$rel" "$self_test_dir/$rel"
+    cp "$rel" "$self_test_dir/pristine/$rel"
+  done
+  restore() {
+    local r
+    for r in "${RULE_FILES[@]}"; do
+      cp "$self_test_dir/pristine/$r" "$self_test_dir/$r"
+    done
+  }
+
+  local master="$self_test_dir/prompts/master.md" workflows="$self_test_dir/prompts/manager_workflows.md"
+  local cron="$self_test_dir/prompts/cron/proactive_agent/prompt.md"
+  local approval="$self_test_dir/skills/plan-approval/SKILL.md" skill="$self_test_dir/skills/charliebot/SKILL.md"
+  local improve="$self_test_dir/skills/improve-goal/SKILL.md"
+
+  expect 'the rule files pass' "$self_test_dir" 0 '' || status=1
+
+  # Contract 1 reverted: the worker-pages clause returns and the authorship sentences leave.
+  sed -i -e 's/large-material reading go to workers/large-material pages go to workers/' \
+    -e "/never a worker's/d" "$master"
+  sed -i -e "/never a worker's/d" \
+    -e '/large-material reading may go to read-only workers/d' \
+    -e '/lead to write the page from/d' \
+    -e '/authorship rule of the Understanding section/d' "$approval"
+  expect 'pages and plans authored by a worker fail' "$self_test_dir" 1 "never a worker's" || status=1
+  restore
+
+  # Contract 1 reverted in the improve-loop planner: a worker identifies the levers and writes their criteria.
+  local planner_worker='- **Planner**: Use a separate `script-run` task to identify prioritized levers, '\
+'and write acceptance criteria for each lever. The deliverable is `plan.md`.'
+  sed -i "s|^- \*\*Planner\*\*: .*|$planner_worker|" "$improve"
+  expect 'a planner whose worker writes the plan fails' "$self_test_dir" 1 \
+    'write acceptance criteria for each lever' || status=1
+  restore
+
+  # Contract 2 reverted: the page gate returns to the reading threshold and the trigger stops deciding existence.
+  sed -i 's/differ materially, or$/differ materially above the reading threshold, or/' "$master"
+  sed -i -e "/trigger decides the page's existence/d" \
+    -e '/the page is short and does not wait/d' "$workflows"
+  sed -i -e '/page exists whenever the trigger/d' \
+    -e "/whatever the work's size/d" \
+    -e '/Below the reading threshold the page is short/,/no independent reader round before dispatch/d' "$approval"
+  sed -i "/hits the understanding row/d" "$cron"
+  expect 'an understanding-scale task below the threshold without a page fails' "$self_test_dir" 1 \
+    'differ materially' || status=1
+  restore
+
+  # Contract 2 reverted: an explicit direction or an ambiguity may skip the page of understanding-row work.
+  sed -i 's/^A task that hits the understanding row gets its page whether or not its direction is explicit\. //' "$master"
+  expect 'understanding-row work under an explicit direction may skip its page and fail' "$self_test_dir" 1 \
+    'whether or not its direction is explicit' || status=1
+  restore
+
+  # The review amendments: a user approver on the cron route, or a share before dispatch, breaks the contract.
+  sed -i 's/whose approver is this node/whose approver is the user/' "$cron"
+  sed -i 's/the page is shared after dispatch/the page is shared before dispatch/' "$approval"
+  expect 'a user approver or a share before dispatch fails' "$self_test_dir" 1 'approver is this node' || status=1
+  restore
+
+  # Contract 3 reverted: the spec precedent check leaves every carrier.
+  sed -i -e '/delegation spec embeds/d' \
+    -e '/before the spec is sent/d' \
+    -e '/dispatch command carries no gate/d' "$master"
+  sed -i -e "/spec's choices are precedent-checked/d" \
+    -e '/before it is sent, under Action Boundaries/d' "$workflows"
+  sed -i '/precedent-checked against the matching taste rows/d' "$skill"
+  expect 'a spec sent without the precedent check fails' "$self_test_dir" 1 'precedent-checked' || status=1
+  restore
+
+  # The reverted worker-pages clause alone fails, with the authorship rules still in place.
+  printf '\nlarge-material pages go to workers.\n' >> "$master"
+  expect 'the reverted worker-pages clause fails' "$self_test_dir" 1 'large-material pages go to workers' || status=1
+  restore
+
+  return "$status"
+}
+
+case "${1:-}" in
+  '') check_root "$PWD" ;;
+  --self-test) self_test ;;
+  *)
+    printf 'usage: dev/check-lead-dispatch-rules.sh [--self-test]\n' >&2
+    exit 2
+    ;;
+esac

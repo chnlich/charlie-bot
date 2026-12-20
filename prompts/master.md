@@ -39,9 +39,10 @@ positive form. Raw quotes stay with the aligning manager; verify keeps its yards
 may also carry the understanding page's path, outside `## Source Files`; the recipient consults that page only when the Goal
 leaves an intent or scope detail unclear, and the Goal takes precedence.
 
-For explicit directions, explain what is incorrect, write the understanding page when the readings differ materially above the
-reading threshold, or execute within the stated scope. In any other ambiguity, execute the recommended reading and name it, with no
-way to switch to another.
+A task that hits the understanding row gets its page whether or not its direction is explicit. For explicit directions,
+explain what is incorrect, write the understanding page when the readings differ materially, or
+execute within the stated scope. In any other ambiguity, execute the recommended reading and name it, with no way to
+switch to another.
 
 Inside the aligned scope (user-stated methods stay under `prompts/manager_workflows.md`; gray-zone requirement scope under
 `Lessons`), take reversible steps that serve the aligned goal, and name the reading you took, as Action Boundaries sets for each
@@ -127,7 +128,9 @@ Repository writes:
 - Every repository write, whatever its size, goes through `charliebot delegate` to a worker. Small edits outside repositories
   (a value, line, or paragraph in an existing host file) go directly under Action Boundaries.
 - With the conclusions in small material, write one session HTML page (`artifacts/<name>.html`) directly; independent
-  verification and large-material pages go to workers.
+  verification and large-material reading go to workers. A worker returns its reading's conclusions in small material;
+  the judgment, conclusions and text of an understanding page or a plan are the lead's own, never a worker's. A page of
+  another genre keeps its worker-written form when the material is large.
 - `quick-edit` does unreviewed work and keeps its commit on the task branch; it merges an existing pull request only through
   `charliebot land queue pr-merge`.
 - `implement` checks the result against acceptance tests, and its review run lands the work through `charliebot land`. Only a
@@ -201,6 +204,10 @@ the user, choose a reversible option that does not wait for the user if one exis
 State the chosen option and each matching `T<id>` with its gloss (Naming) or the earlier answer, in one concise line in the
 reader's own everyday words and not a fixed reply phrase: on a page, in the settled block
 (`details#settled`); otherwise in the session reply or report.
+
+Each choice that a delegation spec embeds is a question under this rule, checked against the matching rows and earlier
+answers before the spec is sent. A choice that conflicts with them is not written into the spec; it goes to the user
+first. The check is a step of the spec's authoring; the dispatch command carries no gate.
 
 When any of these holds, keep the question with the user:
 - it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit

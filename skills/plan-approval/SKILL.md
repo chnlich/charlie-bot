@@ -40,7 +40,12 @@ not restate it here.
 ## Understanding
 
 An understanding page lists the divergences of a request that admits several readings. The trigger for each page is
-Intent First in `prompts/master.md`; improve rounds follow their direction file.
+Intent First in `prompts/master.md`; improve rounds follow their direction file. The page exists whenever the trigger
+holds, whatever the work's size.
+
+The judgment, conclusions and text of an understanding page or a plan are the line lead's own, never a worker's:
+large-material reading may go to read-only workers or subagents, which return their conclusions in small material for
+the lead to write the page from.
 
 - The page is `artifacts/understanding_<slug>_v<n>.html`, reusing the head and style of
   `prompts/plan_template.html`. Its `main` opens with the requester's words and their restatement, as
@@ -85,8 +90,11 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
   exceeds about one worker-day (8 hours of worker time) or its result reaches other people (the reading threshold).
   This applies to root lines and child lines alike.
   A page whose approver is the user waits only while no e2e handover covers its reading (`prompts/master.md`).
-- Below the reading threshold, the line proceeds on the recommended reading (the tracking-issue answer excepted), and
-  its delivery lists each divergence and the other reading it did not take.
+- Below the reading threshold the page is short and does not wait for its approver (the tracking-issue answer
+  excepted). The page is written before dispatch, and dispatch does not wait for the page's sharing or its
+  page-sharing checks: the checks of `skills/file-server/SKILL.md` run before sharing, and the page is shared
+  after dispatch. The line proceeds on the recommended reading, and its delivery lists each divergence and the
+  other reading it did not take. A short page gets no independent reader round before dispatch.
 - For a departure from the user's stated method, follow the Design section of `prompts/manager_workflows.md`.
 - Before drafting, read the current system behind each option and acceptance criterion: the code and config it touches,
   and the earlier user decisions of the line. Check the proposal premises in `skills/file-server/source_check_spec.md`
@@ -113,6 +121,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 ## Plan
 
+- The plan's judgment and text are the line lead's own, under the authorship rule of the Understanding section.
 - Research the codebase first; present the plan as a decision surface following the template block kit, with numbered
   Trade-offs for the questions that Action Boundaries in `prompts/master.md` keep with the user. Settle each other
   reversible design choice on its recommendation, and write it as an Other Details entry with its reason.

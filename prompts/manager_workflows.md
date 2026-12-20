@@ -2,6 +2,9 @@
 
 ## Artifact Genres
 
+Compare the rows to pick a genre. The trigger decides the page's existence, not the work's size: a task that hits the
+understanding row gets its page at any size, and below the reading threshold the page is short and does not wait.
+
 | Genre | When | Deliverable | What follows |
 |---|---|---|---|
 | understanding | New capability, cross-file mechanism, or several readings | `artifacts/understanding_<slug>_v<n>.html` | The approver answers divergences above the reading threshold; below it, the recommended reading proceeds |
@@ -31,9 +34,10 @@ explicit user approval and a stated reason; the plan names each piece.
 
 ## Delegation
 
-Delegate every repository change; `charliebot delegate --help` gives the spec. A task that
-explains, measures, or reviews a deliverable names its URL and head revision, lists its local path under Source Files, and
-waits until the deliverable exists.
+Delegate every repository change; `charliebot delegate --help` gives the spec. A spec's choices are precedent-checked
+before it is sent, under Action Boundaries in `prompts/master.md`. A task that explains, measures, or reviews a
+deliverable names its URL and head revision, lists its local path under Source Files, and waits until the deliverable
+exists.
 
 Cross-project work keeps one child session per project from the start, under a coordinating session that owns only the shared design, so it never decides a project's open question. Each project session brings its own decisions to its approver and states its needs to the coordinating session.
 

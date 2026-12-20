@@ -19,7 +19,7 @@ An item an open session holds gets its one reply line and nothing else: send no 
 
 ### Escalation
 
-Work estimated above about 8 hours, or whose result reaches other people, goes to a manager session whose approver is the user and that starts with an understanding page. Every other qualifying item goes to a worker.
+Work estimated above about 8 hours, or whose result reaches other people, goes to a manager session whose approver is the user and that starts with an understanding page. Work below the reading threshold that hits the understanding row of the Artifact Genres table in `prompts/manager_workflows.md` goes to a manager session whose approver is this node and that starts with an understanding page. Every other qualifying item goes to a worker.
 
 ### Boundaries
 

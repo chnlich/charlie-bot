@@ -57,6 +57,13 @@ jobs:
       - name: Check workflow names
         run: dev/check-static.sh check-workflow-names
 
+      # The lead-dispatch guard: the rule text that makes the lead author its pages, gives understanding-scale work
+      # a page at any size, and precedent-checks spec choices fails the job when a contract is reverted. The self-test
+      # proves on a copy of the rule files that each contract's revert fails. It reads only the rule files, so it runs
+      # before the installs.
+      - name: Check lead dispatch rules
+        run: dev/check-static.sh check-lead-dispatch-rules
+
       # The coverage guard: every static step of this workflow must be a step of dev/check-static.sh, and a guard that
       # this file runs by path must be one that runs after the tests, which the landing cannot run before them. It reads
       # this file and needs git alone, so it runs before the installs.

@@ -23,6 +23,7 @@ use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_core::utc_datetime::UtcDateTime;
+use time::OffsetDateTime;
 
 use crate::caller_identity::{self, CallerIdentity};
 
@@ -82,7 +83,7 @@ fn fresh(resolved: &Path, file: &str, caller: &CallerIdentity) -> Result<(), Str
 }
 
 fn stamp(time: SystemTime) -> String {
-  UtcDateTime::from(time::OffsetDateTime::from(time)).to_str()
+  UtcDateTime::from(OffsetDateTime::from(time)).to_str()
 }
 
 #[cfg(test)]

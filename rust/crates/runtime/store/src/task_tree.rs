@@ -2389,7 +2389,7 @@ pub(crate) fn session_dir_names(sessions_dir: &Path) -> StoreResult<Vec<String>>
       continue;
     }
     let name = entry.file_name().to_string_lossy().into_owned();
-    if name.starts_with(".task-") && name.ends_with(".tmp") {
+    if is_staging_name(&name) {
       continue;
     }
     names.push(name);
@@ -2483,7 +2483,7 @@ pub(crate) fn build_tree_index_until(
       continue;
     }
     let name = entry.file_name().to_string_lossy().into_owned();
-    if name.starts_with(".task-") && name.ends_with(".tmp") {
+    if is_staging_name(&name) {
       continue;
     }
     names.push(name);
@@ -3453,9 +3453,18 @@ fn count_session_dirs(sessions_dir: &Path) -> StoreResult<i64> {
   Ok(count)
 }
 
-/// The unpublished create's staging directory name: `.task-{task_id}-{pid}-{uuid}.tmp`.
+/// The prefix and suffix of an unpublished create's staging directory, `.task-{task_id}-{pid}-{uuid}.tmp`.
+const STAGING_PREFIX: &str = ".task-";
+const STAGING_SUFFIX: &str = ".tmp";
+
+/// The unpublished create's staging directory name.
 fn staging_dir_name(task_id: &str) -> String {
-  format!(".task-{}-{}-{}.tmp", task_id, std::process::id(), Uuid::new_v4().simple())
+  format!("{STAGING_PREFIX}{}-{}-{}{STAGING_SUFFIX}", task_id, std::process::id(), Uuid::new_v4().simple())
+}
+
+/// Whether `name` is an unpublished create's staging directory, which a listing of the sessions directory skips.
+pub(crate) fn is_staging_name(name: &str) -> bool {
+  name.starts_with(STAGING_PREFIX) && name.ends_with(STAGING_SUFFIX)
 }
 
 #[cfg(test)]

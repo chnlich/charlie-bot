@@ -1388,6 +1388,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::layout::runs_dir`.",
   },
   OwnerRow {
+    name: ".task-",
+    owner: "runtime/store",
+    hint: "Use `task_tree::is_staging_name` for a create's staging directory.",
+  },
+  OwnerRow {
     name: "triggers",
     owner: "runtime/store",
     hint: "Use `charliebot_store::layout::triggers_dir`.",

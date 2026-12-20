@@ -12,7 +12,7 @@ use charliebot_agents::transport::silence::SilenceWatch;
 use charliebot_agents::transport::spawn;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::RuntimeHooks;
-use charliebot_services::backend::{EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs};
+use charliebot_services::backend::{EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs, TransportKind};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Map, Value};
@@ -91,7 +91,7 @@ pub(crate) fn resumed_turn_watch(
 ) -> anyhow::Result<Option<Arc<SilenceWatch>>> {
   let backend = registry.build_backend(option, cfg, LaunchArgs::default())?;
   let transport = if charliebot_agents::transport::final_stdout::is_capture(run_dir) {
-    charliebot_services::backend::TransportKind::FinalStdout
+    TransportKind::FinalStdout
   } else {
     backend.transport()
   };

@@ -4,6 +4,7 @@
 //! The reason reaches the session as a block, so it is a continuation prompt. A block is recorded in the turn's
 //! `turn_hooks` record, and that record is the one the once-a-day rule reads: no stored field keeps the time of a message.
 
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -64,7 +65,7 @@ async fn check_memo(features: &FeatureContext, input: &TurnInput) -> anyhow::Res
   let memo = layout::memo_path(&features.store.session_dir(&input.session_id));
   let bytes = match std::fs::metadata(&memo) {
     Ok(metadata) => metadata.len(),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(CheckResult::Pass),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(CheckResult::Pass),
     Err(error) => return Err(error).with_context(|| format!("read the size of {}", memo.display())),
   };
   if !over_bound(bytes) {

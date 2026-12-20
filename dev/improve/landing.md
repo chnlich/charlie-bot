@@ -154,6 +154,17 @@ Each side is one serve trial, run through `dev/improve/trial-side.sh`. Its argum
 lock or starts a trial, it checks the inputs, the round host, the round's tools, the browser and the probe answer; a
 failed check exits 2 and starts nothing.
 
+A serve-trial side whose driver is the page-load/perf measurement (`dev/improve/page-load/perf-side.sh`), whether a
+round runs it or `dev/improve/side-outside-round.sh --side page-load` does, reads the improve host's five-minute load
+average, the second field of the local `/proc/loadavg`, before it takes the bench lock, writes its side record or
+starts any trial, server or browser work. At 10.00 or higher the side exits 10 and starts nothing: stderr carries
+`capacity-skip`, the host's hostname, the measured load5, the fixed threshold 10 and that the measurement side was
+not started. That is the same host-capacity skip the launch reports with its exit 10, not a defect in the side's
+content; a later attempt runs the side once the host's load falls below the threshold. A load that cannot be read or
+parsed exits 3 as a preflight failure. The threshold is the launch gate's fixed 10 for every direction and member; no
+setting names it. Below 10 the side proceeds unchanged, and a serve side that is no perf measurement never reads the
+load.
+
 The before and after servers use the same release profile on the same host. One release binary built from `origin/main`
 serves both sides only for a web-page change whose diff touches no file that the server binary embeds at build time: the
 binary then serves the `origin/main` tree and the branch tree alike, so the change under test is the only difference

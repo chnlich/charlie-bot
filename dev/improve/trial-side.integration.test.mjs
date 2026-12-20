@@ -27,6 +27,7 @@ const TRIAL_SIDE = path.join(IMPROVE_DIR, 'trial-side.sh');
 const LOCK = path.join(path.dirname(IMPROVE_DIR), 'poor-network', 'lock.sh');
 const LOCK_FILE = 'pn-runs/.bench.lock';
 const REAL_GREP = execFileSync('bash', ['-c', 'command -v grep'], { encoding: 'utf8' }).trim();
+const REAL_CAT = execFileSync('bash', ['-c', 'command -v cat'], { encoding: 'utf8' }).trim();
 
 function scratch(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -76,6 +77,28 @@ function blindGrep(binDir) {
       '  exit 1',
       'fi',
       `exec ${JSON.stringify(REAL_GREP)} "$@"`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  return `${binDir}:${process.env.PATH}`;
+}
+
+// A directory holding a `cat` that answers `cat -- /proc/loadavg` with the fixture file's content and runs the real
+// cat for every other call, so a serve side's capacity gate reads the fixture load average and no case depends on
+// the host's real load.
+function stubLoadavg(dir, fixture) {
+  const binDir = path.join(dir, 'loadavg-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const stub = path.join(binDir, 'cat');
+  fs.writeFileSync(
+    stub,
+    [
+      '#!/usr/bin/env bash',
+      'if [[ "$1" == -- && "$2" == /proc/loadavg ]]; then',
+      `  exec ${JSON.stringify(REAL_CAT)} ${JSON.stringify(fixture)}`,
+      'fi',
+      `exec ${JSON.stringify(REAL_CAT)} "$@"`,
       '',
     ].join('\n'),
     { mode: 0o755 },
@@ -827,6 +850,10 @@ test('a preload-pair side whose dry run fails stops before the bench lock; a sid
     const kit = path.join(dir, 'kit');
     fs.mkdirSync(evidence);
     fs.mkdirSync(kit);
+    // The serve side names perf-side.sh, so its capacity gate reads /proc/loadavg first; the fixture keeps the load
+    // below the threshold, and the case reaches the dry run it is about.
+    const loadavg = path.join(dir, 'loadavg');
+    fs.writeFileSync(loadavg, '0.50 1.25 0.75 2/345 6789\n');
     const env = {
       ...scratchEnv(home),
       IMPROVE_DIRECTION: 'ux',
@@ -836,6 +863,7 @@ test('a preload-pair side whose dry run fails stops before the bench lock; a sid
       IMPROVE_SCRATCH_ROOT: path.join(dir, 'scratch'),
       CHARLIEBOT_RELEASE_RUN_DIR: evidence,
       TMPDIR: perTestTmp(dir),
+      PATH: stubLoadavg(dir, loadavg),
     };
     delete env.POOR_NETWORK_CHROME;
     const binary = path.join(dir, 'charliebot-server');
@@ -855,5 +883,127 @@ test('a preload-pair side whose dry run fails stops before the bench lock; a sid
     assert.doesNotMatch(plain.stdout + plain.stderr, /setup dry run|setup check/, plain.stdout + plain.stderr);
   } finally {
     cleanupTest({ roots: [home, dir] });
+  }
+});
+
+// The capacity gate's serve side: a serve trial whose command names perf-side.sh, the page-load/perf measurement
+// driver, with the cat stub answering /proc/loadavg from the case's fixture, so no case depends on the host's real
+// load. loadavg is the fixture's content, or null to leave the file absent so the read itself fails. commandArgs are
+// the driver's own arguments after its path. The return names the spawnSync inputs and each path a side that the
+// gate refuses must leave untouched.
+function perfMeasurementSide(dir, home, loadavg, trialBody, commandArgs, extraEnv = {}) {
+  const evidence = path.join(dir, 'evidence');
+  const binary = path.join(dir, 'server');
+  fs.writeFileSync(binary, 'server binary');
+  fs.writeFileSync(`${binary}.source-commit`, `${STOP_COMMIT}\n`);
+  const kit = kitWithTrial(dir, trialBody);
+  const tmpdir = perTestTmp(dir);
+  const { tree, tempRoot } = trialPaths(tmpdir, STOP_COMMIT);
+  const fixture = path.join(dir, 'loadavg');
+  if (loadavg !== null) {
+    fs.writeFileSync(fixture, loadavg);
+  }
+  stopCount += 1;
+  const direction = `stop${process.pid}x${stopCount}`;
+  const env = {
+    ...scratchEnv(home),
+    ...kit.env,
+    TMPDIR: tmpdir,
+    IMPROVE_DIRECTION: direction,
+    IMPROVE_SCRATCH_ROOT: path.join(dir, 'scratch'),
+    CHARLIEBOT_RELEASE_RUN_DIR: evidence,
+    STUB_DIR: dir,
+    STUB_TREE: tree,
+    STUB_TEMP_ROOT: tempRoot,
+    PATH: stubLoadavg(dir, fixture),
+    ...extraEnv,
+  };
+  const perfSide = path.join(IMPROVE_DIR, 'page-load', 'perf-side.sh');
+  return {
+    args: [kit.trialSide, '--serve', STOP_COMMIT, binary, '--', 'bash', perfSide, ...commandArgs],
+    env,
+    evidence,
+    lockFile: path.join(home, LOCK_FILE),
+    scratchRoot: path.join(dir, 'scratch'),
+    trialPid: path.join(dir, 'trial.pid'),
+    tree,
+    tempRoot,
+  };
+}
+
+// A side the capacity gate refused leaves nothing behind: no evidence directory or record, no bench lock file, no
+// marker root, no trial pid file and no trial tree or temp root.
+function assertGateStartedNothing(side) {
+  assert.equal(fs.existsSync(side.evidence), false, 'the refused side made its evidence directory');
+  assert.equal(fs.existsSync(side.lockFile), false, 'the refused side took the bench lock');
+  assert.equal(fs.existsSync(side.scratchRoot), false, 'the refused side made its marker root');
+  assert.equal(fs.existsSync(side.trialPid), false, 'the refused side started a trial');
+  for (const gone of [side.tree, side.tempRoot]) {
+    assert.equal(fs.existsSync(gone), false, `the refused side made ${gone}`);
+  }
+}
+
+test('a perf measurement side at load5 10.00 or more exits 10 as a capacity skip and starts nothing', () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  try {
+    for (const loadavg of ['0.50 10.00 0.40 1/2 345\n', '0.50 12.34 0.40 1/2 345\n']) {
+      // The preload-pair arguments put the setup dry run, which starts Chrome, on the path the gate must precede.
+      const side = perfMeasurementSide(dir, home, loadavg, TRIAL_STUB,
+        ['--preload-pair', '--only-row', 'chat-repeat', 'label']);
+      const run = spawnSync('bash', side.args, { env: side.env, encoding: 'utf8', timeout: 30000 });
+      const load5 = loadavg.split(' ')[1];
+      assert.equal(run.status, 10, run.stderr);
+      assert.match(run.stderr, /capacity-skip/);
+      assert.ok(run.stderr.includes(os.hostname()), run.stderr);
+      assert.ok(run.stderr.includes(`load5 ${load5}`), run.stderr);
+      assert.match(run.stderr, /threshold 10/);
+      assert.match(run.stderr, /measurement side was not started/);
+      assert.doesNotMatch(run.stderr, /setup check|setup dry run/, run.stderr);
+      assertGateStartedNothing(side);
+    }
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
+test('a perf measurement side below load5 10 takes the lock, writes its record and runs its trial', () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  try {
+    const side = perfMeasurementSide(dir, home, '0.50 9.99 0.75 2/345 6789\n', TREE_STUB, ['label'],
+      { STUB_QUICK: '1' });
+    const run = spawnSync('bash', side.args, { env: side.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /capacity-skip|preflight failed/);
+    const record = sideRecordLines(side.evidence);
+    assert.ok(record.includes('exit_status=0'), `the side record does not show the trial's exit: ${record.join(' | ')}`);
+    assert.equal(fs.existsSync(side.lockFile), true, 'the side did not take the bench lock');
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
+test('a perf measurement side whose load5 cannot be read or parsed exits 3 and starts nothing', () => {
+  const home = scratch('trial-side-home-');
+  const dirRead = scratch('trial-side-run-');
+  const dirParse = scratch('trial-side-run-');
+  try {
+    // The fixture is absent, so the stubbed cat fails the read itself.
+    const unreadable = perfMeasurementSide(dirRead, home, null, TRIAL_STUB, ['label']);
+    const readRun = spawnSync('bash', unreadable.args, { env: unreadable.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(readRun.status, 3, readRun.stderr);
+    assert.match(readRun.stderr, /preflight failed: cannot read \/proc\/loadavg/);
+    assert.doesNotMatch(readRun.stderr, /capacity-skip/);
+    assertGateStartedNothing(unreadable);
+
+    const unparseable = perfMeasurementSide(dirParse, home, 'not a load average\n', TRIAL_STUB, ['label']);
+    const parseRun = spawnSync('bash', unparseable.args, { env: unparseable.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(parseRun.status, 3, parseRun.stderr);
+    assert.match(parseRun.stderr, /preflight failed: cannot parse the five-minute load average/);
+    assert.doesNotMatch(parseRun.stderr, /capacity-skip/);
+    assertGateStartedNothing(unparseable);
+  } finally {
+    cleanupTest({ roots: [home, dirRead, dirParse] });
   }
 });

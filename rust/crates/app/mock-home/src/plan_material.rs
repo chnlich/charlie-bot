@@ -97,8 +97,9 @@ const SHA_HEX_CHARS: usize = 40;
 /// The template's plan sections, in order. The first is the Problem / Goal section.
 const SECTIONS: usize = 6;
 const GOAL_SECTION: usize = 0;
-/// The markup that opens and closes each plan section of the template. A plan section does not nest in another.
-const SECTION_OPEN: &str = r#"<section class="plan-section">"#;
+/// The markup that opens and closes each plan section of the template. A plan section does not nest in another, and
+/// the opening carries any attributes the template gives the section.
+const SECTION_OPEN: &str = r#"<section class="plan-section""#;
 const SECTION_CLOSE: &str = "</section>";
 /// The genre of the understanding page: the template is the plan template, as `artifact_pages` maps it.
 const PAGE_GENRE: &str = "understanding";

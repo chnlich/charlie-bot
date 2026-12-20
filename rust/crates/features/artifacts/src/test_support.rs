@@ -66,7 +66,7 @@ pub(crate) fn plan_page(goal: &str) -> String {
     .enumerate()
     .map(|(index, title)| {
       format!(
-        "<section class=\"plan-section\"><h2><span class=\"n\">{}</span> {title}</h2>{body}</section>",
+        "<section class=\"plan-section\" data-nolabel><h2><span class=\"n\">{}</span> {title}</h2>{body}</section>",
         index + 1,
         body = if index == 0 {
           format!("<p>{goal}</p>")

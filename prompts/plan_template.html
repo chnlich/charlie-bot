@@ -76,13 +76,19 @@
   .demo .st.amb{background:var(--amb)}
   .demo .st.red{background:var(--red)}
   blockquote.asked{margin:6px 0;padding:6px 10px;border-left:3px solid var(--acc);background:rgba(17,99,192,.07)}
+  .lb{display:inline-block;font-size:12px;font-weight:650;border-radius:5px;padding:0 6px;margin:0 2px 0 4px;vertical-align:1px;line-height:1.6;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+  .lb.fact{background:#eef8f1;border:1px solid #b7dcc2;color:#17602d}
+  a.lb.fact:hover{text-decoration:underline}
+  .lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
+  .lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
+  .lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>List Scheduled Triggers<span class="status">PLAN</span></h1>
-    <p class="sub">Add a read-only CLI view of the triggers already scheduled for a session.</p>
+    <p class="sub">Operators can create scheduled triggers, but no read-only command lists the triggers a session already holds.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span></p>
     <div class="meta">
       <span class="mtag">repo · charlie-bot</span>
       <span class="mtag">scope · trigger CLI</span>
@@ -106,7 +112,18 @@
       Code identifiers locate an explanation;
       the explanation itself stays in prose.
 
+      LABELS — each statement sentence carries exactly one label: a fact is its own source link
+      (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker
+      (`<span class="lb fact dl-local">Fact · path or command</span>`); an inference reads
+      `Inference · basis: ...`; a guess reads `Guess · what would decide it`; an unchecked statement reads
+      `Not checked`. A Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. One label per
+      sentence. Headings, the requester's words, a fork's question, options, recommendation and resolved answer,
+      and the page foot carry no label. A planned block carries `data-nolabel`: on this template, the goal, the
+      solution, the detailed design and Other Details sections carry it, while Context and every other
+      current-reality claim carry labels.
+
       Header: show the title, a one-line summary, and meta chips naming where the plan applies and what it builds on.
+      The summary states the current gap with its label; the title and the meta chips carry no label.
 
       Use these sections, in this order:
       1. Problem / Goal — one or two sentences stating what the plan resolves. State the outcome in its own words.
@@ -114,7 +131,7 @@
                     why, the how, the evidence) live in the sections built for them.
       2. Context — establish the minimum complete mental model before the design: how the relevant system
                     currently works, why the problem occurs, its impact, and the relationships among the
-                    components involved. Every current-reality claim carries a checkable source anchor.
+                    components involved. Every current-reality claim carries a fact label with a checkable source.
                     Supporting background and extended evidence follow the canonical Length contract.
       3. High Level Solution: the overall mechanism, component relationships, data flow, state ownership,
                     and the high-level observable contract the user judges. Include one drawn figure that shows the
@@ -159,7 +176,7 @@
                     collapsed by default, so the reader can verify the recommendation from the block alone while
                     the choice and each consequence stay visible: it retells the decision from scratch, glosses per the
                     Vocabulary rule (skills/writing-style/genres/explaining.md), walks the causal chain through one
-                    worked example small enough to check by hand, and anchors each fact to its source. When the approver
+                    worked example small enough to check by hand, and labels each fact with its source. When the approver
                     answers a divergence,
                     record the answer as a resolved item that carries the answer marker `data-approver-answer`, even when
                     a precedent also applies. The approver is the user, or the parent node for a child page. Carry the
@@ -186,27 +203,27 @@
                     unmentioned items accept the recommendation.
                     Any Other Details entry the user asks to control is promoted and then joins the approval object.
                     Each line approves its own plan after its Improve round and verify.
-      Source anchors: every current-reality claim carries a checkable source. Use path:line for code facts, a URL
-                    for external material, and a reproducible one-line command for runtime facts. Restate any
-                    conclusion imported from an earlier plan, run, comment, or review in the current plan and
-                    anchor it directly to stable, checkable evidence.
+      Source anchors: a fact label carries a checkable source. Use path:line for code facts, a URL for external
+                    material, and a reproducible one-line command for runtime facts. Restate any conclusion imported
+                    from an earlier plan, run, comment, or review in the current plan and label it with stable,
+                    checkable evidence.
       Shared blocks: p, ul/li, ol/li, blockquote, pre, table, and td are comment-friendly text blocks;
       div.callout highlights a note (.warn for amber); figure.drawn holds a wide and a narrow SVG of one data flow;
       div.meta > span.mtag gives small metadata chips near the top of a plan.
     -->
 
-    <section class="plan-section">
+    <section class="plan-section" data-nolabel>
       <h2><span class="n">1</span> Problem / Goal</h2>
       <p>The goal is to make a session's persisted one-shot wake-ups, called scheduled triggers, inspectable before an operator adds another watch.</p>
     </section>
 
     <section class="plan-section">
       <h2><span class="n">2</span> Context</h2>
-      <p>A scheduled trigger resumes a CharlieBot session after a delay or when watched work finishes. Operators can create these triggers, but cannot inspect the triggers already scheduled for the session before adding another watch. <span class="src">Sources: rust/crates/app/server/src/app.rs; rust/crates/runtime/triggers/src/triggers.rs</span></p>
-      <p>The unified command dispatcher exposes trigger creation as <code>charliebot session trigger</code>. The component responsible for trigger lifecycle, <code>TriggerManager</code>, persists each record as a JSON file under the session's <code>triggers</code> directory; no read-only CLI path currently loads those records for inspection. <span class="src">Sources: rust/crates/app/server/src/app.rs; rust/crates/runtime/triggers/src/triggers.rs</span></p>
+      <p>A scheduled trigger resumes a CharlieBot session after a delay or when watched work finishes.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span> Operators can create these triggers, but cannot inspect the triggers already scheduled for the session before adding another watch.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span></p>
+      <p>The unified command dispatcher exposes trigger creation as <code>charliebot session trigger</code>.<span class="lb fact dl-local">Fact · rust/crates/app/server/src/app.rs</span> The component responsible for trigger lifecycle, <code>TriggerManager</code>, persists each record as a JSON file under the session's <code>triggers</code> directory; no read-only CLI path currently loads those records for inspection.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></p>
     </section>
 
-    <section class="plan-section">
+    <section class="plan-section" data-nolabel>
       <h2><span class="n nb">3</span> High Level Solution</h2>
       <p>Add a read-only <code>charliebot triggers list</code> command that resolves the current session, loads its trigger records through the existing manager, and formats them for inspection. Trigger files remain the single source of truth in their existing persisted format; the command owns no state.</p>
       <figure class="drawn">
@@ -243,7 +260,7 @@
       <p class="non-goals">Non-goals: trigger scheduling and persistence.</p>
     </section>
 
-    <section class="plan-section">
+    <section class="plan-section" data-nolabel>
       <h2><span class="n">4</span> Detailed Design</h2>
 
       <h3><span class="sn read">4.1</span>Schema</h3>
@@ -278,19 +295,19 @@
           <li>「all sessions」: list every trigger on the host, and the command reads directories this session did not write.</li>
         </ul>
         <p class="rec"><b>Recommendation:</b> 「current session only」, keeping the command's scope explicit.</p>
-        <p class="trade">Tradeoff: consistent with the rest of the CLI, but triggers created from other sessions stay invisible.</p>
+        <p class="trade">Tradeoff: consistent with the rest of the CLI, but triggers created from other sessions stay invisible.<span class="lb inf">Inference · basis: the command reads only the working directory's trigger collection</span></p>
         <details class="details-layer">
           <summary>Full story, no prior knowledge required — expand to check the recommendation by hand</summary>
           <ul>
             <li><b>Session</b> here names the working directory's persisted trigger collection: every
               <code>charliebot session trigger</code> run on that directory writes its record there, and
-              <code>triggers list</code> would read only that collection.</li>
+              <code>triggers list</code> would read only that collection.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></li>
             <li>Cross-session visibility inherits whatever the CLI's other read commands do, so changing
-              scope to "all sessions" reaches triggers the current directory did not write.</li>
-            <li>Worked example: a directory holds two published triggers; a third session elsewhere holds one.
-              Current-session scope shows those two only, cross-session shows all three.</li>
+              scope to "all sessions" reaches triggers the current directory did not write.<span class="lb inf">Inference · basis: the other read commands resolve sessions from the working directory</span></li>
+            <li>Worked example: a directory holds two published triggers and a third session elsewhere holds one, so
+              current-session scope would show those two only and cross-session scope all three.<span class="lb guess">Guess · would be settled by running triggers list on that directory</span></li>
             <li>Each row's existence is anchored to its JSON file, so the rendered list is checkable against
-              what was persisted <span class="src">Sources: rust/crates/runtime/triggers/src/triggers.rs</span>.</li>
+              what was persisted.<span class="lb fact dl-local">Fact · rust/crates/runtime/triggers/src/triggers.rs</span></li>
           </ul>
         </details>
       </div>
@@ -300,7 +317,7 @@
       </div>
     </section>
 
-    <section class="plan-section">
+    <section class="plan-section" data-nolabel>
       <h2><span class="n">6</span> Other Details</h2>
       <details class="details-layer">
         <summary>Autonomous decisions — expand to inspect</summary>

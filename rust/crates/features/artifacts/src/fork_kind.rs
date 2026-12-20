@@ -241,9 +241,11 @@ mod tests {
   }
 
   /// The real page as acceptance test 2 writes it (derived): `takeoff` on the rule-text question, `precedent` on the
-  /// routing question, and `routing` after the routing question's words, with the template's style.
+  /// routing question, and `routing` after the routing question's words, with the template's style. Its body carries
+  /// `data-nolabel`, because the page predates the per-sentence labels and this fixture tests the fork kinds.
   fn kinded_page(routing: &str) -> String {
     with_template_style(REAL_PAGE)
+      .replacen("<body>", "<body data-nolabel>", 1)
       .replacen("<div class=\"fork\">", "<div class=\"fork\" data-kind=\"takeoff\">", 1)
       .replacen("<div class=\"fork\">", "<div class=\"fork\" data-kind=\"precedent\">", 1)
       .replacen(

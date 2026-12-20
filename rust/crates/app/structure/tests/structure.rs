@@ -3346,6 +3346,26 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "Patterns that parse the Chinese plan pages a model writes, and the Chinese numerals in them.",
   },
   UiTextExemption {
+    file: "rust/crates/features/artifacts/src/claim_labels.rs",
+    reason: "The Chinese label forms and basis markers that a Chinese page writes, which the check reads.",
+  },
+  UiTextExemption {
+    file: "prompts/sitrep_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
+    file: "prompts/explain_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
+    file: "prompts/debug_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
+    file: "prompts/plan_template.html",
+    reason: "The Chinese label forms that a Chinese page writes, which the template states once for the model.",
+  },
+  UiTextExemption {
     file: "rust/crates/runtime/tasks/src/cold_read_shorthand.rs",
     reason: "The Chinese words that a model writes on its CODES line for none, which the parser reads.",
   },

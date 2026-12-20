@@ -76,6 +76,12 @@
   .demo .st.amb{background:var(--amb)}
   .demo .st.red{background:var(--red)}
   blockquote.asked{margin:6px 0;padding:6px 10px;border-left:3px solid var(--acc);background:rgba(17,99,192,.07)}
+  .lb{display:inline-block;font-size:12px;font-weight:650;border-radius:5px;padding:0 6px;margin:0 2px 0 4px;vertical-align:1px;line-height:1.6;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+  .lb.fact{background:#eef8f1;border:1px solid #b7dcc2;color:#17602d}
+  a.lb.fact:hover{text-decoration:underline}
+  .lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
+  .lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
+  .lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
 </style>
 </head>
 <body>
@@ -86,7 +92,7 @@
 
   <main>
     <section class="plan-section">
-      <p>The export job stays paused until it has an interval, because the table it fills changed shape and no run is safe yet.</p>
+      <p>The export job stays paused until it has an interval, because the table it fills changed shape and no run is safe yet.<span class="lb inf">Inference · basis: the table's shape changed and no run has completed since</span></p>
     </section>
 
     <div class="fork">
@@ -96,12 +102,12 @@
         <li>「Once a day」: run the export at 02:00, and the table stays at most a day old.</li>
       </ul>
       <p class="rec"><b>Recommendation:</b> 「Once a day」, at 02:00, when the database is idle.</p>
-      <p class="trade">Tradeoff: hourly runs keep the table fresher, but they read the database 24 times a day.</p>
+      <p class="trade">Tradeoff: hourly runs keep the table fresher, but they read the database 24 times a day.<span class="lb inf">Inference · basis: 24 hourly runs against one daily run</span></p>
       <details class="details-layer">
         <summary>Full story, expand to check the recommendation by hand</summary>
         <ul>
-          <li>A run reads the whole table and takes about 9 minutes.</li>
-          <li>Worked example: hourly runs occupy 216 minutes a day; a daily run occupies 9 minutes.</li>
+          <li>A run reads the whole table and takes about 9 minutes.<span class="lb fact dl-local">Fact · export job timing, read-only</span></li>
+          <li>Worked example: hourly runs occupy 216 minutes a day; a daily run occupies 9 minutes.<span class="lb inf">Inference · basis: 24 hourly runs of 9 minutes</span></li>
         </ul>
       </details>
     </div>

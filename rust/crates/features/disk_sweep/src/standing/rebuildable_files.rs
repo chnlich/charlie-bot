@@ -24,8 +24,6 @@ use super::{guards, keys, uv_lock};
 use crate::config::{ClassConfig, ClassName};
 use crate::git::{decode_error, run_git};
 
-/// The pixi environment directory, which its sibling `pixi.lock` rebuilds.
-const PIXI_ENV_DIR_NAME: &str = ".pixi";
 const PIXI_LOCK_NAME: &str = "pixi.lock";
 /// The build output directory names a root's workspace trees hold.
 const BUILD_DIR_NAMES: [&str; 2] = ["build", ".zig-cache"];
@@ -122,7 +120,7 @@ fn trees(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result<()> {
     if name == GIT_DIR_NAME {
       continue;
     }
-    let named = (name == PIXI_ENV_DIR_NAME && dir.join(PIXI_LOCK_NAME).is_file())
+    let named = (name == paths::PIXI_ENV_DIR_NAME && dir.join(PIXI_LOCK_NAME).is_file())
       || BUILD_DIR_NAMES.contains(&name);
     if named && git_ignored_untracked(dir, name)? {
       found.push(child.path);

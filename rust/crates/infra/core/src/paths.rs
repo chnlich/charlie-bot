@@ -21,6 +21,9 @@ pub const DEFAULT_PATH: &str = "/bin:/usr/bin";
 /// The name of a checkout's Python virtual environment directory, as `uv venv` and `python -m venv` create it.
 pub const VENV_DIR_NAME: &str = ".venv";
 
+/// The name of a checkout's pixi environment directory, which its sibling `pixi.lock` rebuilds.
+pub const PIXI_ENV_DIR_NAME: &str = ".pixi";
+
 /// The name of the directory that Python writes its bytecode cache into, beside each module it compiles.
 pub const PYCACHE_DIR_NAME: &str = "__pycache__";
 

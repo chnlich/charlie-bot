@@ -1623,13 +1623,56 @@ fn spawn_make_room(env: &Env) -> std::process::Child {
 
 /// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, in `mode`, and no own tree.
 fn spawn_make_room_in_mode(env: &Env, mode: &str) -> std::process::Child {
+  spawn_make_room_for(env, "-", mode)
+}
+
+/// Starts `remote-exec --make-room` for the caller host-a with a floor of 100 GiB, in `mode`, for the own tree `own`.
+fn spawn_make_room_for(env: &Env, own: &str, mode: &str) -> std::process::Child {
   let floor = (100 * GIB_KIB).to_string();
   let mut command = Command::new("perl");
-  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), "-", mode, "3600"]);
+  command.arg(remote_exec_pl()).args(["--make-room", "host-a", floor.as_str(), own, mode, "3600"]);
   command.env_clear();
   command.envs(env);
   command.stdout(Stdio::piped()).stderr(Stdio::piped());
   command.spawn().expect("start the make-room call")
+}
+
+/// A df hook that holds a make-room call inside its first df read: it touches `held` when it starts, then waits for
+/// `release` to appear, for at most 30 seconds. Returns the held and release paths and the hook's path.
+fn hold_hook(sandbox: &Sandbox) -> (PathBuf, PathBuf, PathBuf) {
+  let held = sandbox.root().join("held");
+  let release = sandbox.root().join("release");
+  let hook = sandbox.root().join("hold-hook.sh");
+  fs::write(
+    &hook,
+    format!(
+      "touch '{}'\nfor _ in $(seq 300); do [ -e '{}' ] && exit 0; sleep 0.1; done\n",
+      held.display(),
+      release.display()
+    ),
+  )
+  .expect("write the hold hook");
+  (held, release, hook)
+}
+
+/// Waits until `path` exists, failing the test after 10 seconds.
+fn wait_for_file(path: &Path) {
+  let deadline = Instant::now() + Duration::from_secs(10);
+  while !path.exists() {
+    assert!(Instant::now() < deadline, "{} never appeared", path.display());
+    thread::sleep(Duration::from_millis(50));
+  }
+}
+
+/// Waits for `child` to exit within `seconds`, failing the test otherwise, and returns its output.
+fn finish_within(child: std::process::Child, seconds: u64) -> std::process::Output {
+  let mut child = child;
+  let deadline = Instant::now() + Duration::from_secs(seconds);
+  while child.try_wait().expect("poll the call").is_none() {
+    assert!(Instant::now() < deadline, "the call did not finish in {seconds} seconds");
+    thread::sleep(Duration::from_millis(50));
+  }
+  child.wait_with_output().expect("collect the call output")
 }
 
 /// Starts `remote-exec --run-tree` for the tree at `tree`, running `argv` in its directory `relative`, with the output
@@ -2178,6 +2221,144 @@ fn the_dry_run_lists_a_root_target_and_removes_nothing() {
   assert!(stdout.contains(" removed=1 in_use=0 recent=0"), "{stdout}\n{stderr}");
   assert!(target.exists(), "a dry run removed the root target: {stdout}\n{stderr}");
   assert!(!base.join("build-dirs.log").exists(), "a dry run wrote the build directory log");
+}
+
+/// Two delete-mode make-room calls for the same own tree take turns on the build host: while the first holds the
+/// room inside its first free-space read, the second does not finish or delete; after the first reaches the floor,
+/// the second re-reads the free space and reports enough with removed=0.
+#[test]
+#[ignore = "integration"]
+fn same_tree_make_room_calls_do_not_clean_concurrently() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  for name in ["alpha", "beta", "gamma"] {
+    install_room_tree(&base, name, &sandbox.dir(&format!("local-{name}")), now_epoch() - 30 * 3600);
+  }
+  let (held, release, hook) = hold_hook(&sandbox);
+  let mut env = room_env(&sandbox, &home, 1, 3, &hook);
+  env.insert("FAKE_DF_HOOK_AT".to_string(), "1".to_string());
+
+  // The first call holds inside its first free-space read, before its first removal decision.
+  let first = spawn_make_room_for(&env, "own-a", "delete");
+  wait_for_file(&held);
+
+  // The second call for the same own tree waits on the room lock: it must not finish or delete while the first holds.
+  let mut second = spawn_make_room_for(&env, "own-a", "delete");
+  let settle = Instant::now() + Duration::from_secs(3);
+  while Instant::now() < settle {
+    assert!(
+      second.try_wait().expect("poll the second call").is_none(),
+      "the second same-tree call finished while the first held the room"
+    );
+    thread::sleep(Duration::from_millis(50));
+  }
+  for name in ["alpha", "beta", "gamma"] {
+    assert!(
+      base.join("trees").join(name).join("rust/target").is_dir(),
+      "{name} lost its build directory while the first call held the room"
+    );
+  }
+
+  // Released, the first call removes until the floor; the second then re-reads the space and removes nothing.
+  fs::write(&release, b"").expect("release the first call");
+  let first_run = finish_within(first, 30);
+  let first_stdout = String::from_utf8_lossy(&first_run.stdout);
+  let first_stderr = String::from_utf8_lossy(&first_run.stderr);
+  assert!(first_run.status.success(), "{first_stdout}\n{first_stderr}");
+  assert!(
+    first_stdout.contains("make-room: enough") && first_stdout.contains("removed=3"),
+    "{first_stdout}"
+  );
+  let second_run = finish_within(second, 30);
+  let second_stdout = String::from_utf8_lossy(&second_run.stdout);
+  let second_stderr = String::from_utf8_lossy(&second_run.stderr);
+  assert!(second_run.status.success(), "{second_stdout}\n{second_stderr}");
+  assert!(
+    second_stdout.contains("make-room: enough") && second_stdout.contains("removed=0"),
+    "the waiting call must re-read the space and remove nothing: {second_stdout}"
+  );
+  assert!(!second_stderr.contains("deleted"), "the waiting call deleted: {second_stderr}");
+  assert!(
+    base.join("make-room-locks").join("own-a.lock").is_file(),
+    "the same-tree calls left no room lock keyed by their own tree"
+  );
+}
+
+/// Two delete-mode make-room calls for different own trees are not serialized: while the first holds its room, the
+/// second runs its whole pass.
+#[test]
+#[ignore = "integration"]
+fn different_tree_make_room_calls_are_not_serialized() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  for name in ["alpha", "beta", "gamma"] {
+    install_room_tree(&base, name, &sandbox.dir(&format!("local-{name}")), now_epoch() - 30 * 3600);
+  }
+  let (held, release, hook) = hold_hook(&sandbox);
+  let mut env = room_env(&sandbox, &home, 1, 3, &hook);
+  env.insert("FAKE_DF_HOOK_AT".to_string(), "1".to_string());
+
+  let mut first = spawn_make_room_for(&env, "own-a", "delete");
+  wait_for_file(&held);
+  let second = spawn_make_room_for(&env, "own-b", "delete");
+  let second_run = finish_within(second, 30);
+  let second_stdout = String::from_utf8_lossy(&second_run.stdout);
+  let second_stderr = String::from_utf8_lossy(&second_run.stderr);
+  assert!(second_run.status.success(), "{second_stdout}\n{second_stderr}");
+  assert!(
+    second_stdout.contains("make-room: enough") && second_stdout.contains("removed=3"),
+    "the different-tree call did not run its pass: {second_stdout}"
+  );
+  assert!(
+    first.try_wait().expect("poll the first call").is_none(),
+    "the first call finished while it was held"
+  );
+  assert!(
+    base.join("make-room-locks").join("own-a.lock").is_file()
+      && base.join("make-room-locks").join("own-b.lock").is_file(),
+    "the two own trees did not each take a room lock keyed by their name"
+  );
+  fs::write(&release, b"").expect("release the first call");
+  let first_run = finish_within(first, 30);
+  assert!(first_run.status.success(), "{}", String::from_utf8_lossy(&first_run.stderr));
+}
+
+/// A make-room call killed while it holds the room lock releases it: a later same-tree call runs its pass.
+#[test]
+#[ignore = "integration"]
+fn a_killed_make_room_holder_releases_the_room_lock() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  for name in ["alpha", "beta", "gamma"] {
+    install_room_tree(&base, name, &sandbox.dir(&format!("local-{name}")), now_epoch() - 30 * 3600);
+  }
+  let (held, release, hook) = hold_hook(&sandbox);
+  let mut env = room_env(&sandbox, &home, 1, 3, &hook);
+  env.insert("FAKE_DF_HOOK_AT".to_string(), "1".to_string());
+
+  let mut first = spawn_make_room_for(&env, "own-a", "delete");
+  wait_for_file(&held);
+  first.kill().expect("kill the first call");
+  fs::write(&release, b"").expect("release the orphaned hook");
+  let _ = first.wait_with_output().expect("reap the first call");
+
+  // The kernel released the room lock with the holder: a later same-tree call runs its whole pass.
+  let second = spawn_make_room_for(&env, "own-a", "delete");
+  let second_run = finish_within(second, 30);
+  let second_stdout = String::from_utf8_lossy(&second_run.stdout);
+  let second_stderr = String::from_utf8_lossy(&second_run.stderr);
+  assert!(second_run.status.success(), "{second_stdout}\n{second_stderr}");
+  assert!(
+    second_stdout.contains("make-room: enough") && second_stdout.contains("removed=3"),
+    "the later same-tree call did not run its pass: {second_stdout}"
+  );
+  assert!(
+    base.join("make-room-locks").join("own-a.lock").is_file(),
+    "the same-tree calls left no room lock keyed by their own tree"
+  );
 }
 
 /// The remote calls that a sweep makes while it keeps `trees` aged trees of a live local root. Each tree has an

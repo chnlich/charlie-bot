@@ -132,6 +132,11 @@ removal. A build that claims its tree after the cleaner selected it keeps the bu
 tree's last use again under the owner lock, and a tree used within 10 minutes is kept. A cleaning pass starts only for a
 command that needs room (see "Build hosts"); a command without cargo starts none.
 
+Delete-mode requests that name the same own tree take turns on the build host: each holds a lock keyed by that tree's
+name, taken before its first free-space read and held until its pass ends, so a request that waited decides from a
+fresh reading — `enough` with `removed=0` when the earlier pass already reached the floor. Requests for different own
+trees, requests in dry-run or read-only mode, and requests whose own tree is `-` are not serialized by it.
+
 `run.sh --dry-run` lists the directories the cleaning host would remove, each as `would-delete <tree>/<directory> <MiB>
 MiB`, and then the summary `make-room: <enough|short> free_kib=<KiB> removed=<n> in_use=<n> recent=<n> cut=<0|1>`,
 whose free space is the projected one and whose `cut=1` means the budget ended the removals. It removes nothing and
@@ -218,7 +223,8 @@ time is the sweep's order key, see "The hourly sweep"),
 `tree-last-use/<tree name>` for the epoch second of the tree's last sync or run, `tree-owners.lock` for the lock
 that serializes every owner record and tree change, `tree-locks/<tree name>.lock` for activity in each tree
 (these small lock files remain after tree removal so a waiting process cannot acquire a different lock file for
-the same name), `slots/` for the four
+the same name), `make-room-locks/<own tree name>.lock` for the lock that serializes same-tree make-room requests
+(kept once created for the same reason), `slots/` for the four
 build slot locks, `slot-waits.log` for the slot wait record, `build-dirs.log` for the cleaning log (see "Cleaning"),
 `cargo/` and `rustup/` for the toolchain,
 `bin/` for uv and sccache, `node/` for Node, `python/` and `cache/` for the uv and sccache

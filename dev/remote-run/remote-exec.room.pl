@@ -10,11 +10,15 @@
 # Modes: delete removes; dry-run prints what delete would remove and removes nothing; read-only only reports the free
 # space, for a host whose build directories this run does not remove. Delete and read-only write an enough or short row
 # to the log, and dry-run writes none.
+#
+# A delete-mode request that names its own tree holds a lock keyed by that tree's name for its whole pass, so two
+# requests for one tree never clean at once on this host. A request that waited for the lock reads the free space only
+# after the holder's pass ended, so it decides from a fresh reading, never from one taken before its wait.
 
 use strict;
 use warnings;
 
-use Fcntl qw(:flock O_WRONLY O_CREAT O_APPEND);
+use Fcntl qw(:flock O_RDWR O_WRONLY O_CREAT O_APPEND);
 use File::Path qw(remove_tree);
 use POSIX qw(strftime);
 
@@ -98,6 +102,22 @@ sub room_candidates {
   return sort { $a->{last_use} <=> $b->{last_use} || $a->{name} cmp $b->{name} } @candidates;
 }
 
+# The lock that serializes the cleaning passes of delete-mode requests for one own tree on this host. Its file is
+# keyed by the tree's name and stays once created, so a request that finds it locked waits on the same inode; the
+# kernel releases the lock when the holder exits or is killed.
+sub lock_make_room {
+  my ($base_dir, $own_name) = @_;
+  fail(2, "invalid own tree name: $own_name") unless $own_name =~ /\A[A-Za-z0-9._-]+\z/;
+  my $lock_dir = "$base_dir/make-room-locks";
+  if (!-d $lock_dir) {
+    mkdir $lock_dir, 0700 or -d $lock_dir or fail(2, "cannot create make-room lock directory $lock_dir: $!");
+  }
+  my $path = "$lock_dir/$own_name.lock";
+  sysopen my $handle, $path, O_RDWR | O_CREAT, 0600 or fail(2, "cannot open make-room lock $path: $!");
+  flock $handle, LOCK_EX or fail(2, "cannot lock the make-room pass of $own_name: $!");
+  return $handle;
+}
+
 # Makes room on this host. Prints each dry-run removal on stdout and each removal on stderr, then one summary line on
 # stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N cut=<0|1>. Floor 0 is always enough.
 # The budget is in seconds from the call. The first removal is always made, so a sweep whose trees used up their share
@@ -112,6 +132,9 @@ sub make_room {
   my $deadline = time() + $budget_seconds;
   my $cut = 0;
   my $own_name = $own_arg eq '-' ? undef : $own_arg;
+  # The room lock comes before the first free-space read: a same-tree request that waited for it reads the space only
+  # once the holder's pass ended, so it never decides from a reading taken before its wait.
+  my $room_lock = $mode eq 'delete' && defined $own_name ? lock_make_room($base_dir, $own_name) : undef;
   my $free = room_free_kib($base_dir);
   my %count = (removed => 0, in_use => 0, recent => 0);
   my @candidates = $mode eq 'read-only' ? () : room_candidates($base_dir, $caller_host, $own_name);

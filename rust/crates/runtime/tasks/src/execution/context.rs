@@ -8,7 +8,7 @@ use crate::landing_result_input;
 use crate::prompts::{self};
 use crate::review;
 use crate::review_overlap;
-use crate::review_text;
+use crate::review_text::{self, ReviewCommits};
 use crate::task_input_prompt::compose_input_prompt;
 use crate::{cold_read_shorthand, reader_vocabulary};
 use anyhow::{Context, anyhow};
@@ -132,8 +132,7 @@ impl TaskExecutionAdapter {
     if let Some(note) = landing_result_input::landing_note(RunKind::Review, &batch, landing.as_ref()) {
       context_lines.insert(0, note);
     }
-    let commits =
-      review_text::ReviewCommits { work_commits, fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()) };
+    let commits = ReviewCommits { work_commits, fix_rounds_left: crate::land::fix_rounds_left(landing.as_ref()) };
     Ok(prompts::review_task_context(
       branch,
       worktree,

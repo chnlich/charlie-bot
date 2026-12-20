@@ -34,8 +34,10 @@ const MAX_FORM_FIELD_BYTES: usize = 1024 * 1024;
 const MAX_FORM_FILES: usize = 1000;
 const MAX_FORM_FIELDS: usize = 1000;
 
-const FIELD_REQUIRED: &str = "Field required";
-const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
+/// The pydantic message for a required field that the request lacks.
+pub const FIELD_REQUIRED: &str = "Field required";
+/// The pydantic message for a field that the request model forbids.
+pub const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
 const MODEL_ATTRIBUTES: &str =
   "Input should be a valid dictionary or object to extract fields from";
 

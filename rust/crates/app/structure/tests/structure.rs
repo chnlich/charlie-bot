@@ -2375,6 +2375,18 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "Field required",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::extract::FIELD_REQUIRED`; it is the pydantic message for a missing required \
+           field.",
+  },
+  OwnerRow {
+    name: "Extra inputs are not permitted",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::extract::EXTRA_FORBIDDEN`; it is the pydantic message for a field the model \
+           forbids.",
+  },
+  OwnerRow {
     name: "Session not found",
     owner: "runtime/store",
     hint: "Use `charliebot_store::SESSION_NOT_FOUND_DETAIL`; every route that answers a missing session reads its \

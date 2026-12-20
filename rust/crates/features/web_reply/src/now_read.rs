@@ -85,7 +85,8 @@ pub fn read(
     .prompt_pair(&host.repo_root)
     .map_err(anyhow_exit)?;
   let rule = cold_read_shorthand::text_rule(host, now).map_err(anyhow_exit)?;
-  let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(anyhow_exit)?;
+  let vocabulary =
+    reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(anyhow_exit)?;
   let probe_prompt = cold_read::text_probe_input(now, &vocabulary, &rule, &questions);
   read_probe(&probe_prompt, &system_prompt, run)
 }
@@ -158,7 +159,12 @@ mod tests {
 
   /// The quoted parts of one test, in order.
   fn quotes(reading: &NowReading, test: NowTest) -> Vec<&str> {
-    reading.findings.iter().filter(|finding| finding.test == test).map(|finding| finding.quote.as_str()).collect()
+    reading
+      .findings
+      .iter()
+      .filter(|finding| finding.test == test)
+      .map(|finding| finding.quote.as_str())
+      .collect()
   }
 
   #[test]
@@ -184,8 +190,7 @@ mod tests {
 
   #[test]
   fn an_agent_side_sentence_with_none_on_both_findings_questions_is_no_finding() {
-    let chinese =
-      "（1）无。\n（2）无。\n（3）本线的一个 worker 正在按这 12 处修改计划页。\n（4）无，每句都是本线的工作。";
+    let chinese = "（1）无。\n（2）无。\n（3）本线的一个 worker 正在按这 12 处修改计划页。\n（4）无，每句都是本线的工作。";
     let english = "(1) none — the Now names no user action.\n(2) none.\n(3) \"The child is still running.\"\n(4) none, agent-side only.";
 
     for answer in [chinese, english] {
@@ -232,14 +237,20 @@ mod tests {
     };
     let line = finding.refusal_line();
 
-    assert!(line.contains("本线已派出一个 worker。") && line.contains("本线在等它的报告。"), "{line}");
+    assert!(
+      line.contains("本线已派出一个 worker。") && line.contains("本线在等它的报告。"),
+      "{line}"
+    );
     assert!(line.contains(NowTest::RuleWording.words()), "{line}");
     assert!(!line.contains('\n'), "{line}");
   }
 
   #[test]
   fn a_user_action_refusal_line_names_the_user_action_test() {
-    let finding = NowFinding { test: NowTest::UserAction, quote: "请你在计划页上选 A 或 B。".to_string() };
+    let finding = NowFinding {
+      test: NowTest::UserAction,
+      quote: "请你在计划页上选 A 或 B。".to_string(),
+    };
     assert!(finding.refusal_line().contains(NowTest::UserAction.words()));
   }
 

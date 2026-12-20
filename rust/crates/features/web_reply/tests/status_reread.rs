@@ -18,7 +18,8 @@ struct Sample {
 #[test]
 fn each_sample_turn_gets_its_verdict_and_reason() {
   let samples: Vec<Sample> =
-    serde_json::from_str(include_str!("fixtures/status_reread_samples.json")).expect("the samples parse");
+    serde_json::from_str(include_str!("fixtures/status_reread_samples.json"))
+      .expect("the samples parse");
   assert!(!samples.is_empty());
   for sample in samples {
     let answer = check_status_reread(&sample.input, UtcDateTime::now());
@@ -30,7 +31,11 @@ fn each_sample_turn_gets_its_verdict_and_reason() {
     };
     assert_eq!(verdict, sample.expect, "{}: {answer:?}", sample.name);
     for fragment in &sample.reason_contains {
-      assert!(text.contains(fragment.as_str()), "{}: the reason lacks {fragment:?}: {text}", sample.name);
+      assert!(
+        text.contains(fragment.as_str()),
+        "{}: the reason lacks {fragment:?}: {text}",
+        sample.name
+      );
     }
   }
 }

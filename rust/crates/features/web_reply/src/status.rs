@@ -45,8 +45,8 @@ use crate::reply_shared::ITEM_SHA256;
 use crate::shorthand_gloss;
 use crate::status_patch::StatusPatch;
 use crate::status_record::{
-  GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus,
-  effective_waiting, shown_since,
+  GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD,
+  WebStatus, effective_waiting, shown_since,
 };
 use crate::waiting_id;
 use crate::waiting_kind;
@@ -102,7 +102,10 @@ struct Problem {
 /// and the Status view's checkboxes read this one rule: an item is answered when its done or reply click names its id,
 /// and an edit to the item itself gives it a new id, so the click no longer names it. A click with another button marks
 /// the item sent, not answered. An unreadable status is the failure this package raises for it.
-pub(crate) fn has_unanswered_waiting(store: &Store, meta: &SessionMetadata) -> anyhow::Result<bool> {
+pub(crate) fn has_unanswered_waiting(
+  store: &Store,
+  meta: &SessionMetadata,
+) -> anyhow::Result<bool> {
   let status = stored_status(meta).map_err(status_failure)?;
   let Some(status) = status.filter(|status| !status.waiting.is_empty()) else {
     return Ok(false);
@@ -124,10 +127,16 @@ fn status_failure(error: WebReplyError) -> anyhow::Error {
 /// The patch that the JSON `text` holds. A refusal is a 422 whose detail an agent reads.
 pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   let raw: Value = serde_json::from_str(text).map_err(|error| {
-    WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, format!("Status file is not JSON: {error}"))
+    WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      format!("Status file is not JSON: {error}"),
+    )
   })?;
   let Value::Object(fields) = raw else {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Status file is not a JSON object"));
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "Status file is not a JSON object",
+    ));
   };
   refuse_server_fields(&fields)?;
   let mut problems = Vec::new();
@@ -141,7 +150,10 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
     problems.push(Problem { loc: key.clone(), msg: EXTRA_FORBIDDEN });
   }
   if !problems.is_empty() {
-    let summary = problems.iter().map(|problem| format!("{}: {}", problem.loc, problem.msg)).collect::<Vec<_>>();
+    let summary = problems
+      .iter()
+      .map(|problem| format!("{}: {}", problem.loc, problem.msg))
+      .collect::<Vec<_>>();
     return Err(WebReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
       format!("Status file is invalid: {}", summary.join("; ")),
@@ -177,7 +189,10 @@ fn refuse_server_fields(fields: &Map<String, Value>) -> Result<(), WebReplyError
     if !written.is_empty() {
       return Err(WebReplyError::refused(
         StatusCode::UNPROCESSABLE_ENTITY,
-        format!("Waiting item fields {} are written by the server; remove them from the file", written.join(", ")),
+        format!(
+          "Waiting item fields {} are written by the server; remove them from the file",
+          written.join(", ")
+        ),
       ));
     }
   }
@@ -229,12 +244,14 @@ fn assign_since(
   let mut assigned: Vec<Option<WaitingItem>> = vec![None; new_items.len()];
   let numbered_new_items = new_items.iter().enumerate();
   for (index, item) in numbered_new_items {
-    let Some(match_slot) = available.iter().position(|stored| stored.is_some_and(|stored| stored.text == item.text))
+    let Some(match_slot) =
+      available.iter().position(|stored| stored.is_some_and(|stored| stored.text == item.text))
     else {
       continue;
     };
     let stored = available[match_slot].take().expect("the matched slot holds a stored item");
-    assigned[index] = Some(WaitingItem { since: stored.since, since_exact: stored.since_exact, ..item.clone() });
+    assigned[index] =
+      Some(WaitingItem { since: stored.since, since_exact: stored.since_exact, ..item.clone() });
   }
   let mut new_groups: HashMap<String, Vec<usize>> = HashMap::new();
   let mut stored_groups: HashMap<String, Vec<usize>> = HashMap::new();
@@ -256,10 +273,14 @@ fn assign_since(
     let numbered_indices = indices.iter().enumerate();
     for (position, index) in numbered_indices {
       assigned[*index] = Some(match paired.get(position).and_then(|slot| available[*slot]) {
-        Some(stored) => {
-          WaitingItem { since: stored.since, since_exact: stored.since_exact, ..new_items[*index].clone() }
+        Some(stored) => WaitingItem {
+          since: stored.since,
+          since_exact: stored.since_exact,
+          ..new_items[*index].clone()
+        },
+        None => {
+          WaitingItem { since: Some(now), since_exact: Some(true), ..new_items[*index].clone() }
         }
-        None => WaitingItem { since: Some(now), since_exact: Some(true), ..new_items[*index].clone() },
       });
     }
   }
@@ -273,7 +294,10 @@ pub fn parse_item(raw: &Value) -> Result<WaitingItem, WebReplyError> {
   let mut problems = Vec::new();
   let item = waiting_item(raw, "", &mut problems);
   if !problems.is_empty() {
-    let summary = problems.iter().map(|problem| format!("{}: {}", problem.loc, problem.msg)).collect::<Vec<_>>();
+    let summary = problems
+      .iter()
+      .map(|problem| format!("{}: {}", problem.loc, problem.msg))
+      .collect::<Vec<_>>();
     return Err(WebReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
       format!("Waiting item is invalid: {}", summary.join("; ")),
@@ -283,8 +307,13 @@ pub fn parse_item(raw: &Value) -> Result<WaitingItem, WebReplyError> {
 }
 
 /// The item payload the digest covers: JSON with the keys sorted and non-ASCII text literal.
-const ITEM_DIGEST_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: true, item_separator: ", ", key_separator: ": ", indent: None };
+const ITEM_DIGEST_JSON: JsonStyle = JsonStyle {
+  ensure_ascii: false,
+  sort_keys: true,
+  item_separator: ", ",
+  key_separator: ": ",
+  indent: None,
+};
 
 /// Add each item's click marks to the status payload: `answered` for its done or reply click, `sent` for its click
 /// record unless that record is a done click.
@@ -344,8 +373,13 @@ fn settle_digests(turn: &[Value], since: Option<UtcDateTime>) -> HashSet<String>
 /// The incoming waiting items the stored status already holds: each kept item needs a `settle` record before a set
 /// may store it again. An item whose digest cannot be read is left to the page-link refusal that names it.
 fn kept_items(items: &[WaitingItem], stored: &[WaitingItem]) -> Vec<WaitingItem> {
-  let stored_digests: HashSet<String> = stored.iter().filter_map(|item| item_sha256(item).ok()).collect();
-  items.iter().filter(|item| item_sha256(item).is_ok_and(|digest| stored_digests.contains(&digest))).cloned().collect()
+  let stored_digests: HashSet<String> =
+    stored.iter().filter_map(|item| item_sha256(item).ok()).collect();
+  items
+    .iter()
+    .filter(|item| item_sha256(item).is_ok_and(|digest| stored_digests.contains(&digest)))
+    .cloned()
+    .collect()
 }
 
 /// The kept items that still need a `settle` cold read: the incoming items the stored status keeps, whose digest has
@@ -372,7 +406,11 @@ struct RemainingRead {
 }
 
 /// The Remaining read the set needs, or `None` when the list's content needs no read.
-fn remaining_read(patch: &StatusPatch, stored_remaining: &[String], turn: &[Value]) -> Option<RemainingRead> {
+fn remaining_read(
+  patch: &StatusPatch,
+  stored_remaining: &[String],
+  turn: &[Value],
+) -> Option<RemainingRead> {
   let since = session_turn::last_input_at(turn);
   let changed = patch.remaining.as_ref().is_some_and(|next| *next != stored_remaining);
   let prospective = patch.remaining.clone().unwrap_or_else(|| stored_remaining.to_vec());
@@ -398,7 +436,10 @@ fn require_waiting_context(items: &[WaitingItem]) -> Result<(), WebReplyError> {
 
 /// Refuse a non-empty `waiting` list when the session's approver is its parent node, so parent-approved sessions
 /// escalate blockers and approval requests to their parent instead of writing user-facing Waiting on you items.
-fn refuse_parent_approved_waiting(meta: &SessionMetadata, patch: &StatusPatch) -> Result<(), WebReplyError> {
+fn refuse_parent_approved_waiting(
+  meta: &SessionMetadata,
+  patch: &StatusPatch,
+) -> Result<(), WebReplyError> {
   if meta.parent_approved() && patch.waiting.as_deref().is_some_and(|items| !items.is_empty()) {
     return Err(WebReplyError::Refused {
       status: StatusCode::CONFLICT,
@@ -419,9 +460,9 @@ fn page_link_refusals(items: &[WaitingItem]) -> Vec<(usize, String)> {
     .iter()
     .enumerate()
     .filter_map(|(index, item)| {
-      user_text_checks::check_page_link(item.link.as_deref())
-        .err()
-        .map(|reason| (index, format!("waiting.{index} item {:?} link {:?}: {reason}", item.text, item.link)))
+      user_text_checks::check_page_link(item.link.as_deref()).err().map(|reason| {
+        (index, format!("waiting.{index} item {:?} link {:?}: {reason}", item.text, item.link))
+      })
     })
     .collect()
 }
@@ -429,7 +470,10 @@ fn page_link_refusals(items: &[WaitingItem]) -> Vec<(usize, String)> {
 /// The details for every page link refused by the status entry.
 fn page_link_refusal_detail(refusals: &[(usize, String)]) -> String {
   let details = refusals.iter().map(|(_, detail)| detail.clone()).collect::<Vec<_>>();
-  format!("Waiting links must resolve to rendered browser pages; nothing was stored:\n{}", refusal_lines(&details))
+  format!(
+    "Waiting links must resolve to rendered browser pages; nothing was stored:\n{}",
+    refusal_lines(&details)
+  )
 }
 
 /// The refusal details in item order.
@@ -463,13 +507,17 @@ pub async fn record_item_check(
   let item = parse_item(raw_item)?;
   let digest = item_sha256(&item)?;
   if answer.trim().is_empty() {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "the cold-read answer is blank".to_string()));
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "the cold-read answer is blank".to_string(),
+    ));
   }
   if name == cold_read::ASK {
     waiting_kind::require_judged_kind(answer)?;
   }
   let known = reader_vocabulary::known_terms_of_server(features).map_err(WebReplyError::Failed)?;
-  let findings = ask_rounds::recorded_findings(name, raw_item, answer, &known).map_err(WebReplyError::Failed)?;
+  let findings =
+    ask_rounds::recorded_findings(name, raw_item, answer, &known).map_err(WebReplyError::Failed)?;
   cold_read_record::record(
     features,
     session_id,
@@ -499,7 +547,10 @@ pub async fn record_remaining_check(
 ) -> Result<Value, WebReplyError> {
   reply::require_manager_session(features, session_id).await?;
   if answer.trim().is_empty() {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "the cold-read answer is blank".to_string()));
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "the cold-read answer is blank".to_string(),
+    ));
   }
   let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
   let findings = remaining_rounds::ownership_findings(answer).map_err(WebReplyError::Failed)?;
@@ -524,7 +575,11 @@ pub async fn record_remaining_check(
 /// Return the waiting items in `text` whose current digest has no matching `ask` cold-read record, the kept items that
 /// still need a settle cold read, the Remaining list that still needs its cold read, and the turn's record when `settle`
 /// or the Remaining read is non-empty. When neither is needed, the answer carries `unread` alone.
-pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &str) -> Result<Value, WebReplyError> {
+pub async fn unread_waiting(
+  features: &FeatureContext,
+  session_id: &str,
+  text: &str,
+) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let patch = parse_patch(text)?;
   let stored = stored_status(&meta)?;
@@ -542,7 +597,10 @@ pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &
   };
   let page_refusals = page_link_refusals(&prospective);
   if !page_refusals.is_empty() {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, page_link_refusal_detail(&page_refusals)));
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      page_link_refusal_detail(&page_refusals),
+    ));
   }
   require_current_plan_links(features, &prospective, &scan_context)?;
   let ask_log = ask_rounds::log(features, session_id).await?;
@@ -678,8 +736,9 @@ fn waiting_item(item: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<
       None
     }
   };
-  let extra_keys =
-    fields.keys().filter(|key| !matches!(key.as_str(), "text" | "context" | "link" | "kind" | "since" | "since_exact"));
+  let extra_keys = fields.keys().filter(|key| {
+    !matches!(key.as_str(), "text" | "context" | "link" | "kind" | "since" | "since_exact")
+  });
   for key in extra_keys {
     problems.push(Problem { loc: nested_loc(loc, key), msg: EXTRA_FORBIDDEN });
   }
@@ -694,7 +753,8 @@ fn nested_loc(prefix: &str, field: &str) -> String {
 /// The texts the file-link scanner reads, in order: goal, now, each waiting item's text and context, then each
 /// remaining milestone. A structured Waiting link is checked by the page-link owner.
 fn scanned_texts(patch: &StatusPatch) -> Vec<&str> {
-  let mut texts: Vec<&str> = patch.goal.iter().chain(patch.now.iter()).flatten().map(String::as_str).collect();
+  let mut texts: Vec<&str> =
+    patch.goal.iter().chain(patch.now.iter()).flatten().map(String::as_str).collect();
   let waiting_items = patch.waiting.iter().flatten();
   for item in waiting_items {
     texts.push(item.text.as_str());
@@ -725,7 +785,11 @@ async fn remaining_missing(
 /// a non-blank context and a matching cold-read digest. A stale plan link refuses the set before the cold read, and a
 /// null Goal refuses it always: a manager's Goal is never cleared. The return adds the Now length and
 /// `remaining_missing`; a refusal stores and records nothing.
-pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str) -> Result<Value, WebReplyError> {
+pub async fn set_status(
+  features: &FeatureContext,
+  session_id: &str,
+  text: &str,
+) -> Result<Value, WebReplyError> {
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   reply::require_manager_session(features, session_id).await?;
   let patch = parse_patch(text)?;
@@ -747,8 +811,12 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
-  basis::refuse_missing_basis(features.store.config(), stored.as_ref(), patch.waiting.as_deref().unwrap_or_default())
-    .await?;
+  basis::refuse_missing_basis(
+    features.store.config(),
+    stored.as_ref(),
+    patch.waiting.as_deref().unwrap_or_default(),
+  )
+  .await?;
   let base = stored.clone().unwrap_or(WebStatus {
     goal: None,
     now: None,
@@ -760,7 +828,8 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   let stored_waiting = effective_waiting(&base);
   let prospective = patch.waiting.clone().unwrap_or_else(|| stored_waiting.clone());
   let page_refusals = page_link_refusals(&prospective);
-  let mut refusal_details = page_refusals.iter().map(|(_, detail)| detail.clone()).collect::<Vec<_>>();
+  let mut refusal_details =
+    page_refusals.iter().map(|(_, detail)| detail.clone()).collect::<Vec<_>>();
   let mut refusal_status =
     if page_refusals.is_empty() { StatusCode::CONFLICT } else { StatusCode::UNPROCESSABLE_ENTITY };
   let mut refused = !page_refusals.is_empty();
@@ -788,7 +857,9 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
     for (index, item) in numbered_items {
       let digest = match item_sha256(item) {
         Ok(digest) => digest,
-        Err(_) if page_refusals.iter().any(|(refused_index, _)| *refused_index == index) => continue,
+        Err(_) if page_refusals.iter().any(|(refused_index, _)| *refused_index == index) => {
+          continue;
+        }
         Err(error) => return Err(error),
       };
       let needs_read = ask_rounds::needs_read(&ask_log, &digest, item.link.as_deref());
@@ -796,7 +867,9 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
         refusal_details.push(format!("Waiting on you item {:?} needs a cold read", item.text));
         refused = true;
       }
-      if let Some(detail) = waiting_kind::judged_mismatch(index, item, read_kinds.get(&digest).copied(), needs_read) {
+      if let Some(detail) =
+        waiting_kind::judged_mismatch(index, item, read_kinds.get(&digest).copied(), needs_read)
+      {
         refusal_details.push(detail);
         refused = true;
       }
@@ -805,8 +878,10 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
     for item in kept_items(items, &stored_waiting) {
       let Ok(digest) = item_sha256(&item) else { continue };
       if !recorded.contains(&digest) {
-        refusal_details
-          .push(format!("Waiting on you item {:?} was kept, so it needs a cold read of this turn's record", item.text));
+        refusal_details.push(format!(
+          "Waiting on you item {:?} was kept, so it needs a cold read of this turn's record",
+          item.text
+        ));
         refused = true;
       }
     }
@@ -834,7 +909,8 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   let mut status = base;
   let changed = patch.named();
   let StatusPatch { goal, now: now_item, waiting: _, remaining } = patch;
-  let goal_changed = matches!(&goal, Some(Some(new)) if status.goal.as_deref() != Some(new.as_str()));
+  let goal_changed =
+    matches!(&goal, Some(Some(new)) if status.goal.as_deref() != Some(new.as_str()));
   if let Some(goal) = goal {
     status.goal = goal;
   }
@@ -851,7 +927,8 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
   let missing = remaining_missing(features, &meta, &status).await?;
   let payload = payload_of(&status);
   let values = Map::from_iter([(STATUS_FIELD.to_string(), payload.clone())]);
-  let written = features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;
+  let written =
+    features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;
   require_stored_readback(&written, &payload, session_id)?;
   drop(guard);
   let labels = changed.iter().map(|item| label(item)).collect::<Vec<_>>();
@@ -869,7 +946,9 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
     .await?;
   confirmation::notify_pages(features, session_id, false).await?;
   if goal_changed
-    && let Err(error) = charliebot_tasks::instructions_refresh::refresh_manager_instructions(features, session_id).await
+    && let Err(error) =
+      charliebot_tasks::instructions_refresh::refresh_manager_instructions(features, session_id)
+        .await
   {
     tracing::warn!(session = %session_id, error = %format!("{error:#}"), "manager_instructions_refresh_failed");
   }
@@ -883,7 +962,11 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
 }
 
 /// The status `meta` stores must equal `payload`, the full status table the set wrote.
-fn require_stored_readback(meta: &SessionMetadata, payload: &Value, session_id: &str) -> Result<(), WebReplyError> {
+fn require_stored_readback(
+  meta: &SessionMetadata,
+  payload: &Value,
+  session_id: &str,
+) -> Result<(), WebReplyError> {
   if meta.extra(STATUS_FIELD) != Some(payload) {
     return Err(WebReplyError::Failed(anyhow::anyhow!(
       "session {session_id} stores a status that diverges from the write"
@@ -897,7 +980,10 @@ fn require_stored_readback(meta: &SessionMetadata, payload: &Value, session_id: 
 /// A confirmation stamps the stored record's `confirmed_at`, so every item it keeps shows this time, and notifies the
 /// session's own page and its ancestors' pages. A stale plan link in a stored item refuses the confirmation with 409
 /// and names the newest file. A confirmation records one web_status_confirmed event and cold reads nothing.
-pub async fn confirm_status(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
+pub async fn confirm_status(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let status = stored_status(&meta)?.unwrap_or(WebStatus {
     goal: None,
@@ -913,7 +999,10 @@ pub async fn confirm_status(features: &FeatureContext, session_id: &str) -> Resu
   let status = confirmation::stamp(features, session_id).await?.unwrap_or(status);
   features
     .store
-    .persist_and_broadcast(session_id, json!({"type": WEB_STATUS_CONFIRMED, "content": "Status confirmed"}))
+    .persist_and_broadcast(
+      session_id,
+      json!({"type": WEB_STATUS_CONFIRMED, "content": "Status confirmed"}),
+    )
     .await?;
   confirmation::notify_pages(features, session_id, true).await?;
   tracing::info!(session = %session_id, "{}", WEB_STATUS_CONFIRMED);
@@ -983,7 +1072,10 @@ fn derived_payload(item: &OpenWaitingItem) -> Value {
 /// The session's status, waiting items of open descendants and Now items of open children, newest
 /// first. A descendant needs waiting items; a child needs a Now value. The derived items the session holds ride
 /// beside the stored ones, under `derived_waiting`. The session's own task state rides under `own_task_state`.
-pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
+pub async fn read_status(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let stored = stored_status(&meta)?;
   // The exact click fold is needed only when the session stores waiting items; see has_unanswered_waiting above.
@@ -993,7 +1085,8 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     move |store| {
       let tree = read_status_tree(store, &session_id)?;
       let own_task_state = store.status_task_state(&session_id)?;
-      let own_clicked = if own_has_waiting { store.status_clicked(&session_id)? } else { Vec::new() };
+      let own_clicked =
+        if own_has_waiting { store.status_clicked(&session_id)? } else { Vec::new() };
       Ok((tree, own_task_state, own_clicked))
     }
   })
@@ -1020,8 +1113,12 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     rows.push((descendant.status.updated_at, row));
   }
   rows.sort_by_key(|(updated_at, _)| Reverse(*updated_at));
-  let status_of: HashMap<&str, usize> =
-    tree.statuses.iter().enumerate().map(|(index, descendant)| (descendant.session_id.as_str(), index)).collect();
+  let status_of: HashMap<&str, usize> = tree
+    .statuses
+    .iter()
+    .enumerate()
+    .map(|(index, descendant)| (descendant.session_id.as_str(), index))
+    .collect();
   let mut children: Vec<(UtcDateTime, Value)> = Vec::new();
   for child_id in &tree.children {
     let Some(index) = status_of.get(child_id.as_str()) else {
@@ -1043,7 +1140,8 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     children.push((child.status.updated_at, row));
   }
   children.sort_by_key(|(updated_at, _)| Reverse(*updated_at));
-  let mut own_status = stored.as_ref().map(|status| status_payload_with_clicked(status, &own_clicked));
+  let mut own_status =
+    stored.as_ref().map(|status| status_payload_with_clicked(status, &own_clicked));
   if let (Some(payload), Some(status)) = (own_status.as_mut(), stored.as_ref()) {
     basis::mark_recheck(features.store.config(), payload, &status.waiting);
   }
@@ -1052,12 +1150,23 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     .iter()
     .map(|item| {
       let mut payload = derived_payload(item);
-      basis::mark_recheck_item(features.store.config(), &mut payload, item.context.as_deref(), item.since);
+      basis::mark_recheck_item(
+        features.store.config(),
+        &mut payload,
+        item.context.as_deref(),
+        item.since,
+      );
       payload
     })
     .collect();
-  let login_waiting =
-    login_wait::merge(features, own_status.as_mut(), session_id, &meta.name, &mut descendants, &mut derived_waiting)?;
+  let login_waiting = login_wait::merge(
+    features,
+    own_status.as_mut(),
+    session_id,
+    &meta.name,
+    &mut descendants,
+    &mut derived_waiting,
+  )?;
   Ok(json!({
     "session_id": session_id,
     "own_task_state": own_task_state,
@@ -1071,7 +1180,10 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
 
 /// The status read with the session's Remaining reminder, which the read-budget hook asks for after a `web status set`.
 /// The reminder reads the session's event log, so only this read pays for it.
-pub async fn read_status_with_reminder(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
+pub async fn read_status_with_reminder(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Value, WebReplyError> {
   let mut answer = read_status(features, session_id).await?;
   let meta = reply::require_manager_session(features, session_id).await?;
   let stored = stored_status(&meta)?;

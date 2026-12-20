@@ -20,7 +20,8 @@ use crate::reply::WebReplyError;
 
 /// A bare file-server path inside prose: the context and text fields carry these without a Markdown target.
 static MOUNT_PATH: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(&format!(r#"{}[^\s<>"'`)]*"#, regex::escape(file_urls::FILE_SERVER_MOUNT))).expect("valid pattern")
+  Regex::new(&format!(r#"{}[^\s<>"'`)]*"#, regex::escape(file_urls::FILE_SERVER_MOUNT)))
+    .expect("valid pattern")
 });
 
 /// Trailing punctuation that a link in prose does not keep (`LINK_TRAILING_PUNCTUATION_RE`).
@@ -72,7 +73,8 @@ impl PlanLinks {
     let relative = resolved.strip_prefix(&self.root).ok()?;
     let mut parts = relative.components();
     let session_id = parts.next()?.as_os_str().to_string_lossy().into_owned();
-    let rest: Vec<String> = parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    let rest: Vec<String> =
+      parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
     if rest.is_empty() {
       return None;
     }
@@ -83,7 +85,8 @@ impl PlanLinks {
   /// decides what a registry that does not read means.
   fn registry(&mut self, session_id: &str) -> Result<Option<Vec<Value>>, WebReplyError> {
     if !self.registries.contains_key(session_id) {
-      let plans = (self.read_plans)(&self.sessions_dir.join(session_id)).map_err(WebReplyError::Failed)?;
+      let plans =
+        (self.read_plans)(&self.sessions_dir.join(session_id)).map_err(WebReplyError::Failed)?;
       self.registries.insert(session_id.to_string(), plans);
     }
     Ok(self.registries.get(session_id).expect("the registry was just read").clone())
@@ -99,7 +102,9 @@ impl PlanLinks {
     };
     for plan in plans {
       let Value::Object(plan) = plan else {
-        return Err(WebReplyError::Failed(anyhow!("a plan of session {session_id} is not an object")));
+        return Err(WebReplyError::Failed(anyhow!(
+          "a plan of session {session_id} is not an object"
+        )));
       };
       let versions = plan.get("versions").ok_or_else(|| {
         WebReplyError::Failed(anyhow!(
@@ -113,9 +118,9 @@ impl PlanLinks {
           plan.get("id").map_or_else(|| "None".to_string(), |id| id.to_string())
         )));
       };
-      let matched = versions
-        .iter()
-        .find(|version| version_file(version).is_some_and(|file| posix_normpath(&file) == file_relative));
+      let matched = versions.iter().find(|version| {
+        version_file(version).is_some_and(|file| posix_normpath(&file) == file_relative)
+      });
       let Some(matched) = matched else { continue };
       let newest = versions
         .iter()
@@ -139,14 +144,12 @@ impl PlanLinks {
             .to_string(),
         ),
       };
-      let plan_id = plan
-        .get("id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| WebReplyError::Failed(anyhow!("plan of session {session_id} has no integer id")))?;
-      let newest_file = newest
-        .get("file")
-        .and_then(Value::as_str)
-        .ok_or_else(|| WebReplyError::Failed(anyhow!("plan {plan_id} newest version has no file string")))?;
+      let plan_id = plan.get("id").and_then(Value::as_i64).ok_or_else(|| {
+        WebReplyError::Failed(anyhow!("plan of session {session_id} has no integer id"))
+      })?;
+      let newest_file = newest.get("file").and_then(Value::as_str).ok_or_else(|| {
+        WebReplyError::Failed(anyhow!("plan {plan_id} newest version has no file string"))
+      })?;
       return Ok(Some(Binding {
         newest_file: self.sessions_dir.join(&session_id).join(newest_file),
         session_id,
@@ -176,13 +179,17 @@ impl PlanLinks {
   }
 
   /// The link text and local file path of each file link `value` names.
-  fn links(&self, value: Option<&str>, scan_context: &ScanContext) -> Result<Vec<(String, PathBuf)>, WebReplyError> {
+  fn links(
+    &self,
+    value: Option<&str>,
+    scan_context: &ScanContext,
+  ) -> Result<Vec<(String, PathBuf)>, WebReplyError> {
     let Some(value) = value else {
       return Ok(Vec::new());
     };
     let mut links = Vec::new();
-    for finding in
-      file_urls::scan_file_links(value, Some(scan_context)).map_err(|error| WebReplyError::Failed(error.into()))?
+    for finding in file_urls::scan_file_links(value, Some(scan_context))
+      .map_err(|error| WebReplyError::Failed(error.into()))?
     {
       if finding.live != Some(true) {
         continue;
@@ -284,7 +291,10 @@ pub fn stale_detail(stale: &[StaleLink]) -> String {
     let binding = &entry.binding;
     let reason = match &binding.closed {
       None => {
-        format!("plan {} version {} is older than version {}", binding.plan_id, binding.version, binding.newest_version)
+        format!(
+          "plan {} version {} is older than version {}",
+          binding.plan_id, binding.version, binding.newest_version
+        )
       }
       Some(closed) => format!(
         "plan {} is closed ({closed}); its newest version is version {}",
@@ -312,7 +322,8 @@ mod tests {
 
   fn registry(dir: &Path, session_id: &str, plans: Value) -> PathBuf {
     let path = dir.join(session_id).join("plans.json");
-    fs::create_dir_all(path.parent().expect("the session directory")).expect("the session directory writes");
+    fs::create_dir_all(path.parent().expect("the session directory"))
+      .expect("the session directory writes");
     fs::write(&path, json!({"plans": plans}).to_string()).expect("the plan registry writes");
     path
   }
@@ -363,11 +374,16 @@ mod tests {
     );
     let mut links = PlanLinks::new(dir.path().to_path_buf(), read_plans_fixture);
 
-    let old_binding = links.binding(&old).expect("the registry reads").expect("the old version binds");
-    let closed_binding = links.binding(&closed_page).expect("the registry reads").expect("the closed version binds");
+    let old_binding =
+      links.binding(&old).expect("the registry reads").expect("the old version binds");
+    let closed_binding =
+      links.binding(&closed_page).expect("the registry reads").expect("the closed version binds");
 
     assert!(old_binding.stale());
-    assert_eq!(old_binding.newest_file, dir.path().join("s1").join("artifacts").join("plan_01_v2.html"));
+    assert_eq!(
+      old_binding.newest_file,
+      dir.path().join("s1").join("artifacts").join("plan_01_v2.html")
+    );
     assert!(closed_binding.stale());
     assert_eq!(closed_binding.closed.as_deref(), Some("completed"));
   }
@@ -398,7 +414,8 @@ mod tests {
     let page = dir.path().join("s1").join("artifacts").join("plan_01_v1.html");
     fs::create_dir_all(page.parent().unwrap()).expect("the artifact directory writes");
     fs::write(&page, "page").expect("the page writes");
-    fs::write(dir.path().join("s1").join("plans.json"), "invalid JSON").expect("the broken registry writes");
+    fs::write(dir.path().join("s1").join("plans.json"), "invalid JSON")
+      .expect("the broken registry writes");
     let mut links = PlanLinks::new(dir.path().to_path_buf(), read_plans_fixture);
     assert!(links.binding(&page).is_err(), "invalid JSON fails");
 
@@ -419,7 +436,10 @@ mod tests {
   fn posix_normpath_matches_posixpath_for_the_paths_the_lookup_compares() {
     assert_eq!(posix_normpath("artifacts/plan_01_v2.html"), "artifacts/plan_01_v2.html");
     assert_eq!(posix_normpath("artifacts/./plan_01_v2.html"), "artifacts/plan_01_v2.html");
-    assert_eq!(posix_normpath("artifacts/../artifacts/plan_01_v2.html"), "artifacts/plan_01_v2.html");
+    assert_eq!(
+      posix_normpath("artifacts/../artifacts/plan_01_v2.html"),
+      "artifacts/plan_01_v2.html"
+    );
     assert_eq!(posix_normpath("artifacts//plan_01_v2.html"), "artifacts/plan_01_v2.html");
     assert_eq!(posix_normpath("/a/b/../c"), "/a/c");
     assert_eq!(posix_normpath("/.."), "/");
@@ -441,9 +461,11 @@ mod tests {
     let mut links = PlanLinks::new(dir.path().to_path_buf(), read_plans_fixture);
     let plan_link = format!("{}{}", file_urls::FILE_SERVER_MOUNT, page.display());
 
-    let plan_target = links.target(&item("Decide", Some(&plan_link))).expect("the lineage target resolves");
-    let link_target =
-      links.target(&item("Decide", Some("https://synthetic.invalid/answer"))).expect("the link target resolves");
+    let plan_target =
+      links.target(&item("Decide", Some(&plan_link))).expect("the lineage target resolves");
+    let link_target = links
+      .target(&item("Decide", Some("https://synthetic.invalid/answer")))
+      .expect("the link target resolves");
     let no_link_target = links.target(&item("Decide", None)).expect("the linkless target resolves");
 
     assert_eq!(plan_target, "plan:s1:7");

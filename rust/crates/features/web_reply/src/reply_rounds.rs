@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK};
+use charliebot_core::event_types::{
+  COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK,
+};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
@@ -101,22 +103,27 @@ pub(crate) fn read_findings(
   known: &[String],
 ) -> anyhow::Result<Vec<String>> {
   let readings = cold_read_answer::parse_numbered_readings(answer, numbers)?;
-  let mut findings: Vec<String> = cold_read_shorthand::unknown_codes_of(&readings[0].join("\n"), known)?
-    .iter()
-    .map(|code| cold_read_advice::finding_of(code))
-    .collect();
+  let mut findings: Vec<String> =
+    cold_read_shorthand::unknown_codes_of(&readings[0].join("\n"), known)?
+      .iter()
+      .map(|code| cold_read_advice::finding_of(code))
+      .collect();
   // The decision question is judged by its links, so it is cleared here rather than read as a finding of its own.
   let mut other_questions = readings.clone();
   other_questions[reply_decisions::DECISION_INDEX].clear();
-  let undo_index = numbers.iter().position(|&number| number == cold_read::REPLY_UNDO_QUESTION_NUMBER);
-  for (index, question) in cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1) {
+  let undo_index =
+    numbers.iter().position(|&number| number == cold_read::REPLY_UNDO_QUESTION_NUMBER);
+  for (index, question) in
+    cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1)
+  {
     let advice = advice_of(index, undo_index);
     findings.extend(question.iter().map(|finding| match advice {
       Some(advice) => cold_read_advice::with_advice(finding, advice),
       None => finding.clone(),
     }));
   }
-  findings.extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
+  findings
+    .extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
   Ok(findings)
 }
 
@@ -133,8 +140,10 @@ pub(crate) async fn check_records(
   let digest = digest.to_string();
   let run_id = run_id.map(str::to_string);
   tokio::task::spawn_blocking(move || -> Result<Vec<CheckRecord>, StoreError> {
-    let events =
-      store.chat_facts_of_types_sync(&session_id, &[WEB_REPLY, COLD_READ_CHECK, WEB_REPLY_CHECK, WEB_ASK_CHECK])?;
+    let events = store.chat_facts_of_types_sync(
+      &session_id,
+      &[WEB_REPLY, COLD_READ_CHECK, WEB_REPLY_CHECK, WEB_ASK_CHECK],
+    )?;
     let reply_index = run_id.as_deref().map(|run_id| {
       events
         .iter()
@@ -161,7 +170,9 @@ pub(crate) async fn check_records(
     Ok(records)
   })
   .await
-  .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the reply-check history read stopped: {error}")))?
+  .map_err(|error| {
+    WebReplyError::Failed(anyhow::anyhow!("the reply-check history read stopped: {error}"))
+  })?
   .map_err(WebReplyError::from)
 }
 
@@ -181,7 +192,8 @@ mod tests {
     unread: &serde_json::Value,
     run_id: &str,
   ) {
-    let findings: Vec<String> = serde_json::from_value(unread["code_findings"].clone()).expect("the held findings");
+    let findings: Vec<String> =
+      serde_json::from_value(unread["code_findings"].clone()).expect("the held findings");
     assert!(!findings.is_empty(), "the submission holds on a code finding");
     crate::reply::record_reply_check(
       &home.features,
@@ -260,7 +272,10 @@ mod tests {
     let no_reader = unanswered_finding("could not start a reader: no probe backend");
     let records = [model(&[&timed_out]), model(&[&no_reader])];
 
-    assert_eq!(round_of(&records), Round::Post { findings: vec![timed_out.clone(), no_reader.clone()] });
+    assert_eq!(
+      round_of(&records),
+      Round::Post { findings: vec![timed_out.clone(), no_reader.clone()] }
+    );
   }
 
   #[test]
@@ -359,12 +374,17 @@ mod tests {
       &config.charliebot_home,
     )
     .expect("the reply checks load");
-    for reply in ["The 2-node path is ready.", "KL divergence is measured.", "起飞 is familiar."] {
+    for reply in ["The 2-node path is ready.", "KL divergence is measured.", "起飞 is familiar."]
+    {
       let findings = checks.check_reply(reply).expect("the code-side reply check runs");
-      assert!(findings.iter().all(|finding| finding.check != VOCABULARY_RULE_TERM), "{reply}: {findings:?}");
+      assert!(
+        findings.iter().all(|finding| finding.check != VOCABULARY_RULE_TERM),
+        "{reply}: {findings:?}"
+      );
     }
 
-    let findings = checks.check_reply("子会话 is the internal term.").expect("the code-side reply check runs");
+    let findings =
+      checks.check_reply("子会话 is the internal term.").expect("the code-side reply check runs");
     assert_eq!(
       findings
         .iter()
@@ -389,26 +409,44 @@ mod tests {
     let first = "F12 stands without a gloss or a readable name";
     let code = "bare commit hash a6799847a stands without a readable name";
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!(unread["round"], json!(1));
-    record_reply_check(&home.features, &sid, text, "probe", &[first.to_string()], Some("(1) CODES: F12"), Some(run_id))
-      .await
-      .expect("the first read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      text,
+      "probe",
+      &[first.to_string()],
+      Some("(1) CODES: F12"),
+      Some(run_id),
+    )
+    .await
+    .expect("the first read is recorded");
 
     // The refused submission is the second one, so its code finding is recorded and the next submission posts.
-    let unread = unread_reply(&home.features, &sid, refused, Some(run_id), None).await.expect("the code check refuses");
+    let unread = unread_reply(&home.features, &sid, refused, Some(run_id), None)
+      .await
+      .expect("the code check refuses");
     assert_eq!(unread["round"], json!(2));
     assert_eq!(unread["code_findings"], json!([code]));
     record_held_round(&home, &sid, refused, &unread, run_id).await;
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("the third submission");
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None)
+      .await
+      .expect("the third submission");
     assert_eq!(unread, json!({"unread": false, "remaining_findings": [first, code]}));
 
-    let receipt = post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
-      .await
-      .expect("the third submission posts");
+    let receipt =
+      post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
+        .await
+        .expect("the third submission posts");
     assert_eq!(receipt["remaining_findings"], json!([first, code]));
-    let posted = home.events(&sid).into_iter().find(|event| event["type"] == "web_reply").expect("the posted reply");
+    let posted = home
+      .events(&sid)
+      .into_iter()
+      .find(|event| event["type"] == "web_reply")
+      .expect("the posted reply");
     assert_eq!(posted["web_reply"]["findings"], json!([first, code]));
   }
 
@@ -426,22 +464,41 @@ mod tests {
     let unanswered = [finding.clone()];
 
     // Each submission whose read gave no answer is recorded as a round, so the next submission is counted.
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!(unread["round"], json!(1));
-    record_reply_check(&home.features, &sid, text, UNANSWERED_READ_BACKEND, &unanswered, None, Some(run_id))
-      .await
-      .expect("the first unanswered read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      text,
+      UNANSWERED_READ_BACKEND,
+      &unanswered,
+      None,
+      Some(run_id),
+    )
+    .await
+    .expect("the first unanswered read is recorded");
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
     assert_eq!(unread["round"], json!(2));
-    record_reply_check(&home.features, &sid, text, UNANSWERED_READ_BACKEND, &unanswered, None, Some(run_id))
-      .await
-      .expect("the second unanswered read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      text,
+      UNANSWERED_READ_BACKEND,
+      &unanswered,
+      None,
+      Some(run_id),
+    )
+    .await
+    .expect("the second unanswered read is recorded");
 
     // The third submission posts without a read, and its receipt names the read that did not answer.
-    let receipt = post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
-      .await
-      .expect("the third submission posts");
+    let receipt =
+      post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
+        .await
+        .expect("the third submission posts");
     assert_eq!(receipt["remaining_findings"], json!([finding]));
     let posted: Vec<serde_json::Value> =
       home.events(&sid).into_iter().filter(|event| event["type"] == "web_reply").collect();
@@ -459,19 +516,34 @@ mod tests {
     let run_id = "lost-response-run";
     let text = "The 2-node path is ready.";
 
-    post_web_reply_with_identity(&home.features, &sid, text, None, Some("agent-send-lost"), Some(run_id))
-      .await
-      .expect("the reply posts");
+    post_web_reply_with_identity(
+      &home.features,
+      &sid,
+      text,
+      None,
+      Some("agent-send-lost"),
+      Some(run_id),
+    )
+    .await
+    .expect("the reply posts");
     // The first answer was lost in transit, so the same request repeats; it must find the stored reply.
-    post_web_reply_with_identity(&home.features, &sid, text, None, Some("agent-send-lost"), Some(run_id))
-      .await
-      .expect("the repeated request answers from the stored reply");
+    post_web_reply_with_identity(
+      &home.features,
+      &sid,
+      text,
+      None,
+      Some("agent-send-lost"),
+      Some(run_id),
+    )
+    .await
+    .expect("the repeated request answers from the stored reply");
     let posted = home.events(&sid).into_iter().filter(|event| event["type"] == "web_reply").count();
     assert_eq!(posted, 1);
   }
 
   #[tokio::test]
-  async fn three_submissions_each_with_a_wording_finding_post_the_third_with_its_findings_printed() {
+  async fn three_submissions_each_with_a_wording_finding_post_the_third_with_its_findings_printed()
+  {
     use crate::reply::unread_reply;
     use crate::reply_post::post_web_reply_with_identity;
     use crate::test_support::Home;
@@ -481,26 +553,37 @@ mod tests {
     let run_id = "three-held-run";
     let [first, second, third] = ["已合并 a6799847a。", "已合并 b1234567c。", "已合并 c7654321d。"];
 
-    let unread = unread_reply(&home.features, &sid, first, Some(run_id), None).await.expect("the first submission");
+    let unread = unread_reply(&home.features, &sid, first, Some(run_id), None)
+      .await
+      .expect("the first submission");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
 
     record_held_round(&home, &sid, first, &unread, run_id).await;
 
-    let unread = unread_reply(&home.features, &sid, second, Some(run_id), None).await.expect("the second submission");
+    let unread = unread_reply(&home.features, &sid, second, Some(run_id), None)
+      .await
+      .expect("the second submission");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
 
     // The third submission posts. Its own finding is recorded with the two earlier ones and printed with them.
     record_held_round(&home, &sid, second, &unread, run_id).await;
 
-    let unread = unread_reply(&home.features, &sid, third, Some(run_id), None).await.expect("the third submission");
-    assert_eq!(unread["unread"], json!(false));
-    let receipt = post_web_reply_with_identity(&home.features, &sid, third, None, None, Some(run_id))
+    let unread = unread_reply(&home.features, &sid, third, Some(run_id), None)
       .await
-      .expect("the third submission posts");
+      .expect("the third submission");
+    assert_eq!(unread["unread"], json!(false));
+    let receipt =
+      post_web_reply_with_identity(&home.features, &sid, third, None, None, Some(run_id))
+        .await
+        .expect("the third submission posts");
     assert_eq!(receipt["remaining_findings"].as_array().map(Vec::len), Some(3));
-    let posted = home.events(&sid).into_iter().find(|event| event["type"] == "web_reply").expect("the posted reply");
+    let posted = home
+      .events(&sid)
+      .into_iter()
+      .find(|event| event["type"] == "web_reply")
+      .expect("the posted reply");
     assert_eq!(posted["content"], json!(third));
     assert_eq!(posted["web_reply"]["findings"].as_array().map(Vec::len), Some(3));
   }
@@ -517,10 +600,13 @@ mod tests {
 
     // The verb records the round when it prints the finding, so an unread check that the server answers past its limit
     // cannot leave a second round behind for the next submission to count.
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("the code check refuses");
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None)
+      .await
+      .expect("the code check refuses");
     assert_eq!(unread["code_findings"].as_array().map(Vec::len), Some(1));
-    let records =
-      check_records(&home.features, &sid, &reply_sha256(text), Some(run_id)).await.expect("the rounds read");
+    let records = check_records(&home.features, &sid, &reply_sha256(text), Some(run_id))
+      .await
+      .expect("the rounds read");
     assert!(records.is_empty(), "the unread check recorded a round");
   }
 
@@ -540,14 +626,19 @@ mod tests {
     let missing = home.root().join("missing.html");
     let dead = format!("看这里 http://localhost:{port}/absolute_filepath{}", missing.display());
 
-    unread_reply(&home.features, &sid, "已合并 a6799847a。", Some(run_id), None).await.expect("the first submission");
-    unread_reply(&home.features, &sid, "已合并 b1234567c。", Some(run_id), None).await.expect("the second submission");
+    unread_reply(&home.features, &sid, "已合并 a6799847a。", Some(run_id), None)
+      .await
+      .expect("the first submission");
+    unread_reply(&home.features, &sid, "已合并 b1234567c。", Some(run_id), None)
+      .await
+      .expect("the second submission");
     let events_before = home.events(&sid).len();
 
     // The two holds make the next submission the third, which posts; a dead link still refuses it, with no record.
-    let refusal = post_web_reply_with_identity(&home.features, &sid, &dead, None, None, Some(run_id))
-      .await
-      .expect_err("a dead link refuses at any count");
+    let refusal =
+      post_web_reply_with_identity(&home.features, &sid, &dead, None, None, Some(run_id))
+        .await
+        .expect_err("a dead link refuses at any count");
     let WebReplyError::Refused { status, detail } = refusal else {
       panic!("a dead link is a refusal, not a failure: {refusal:?}");
     };
@@ -568,27 +659,51 @@ mod tests {
     let text = "基线已经派出去跑了。如果还想要对比，说一声「还是要做对比」我就加回来。";
     let findings = read(&sentence_answer()).expect("the sentence answer parses");
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(sentence_answer().as_str()), Some(run_id))
-      .await
-      .expect("the first read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      text,
+      "probe",
+      &findings,
+      Some(sentence_answer().as_str()),
+      Some(run_id),
+    )
+    .await
+    .expect("the first read is recorded");
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(sentence_answer().as_str()), Some(run_id))
-      .await
-      .expect("the second read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      text,
+      "probe",
+      &findings,
+      Some(sentence_answer().as_str()),
+      Some(run_id),
+    )
+    .await
+    .expect("the second read is recorded");
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("the third submission");
+    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None)
+      .await
+      .expect("the third submission");
     assert_eq!(unread, json!({"unread": false, "remaining_findings": findings}));
 
     post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
       .await
       .expect("the third submission posts");
-    let posted = home.events(&sid).into_iter().find(|event| event["type"] == "web_reply").expect("the posted reply");
+    let posted = home
+      .events(&sid)
+      .into_iter()
+      .find(|event| event["type"] == "web_reply")
+      .expect("the posted reply");
     assert_eq!(posted["web_reply"]["findings"], json!(findings));
   }
 
@@ -605,15 +720,28 @@ mod tests {
     let findings = read(&answer).expect("the answer parses");
     assert_eq!(findings, ["decision sentence \"要不要把 X 改成 Y？\" has no link".to_string()]);
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
-    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(answer.as_str()), Some(run_id))
-      .await
-      .expect("the first read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      text,
+      "probe",
+      &findings,
+      Some(answer.as_str()),
+      Some(run_id),
+    )
+    .await
+    .expect("the first read is recorded");
 
-    let unread = unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
+    let unread =
+      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
-    assert!(home.events(&sid).iter().all(|event| event["type"] != "web_reply"), "the held reply posts nothing");
+    assert!(
+      home.events(&sid).iter().all(|event| event["type"] != "web_reply"),
+      "the held reply posts nothing"
+    );
   }
 
   #[tokio::test]
@@ -641,7 +769,11 @@ mod tests {
     let ten = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(12) none";
 
     let numbers = cold_read::reply_probe_numbers(false);
-    assert!(read_findings(ten, &numbers, read_page_genre_fixture, &[]).expect("the ten questions parse").is_empty());
+    assert!(
+      read_findings(ten, &numbers, read_page_genre_fixture, &[])
+        .expect("the ten questions parse")
+        .is_empty()
+    );
     assert!(
       read_findings(ten, &all_numbers(), read_page_genre_fixture, &[]).is_err(),
       "the eleventh reading is missing"
@@ -650,8 +782,10 @@ mod tests {
 
   #[test]
   fn a_result_that_does_not_answer_the_user_message_is_a_finding() {
-    let answer = decision_answer("none")
-      .replace("(11) none", "(11) The B fix is merged; A is still slow, so the question is not answered.");
+    let answer = decision_answer("none").replace(
+      "(11) none",
+      "(11) The B fix is merged; A is still slow, so the question is not answered.",
+    );
 
     assert_eq!(
       read(&answer).expect("the answer parses"),
@@ -673,10 +807,14 @@ mod tests {
 
   #[test]
   fn an_undo_offer_is_held_by_its_first_read() {
-    let answer = decision_answer("none").replace("(12) none", "(12) 想撤销就回复“撤销”，我会还原该选择.");
+    let answer =
+      decision_answer("none").replace("(12) none", "(12) 想撤销就回复“撤销”，我会还原该选择.");
     let findings = read(&answer).expect("the answer parses");
 
-    assert_eq!(round_of(&[model(&findings.iter().map(String::as_str).collect::<Vec<_>>())]), Round::Read { round: 2 });
+    assert_eq!(
+      round_of(&[model(&findings.iter().map(String::as_str).collect::<Vec<_>>())]),
+      Round::Read { round: 2 }
+    );
   }
 
   #[test]

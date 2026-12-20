@@ -15,7 +15,8 @@ use charliebot_core::run_kind::RunKind;
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{
-  CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE, TurnContribution, TurnInput,
+  CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE,
+  TurnContribution, TurnInput,
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_tasks::prompts::prompt_doc_path;
@@ -48,7 +49,11 @@ impl TurnContribution for WebReplyTurnContribution {
     Ok(vec![RuleSegment { text, sources: vec![source], delivery: DELIVERY_FULL.to_string() }])
   }
 
-  fn applies_to_turn(&self, _features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<bool> {
+  fn applies_to_turn(
+    &self,
+    _features: &FeatureContext,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
     Ok(meta.profile == TaskProfile::Manager)
   }
 
@@ -65,7 +70,8 @@ impl TurnContribution for WebReplyTurnContribution {
   /// The line that opens each user message of a manager session in the turn prompt. The turn prompt joins a turn's inputs
   /// with blank lines, so this line alone marks where one user message ends and the next begins.
   fn input_preamble(&self, meta: &SessionMetadata, input_event: &Value) -> Option<String> {
-    (input_event["type"] == USER && reply::is_manager_session(meta)).then(|| "[User message]".to_string())
+    (input_event["type"] == USER && reply::is_manager_session(meta))
+      .then(|| "[User message]".to_string())
   }
 
   /// The status Goal of a manager session, web or thread. A worker stores no status.
@@ -103,7 +109,12 @@ impl TurnContribution for WebReplyTurnContribution {
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {
-    &[audit::WEB_REPLY_ENTRY, audit::WEB_STATUS_ENTRY, audit::STATUS_REREAD_ENTRY, pending_wake::PENDING_WAKE_ENTRY]
+    &[
+      audit::WEB_REPLY_ENTRY,
+      audit::WEB_STATUS_ENTRY,
+      audit::STATUS_REREAD_ENTRY,
+      pending_wake::PENDING_WAKE_ENTRY,
+    ]
   }
 
   fn run_turn_end_check<'a>(
@@ -127,8 +138,9 @@ impl TurnContribution for WebReplyTurnContribution {
 /// A prompts doc read as UTF-8 text: universal newlines, then both-sided whitespace trimmed. A
 /// missing or unreadable doc fails.
 fn rules_text(path: &Path) -> anyhow::Result<String> {
-  let text =
-    read_text(path).map_err(|error| error.into_error(path)).with_context(|| format!("read {}", path.display()))?;
+  let text = read_text(path)
+    .map_err(|error| error.into_error(path))
+    .with_context(|| format!("read {}", path.display()))?;
   Ok(str_methods::strip(&text).to_string())
 }
 
@@ -192,7 +204,12 @@ mod tests {
   fn a_web_manager_run_gets_the_reply_rules_as_one_full_segment() {
     let (_dir, repo) = checkout("\n  Reply in the chat.\r\nSecond line.\n\n");
     let segments = WebReplyTurnContribution
-      .instruction_segments(&manager(json!({})), "manager_turn", &synthetic_config("/synthetic/home"), &repo)
+      .instruction_segments(
+        &manager(json!({})),
+        "manager_turn",
+        &synthetic_config("/synthetic/home"),
+        &repo,
+      )
       .unwrap();
 
     assert_eq!(segments.len(), 1);
@@ -219,7 +236,12 @@ mod tests {
     let repo = repo.with_release_dir(release.path().to_path_buf());
 
     let segments = WebReplyTurnContribution
-      .instruction_segments(&manager(json!({})), "manager_turn", &synthetic_config("/synthetic/home"), &repo)
+      .instruction_segments(
+        &manager(json!({})),
+        "manager_turn",
+        &synthetic_config("/synthetic/home"),
+        &repo,
+      )
       .unwrap();
 
     assert_eq!(segments[0].text, "the release text");
@@ -235,13 +257,18 @@ mod tests {
     let worker = SessionMetadata::new("synthetic-worker", "Worker", TaskProfile::Worker);
     let slack_thread = manager(json!({"slack_origin": {"channel_id": "synthetic-channel"}}));
     let discord_thread = manager(json!({"discord_origin": {"thread_id": "synthetic-thread"}}));
-    let feishu_thread = manager(json!({"feishu_origin": {"tenant_key": "T", "chat_id": "oc_1", "root_id": "om_1"}}));
-    let null_origin = manager(json!({"slack_origin": null, "discord_origin": null, "feishu_origin": null}));
+    let feishu_thread =
+      manager(json!({"feishu_origin": {"tenant_key": "T", "chat_id": "oc_1", "root_id": "om_1"}}));
+    let null_origin =
+      manager(json!({"slack_origin": null, "discord_origin": null, "feishu_origin": null}));
 
     let contribution = WebReplyTurnContribution;
     for kind in ["work", "review"] {
       assert!(
-        contribution.instruction_segments(&web, kind, &synthetic_config("/synthetic/home"), &repo).unwrap().is_empty()
+        contribution
+          .instruction_segments(&web, kind, &synthetic_config("/synthetic/home"), &repo)
+          .unwrap()
+          .is_empty()
       );
     }
     assert!(
@@ -251,8 +278,9 @@ mod tests {
         .is_empty()
     );
     for meta in [&web, &slack_thread, &discord_thread, &feishu_thread, &null_origin] {
-      let segments =
-        contribution.instruction_segments(meta, "manager_turn", &synthetic_config("/synthetic/home"), &repo).unwrap();
+      let segments = contribution
+        .instruction_segments(meta, "manager_turn", &synthetic_config("/synthetic/home"), &repo)
+        .unwrap();
       assert_eq!(segments.len(), 1);
     }
   }
@@ -263,7 +291,12 @@ mod tests {
     fs::remove_file(dir.path().join("prompts").join(reply::RULES_FILE)).unwrap();
 
     let error = WebReplyTurnContribution
-      .instruction_segments(&manager(json!({})), "manager_turn", &synthetic_config("/synthetic/home"), &repo)
+      .instruction_segments(
+        &manager(json!({})),
+        "manager_turn",
+        &synthetic_config("/synthetic/home"),
+        &repo,
+      )
       .unwrap_err();
     assert!(error.to_string().starts_with("read "), "{error}");
   }
@@ -286,7 +319,10 @@ mod tests {
     assert_eq!(contribution.status_goal(&manager(json!({}))).unwrap(), None);
     assert_eq!(contribution.status_goal(&without_goal).unwrap(), None);
     assert_eq!(contribution.status_goal(&worker).unwrap(), None);
-    assert_eq!(contribution.status_goal(&slack_thread).unwrap(), Some("ship the release".to_string()));
+    assert_eq!(
+      contribution.status_goal(&slack_thread).unwrap(),
+      Some("ship the release".to_string())
+    );
   }
 
   /// An unreadable stored status fails the hook instead of silently leaving the Goal out.
@@ -297,7 +333,10 @@ mod tests {
 
     let error = contribution.status_goal(&unreadable).unwrap_err();
 
-    assert!(error.to_string().starts_with("session synthetic-session holds an unreadable web status"), "{error}");
+    assert!(
+      error.to_string().starts_with("session synthetic-session holds an unreadable web status"),
+      "{error}"
+    );
   }
 
   #[test]
@@ -333,13 +372,19 @@ mod tests {
   #[test]
   fn web_reply_notice_renders_its_content() {
     let event = json!({"content": "Queued"});
-    assert_eq!(web_reply_notice_message(&event).to_string(), r#"{"role":"web_reply_notice","content":"Queued"}"#);
+    assert_eq!(
+      web_reply_notice_message(&event).to_string(),
+      r#"{"role":"web_reply_notice","content":"Queued"}"#
+    );
   }
 
   #[test]
   fn web_reply_notice_without_content_renders_an_empty_content() {
     let event = json!({});
-    assert_eq!(web_reply_notice_message(&event).to_string(), r#"{"role":"web_reply_notice","content":""}"#);
+    assert_eq!(
+      web_reply_notice_message(&event).to_string(),
+      r#"{"role":"web_reply_notice","content":""}"#
+    );
   }
 
   #[test]
@@ -354,7 +399,10 @@ mod tests {
   #[test]
   fn web_status_without_content_or_status_renders_empty_and_null() {
     let event = json!({});
-    assert_eq!(web_status_message(&event).to_string(), r#"{"role":"web_status","content":"","web_status":null}"#);
+    assert_eq!(
+      web_status_message(&event).to_string(),
+      r#"{"role":"web_status","content":"","web_status":null}"#
+    );
   }
 
   /// The unified record and both legacy types render through one branch, which names the check and keeps the content.

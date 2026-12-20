@@ -38,7 +38,8 @@ pub(crate) async fn has_async_handoff_after(
 fn delegated_after(turn: &[Value], receipt_ts: UtcDateTime) -> anyhow::Result<bool> {
   for event in turn.iter().filter(|event| event["type"] == TASK_DELEGATED) {
     let stamped = event["timestamp"].as_str().context("a task_delegated event has no timestamp")?;
-    let at = UtcDateTime::parse(stamped).with_context(|| format!("parse task_delegated timestamp {stamped}"))?;
+    let at = UtcDateTime::parse(stamped)
+      .with_context(|| format!("parse task_delegated timestamp {stamped}"))?;
     if at > receipt_ts {
       return Ok(true);
     }
@@ -53,7 +54,11 @@ async fn trigger_created_after(
   receipt_ts: UtcDateTime,
 ) -> anyhow::Result<bool> {
   let triggers = list_session_triggers(features, session_id).await?;
-  Ok(triggers.iter().any(|trigger| trigger.status == TriggerStatus::Pending && trigger.created_at > receipt_ts))
+  Ok(
+    triggers
+      .iter()
+      .any(|trigger| trigger.status == TriggerStatus::Pending && trigger.created_at > receipt_ts),
+  )
 }
 
 /// Whether an open direct child of the session was created strictly after `receipt_ts`.

@@ -13,7 +13,11 @@ use serde_json::Value;
 const SESSION_ID_LEN: usize = 36;
 
 /// Check one event citation: the session resolves, and the event index or id prefix names one real event.
-pub(crate) fn check_event_ref(sessions_dir: &Path, session: &str, event: &str) -> Result<(), String> {
+pub(crate) fn check_event_ref(
+  sessions_dir: &Path,
+  session: &str,
+  event: &str,
+) -> Result<(), String> {
   let shown = format!("event {session}/{event}");
   let session_dir = resolve_session_dir(sessions_dir, session)
     .map_err(|reason| format!("{shown}: {reason}"))?
@@ -44,7 +48,8 @@ fn resolve_session_dir(sessions_dir: &Path, token: &str) -> Result<Option<PathBu
   };
   let mut matched = None;
   for entry in entries {
-    let entry = entry.map_err(|error| format!("cannot read a session directory entry ({:?})", error.kind()))?;
+    let entry = entry
+      .map_err(|error| format!("cannot read a session directory entry ({:?})", error.kind()))?;
     let name = entry.file_name();
     let name = name.to_string_lossy();
     if name.starts_with('.') || !name.starts_with(token) {
@@ -71,15 +76,16 @@ fn resolve_session_dir(sessions_dir: &Path, token: &str) -> Result<Option<PathBu
 fn event_exists(session_dir: &Path, token: &str) -> Result<bool, String> {
   let digits_only = token.bytes().all(|byte| byte.is_ascii_digit());
   let index = if digits_only { token.parse::<usize>().ok() } else { None };
-  let paths =
-    chat_events::session_log_paths(session_dir).map_err(|error| format!("the session log is unreadable: {error}"))?;
+  let paths = chat_events::session_log_paths(session_dir)
+    .map_err(|error| format!("the session log is unreadable: {error}"))?;
   let mut event_index = 0usize;
   let mut prefix_hits = 0usize;
   for path in &paths {
     let lines = chat_events::read_lines(path, LineRule::PerLine)
       .map_err(|error| format!("the session log is unreadable ({:?})", error.kind()))?;
     for line in lines {
-      let line = line.map_err(|error| format!("the session log is unreadable ({:?})", error.kind()))?;
+      let line =
+        line.map_err(|error| format!("the session log is unreadable ({:?})", error.kind()))?;
       let line_index = event_index;
       event_index += 1;
       if chat_events::is_blank_line(&line.text) {

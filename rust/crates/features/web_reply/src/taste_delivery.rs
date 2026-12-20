@@ -80,14 +80,17 @@ pub(crate) fn waiting_refusal(
     waiting_pages(field(current, event_types::WEB_STATUS)?.get(WAITING_FIELD))?
   };
   let gated = gated_waiting_pages(submitted, &stored, released, modified_on_disk);
-  check_taste_pages(registry, home, session_id, &gated).map_err(|error| CliExit::error(format!("{error:#}")))
+  check_taste_pages(registry, home, session_id, &gated)
+    .map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 /// The host files that the items of a `waiting` list link, in list order. A missing or null list names no page.
 pub(crate) fn waiting_pages(waiting: Option<&Value>) -> Result<Vec<PathBuf>, CliExit> {
   let mut pages = Vec::new();
   for item in waiting.and_then(Value::as_array).into_iter().flatten() {
-    if let Some(page) = file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)? {
+    if let Some(page) =
+      file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)?
+    {
       pages.push(page);
     }
   }
@@ -144,7 +147,11 @@ fn gated_waiting_pages(
 
 /// Whether the file at `page` was last modified before `released`. A time that `modified` cannot read does not count,
 /// so the page stays gated and its taste check reads the file.
-fn predates(page: &Path, released: SystemTime, modified: impl Fn(&Path) -> io::Result<SystemTime>) -> bool {
+fn predates(
+  page: &Path,
+  released: SystemTime,
+  modified: impl Fn(&Path) -> io::Result<SystemTime>,
+) -> bool {
   modified(page).is_ok_and(|time| time < released)
 }
 

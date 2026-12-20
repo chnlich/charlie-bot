@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::post_timing::PostTiming;
 use crate::reply::{
-  file_link_scan_context, language_check_holds, record_reply_check, refuse_dead_links, reply_sha256,
-  require_manager_session, visible_reply_chars,
+  file_link_scan_context, language_check_holds, record_reply_check, refuse_dead_links,
+  reply_sha256, require_manager_session, visible_reply_chars,
 };
 use crate::reply_bound::run_bounded;
 use crate::reply_history;
@@ -88,7 +88,8 @@ async fn post_phases(
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
-  if let Some(reason) = unchecked_taste_reason(features, &config.charliebot_home, session_id, text)? {
+  if let Some(reason) = unchecked_taste_reason(features, &config.charliebot_home, session_id, text)?
+  {
     let reason = format!("{}{reason}", reply_holds::BOUNDARY_REFUSAL);
     tracing::info!(session = %session_id, reason = %reason, "web_reply_taste_refused");
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
@@ -99,7 +100,10 @@ async fn post_phases(
   timing.lap("rounds");
   let counts_post = matches!(reply_rounds::round_of(&records), Round::Post { .. });
   if keep_language.is_some_and(|reason| str_methods::strip(reason).is_empty()) {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Keep-language reason is empty"));
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "Keep-language reason is empty",
+    ));
   }
   let chars = visible_reply_chars(text)?;
   let snapshot = reply_history::post_snapshot(features, session_id, text, request_id).await?;
@@ -108,25 +112,48 @@ async fn post_phases(
     timing.replayed();
     return Ok(web_reply_receipt(existing));
   }
-  if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)? {
+  if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)?
+  {
     wording.push(reply_holds::LANGUAGE_FINDING.to_string());
   }
   let findings = if counts_post || wording.is_empty() {
     reply_holds::union(reply_rounds::recorded_findings(&records), wording)
   } else {
-    record_reply_check(features, session_id, text, reply_holds::HELD_BACKEND, &wording, None, run_id).await?;
+    record_reply_check(
+      features,
+      session_id,
+      text,
+      reply_holds::HELD_BACKEND,
+      &wording,
+      None,
+      run_id,
+    )
+    .await?;
     tracing::info!(session = %session_id, chars, "web_reply_held");
     return Err(reply_holds::hold_refusal(&wording));
   };
-  let event = reply_locked::reply_event(session_id, text, chars, keep_language, &findings, request_id, run_id);
-  match reply_locked::check_and_append(features, session_id, text, request_id, event, &snapshot, timing).await? {
+  let event = reply_locked::reply_event(
+    session_id,
+    text,
+    chars,
+    keep_language,
+    &findings,
+    request_id,
+    run_id,
+  );
+  match reply_locked::check_and_append(
+    features, session_id, text, request_id, event, &snapshot, timing,
+  )
+  .await?
+  {
     LockedOutcome::Replayed(existing) => {
       timing.replayed();
       Ok(web_reply_receipt(&existing))
     }
     LockedOutcome::Posted => posted(features, session_id, chars, &findings, timing).await,
     LockedOutcome::Unreadable => {
-      let existing = reply_locked::unreadable_replay(features, session_id, text, request_id).await?;
+      let existing =
+        reply_locked::unreadable_replay(features, session_id, text, request_id).await?;
       timing.replayed();
       Ok(web_reply_receipt(&existing))
     }
@@ -155,7 +182,10 @@ async fn posted(
 
 fn web_reply_receipt(event: &Value) -> Value {
   let reply = event.get(WEB_REPLY).expect("a stored web reply contains its payload");
-  let chars = reply.get("chars").and_then(Value::as_u64).expect("a stored web reply contains its character count");
+  let chars = reply
+    .get("chars")
+    .and_then(Value::as_u64)
+    .expect("a stored web reply contains its character count");
   let mut receipt = json!({
     "posted": true,
     "chars": chars,

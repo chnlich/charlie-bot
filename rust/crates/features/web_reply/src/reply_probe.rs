@@ -6,7 +6,9 @@
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_tasks::cold_read_probe::{ReadBudgetSpent, ReaderFaultSpent, read_probe};
-use charliebot_tasks::on_demand_context::{UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX};
+use charliebot_tasks::on_demand_context::{
+  UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX,
+};
 use charliebot_tasks::{cold_read, cold_read_boundaries, cold_read_shorthand, reader_vocabulary};
 use serde_json::Value;
 
@@ -22,7 +24,11 @@ pub(crate) enum ReplyRead {
 /// The model read of `text` against the turn that the unread answer describes. Every failure before a verdict (the
 /// reader's set-up, its reads, or no backend answering) is a read with no verdict, and its reason is the error. A
 /// missing or malformed field of the unread answer is an error of the call.
-pub(crate) fn read_reply(lazy_host: &LazyHost, text: &str, unread: &Value) -> Result<ReplyRead, CliExit> {
+pub(crate) fn read_reply(
+  lazy_host: &LazyHost,
+  text: &str,
+  unread: &Value,
+) -> Result<ReplyRead, CliExit> {
   let turn = ProbeTurn::of(unread)?;
   match read_verdict(lazy_host, text, &turn) {
     Ok(read) => Ok(read),
@@ -61,16 +67,21 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
   let host = lazy_host.get()?;
   let page_genre = host.registry.page_genre_reader()?;
   let rule = cold_read_shorthand::text_rule(host, text)?;
-  let (system_prompt, questions) =
-    cold_read::row(cold_read::REPLY).expect("the reply row is registered").prompt_pair(&host.repo_root)?;
+  let (system_prompt, questions) = cold_read::row(cold_read::REPLY)
+    .expect("the reply row is registered")
+    .prompt_pair(&host.repo_root)?;
   // Question (11) is asked when the turn has a user message, or the session a Goal, to answer. Question (12) is asked on
   // every reply.
   let asks_answer = turn.user_message.is_some() || turn.goal.is_some();
   let (answer_question, undo_question) = cold_read::load_reply_tail_questions(&host.repo_root)?;
-  let questions = cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
+  let questions =
+    cold_read::reply_probe_questions(&questions, &answer_question, &undo_question, asks_answer);
   let numbers = cold_read::reply_probe_numbers(asks_answer);
-  let vocabulary =
-    reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)?;
+  let vocabulary = reader_vocabulary::load(
+    &host.repo_root,
+    host.cfg.ui.user_name.as_deref(),
+    &host.cfg.ui.known_terms,
+  )?;
   let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
   let reply_turn = cold_read::ReplyTurn {
     turn_text: &turn.turn_text,
@@ -80,15 +91,26 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
     goal: turn.goal.as_deref(),
     unread_sources: &turn.unread_sources,
   };
-  let probe_prompt = cold_read::reply_probe_input(text, &vocabulary.block, &rule, &boundaries, reply_turn, &questions);
+  let probe_prompt = cold_read::reply_probe_input(
+    text,
+    &vocabulary.block,
+    &rule,
+    &boundaries,
+    reply_turn,
+    &questions,
+  );
   let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
     reply_rounds::read_findings(answer, &numbers, page_genre, &vocabulary.known_terms)
   })?;
   let Some(backend) = probe.backend_id else {
-    return Ok(ReplyRead::NoVerdict(format!("could not start a reader; attempts: {}", attempts_text(&probe.attempts))));
+    return Ok(ReplyRead::NoVerdict(format!(
+      "could not start a reader; attempts: {}",
+      attempts_text(&probe.attempts)
+    )));
   };
   let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
-  let findings = reply_rounds::read_findings(&answer, &numbers, page_genre, &vocabulary.known_terms)?;
+  let findings =
+    reply_rounds::read_findings(&answer, &numbers, page_genre, &vocabulary.known_terms)?;
   Ok(ReplyRead::Verdict { backend, answer, findings })
 }
 
@@ -107,7 +129,11 @@ fn no_verdict_reason(error: &anyhow::Error) -> String {
 
 /// The failed attempts of a probe, each with its backend, in order.
 fn attempts_text(attempts: &[(String, String)]) -> String {
-  attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>().join("; ")
+  attempts
+    .iter()
+    .map(|(backend, error)| format!("{backend}: {error}"))
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 /// The session's recent web replies that the unread answer carries, oldest first. The server omits the field when the
@@ -116,12 +142,16 @@ fn recent_reply_texts(unread: &Value) -> Result<Vec<String>, CliExit> {
   let Some(value) = unread.get("recent_replies") else {
     return Ok(Vec::new());
   };
-  let items =
-    value.as_array().ok_or_else(|| CliExit::error("the reply-unread response's recent_replies is not an array"))?;
+  let items = value
+    .as_array()
+    .ok_or_else(|| CliExit::error("the reply-unread response's recent_replies is not an array"))?;
   items
     .iter()
     .map(|item| {
-      item.as_str().map(str::to_string).ok_or_else(|| CliExit::error("a recent_replies item is not a string"))
+      item
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| CliExit::error("a recent_replies item is not a string"))
     })
     .collect()
 }
@@ -130,10 +160,10 @@ fn recent_reply_texts(unread: &Value) -> Result<Vec<String>, CliExit> {
 /// an array of at most `UNREAD_SOURCES_MAX` strings of at most `UNREAD_SOURCE_MAX_CHARS` characters each. A missing
 /// field or an item outside those bounds is an error, not an empty list.
 fn unread_sources(unread: &Value) -> Result<Vec<String>, CliExit> {
-  let items = unread
-    .get(UNREAD_MATCHED_SOURCES_FIELD)
-    .and_then(Value::as_array)
-    .ok_or_else(|| CliExit::error("the reply-unread response lacks an unread_matched_sources array"))?;
+  let items =
+    unread.get(UNREAD_MATCHED_SOURCES_FIELD).and_then(Value::as_array).ok_or_else(|| {
+      CliExit::error("the reply-unread response lacks an unread_matched_sources array")
+    })?;
   if items.len() > UNREAD_SOURCES_MAX {
     return Err(CliExit::error(format!(
       "unread_matched_sources holds {} items; the limit is {UNREAD_SOURCES_MAX}",
@@ -143,7 +173,9 @@ fn unread_sources(unread: &Value) -> Result<Vec<String>, CliExit> {
   items
     .iter()
     .map(|item| {
-      let source = item.as_str().ok_or_else(|| CliExit::error("an unread_matched_sources item is not a string"))?;
+      let source = item
+        .as_str()
+        .ok_or_else(|| CliExit::error("an unread_matched_sources item is not a string"))?;
       if source.chars().count() > UNREAD_SOURCE_MAX_CHARS {
         return Err(CliExit::error(format!(
           "an unread_matched_sources item is longer than {UNREAD_SOURCE_MAX_CHARS} characters"
@@ -174,10 +206,12 @@ mod tests {
 
   #[test]
   fn the_matched_sources_are_bounded_in_count_and_length() {
-    let eight: Vec<String> = (0..UNREAD_SOURCES_MAX).map(|index| format!("source {index}")).collect();
+    let eight: Vec<String> =
+      (0..UNREAD_SOURCES_MAX).map(|index| format!("source {index}")).collect();
     assert_eq!(unread_sources(&json!({"unread_matched_sources": eight})).ok(), Some(eight.clone()));
 
-    let nine: Vec<String> = (0..=UNREAD_SOURCES_MAX).map(|index| format!("source {index}")).collect();
+    let nine: Vec<String> =
+      (0..=UNREAD_SOURCES_MAX).map(|index| format!("source {index}")).collect();
     assert!(unread_sources(&json!({"unread_matched_sources": nine})).is_err());
 
     let longest = "s".repeat(UNREAD_SOURCE_MAX_CHARS);
@@ -198,9 +232,12 @@ mod tests {
       goal: None,
       unread_sources: &sources,
     };
-    let input = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
+    let input =
+      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
     assert!(
-      input.ends_with("\n\nRELEVANT UNREAD SOURCES\n- repo:demo/CLAUDE.md (900 B): Demo guide\n\nquestions"),
+      input.ends_with(
+        "\n\nRELEVANT UNREAD SOURCES\n- repo:demo/CLAUDE.md (900 B): Demo guide\n\nquestions"
+      ),
       "{input}"
     );
     let turn = cold_read::ReplyTurn {
@@ -211,7 +248,8 @@ mod tests {
       goal: None,
       unread_sources: &[],
     };
-    let without = cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
+    let without =
+      cold_read::reply_probe_input("reply", "VOCAB", "RULE", "BOUNDARIES", turn, "questions");
     assert!(!without.contains(cold_read::UNREAD_SOURCES_HEADER), "{without}");
   }
 
@@ -223,15 +261,25 @@ mod tests {
 
   #[test]
   fn each_no_verdict_error_gives_its_own_reason() {
-    let spent = budget_left(&ReadBudget::new(Duration::ZERO), &[("probe".to_string(), "timed out".to_string())])
-      .expect_err("a spent budget ends the read");
+    let spent = budget_left(
+      &ReadBudget::new(Duration::ZERO),
+      &[("probe".to_string(), "timed out".to_string())],
+    )
+    .expect_err("a spent budget ends the read");
     let timed_out = no_verdict_reason(&spent);
-    assert!(timed_out.starts_with("did not answer in time: cold read reached its total limit"), "{timed_out}");
+    assert!(
+      timed_out.starts_with("did not answer in time: cold read reached its total limit"),
+      "{timed_out}"
+    );
     assert!(timed_out.contains("probe: timed out"), "{timed_out}");
 
     let Err(off_form) = read_until_answer(
       |_| {
-        Ok(LightProbe { attempts: Vec::new(), backend_id: Some("probe".to_string()), answer: Some("off".to_string()) })
+        Ok(LightProbe {
+          attempts: Vec::new(),
+          backend_id: Some("probe".to_string()),
+          answer: Some("off".to_string()),
+        })
       },
       |_: &str| -> anyhow::Result<()> { Err(anyhow::anyhow!("answer 5 is not a list")) },
     ) else {
@@ -239,7 +287,8 @@ mod tests {
     };
     assert_eq!(no_verdict_reason(&off_form), "gave three answers the reader could not read");
 
-    let configuration = anyhow::anyhow!("no probe backend resolvable: backends.calls.probe is unset");
+    let configuration =
+      anyhow::anyhow!("no probe backend resolvable: backends.calls.probe is unset");
     assert_eq!(
       no_verdict_reason(&configuration),
       "could not start a reader: no probe backend resolvable: backends.calls.probe is unset"

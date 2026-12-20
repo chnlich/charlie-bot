@@ -17,7 +17,10 @@ async fn a_status_read_of_an_archived_session_without_waiting_items_folds_no_his
   store.append_chat_event("own", json!({"type": "task_reopened"})).await.unwrap();
   store.clear_chat_events_cache("own");
   let scanned = store.scan_live_facts("own").unwrap().expect("recovery scans the archived task");
-  assert!(store.seal_scanned_facts("own", &scanned).unwrap(), "recovery seals the exact task facts");
+  assert!(
+    store.seal_scanned_facts("own", &scanned).unwrap(),
+    "recovery seals the exact task facts"
+  );
   store.load_chat_events_shared_sync("own").unwrap();
   let folds = store.history_work().full_folds;
   let walked = store.history_fact_walk_archive_count();

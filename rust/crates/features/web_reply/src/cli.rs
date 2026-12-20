@@ -27,7 +27,8 @@ use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
 use charliebot_tasks::cold_read_probe::{block_on, read_probe, read_until_answer};
 use charliebot_tasks::{
-  cold_read, cold_read_advice, cold_read_boundaries, cold_read_optional, cold_read_shorthand, reader_vocabulary,
+  cold_read, cold_read_advice, cold_read_boundaries, cold_read_optional, cold_read_shorthand,
+  reader_vocabulary,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -42,9 +43,13 @@ use crate::opening_gate;
 use crate::remaining_rounds;
 use crate::reply_probe;
 use crate::reply_verb::{self, HttpCalls, Outcome};
-use crate::route_paths::{COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH};
+use crate::route_paths::{
+  COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH,
+};
 use crate::status_holds;
-use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
+use crate::status_record::{
+  GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD,
+};
 use crate::status_set_readback::verify_status_readback;
 use crate::taste_delivery;
 
@@ -146,7 +151,8 @@ fn reply_file_text(file: &str, session_id: &str) -> Result<String, CliExit> {
     return files::read_reply_text(file);
   }
   let home = charliebot_home_or_exit()?;
-  let resolved = charliebot_tasks::session_input::check(file, session_id, &home).map_err(CliExit::error)?;
+  let resolved =
+    charliebot_tasks::session_input::check(file, session_id, &home).map_err(CliExit::error)?;
   files::read_required_text_path("--file", &resolved)
 }
 
@@ -167,7 +173,8 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       std::process::exit(3);
     }
     Outcome::Posted(readback) => {
-      let remaining = readback.get("remaining_findings").and_then(Value::as_array).cloned().unwrap_or_default();
+      let remaining =
+        readback.get("remaining_findings").and_then(Value::as_array).cloned().unwrap_or_default();
       for finding in &remaining {
         println!("FINDING: {}", text_repr::value_str(finding));
       }
@@ -207,8 +214,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let unread = list(field(&unread_result, "unread")?)?;
   let settle = unread_result.get("settle").and_then(Value::as_array).cloned().unwrap_or_default();
   let remaining = unread_result.get(REMAINING_FIELD).and_then(Value::as_array).cloned();
-  let previous_remaining = unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
-  let turn_text = unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
+  let previous_remaining =
+    unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
+  let turn_text =
+    unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
   let requested_now = requested_now(&text)?;
   let submitted_pages = waiting_page_links(&text)?;
   // One read serves the Now check and the taste gate; `null` when the set needs neither.
@@ -259,10 +268,14 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       .expect("the ask row is registered")
       .prompt_pair(&host.repo_root)
       .map_err(anyhow_exit)?;
-    let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(anyhow_exit)?;
-    let vocabulary =
-      reader_vocabulary::load(&host.repo_root, host.cfg.ui.user_name.as_deref(), &host.cfg.ui.known_terms)
-        .map_err(anyhow_exit)?;
+    let boundaries =
+      cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(anyhow_exit)?;
+    let vocabulary = reader_vocabulary::load(
+      &host.repo_root,
+      host.cfg.ui.user_name.as_deref(),
+      &host.cfg.ui.known_terms,
+    )
+    .map_err(anyhow_exit)?;
     for item in unread {
       let link = item.get("link").and_then(Value::as_str);
       let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
@@ -292,8 +305,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         }
         std::process::exit(1);
       };
-      let answer = probe.answer.expect("a successful ask probe has the answering backend's response");
-      ask_holds.extend(ask_rounds::holds(item, &answer, &vocabulary.known_terms).map_err(anyhow_exit)?);
+      let answer =
+        probe.answer.expect("a successful ask probe has the answering backend's response");
+      ask_holds
+        .extend(ask_rounds::holds(item, &answer, &vocabulary.known_terms).map_err(anyhow_exit)?);
       let check = ColdReadCheck {
         session_id: &session_id,
         name: cold_read::ASK,
@@ -304,7 +319,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         answer: Some(&answer),
       };
       client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-      println!("Waiting on you: {}\nBackend: {backend}\n{answer}\n", text_repr::value_str(field(item, "text")?));
+      println!(
+        "Waiting on you: {}\nBackend: {backend}\n{answer}\n",
+        text_repr::value_str(field(item, "text")?)
+      );
     }
   }
 
@@ -345,7 +363,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       }
       std::process::exit(1);
     };
-    let answer = probe.answer.expect("a successful settle probe has the answering backend's response");
+    let answer =
+      probe.answer.expect("a successful settle probe has the answering backend's response");
     for item in &settle {
       let check = ColdReadCheck {
         session_id: &session_id,
@@ -359,7 +378,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
     }
     if let Some(remaining_list) = &remaining {
-      remaining_holds = post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
+      remaining_holds =
+        post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
     }
     if remaining.is_some() {
       println!("Kept Waiting on you and Remaining:\nBackend: {backend}\n{answer}\n");
@@ -378,7 +398,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       &turn_text,
       &questions,
     );
-    let probe = remaining_rounds::read_remaining_probe(host, &probe_prompt, &system_prompt).map_err(anyhow_exit)?;
+    let probe = remaining_rounds::read_remaining_probe(host, &probe_prompt, &system_prompt)
+      .map_err(anyhow_exit)?;
     let Some(backend) = probe.backend_id else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -388,8 +409,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       }
       std::process::exit(1);
     };
-    let answer = probe.answer.expect("a successful remaining probe has the answering backend's response");
-    remaining_holds = post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
+    let answer =
+      probe.answer.expect("a successful remaining probe has the answering backend's response");
+    remaining_holds =
+      post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
     println!("Remaining:\nBackend: {backend}\n{answer}\n");
   }
 
@@ -436,7 +459,9 @@ fn post_remaining_check(
     answer: Some(answer),
   };
   client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  Ok(remaining_rounds::hold_lines(&remaining_rounds::ownership_findings(answer).map_err(anyhow_exit)?))
+  Ok(remaining_rounds::hold_lines(
+    &remaining_rounds::ownership_findings(answer).map_err(anyhow_exit)?,
+  ))
 }
 
 /// The taste gate of a status: the submitted `waiting` pages that `waiting_refusal` selects run the pre-delivery gate
@@ -469,7 +494,8 @@ fn gate_taste_delivery(
 }
 
 fn waiting_page_links(text: &str) -> Result<Vec<PathBuf>, CliExit> {
-  let status: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
+  let status: Value =
+    serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
   taste_delivery::waiting_pages(status.get(WAITING_FIELD))
 }
 
@@ -478,7 +504,9 @@ fn waiting_page_links(text: &str) -> Result<Vec<PathBuf>, CliExit> {
 fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> {
   let run = host.registry.fork_assertions_runner().map_err(anyhow_exit)?;
   for item in unread {
-    let Some(path) = file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)? else {
+    let Some(path) =
+      file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)?
+    else {
       continue;
     };
     let Some(failures) = run(&path, &host.cfg.charliebot_home).map_err(anyhow_exit)? else {
@@ -503,9 +531,11 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
   let mut findings = Vec::new();
   for item in unread {
     let text = text_repr::value_str(field(item, "text")?);
-    let probe =
-      read_until_answer(|budget| block_on(cold_read_optional::probe(host, item, budget)), cold_read_optional::findings)
-        .map_err(anyhow_exit)?;
+    let probe = read_until_answer(
+      |budget| block_on(cold_read_optional::probe(host, item, budget)),
+      cold_read_optional::findings,
+    )
+    .map_err(anyhow_exit)?;
     let Some(answer) = probe.answer else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -531,7 +561,8 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
 
 fn status_confirm() -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
-  let result: Value = client::post_typed(STATUS_CONFIRM_PATH, &SessionOnly { session_id: &session_id }, None, &[])?;
+  let result: Value =
+    client::post_typed(STATUS_CONFIRM_PATH, &SessionOnly { session_id: &session_id }, None, &[])?;
   print!("{}", json_out::render(&result, None));
   Ok(())
 }
@@ -571,7 +602,8 @@ fn waiting_for_read(set: &Value, stored: &Value) -> Result<Value, CliExit> {
 
 /// The non-empty Now value named by a status file, or no Now check for a missing or empty value.
 fn requested_now(text: &str) -> Result<Option<String>, CliExit> {
-  let status: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
+  let status: Value =
+    serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
   match status.get(NOW_FIELD) {
     None | Some(Value::Null) => Ok(None),
     Some(Value::String(now)) if now.is_empty() => Ok(None),
@@ -589,7 +621,9 @@ fn should_cold_read_now(now: &str, result: &Value) -> Result<bool, CliExit> {
     match field(status, NOW_FIELD)? {
       Value::Null => None,
       Value::String(value) => Some(value.as_str()),
-      _ => return Err(CliExit::error("the status response carries a Now value that is not a string")),
+      _ => {
+        return Err(CliExit::error("the status response carries a Now value that is not a string"));
+      }
     }
   };
   Ok(stored_now != Some(now))
@@ -631,7 +665,11 @@ pub(crate) fn render_status(result: &Value) -> Result<String, CliExit> {
   }
   for row in list(field(result, "descendants")?)? {
     lines.push(String::new());
-    lines.push(format!("{} ({})", text_repr::value_str(field(row, "name")?), short_session_id(row)?));
+    lines.push(format!(
+      "{} ({})",
+      text_repr::value_str(field(row, "name")?),
+      short_session_id(row)?
+    ));
     for item in list(field(row, WAITING_FIELD)?)? {
       lines.extend(item_lines(item)?);
     }
@@ -673,7 +711,10 @@ fn item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
     item_line(item)?,
     format!("  item_id: {}", text_repr::value_str(field(item, "item_id")?)),
     format!("  since: {}", text_repr::value_str(field(item, "since")?)),
-    format!("  since_exact: {}", text_repr::json_dumps(field(item, "since_exact")?, &text_repr::DEFAULT_JSON)),
+    format!(
+      "  since_exact: {}",
+      text_repr::json_dumps(field(item, "since_exact")?, &text_repr::DEFAULT_JSON)
+    ),
   ];
   lines.extend(kind_line(item));
   lines.extend(context_lines(item));
@@ -696,7 +737,8 @@ fn kind_line(item: &Value) -> Option<String> {
 
 /// A derived item's lines: its text, its start time and its context. The server gives a derived item no `since_exact`.
 fn derived_item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
-  let mut lines = vec![item_line(item)?, format!("  since: {}", text_repr::value_str(field(item, "since")?))];
+  let mut lines =
+    vec![item_line(item)?, format!("  since: {}", text_repr::value_str(field(item, "since")?))];
   lines.extend(context_lines(item));
   Ok(lines)
 }
@@ -755,7 +797,9 @@ mod tests {
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use serde_json::{Value, json};
 
-  use super::{render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links};
+  use super::{
+    render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links,
+  };
   use crate::taste_delivery::{check_taste_pages, waiting_refusal};
 
   /// The gate's stand-in judge. It refuses every page, or with `bare_id_only` only a page whose text holds the bare id
@@ -781,7 +825,11 @@ mod tests {
       Ok(None)
     }
 
-    fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    fn library_ids_in(
+      &self,
+      _texts: &[&str],
+      _home: &Path,
+    ) -> anyhow::Result<std::collections::BTreeSet<String>> {
       Ok(std::collections::BTreeSet::new())
     }
 
@@ -899,7 +947,9 @@ mod tests {
   fn a_status_set_cold_reads_only_a_non_empty_changed_now() {
     assert_eq!(requested_now(r#"{"goal":"Ship"}"#).unwrap(), None);
     assert_eq!(requested_now(r#"{"now":""}"#).unwrap(), None);
-    assert!(!should_cold_read_now("Unchanged", &status_result(json!({"now": "Unchanged"}))).unwrap());
+    assert!(
+      !should_cold_read_now("Unchanged", &status_result(json!({"now": "Unchanged"}))).unwrap()
+    );
     assert!(should_cold_read_now("Changed", &status_result(json!({"now": "Unchanged"}))).unwrap());
     assert!(should_cold_read_now("First Now", &status_result(serde_json::Value::Null)).unwrap());
   }
@@ -963,13 +1013,27 @@ mod tests {
     let refused = |current: &Value, waiting: Value| {
       let submitted = json!({"now": "Unchanged", "waiting": waiting}).to_string();
       let pages = waiting_page_links(&submitted).unwrap();
-      waiting_refusal(&refusing_registry(), temp.path(), "session", &pages, current, gate).unwrap().is_some()
+      waiting_refusal(&refusing_registry(), temp.path(), "session", &pages, current, gate)
+        .unwrap()
+        .is_some()
     };
 
-    assert!(!refused(&stored, json!([{"text": "old, reworded", "context": "New wording.", "link": old}])));
-    assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "added", "link": added}])));
-    assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "new", "link": after}])));
-    assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "again", "link": old}])));
+    assert!(!refused(
+      &stored,
+      json!([{"text": "old, reworded", "context": "New wording.", "link": old}])
+    ));
+    assert!(refused(
+      &stored,
+      json!([{"text": "old decision", "link": old}, {"text": "added", "link": added}])
+    ));
+    assert!(refused(
+      &stored,
+      json!([{"text": "old decision", "link": old}, {"text": "new", "link": after}])
+    ));
+    assert!(refused(
+      &stored,
+      json!([{"text": "old decision", "link": old}, {"text": "again", "link": old}])
+    ));
     assert!(refused(&status_result(Value::Null), json!([{"text": "first set", "link": old}])));
   }
 
@@ -996,8 +1060,9 @@ mod tests {
       waiting_refusal(&registry, temp.path(), "session", &pages, current, released).unwrap()
     };
 
-    let reason = refusal(&status_result(Value::Null), json!([{"text": "new decision", "link": new}]))
-      .expect("a new item that links a page with a bare id is refused");
+    let reason =
+      refusal(&status_result(Value::Null), json!([{"text": "new decision", "link": new}]))
+        .expect("a new item that links a page with a bare id is refused");
     assert!(reason.contains("new.html"), "{reason}");
     assert_eq!(refusal(&stored, json!([{"text": "old decision", "link": old}])), None);
   }

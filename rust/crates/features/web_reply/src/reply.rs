@@ -60,7 +60,8 @@ pub fn message_opening(text: &str) -> String {
 }
 
 /// The notice the user reads when the nudge turn also ended without a reply.
-pub const NOTICE_TEXT: &str = "No reply was posted for this message. The Everything view shows this turn's output.";
+pub const NOTICE_TEXT: &str =
+  "No reply was posted for this message. The Everything view shows this turn's output.";
 
 /// The language check holds a reply when the answered user message has at least this many Han characters.
 const LANGUAGE_CHECK_MIN_USER_HAN: usize = 5;
@@ -71,9 +72,11 @@ static CODE_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(
 static INLINE_CODE_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"`[^`]*`"));
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"\(?https?://\S+\)?"));
 static PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(^|[^\p{L}\p{N}_])([~/][\p{L}\p{N}_./-]+)").expect("the hard-coded path regex is valid")
+  Regex::new(r"(^|[^\p{L}\p{N}_])([~/][\p{L}\p{N}_./-]+)")
+    .expect("the hard-coded path regex is valid")
 });
-static MARKDOWN_LINK_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"\[([^\]]*)\]\([^)]*\)"));
+static MARKDOWN_LINK_RE: LazyLock<Regex> =
+  LazyLock::new(|| compile_automata_regex(r"\[([^\]]*)\]\([^)]*\)"));
 static HAN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[㐀-䶿一-鿿]"));
 static LATIN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[A-Za-z]"));
 
@@ -91,13 +94,19 @@ pub async fn require_manager_session(
     .await?
     .ok_or_else(|| WebReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))?;
   if meta.profile != TaskProfile::Manager {
-    return Err(WebReplyError::refused(StatusCode::CONFLICT, "Session is not a manager: it is a worker"));
+    return Err(WebReplyError::refused(
+      StatusCode::CONFLICT,
+      "Session is not a manager: it is a worker",
+    ));
   }
   Ok(meta)
 }
 
 /// The session's chat events in log order, read off the runtime's worker threads.
-pub async fn load_events(features: &FeatureContext, session_id: &str) -> anyhow::Result<Arc<Vec<SharedChatEvent>>> {
+pub async fn load_events(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Arc<Vec<SharedChatEvent>>> {
   let store = Arc::clone(&features.store);
   let session_id = session_id.to_string();
   let loaded = tokio::task::spawn_blocking(move || store.load_chat_events_shared_sync(&session_id))
@@ -114,7 +123,10 @@ fn han_and_latin(text: &str) -> anyhow::Result<(usize, usize)> {
   }
   body = PATH_RE
     .replace_all(&body, |captures: &Captures<'_>| {
-      format!("{} ", captures.get(1).expect("the path regex captures its preceding character").as_str())
+      format!(
+        "{} ",
+        captures.get(1).expect("the path regex captures its preceding character").as_str()
+      )
     })
     .into_owned();
   Ok((count_matches(&HAN_RE, &body), count_matches(&LATIN_RE, &body)))
@@ -140,7 +152,10 @@ pub(crate) fn language_check_holds(user_text: Option<&str>, reply: &str) -> anyh
 
 /// The paths that resolve the file links of a web message in `session_id`: this server's port, the CharlieBot home, the
 /// session directory and the user's home.
-pub fn file_link_scan_context(features: &FeatureContext, session_id: &str) -> Result<ScanContext, WebReplyError> {
+pub fn file_link_scan_context(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<ScanContext, WebReplyError> {
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
   Ok(ScanContext {
     server_port: config.server.port,
@@ -158,8 +173,8 @@ pub fn refuse_dead_links<'a>(
 ) -> Result<(), WebReplyError> {
   let mut dead = Vec::new();
   for text in texts {
-    let findings =
-      file_urls::scan_file_links(text, Some(scan_context)).map_err(|error| WebReplyError::Failed(error.into()))?;
+    let findings = file_urls::scan_file_links(text, Some(scan_context))
+      .map_err(|error| WebReplyError::Failed(error.into()))?;
     dead.extend(findings.into_iter().filter(FileLink::dead));
   }
   if dead.is_empty() {
@@ -204,7 +219,9 @@ pub async fn unread_reply(
   let digest = reply_sha256(text);
   let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
   let round = match reply_rounds::round_of(&records) {
-    Round::Post { findings } => return Ok(json!({ "unread": false, "remaining_findings": findings })),
+    Round::Post { findings } => {
+      return Ok(json!({ "unread": false, "remaining_findings": findings }));
+    }
     Round::Read { round } => round,
   };
   let file_scan_context = file_link_scan_context(features, session_id)?;
@@ -260,19 +277,26 @@ pub fn for_you_entries(store: &Store, events: &[Value]) -> Result<Vec<Value>, We
     messages
       .into_iter()
       .filter(for_you::is_reply_row)
-      .map(|message| json!({"role": message["role"].clone(), "content": message["content"].clone()}))
+      .map(
+        |message| json!({"role": message["role"].clone(), "content": message["content"].clone()}),
+      )
       .collect(),
   )
 }
 
 /// Build the For-you layer from the shared parsed-event cache.
-pub fn for_you_entries_shared(store: &Store, events: &[SharedChatEvent]) -> Result<Vec<Value>, WebReplyError> {
+pub fn for_you_entries_shared(
+  store: &Store,
+  events: &[SharedChatEvent],
+) -> Result<Vec<Value>, WebReplyError> {
   let messages = store.events_to_messages_shared(events)?;
   Ok(
     messages
       .into_iter()
       .filter(for_you::is_reply_row)
-      .map(|message| json!({"role": message["role"].clone(), "content": message["content"].clone()}))
+      .map(
+        |message| json!({"role": message["role"].clone(), "content": message["content"].clone()}),
+      )
       .collect(),
   )
 }
@@ -300,12 +324,18 @@ mod tests {
     let recorded = RecordedEvents::default();
     let _capture = install_events(Arc::new(recorded.clone()));
 
-    let refusal = post_web_reply(&home.features, &sid, &format!("the answer {TASTE_REFUSAL}"), None)
-      .await
-      .expect_err("the taste gate refuses the reply");
+    let refusal =
+      post_web_reply(&home.features, &sid, &format!("the answer {TASTE_REFUSAL}"), None)
+        .await
+        .expect_err("the taste gate refuses the reply");
 
-    assert!(matches!(refusal, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }));
-    let WebReplyError::Refused { detail, .. } = refusal else { unreachable!("the refusal is asserted above") };
+    assert!(matches!(
+      refusal,
+      WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }
+    ));
+    let WebReplyError::Refused { detail, .. } = refusal else {
+      unreachable!("the refusal is asserted above")
+    };
     assert!(home.events(&sid).iter().all(|event| event["type"] != WEB_REPLY));
 
     let refused = recorded
@@ -313,7 +343,9 @@ mod tests {
       .into_iter()
       .filter(|event| event.get("message").map(String::as_str) == Some("web_reply_taste_refused"))
       .collect::<Vec<_>>();
-    let [event] = refused.as_slice() else { panic!("one taste refusal logs one event, got {refused:?}") };
+    let [event] = refused.as_slice() else {
+      panic!("one taste refusal logs one event, got {refused:?}")
+    };
     assert_eq!(event["session"], sid);
     assert_eq!(event["reason"], detail);
   }
@@ -325,7 +357,8 @@ mod tests {
     home.append(&session_id, user_event("first event")).await;
 
     let first = load_events(&home.features, &session_id).await.expect("the event snapshot reads");
-    let second = load_events(&home.features, &session_id).await.expect("the event snapshot reads again");
+    let second =
+      load_events(&home.features, &session_id).await.expect("the event snapshot reads again");
 
     assert!(Arc::ptr_eq(&first, &second), "both calls hold the same event allocation");
   }
@@ -344,7 +377,8 @@ mod tests {
     let metadata = SessionMetadata::new(session_id, "Synthetic web session", TaskProfile::Manager);
     let metadata_path = home.features.store.metadata_path(session_id);
     fs::create_dir_all(metadata_path.parent().unwrap()).unwrap();
-    fs::write(&metadata_path, metadata.to_json_string(&home.features.hooks.metadata_slots(), true)).unwrap();
+    fs::write(&metadata_path, metadata.to_json_string(&home.features.hooks.metadata_slots(), true))
+      .unwrap();
 
     let events_path = home.features.store.chat_events_path(session_id);
     fs::create_dir_all(events_path.parent().unwrap()).unwrap();
@@ -358,7 +392,9 @@ mod tests {
 
   async fn sidebar_frames(subscription: &mut Subscription) -> Vec<Value> {
     let mut frames = Vec::new();
-    while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await {
+    while let Ok(Some(frame)) =
+      tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await
+    {
       frames.push(serde_json::from_str(&frame).expect("a sidebar frame is JSON"));
     }
     frames
@@ -369,7 +405,8 @@ mod tests {
     let home = Home::new();
     let sid = home.manager("session", None).await;
 
-    let readback = post_web_reply(&home.features, &sid, "the answer", None).await.expect("the reply posts");
+    let readback =
+      post_web_reply(&home.features, &sid, "the answer", None).await.expect("the reply posts");
 
     assert_eq!(readback, json!({"posted": true, "chars": 10, "over_budget": false}));
     assert_eq!(replies(&home, &sid), vec![(json!("the answer"), json!({"chars": 10}))]);
@@ -399,10 +436,14 @@ mod tests {
   async fn a_second_web_reply_while_unread_sends_no_sidebar_frame() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    post_web_reply(&home.features, &sid, "first answer", None).await.expect("the first reply posts");
+    post_web_reply(&home.features, &sid, "first answer", None)
+      .await
+      .expect("the first reply posts");
     let mut sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
 
-    post_web_reply(&home.features, &sid, "second answer", None).await.expect("the second reply posts");
+    post_web_reply(&home.features, &sid, "second answer", None)
+      .await
+      .expect("the second reply posts");
 
     assert!(sidebar_frames(&mut sidebar).await.is_empty());
     assert_eq!(replies(&home, &sid).len(), 2);
@@ -413,17 +454,20 @@ mod tests {
   async fn markdown_link_reply_replay_returns_the_stored_visible_count() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let diff_url = format!("https://example.com/{}", "d".repeat(150 - "https://example.com/".len()));
+    let diff_url =
+      format!("https://example.com/{}", "d".repeat(150 - "https://example.com/".len()));
     let pr_url = format!("https://example.com/{}", "p".repeat(183 - "https://example.com/".len()));
     let text = format!("{}[diff]({diff_url})[PR 页]({pr_url})", "x".repeat(200));
     let expected = json!({"posted": true, "chars": 208, "over_budget": false});
 
-    let first = post_web_reply_with_identity(&home.features, &sid, &text, None, Some("same-reply"), None)
-      .await
-      .expect("the first reply posts");
-    let replay = post_web_reply_with_identity(&home.features, &sid, &text, None, Some("same-reply"), None)
-      .await
-      .expect("the retry replays its reply");
+    let first =
+      post_web_reply_with_identity(&home.features, &sid, &text, None, Some("same-reply"), None)
+        .await
+        .expect("the first reply posts");
+    let replay =
+      post_web_reply_with_identity(&home.features, &sid, &text, None, Some("same-reply"), None)
+        .await
+        .expect("the retry replays its reply");
 
     assert_eq!(first, replay);
     assert_eq!(first, expected);
@@ -440,8 +484,22 @@ mod tests {
     let sid = home.manager("session", None).await;
 
     let (first, second) = tokio::join!(
-      post_web_reply_with_identity(&home.features, &sid, "same answer", None, Some("same-request"), None),
-      post_web_reply_with_identity(&home.features, &sid, "same answer", None, Some("same-request"), None),
+      post_web_reply_with_identity(
+        &home.features,
+        &sid,
+        "same answer",
+        None,
+        Some("same-request"),
+        None
+      ),
+      post_web_reply_with_identity(
+        &home.features,
+        &sid,
+        "same answer",
+        None,
+        Some("same-request"),
+        None
+      ),
     );
 
     assert_eq!(first.unwrap(), json!({"posted": true, "chars": 11, "over_budget": false}));
@@ -459,18 +517,34 @@ mod tests {
     let findings = vec!["deployment name is unclear".to_string()];
     let answer = "(1) CODES: none\n(2) unclear";
 
-    record_reply_check(&home.features, &sid, first_text, "probe", &findings, Some(answer), Some(run_id))
-      .await
-      .expect("the failed cold read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      first_text,
+      "probe",
+      &findings,
+      Some(answer),
+      Some(run_id),
+    )
+    .await
+    .expect("the failed cold read is recorded");
     let request_id = "checked-reply";
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
       .expect("the revised submission is read in round two");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(&home.features, &sid, revised_text, "probe", &findings, Some(answer), Some(run_id))
-      .await
-      .expect("the second cold read is recorded");
+    record_reply_check(
+      &home.features,
+      &sid,
+      revised_text,
+      "probe",
+      &findings,
+      Some(answer),
+      Some(run_id),
+    )
+    .await
+    .expect("the second cold read is recorded");
 
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
@@ -478,9 +552,16 @@ mod tests {
     assert_eq!(unread["unread"], json!(false));
     assert_eq!(unread["remaining_findings"], json!(findings));
 
-    post_web_reply_with_identity(&home.features, &sid, revised_text, None, Some(request_id), Some(run_id))
-      .await
-      .expect("the revised third submission posts");
+    post_web_reply_with_identity(
+      &home.features,
+      &sid,
+      revised_text,
+      None,
+      Some(request_id),
+      Some(run_id),
+    )
+    .await
+    .expect("the revised third submission posts");
     let posted = home.events(&sid).into_iter().find(|event| event["type"] == WEB_REPLY).unwrap();
     assert_eq!(posted["content"], revised_text);
     assert_eq!(posted["run_id"], run_id);
@@ -511,10 +592,13 @@ mod tests {
       let text = if case == "blank" { " \n\t" } else { "the answer" };
       let events_before = home.events(&sid).len();
 
-      let error = post_web_reply(&home.features, target, text, None).await.expect_err("the reply is refused");
+      let error =
+        post_web_reply(&home.features, target, text, None).await.expect_err("the reply is refused");
 
       match error {
-        WebReplyError::Refused { status: code, .. } => assert_eq!(code.as_u16(), status, "case {case}"),
+        WebReplyError::Refused { status: code, .. } => {
+          assert_eq!(code.as_u16(), status, "case {case}")
+        }
         other => panic!("case {case}: expected a refusal, got {other:?}"),
       }
       assert_eq!(home.events(&sid).len(), events_before, "case {case}");
@@ -522,7 +606,14 @@ mod tests {
     }
   }
 
-  async fn assert_user_text_refusal(home: &Home, sid: &str, text: &str, check: &str, snippet: &str, fix: &str) {
+  async fn assert_user_text_refusal(
+    home: &Home,
+    sid: &str,
+    text: &str,
+    check: &str,
+    snippet: &str,
+    fix: &str,
+  ) {
     let events_before = home.events(sid);
 
     let (status, response) = post_reply(home, sid, text, None).await;
@@ -531,7 +622,10 @@ mod tests {
     let detail = response["detail"].as_str().expect("the refusal has text detail");
     let lines = detail.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 1, "{detail}");
-    assert!(lines[0].starts_with(&format!("{}{check}:", crate::reply_holds::WORDING_HOLD)), "{detail}");
+    assert!(
+      lines[0].starts_with(&format!("{}{check}:", crate::reply_holds::WORDING_HOLD)),
+      "{detail}"
+    );
     assert!(lines[0].contains(snippet), "{detail}");
     assert!(lines[0].contains(fix), "{detail}");
     // The refused submission is one recorded hold; no reply is stored.
@@ -562,7 +656,15 @@ mod tests {
     let sid = home.manager("session", None).await;
     let text = format!("The session is {sid}.");
 
-    assert_user_text_refusal(&home, &sid, &text, "session-linked", &sid, "name the session by its readable name").await;
+    assert_user_text_refusal(
+      &home,
+      &sid,
+      &text,
+      "session-linked",
+      &sid,
+      "name the session by its readable name",
+    )
+    .await;
   }
 
   #[tokio::test]
@@ -588,15 +690,18 @@ mod tests {
           let target = home.root().join("sessions/synthetic-session/plan.html");
           fs::create_dir_all(target.parent().unwrap()).unwrap();
           fs::write(&target, "page").unwrap();
-          let link = format!("https://charliebot.example:{port}/files/sessions/synthetic-session/plan.html");
-          let correct = format!("https://charliebot.example:{port}/absolute_filepath{}", target.display());
+          let link =
+            format!("https://charliebot.example:{port}/files/sessions/synthetic-session/plan.html");
+          let correct =
+            format!("https://charliebot.example:{port}/absolute_filepath{}", target.display());
           let detail = format!(
             "Dead file links; nothing was recorded.\n- {link}: /files/ is a retired prefix. Correct link: {correct}"
           );
           (link, detail)
         }
         "local" => {
-          let correct = format!("/absolute_filepath{}", session_dir.join("artifacts/plan.html").display());
+          let correct =
+            format!("/absolute_filepath{}", session_dir.join("artifacts/plan.html").display());
           let detail = format!(
             "Dead file links; nothing was recorded.\n- artifacts/plan.html: a local path opens nothing on the web page. \
              Correct link: {correct}"
@@ -606,8 +711,10 @@ mod tests {
         _ => {
           let missing = home.root().join("missing.html");
           let link = format!("http://localhost:{port}/absolute_filepath{}", missing.display());
-          let detail =
-            format!("Dead file links; nothing was recorded.\n- {link}: no file exists at {}.", missing.display());
+          let detail = format!(
+            "Dead file links; nothing was recorded.\n- {link}: no file exists at {}.",
+            missing.display()
+          );
           (link, detail)
         }
       };
@@ -616,7 +723,11 @@ mod tests {
       let (status, response) = post_reply(&home, &sid, &format!("See {link}"), None).await;
 
       assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "form {form}");
-      assert_eq!(response["detail"], json!(format!("{}{detail}", crate::reply_holds::BOUNDARY_REFUSAL)), "form {form}");
+      assert_eq!(
+        response["detail"],
+        json!(format!("{}{detail}", crate::reply_holds::BOUNDARY_REFUSAL)),
+        "form {form}"
+      );
       assert_eq!(home.events(&sid).len(), events_before, "form {form}");
       assert!(replies(&home, &sid).is_empty(), "form {form}");
       assert!(!home.meta(&sid).await.has_unread, "form {form}");
@@ -635,7 +746,8 @@ mod tests {
     let (status, _) = post_reply(&home, &sid, &text, None).await;
 
     assert_eq!(status, StatusCode::OK);
-    let contents: Vec<Value> = replies(&home, &sid).into_iter().map(|(content, _)| content).collect();
+    let contents: Vec<Value> =
+      replies(&home, &sid).into_iter().map(|(content, _)| content).collect();
     assert_eq!(contents, vec![json!(text)]);
   }
 
@@ -645,7 +757,9 @@ mod tests {
     let sid = home.manager("session", None).await;
     let budget_cases = [(500, false), (501, true)].into_iter().enumerate();
     for (index, (chars, over_budget)) in budget_cases {
-      let readback = post_web_reply(&home.features, &sid, &"x".repeat(chars), None).await.expect("the reply posts");
+      let readback = post_web_reply(&home.features, &sid, &"x".repeat(chars), None)
+        .await
+        .expect("the reply posts");
 
       assert_eq!(readback, json!({"posted": true, "chars": chars, "over_budget": over_budget}));
       assert_eq!(replies(&home, &sid).len(), index + 1);
@@ -664,7 +778,8 @@ mod tests {
     // The 200 body characters, the labels `diff` and `PR 页` (4 characters each), then the bare URL in full.
     let chars = 208 + bare.chars().count();
 
-    let readback = post_web_reply(&home.features, &sid, &text, None).await.expect("the reply posts");
+    let readback =
+      post_web_reply(&home.features, &sid, &text, None).await.expect("the reply posts");
 
     assert_eq!(readback, json!({"posted": true, "chars": chars, "over_budget": false}));
     assert_eq!(replies(&home, &sid), vec![(json!(text), json!({"chars": chars}))]);
@@ -712,14 +827,22 @@ mod tests {
     let sid = home.manager("session", None).await;
     home.append(&sid, user_event("first")).await;
     home.append(&sid, json!({"type": "scheduled_trigger", "content": "wake"})).await;
-    home.append(&sid, json!({"type": WEB_REPLY, "content": "answer", WEB_REPLY: {"chars": 6}})).await;
-    home.append(&sid, json!({"type": AGENT_MESSAGE, "content": nudge_text("u2"), WEB_REPLY: {"nudge_of": "u2"}})).await;
+    home
+      .append(&sid, json!({"type": WEB_REPLY, "content": "answer", WEB_REPLY: {"chars": 6}}))
+      .await;
+    home
+      .append(
+        &sid,
+        json!({"type": AGENT_MESSAGE, "content": nudge_text("u2"), WEB_REPLY: {"nudge_of": "u2"}}),
+      )
+      .await;
     home.append(&sid, user_event("second")).await;
     home
       .append(&sid, json!({"type": event_types::WEB_REPLY_NOTICE, "content": "notice", (event_types::WEB_REPLY_NOTICE): {"input_event_id": "u2"}}))
       .await;
 
-    let entries = for_you_entries(&home.features.store, &home.events(&sid)).expect("the layer reads");
+    let entries =
+      for_you_entries(&home.features.store, &home.events(&sid)).expect("the layer reads");
 
     assert_eq!(
       entries,
@@ -778,7 +901,12 @@ mod tests {
   }
 
   /// Posts `text` through the web reply route, with `keep_language` in the body only when the case names a reason.
-  async fn post_reply(home: &Home, session_id: &str, text: &str, keep_language: Option<&str>) -> (StatusCode, Value) {
+  async fn post_reply(
+    home: &Home,
+    session_id: &str,
+    text: &str,
+    keep_language: Option<&str>,
+  ) -> (StatusCode, Value) {
     let mut body = json!({"session_id": session_id, "text": text});
     if let Some(reason) = keep_language {
       body["keep_language"] = json!(reason);
@@ -787,8 +915,10 @@ mod tests {
   }
 
   const CHINESE_MESSAGE: &str = "这个改动先别合入，我想再看一下状态面板的折叠逻辑。";
-  const MANY_TERMS_MESSAGE: &str =
-    concat!("这个 PR 的 CI 挂了，pytest 的 log 里有 Kubernetes pod 的 timeout，", "你看一下 rebase 之后还在不在。");
+  const MANY_TERMS_MESSAGE: &str = concat!(
+    "这个 PR 的 CI 挂了，pytest 的 log 里有 Kubernetes pod 的 timeout，",
+    "你看一下 rebase 之后还在不在。"
+  );
   const ARTIFACT_COMMENT_MESSAGE: &str = concat!(
     "[Artifact comments · plan_32.html] (1)\n\n",
     "1. ▸ \"Keep the phone status toggle sticky while scrolling\"\n",
@@ -835,7 +965,10 @@ mod tests {
     assert_eq!(readback["posted"], json!(true));
     assert_eq!(
       replies(&home, &sid),
-      vec![(json!(ENGLISH_REPLY), json!({"chars": ENGLISH_REPLY.chars().count(), "keep_language": reason}),)]
+      vec![(
+        json!(ENGLISH_REPLY),
+        json!({"chars": ENGLISH_REPLY.chars().count(), "keep_language": reason}),
+      )]
     );
   }
 

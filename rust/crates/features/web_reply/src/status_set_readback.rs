@@ -20,7 +20,9 @@ use crate::status_record::{
 fn stored_projection(status: &Value) -> Value {
   const ITEM_FIELDS: [&str; 6] = ["text", "context", "link", "kind", "since", "since_exact"];
   let mut projected = Map::new();
-  for name in [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD, CONFIRMED_AT_FIELD] {
+  for name in
+    [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD, CONFIRMED_AT_FIELD]
+  {
     projected.insert(name.to_string(), status.get(name).cloned().unwrap_or(Value::Null));
   }
   let waiting = status
@@ -32,7 +34,8 @@ fn stored_projection(status: &Value) -> Value {
           .iter()
           .filter(|item| {
             let link = item.get("link").and_then(Value::as_str);
-            login_wait::login_target_name(link).is_none() && login_wait::sudo_target_id(link).is_none()
+            login_wait::login_target_name(link).is_none()
+              && login_wait::sudo_target_id(link).is_none()
           })
           .map(|item| {
             let mut kept = Map::new();
@@ -54,10 +57,13 @@ fn stored_projection(status: &Value) -> Value {
 /// Re-read the stored status of `session_id` after a set and fail when the stored table does not match `written`, the
 /// status payload the set returned.
 pub(crate) fn verify_status_readback(session_id: &str, written: &Value) -> Result<(), CliExit> {
-  let readback = client::get(STATUS_PATH, Some(vec![("session_id".to_string(), session_id.to_string())]))?;
+  let readback =
+    client::get(STATUS_PATH, Some(vec![("session_id".to_string(), session_id.to_string())]))?;
   let stored = field(&readback, event_types::WEB_STATUS)?;
   if stored.is_null() || stored_projection(stored) != stored_projection(written) {
-    return Err(CliExit::error("the stored status does not match what the set wrote: the write's read-back diverged"));
+    return Err(CliExit::error(
+      "the stored status does not match what the set wrote: the write's read-back diverged",
+    ));
   }
   Ok(())
 }

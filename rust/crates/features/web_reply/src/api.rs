@@ -32,7 +32,10 @@ use crate::reply_post;
 use crate::status;
 
 /// `POST /api/internal/web/reply`: records the body's text as the session's web reply.
-pub async fn post_reply(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_reply(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -82,7 +85,10 @@ pub async fn get_dialog(
 }
 
 /// `POST /api/internal/web/status`: stores the items the body's JSON text names and answers the stored status.
-pub async fn post_status(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_status(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -97,7 +103,10 @@ pub async fn post_status(State(features): State<Arc<FeatureContext>>, request: R
 
 /// `POST /api/internal/web/status/confirm`: confirms the calling session's stored status needs no change and answers
 /// it.
-pub async fn post_status_confirm(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_status_confirm(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -111,7 +120,10 @@ pub async fn post_status_confirm(State(features): State<Arc<FeatureContext>>, re
 }
 
 /// `POST /api/internal/web/status/unread`: returns the waiting items that have no matching cold-read event.
-pub async fn post_status_unread(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_status_unread(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -125,7 +137,10 @@ pub async fn post_status_unread(State(features): State<Arc<FeatureContext>>, req
 }
 
 /// `POST /api/internal/web/draft/unread`: returns whether a draft card whose body is the text still needs a cold read.
-pub async fn post_draft_unread(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_draft_unread(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -139,7 +154,10 @@ pub async fn post_draft_unread(State(features): State<Arc<FeatureContext>>, requ
 }
 
 /// `POST /api/internal/web/reply/unread`: returns whether the reply text has not been cold-read yet.
-pub async fn post_reply_unread(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_reply_unread(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -167,7 +185,8 @@ pub async fn post_reply_unread(State(features): State<Arc<FeatureContext>>, requ
   let text = model.text.clone();
   answer(
     reply_bound::run_bounded_unread(async move {
-      reply::unread_reply(&features, &session_id, &text, run_id.as_deref(), request_id.as_deref()).await
+      reply::unread_reply(&features, &session_id, &text, run_id.as_deref(), request_id.as_deref())
+        .await
     })
     .await,
   )
@@ -175,7 +194,10 @@ pub async fn post_reply_unread(State(features): State<Arc<FeatureContext>>, requ
 
 /// `POST /api/internal/web/cold-read-check`: records one cold read of a reply, a Waiting on you item, the kept
 /// items of a status set, or the Remaining list. The event it writes is `cold_read_record::record`'s.
-pub async fn post_cold_read_check(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub async fn post_cold_read_check(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
     Ok(json) => json,
@@ -222,7 +244,9 @@ async fn dialog(features: &FeatureContext, session_id: &str) -> Result<Value, We
 fn answer(result: Result<Value, WebReplyError>) -> Response {
   match result {
     Ok(body) => responses::json(StatusCode::OK, &body),
-    Err(WebReplyError::Refused { status: code, detail }) => responses::json(code, &json!({"detail": detail})),
+    Err(WebReplyError::Refused { status: code, detail }) => {
+      responses::json(code, &json!({"detail": detail}))
+    }
     Err(WebReplyError::Failed(error)) => {
       let kind = error.downcast_ref::<StoreError>().map_or("RuntimeError", |store| store.kind());
       responses::internal_error(kind, format!("{error:#}"))
@@ -295,7 +319,11 @@ impl ColdReadCheckBody {
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
       let message = "Extra inputs are not permitted".to_string();
-      return Err(extract::unprocessable("extra_forbidden", vec![json!("body"), json!(field)], message));
+      return Err(extract::unprocessable(
+        "extra_forbidden",
+        vec![json!("body"), json!(field)],
+        message,
+      ));
     }
     if let Some(field) = required.iter().copied().find(|field| !body.carries(field)) {
       let message = "Field required".to_string();
@@ -439,7 +467,8 @@ mod tests {
   async fn a_missing_field_answers_422_at_its_loc() {
     let home = Home::new();
 
-    let (status, detail) = home.send(Method::POST, "/api/internal/web/reply", Some(json!({"text": "x"}))).await;
+    let (status, detail) =
+      home.send(Method::POST, "/api/internal/web/reply", Some(json!({"text": "x"}))).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(detail["detail"][0]["type"], "missing");
@@ -484,7 +513,11 @@ mod tests {
     let home = Home::new();
     let session_id = home.manager("web reply", None).await;
     let run_id = "synthetic-web-run";
-    let claims = RunTokenClaims { session_id: session_id.clone(), run_id: run_id.to_string(), agent: "manager".into() };
+    let claims = RunTokenClaims {
+      session_id: session_id.clone(),
+      run_id: run_id.to_string(),
+      agent: "manager".into(),
+    };
     let run = RunRecord {
       charliebot_home: None,
       id: run_id.to_string(),
@@ -520,7 +553,12 @@ mod tests {
       held_since: None,
     };
     let guard = home.features.store.control_lock().await;
-    home.features.store.register_run_locked(&guard, &session_id, run, Some("synthetic web reply run")).await.unwrap();
+    home
+      .features
+      .store
+      .register_run_locked(&guard, &session_id, run, Some("synthetic web reply run"))
+      .await
+      .unwrap();
     drop(guard);
     home.features.store.record_launch(&session_id, run_id, 424242, "12345").await.unwrap();
     let token = run_token::sign_run_token(&claims, "synthetic-access-key").unwrap();
@@ -534,13 +572,18 @@ mod tests {
         .unwrap()
     };
     let router = crate::entry::routes(&home.features);
-    let (first, second) = tokio::join!(router.clone().oneshot(request()), router.oneshot(request()));
+    let (first, second) =
+      tokio::join!(router.clone().oneshot(request()), router.oneshot(request()));
     let first = first.unwrap();
     let second = second.unwrap();
     assert_eq!(first.status(), StatusCode::OK);
     assert_eq!(second.status(), StatusCode::OK);
-    let first = serde_json::from_slice::<Value>(&to_bytes(first.into_body(), usize::MAX).await.unwrap()).unwrap();
-    let second = serde_json::from_slice::<Value>(&to_bytes(second.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let first =
+      serde_json::from_slice::<Value>(&to_bytes(first.into_body(), usize::MAX).await.unwrap())
+        .unwrap();
+    let second =
+      serde_json::from_slice::<Value>(&to_bytes(second.into_body(), usize::MAX).await.unwrap())
+        .unwrap();
     assert_eq!(first, second);
     let replies: Vec<Value> = home
       .events(&session_id)
@@ -576,7 +619,12 @@ mod tests {
   }
 
   /// A request to `path` that carries the bearer token `bearer` when one is given.
-  fn request(method: Method, path: &str, bearer: Option<&str>, body: Option<&Value>) -> Request<Body> {
+  fn request(
+    method: Method,
+    path: &str,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+  ) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(bearer) = bearer {
       builder = builder.header(http::header::AUTHORIZATION, format!("Bearer {bearer}"));
@@ -597,11 +645,17 @@ mod tests {
     let session_id = home
       .manager(
         "colleague thread",
-        Some(("slack_origin", json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}))),
+        Some((
+          "slack_origin",
+          json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}),
+        )),
       )
       .await;
-    let claims =
-      RunTokenClaims { session_id: session_id.clone(), run_id: COLLEAGUE_RUN.to_string(), agent: "manager".into() };
+    let claims = RunTokenClaims {
+      session_id: session_id.clone(),
+      run_id: COLLEAGUE_RUN.to_string(),
+      agent: "manager".into(),
+    };
     let token = run_token::sign_run_token(&claims, "synthetic-access-key").unwrap();
     let run = RunRecord {
       charliebot_home: None,
@@ -638,7 +692,12 @@ mod tests {
       held_since: None,
     };
     let guard = home.features.store.control_lock().await;
-    home.features.store.register_run_locked(&guard, &session_id, run, Some("synthetic colleague run")).await.unwrap();
+    home
+      .features
+      .store
+      .register_run_locked(&guard, &session_id, run, Some("synthetic colleague run"))
+      .await
+      .unwrap();
     drop(guard);
     home.features.store.record_launch(&session_id, COLLEAGUE_RUN, 424242, "12345").await.unwrap();
 
@@ -659,13 +718,22 @@ mod tests {
     ];
     // A read-only run writes its page: the reply, the status and their read-back checks stay open to it.
     for (path, body) in &writes {
-      let response = router.clone().oneshot(request(Method::POST, path, Some(&token), Some(body))).await.unwrap();
+      let response = router
+        .clone()
+        .oneshot(request(Method::POST, path, Some(&token), Some(body)))
+        .await
+        .unwrap();
       assert_ne!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
 
     let read = router
       .clone()
-      .oneshot(request(Method::GET, &format!("/api/internal/web/status?session_id={session_id}"), Some(&token), None))
+      .oneshot(request(
+        Method::GET,
+        &format!("/api/internal/web/status?session_id={session_id}"),
+        Some(&token),
+        None,
+      ))
       .await
       .unwrap();
     assert_eq!(read.status(), StatusCode::OK);
@@ -717,11 +785,17 @@ mod tests {
 
     let router = crate::entry::routes(&home.features);
     let response = router
-      .oneshot(request(Method::GET, &format!("/api/internal/web/status?session_id={session_id}"), None, None))
+      .oneshot(request(
+        Method::GET,
+        &format!("/api/internal/web/status?session_id={session_id}"),
+        None,
+        None,
+      ))
       .await
       .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let failure = response.extensions().get::<Failure>().expect("the internal error names its kind");
+    let failure =
+      response.extensions().get::<Failure>().expect("the internal error names its kind");
     assert_eq!(failure.kind, "HistoryRead", "{}", failure.detail);
   }
 }

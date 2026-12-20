@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 /// Set an item's `answered` mark, and its `sent` mark when its click record is not a done click.
 pub(super) fn set_marks(item: &mut Value, clicked: &[ClickRecord]) {
-  let record = item["item_id"].as_str().and_then(|id| clicked.iter().find(|record| record.item_id == id));
+  let record =
+    item["item_id"].as_str().and_then(|id| clicked.iter().find(|record| record.item_id == id));
   item["answered"] = json!(record.is_some_and(ClickRecord::closes_item));
   if let Some(record) = record.filter(|record| !record.is_done()) {
     item["sent"] = json!({"label": record.label, "at": record.at.map(UtcDateTime::to_str)});

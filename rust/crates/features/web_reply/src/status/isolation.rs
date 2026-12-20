@@ -49,8 +49,15 @@ fn stored_descendant(
     return Ok(None);
   };
   // The click fold needs earlier clicks that remain valid for these waiting items.
-  let clicked = if status.waiting.is_empty() { Vec::new() } else { store.status_clicked(descendant_id)? };
-  Ok(Some(StatusDescendant { session_id: descendant_id.to_string(), metadata: meta, status, clicked, backend_label }))
+  let clicked =
+    if status.waiting.is_empty() { Vec::new() } else { store.status_clicked(descendant_id)? };
+  Ok(Some(StatusDescendant {
+    session_id: descendant_id.to_string(),
+    metadata: meta,
+    status,
+    clicked,
+    backend_label,
+  }))
 }
 
 #[cfg(test)]
@@ -69,9 +76,11 @@ mod tests {
   fn write_raw_status(home: &Home, session_id: &str, web_status: Value) {
     let path = home.features.store.metadata_path(session_id);
     let mut meta: Value =
-      serde_json::from_str(&fs::read_to_string(&path).expect("the metadata reads")).expect("the metadata is JSON");
+      serde_json::from_str(&fs::read_to_string(&path).expect("the metadata reads"))
+        .expect("the metadata is JSON");
     meta["web_status"] = web_status;
-    fs::write(&path, serde_json::to_string(&meta).expect("the metadata serializes")).expect("the metadata writes");
+    fs::write(&path, serde_json::to_string(&meta).expect("the metadata serializes"))
+      .expect("the metadata writes");
   }
 
   /// The refusal detail of a failed status read.
@@ -104,11 +113,17 @@ mod tests {
     home.seed_manager("corrupt", Some("parent"));
     home.seed_manager("sibling", Some("parent"));
     write_raw_status(&home, "corrupt", json!({"waiting": ["waiting on pipeline"]}));
-    set_status(&home.features, "parent", r#"{"now": "Parent step"}"#).await.expect("the parent sets");
-    set_status(&home.features, "sibling", r#"{"now": "Sibling step"}"#).await.expect("the sibling sets");
+    set_status(&home.features, "parent", r#"{"now": "Parent step"}"#)
+      .await
+      .expect("the parent sets");
+    set_status(&home.features, "sibling", r#"{"now": "Sibling step"}"#)
+      .await
+      .expect("the sibling sets");
     set_derived_waiting(&home.root(), vec![derived_row("corrupt")]);
 
-    let error = read_status(&home.features, "corrupt").await.expect_err("the corrupt session's own read fails");
+    let error = read_status(&home.features, "corrupt")
+      .await
+      .expect_err("the corrupt session's own read fails");
     let detail = failure(error);
     assert!(detail.contains("corrupt") && detail.contains("unreadable web status"), "{detail}");
 
@@ -149,9 +164,13 @@ mod tests {
     home.seed_manager("corrupt", Some("root"));
     home.seed_manager("sibling", Some("root"));
     write_raw_status(&home, "corrupt", json!("corrupt"));
-    set_status(&home.features, "sibling", r#"{"now": "Sibling step"}"#).await.expect("the sibling sets");
+    set_status(&home.features, "sibling", r#"{"now": "Sibling step"}"#)
+      .await
+      .expect("the sibling sets");
 
-    let error = read_status(&home.features, "corrupt").await.expect_err("the corrupt session's own read fails");
+    let error = read_status(&home.features, "corrupt")
+      .await
+      .expect_err("the corrupt session's own read fails");
     assert!(failure(error).contains("unreadable web status"));
 
     let body = read_status(&home.features, "root").await.expect("the root's read answers");

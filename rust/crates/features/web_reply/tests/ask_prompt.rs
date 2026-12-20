@@ -18,7 +18,11 @@ fn the_ask_prompt_asks_each_question_once_in_the_order_the_status_set_prints_it(
   let lines = questions.lines().map(str::trim_start).collect::<Vec<_>>();
   for number in 1..=9 {
     let marker = format!("({number}) ");
-    assert_eq!(lines.iter().filter(|line| line.starts_with(&marker)).count(), 1, "({number}): {questions}");
+    assert_eq!(
+      lines.iter().filter(|line| line.starts_with(&marker)).count(),
+      1,
+      "({number}): {questions}"
+    );
   }
   assert!(questions.contains("from the request text and context alone"), "{questions}");
   assert!(questions.contains("What problem or goal does the decision serve?"), "{questions}");

@@ -69,7 +69,9 @@ pub(crate) fn run<C: ServerCalls>(
           }
           findings
         }
-        ReplyRead::NoVerdict(reason) => return Err(unanswered_submission(calls, session_id, text, &reason)),
+        ReplyRead::NoVerdict(reason) => {
+          return Err(unanswered_submission(calls, session_id, text, &reason));
+        }
       }
     };
     if !findings.is_empty() {
@@ -81,8 +83,20 @@ pub(crate) fn run<C: ServerCalls>(
 
 /// Records a submission whose read gave no verdict as a round, and returns the error that the submission exits with. A
 /// round that the server does not record returns that error instead, so the submission does not count.
-fn unanswered_submission<C: ServerCalls>(calls: &C, session_id: &str, text: &str, reason: &str) -> CliExit {
-  match record_round(calls, session_id, text, UNANSWERED_READ_BACKEND, None, &[unanswered_finding(reason)]) {
+fn unanswered_submission<C: ServerCalls>(
+  calls: &C,
+  session_id: &str,
+  text: &str,
+  reason: &str,
+) -> CliExit {
+  match record_round(
+    calls,
+    session_id,
+    text,
+    UNANSWERED_READ_BACKEND,
+    None,
+    &[unanswered_finding(reason)],
+  ) {
     Ok(()) => CliExit::error(format!(
       "The cold read of this reply {reason}. This submission counts as a round; nothing was posted."
     )),
@@ -99,10 +113,9 @@ fn code_findings(unread_result: &Value) -> Result<Vec<String>, CliExit> {
   items
     .iter()
     .map(|finding| {
-      finding
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| CliExit::error("the reply-unread response carries a non-string code finding"))
+      finding.as_str().map(str::to_owned).ok_or_else(|| {
+        CliExit::error("the reply-unread response carries a non-string code finding")
+      })
     })
     .collect()
 }
@@ -155,13 +168,18 @@ pub(crate) mod test_calls {
   }
 
   impl ServerCalls for InProcess<'_> {
-    fn post<Body: Serialize + ?Sized>(&self, endpoint: &str, body: &Body) -> Result<Value, CliExit> {
+    fn post<Body: Serialize + ?Sized>(
+      &self,
+      endpoint: &str,
+      body: &Body,
+    ) -> Result<Value, CliExit> {
       if self.fail_on == Some(endpoint) {
         return Err(CliExit::error("the store is unavailable"));
       }
       let body = serde_json::to_value(body).expect("the request body serializes");
-      let (status, answer) =
-        tokio::task::block_in_place(|| Handle::current().block_on(self.home.send(Method::POST, endpoint, Some(body))));
+      let (status, answer) = tokio::task::block_in_place(|| {
+        Handle::current().block_on(self.home.send(Method::POST, endpoint, Some(body)))
+      });
       if status.is_success() {
         Ok(answer)
       } else {
@@ -210,7 +228,8 @@ mod tests {
       let calls = InProcess { home: &home, fail_on: None };
 
       for submission in 1..=2 {
-        let error = run(&calls, &mut read, &sid, text, None).expect_err("a submission without a verdict fails");
+        let error = run(&calls, &mut read, &sid, text, None)
+          .expect_err("a submission without a verdict fails");
         assert_eq!(error.code, 1, "submission {submission}");
         let message = error.body["error"].as_str().expect("the error names its reason");
         assert!(message.contains(reason), "submission {submission}: {message}");
@@ -218,7 +237,8 @@ mod tests {
       }
       assert!(posted_replies(&home, &sid).is_empty(), "no reply posts before the third submission");
 
-      let Outcome::Posted(receipt) = run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
+      let Outcome::Posted(receipt) =
+        run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
       else {
         panic!("the third submission posts, it does not hold on a finding");
       };
@@ -237,7 +257,11 @@ mod tests {
   }
 
   impl ServerCalls for UnreadPastLimit {
-    fn post<Body: Serialize + ?Sized>(&self, endpoint: &str, body: &Body) -> Result<Value, CliExit> {
+    fn post<Body: Serialize + ?Sized>(
+      &self,
+      endpoint: &str,
+      body: &Body,
+    ) -> Result<Value, CliExit> {
       let body = serde_json::to_value(body).expect("the request body serializes");
       self.posted.borrow_mut().push((endpoint.to_string(), body));
       if endpoint == REPLY_UNREAD_PATH {
@@ -250,15 +274,19 @@ mod tests {
   #[test]
   fn an_unread_check_past_the_server_limit_counts_a_round_and_starts_no_read() {
     let calls = UnreadPastLimit { posted: RefCell::new(Vec::new()) };
-    let mut read =
-      |_: &Value| -> Result<ReplyRead, CliExit> { unreachable!("the check passed its limit before any read") };
+    let mut read = |_: &Value| -> Result<ReplyRead, CliExit> {
+      unreachable!("the check passed its limit before any read")
+    };
 
     let error = run(&calls, &mut read, "session", "The 2-node path is ready.", None)
       .expect_err("a check past its limit fails the submission");
 
     assert_eq!(error.code, 1);
     let message = error.body["error"].as_str().expect("the error says why");
-    assert!(message.contains(UNREAD_LIMIT_REASON) && message.contains("nothing was posted"), "{message}");
+    assert!(
+      message.contains(UNREAD_LIMIT_REASON) && message.contains("nothing was posted"),
+      "{message}"
+    );
     let posted = calls.posted.borrow();
     let endpoints: Vec<&str> = posted.iter().map(|(endpoint, _)| endpoint.as_str()).collect();
     assert_eq!(endpoints, [REPLY_UNREAD_PATH, COLD_READ_CHECK_PATH]);
@@ -278,17 +306,22 @@ mod tests {
     };
     let calls = InProcess { home: &home, fail_on: Some(COLD_READ_CHECK_PATH) };
 
-    let error = run(&calls, &mut read, &sid, text, None).expect_err("an unrecorded round fails the submission");
+    let error = run(&calls, &mut read, &sid, text, None)
+      .expect_err("an unrecorded round fails the submission");
 
     assert_eq!(error.code, 1);
     let message = error.body["error"].as_str().expect("the error says why");
-    assert!(message.contains("could not be recorded") && message.contains("store is unavailable"), "{message}");
+    assert!(
+      message.contains("could not be recorded") && message.contains("store is unavailable"),
+      "{message}"
+    );
     assert_eq!(reads.get(), 1);
     assert!(posted_replies(&home, &sid).is_empty());
   }
 
   #[tokio::test(flavor = "multi_thread")]
-  async fn a_read_with_findings_holds_the_first_and_second_submissions_and_the_third_posts_with_them() {
+  async fn a_read_with_findings_holds_the_first_and_second_submissions_and_the_third_posts_with_them()
+   {
     let home = Home::new();
     let sid = home.manager("session", None).await;
     let text = "The 2-node path is ready.";
@@ -303,13 +336,16 @@ mod tests {
     let calls = InProcess { home: &home, fail_on: None };
 
     for submission in 1..=2 {
-      let Outcome::Held(held) = run(&calls, &mut read, &sid, text, None).expect("a held submission is an outcome")
+      let Outcome::Held(held) =
+        run(&calls, &mut read, &sid, text, None).expect("a held submission is an outcome")
       else {
         panic!("submission {submission} holds on its finding");
       };
       assert_eq!(held, [finding.to_string()], "submission {submission}");
     }
-    let Outcome::Posted(receipt) = run(&calls, &mut read, &sid, text, None).expect("the third submission posts") else {
+    let Outcome::Posted(receipt) =
+      run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
+    else {
       panic!("the third submission posts");
     };
     assert_eq!(receipt["remaining_findings"], json!([finding]));
@@ -327,18 +363,24 @@ mod tests {
     let sid = home.manager("session", None).await;
     let text = "已合并 a6799847a。";
     let calls = InProcess { home: &home, fail_on: None };
-    let mut read = |_: &Value| -> Result<ReplyRead, CliExit> { panic!("a code finding holds without a read") };
+    let mut read =
+      |_: &Value| -> Result<ReplyRead, CliExit> { panic!("a code finding holds without a read") };
 
     for submission in 1..=2 {
-      let Outcome::Held(held) = run(&calls, &mut read, &sid, text, None).expect("a held submission is an outcome")
+      let Outcome::Held(held) =
+        run(&calls, &mut read, &sid, text, None).expect("a held submission is an outcome")
       else {
         panic!("submission {submission} holds on its code finding");
       };
       assert_eq!(held.len(), 1, "submission {submission}");
-      let rounds = check_records(&home.features, &sid, &reply_sha256(text), None).await.expect("the rounds read");
+      let rounds = check_records(&home.features, &sid, &reply_sha256(text), None)
+        .await
+        .expect("the rounds read");
       assert_eq!(rounds.len(), submission, "submission {submission} records its round once");
     }
-    let Outcome::Posted(receipt) = run(&calls, &mut read, &sid, text, None).expect("the third submission posts") else {
+    let Outcome::Posted(receipt) =
+      run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
+    else {
       panic!("the third submission posts");
     };
     assert!(receipt["remaining_findings"].as_array().is_some_and(|findings| !findings.is_empty()));

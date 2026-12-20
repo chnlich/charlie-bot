@@ -17,19 +17,27 @@ pub(crate) const DECISION_INDEX: usize = 8;
 /// The findings of the decision question's readings: one per listed sentence that is judged `other`, or whose link is not
 /// a decision page. A line reads `<sentence> | KIND: <kind> | LINK: <link>`, with `none` for a link that is absent. A
 /// reading that says `none` lists no sentence.
-pub(crate) fn findings(readings: &[String], page_genre: PageGenreFn) -> anyhow::Result<Vec<String>> {
+pub(crate) fn findings(
+  readings: &[String],
+  page_genre: PageGenreFn,
+) -> anyhow::Result<Vec<String>> {
   let mut findings = Vec::new();
   let mut none_count = 0;
   for reading in readings {
     let trimmed = reading.trim();
-    if trimmed.is_empty() || (!trimmed.contains("| LINK:") && cold_read_answer::is_none_verdict(trimmed)) {
+    if trimmed.is_empty()
+      || (!trimmed.contains("| LINK:") && cold_read_answer::is_none_verdict(trimmed))
+    {
       none_count += 1;
       continue;
     }
     for line in trimmed.lines().map(str::trim).filter(|line| !line.is_empty()) {
       let (sentence, kind, link) = sentence_kind_and_link(line)?;
       let judged = if kind == waiting_kind::OTHER {
-        Err("is judged other: settle it by your Goal, and do not ask the user to decide it".to_string())
+        Err(
+          "is judged other: settle it by your Goal, and do not ask the user to decide it"
+            .to_string(),
+        )
       } else if link.trim_end_matches('.').eq_ignore_ascii_case("none") {
         Err("has no link".to_string())
       } else {
@@ -50,10 +58,18 @@ pub(crate) fn findings(readings: &[String], page_genre: PageGenreFn) -> anyhow::
 /// The sentence, the kind and the link of one listed line: the link follows the line's last `|` as `LINK:`, and the kind
 /// follows the one before it as `KIND:`, which must begin with a judged kind word, as in `KIND: other — reason`.
 fn sentence_kind_and_link(line: &str) -> anyhow::Result<(&str, &'static str, &str)> {
-  let (rest, link) = line.rsplit_once('|').with_context(|| format!("decision line names no link: {line}"))?;
-  let link = link.trim().strip_prefix("LINK:").with_context(|| format!("decision line has no LINK field: {line}"))?;
-  let (sentence, kind) = rest.rsplit_once('|').with_context(|| format!("decision line names no kind: {line}"))?;
-  let kind = kind.trim().strip_prefix("KIND:").with_context(|| format!("decision line has no KIND field: {line}"))?;
+  let (rest, link) =
+    line.rsplit_once('|').with_context(|| format!("decision line names no link: {line}"))?;
+  let link = link
+    .trim()
+    .strip_prefix("LINK:")
+    .with_context(|| format!("decision line has no LINK field: {line}"))?;
+  let (sentence, kind) =
+    rest.rsplit_once('|').with_context(|| format!("decision line names no kind: {line}"))?;
+  let kind = kind
+    .trim()
+    .strip_prefix("KIND:")
+    .with_context(|| format!("decision line has no KIND field: {line}"))?;
   let kind = waiting_kind::judged_kind_of_text(kind)
     .with_context(|| format!("decision line names no judged kind {:?}: {line}", kind.trim()))?;
   let sentence = sentence.trim().trim_start_matches(['-', '•']).trim();
@@ -89,7 +105,9 @@ mod tests {
 
   #[test]
   fn a_login_row_a_sudo_row_or_a_draft_card_is_a_finding() {
-    for link in ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6", "/?session=abc#draft-d1"] {
+    for link in
+      ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6", "/?session=abc#draft-d1"]
+    {
       let found = findings_of(&format!("{QUESTION} | KIND: takeoff | LINK: {link}"));
       assert_eq!(found.len(), 1, "{link}");
       assert!(found[0].contains("is not a decision page"), "{found:?}");
@@ -130,12 +148,26 @@ mod tests {
   fn a_listed_line_without_a_link_or_kind_field_is_refused_for_a_reread() {
     assert!(findings(&[QUESTION.to_string()], read_page_genre_fixture).is_err());
     assert!(findings(&[format!("{QUESTION} | {PLAN}")], read_page_genre_fixture).is_err());
-    assert!(findings(&[format!("{QUESTION} | LINK: {PLAN}")], read_page_genre_fixture).is_err(), "no KIND field");
-    assert!(findings(&[format!("{QUESTION} | KIND: takeoff | {PLAN}")], read_page_genre_fixture).is_err());
-    assert!(findings(&[format!("{QUESTION} | KIND: wording_choice | LINK: {PLAN}")], read_page_genre_fixture).is_err());
     assert!(
-      findings(&["none".to_string(), format!("{QUESTION} | KIND: takeoff | LINK: none")], read_page_genre_fixture)
-        .is_err()
+      findings(&[format!("{QUESTION} | LINK: {PLAN}")], read_page_genre_fixture).is_err(),
+      "no KIND field"
+    );
+    assert!(
+      findings(&[format!("{QUESTION} | KIND: takeoff | {PLAN}")], read_page_genre_fixture).is_err()
+    );
+    assert!(
+      findings(
+        &[format!("{QUESTION} | KIND: wording_choice | LINK: {PLAN}")],
+        read_page_genre_fixture
+      )
+      .is_err()
+    );
+    assert!(
+      findings(
+        &["none".to_string(), format!("{QUESTION} | KIND: takeoff | LINK: none")],
+        read_page_genre_fixture
+      )
+      .is_err()
     );
   }
 }

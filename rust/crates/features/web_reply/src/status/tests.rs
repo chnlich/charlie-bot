@@ -33,7 +33,11 @@ async fn archive_task(features: &charliebot_services::hooks::FeatureContext, ses
     &[],
     &[],
   );
-  features.store.append_control_fact(&guard, session_id, event).await.expect("the archive fact appends");
+  features
+    .store
+    .append_control_fact(&guard, session_id, event)
+    .await
+    .expect("the archive fact appends");
   drop(guard);
   features.store.invalidate_tree_index();
 }
@@ -168,7 +172,8 @@ async fn a_status_set_of_now_alone_keeps_the_other_items_and_records_one_event()
   let first = set_status(
     &home.features,
     &sid,
-    &json!({"goal": "Ship the panel", "waiting": [waiting_item(&home, "Pick a layout")]}).to_string(),
+    &json!({"goal": "Ship the panel", "waiting": [waiting_item(&home, "Pick a layout")]})
+      .to_string(),
   )
   .await
   .expect("the first set stores");
@@ -184,7 +189,11 @@ async fn a_status_set_of_now_alone_keeps_the_other_items_and_records_one_event()
       "link": home.decision_link(), "kind": "takeoff"
     }])
   );
-  assert_eq!(second["waiting"][0]["since_exact"], json!(true), "a new item starts at the set's time");
+  assert_eq!(
+    second["waiting"][0]["since_exact"],
+    json!(true),
+    "a new item starts at the set's time"
+  );
   assert_eq!(second["now_chars"], json!(7));
   assert_eq!(second["now_over_budget"], json!(false));
   assert_ne!(second["updated_at"], first["updated_at"]);
@@ -220,7 +229,11 @@ async fn concurrent_sets_merge_under_the_control_lock() {
   let stored = stored(&home, &sid).await;
   assert_eq!(stored[GOAL_FIELD], json!("Ship the panel"), "the goal of one set is not dropped");
   assert_eq!(stored[NOW_FIELD], json!("Running"), "the now of one set is not dropped");
-  assert_eq!(stored[WAITING_FIELD].as_array().expect("a waiting list").len(), 1, "the waiting item is not dropped");
+  assert_eq!(
+    stored[WAITING_FIELD].as_array().expect("a waiting list").len(),
+    1,
+    "the waiting item is not dropped"
+  );
 }
 
 #[tokio::test]
@@ -234,7 +247,8 @@ async fn a_divergent_or_missing_stored_readback_fails_the_set_check() {
 
   let mut diverged = meta.clone();
   diverged.extra.insert(STATUS_FIELD.to_string(), json!({"now": "Other"}));
-  let error = require_stored_readback(&diverged, &payload, &sid).expect_err("a divergent read-back fails");
+  let error =
+    require_stored_readback(&diverged, &payload, &sid).expect_err("a divergent read-back fails");
   assert!(matches!(error, WebReplyError::Failed(_)), "{error:?}");
 
   let mut missing = meta.clone();
@@ -246,9 +260,13 @@ async fn a_divergent_or_missing_stored_readback_fails_the_set_check() {
 async fn a_null_goal_is_refused_and_the_stored_goal_stays() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
-  set_status(&home.features, &sid, r#"{"goal": "Ship the panel", "now": "Running"}"#).await.expect("the set stores");
+  set_status(&home.features, &sid, r#"{"goal": "Ship the panel", "now": "Running"}"#)
+    .await
+    .expect("the set stores");
 
-  let error = set_status(&home.features, &sid, r#"{"goal": null}"#).await.expect_err("a null Goal refuses the set");
+  let error = set_status(&home.features, &sid, r#"{"goal": null}"#)
+    .await
+    .expect_err("a null Goal refuses the set");
 
   assert!(matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }));
   let stored = stored(&home, &sid).await;
@@ -281,7 +299,8 @@ async fn a_status_set_without_now_reports_zero_chars() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
 
-  let response = set_status(&home.features, &sid, r#"{"goal": "Ship"}"#).await.expect("the set stores");
+  let response =
+    set_status(&home.features, &sid, r#"{"goal": "Ship"}"#).await.expect("the set stores");
 
   assert_eq!(response["now_chars"], json!(0));
   assert_eq!(response["now_over_budget"], json!(false));
@@ -299,9 +318,10 @@ async fn a_remaining_list_replaces_on_set_and_survives_a_set_that_leaves_it_out(
   let home = Home::new();
   let sid = home.manager("session", None).await;
   // A set that changes Remaining reads its list first; the read of that list's content lets the retry store it.
-  let changed = set_status(&home.features, &sid, r#"{"goal": "Ship", "remaining": ["Build", "Read back"]}"#)
-    .await
-    .expect_err("the first list needs its cold read");
+  let changed =
+    set_status(&home.features, &sid, r#"{"goal": "Ship", "remaining": ["Build", "Read back"]}"#)
+      .await
+      .expect_err("the first list needs its cold read");
   let refusal = detail(changed);
   assert!(refusal.contains("Remaining needs a cold read of this turn's record"), "{refusal}");
   pass_read(&home, &sid, &["Build", "Read back"], Some(&[])).await;
@@ -309,17 +329,32 @@ async fn a_remaining_list_replaces_on_set_and_survives_a_set_that_leaves_it_out(
     .await
     .expect("the read list stores");
 
-  let goal_only = set_status(&home.features, &sid, r#"{"goal": "Ship it"}"#).await.expect("the goal stores");
-  assert_eq!(goal_only["remaining"], json!(["Build", "Read back"]), "a set that leaves the list out keeps it");
+  let goal_only =
+    set_status(&home.features, &sid, r#"{"goal": "Ship it"}"#).await.expect("the goal stores");
+  assert_eq!(
+    goal_only["remaining"],
+    json!(["Build", "Read back"]),
+    "a set that leaves the list out keeps it"
+  );
 
   pass_read(&home, &sid, &["Read back"], Some(&["Build", "Read back"])).await;
-  set_status(&home.features, &sid, r#"{"remaining": ["Read back"]}"#).await.expect("the list replaces");
+  set_status(&home.features, &sid, r#"{"remaining": ["Read back"]}"#)
+    .await
+    .expect("the list replaces");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(["Read back"]));
-  assert_eq!(status_events(&home, &sid).last().expect("an event")["web_status_changed"], json!(["remaining"]));
+  assert_eq!(
+    status_events(&home, &sid).last().expect("an event")["web_status_changed"],
+    json!(["remaining"])
+  );
 
   // A re-submitted unchanged list is still named in the set's changed fields, which status-reread reads.
-  set_status(&home.features, &sid, r#"{"remaining": ["Read back"]}"#).await.expect("the unchanged list stores");
-  assert_eq!(status_events(&home, &sid).last().expect("an event")["web_status_changed"], json!(["remaining"]));
+  set_status(&home.features, &sid, r#"{"remaining": ["Read back"]}"#)
+    .await
+    .expect("the unchanged list stores");
+  assert_eq!(
+    status_events(&home, &sid).last().expect("an event")["web_status_changed"],
+    json!(["remaining"])
+  );
 
   pass_read(&home, &sid, &[], Some(&["Read back"])).await;
   set_status(&home.features, &sid, r#"{"remaining": []}"#).await.expect("the empty list stores");
@@ -337,19 +372,26 @@ async fn a_goal_web_session_without_remaining_echoes_missing_on_set_and_on_confi
 
   let confirmed = confirm_status(&home.features, &sid).await.expect("the confirm records");
   assert_eq!(confirmed["remaining_missing"], json!(true));
-  assert_eq!(home.events(&sid).iter().filter(|event| event["type"] == "web_status_confirmed").count(), 1);
+  assert_eq!(
+    home.events(&sid).iter().filter(|event| event["type"] == "web_status_confirmed").count(),
+    1
+  );
   assert_eq!(stored(&home, &sid).await["goal"], json!("Ship"), "a confirm stores nothing");
 }
 
 #[tokio::test]
-async fn remaining_missing_echoes_false_without_a_goal_with_remaining_after_a_close_or_when_archived() {
+async fn remaining_missing_echoes_false_without_a_goal_with_remaining_after_a_close_or_when_archived()
+ {
   let home = Home::new();
   let no_goal = home.manager("no goal", None).await;
   assert!(!set_echo(&home, &no_goal, r#"{"now": "Running"}"#).await, "no Goal");
 
   let filled = home.manager("filled", None).await;
   pass_read(&home, &filled, &["Build"], Some(&[])).await;
-  assert!(!set_echo(&home, &filled, r#"{"goal": "Ship", "remaining": ["Build"]}"#).await, "a non-empty Remaining");
+  assert!(
+    !set_echo(&home, &filled, r#"{"goal": "Ship", "remaining": ["Build"]}"#).await,
+    "a non-empty Remaining"
+  );
   let confirmed = confirm_status(&home.features, &filled).await.expect("the confirm records");
   assert_eq!(confirmed["remaining_missing"], json!(false), "confirm echoes the same rule");
 
@@ -381,7 +423,10 @@ async fn an_operator_thread_stores_all_four_status_fields_without_a_refusal() {
   let thread = home
     .manager(
       "thread",
-      Some(("slack_origin", json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}))),
+      Some((
+        "slack_origin",
+        json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}),
+      )),
     )
     .await;
   check_waiting_item(&home, &thread, "Pick a layout").await;
@@ -395,7 +440,9 @@ async fn an_operator_thread_stores_all_four_status_fields_without_a_refusal() {
   .to_string();
 
   assert!(!set_echo(&home, &thread, &text).await, "a Goal with Remaining holds no reminder");
-  let stored = stored_status(&home.meta(&thread).await).expect("the status reads").expect("a status is stored");
+  let stored = stored_status(&home.meta(&thread).await)
+    .expect("the status reads")
+    .expect("a status is stored");
   assert_eq!(stored.goal.as_deref(), Some("Ship"));
   assert_eq!(stored.remaining, ["Build"]);
   assert_eq!(stored.now.as_deref(), Some("Running"));
@@ -408,7 +455,10 @@ async fn a_thread_with_a_goal_and_no_remaining_echoes_the_reminder() {
   let thread = home
     .manager(
       "thread",
-      Some(("slack_origin", json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}))),
+      Some((
+        "slack_origin",
+        json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}),
+      )),
     )
     .await;
   assert!(set_echo(&home, &thread, r#"{"goal": "Ship"}"#).await, "a thread manager is a manager");
@@ -430,7 +480,9 @@ async fn a_refused_status_set_stores_nothing_and_records_no_event() {
     let error = set_status(&home.features, target, text).await.expect_err("the set is refused");
 
     match error {
-      WebReplyError::Refused { status: code, .. } => assert_eq!(code.as_u16(), status, "case {case} {text}"),
+      WebReplyError::Refused { status: code, .. } => {
+        assert_eq!(code.as_u16(), status, "case {case} {text}")
+      }
       other => panic!("case {case} {text}: expected a refusal, got {other:?}"),
     }
     assert_eq!(stored(&home, sid).await, Value::Null, "case {case} {text}");
@@ -450,7 +502,10 @@ fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
     (r#"{"now": true}"#, "Status file is invalid: now: Input should be a valid string"),
     (r#"{"waiting": "x"}"#, "Status file is invalid: waiting: Input should be a valid list"),
     (r#"{"remaining": "x"}"#, "Status file is invalid: remaining: Input should be a valid list"),
-    (r#"{"remaining": [" "]}"#, "Status file is invalid: remaining.0: Value error, must not be blank"),
+    (
+      r#"{"remaining": [" "]}"#,
+      "Status file is invalid: remaining.0: Value error, must not be blank",
+    ),
     (
       r#"{"remaining": [{"text": "Build", "done": true}]}"#,
       "Status file is invalid: remaining.0: Input should be a valid string",
@@ -472,7 +527,10 @@ fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
       r#"{"colour": 1, "goal": 5, "waiting": [{"text": 5, "zzz": 1}]}"#,
       "Status file is invalid: goal: Input should be a valid string; waiting.0.text: Input should be a valid string; waiting.0.zzz: Extra inputs are not permitted; colour: Extra inputs are not permitted",
     ),
-    (r#"{"goal": 123456789012345678901234567890}"#, "Status file is invalid: goal: Input should be a valid string"),
+    (
+      r#"{"goal": 123456789012345678901234567890}"#,
+      "Status file is invalid: goal: Input should be a valid string",
+    ),
   ];
   for (text, expected) in cases {
     let error = parse_patch(text).expect_err("the status file is refused");
@@ -497,8 +555,14 @@ async fn a_child_status_set_notifies_its_parent_and_grandparent_pages() {
   let notices = |frames: Vec<Value>| -> Vec<Value> {
     frames.into_iter().filter(|frame| frame["type"] == SUBTREE_NOTICE_TYPE).collect()
   };
-  assert_eq!(notices(drain_with_timeout(&mut child_page, Duration::from_millis(1)).await), vec![notice.clone()]);
-  assert_eq!(notices(drain_with_timeout(&mut root_page, Duration::from_millis(1)).await), vec![notice]);
+  assert_eq!(
+    notices(drain_with_timeout(&mut child_page, Duration::from_millis(1)).await),
+    vec![notice.clone()]
+  );
+  assert_eq!(
+    notices(drain_with_timeout(&mut root_page, Duration::from_millis(1)).await),
+    vec![notice]
+  );
 }
 
 #[tokio::test]
@@ -509,8 +573,11 @@ async fn a_root_status_set_notifies_no_ancestor_page() {
 
   set_status(&home.features, &root, VALID_SET).await.expect("the root sets");
 
-  let notices: Vec<Value> =
-    drain(&mut root_page).await.into_iter().filter(|frame| frame["type"] == SUBTREE_NOTICE_TYPE).collect();
+  let notices: Vec<Value> = drain(&mut root_page)
+    .await
+    .into_iter()
+    .filter(|frame| frame["type"] == SUBTREE_NOTICE_TYPE)
+    .collect();
   assert!(notices.is_empty(), "the root has no ancestor page to notify");
 }
 
@@ -531,7 +598,10 @@ async fn the_status_read_lists_open_waiting_descendants_newest_first() {
       now: None,
       waiting: vec![WaitingItem {
         text: "decision".to_string(),
-        context: Some("The decision is active now. Options are continue or stop; continue is recommended.".to_string()),
+        context: Some(
+          "The decision is active now. Options are continue or stop; continue is recommended."
+            .to_string(),
+        ),
         link: Some(home.decision_link()),
         kind: None,
         since: None,
@@ -558,12 +628,19 @@ async fn the_status_read_lists_open_waiting_descendants_newest_first() {
   let body = read_status(&home.features, root).await.expect("the read answers");
 
   assert_eq!(body["web_status"], Value::Null);
-  let ids: Vec<&str> =
-    body["descendants"].as_array().expect("a list").iter().map(|row| row["session_id"].as_str().unwrap()).collect();
+  let ids: Vec<&str> = body["descendants"]
+    .as_array()
+    .expect("a list")
+    .iter()
+    .map(|row| row["session_id"].as_str().unwrap())
+    .collect();
   assert_eq!(ids, [deep, new, old]);
   let decision = WaitingItem {
     text: "decision".to_string(),
-    context: Some("The decision is active now. Options are continue or stop; continue is recommended.".to_string()),
+    context: Some(
+      "The decision is active now. Options are continue or stop; continue is recommended."
+        .to_string(),
+    ),
     link: Some(home.decision_link()),
     kind: None,
     since: None,
@@ -652,15 +729,27 @@ async fn the_status_read_lists_open_direct_children_with_a_now_newest_first() {
 
   assert_eq!(body["children"].as_array().unwrap().len(), 2);
   assert_eq!(
-    body["children"].as_array().unwrap().iter().map(|row| row["session_id"].as_str().unwrap()).collect::<Vec<_>>(),
+    body["children"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|row| row["session_id"].as_str().unwrap())
+      .collect::<Vec<_>>(),
     [new.as_str(), old.as_str()]
   );
   assert_eq!(
-    body["children"].as_array().unwrap().iter().map(|row| row["now"].as_str().unwrap()).collect::<Vec<_>>(),
+    body["children"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|row| row["now"].as_str().unwrap())
+      .collect::<Vec<_>>(),
     ["New step", "Old step"]
   );
   // A child on one option carries no backend label: the row's own name already stands for it.
-  assert!(body["children"].as_array().unwrap().iter().all(|row| row.get("backend_label").is_none()));
+  assert!(
+    body["children"].as_array().unwrap().iter().all(|row| row.get("backend_label").is_none())
+  );
   assert!(body["children"].as_array().unwrap().iter().all(|row| row.get("backend").is_none()));
   assert!(body["children"].as_array().unwrap().iter().all(|row| row.get("pool_member").is_none()));
 }
@@ -672,8 +761,12 @@ async fn the_status_read_shows_no_member_for_a_recorded_member_off_a_pool() {
   let child = home.child(&root, "child").await;
   set_status(&home.features, &child, r#"{"now": "Child step"}"#).await.expect("the child sets");
   // The child's backend is one option, not a pool, so the member recorded on it is not shown.
-  let mut metadata =
-    home.features.store.read_metadata_fresh(&child).expect("the metadata reads").expect("the child exists");
+  let mut metadata = home
+    .features
+    .store
+    .read_metadata_fresh(&child)
+    .expect("the metadata reads")
+    .expect("the child exists");
   metadata.set_extra(POOL_MEMBER_FIELD, json!("retired"));
   fs::write(
     home.features.store.metadata_path(&child),
@@ -689,8 +782,12 @@ async fn the_status_read_shows_no_member_for_a_recorded_member_off_a_pool() {
 
 /// Record a session's backend and the member it ran on, as the store's metadata file carries them.
 fn record_backend(home: &Home, session_id: &str, backend: &str, member: Option<&str>) {
-  let mut metadata =
-    home.features.store.read_metadata_fresh(session_id).expect("the metadata reads").expect("the session exists");
+  let mut metadata = home
+    .features
+    .store
+    .read_metadata_fresh(session_id)
+    .expect("the metadata reads")
+    .expect("the session exists");
   metadata.backend = backend.to_string();
   metadata.set_extra(POOL_MEMBER_FIELD, member.map_or(Value::Null, |member| json!(member)));
   fs::write(
@@ -744,8 +841,12 @@ async fn the_status_read_omits_direct_children_without_an_open_now() {
   let closed = home.child(&root, "closed").await;
   let archived = home.child(&root, "archived").await;
   set_status(&home.features, &empty, r#"{"goal": "No Now"}"#).await.expect("the empty child sets");
-  set_status(&home.features, &closed, r#"{"now": "Closed step"}"#).await.expect("the closed child sets");
-  set_status(&home.features, &archived, r#"{"now": "Archived step"}"#).await.expect("the archived child sets");
+  set_status(&home.features, &closed, r#"{"now": "Closed step"}"#)
+    .await
+    .expect("the closed child sets");
+  set_status(&home.features, &archived, r#"{"now": "Archived step"}"#)
+    .await
+    .expect("the archived child sets");
   archive_task(&home.features, &closed).await;
   home.features.store.archive_session(&archived).await.expect("the session archives");
 
@@ -773,7 +874,8 @@ fn an_item_digest_names_its_fields_and_linked_file_bytes() {
       .unwrap(),
     parse_item(&json!({"text": item.text, "context": item.context, "link": null})).unwrap(),
   ];
-  let mut changed_digests = changed.iter().map(item_sha256).collect::<Result<HashSet<_>, _>>().unwrap();
+  let mut changed_digests =
+    changed.iter().map(item_sha256).collect::<Result<HashSet<_>, _>>().unwrap();
   fs::write(&page, "second").expect("the linked page changes");
   changed_digests.insert(item_sha256(&item).expect("the changed linked page reads"));
 
@@ -806,7 +908,10 @@ fn a_link_names_a_host_file_as_it_splits() {
   assert_eq!(names("/tmp/page.html?"), Some(PathBuf::from("/tmp/page.html")));
   assert_eq!(names("/tmp/page.html#"), Some(PathBuf::from("/tmp/page.html")));
   assert_eq!(names("///tmp/page.html"), Some(PathBuf::from("/tmp/page.html")));
-  assert_eq!(names(&file_link(std::path::Path::new("/tmp/page.html"))), Some(PathBuf::from("/tmp/page.html")));
+  assert_eq!(
+    names(&file_link(std::path::Path::new("/tmp/page.html"))),
+    Some(PathBuf::from("/tmp/page.html"))
+  );
   assert_eq!(names("/?session=synthetic"), None);
   assert_eq!(names("https://github.com/org/repo/pull/1"), None);
   assert_eq!(names("relative/page.html"), None);
@@ -821,7 +926,9 @@ fn an_item_digest_reads_bare_files_and_ignores_remote_links() {
   fs::write(&page, "page bytes").expect("the linked page writes");
   let bare = parse_item(&json!({"text": "Pick a layout", "link": page.to_string_lossy()})).unwrap();
   let served = parse_item(&json!({"text": "Pick a layout", "link": file_link(&page)})).unwrap();
-  let remote = parse_item(&json!({"text": "Pick a layout", "link": "https://github.com/org/repo/pull/1"})).unwrap();
+  let remote =
+    parse_item(&json!({"text": "Pick a layout", "link": "https://github.com/org/repo/pull/1"}))
+      .unwrap();
   let route = parse_item(&json!({"text": "Pick a layout", "link": "/?session=synthetic"})).unwrap();
 
   assert_eq!(item_sha256(&bare).unwrap().len(), 64);
@@ -840,12 +947,16 @@ fn an_item_digest_adds_no_bytes_for_a_missing_file_or_a_directory() {
     "link": file_link(&directory.path().join("missing.html")),
   }))
   .expect("the waiting item validates");
-  let linked_directory = parse_item(&json!({"text": "Pick a layout", "link": file_link(&page_directory)}))
-    .expect("the waiting item validates");
+  let linked_directory =
+    parse_item(&json!({"text": "Pick a layout", "link": file_link(&page_directory)}))
+      .expect("the waiting item validates");
 
   let digests = [item_sha256(&missing), item_sha256(&linked_directory)];
 
-  assert!(digests.iter().all(Result::is_ok), "a missing file and a directory add no bytes: {digests:?}");
+  assert!(
+    digests.iter().all(Result::is_ok),
+    "a missing file and a directory add no bytes: {digests:?}"
+  );
   for digest in digests {
     assert_eq!(digest.expect("checked above").len(), 64);
   }
@@ -878,8 +989,9 @@ async fn a_waiting_link_to_a_directory_can_be_cold_read_and_stored() {
   assert_eq!(status, StatusCode::OK);
 
   let text = json!({"waiting": [item.clone()]}).to_string();
-  let (status, response) =
-    home.send(Method::POST, "/api/internal/web/status", Some(json!({"session_id": sid, "text": text}))).await;
+  let (status, response) = home
+    .send(Method::POST, "/api/internal/web/status", Some(json!({"session_id": sid, "text": text})))
+    .await;
 
   assert_eq!(status, StatusCode::OK);
   let expected = item.clone();
@@ -889,17 +1001,21 @@ async fn a_waiting_link_to_a_directory_can_be_cold_read_and_stored() {
 
 #[tokio::test]
 async fn dead_links_in_every_status_field_refuse_before_any_cold_read_or_write() {
-  for (endpoint, uri) in [("set", "/api/internal/web/status"), ("unread", "/api/internal/web/status/unread")] {
+  for (endpoint, uri) in
+    [("set", "/api/internal/web/status"), ("unread", "/api/internal/web/status/unread")]
+  {
     for field in ["goal", "now", "remaining", "waiting_text", "waiting_context", "waiting_link"] {
       let home = Home::new();
       let sid = home.manager("session", None).await;
       let port = home.features.config.get().expect("the config loads").server.port;
       let session_dir = home.features.store.session_dir(&sid);
       let missing = home.root().join("waiting_missing-status-page.html");
-      let canonical = format!("http://localhost:{port}{}{}", file_urls::FILE_SERVER_MOUNT, missing.display());
+      let canonical =
+        format!("http://localhost:{port}{}{}", file_urls::FILE_SERVER_MOUNT, missing.display());
       let local_target = "artifacts/missing-status-page.html";
       let local_link = format!("[the page]({local_target})");
-      let local_correct = format!("{}{}", file_urls::FILE_SERVER_MOUNT, session_dir.join(local_target).display());
+      let local_correct =
+        format!("{}{}", file_urls::FILE_SERVER_MOUNT, session_dir.join(local_target).display());
       let local_detail = format!(
         "{}Dead file links; nothing was recorded.\n- {local_target}: a local path opens nothing on the web page. \
          Correct link: {local_correct}",
@@ -929,16 +1045,23 @@ async fn dead_links_in_every_status_field_refuse_before_any_cold_read_or_write()
       };
       let events_before = home.events(&sid).len();
 
-      let (status, response) =
-        home.send(Method::POST, uri, Some(json!({"session_id": sid, "text": patch.to_string()}))).await;
+      let (status, response) = home
+        .send(Method::POST, uri, Some(json!({"session_id": sid, "text": patch.to_string()})))
+        .await;
 
       assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{endpoint} {field}");
       let detail = response["detail"].as_str().expect("a refusal detail");
       if let Some(expected_detail) = expected_detail {
         assert_eq!(detail, expected_detail, "{endpoint} {field}");
       } else {
-        assert!(detail.contains(&canonical) && detail.contains(&missing.display().to_string()), "{detail}");
-        assert!(detail.contains("mapped link") && detail.contains("No such file or directory"), "{detail}");
+        assert!(
+          detail.contains(&canonical) && detail.contains(&missing.display().to_string()),
+          "{detail}"
+        );
+        assert!(
+          detail.contains("mapped link") && detail.contains("No such file or directory"),
+          "{detail}"
+        );
         if endpoint == "set" {
           assert!(detail.contains("needs a cold read"), "{detail}");
         }
@@ -985,8 +1108,13 @@ async fn an_ask_check_records_the_item_digest_and_stays_out_of_the_for_you_layer
   let events = home.events(&sid);
   assert!(reply::for_you_entries(&home.features.store, &events).unwrap().is_empty());
   let compact = events.iter().map(charliebot_store::ChatEvent::from_value).collect::<Vec<_>>();
-  let messages = home.features.store.events_to_messages(&compact).expect("the ask cold-read record renders");
-  assert!(messages.iter().any(|message| message["role"] == COLD_READ_CHECK && message["name"] == cold_read::ASK));
+  let messages =
+    home.features.store.events_to_messages(&compact).expect("the ask cold-read record renders");
+  assert!(
+    messages
+      .iter()
+      .any(|message| message["role"] == COLD_READ_CHECK && message["name"] == cold_read::ASK)
+  );
 }
 
 #[tokio::test]
@@ -1004,7 +1132,10 @@ async fn refused_ask_checks_record_nothing() {
       .await
       .expect_err("the item is refused");
 
-    assert!(matches!(error, WebReplyError::Refused { status, .. } if status.as_u16() == expected), "{case}");
+    assert!(
+      matches!(error, WebReplyError::Refused { status, .. } if status.as_u16() == expected),
+      "{case}"
+    );
     assert_eq!(home.events(&sid), before, "{case}");
   }
   for case in ["unknown", "worker"] {
@@ -1014,13 +1145,22 @@ async fn refused_ask_checks_record_nothing() {
     let target = if case == "unknown" { "no-such-session" } else { sid.as_str() };
     let before = home.events(&sid);
 
-    let error =
-      record_item_check(&home.features, target, cold_read::ASK, &json!({"text": "Decide"}), "haiku", "answer")
-        .await
-        .expect_err("the session is refused");
+    let error = record_item_check(
+      &home.features,
+      target,
+      cold_read::ASK,
+      &json!({"text": "Decide"}),
+      "haiku",
+      "answer",
+    )
+    .await
+    .expect_err("the session is refused");
 
     let expected = if case == "unknown" { 404 } else { 409 };
-    assert!(matches!(error, WebReplyError::Refused { status, .. } if status.as_u16() == expected), "{case}");
+    assert!(
+      matches!(error, WebReplyError::Refused { status, .. } if status.as_u16() == expected),
+      "{case}"
+    );
     assert_eq!(home.events(&sid), before, "{case}");
   }
 }
@@ -1032,19 +1172,32 @@ async fn a_blank_cold_read_answer_records_nothing() {
     let sid = home.manager("session", None).await;
     let before = home.events(&sid);
 
-    let error =
-      record_item_check(&home.features, &sid, cold_read::ASK, &waiting_item(&home, "Decide"), "haiku", answer)
-        .await
-        .expect_err("the blank answer is refused");
+    let error = record_item_check(
+      &home.features,
+      &sid,
+      cold_read::ASK,
+      &waiting_item(&home, "Decide"),
+      "haiku",
+      answer,
+    )
+    .await
+    .expect_err("the blank answer is refused");
 
-    assert!(matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }), "{answer:?}");
+    assert!(
+      matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }),
+      "{answer:?}"
+    );
     assert_eq!(home.events(&sid), before, "{answer:?}");
 
-    let remaining_error = record_remaining_check(&home.features, &sid, r#"{"remaining": []}"#, "haiku", answer)
-      .await
-      .expect_err("the blank remaining answer is refused");
+    let remaining_error =
+      record_remaining_check(&home.features, &sid, r#"{"remaining": []}"#, "haiku", answer)
+        .await
+        .expect_err("the blank remaining answer is refused");
     assert!(
-      matches!(remaining_error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }),
+      matches!(
+        remaining_error,
+        WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }
+      ),
       "{answer:?}"
     );
     assert_eq!(home.events(&sid), before, "{answer:?}");
@@ -1055,7 +1208,9 @@ async fn a_blank_cold_read_answer_records_nothing() {
 async fn set_status_returns_all_refusals() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
-  set_status(&home.features, &sid, r#"{"now": "Running"}"#).await.expect("the baseline status stores");
+  set_status(&home.features, &sid, r#"{"now": "Running"}"#)
+    .await
+    .expect("the baseline status stores");
   let uncold_read = waiting_item(&home, "Run the covered release");
   let directory = tempfile::tempdir().expect("the page directory exists");
   let markdown = directory.path().join("waiting_source.md");
@@ -1069,9 +1224,10 @@ async fn set_status_returns_all_refusals() {
   let before = stored(&home, &sid).await;
   let status_event_count = status_events(&home, &sid).len();
 
-  let error = set_status(&home.features, &sid, &json!({"waiting": [uncold_read, bad_link]}).to_string())
-    .await
-    .expect_err("the set has cold-read and page-link refusals");
+  let error =
+    set_status(&home.features, &sid, &json!({"waiting": [uncold_read, bad_link]}).to_string())
+      .await
+      .expect_err("the set has cold-read and page-link refusals");
 
   let detail = match error {
     WebReplyError::Refused { status, detail } => {
@@ -1080,9 +1236,13 @@ async fn set_status_returns_all_refusals() {
     }
     other => panic!("expected a refusal, got {other:?}"),
   };
-  assert!(detail.contains("Run the covered release") && detail.contains("needs a cold read"), "{detail}");
   assert!(
-    detail.contains("waiting.1 item \"Open the markdown source\"") && detail.contains("non-page file"),
+    detail.contains("Run the covered release") && detail.contains("needs a cold read"),
+    "{detail}"
+  );
+  assert!(
+    detail.contains("waiting.1 item \"Open the markdown source\"")
+      && detail.contains("non-page file"),
     "{detail}"
   );
   assert_eq!(stored(&home, &sid).await, before);
@@ -1113,9 +1273,14 @@ async fn set_status_full_list_keeps_s3() {
     .await
     .expect_err("the bad link refuses the complete list");
 
-  assert!(matches!(&error, WebReplyError::Refused { status, .. } if *status == StatusCode::UNPROCESSABLE_ENTITY));
+  assert!(
+    matches!(&error, WebReplyError::Refused { status, .. } if *status == StatusCode::UNPROCESSABLE_ENTITY)
+  );
   let detail = detail(error);
-  assert!(detail.contains("Repair the page link") && detail.contains("not a decision page"), "{detail}");
+  assert!(
+    detail.contains("Repair the page link") && detail.contains("not a decision page"),
+    "{detail}"
+  );
   assert_eq!(stored(&home, &sid).await, original);
   assert_eq!(status_events(&home, &sid).len(), status_event_count);
 
@@ -1131,7 +1296,12 @@ async fn set_status_full_list_keeps_s3() {
     .await
     .expect("the corrected complete list stores");
   assert_eq!(
-    updated["waiting"].as_array().unwrap().iter().map(|item| item["text"].as_str().unwrap()).collect::<Vec<_>>(),
+    updated["waiting"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|item| item["text"].as_str().unwrap())
+      .collect::<Vec<_>>(),
     ["Keep the first action", "Repair the page link"]
   );
 }
@@ -1140,7 +1310,9 @@ async fn set_status_full_list_keeps_s3() {
 async fn link_single_renderability_owner() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
-  set_status(&home.features, &sid, r#"{"now": "Running"}"#).await.expect("the baseline status stores");
+  set_status(&home.features, &sid, r#"{"now": "Running"}"#)
+    .await
+    .expect("the baseline status stores");
   let directory = tempfile::tempdir().expect("the source directory exists");
   let source = directory.path().join("waiting_changes.diff");
   fs::write(&source, "diff --git a/a b/a").expect("the source writes");
@@ -1153,8 +1325,10 @@ async fn link_single_renderability_owner() {
   let before = stored(&home, &sid).await;
   let status_event_count = status_events(&home, &sid).len();
 
-  let (unread_status, unread) = home.send(Method::POST, "/api/internal/web/status/unread", Some(request.clone())).await;
-  let (set_status_code, set) = home.send(Method::POST, "/api/internal/web/status", Some(request)).await;
+  let (unread_status, unread) =
+    home.send(Method::POST, "/api/internal/web/status/unread", Some(request.clone())).await;
+  let (set_status_code, set) =
+    home.send(Method::POST, "/api/internal/web/status", Some(request)).await;
 
   assert_eq!(unread_status, StatusCode::UNPROCESSABLE_ENTITY, "{unread}");
   assert_eq!(set_status_code, StatusCode::UNPROCESSABLE_ENTITY, "{set}");
@@ -1184,7 +1358,10 @@ async fn the_unread_query_tracks_ask_check_and_linked_file_changes_without_stori
   let without_waiting = unread_waiting(&home.features, &sid, r#"{"now": "Checking"}"#)
     .await
     .expect("a status file without waiting items lists nothing");
-  assert_eq!(without_waiting, json!({"unread": [], "now_round": {"held_reads": 0, "replay": null}}));
+  assert_eq!(
+    without_waiting,
+    json!({"unread": [], "now_round": {"held_reads": 0, "replay": null}})
+  );
   let before = unread_waiting(&home.features, &sid, &text).await.expect("the unread query answers");
   assert_eq!(before, json!({"unread": [item]}));
   let digest = record_item_check(
@@ -1218,9 +1395,10 @@ async fn an_unread_query_refuses_an_item_without_context_and_records_nothing() {
   let sid = home.manager("session", None).await;
   let before = home.events(&sid);
 
-  let error = unread_waiting(&home.features, &sid, r#"{"waiting": [{"text": "Decide", "kind": "takeoff"}]}"#)
-    .await
-    .expect_err("an item without context is refused");
+  let error =
+    unread_waiting(&home.features, &sid, r#"{"waiting": [{"text": "Decide", "kind": "takeoff"}]}"#)
+      .await
+      .expect_err("an item without context is refused");
 
   assert!(matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }));
   assert_eq!(home.events(&sid), before);
@@ -1239,7 +1417,10 @@ async fn a_status_set_requires_nonblank_context_and_a_matching_current_digest() 
     let error = set_status(&home.features, &sid, &json!({"waiting": [raw]}).to_string())
       .await
       .expect_err("a waiting item without context is refused");
-    assert!(matches!(error, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }));
+    assert!(matches!(
+      error,
+      WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }
+    ));
     assert_eq!(stored(&home, &sid).await, Value::Null);
     assert!(status_events(&home, &sid).is_empty());
     assert!(ask_checks(&home, &sid).is_empty());
@@ -1325,7 +1506,9 @@ async fn the_status_read_refuses_an_unknown_or_worker_session() {
     let error = read_status(&home.features, target).await.expect_err("the read is refused");
 
     match error {
-      WebReplyError::Refused { status: code, .. } => assert_eq!(code.as_u16(), status, "case {case}"),
+      WebReplyError::Refused { status: code, .. } => {
+        assert_eq!(code.as_u16(), status, "case {case}")
+      }
       other => panic!("case {case}: expected a refusal, got {other:?}"),
     }
   }
@@ -1337,7 +1520,10 @@ async fn the_status_read_serves_a_thread_manager() {
   let thread = home
     .manager(
       "thread",
-      Some(("slack_origin", json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}))),
+      Some((
+        "slack_origin",
+        json!({"team_id": "T1", "channel_id": "C1", "thread_ts": "1700000000.000100"}),
+      )),
     )
     .await;
 
@@ -1388,7 +1574,8 @@ fn sessions_dir(home: &Home) -> PathBuf {
 /// A session artifact page whose bytes are the file name.
 fn session_artifact(home: &Home, session_id: &str, name: &str) -> PathBuf {
   let path = sessions_dir(home).join(session_id).join("artifacts").join(name);
-  fs::create_dir_all(path.parent().expect("the artifact directory")).expect("the artifact directory writes");
+  fs::create_dir_all(path.parent().expect("the artifact directory"))
+    .expect("the artifact directory writes");
   fs::write(&path, name).expect("the artifact page writes");
   path
 }
@@ -1413,7 +1600,8 @@ fn plan(plan_id: i64, versions: Value, closed: Value) -> Value {
 /// Writes `plans` as the session's plan registry.
 fn write_plans(home: &Home, session_id: &str, plans: Value) {
   let path = sessions_dir(home).join(session_id).join("plans.json");
-  fs::create_dir_all(path.parent().expect("the session directory")).expect("the session directory writes");
+  fs::create_dir_all(path.parent().expect("the session directory"))
+    .expect("the session directory writes");
   fs::write(&path, json!({"plans": plans}).to_string()).expect("the plan registry writes");
 }
 
@@ -1452,12 +1640,17 @@ async fn a_status_set_refuses_an_old_plan_link_before_the_cold_read() {
     &plan_sid,
     json!([plan(
       1,
-      json!([plan_version(9, "artifacts/plan_01_v9.html"), plan_version(11, "artifacts/plan_01_v11.html")]),
+      json!([
+        plan_version(9, "artifacts/plan_01_v9.html"),
+        plan_version(11, "artifacts/plan_01_v11.html")
+      ]),
       Value::Null,
     )]),
   );
 
-  for (endpoint, uri) in [("set", "/api/internal/web/status"), ("unread", "/api/internal/web/status/unread")] {
+  for (endpoint, uri) in
+    [("set", "/api/internal/web/status"), ("unread", "/api/internal/web/status/unread")]
+  {
     for field in ["text", "context", "link"] {
       let mut item = json!({
         "text": "Decide plan 1",
@@ -1468,7 +1661,8 @@ async fn a_status_set_refuses_an_old_plan_link_before_the_cold_read() {
       item[field] = json!(plan_link);
       let text = json!({"waiting": [item]}).to_string();
 
-      let (status, response) = home.send(Method::POST, uri, Some(json!({"session_id": sid, "text": text}))).await;
+      let (status, response) =
+        home.send(Method::POST, uri, Some(json!({"session_id": sid, "text": text}))).await;
 
       assert_eq!(status, StatusCode::CONFLICT, "{endpoint} {field}");
       let detail = response["detail"].as_str().expect("a refusal detail");
@@ -1497,7 +1691,10 @@ async fn status_confirm_refuses_a_stale_stored_plan_link() {
       &sid,
       json!([plan(
         1,
-        json!([plan_version(9, "artifacts/plan_01_v9.html"), plan_version(11, "artifacts/plan_01_v11.html")]),
+        json!([
+          plan_version(9, "artifacts/plan_01_v9.html"),
+          plan_version(11, "artifacts/plan_01_v11.html")
+        ]),
         Value::Null,
       )]),
     );
@@ -1513,8 +1710,9 @@ async fn status_confirm_refuses_a_stale_stored_plan_link() {
     )
     .await;
 
-    let (status, response) =
-      home.send(Method::POST, "/api/internal/web/status/confirm", Some(json!({"session_id": sid}))).await;
+    let (status, response) = home
+      .send(Method::POST, "/api/internal/web/status/confirm", Some(json!({"session_id": sid})))
+      .await;
 
     assert_eq!(status, StatusCode::CONFLICT, "local path {local_path}");
     let detail = response["detail"].as_str().expect("a refusal detail");
@@ -1537,7 +1735,11 @@ async fn status_refuses_a_link_to_a_closed_lineage() {
     write_plans(
       &home,
       &sid,
-      json!([plan(2, json!([plan_version(1, "artifacts/plan_02_v1.html")]), json!({"as": "completed"}))]),
+      json!([plan(
+        2,
+        json!([plan_version(1, "artifacts/plan_02_v1.html")]),
+        json!({"as": "completed"})
+      )]),
     );
     write_stored_status(
       &home,
@@ -1558,8 +1760,14 @@ async fn status_refuses_a_link_to_a_closed_lineage() {
     let (status, response) = home.send(Method::POST, uri, Some(payload)).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{endpoint}");
-    assert!(response["detail"].as_str().expect("a refusal detail").contains("closed"), "{endpoint}");
-    assert!(home.events(&sid).iter().all(|event| event["type"] != "web_status_confirmed"), "{endpoint}");
+    assert!(
+      response["detail"].as_str().expect("a refusal detail").contains("closed"),
+      "{endpoint}"
+    );
+    assert!(
+      home.events(&sid).iter().all(|event| event["type"] != "web_status_confirmed"),
+      "{endpoint}"
+    );
   }
 }
 
@@ -1569,7 +1777,8 @@ async fn status_confirmation_surfaces_an_unreadable_plan_registry() {
   let sid = home.manager("session", None).await;
   let page = session_artifact(&home, &sid, "plan.html");
   fs::create_dir_all(sessions_dir(&home).join(&sid)).expect("the session directory writes");
-  fs::write(sessions_dir(&home).join(&sid).join("plans.json"), "invalid JSON").expect("the broken registry writes");
+  fs::write(sessions_dir(&home).join(&sid).join("plans.json"), "invalid JSON")
+    .expect("the broken registry writes");
   write_stored_status(
     &home,
     &sid,
@@ -1577,10 +1786,15 @@ async fn status_confirmation_surfaces_an_unreadable_plan_registry() {
   )
   .await;
 
-  let (status, _response) =
-    home.send(Method::POST, "/api/internal/web/status/confirm", Some(json!({"session_id": sid}))).await;
+  let (status, _response) = home
+    .send(Method::POST, "/api/internal/web/status/confirm", Some(json!({"session_id": sid})))
+    .await;
 
-  assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "the unreadable registry fails the confirmation");
+  assert_eq!(
+    status,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "the unreadable registry fails the confirmation"
+  );
   assert!(home.events(&sid).iter().all(|event| event["type"] != "web_status_confirmed"));
 }
 
@@ -1602,16 +1816,20 @@ async fn status_confirm_returns_the_stored_status_with_start_times_and_records_o
   )
   .await;
 
-  let (status, response) =
-    home.send(Method::POST, "/api/internal/web/status/confirm", Some(json!({"session_id": sid}))).await;
+  let (status, response) = home
+    .send(Method::POST, "/api/internal/web/status/confirm", Some(json!({"session_id": sid})))
+    .await;
 
   assert_eq!(status, StatusCode::OK);
   let waited = &response["waiting"][0];
   assert_eq!(waited["since"], json!(stored_at), "the status time is the item's lower bound");
   assert_eq!(waited["since_exact"], json!(false));
   assert_eq!(response["updated_at"], json!(stored_at));
-  let confirmed =
-    home.events(&sid).into_iter().filter(|event| event["type"] == "web_status_confirmed").collect::<Vec<_>>();
+  let confirmed = home
+    .events(&sid)
+    .into_iter()
+    .filter(|event| event["type"] == "web_status_confirmed")
+    .collect::<Vec<_>>();
   assert_eq!(confirmed.len(), 1);
 }
 
@@ -1626,7 +1844,8 @@ fn shown_times(read: &Value) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn a_confirmation_and_a_kept_set_restart_the_shown_time_of_every_kept_item_and_keep_its_start() {
+async fn a_confirmation_and_a_kept_set_restart_the_shown_time_of_every_kept_item_and_keep_its_start()
+ {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   let listed = "2026-12-01T00:00:00Z";
@@ -1645,21 +1864,35 @@ async fn a_confirmation_and_a_kept_set_restart_the_shown_time_of_every_kept_item
     }),
   )
   .await;
-  let before = read_status(&home.features, &sid).await.expect("the status reads before the confirm");
-  assert_eq!(shown_times(&before), vec![json!(listed), json!(listed)], "an item shows its start until a confirm");
+  let before =
+    read_status(&home.features, &sid).await.expect("the status reads before the confirm");
+  assert_eq!(
+    shown_times(&before),
+    vec![json!(listed), json!(listed)],
+    "an item shows its start until a confirm"
+  );
 
   let confirmed = confirm_status(&home.features, &sid).await.expect("the status confirms");
   let confirmed_at = confirmed["confirmed_at"].clone();
-  assert!(UtcDateTime::parse(confirmed_at.as_str().unwrap()).unwrap() > UtcDateTime::parse(listed).unwrap());
-  let after_confirm = read_status(&home.features, &sid).await.expect("the status reads after the confirm");
+  assert!(
+    UtcDateTime::parse(confirmed_at.as_str().unwrap()).unwrap()
+      > UtcDateTime::parse(listed).unwrap()
+  );
+  let after_confirm =
+    read_status(&home.features, &sid).await.expect("the status reads after the confirm");
   assert_eq!(shown_times(&after_confirm), vec![confirmed_at.clone(), confirmed_at.clone()]);
   for item in after_confirm["web_status"]["waiting"].as_array().unwrap() {
     assert_eq!(item["since"], json!(listed), "the start a click carries does not move");
   }
 
-  let set = set_status(&home.features, &sid, VALID_SET).await.expect("the Now-only set keeps both items");
-  let after_set = read_status(&home.features, &sid).await.expect("the status reads after the kept set");
-  assert_eq!(shown_times(&after_set), vec![set["confirmed_at"].clone(), set["confirmed_at"].clone()]);
+  let set =
+    set_status(&home.features, &sid, VALID_SET).await.expect("the Now-only set keeps both items");
+  let after_set =
+    read_status(&home.features, &sid).await.expect("the status reads after the kept set");
+  assert_eq!(
+    shown_times(&after_set),
+    vec![set["confirmed_at"].clone(), set["confirmed_at"].clone()]
+  );
   assert_eq!(after_set["web_status"]["waiting"][1]["since"], json!(listed));
   assert_eq!(after_set["web_status"]["waiting"][1]["since_exact"], json!(false));
 }
@@ -1678,8 +1911,14 @@ async fn a_confirmation_notifies_the_session_page_and_each_ancestor_page() {
   let notices = |frames: Vec<Value>| -> Vec<Value> {
     frames.into_iter().filter(|frame| frame["type"] == SUBTREE_NOTICE_TYPE).collect()
   };
-  assert_eq!(notices(drain_with_timeout(&mut child_page, Duration::from_millis(1)).await), vec![notice.clone()]);
-  assert_eq!(notices(drain_with_timeout(&mut root_page, Duration::from_millis(1)).await), vec![notice]);
+  assert_eq!(
+    notices(drain_with_timeout(&mut child_page, Duration::from_millis(1)).await),
+    vec![notice.clone()]
+  );
+  assert_eq!(
+    notices(drain_with_timeout(&mut root_page, Duration::from_millis(1)).await),
+    vec![notice]
+  );
 }
 
 // -------------------------------------------------------------------------
@@ -1709,7 +1948,9 @@ async fn set_after_reads(home: &Home, session_id: &str, item: Value) -> Value {
   )
   .await
   .expect("the settle cold read records");
-  set_status(&home.features, session_id, &json!({"waiting": [item]}).to_string()).await.expect("the set stores")
+  set_status(&home.features, session_id, &json!({"waiting": [item]}).to_string())
+    .await
+    .expect("the set stores")
 }
 
 #[tokio::test]
@@ -1717,11 +1958,14 @@ async fn since_keeps_the_start_time_of_the_same_text_and_a_reworded_item() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
 
-  let first = set_after_reads(&home, &sid, planned_item("Decide A", json!(home.decision_link()))).await;
+  let first =
+    set_after_reads(&home, &sid, planned_item("Decide A", json!(home.decision_link()))).await;
   let since = first["waiting"][0]["since"].as_str().expect("a start time").to_string();
   assert_eq!(first["waiting"][0]["since_exact"], json!(true));
-  let second = set_after_reads(&home, &sid, planned_item("Decide A", json!(home.decision_link()))).await;
-  let third = set_after_reads(&home, &sid, planned_item("Decide B", json!(home.decision_link()))).await;
+  let second =
+    set_after_reads(&home, &sid, planned_item("Decide A", json!(home.decision_link()))).await;
+  let third =
+    set_after_reads(&home, &sid, planned_item("Decide B", json!(home.decision_link()))).await;
 
   assert_eq!(second["waiting"][0]["since"], json!(since), "the same text keeps its start time");
   assert_eq!(third["waiting"][0]["since"], json!(since), "a reworded item keeps its start time");
@@ -1751,20 +1995,29 @@ async fn since_keeps_the_start_time_when_a_plan_link_moves_to_its_new_version() 
   let sid = home.manager("session", None).await;
   let v2 = session_artifact(&home, &sid, "plan_03_v2.html");
   let v3 = session_artifact(&home, &sid, "plan_03_v3.html");
-  write_plans(&home, &sid, json!([plan(3, json!([plan_version(2, "artifacts/plan_03_v2.html")]), Value::Null)]));
+  write_plans(
+    &home,
+    &sid,
+    json!([plan(3, json!([plan_version(2, "artifacts/plan_03_v2.html")]), Value::Null)]),
+  );
 
-  let first = set_after_reads(&home, &sid, planned_item("Decide plan A", json!(file_link(&v2)))).await;
+  let first =
+    set_after_reads(&home, &sid, planned_item("Decide plan A", json!(file_link(&v2)))).await;
   let since = first["waiting"][0]["since"].as_str().expect("a start time").to_string();
   write_plans(
     &home,
     &sid,
     json!([plan(
       3,
-      json!([plan_version(2, "artifacts/plan_03_v2.html"), plan_version(3, "artifacts/plan_03_v3.html")]),
+      json!([
+        plan_version(2, "artifacts/plan_03_v2.html"),
+        plan_version(3, "artifacts/plan_03_v3.html")
+      ]),
       Value::Null,
     )]),
   );
-  let second = set_after_reads(&home, &sid, planned_item("Decide plan B", json!(file_link(&v3)))).await;
+  let second =
+    set_after_reads(&home, &sid, planned_item("Decide plan B", json!(file_link(&v3)))).await;
 
   assert_eq!(second["waiting"][0]["since"], json!(since), "one plan lineage pairs its versions");
 }
@@ -1787,12 +2040,15 @@ async fn legacy_items_read_with_a_lower_bound_and_keep_it_after_a_set() {
   )
   .await;
 
-  let (read_status, read) = home.send(Method::GET, &format!("/api/internal/web/status?session_id={sid}"), None).await;
+  let (read_status, read) =
+    home.send(Method::GET, &format!("/api/internal/web/status?session_id={sid}"), None).await;
   assert_eq!(read_status, StatusCode::OK);
   assert_eq!(read["web_status"]["waiting"][0]["since"], json!(stored_at));
   assert_eq!(read["web_status"]["waiting"][0]["since_exact"], json!(false));
 
-  let written = set_after_reads(&home, &sid, planned_item("Legacy decision", json!(home.decision_link()))).await;
+  let written =
+    set_after_reads(&home, &sid, planned_item("Legacy decision", json!(home.decision_link())))
+      .await;
 
   assert_eq!(written["waiting"][0]["since"], json!(stored_at));
   assert_eq!(written["waiting"][0]["since_exact"], json!(false));
@@ -1818,7 +2074,9 @@ async fn a_set_file_that_carries_a_start_time_field_is_refused() {
     .await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-  assert!(response["detail"].as_str().expect("a refusal detail").contains("are written by the server"));
+  assert!(
+    response["detail"].as_str().expect("a refusal detail").contains("are written by the server")
+  );
   assert_eq!(stored(&home, &sid).await, Value::Null);
   assert!(status_events(&home, &sid).is_empty());
 }
@@ -1852,7 +2110,10 @@ async fn repeated_status_reads_reuse_the_archive_verdict_and_task_state_folds() 
 
   let index_after_first = home.features.store.task_tree_index_build_count();
   let state_after_first = home.features.store.history_work().full_folds;
-  assert_eq!(index_after_first, index_before, "the status write moves no index field, so the read builds nothing");
+  assert_eq!(
+    index_after_first, index_before,
+    "the status write moves no index field, so the read builds nothing"
+  );
   read_status(&home.features, &root).await.expect("the status reads again");
   assert_eq!(home.features.store.task_tree_index_build_count(), index_after_first);
   assert_eq!(home.features.store.history_work().full_folds, state_after_first);
@@ -1877,7 +2138,10 @@ async fn a_derived_item_rides_the_status_of_its_open_holders_and_no_set_stores_i
   home.seed_manager(root, None);
   home.seed_manager(child, Some(root));
   home.seed_manager(unrelated, None);
-  set_derived_waiting(&home.root(), vec![derived_row(root), derived_row(child), derived_row(unrelated)]);
+  set_derived_waiting(
+    &home.root(),
+    vec![derived_row(root), derived_row(child), derived_row(unrelated)],
+  );
 
   let read = read_status(&home.features, root).await.expect("the status reads");
   let held = |read: &Value| -> Vec<String> {
@@ -1893,7 +2157,10 @@ async fn a_derived_item_rides_the_status_of_its_open_holders_and_no_set_stores_i
     [root.to_string(), child.to_string()],
     "the holder and its open descendants, not the other session"
   );
-  assert_eq!(held(&read_status(&home.features, child).await.expect("the child reads")), [child.to_string()]);
+  assert_eq!(
+    held(&read_status(&home.features, child).await.expect("the child reads")),
+    [child.to_string()]
+  );
 
   // A set stores its own items and leaves the derived ones where the reader gives them.
   set_status(&home.features, root, VALID_SET).await.expect("the set stores");
@@ -1904,7 +2171,12 @@ async fn a_derived_item_rides_the_status_of_its_open_holders_and_no_set_stores_i
 }
 
 /// Creates a manager child under `parent` with an explicit `approver` on its task spec.
-async fn child_with_approver(home: &Home, parent: &str, name: &str, approver: TaskApprover) -> String {
+async fn child_with_approver(
+  home: &Home,
+  parent: &str,
+  name: &str,
+  approver: TaskApprover,
+) -> String {
   let request = charliebot_store::CreateTask {
     request_id: format!("child-{name}"),
     task_parent_id: Some(parent.to_string()),
@@ -1941,9 +2213,12 @@ async fn parent_approved_session_refuses_non_empty_waiting_with_409_and_stores_n
   })
   .to_string();
 
-  for (endpoint, uri) in [("unread", "/api/internal/web/status/unread"), ("set", "/api/internal/web/status")] {
+  for (endpoint, uri) in
+    [("unread", "/api/internal/web/status/unread"), ("set", "/api/internal/web/status")]
+  {
     for (case, patch) in [("unread_item", &unread_patch), ("dead_link", &dead_link_patch)] {
-      let (status, response) = home.send(Method::POST, uri, Some(json!({"session_id": child, "text": patch}))).await;
+      let (status, response) =
+        home.send(Method::POST, uri, Some(json!({"session_id": child, "text": patch}))).await;
 
       assert_eq!(status, StatusCode::CONFLICT, "{endpoint} {case}");
       assert_eq!(response["detail"], json!(expected_detail), "{endpoint} {case}");
@@ -1969,11 +2244,14 @@ async fn parent_approved_session_allows_clearing_legacy_waiting_with_empty_list(
   )
   .await;
 
-  let unread =
-    unread_waiting(&home.features, &child, r#"{"waiting": []}"#).await.expect("clearing waiting passes unread check");
+  let unread = unread_waiting(&home.features, &child, r#"{"waiting": []}"#)
+    .await
+    .expect("clearing waiting passes unread check");
   assert_eq!(unread, json!({"unread": []}));
 
-  let cleared = set_status(&home.features, &child, r#"{"waiting": []}"#).await.expect("clearing legacy waiting stores");
+  let cleared = set_status(&home.features, &child, r#"{"waiting": []}"#)
+    .await
+    .expect("clearing legacy waiting stores");
   assert_eq!(cleared["waiting"], json!([]));
   assert_eq!(stored(&home, &child).await["waiting"], json!([]));
   assert_eq!(stored(&home, &child).await["now"], json!("Legacy"));
@@ -1986,7 +2264,9 @@ async fn parent_approved_session_allows_updating_now_alone() {
   let root = home.manager("root", None).await;
   let child = child_with_approver(&home, &root, "parent-approved", TaskApprover::Parent).await;
 
-  let unread = unread_waiting(&home.features, &child, VALID_SET).await.expect("updating now passes unread check");
+  let unread = unread_waiting(&home.features, &child, VALID_SET)
+    .await
+    .expect("updating now passes unread check");
   assert_eq!(unread, json!({"unread": [], "now_round": {"held_reads": 0, "replay": null}}));
 
   let saved = set_status(&home.features, &child, VALID_SET).await.expect("updating now stores");
@@ -2007,7 +2287,10 @@ async fn user_approved_and_default_sessions_keep_allowing_waiting_items() {
     let item = planned_item("Approve deploy", json!(home.decision_link()));
     let payload = json!({"waiting": [item.clone()]}).to_string();
 
-    assert_eq!(unread_waiting(&home.features, sid, &payload).await.expect("unread checks"), json!({"unread": [item]}));
+    assert_eq!(
+      unread_waiting(&home.features, sid, &payload).await.expect("unread checks"),
+      json!({"unread": [item]})
+    );
     record_ask(&home, sid, &item, "continue is recommended.\nKIND: takeoff\nCODES: none").await;
     let saved = set_status(&home.features, sid, &payload).await.expect("waiting stores");
 
@@ -2022,7 +2305,8 @@ async fn user_approved_and_default_sessions_keep_allowing_waiting_items() {
 
 /// A `settle` record for `item` at `timestamp`, as the cold-read route writes it.
 async fn append_settle_record(home: &Home, session_id: &str, item: &Value, timestamp: &str) {
-  let digest = item_sha256(&parse_item(item).expect("the item validates")).expect("the item digests");
+  let digest =
+    item_sha256(&parse_item(item).expect("the item validates")).expect("the item digests");
   home
     .append(
       session_id,
@@ -2042,7 +2326,9 @@ async fn append_settle_record(home: &Home, session_id: &str, item: &Value, times
 /// Stores the one waiting item under test with its ask record, then answers the status the session stores.
 async fn store_one_item(home: &Home, session_id: &str, item: &Value) {
   record_ask(home, session_id, item, "The item is ready.\nKIND: takeoff\nCODES: none").await;
-  set_status(&home.features, session_id, &json!({"waiting": [item]}).to_string()).await.expect("the item stores");
+  set_status(&home.features, session_id, &json!({"waiting": [item]}).to_string())
+    .await
+    .expect("the item stores");
 }
 
 #[tokio::test]
@@ -2059,9 +2345,10 @@ async fn the_unread_query_names_each_kept_item_and_carries_the_bounded_turn_reco
     )
     .await;
 
-  let unread = unread_waiting(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
-    .await
-    .expect("the unread query answers");
+  let unread =
+    unread_waiting(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
+      .await
+      .expect("the unread query answers");
 
   assert_eq!(unread["unread"], json!([]));
   let settle = unread["settle"].as_array().expect("the answer names the kept items");
@@ -2069,8 +2356,14 @@ async fn the_unread_query_names_each_kept_item_and_carries_the_bounded_turn_reco
   assert_eq!(settle[0]["text"], json!("Decide the layout"));
   let turn_text = unread["turn_text"].as_str().expect("the answer carries the turn record");
   assert!(turn_text.contains("agent: The layout is chosen."), "{turn_text}");
-  assert!(!turn_text.contains("cold_read_check"), "the record excludes the cold-read records: {turn_text}");
-  assert!(!turn_text.contains("Status updated"), "the record carries the status payload, not its line: {turn_text}");
+  assert!(
+    !turn_text.contains("cold_read_check"),
+    "the record excludes the cold-read records: {turn_text}"
+  );
+  assert!(
+    !turn_text.contains("Status updated"),
+    "the record carries the status payload, not its line: {turn_text}"
+  );
 }
 
 #[tokio::test]
@@ -2100,10 +2393,15 @@ async fn a_settle_record_before_the_turns_last_input_leaves_the_item_kept() {
     .await;
   append_settle_record(&home, &sid, &item, "2026-01-01T00:00:05Z").await;
 
-  let before = unread_waiting(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
-    .await
-    .expect("the unread query answers");
-  assert_eq!(before["settle"].as_array().map(Vec::len), Some(1), "a read from before the input does not settle it");
+  let before =
+    unread_waiting(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
+      .await
+      .expect("the unread query answers");
+  assert_eq!(
+    before["settle"].as_array().map(Vec::len),
+    Some(1),
+    "a read from before the input does not settle it"
+  );
 
   append_settle_record(&home, &sid, &item, "2026-01-01T00:00:11Z").await;
   let after = unread_waiting(&home.features, &sid, &json!({"waiting": [item]}).to_string())
@@ -2129,15 +2427,22 @@ async fn a_set_that_names_a_kept_item_refuses_until_its_settle_record_exists() {
 
   append_settle_record(&home, &sid, &item, "2026-01-01T00:00:05Z").await;
   assert_eq!(settle_checks(&home, &sid).len(), 1, "the settle record exists before the second set");
-  set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string()).await.expect("the read item stores");
+  set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string())
+    .await
+    .expect("the read item stores");
 }
 
 /// The session-api router's answer to one GET request.
 async fn session_api_get(home: &Home, uri: &str) -> Value {
   use tower::ServiceExt as _;
-  let request = axum::http::Request::builder().uri(uri).body(axum::body::Body::empty()).expect("the request builds");
-  let response =
-    charliebot_session_api::routes(&home.handles).oneshot(request).await.expect("the session-api router is infallible");
+  let request = axum::http::Request::builder()
+    .uri(uri)
+    .body(axum::body::Body::empty())
+    .expect("the request builds");
+  let response = charliebot_session_api::routes(&home.handles)
+    .oneshot(request)
+    .await
+    .expect("the session-api router is infallible");
   assert_eq!(response.status(), StatusCode::OK, "{uri}");
   let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   serde_json::from_slice(&bytes).expect("the body is JSON")
@@ -2171,7 +2476,8 @@ async fn the_turn_record_and_the_settle_list_stay_out_of_every_browser_route() {
   assert!(unread["settle"].is_array(), "{unread}");
   assert!(unread["turn_text"].as_str().is_some_and(|text| text.contains(secret)), "{unread}");
 
-  let (status, internal) = home.send(Method::GET, &format!("/api/internal/web/status?session_id={sid}"), None).await;
+  let (status, internal) =
+    home.send(Method::GET, &format!("/api/internal/web/status?session_id={sid}"), None).await;
   assert_eq!(status, StatusCode::OK);
   let bodies = vec![
     internal,
@@ -2192,7 +2498,8 @@ async fn the_turn_record_and_the_settle_list_stay_out_of_every_browser_route() {
   let session_events = home.events(&sid);
   let numbered_events = session_events.iter().enumerate();
   for (index, event) in numbered_events {
-    let frames = charliebot_store::streaming::socket_frames(event, index, Vec::new()).expect("the frames build");
+    let frames = charliebot_store::streaming::socket_frames(event, index, Vec::new())
+      .expect("the frames build");
     let text = Value::Array(frames).to_string();
     assert!(!text.contains("turn_text"), "{text}");
     assert!(!text.contains("\"settle\""), "{text}");
@@ -2211,15 +2518,22 @@ fn read_text(list: &[&str], previous: Option<&[&str]>) -> String {
 /// The text that the CLI records for the read the unread answer asks for.
 fn read_text_of(unread: &Value) -> String {
   let list: Vec<Value> = unread["remaining"].as_array().cloned().unwrap_or_default();
-  let previous: Option<Vec<Value>> = unread.get("previous_remaining").and_then(Value::as_array).cloned();
+  let previous: Option<Vec<Value>> =
+    unread.get("previous_remaining").and_then(Value::as_array).cloned();
   cold_read_record::remaining_read_text(&list, previous.as_deref())
 }
 
 /// Records a passing Remaining read of `list` against `previous`.
 async fn pass_read(home: &Home, session_id: &str, list: &[&str], previous: Option<&[&str]>) {
-  record_remaining_check(&home.features, session_id, &read_text(list, previous), "synthetic-haiku", PASSING_READ)
-    .await
-    .expect("the remaining read records");
+  record_remaining_check(
+    &home.features,
+    session_id,
+    &read_text(list, previous),
+    "synthetic-haiku",
+    PASSING_READ,
+  )
+  .await
+  .expect("the remaining read records");
 }
 
 /// Appends one `remaining` cold-read record of `list` against `previous` with `timestamp`, as the CLI's cold-read-check
@@ -2291,9 +2605,16 @@ async fn a_partial_set_on_an_input_turn_with_stored_remaining_reads_remaining_un
     .await
     .expect("the unread query answers");
   assert_eq!(unread["unread"], json!([]));
-  assert_eq!(unread["remaining"], json!(["Land the list"]), "the prospective list rides the answer");
+  assert_eq!(
+    unread["remaining"],
+    json!(["Land the list"]),
+    "the prospective list rides the answer"
+  );
   assert!(unread.get("previous_remaining").is_none(), "an unchanged list names no previous list");
-  assert!(unread["turn_text"].as_str().is_some_and(|text| text.contains("How is it going?")), "{unread}");
+  assert!(
+    unread["turn_text"].as_str().is_some_and(|text| text.contains("How is it going?")),
+    "{unread}"
+  );
 
   let error = set_status(&home.features, &sid, &json!({"now": "Running"}).to_string())
     .await
@@ -2302,8 +2623,9 @@ async fn a_partial_set_on_an_input_turn_with_stored_remaining_reads_remaining_un
   assert!(status_events(&home, &sid).is_empty(), "the refusal stores nothing");
 
   append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:11Z").await;
-  let stored_status =
-    set_status(&home.features, &sid, &json!({"now": "Running"}).to_string()).await.expect("the recorded read stores");
+  let stored_status = set_status(&home.features, &sid, &json!({"now": "Running"}).to_string())
+    .await
+    .expect("the recorded read stores");
   assert_eq!(without_echoes(&stored_status)["remaining"], json!(["Land the list"]));
 }
 
@@ -2312,15 +2634,17 @@ async fn a_revised_remaining_list_reads_its_own_content_before_it_stores() {
   let home = Home::new();
   let sid = home.manager("remaining-change", None).await;
 
-  let unread = unread_waiting(&home.features, &sid, &json!({"remaining": ["Land the list"]}).to_string())
-    .await
-    .expect("the unread query answers");
+  let unread =
+    unread_waiting(&home.features, &sid, &json!({"remaining": ["Land the list"]}).to_string())
+      .await
+      .expect("the unread query answers");
   assert_eq!(unread["remaining"], json!(["Land the list"]));
   assert_eq!(unread["previous_remaining"], json!([]), "a first list replaces the empty stored one");
 
-  let error = set_status(&home.features, &sid, &json!({"remaining": ["Land the list"]}).to_string())
-    .await
-    .expect_err("the changed list refuses until the read records");
+  let error =
+    set_status(&home.features, &sid, &json!({"remaining": ["Land the list"]}).to_string())
+      .await
+      .expect_err("the changed list refuses until the read records");
   assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
 
   append_remaining_record(&home, &sid, &["Land the list"], Some(&[]), "2026-01-01T00:00:01Z").await;
@@ -2329,14 +2653,26 @@ async fn a_revised_remaining_list_reads_its_own_content_before_it_stores() {
     .expect("the recorded read stores its list");
 
   let revised = json!({"remaining": ["Revised milestone"]}).to_string();
-  let unread = unread_waiting(&home.features, &sid, &revised).await.expect("the revised list is read");
+  let unread =
+    unread_waiting(&home.features, &sid, &revised).await.expect("the revised list is read");
   assert_eq!(unread["remaining"], json!(["Revised milestone"]));
   assert_eq!(unread["previous_remaining"], json!(["Land the list"]));
-  let error = set_status(&home.features, &sid, &revised).await.expect_err("the revised list refuses until it is read");
+  let error = set_status(&home.features, &sid, &revised)
+    .await
+    .expect_err("the revised list refuses until it is read");
   assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
 
-  append_remaining_record(&home, &sid, &["Revised milestone"], Some(&["Land the list"]), "2026-01-01T00:00:02Z").await;
-  set_status(&home.features, &sid, &revised).await.expect("the recorded read stores the revised list");
+  append_remaining_record(
+    &home,
+    &sid,
+    &["Revised milestone"],
+    Some(&["Land the list"]),
+    "2026-01-01T00:00:02Z",
+  )
+  .await;
+  set_status(&home.features, &sid, &revised)
+    .await
+    .expect("the recorded read stores the revised list");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(["Revised milestone"]));
   assert_eq!(remaining_checks(&home, &sid).len(), 2, "each list content runs its own read");
 }
@@ -2362,7 +2698,11 @@ async fn clearing_a_non_empty_remaining_reads_it_once_before_it_stores() {
     .await
     .expect("the unread query answers");
   assert_eq!(unread["remaining"], json!([]));
-  assert_eq!(unread["previous_remaining"], json!(["Land the list"]), "a clear names the list it clears");
+  assert_eq!(
+    unread["previous_remaining"],
+    json!(["Land the list"]),
+    "a clear names the list it clears"
+  );
 
   let error = set_status(&home.features, &sid, &json!({"remaining": []}).to_string())
     .await
@@ -2370,7 +2710,9 @@ async fn clearing_a_non_empty_remaining_reads_it_once_before_it_stores() {
   assert!(detail(error).contains("Remaining needs a cold read of this turn's record"));
 
   append_remaining_record(&home, &sid, &[], Some(&["Land the list"]), "2026-01-01T00:00:01Z").await;
-  set_status(&home.features, &sid, &json!({"remaining": []}).to_string()).await.expect("the clear stores");
+  set_status(&home.features, &sid, &json!({"remaining": []}).to_string())
+    .await
+    .expect("the clear stores");
   assert_eq!(stored(&home, &sid).await["remaining"], json!([]));
 }
 
@@ -2390,15 +2732,19 @@ async fn an_item_handed_to_another_session_is_held_twice_then_stored_on_the_thir
     record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", &hold)
       .await
       .expect("the held read records");
-    let lines = remaining_rounds::hold_lines(&remaining_rounds::ownership_findings(&hold).expect("the answer parses"));
+    let lines = remaining_rounds::hold_lines(
+      &remaining_rounds::ownership_findings(&hold).expect("the answer parses"),
+    );
     assert_eq!(lines[0], format!("FAIL Remaining: {finding}"));
   }
 
-  let unread = unread_waiting(&home.features, &sid, &text).await.expect("the third submission answers");
+  let unread =
+    unread_waiting(&home.features, &sid, &text).await.expect("the third submission answers");
   assert!(unread.get("remaining").is_none(), "the third submission reads nothing: {unread}");
   set_status(&home.features, &sid, &text).await.expect("the third submission stores the list");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
-  let findings: Vec<Value> = remaining_checks(&home, &sid).iter().map(|check| check["findings"].clone()).collect();
+  let findings: Vec<Value> =
+    remaining_checks(&home, &sid).iter().map(|check| check["findings"].clone()).collect();
   assert_eq!(findings, [json!([finding]), json!([finding])], "both held reads keep their findings");
 }
 
@@ -2409,11 +2755,19 @@ async fn an_item_that_waits_on_ci_with_this_session_acting_next_stores() {
   let list = ["Wait for the landing's CI run, then read the trial back"];
   let text = json!({"remaining": list}).to_string();
   let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
-  record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", PASSING_READ)
-    .await
-    .expect("the read records");
+  record_remaining_check(
+    &home.features,
+    &sid,
+    &read_text_of(&unread),
+    "synthetic-haiku",
+    PASSING_READ,
+  )
+  .await
+  .expect("the read records");
 
-  set_status(&home.features, &sid, &text).await.expect("an item whose next step is this session's stores");
+  set_status(&home.features, &sid, &text)
+    .await
+    .expect("an item whose next step is this session's stores");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
 }
 
@@ -2424,7 +2778,9 @@ async fn the_last_item_that_waits_on_the_users_review_stores() {
   let list = ["Land the list", "Review the delivered landing with the user"];
   pass_read(&home, &sid, &list, Some(&[])).await;
 
-  set_status(&home.features, &sid, &json!({"remaining": list}).to_string()).await.expect("the last item stores");
+  set_status(&home.features, &sid, &json!({"remaining": list}).to_string())
+    .await
+    .expect("the last item stores");
   assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
 }
 
@@ -2434,9 +2790,12 @@ async fn a_remaining_item_of_401_characters_is_refused_before_any_read() {
   let sid = home.manager("long-item", None).await;
   let text = json!({"remaining": ["Land the list", "x".repeat(401)]}).to_string();
 
-  let refusal = detail(unread_waiting(&home.features, &sid, &text).await.expect_err("the length check refuses"));
+  let refusal = detail(
+    unread_waiting(&home.features, &sid, &text).await.expect_err("the length check refuses"),
+  );
   assert!(refusal.contains("Remaining item 2 has 401 characters; the limit is 400"), "{refusal}");
-  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set refuses too"));
+  let refusal =
+    detail(set_status(&home.features, &sid, &text).await.expect_err("the set refuses too"));
   assert!(refusal.contains("Remaining item 2 has 401 characters"), "{refusal}");
   assert!(remaining_checks(&home, &sid).is_empty(), "no read runs before the refusal");
 }
@@ -2449,15 +2808,25 @@ async fn a_later_set_in_the_turn_that_keeps_a_list_stored_this_turn_needs_no_sec
   let list = ["Land the list", "Second"];
   let text = json!({"remaining": list}).to_string();
   let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
-  record_remaining_check(&home.features, &sid, &read_text_of(&unread), "synthetic-haiku", PASSING_READ)
-    .await
-    .expect("the read records");
+  record_remaining_check(
+    &home.features,
+    &sid,
+    &read_text_of(&unread),
+    "synthetic-haiku",
+    PASSING_READ,
+  )
+  .await
+  .expect("the read records");
   set_status(&home.features, &sid, &text).await.expect("the read list stores");
 
   set_status(&home.features, &sid, &json!({"now": "Reading back"}).to_string())
     .await
     .expect("a set that leaves the stored list unchanged stores in the same turn");
-  assert_eq!(remaining_checks(&home, &sid).len(), 1, "the list stored this turn runs no second read");
+  assert_eq!(
+    remaining_checks(&home, &sid).len(),
+    1,
+    "the list stored this turn runs no second read"
+  );
   assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
 }
 
@@ -2467,7 +2836,9 @@ async fn a_mid_turn_input_re_arms_the_remaining_read() {
   let sid = home.manager("remaining-rearm", None).await;
   a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
   append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:11Z").await;
-  set_status(&home.features, &sid, &json!({"now": "Running"}).to_string()).await.expect("the read set stores");
+  set_status(&home.features, &sid, &json!({"now": "Running"}).to_string())
+    .await
+    .expect("the read set stores");
 
   // A further input mid-turn re-arms the read: the recorded read of the first input no longer covers the turn.
   home.end_run(&sid, "run-1", "2026-01-01T00:00:15Z");
@@ -2499,7 +2870,10 @@ async fn confirm_records_no_remaining_read() {
 
   assert_eq!(confirmed["remaining"], json!(["Land the list"]));
   assert!(remaining_checks(&home, &sid).is_empty(), "a confirm cold reads nothing");
-  assert_eq!(home.events(&sid).iter().filter(|event| event["type"] == "web_status_confirmed").count(), 1);
+  assert_eq!(
+    home.events(&sid).iter().filter(|event| event["type"] == "web_status_confirmed").count(),
+    1
+  );
 }
 
 #[tokio::test]
@@ -2523,7 +2897,11 @@ async fn an_unchanged_remaining_without_an_input_keeps_the_exact_unread_shape() 
     .await
     .expect("the unread query answers");
 
-  assert_eq!(unread, json!({"unread": []}), "no input turn and no change reads nothing and adds no fields");
+  assert_eq!(
+    unread,
+    json!({"unread": []}),
+    "no input turn and no change reads nothing and adds no fields"
+  );
 }
 
 #[tokio::test]
@@ -2544,15 +2922,18 @@ async fn a_kept_item_and_the_remaining_list_refuse_together_and_store_after_one_
   .await;
   let item = waiting_item(&home, "Decide the layout");
   record_ask(&home, &sid, &item, "The item is ready.\nKIND: takeoff\nCODES: none").await;
-  set_status(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string()).await.expect("the item stores");
+  set_status(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
+    .await
+    .expect("the item stores");
   home.launch_run(&sid, "run-1", &["u1"], "2026-01-01T00:00:10Z");
   home
     .append(&sid, json!({"type": "user", "id": "u1", "content": "What now?", "timestamp": "2026-01-01T00:00:09Z"}))
     .await;
 
-  let unread = unread_waiting(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
-    .await
-    .expect("the unread query answers");
+  let unread =
+    unread_waiting(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string())
+      .await
+      .expect("the unread query answers");
   assert!(unread["settle"].as_array().is_some_and(|settle| settle.len() == 1), "{unread}");
   assert_eq!(unread["remaining"], json!(["Land the list"]), "one answer carries both contexts");
 
@@ -2567,7 +2948,9 @@ async fn a_kept_item_and_the_remaining_list_refuse_together_and_store_after_one_
   append_remaining_record(&home, &sid, &["Land the list"], None, "2026-01-01T00:00:12Z").await;
   // The agent removes the settled item and leaves Remaining as it stood: the recorded read stores the set without
   // a second probe.
-  set_status(&home.features, &sid, &json!({"waiting": []}).to_string()).await.expect("the set stores");
+  set_status(&home.features, &sid, &json!({"waiting": []}).to_string())
+    .await
+    .expect("the set stores");
   assert_eq!(stored(&home, &sid).await["waiting"], json!([]));
   assert_eq!(stored(&home, &sid).await["remaining"], json!(["Land the list"]));
   assert_eq!(remaining_checks(&home, &sid).len(), 1, "the retry runs no second remaining read");

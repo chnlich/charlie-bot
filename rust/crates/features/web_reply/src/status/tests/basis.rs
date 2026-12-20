@@ -52,7 +52,8 @@ async fn with_the_switch_off_an_uncited_item_gets_no_basis_refusal() {
   let home = Home::new();
   let sid = home.manager("session", None).await;
   let set = json!({"waiting": [uncited(&home)]}).to_string();
-  let refusal = detail(set_status(&home.features, &sid, &set).await.expect_err("the cold read still refuses"));
+  let refusal =
+    detail(set_status(&home.features, &sid, &set).await.expect_err("the cold read still refuses"));
   assert!(!refusal.contains("basis reference"), "{refusal}");
 }
 
@@ -91,7 +92,9 @@ async fn a_login_panel_row_is_exempt_from_the_basis_gate() {
     since: None,
     since_exact: None,
   };
-  refuse_missing_basis(home.features.store.config(), None, &[login]).await.expect("a login row passes");
+  refuse_missing_basis(home.features.store.config(), None, &[login])
+    .await
+    .expect("a login row passes");
 }
 
 #[tokio::test]
@@ -115,7 +118,12 @@ async fn a_rule_file_newer_than_since_is_marked_and_the_stored_item_is_untouched
   assert_eq!(marked["waiting"][0]["stale_rule_files"], json!(["memory/entries/policy/rules.md"]));
 
   let mut derived = json!({"context": item.context, "since": item.since.unwrap().to_str()});
-  mark_recheck_item(home.features.store.config(), &mut derived, item.context.as_deref(), item.since.unwrap());
+  mark_recheck_item(
+    home.features.store.config(),
+    &mut derived,
+    item.context.as_deref(),
+    item.since.unwrap(),
+  );
   assert_eq!(derived["stale_rule_files"], json!(["memory/entries/policy/rules.md"]));
 
   let since_later = WaitingItem {
@@ -129,7 +137,10 @@ async fn a_rule_file_newer_than_since_is_marked_and_the_stored_item_is_untouched
   let off = Home::new();
   let mut untouched = json!({"waiting": [row()]});
   mark_recheck(off.features.store.config(), &mut untouched, std::slice::from_ref(&item));
-  assert!(untouched["waiting"][0].get("stale_rule_files").is_none(), "the switch off marks nothing");
+  assert!(
+    untouched["waiting"][0].get("stale_rule_files").is_none(),
+    "the switch off marks nothing"
+  );
 }
 
 #[test]
@@ -187,11 +198,18 @@ async fn another_sources_derived_rows_follow_the_host_rows_which_keep_their_cont
   );
   let alone = derived_items(&home.features, "manager", None).await.expect("the host rows read");
 
-  set_derived_waiting_from(OTHER_DERIVED_READER, &home.root(), vec![login("slack-1", "2 Slack messages need you")]);
+  set_derived_waiting_from(
+    OTHER_DERIVED_READER,
+    &home.root(),
+    vec![login("slack-1", "2 Slack messages need you")],
+  );
   let joined = derived_items(&home.features, "manager", None).await.expect("the rows read");
 
   let contents = |rows: &[OpenWaitingItem]| {
-    rows.iter().map(|row| (row.session_id.clone(), row.text.clone(), row.link.clone())).collect::<Vec<_>>()
+    rows
+      .iter()
+      .map(|row| (row.session_id.clone(), row.text.clone(), row.link.clone()))
+      .collect::<Vec<_>>()
   };
   assert_eq!(joined.len(), alone.len() + 1);
   assert_eq!(contents(&joined[..alone.len()]), contents(&alone));
@@ -216,10 +234,14 @@ async fn a_failing_source_gives_one_row_naming_it_and_the_other_rows_stay() {
   let items = read.await.expect("a failing source does not fail the read");
 
   assert_eq!(items.len(), 2, "the other source's row and one row for the failed source");
-  let approval = items.iter().find(|item| item.session_id == "host-a").expect("the host approval row stays");
+  let approval =
+    items.iter().find(|item| item.session_id == "host-a").expect("the host approval row stays");
   assert_eq!(approval.text, "Approve the ssh login to host-a on /host-auth");
-  let failed: Vec<&OpenWaitingItem> = items.iter().filter(|item| item.text.contains(FAILING_DERIVED_READER)).collect();
+  let failed: Vec<&OpenWaitingItem> =
+    items.iter().filter(|item| item.text.contains(FAILING_DERIVED_READER)).collect();
   assert_eq!(failed.len(), 1, "the failed source gives one row that names it");
   assert_eq!(failed[0].session_id, "manager", "the row is held by the session being read");
-  assert!(failed[0].context.as_deref().unwrap_or_default().contains("the reminder store is unreadable"));
+  assert!(
+    failed[0].context.as_deref().unwrap_or_default().contains("the reminder store is unreadable")
+  );
 }

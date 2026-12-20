@@ -62,7 +62,8 @@ mod tests {
 
   #[test]
   fn two_items_with_one_text_context_and_link_are_refused_as_a_bad_request() {
-    let items = [item("确认发布窗口", None), item("核对发布清单", None), item("确认发布窗口", None)];
+    let items =
+      [item("确认发布窗口", None), item("核对发布清单", None), item("确认发布窗口", None)];
 
     let error = refuse_duplicate_items(&items).expect_err("the repeated item is refused");
 

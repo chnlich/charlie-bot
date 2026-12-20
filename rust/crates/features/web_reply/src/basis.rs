@@ -41,8 +41,9 @@ static MEMORY_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// An event citation: `event <session>/<event>`. The boundary class keeps `pre-event` style words from matching.
-static EVENT_REF_RE: LazyLock<Regex> =
-  LazyLock::new(|| compile_automata_regex(r"(?:^|[^A-Za-z0-9_-])(event[ \t]+([0-9A-Za-z-]+)/([0-9A-Za-z-]+))"));
+static EVENT_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
+  compile_automata_regex(r"(?:^|[^A-Za-z0-9_-])(event[ \t]+([0-9A-Za-z-]+)/([0-9A-Za-z-]+))")
+});
 
 /// One parsed basis reference and the span of text it covers, so the explanation check can remove it.
 pub(crate) struct BasisRef {
@@ -128,20 +129,23 @@ fn check_memory_ref(entries_dir: &Path, topic: &str, file: &str, line: &str) -> 
   if topic.is_empty() || matches!(topic, "." | "..") {
     return Err(format!("{shown}: the topic leaves memory/entries"));
   }
-  let line = line.parse::<usize>().map_err(|_| format!("{shown}: the line number {line} is too large"))?;
+  let line =
+    line.parse::<usize>().map_err(|_| format!("{shown}: the line number {line} is too large"))?;
   let canonical_entries = entries_dir
     .canonicalize()
     .map_err(|error| format!("{shown}: memory/entries is unavailable ({:?})", error.kind()))?;
   let canonical = match entries_dir.join(topic).join(file).canonicalize() {
     Ok(canonical) => canonical,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Err(format!("{shown}: no such file")),
+    Err(error) if error.kind() == ErrorKind::NotFound => {
+      return Err(format!("{shown}: no such file"));
+    }
     Err(error) => return Err(format!("{shown}: cannot resolve the file ({:?})", error.kind())),
   };
   if !canonical.starts_with(&canonical_entries) {
     return Err(format!("{shown}: the path leaves memory/entries"));
   }
-  let content =
-    fs::read_to_string(&canonical).map_err(|error| format!("{shown}: cannot read the file ({:?})", error.kind()))?;
+  let content = fs::read_to_string(&canonical)
+    .map_err(|error| format!("{shown}: cannot read the file ({:?})", error.kind()))?;
   let lines = content.lines().count();
   if line == 0 {
     return Err(format!("{shown}: line numbers start at 1"));
@@ -154,7 +158,12 @@ fn check_memory_ref(entries_dir: &Path, topic: &str, file: &str, line: &str) -> 
 
 /// Whether `text` carries a citation that resolves and an explanation beyond the citations and `strip`. A text whose
 /// citations all fail names each failure.
-pub(crate) fn check_basis(entries_dir: &Path, sessions_dir: &Path, text: &str, strip: &[&str]) -> Result<(), String> {
+pub(crate) fn check_basis(
+  entries_dir: &Path,
+  sessions_dir: &Path,
+  text: &str,
+  strip: &[&str],
+) -> Result<(), String> {
   let refs = basis_refs(text);
   if refs.is_empty() {
     return Err(
@@ -176,7 +185,11 @@ pub(crate) fn check_basis(entries_dir: &Path, sessions_dir: &Path, text: &str, s
       Err(reason) => failures.push(reason),
     }
   }
-  if resolved { Ok(()) } else { Err(format!("no basis reference resolves ({})", failures.join("; "))) }
+  if resolved {
+    Ok(())
+  } else {
+    Err(format!("no basis reference resolves ({})", failures.join("; ")))
+  }
 }
 
 /// The write gate of a Waiting on you set. Each item the stored status does not already hold by id needs a `context`
@@ -215,10 +228,13 @@ pub(crate) async fn refuse_missing_basis(
   if failures.is_empty() {
     return Ok(());
   }
-  let details = failures.iter().map(|failure| format!("- {failure}")).collect::<Vec<_>>().join("\n");
+  let details =
+    failures.iter().map(|failure| format!("- {failure}")).collect::<Vec<_>>().join("\n");
   Err(WebReplyError::refused(
     StatusCode::UNPROCESSABLE_ENTITY,
-    format!("Waiting on you items need a basis reference in context; nothing was stored:\n{details}"),
+    format!(
+      "Waiting on you items need a basis reference in context; nothing was stored:\n{details}"
+    ),
   ))
 }
 
@@ -228,7 +244,9 @@ fn items_needing_basis(stored: &[WaitingItem], items: &[WaitingItem]) -> Vec<Wai
   let mut available: Vec<Option<&WaitingItem>> = stored.iter().map(Some).collect();
   let mut previous: Vec<Option<&WaitingItem>> = vec![None; items.len()];
   for (index, item) in items.iter().enumerate() {
-    if let Some(position) = available.iter().position(|old| old.is_some_and(|old| old.text == item.text)) {
+    if let Some(position) =
+      available.iter().position(|old| old.is_some_and(|old| old.text == item.text))
+    {
       previous[index] = available[position].take();
     }
   }
@@ -237,8 +255,9 @@ fn items_needing_basis(stored: &[WaitingItem], items: &[WaitingItem]) -> Vec<Wai
       continue;
     }
     let link = item.link.as_deref().unwrap_or_default();
-    if let Some(position) =
-      available.iter().position(|old| old.is_some_and(|old| old.link.as_deref().unwrap_or_default() == link))
+    if let Some(position) = available
+      .iter()
+      .position(|old| old.is_some_and(|old| old.link.as_deref().unwrap_or_default() == link))
     {
       previous[index] = available[position].take();
     }
@@ -259,7 +278,10 @@ fn stale_rule_files(entries_dir: &Path, context: &str, since: UtcDateTime) -> Ve
   let mut stale = Vec::new();
   for reference in basis_refs(context) {
     let RefKind::Memory { topic, file, .. } = &reference.kind else { continue };
-    if topic.is_empty() || matches!(topic.as_str(), "." | "..") || !seen.insert((topic.clone(), file.clone())) {
+    if topic.is_empty()
+      || matches!(topic.as_str(), "." | "..")
+      || !seen.insert((topic.clone(), file.clone()))
+    {
       continue;
     }
     let path: PathBuf = entries_dir.join(topic).join(file);
@@ -305,7 +327,10 @@ pub(crate) fn mark_recheck(config: &CharlieBotConfig, payload: &mut Value, items
   for item in items {
     let (Some(context), Some(since)) = (item.context.as_deref(), item.since) else { continue };
     let item_id = waiting_id::item_id(item);
-    for row in rows.iter_mut().filter(|row| row.get("item_id").and_then(Value::as_str) == Some(item_id.as_str())) {
+    for row in rows
+      .iter_mut()
+      .filter(|row| row.get("item_id").and_then(Value::as_str) == Some(item_id.as_str()))
+    {
       mark_recheck_item(config, row, Some(context), since);
     }
   }
@@ -316,7 +341,10 @@ mod tests {
   use super::*;
 
   fn shown_refs(text: &str) -> Vec<String> {
-    basis_refs(text).into_iter().map(|reference| text[reference.start..reference.end].to_string()).collect()
+    basis_refs(text)
+      .into_iter()
+      .map(|reference| text[reference.start..reference.end].to_string())
+      .collect()
   }
 
   fn entries_with(file: &str, body: &str) -> (tempfile::TempDir, PathBuf) {
@@ -370,7 +398,8 @@ mod tests {
     let (_temp, entries) = entries_with("rules.md", "first\nsecond\n");
     assert!(check_memory_ref(&entries, "policy", "rules.md", "2").is_ok());
     assert!(check_memory_ref(&entries, "policy", "rules.md", "0").is_err());
-    let beyond = check_memory_ref(&entries, "policy", "rules.md", "3").expect_err("line 3 is past the end");
+    let beyond =
+      check_memory_ref(&entries, "policy", "rules.md", "3").expect_err("line 3 is past the end");
     assert!(beyond.contains("the file has 2 lines"), "{beyond}");
   }
 
@@ -378,7 +407,8 @@ mod tests {
   fn an_oversized_line_number_is_reported_not_read_as_zero() {
     let (_temp, entries) = entries_with("rules.md", "first\n");
     let oversized = "99999999999999999999999999999999";
-    let error = check_memory_ref(&entries, "policy", "rules.md", oversized).expect_err("the line overflows");
+    let error =
+      check_memory_ref(&entries, "policy", "rules.md", oversized).expect_err("the line overflows");
     assert!(error.contains(oversized), "{error}");
     assert!(!error.contains(":0"), "{error}");
   }
@@ -395,10 +425,14 @@ mod tests {
     let (_temp, entries) = entries_with("rules.md", "first\n");
     let context = "waits on memory/entries/policy/rules.md:1";
     let file = entries.join("policy").join("rules.md");
-    let modified = OffsetDateTime::from(fs::metadata(&file).and_then(|meta| meta.modified()).expect("an mtime"));
+    let modified =
+      OffsetDateTime::from(fs::metadata(&file).and_then(|meta| meta.modified()).expect("an mtime"));
     let before = UtcDateTime::from(modified - time::Duration::hours(1));
     let after = UtcDateTime::from(modified + time::Duration::hours(1));
-    assert_eq!(stale_rule_files(&entries, context, before), vec!["memory/entries/policy/rules.md".to_string()]);
+    assert_eq!(
+      stale_rule_files(&entries, context, before),
+      vec!["memory/entries/policy/rules.md".to_string()]
+    );
     assert!(stale_rule_files(&entries, context, after).is_empty());
   }
 }

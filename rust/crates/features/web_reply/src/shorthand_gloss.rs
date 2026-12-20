@@ -15,7 +15,10 @@ use crate::status_patch::StatusPatch;
 use crate::status_record::WebStatus;
 
 /// The `shorthand-glossed` findings of a reply text, empty when it passes.
-pub(crate) fn reply_findings(features: &FeatureContext, text: &str) -> Result<Vec<String>, WebReplyError> {
+pub(crate) fn reply_findings(
+  features: &FeatureContext,
+  text: &str,
+) -> Result<Vec<String>, WebReplyError> {
   features.unglossed_findings(&[text]).map_err(WebReplyError::Failed)
 }
 

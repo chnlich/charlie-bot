@@ -3,7 +3,9 @@
 
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_web_reply::audit::{STATUS_REREAD_ENTRY, WEB_STATUS_ENTRY, check_status_reread, check_web_status};
+use charliebot_web_reply::audit::{
+  STATUS_REREAD_ENTRY, WEB_STATUS_ENTRY, check_status_reread, check_web_status,
+};
 use serde_json::{Value, json};
 
 /// The moment each check runs: the end of the turn.
@@ -62,7 +64,11 @@ fn input(status: Value, status_checked_at: Option<&str>, turn: Vec<Value>) -> Tu
 #[test]
 fn a_fresh_status_passes_both_checks_without_a_status_command() {
   // The turn received an input, both lists hold items, and it ran no status command: every reminder case of old.
-  for turn in [vec![user()], vec![], vec![user(), block_record(WEB_STATUS_ENTRY), block_record(STATUS_REREAD_ENTRY)]] {
+  for turn in [
+    vec![user()],
+    vec![],
+    vec![user(), block_record(WEB_STATUS_ENTRY), block_record(STATUS_REREAD_ENTRY)],
+  ] {
     for checked_at in [FRESH, UNDER_ONE_DAY] {
       let input = input(stored(), Some(checked_at), turn.clone());
       assert_eq!(check_web_status(&input, now()), CheckResult::Pass, "{checked_at}");
@@ -70,7 +76,11 @@ fn a_fresh_status_passes_both_checks_without_a_status_command() {
     }
   }
   // A failed continuation of a fresh status shows no status notice either.
-  let failed = TurnInput { exit_code: 1, continuation_failed: true, ..input(stored(), Some(FRESH), vec![user()]) };
+  let failed = TurnInput {
+    exit_code: 1,
+    continuation_failed: true,
+    ..input(stored(), Some(FRESH), vec![user()])
+  };
   assert_eq!(check_web_status(&failed, now()), CheckResult::Pass);
   assert_eq!(check_status_reread(&failed, now()), CheckResult::Pass);
 }
@@ -79,9 +89,16 @@ fn a_fresh_status_passes_both_checks_without_a_status_command() {
 fn a_status_one_day_old_blocks_both_checks_as_before() {
   for checked_at in [ONE_DAY, "2026-02-01T00:00:00Z"] {
     let bare = input(stored(), Some(checked_at), vec![user()]);
-    let CheckResult::Block(reason) = check_web_status(&bare, now()) else { panic!("web-status blocks: {checked_at}") };
-    assert!(reason.contains("24 hours ago or longer") && reason.contains("web status confirm"), "{reason}");
-    let CheckResult::Block(reason) = check_status_reread(&bare, now()) else { panic!("status-reread blocks") };
+    let CheckResult::Block(reason) = check_web_status(&bare, now()) else {
+      panic!("web-status blocks: {checked_at}")
+    };
+    assert!(
+      reason.contains("24 hours ago or longer") && reason.contains("web status confirm"),
+      "{reason}"
+    );
+    let CheckResult::Block(reason) = check_status_reread(&bare, now()) else {
+      panic!("status-reread blocks")
+    };
     assert!(reason.contains("Waiting on you holds 1 item and Remaining holds 1 item"), "{reason}");
 
     // The second miss: web-status passes quietly, and status-reread notices the lists left.
@@ -118,7 +135,8 @@ fn a_status_never_set_owes_the_command_on_every_turn() {
   let confirmed_only = input(Value::Null, Some(FRESH), vec![user()]);
   assert!(matches!(check_web_status(&confirmed_only, now()), CheckResult::Block(_)));
   // The first set of a session passes the turn that ran it.
-  let first_set = input(stored(), None, vec![user(), set(&["goal", "now", "waiting", "remaining"])]);
+  let first_set =
+    input(stored(), None, vec![user(), set(&["goal", "now", "waiting", "remaining"])]);
   assert_eq!(check_web_status(&first_set, now()), CheckResult::Pass);
   assert_eq!(check_status_reread(&first_set, now()), CheckResult::Pass);
 }

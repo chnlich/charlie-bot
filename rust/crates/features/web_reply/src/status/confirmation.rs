@@ -24,7 +24,10 @@ pub(super) const SUBTREE_NOTICE_TYPE: &str = charliebot_core::event_types::WEB_S
 /// Store the confirmation time on the session's stored status and return the status it wrote, or `None` when the
 /// session stores no status: no item then holds a time to refresh. The read runs under the control lock, so the write
 /// keeps any status that a set stored before it.
-pub(super) async fn stamp(features: &FeatureContext, session_id: &str) -> Result<Option<WebStatus>, WebReplyError> {
+pub(super) async fn stamp(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Option<WebStatus>, WebReplyError> {
   let guard = features.store.control_lock().await;
   let meta = features
     .store

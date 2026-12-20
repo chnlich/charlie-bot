@@ -48,17 +48,26 @@ pub(super) async fn post_snapshot(
   let session_id = session_id.to_string();
   let text = text.to_string();
   let request_id = request_id.map(str::to_string);
-  tokio::task::spawn_blocking(move || post_snapshot_sync(&store, &session_id, version, &text, request_id.as_deref()))
-    .await
-    .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the web reply history read stopped: {error}")))?
+  tokio::task::spawn_blocking(move || {
+    post_snapshot_sync(&store, &session_id, version, &text, request_id.as_deref())
+  })
+  .await
+  .map_err(|error| {
+    WebReplyError::Failed(anyhow::anyhow!("the web reply history read stopped: {error}"))
+  })?
 }
 
-async fn history_version(features: &FeatureContext, session_id: &str) -> Result<ChatHistoryVersion, WebReplyError> {
+async fn history_version(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<ChatHistoryVersion, WebReplyError> {
   let store = Arc::clone(&features.store);
   let session_id = session_id.to_string();
   let version = tokio::task::spawn_blocking(move || store.chat_history_version_sync(&session_id))
     .await
-    .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the web reply history version read stopped: {error}")))?;
+    .map_err(|error| {
+      WebReplyError::Failed(anyhow::anyhow!("the web reply history version read stopped: {error}"))
+    })?;
   Ok(version?)
 }
 
@@ -70,7 +79,12 @@ fn post_snapshot_sync(
   request_id: Option<&str>,
 ) -> Result<PostSnapshot, WebReplyError> {
   if let Some(replay) = replay_sync(store, session_id, text, request_id)? {
-    return Ok(PostSnapshot { version, running_run: None, received_user_texts: None, replay: Some(replay) });
+    return Ok(PostSnapshot {
+      version,
+      running_run: None,
+      received_user_texts: None,
+      replay: Some(replay),
+    });
   }
   let receipts = reply_order::running_receipt_history(store, session_id)?;
   let received_user_texts = received_user_texts(store, session_id, &receipts)?;
@@ -106,7 +120,9 @@ pub(super) async fn replay(
   let request_id = request_id.to_string();
   tokio::task::spawn_blocking(move || replay_sync(&store, &session_id, &text, Some(&request_id)))
     .await
-    .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the web reply replay read stopped: {error}")))?
+    .map_err(|error| {
+      WebReplyError::Failed(anyhow::anyhow!("the web reply replay read stopped: {error}"))
+    })?
 }
 
 fn replay_sync(
@@ -118,7 +134,14 @@ fn replay_sync(
   let Some(request_id) = request_id else { return Ok(None) };
   let event_id = control_events::stable_request_event_id(session_id, request_id);
   let Some(existing) = store.find_event_by_id(session_id, &event_id)? else { return Ok(None) };
-  Ok(control_events::replay_request_event(std::iter::once(&existing), &event_id, request_id, WEB_REPLY, text, None)?)
+  Ok(control_events::replay_request_event(
+    std::iter::once(&existing),
+    &event_id,
+    request_id,
+    WEB_REPLY,
+    text,
+    None,
+  )?)
 }
 
 /// The locked read of this request's stored reply in the history since `version`. It reads only
@@ -133,8 +156,14 @@ pub(super) fn replay_after_snapshot(
   let event_id = control_events::stable_request_event_id(session_id, request_id);
   match store.chat_event_by_id_since_sync(session_id, &event_id, version)? {
     SuffixEvent::Found(existing) => {
-      let replay =
-        control_events::replay_request_event(std::iter::once(&existing), &event_id, request_id, WEB_REPLY, text, None)?;
+      let replay = control_events::replay_request_event(
+        std::iter::once(&existing),
+        &event_id,
+        request_id,
+        WEB_REPLY,
+        text,
+        None,
+      )?;
       Ok(SuffixReplay::Replayed(replay.expect("the event was found by its id")))
     }
     SuffixEvent::Absent => Ok(SuffixReplay::Absent),
@@ -194,7 +223,9 @@ fn received_user_texts(
       continue;
     }
     let user_event = user_events.get(&user_event_id).ok_or_else(|| {
-      WebReplyError::Failed(anyhow::anyhow!("the turn's input names the missing user message {user_event_id}"))
+      WebReplyError::Failed(anyhow::anyhow!(
+        "the turn's input names the missing user message {user_event_id}"
+      ))
     })?;
     if let Some(text) = user_event.get("content").and_then(CompactValue::as_str) {
       texts.push(text.to_string());
@@ -214,10 +245,17 @@ pub(super) async fn run_reply_index(
   let run_id = run_id.to_string();
   tokio::task::spawn_blocking(move || -> Result<usize, StoreError> {
     let replies = store.chat_facts_of_types_sync(&session_id, &[WEB_REPLY])?;
-    Ok(replies.iter().filter(|event| event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id.as_str())).count())
+    Ok(
+      replies
+        .iter()
+        .filter(|event| event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id.as_str()))
+        .count(),
+    )
   })
   .await
-  .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the reply-index history read stopped: {error}")))?
+  .map_err(|error| {
+    WebReplyError::Failed(anyhow::anyhow!("the reply-index history read stopped: {error}"))
+  })?
   .map_err(WebReplyError::from)
 }
 
@@ -290,7 +328,10 @@ mod tests {
     for event in relevant_events() {
       version = store.chat_history_version_sync(&sid).unwrap();
       home.append(&sid, event.clone()).await;
-      assert!(unchanged_since(store, &sid, &version, Some(request_id)).unwrap().is_none(), "{event} refuses");
+      assert!(
+        unchanged_since(store, &sid, &version, Some(request_id)).unwrap().is_none(),
+        "{event} refuses"
+      );
     }
   }
 
@@ -327,7 +368,11 @@ mod tests {
     let version = store.chat_history_version_sync(&sid).unwrap();
     home.append(&sid, json!({"type": "user", "content": "wait"})).await;
     let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-    store.archive_events_before(&sid, cutoff).await.unwrap().expect("the appended event is archived");
+    store
+      .archive_events_before(&sid, cutoff)
+      .await
+      .unwrap()
+      .expect("the appended event is archived");
     // An archive change makes the suffix unreadable, so the locked read asks for a whole-history
     // read off the lock.
     assert!(matches!(
@@ -345,7 +390,11 @@ mod tests {
       charliebot_core::event_types::REQUEST_ID: request_id,
     });
     home.append(&sid, reply).await;
-    store.archive_events_before(&sid, cutoff).await.unwrap().expect("the duplicate reply is archived");
+    store
+      .archive_events_before(&sid, cutoff)
+      .await
+      .unwrap()
+      .expect("the duplicate reply is archived");
     assert!(matches!(
       replay_after_snapshot(store, &sid, "answer", request_id, &version).unwrap(),
       SuffixReplay::Unreadable
@@ -431,7 +480,16 @@ mod tests {
   ) -> Result<LockedOutcome, WebReplyError> {
     let mut timing = PostTiming::start(sid);
     let event = reply_locked::reply_event(sid, "answer", 6, None, &[], Some(request_id), None);
-    reply_locked::check_and_append(&home.features, sid, "answer", Some(request_id), event, snapshot, &mut timing).await
+    reply_locked::check_and_append(
+      &home.features,
+      sid,
+      "answer",
+      Some(request_id),
+      event,
+      snapshot,
+      &mut timing,
+    )
+    .await
   }
 
   #[tokio::test]
@@ -444,7 +502,9 @@ mod tests {
     // The reply was checked against older history, and a relevant event landed since: it is
     // refused, as on main.
     let result = check_locked(&home, &sid, &snapshot, "request-one").await;
-    assert!(matches!(result, Err(WebReplyError::Refused { status, .. }) if status == StatusCode::CONFLICT));
+    assert!(
+      matches!(result, Err(WebReplyError::Refused { status, .. }) if status == StatusCode::CONFLICT)
+    );
   }
 
   #[tokio::test]
@@ -469,7 +529,11 @@ mod tests {
     let snapshot = snapshot_at(store.chat_history_version_sync(&sid).unwrap());
     home.append(&sid, relevant_events()[0].clone()).await;
     let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-    store.archive_events_before(&sid, cutoff).await.unwrap().expect("the appended event is archived");
+    store
+      .archive_events_before(&sid, cutoff)
+      .await
+      .unwrap()
+      .expect("the appended event is archived");
 
     let result = check_locked(&home, &sid, &snapshot, "request-one").await.unwrap();
     assert!(matches!(result, LockedOutcome::Unreadable));
@@ -485,11 +549,21 @@ mod tests {
     // unreadable.
     home.append(&sid, relevant_events()[0].clone()).await;
     let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-    store.archive_events_before(&sid, cutoff).await.unwrap().expect("the appended event is archived");
+    store
+      .archive_events_before(&sid, cutoff)
+      .await
+      .unwrap()
+      .expect("the appended event is archived");
 
-    assert!(matches!(check_locked(&home, &sid, &snapshot, "request-one").await.unwrap(), LockedOutcome::Unreadable));
-    let refused = reply_locked::unreadable_replay(&home.features, &sid, "answer", Some("request-one")).await;
-    assert!(matches!(refused, Err(WebReplyError::Refused { status, .. }) if status == StatusCode::CONFLICT));
+    assert!(matches!(
+      check_locked(&home, &sid, &snapshot, "request-one").await.unwrap(),
+      LockedOutcome::Unreadable
+    ));
+    let refused =
+      reply_locked::unreadable_replay(&home.features, &sid, "answer", Some("request-one")).await;
+    assert!(
+      matches!(refused, Err(WebReplyError::Refused { status, .. }) if status == StatusCode::CONFLICT)
+    );
   }
 
   #[tokio::test]
@@ -509,8 +583,14 @@ mod tests {
     let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     store.archive_events_before(&sid, cutoff).await.unwrap().expect("the stored reply is archived");
 
-    assert!(matches!(check_locked(&home, &sid, &snapshot, "request-one").await.unwrap(), LockedOutcome::Unreadable));
-    let replay = reply_locked::unreadable_replay(&home.features, &sid, "answer", Some("request-one")).await.unwrap();
+    assert!(matches!(
+      check_locked(&home, &sid, &snapshot, "request-one").await.unwrap(),
+      LockedOutcome::Unreadable
+    ));
+    let replay =
+      reply_locked::unreadable_replay(&home.features, &sid, "answer", Some("request-one"))
+        .await
+        .unwrap();
     assert_eq!(replay["content"], "answer");
   }
 

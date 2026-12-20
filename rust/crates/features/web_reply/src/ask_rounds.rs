@@ -78,8 +78,13 @@ impl AskRead {
 }
 
 /// The cold reads of the session's events, which are in log order.
-pub(crate) async fn log(features: &FeatureContext, session_id: &str) -> Result<AskLog, WebReplyError> {
-  let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK, USER, WEB_STATUS]).await?;
+pub(crate) async fn log(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<AskLog, WebReplyError> {
+  let events =
+    reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK, USER, WEB_STATUS])
+      .await?;
   Ok(log_of(&events))
 }
 
@@ -102,11 +107,15 @@ fn log_of(events: &[CompactValue]) -> AskLog {
         }
       }
       Some(cold_read::ASK) => {
-        let Some(digest) = event.get(crate::reply_shared::ITEM_SHA256).and_then(CompactValue::as_str) else {
+        let Some(digest) =
+          event.get(crate::reply_shared::ITEM_SHA256).and_then(CompactValue::as_str)
+        else {
           continue;
         };
-        let listed_codes =
-          event.get("findings").and_then(CompactValue::as_array).is_some_and(|findings| !findings.is_empty());
+        let listed_codes = event
+          .get("findings")
+          .and_then(CompactValue::as_array)
+          .is_some_and(|findings| !findings.is_empty());
         let named_kind = event
           .get(waiting_kind::ANSWER_FIELD)
           .and_then(CompactValue::as_str)
@@ -118,7 +127,9 @@ fn log_of(events: &[CompactValue]) -> AskLog {
         }
         window.push(AskRead {
           digest: digest.to_string(),
-          subject: Subject::Item(event.get("link").and_then(CompactValue::as_str).map(str::to_string)),
+          subject: Subject::Item(
+            event.get("link").and_then(CompactValue::as_str).map(str::to_string),
+          ),
           held,
           replay: None,
         });
@@ -133,7 +144,10 @@ fn log_of(events: &[CompactValue]) -> AskLog {
 /// with no digest is not a read of the Now text.
 fn now_read_of(event: &CompactValue) -> Option<AskRead> {
   let digest = event.get(NOW_SHA256).and_then(CompactValue::as_str)?;
-  let listed = event.get("findings").and_then(CompactValue::as_array).is_some_and(|findings| !findings.is_empty());
+  let listed = event
+    .get("findings")
+    .and_then(CompactValue::as_array)
+    .is_some_and(|findings| !findings.is_empty());
   let answer = event.get("answer").and_then(CompactValue::as_str);
   let backend = event.get("backend").and_then(CompactValue::as_str);
   Some(AskRead {
@@ -286,7 +300,8 @@ mod tests {
 
   #[test]
   fn a_listed_code_holds_the_item_and_it_is_read_again_unchanged() {
-    let log = log_of(&[read("a", "file:///a.html", &["F12 stands without a gloss or a readable name"])]);
+    let log =
+      log_of(&[read("a", "file:///a.html", &["F12 stands without a gloss or a readable name"])]);
 
     assert!(needs_read(&log, "a", Some("file:///a.html")));
   }
@@ -304,7 +319,8 @@ mod tests {
   #[test]
   fn a_third_submission_stores_the_item_after_two_code_listing_reads() {
     let finding = "F12 stands without a gloss or a readable name";
-    let log = log_of(&[read("a", "file:///a.html", &[finding]), read("a", "file:///a.html", &[finding])]);
+    let log =
+      log_of(&[read("a", "file:///a.html", &[finding]), read("a", "file:///a.html", &[finding])]);
 
     assert!(!needs_read(&log, "a", Some("file:///a.html")));
   }
@@ -312,7 +328,8 @@ mod tests {
   #[test]
   fn an_edited_text_of_the_same_page_keeps_its_count() {
     let finding = "F12 stands without a gloss or a readable name";
-    let log = log_of(&[read("a", "file:///a.html", &[finding]), read("a", "file:///a.html", &[finding])]);
+    let log =
+      log_of(&[read("a", "file:///a.html", &[finding]), read("a", "file:///a.html", &[finding])]);
 
     assert!(!needs_read(&log, "b", Some("file:///a.html")));
   }
@@ -341,10 +358,12 @@ mod tests {
         .expect("the held read records");
     }
 
-    let unread = unread_waiting(&home.features, &sid, &body).await.expect("the third submission's query");
+    let unread =
+      unread_waiting(&home.features, &sid, &body).await.expect("the third submission's query");
     assert_eq!(unread["unread"], json!([]));
     set_status(&home.features, &sid, &body).await.expect("the third submission stores the item");
-    let checks: Vec<Value> = home.events(&sid).into_iter().filter(|event| event["name"] == cold_read::ASK).collect();
+    let checks: Vec<Value> =
+      home.events(&sid).into_iter().filter(|event| event["name"] == cold_read::ASK).collect();
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[1]["findings"], json!(["F12 stands without a gloss or a readable name"]));
   }
@@ -352,10 +371,17 @@ mod tests {
   #[test]
   fn an_unjudged_read_is_read_again_and_a_second_one_stops_the_rounds() {
     let once = log_of(&[unjudged_read("a", "file:///a.html")]);
-    let twice = log_of(&[unjudged_read("a", "file:///a.html"), unjudged_read("a", "file:///a.html")]);
+    let twice =
+      log_of(&[unjudged_read("a", "file:///a.html"), unjudged_read("a", "file:///a.html")]);
 
-    assert!(needs_read(&once, "a", Some("file:///a.html")), "the first unjudged read asks for a re-read");
-    assert!(!needs_read(&twice, "a", Some("file:///a.html")), "the second leaves the judgement to the status set");
+    assert!(
+      needs_read(&once, "a", Some("file:///a.html")),
+      "the first unjudged read asks for a re-read"
+    );
+    assert!(
+      !needs_read(&twice, "a", Some("file:///a.html")),
+      "the second leaves the judgement to the status set"
+    );
   }
 
   #[test]
@@ -376,16 +402,26 @@ mod tests {
   #[test]
   fn a_tool_result_between_two_held_reads_keeps_the_count_at_the_limit() {
     let finding = "F12 stands without a gloss or a readable name";
-    let log =
-      log_of(&[read("a", "file:///a.html", &[finding]), tool_result(), read("a", "file:///a.html", &[finding])]);
+    let log = log_of(&[
+      read("a", "file:///a.html", &[finding]),
+      tool_result(),
+      read("a", "file:///a.html", &[finding]),
+    ]);
 
-    assert!(!needs_read(&log, "a", Some("file:///a.html")), "two held reads reach the limit across a tool result");
+    assert!(
+      !needs_read(&log, "a", Some("file:///a.html")),
+      "two held reads reach the limit across a tool result"
+    );
   }
 
   #[test]
   fn a_real_user_message_between_two_held_reads_clears_the_count() {
     let finding = "F12 stands without a gloss or a readable name";
-    let log = log_of(&[read("a", "file:///a.html", &[finding]), user(), read("a", "file:///a.html", &[finding])]);
+    let log = log_of(&[
+      read("a", "file:///a.html", &[finding]),
+      user(),
+      read("a", "file:///a.html", &[finding]),
+    ]);
 
     assert!(needs_read(&log, "a", Some("file:///a.html")), "the user's message starts a new count");
   }
@@ -409,7 +445,11 @@ mod tests {
 
   /// The fake model's Now probe: one light backend that answers `answer`.
   fn answering(answer: &str) -> LightProbe {
-    LightProbe { attempts: Vec::new(), backend_id: Some("probe-option".to_string()), answer: Some(answer.to_string()) }
+    LightProbe {
+      attempts: Vec::new(),
+      backend_id: Some("probe-option".to_string()),
+      answer: Some(answer.to_string()),
+    }
   }
 
   /// One Now read against the window `events`, which is recorded whatever its verdict. A text the window read is
@@ -475,7 +515,11 @@ mod tests {
 
   #[test]
   fn a_submitted_now_text_the_window_read_replays_its_recorded_answer_and_another_text_does_not() {
-    let log = log_of(&[now_read("a", &["协议 25 stands without a gloss or a readable name"], "(2) \"协议 25\"")]);
+    let log = log_of(&[now_read(
+      "a",
+      &["协议 25 stands without a gloss or a readable name"],
+      "(2) \"协议 25\"",
+    )]);
 
     assert_eq!(
       now_round(&log, "a").replay,
@@ -504,7 +548,10 @@ mod tests {
     ]);
 
     assert_eq!(now_round(&log, "n").held_reads, 0);
-    assert!(!needs_read(&log, "a", Some("file:///a.html")), "the two item holds keep their count across a stored Now");
+    assert!(
+      !needs_read(&log, "a", Some("file:///a.html")),
+      "the two item holds keep their count across a stored Now"
+    );
   }
 
   #[test]
@@ -535,12 +582,17 @@ mod tests {
     let mut probes = 0;
     for count in 0..4 {
       let text = format!("Plan the release, read {count}.");
-      let (holds, listed) = submit(&mut events, &text, &answer_to(1, "\"Pick A or B on the plan page.\""), &mut probes);
+      let (holds, listed) =
+        submit(&mut events, &text, &answer_to(1, "\"Pick A or B on the plan page.\""), &mut probes);
       assert_eq!(quotes(&holds), ["\"Pick A or B on the plan page.\""], "submission {count}");
       assert!(listed.is_empty(), "submission {count}");
     }
-    let (holds, _) =
-      submit(&mut events, "Plan the release, rule wording.", &answer_to(4, "\"Reply to withdraw.\""), &mut probes);
+    let (holds, _) = submit(
+      &mut events,
+      "Plan the release, rule wording.",
+      &answer_to(4, "\"Reply to withdraw.\""),
+      &mut probes,
+    );
     assert_eq!(quotes(&holds), ["\"Reply to withdraw.\""]);
   }
 
@@ -549,8 +601,12 @@ mod tests {
     let mut events = Vec::new();
     let mut probes = 0;
     let text = "Plan the release. A child reports back here.";
-    let (holds, listed) =
-      record_read(&mut events, text, &answer_to(3, "\"The worker reports back here.\""), &mut probes);
+    let (holds, listed) = record_read(
+      &mut events,
+      text,
+      &answer_to(3, "\"The worker reports back here.\""),
+      &mut probes,
+    );
 
     assert!(holds.is_empty() && listed.is_empty());
     assert_eq!(now_round(&log_of(&events), &digest_of(text)).held_reads, 0);
@@ -560,9 +616,11 @@ mod tests {
   fn a_tool_result_between_two_held_now_reads_keeps_the_count_at_the_limit() {
     let mut events = Vec::new();
     let mut probes = 0;
-    let (first, _) = record_read(&mut events, "Plan A. 协议 25.", &answer_to(2, "\"协议 25\""), &mut probes);
+    let (first, _) =
+      record_read(&mut events, "Plan A. 协议 25.", &answer_to(2, "\"协议 25\""), &mut probes);
     events.push(tool_result());
-    let (second, _) = record_read(&mut events, "Plan B. DCL.", &answer_to(2, "\"DCL\""), &mut probes);
+    let (second, _) =
+      record_read(&mut events, "Plan B. DCL.", &answer_to(2, "\"DCL\""), &mut probes);
     let (holds, listed) = submit(&mut events, "Plan C. C1.", &answer_to(2, "\"C1\""), &mut probes);
 
     assert_eq!(quotes(&first), ["\"协议 25\""]);
@@ -601,8 +659,12 @@ mod tests {
       "(2) \"闸门 9965af1e\"\n(2) \"RSS 记录链 r55\"\n(1) none\n(3) none\n(4) none",
       &mut probes,
     );
-    assert_eq!((quotes(&holds), listed.len(), probes), (vec!["\"闸门 9965af1e\"", "\"RSS 记录链 r55\""], 0, 1));
-    let (holds, listed) = submit(&mut events, second, "(2) \"r55\"\n(1) none\n(3) none\n(4) none", &mut probes);
+    assert_eq!(
+      (quotes(&holds), listed.len(), probes),
+      (vec!["\"闸门 9965af1e\"", "\"RSS 记录链 r55\""], 0, 1)
+    );
+    let (holds, listed) =
+      submit(&mut events, second, "(2) \"r55\"\n(1) none\n(3) none\n(4) none", &mut probes);
     assert_eq!((quotes(&holds), listed.len(), probes), (vec!["\"r55\""], 0, 2));
     let (holds, listed) = submit(
       &mut events,
@@ -613,6 +675,10 @@ mod tests {
 
     assert!(holds.is_empty(), "the third submission holds nothing");
     assert_eq!(quotes(&listed), ["\"host3 空间闸门（触发器 ID 9965af1e）\""]);
-    assert_eq!(now_round(&log_of(&events), &digest_of(first)).held_reads, 0, "the stored Now restarts the count");
+    assert_eq!(
+      now_round(&log_of(&events), &digest_of(first)).held_reads,
+      0,
+      "the stored Now restarts the count"
+    );
   }
 }

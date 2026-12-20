@@ -20,7 +20,13 @@ pub struct PostTiming {
 impl PostTiming {
   pub fn start(session_id: &str) -> Self {
     let now = Instant::now();
-    Self { session_id: session_id.to_string(), started: now, last: now, laps: Vec::new(), outcome: None }
+    Self {
+      session_id: session_id.to_string(),
+      started: now,
+      last: now,
+      laps: Vec::new(),
+      outcome: None,
+    }
   }
 
   /// Records the time since the previous lap under `name`.
@@ -47,7 +53,8 @@ impl PostTiming {
 
 impl Drop for PostTiming {
   fn drop(&mut self) {
-    let laps = self.laps.iter().map(|(name, ms)| format!("{name}={ms:.1}")).collect::<Vec<_>>().join(" ");
+    let laps =
+      self.laps.iter().map(|(name, ms)| format!("{name}={ms:.1}")).collect::<Vec<_>>().join(" ");
     let last_lap = self.laps.last().map_or("none", |(name, _)| name);
     let total_ms = self.started.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(

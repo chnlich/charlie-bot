@@ -86,10 +86,12 @@ const KIND_SEPARATORS: [char; 5] = ['—', '–', '-', ':', '：'];
 /// or a code tick; the free text after it gives the reason and does not change the kind. `None` for any other text.
 pub(crate) fn judged_kind_of_text(text: &str) -> Option<&'static str> {
   let text = text.trim().trim_start_matches('`');
-  let word_end = text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len());
+  let word_end =
+    text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len());
   let (word, after) = text.split_at(word_end);
   let after = after.trim_start_matches('`');
-  let ends_word = after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || KIND_SEPARATORS.contains(&c));
+  let ends_word = after.is_empty()
+    || after.starts_with(|c: char| c.is_whitespace() || KIND_SEPARATORS.contains(&c));
   if !ends_word {
     return None;
   }
@@ -147,8 +149,10 @@ pub(crate) fn judged_mismatch(
   needs_read: bool,
 ) -> Option<String> {
   let judgement = judgement?;
-  let declared =
-    item.kind.as_deref().expect("a status set refuses an item without a kind before it checks the cold read");
+  let declared = item
+    .kind
+    .as_deref()
+    .expect("a status set refuses an item without a kind before it checks the cold read");
   let judged = match judgement {
     Judgement::NoKind if needs_read => return None,
     Judgement::NoKind => {
@@ -185,19 +189,47 @@ mod tests {
     assert_eq!(judged_kind("KIND: other"), Some(OTHER));
     assert_eq!(judged_kind("KIND: other — reason"), Some(OTHER), "a reason after an em dash");
     assert_eq!(judged_kind("KIND: takeoff - reason"), Some(TAKEOFF), "a reason after a hyphen");
-    assert_eq!(judged_kind("KIND: takeoff\n**(9)** KIND: takeoff"), Some(TAKEOFF), "a repeated line of the same kind");
+    assert_eq!(
+      judged_kind("KIND: takeoff\n**(9)** KIND: takeoff"),
+      Some(TAKEOFF),
+      "a repeated line of the same kind"
+    );
     assert_eq!(
       judged_kind("KIND: takeoff\n**(9)** KIND: takeoff — reason"),
       Some(TAKEOFF),
       "a repeated kind with a reason"
     );
-    assert_eq!(judged_kind("The page is clear. No kind line here."), None, "an answer with no kind line");
-    assert_eq!(judged_kind("KIND: takeoff\nKIND: review"), None, "an answer whose kind lines name two kinds");
-    assert_eq!(judged_kind("KIND: other — reason\nKIND: takeoff"), None, "a reason does not join two kinds");
+    assert_eq!(
+      judged_kind("The page is clear. No kind line here."),
+      None,
+      "an answer with no kind line"
+    );
+    assert_eq!(
+      judged_kind("KIND: takeoff\nKIND: review"),
+      None,
+      "an answer whose kind lines name two kinds"
+    );
+    assert_eq!(
+      judged_kind("KIND: other — reason\nKIND: takeoff"),
+      None,
+      "a reason does not join two kinds"
+    );
     assert_eq!(judged_kind("KIND: wording_choice"), None, "a token outside the judged kinds");
-    assert_eq!(judged_kind("KIND: banana — reason"), None, "a word outside the judged kinds, with a reason");
-    assert_eq!(judged_kind("KIND: others"), None, "a word that only starts with a kind is not that kind");
-    assert_eq!(judged_kind("KIND: takeoffs — reason"), None, "a longer word that starts with a kind");
+    assert_eq!(
+      judged_kind("KIND: banana — reason"),
+      None,
+      "a word outside the judged kinds, with a reason"
+    );
+    assert_eq!(
+      judged_kind("KIND: others"),
+      None,
+      "a word that only starts with a kind is not that kind"
+    );
+    assert_eq!(
+      judged_kind("KIND: takeoffs — reason"),
+      None,
+      "a longer word that starts with a kind"
+    );
     assert_eq!(judged_kind("KIND: open_cause"), None, "open_cause is no longer a judged kind");
     assert_eq!(judged_kind("KIND: open_cause — reason"), None, "a removed kind with a reason");
   }
@@ -217,9 +249,13 @@ mod tests {
     // Each form a cold read gives its kind line: the plain line, the line under a number label as `9.` and `(9)` put
     // it, under a bold number label as `**(9)**` puts it, and under the number of another question with the label in
     // backticks, as a live read of an English takeoff item put it.
-    for line in
-      ["KIND: takeoff", "9. KIND: takeoff", "(9) KIND: takeoff", "**(9)** KIND: takeoff", "8. `KIND: takeoff`"]
-    {
+    for line in [
+      "KIND: takeoff",
+      "9. KIND: takeoff",
+      "(9) KIND: takeoff",
+      "**(9)** KIND: takeoff",
+      "8. `KIND: takeoff`",
+    ] {
       let answer = format!("8. NOT STATED: 回滚方案。\n{line}");
 
       assert_eq!(judged_kind(&answer), Some(TAKEOFF), "{line:?}");
@@ -250,7 +286,8 @@ mod tests {
     let reread = json!({
       "type": "cold_read_check", "name": cold_read::ASK, "item_sha256": "d2", "answer": "Clear.",
     });
-    let events: Vec<ChatEvent> = [legacy, judged, reread].iter().map(ChatEvent::from_value).collect();
+    let events: Vec<ChatEvent> =
+      [legacy, judged, reread].iter().map(ChatEvent::from_value).collect();
 
     let kinds = judged_kinds(&events, "item_sha256");
 
@@ -270,8 +307,13 @@ mod tests {
     };
 
     assert_eq!(judged_mismatch(0, &item, None, true), None, "never read");
-    assert_eq!(judged_mismatch(0, &item, Some(Judgement::NoKind), true), None, "the re-read is the refusal");
-    let refusal = judged_mismatch(0, &item, Some(Judgement::NoKind), false).expect("the item is refused");
+    assert_eq!(
+      judged_mismatch(0, &item, Some(Judgement::NoKind), true),
+      None,
+      "the re-read is the refusal"
+    );
+    let refusal =
+      judged_mismatch(0, &item, Some(Judgement::NoKind), false).expect("the item is refused");
     assert!(refusal.contains("waiting.0") && refusal.contains("named no kind"), "{refusal}");
   }
 }

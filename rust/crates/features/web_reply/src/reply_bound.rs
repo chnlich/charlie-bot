@@ -16,7 +16,8 @@ const LIMIT_REASON: &str = "The reply call passed the server's limit. It keeps r
 
 /// The unread check's answer when it passes the limit. The read it asks for has not started, so the CLI records the
 /// submission as a round with this reason, and the third submission then posts without a read.
-pub(crate) const UNREAD_LIMIT_REASON: &str = "did not answer in time: the reply's read inputs passed the server limit";
+pub(crate) const UNREAD_LIMIT_REASON: &str =
+  "did not answer in time: the reply's read inputs passed the server limit";
 
 /// Run `call` as a task and wait for its result at most `WEB_REPLY_SERVER_LIMIT`. Past the limit the caller gets a
 /// timeout error.
@@ -36,12 +37,18 @@ pub async fn run_bounded_unread<Call>(call: Call) -> Result<Value, WebReplyError
 where
   Call: Future<Output = Result<Value, WebReplyError>> + Send + 'static,
 {
-  bounded_within(WEB_REPLY_SERVER_LIMIT, call, || Ok(json!({ "unread": true, "no_verdict": UNREAD_LIMIT_REASON })))
-    .await
+  bounded_within(WEB_REPLY_SERVER_LIMIT, call, || {
+    Ok(json!({ "unread": true, "no_verdict": UNREAD_LIMIT_REASON }))
+  })
+  .await
 }
 
 /// Run `call` as a task and wait for its result at most `limit`; past it, answer with `on_limit`.
-async fn bounded_within<Call, OnLimit>(limit: Duration, call: Call, on_limit: OnLimit) -> Result<Value, WebReplyError>
+async fn bounded_within<Call, OnLimit>(
+  limit: Duration,
+  call: Call,
+  on_limit: OnLimit,
+) -> Result<Value, WebReplyError>
 where
   Call: Future<Output = Result<Value, WebReplyError>> + Send + 'static,
   OnLimit: FnOnce() -> Result<Value, WebReplyError>,
@@ -61,7 +68,9 @@ mod tests {
   use std::time::Duration;
 
   use axum::http::StatusCode;
-  use charliebot_cli_common::timeouts::{WEB_REPLY_CLIENT_LIMIT, WEB_REPLY_CLIENT_MARGIN, WEB_REPLY_SERVER_LIMIT};
+  use charliebot_cli_common::timeouts::{
+    WEB_REPLY_CLIENT_LIMIT, WEB_REPLY_CLIENT_MARGIN, WEB_REPLY_SERVER_LIMIT,
+  };
   use serde_json::json;
   use tokio::sync::oneshot;
 
@@ -77,7 +86,10 @@ mod tests {
   #[test]
   fn the_client_waits_the_server_limit_plus_a_margin() {
     assert!(WEB_REPLY_CLIENT_MARGIN > Duration::ZERO);
-    assert_eq!(WEB_REPLY_CLIENT_LIMIT.checked_sub(WEB_REPLY_SERVER_LIMIT), Some(WEB_REPLY_CLIENT_MARGIN));
+    assert_eq!(
+      WEB_REPLY_CLIENT_LIMIT.checked_sub(WEB_REPLY_SERVER_LIMIT),
+      Some(WEB_REPLY_CLIENT_MARGIN)
+    );
   }
 
   #[tokio::test]
@@ -145,7 +157,8 @@ mod tests {
     let (request_id, run_id) = (Some("abandoned-request"), Some("abandoned-run"));
 
     // The caller polls the post once, so the post is accepted, and then disconnects: its future is dropped.
-    let mut posting = Box::pin(post_web_reply_with_identity(&home.features, &sid, text, None, request_id, run_id));
+    let mut posting =
+      Box::pin(post_web_reply_with_identity(&home.features, &sid, text, None, request_id, run_id));
     poll_fn(|cx| {
       assert!(posting.as_mut().poll(cx).is_pending(), "the accepted post waits on its own task");
       Poll::Ready(())

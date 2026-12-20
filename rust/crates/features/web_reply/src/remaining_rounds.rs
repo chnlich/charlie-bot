@@ -42,7 +42,9 @@ pub(crate) fn refuse_long_items(items: &[String]) -> Result<(), WebReplyError> {
     .enumerate()
     .map(|(index, item)| (index + 1, item.chars().count()))
     .filter(|(_, length)| *length > MAX_ITEM_CHARS)
-    .map(|(number, length)| format!("- Remaining item {number} has {length} characters; the limit is {MAX_ITEM_CHARS}"))
+    .map(|(number, length)| {
+      format!("- Remaining item {number} has {length} characters; the limit is {MAX_ITEM_CHARS}")
+    })
     .collect();
   if refusals.is_empty() {
     return Ok(());
@@ -81,7 +83,8 @@ pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
 /// The text after the `OWNERSHIP:` label of a line, with the markup around the label skipped. Each label repeated after
 /// the first is skipped as well, so the line reads as one label.
 fn ownership_value(line: &str) -> Option<String> {
-  let body = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
+  let body =
+    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '>' | '-'));
   let mut value = trim_markup(body.strip_prefix(OWNERSHIP_LABEL)?);
   while let Some(rest) = value.strip_prefix(OWNERSHIP_LABEL) {
     value = trim_markup(rest);
@@ -100,15 +103,23 @@ fn is_none(value: &str) -> bool {
 }
 
 /// Reads with `read` until the ownership lines of its answer read (`ownership_findings`), within the reader-fault bound.
-pub(crate) fn read_answer(read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>) -> anyhow::Result<LightProbe> {
+pub(crate) fn read_answer(
+  read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>,
+) -> anyhow::Result<LightProbe> {
   read_until_answer(read, ownership_findings)
 }
 
 /// The Remaining probe of a status set: one light-backend read of `prompt`, each attempt bounded by
 /// `REMAINING_PROBE_TIMEOUT` and the read's total limit, read again through `read_answer` when its ownership lines do
 /// not read.
-pub(crate) fn read_remaining_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> anyhow::Result<LightProbe> {
-  read_answer(|budget| block_on(run_probe_within_limit(host, prompt, system_prompt, budget, REMAINING_PROBE_TIMEOUT)))
+pub(crate) fn read_remaining_probe(
+  host: &CliHost,
+  prompt: &str,
+  system_prompt: &str,
+) -> anyhow::Result<LightProbe> {
+  read_answer(|budget| {
+    block_on(run_probe_within_limit(host, prompt, system_prompt, budget, REMAINING_PROBE_TIMEOUT))
+  })
 }
 
 /// The refusal lines of a read that holds the list: each finding, then the instruction to follow the ownership rule in
@@ -117,8 +128,12 @@ pub(crate) fn hold_lines(findings: &[String]) -> Vec<String> {
   if findings.is_empty() {
     return Vec::new();
   }
-  let mut lines: Vec<String> = findings.iter().map(|finding| format!("FAIL Remaining: {finding}")).collect();
-  lines.push("Write each Remaining item from now on by the ownership rule in prompts/web_reply.md.".to_string());
+  let mut lines: Vec<String> =
+    findings.iter().map(|finding| format!("FAIL Remaining: {finding}")).collect();
+  lines.push(
+    "Write each Remaining item from now on by the ownership rule in prompts/web_reply.md."
+      .to_string(),
+  );
   lines
 }
 
@@ -160,7 +175,13 @@ fn reads_of(turn: &[Value], since: Option<UtcDateTime>, digest: &str) -> Vec<Vec
     .filter(|event| event[REMAINING_SHA256].as_str() == Some(digest))
     .filter(|event| written_after(event, since))
     .map(|event| {
-      event["findings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+      event["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
     })
     .collect()
 }
@@ -171,15 +192,18 @@ fn reads_of(turn: &[Value], since: Option<UtcDateTime>, digest: &str) -> Vec<Vec
 fn stored_this_turn(turn: &[Value], list: &[String]) -> bool {
   let list = json!(list);
   let start = session_turn::last_received_index(turn).unwrap_or(0);
-  turn[start..].iter().any(|event| event["type"] == WEB_STATUS && event[WEB_STATUS]["remaining"] == list)
+  turn[start..]
+    .iter()
+    .any(|event| event["type"] == WEB_STATUS && event[WEB_STATUS]["remaining"] == list)
 }
 
 /// Whether a record was written after `since`, the turn's last input. Every record counts when the turn has no input.
 fn written_after(event: &Value, since: Option<UtcDateTime>) -> bool {
   match since {
-    Some(since) => {
-      event["timestamp"].as_str().and_then(|text| UtcDateTime::parse(text).ok()).is_some_and(|written| written > since)
-    }
+    Some(since) => event["timestamp"]
+      .as_str()
+      .and_then(|text| UtcDateTime::parse(text).ok())
+      .is_some_and(|written| written > since),
     None => true,
   }
 }
@@ -212,8 +236,11 @@ mod tests {
     assert!(refuse_long_items(&[at_limit]).is_ok());
 
     let over = "字".repeat(MAX_ITEM_CHARS + 1);
-    let error = refuse_long_items(&["short".to_string(), over]).expect_err("the long item is refused");
-    let WebReplyError::Refused { detail, .. } = error else { panic!("a length refusal is a refusal") };
+    let error =
+      refuse_long_items(&["short".to_string(), over]).expect_err("the long item is refused");
+    let WebReplyError::Refused { detail, .. } = error else {
+      panic!("a length refusal is a refusal")
+    };
     assert!(detail.contains("Remaining item 2 has 401 characters; the limit is 400"), "{detail}");
     assert!(!detail.contains("item 1 "), "{detail}");
   }
@@ -237,17 +264,27 @@ mod tests {
   #[test]
   fn an_ownership_answer_without_a_line_or_with_a_conflict_is_refused() {
     assert!(ownership_findings("Yes.").is_err());
-    assert!(ownership_findings("Yes.\nOWNERSHIP: none\nOWNERSHIP: item 1: the parent takes it.").is_err());
+    assert!(
+      ownership_findings("Yes.\nOWNERSHIP: none\nOWNERSHIP: item 1: the parent takes it.").is_err()
+    );
     assert!(ownership_findings("Yes.\nOWNERSHIP:").is_err());
   }
 
   #[test]
   fn a_repeated_ownership_label_on_one_line_reads_as_one_label() {
-    assert_eq!(ownership_findings("Yes.\n**OWNERSHIP:** OWNERSHIP: none").unwrap(), Vec::<String>::new());
-    assert_eq!(ownership_findings("Yes.\n**OWNERSHIP:** OWNERSHIP: none。").unwrap(), Vec::<String>::new());
     assert_eq!(
-      ownership_findings("No.\n**OWNERSHIP:** OWNERSHIP: item 2: the next step belongs to the parent session.")
-        .unwrap(),
+      ownership_findings("Yes.\n**OWNERSHIP:** OWNERSHIP: none").unwrap(),
+      Vec::<String>::new()
+    );
+    assert_eq!(
+      ownership_findings("Yes.\n**OWNERSHIP:** OWNERSHIP: none。").unwrap(),
+      Vec::<String>::new()
+    );
+    assert_eq!(
+      ownership_findings(
+        "No.\n**OWNERSHIP:** OWNERSHIP: item 2: the next step belongs to the parent session."
+      )
+      .unwrap(),
       ["item 2: the next step belongs to the parent session."]
     );
   }
@@ -278,7 +315,10 @@ mod tests {
     let turn = vec![read(&["Land the list"], &[], "2026-01-01T00:00:01Z")];
 
     assert!(!needs_read(&turn, since, &items, None));
-    assert!(needs_read(&turn, since, &list(&["Revised milestone"]), None), "a new content reads its own round");
+    assert!(
+      needs_read(&turn, since, &list(&["Revised milestone"]), None),
+      "a new content reads its own round"
+    );
   }
 
   #[test]
@@ -291,7 +331,11 @@ mod tests {
 
   /// A probe whose one backend answered `answer`.
   fn probe(answer: &str) -> LightProbe {
-    LightProbe { attempts: Vec::new(), backend_id: Some("light".to_string()), answer: Some(answer.to_string()) }
+    LightProbe {
+      attempts: Vec::new(),
+      backend_id: Some("light".to_string()),
+      answer: Some(answer.to_string()),
+    }
   }
 
   #[test]

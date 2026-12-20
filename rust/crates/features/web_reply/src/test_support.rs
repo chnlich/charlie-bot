@@ -58,7 +58,11 @@ impl TasteHooks for StubTasteHooks {
     Ok(None)
   }
 
-  fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<std::collections::BTreeSet<String>> {
+  fn library_ids_in(
+    &self,
+    _texts: &[&str],
+    _home: &Path,
+  ) -> anyhow::Result<std::collections::BTreeSet<String>> {
     Ok(std::collections::BTreeSet::new())
   }
 
@@ -158,26 +162,37 @@ pub fn read_plans_fixture(session_dir: &Path) -> anyhow::Result<Option<Vec<Value
     Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(anyhow::anyhow!("{} is unreadable: {error}", path.display())),
   };
-  let data: Value = serde_json::from_str(&text)
-    .map_err(|error| anyhow::anyhow!("{} holds an unreadable plan registry: {error}", path.display()))?;
-  let plans = data.get("plans").ok_or_else(|| anyhow::anyhow!("{} has no plans key", path.display()))?;
+  let data: Value = serde_json::from_str(&text).map_err(|error| {
+    anyhow::anyhow!("{} holds an unreadable plan registry: {error}", path.display())
+  })?;
   let plans =
-    plans.as_array().cloned().ok_or_else(|| anyhow::anyhow!("{} holds plans that are not a list", path.display()))?;
+    data.get("plans").ok_or_else(|| anyhow::anyhow!("{} has no plans key", path.display()))?;
+  let plans = plans
+    .as_array()
+    .cloned()
+    .ok_or_else(|| anyhow::anyhow!("{} holds plans that are not a list", path.display()))?;
   Ok(Some(plans))
 }
 
 fn register_plans(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.plan_registry(read_plans_fixture)?;
-  registry
-    .plan_answer(charliebot_services::hooks::PlanAnswer { read: read_plan_answer_fixture, files: &["plans.json"] })
+  registry.plan_answer(charliebot_services::hooks::PlanAnswer {
+    read: read_plan_answer_fixture,
+    files: &["plans.json"],
+  })
 }
 
 /// The `/plans` answer the bootstrap carries, read as the fixture's plan file holds it: the empty
 /// answer without one.
-fn read_plan_answer_fixture(session_dir: &Path, _session_id: &str) -> anyhow::Result<serde_json::Value> {
+fn read_plan_answer_fixture(
+  session_dir: &Path,
+  _session_id: &str,
+) -> anyhow::Result<serde_json::Value> {
   match fs::read_to_string(session_dir.join("plans.json")) {
     Ok(text) => Ok(serde_json::from_str(&text)?),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(serde_json::json!({"plans": [], "errors": []})),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      Ok(serde_json::json!({"plans": [], "errors": []}))
+    }
     Err(error) => Err(error.into()),
   }
 }
@@ -216,7 +231,9 @@ pub fn set_derived_failure(home: &Path, message: &str) {
   failures.push((home.to_path_buf(), message.to_string()));
 }
 
-fn read_failing_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+fn read_failing_derived_waiting(
+  features: &FeatureContext,
+) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
   Box::pin(async move {
     let home = features.config.get()?.charliebot_home.clone();
     let failures = DERIVED_FAILURES.lock().expect("the derived failures are not poisoned");
@@ -245,7 +262,10 @@ pub fn set_login_rows(home: &Path, rows: Vec<HostLoginRow>) {
 
 fn register_host_rows(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.host_rows(HostRowReaders { rows: read_login_rows, check: check_login_stub })?;
-  registry.sudo_requests(SudoRequestReaders { is_pending: no_sudo_request_waits, home_pending_count: no_home_count })
+  registry.sudo_requests(SudoRequestReaders {
+    is_pending: no_sudo_request_waits,
+    home_pending_count: no_home_count,
+  })
 }
 
 /// The stub sudo readers: no request is pending and the home card counts none. The web reply tests raise no sudo item.
@@ -273,7 +293,10 @@ fn check_login_stub<'a>(
 
 /// The bound-next-fire reader of this harness: it binds no scheduled task, so no session holds a next fire. The real
 /// reader is `features/cron`'s, and the bound-task cases of the pending-wake check run against it in `app/wiring`.
-fn no_bound_next_fire(_features: &Arc<FeatureContext>, _now: UtcDateTime) -> anyhow::Result<HashSet<String>> {
+fn no_bound_next_fire(
+  _features: &Arc<FeatureContext>,
+  _now: UtcDateTime,
+) -> anyhow::Result<HashSet<String>> {
   Ok(HashSet::new())
 }
 
@@ -281,11 +304,15 @@ fn register_bound_next_fire(registry: &mut RuntimeHooks) -> Result<(), HookError
   registry.bound_next_fire(no_bound_next_fire)
 }
 
-fn read_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+fn read_derived_waiting(
+  features: &FeatureContext,
+) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
   read_derived_rows(DERIVED_READER, features)
 }
 
-fn read_other_derived_waiting(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+fn read_other_derived_waiting(
+  features: &FeatureContext,
+) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
   read_derived_rows(OTHER_DERIVED_READER, features)
 }
 
@@ -377,38 +404,58 @@ impl Home {
     gate: Option<Arc<dyn ColleagueGate>>,
   ) -> Self {
     let dir = tempfile::tempdir().expect("temporary directory exists");
-    fs::write(dir.path().join("config.yaml"), test_home::config_with_workspace(dir.path(), config_yaml))
-      .expect("the synthetic config writes");
+    fs::write(
+      dir.path().join("config.yaml"),
+      test_home::config_with_workspace(dir.path(), config_yaml),
+    )
+    .expect("the synthetic config writes");
     // The reply's reader vocabulary reads the Vocabulary section of this repo guide, so the home holds the real one.
     let guide = dir.path().join("skills/writing-style/genres/explaining.md");
-    fs::create_dir_all(guide.parent().expect("the guide has a directory")).expect("the genres directory exists");
+    fs::create_dir_all(guide.parent().expect("the guide has a directory"))
+      .expect("the genres directory exists");
     fs::write(guide, include_str!("../../../../../skills/writing-style/genres/explaining.md"))
       .expect("the synthetic repo guide writes");
     if matches!(packages, PackageSet::Full) {
-      fs::write(dir.path().join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-access-key\n")
-        .expect("the synthetic access key writes");
+      fs::write(
+        dir.path().join(CREDENTIALS_FILENAME),
+        "charliebot:\n  access_key: synthetic-access-key\n",
+      )
+      .expect("the synthetic access key writes");
     }
     // The server's checks read the reader's known terms from the repo's vocabulary, so the home carries the real one.
     let vocabulary = dir.path().join(reader_vocabulary::VOCABULARY_FILE);
     fs::create_dir_all(vocabulary.parent().expect("the vocabulary file has a directory"))
       .expect("the vocabulary directory exists");
-    fs::copy(repo_root().join(reader_vocabulary::VOCABULARY_FILE), &vocabulary).expect("the vocabulary copies");
+    fs::copy(repo_root().join(reader_vocabulary::VOCABULARY_FILE), &vocabulary)
+      .expect("the vocabulary copies");
     let mut registry = RuntimeHooks::new();
     if matches!(packages, PackageSet::Full | PackageSet::ReplyOnly) {
       registry
         .install_package("features.user_text_checks", charliebot_user_text_checks::register)
         .expect("the user text checks package registers");
     }
-    registry.install_package("features.web_reply", crate::register).expect("the web reply package registers");
-    registry.install_package("tests.taste", register_taste_hooks).expect("the taste hooks register");
+    registry
+      .install_package("features.web_reply", crate::register)
+      .expect("the web reply package registers");
+    registry
+      .install_package("tests.taste", register_taste_hooks)
+      .expect("the taste hooks register");
     registry
       .install_package("tests.memory_entries", register_memory_entries)
       .expect("the memory entries reader registers");
-    registry.install_package("tests.held_runs", register_held_runs).expect("the held run reader registers");
-    registry.install_package("tests.page_genre", register_page_genre).expect("the page genre reader registers");
+    registry
+      .install_package("tests.held_runs", register_held_runs)
+      .expect("the held run reader registers");
+    registry
+      .install_package("tests.page_genre", register_page_genre)
+      .expect("the page genre reader registers");
     if matches!(packages, PackageSet::Full) {
-      registry.install_package("tests.origins", register_origins).expect("the origin slots register");
-      registry.install_package("tests.plans", register_plans).expect("the plan registry reader registers");
+      registry
+        .install_package("tests.origins", register_origins)
+        .expect("the origin slots register");
+      registry
+        .install_package("tests.plans", register_plans)
+        .expect("the plan registry reader registers");
       registry
         .install_package("tests.bound_next_fire", register_bound_next_fire)
         .expect("the bound next fire reader registers");
@@ -417,13 +464,16 @@ impl Home {
       registry
         .install_package("tests.derived_waiting", register_derived_waiting)
         .expect("the derived Waiting on you reader registers");
-      registry.install_package("tests.host_rows", register_host_rows).expect("the host row readers register");
+      registry
+        .install_package("tests.host_rows", register_host_rows)
+        .expect("the host row readers register");
     }
     if let Some(gate) = gate {
       registry.set_colleague_gate(gate).expect("the colleague gate installs once");
     }
     let registry = Arc::new(registry);
-    let mut loaded = registry.load_config(dir.path()).expect("an empty home loads with the defaults");
+    let mut loaded =
+      registry.load_config(dir.path()).expect("an empty home loads with the defaults");
     // Task creation takes the `backends.calls.new_session` target when a create names none.
     loaded.backends.options.push(BackendOption {
       id: "synthetic-web".to_string(),
@@ -467,16 +517,22 @@ impl Home {
       Arc::clone(&registry),
       Box::new(move || Ok(reload_config.clone())),
     );
-    let handles = build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&registry), false));
+    let handles =
+      build_handles(Arc::clone(&features), build_pool(dir.path(), Arc::clone(&registry), false));
     let decision = dir.path().join(DECISION_PAGE);
-    fs::create_dir_all(decision.parent().expect("the decision page has a directory")).expect("the artifacts directory");
+    fs::create_dir_all(decision.parent().expect("the decision page has a directory"))
+      .expect("the artifacts directory");
     fs::write(&decision, "<html></html>").expect("the synthetic decision page writes");
     Self { _dir: dir, features, handles }
   }
 
   /// The link of this home's decision page, which the tests' waiting items name: a waiting page that exists.
   pub fn decision_link(&self) -> String {
-    format!("https://synthetic.invalid{}{}", file_urls::FILE_SERVER_MOUNT, self.root().join(DECISION_PAGE).display())
+    format!(
+      "https://synthetic.invalid{}{}",
+      file_urls::FILE_SERVER_MOUNT,
+      self.root().join(DECISION_PAGE).display()
+    )
   }
 
   /// The temporary home the store writes under: the CharlieBot home, which the config names.
@@ -486,7 +542,13 @@ impl Home {
 
   /// Writes the manager run record that the order rule reads as the session's running turn: it received
   /// `input_event_ids` at `started_at` and has not ended.
-  pub fn launch_run(&self, session_id: &str, run_id: &str, input_event_ids: &[&str], started_at: &str) {
+  pub fn launch_run(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    input_event_ids: &[&str],
+    started_at: &str,
+  ) {
     let run_path = self.features.store.run_metadata_path(session_id, run_id);
     std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
     let run = json!({
@@ -502,8 +564,9 @@ impl Home {
   /// Records the end of the manager run `run_id`, so the order rule reads no running turn.
   pub fn end_run(&self, session_id: &str, run_id: &str, ended_at: &str) {
     let run_path = self.features.store.run_metadata_path(session_id, run_id);
-    let mut run: Value = serde_json::from_str(&std::fs::read_to_string(&run_path).expect("the run record reads"))
-      .expect("the run record is JSON");
+    let mut run: Value =
+      serde_json::from_str(&std::fs::read_to_string(&run_path).expect("the run record reads"))
+        .expect("the run record is JSON");
     run["ended_at"] = json!(ended_at);
     std::fs::write(&run_path, run.to_string()).expect("run record");
   }
@@ -572,14 +635,19 @@ impl Home {
     metadata.backend = "synthetic-web".to_string();
     metadata.task_parent_id = parent.map(str::to_string);
     let path = self.features.store.metadata_path(id);
-    fs::create_dir_all(path.parent().expect("metadata path has a session directory")).expect("session directory");
+    fs::create_dir_all(path.parent().expect("metadata path has a session directory"))
+      .expect("session directory");
     fs::write(path, metadata.to_json_string(&self.features.hooks.metadata_slots(), true))
       .expect("session metadata writes");
   }
 
   async fn create(&self, request: CreateTask, slots: Map<String, Value>) -> String {
-    let meta: SessionMetadata =
-      self.features.store.create_task(request, TaskCaller::Operator, slots).await.expect("the task is created");
+    let meta: SessionMetadata = self
+      .features
+      .store
+      .create_task(request, TaskCaller::Operator, slots)
+      .await
+      .expect("the task is created");
     meta.id
   }
 
@@ -597,12 +665,24 @@ impl Home {
 
   /// Appends one chat event and returns it with its stamped id.
   pub async fn append(&self, session_id: &str, event: Value) -> Value {
-    self.features.store.append_chat_event(session_id, event).await.expect("the chat event appends").to_value()
+    self
+      .features
+      .store
+      .append_chat_event(session_id, event)
+      .await
+      .expect("the chat event appends")
+      .to_value()
   }
 
   /// The session's metadata as the store reads it.
   pub async fn meta(&self, session_id: &str) -> SessionMetadata {
-    self.features.store.get_session(session_id).await.expect("the metadata reads").expect("the session exists")
+    self
+      .features
+      .store
+      .get_session(session_id)
+      .await
+      .expect("the metadata reads")
+      .expect("the session exists")
   }
 
   /// A subscription to the session's channel, for the broadcast frames.
@@ -611,7 +691,12 @@ impl Home {
   }
 
   /// The routes answering one request, as the server mounts them.
-  pub async fn send(&self, method: Method, uri: &str, body: Option<Value>) -> (http::StatusCode, Value) {
+  pub async fn send(
+    &self,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+  ) -> (http::StatusCode, Value) {
     let router: Router = crate::entry::routes(&self.features);
     let request = Request::builder()
       .method(method)
@@ -624,7 +709,8 @@ impl Home {
       .expect("the request builds");
     let response = router.oneshot(request).await.expect("the router is infallible");
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+    let bytes =
+      axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
   }
 }

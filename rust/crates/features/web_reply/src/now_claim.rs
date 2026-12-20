@@ -32,11 +32,13 @@ const RUNS_PAGE_LIMIT: &str = "500";
 
 /// A session id as a claim can quote it: the canonical dashed form.
 static SESSION_UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").expect("valid pattern")
+  Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+    .expect("valid pattern")
 });
 /// A session reference without dashes: the short id or the whole id's hex digits. Each match is kept only when hex
 /// and dash characters do not touch it, so a piece of a dashed id never reads as a reference of its own.
-static SESSION_HEX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9a-fA-F]{8,32}").expect("valid pattern"));
+static SESSION_HEX_RE: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"[0-9a-fA-F]{8,32}").expect("valid pattern"));
 
 /// The fields of a tree row that the source test reads.
 #[derive(Deserialize)]
@@ -109,8 +111,10 @@ pub fn check_claims(session_id: &str, claims: &[String]) -> Result<bool, CliExit
     return Ok(true);
   }
   let rows = child_rows(session_id)?;
-  let flattened: Vec<String> = claims.iter().map(|claim| claim.lines().collect::<Vec<_>>().join(" ")).collect();
-  let references: Vec<Vec<String>> = flattened.iter().map(|claim| session_refs(claim, &rows)).collect();
+  let flattened: Vec<String> =
+    claims.iter().map(|claim| claim.lines().collect::<Vec<_>>().join(" ")).collect();
+  let references: Vec<Vec<String>> =
+    flattened.iter().map(|claim| session_refs(claim, &rows)).collect();
   let named: Vec<Vec<&ChildRow>> = flattened.iter().map(|claim| named_rows(claim, &rows)).collect();
   // Fetch the started-run answer of every open child a claim names, or of every open worker for an unnamed claim.
   let mut needed: Vec<String> = Vec::new();
@@ -137,7 +141,8 @@ pub fn check_claims(session_id: &str, claims: &[String]) -> Result<bool, CliExit
   for ((flat, claim_references), claim_named) in flattened.iter().zip(&references).zip(&named) {
     // The pending-trigger count is read only when an unnamed claim has no started worker to answer it.
     let generic = is_generic(claim_references, claim_named);
-    let worker_started = generic && rows.iter().any(|row| row.source_candidate() && started_answer(&started, &row.id));
+    let worker_started =
+      generic && rows.iter().any(|row| row.source_candidate() && started_answer(&started, &row.id));
     let pending = if generic && !worker_started {
       match pending_triggers {
         Some(count) => count,
@@ -178,15 +183,19 @@ fn session_refs(claim: &str, rows: &[ChildRow]) -> Vec<String> {
   let name_spans = named_spans(claim, rows);
   let mut refs: Vec<String> = SESSION_UUID_RE
     .find_iter(claim)
-    .filter(|found| !name_spans.iter().any(|&(start, end, _)| start <= found.start() && found.end() <= end))
+    .filter(|found| {
+      !name_spans.iter().any(|&(start, end, _)| start <= found.start() && found.end() <= end)
+    })
     .map(|found| found.as_str().to_string())
     .collect();
   for found in SESSION_HEX_RE.find_iter(claim) {
     if name_spans.iter().any(|&(start, end, _)| start <= found.start() && found.end() <= end) {
       continue;
     }
-    let bounded_before = claim[..found.start()].chars().next_back().is_none_or(|c| !c.is_ascii_hexdigit() && c != '-');
-    let bounded_after = claim[found.end()..].chars().next().is_none_or(|c| !c.is_ascii_hexdigit() && c != '-');
+    let bounded_before =
+      claim[..found.start()].chars().next_back().is_none_or(|c| !c.is_ascii_hexdigit() && c != '-');
+    let bounded_after =
+      claim[found.end()..].chars().next().is_none_or(|c| !c.is_ascii_hexdigit() && c != '-');
     if bounded_before && bounded_after {
       refs.push(found.as_str().to_string());
     }
@@ -242,7 +251,8 @@ fn is_generic(references: &[String], named: &[&ChildRow]) -> bool {
 
 /// Whether `row` is one the claim names, by a session reference or by a quoted child name.
 fn names_row(row: &ChildRow, references: &[String], named: &[&ChildRow]) -> bool {
-  references.iter().any(|reference| row.matches(reference)) || named.iter().any(|known| known.id == row.id)
+  references.iter().any(|reference| row.matches(reference))
+    || named.iter().any(|known| known.id == row.id)
 }
 
 /// Whether one claim has its report source. A claim that names a child by name needs that child row to be open,
@@ -257,7 +267,8 @@ fn claim_holds(
   pending_triggers: usize,
 ) -> bool {
   if is_generic(references, named) {
-    return rows.iter().any(|row| row.source_candidate() && started_answer(started, &row.id)) || pending_triggers > 0;
+    return rows.iter().any(|row| row.source_candidate() && started_answer(started, &row.id))
+      || pending_triggers > 0;
   }
   let answered = |row: &ChildRow| row.open_unarchived() && started_answer(started, &row.id);
   let names_hold = named.iter().all(|row| answered(row));
@@ -298,8 +309,9 @@ fn child_rows(session_id: &str) -> Result<Vec<ChildRow>, CliExit> {
   loop {
     let page = tree_page(session_id, true, cursor.as_deref())?;
     for item in page.items {
-      let row = TreeRow::deserialize(&item)
-        .map_err(|error| CliExit::error(format!("a session tree row does not carry the source fields: {error}")))?;
+      let row = TreeRow::deserialize(&item).map_err(|error| {
+        CliExit::error(format!("a session tree row does not carry the source fields: {error}"))
+      })?;
       rows.push(ChildRow {
         id: row.id,
         name: row.name,
@@ -330,19 +342,25 @@ fn session_tree(session_id: &str) -> Result<Value, CliExit> {
 }
 
 /// One page of this session's child rows from `GET /api/sessions/tree`.
-fn tree_page(session_id: &str, include_archived: bool, cursor: Option<&str>) -> Result<TreePage, CliExit> {
+fn tree_page(
+  session_id: &str,
+  include_archived: bool,
+  cursor: Option<&str>,
+) -> Result<TreePage, CliExit> {
   let mut params = vec![
     (session_routes::SESSION_TREE_PARENT_ID_QUERY.to_string(), session_id.to_string()),
     (LIMIT.to_string(), TREE_PAGE_LIMIT.to_string()),
   ];
   if include_archived {
-    params.push((session_routes::SESSION_TREE_INCLUDE_ARCHIVED_QUERY.to_string(), "true".to_string()));
+    params
+      .push((session_routes::SESSION_TREE_INCLUDE_ARCHIVED_QUERY.to_string(), "true".to_string()));
   }
   if let Some(cursor) = cursor {
     params.push((session_routes::SESSION_TREE_CURSOR_QUERY.to_string(), cursor.to_string()));
   }
   let result = client::get(session_routes::SESSION_TREE_PATH, Some(params))?;
-  serde_json::from_value(result).map_err(|error| CliExit::error(format!("the session tree is not a page: {error}")))
+  serde_json::from_value(result)
+    .map_err(|error| CliExit::error(format!("the session tree is not a page: {error}")))
 }
 
 /// One page of `session_id`'s run records from `GET /api/sessions/{id}/runs`.
@@ -353,14 +371,16 @@ fn runs_page(session_id: &str, cursor: Option<&str>) -> Result<RunsPage, CliExit
   }
   let path = route::fill(session_routes::SESSION_RUNS_PATH, &[session_id]);
   let result = client::get(&path, Some(params))?;
-  serde_json::from_value(result).map_err(|error| CliExit::error(format!("the session runs are not a page: {error}")))
+  serde_json::from_value(result)
+    .map_err(|error| CliExit::error(format!("the session runs are not a page: {error}")))
 }
 
 /// The number of this session's Pending triggers from `GET /api/sessions/{id}/pending-triggers`.
 fn pending_trigger_count(session_id: &str) -> Result<usize, CliExit> {
   let path = route::fill(session_routes::SESSION_PENDING_TRIGGERS_PATH, &[session_id]);
   let result = client::get(&path, None)?;
-  let triggers = result.as_array().ok_or_else(|| CliExit::error("the pending triggers are not a list"))?;
+  let triggers =
+    result.as_array().ok_or_else(|| CliExit::error("the pending triggers are not a list"))?;
   Ok(triggers.len())
 }
 
@@ -386,7 +406,8 @@ mod tests {
 
   /// Records a run of `session_id` whose process is this test's own, so the run reads as running.
   fn running_run(home: &Home, session_id: &str) {
-    let process = charliebot_core::proc_identity::read_pid_stat(std::process::id()).expect("the test process exists");
+    let process = charliebot_core::proc_identity::read_pid_stat(std::process::id())
+      .expect("the test process exists");
     let run_path = home.features.store.run_metadata_path(session_id, "run-live");
     fs::create_dir_all(run_path.parent().expect("the run directory")).expect("the run directory");
     let run = json!({
@@ -402,7 +423,12 @@ mod tests {
   }
 
   /// Writes one Pending trigger for `session_id`, as the trigger tool writes it.
-  fn add_pending_trigger(home: &Home, session_id: &str, trigger_id: &str, watch_targets: Vec<WatchTarget>) {
+  fn add_pending_trigger(
+    home: &Home,
+    session_id: &str,
+    trigger_id: &str,
+    watch_targets: Vec<WatchTarget>,
+  ) {
     let directory = home.features.store.session_dir(session_id).join("triggers");
     fs::create_dir_all(&directory).expect("the triggers directory");
     let record = PendingTrigger {
@@ -427,16 +453,21 @@ mod tests {
   /// The body of one GET of the session routes, which `Home::send` does not serve.
   async fn session_api_get(home: &Home, uri: &str) -> Value {
     let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
-    let response =
-      charliebot_session_api::routes(&home.handles).oneshot(request).await.expect("the router is infallible");
+    let response = charliebot_session_api::routes(&home.handles)
+      .oneshot(request)
+      .await
+      .expect("the router is infallible");
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+    let bytes =
+      axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     serde_json::from_slice(&bytes).expect("the body is JSON")
   }
 
   /// The rows of one tree page of `parent`, as the session routes answer them.
   async fn tree_rows(home: &Home, parent: &str, include_archived: bool) -> Vec<Value> {
-    let uri = format!("/api/sessions/tree?parent_id={parent}&limit=100&include_archived={include_archived}");
+    let uri = format!(
+      "/api/sessions/tree?parent_id={parent}&limit=100&include_archived={include_archived}"
+    );
     session_api_get(home, &uri).await["items"].as_array().expect("the page lists items").clone()
   }
 
@@ -460,7 +491,13 @@ mod tests {
   /// The child row one tree row value reduces to, as `child_rows` builds it.
   fn child_row(row: &Value) -> ChildRow {
     let row = TreeRow::deserialize(row).expect("the row carries the source fields");
-    ChildRow { id: row.id, name: row.name, task_state: row.task_state, archived: row.archived, profile: row.profile }
+    ChildRow {
+      id: row.id,
+      name: row.name,
+      task_state: row.task_state,
+      archived: row.archived,
+      profile: row.profile,
+    }
   }
 
   /// Whether each tree row of `rows` is a source candidate, by the check's own row predicate.
@@ -504,7 +541,10 @@ mod tests {
       close_task(&home, &worker).await;
     }
 
-    assert!(tree_rows(&home, &root, false).await.is_empty(), "the default read hides archived rows");
+    assert!(
+      tree_rows(&home, &root, false).await.is_empty(),
+      "the default read hides archived rows"
+    );
     let archived = tree_rows(&home, &root, true).await;
     assert_eq!(archived.len(), 3, "the printed tree keeps every archived worker");
     assert_eq!(candidates(&archived), [false, false, false]);
@@ -522,13 +562,25 @@ mod tests {
 
     // No run record yet: the claim has no source until a pending trigger or a started run appears.
     assert!(run_records(&home, &worker).await.is_empty(), "an unstarted worker has no run records");
-    assert!(!claim_holds(&[], &[], &rows, &started(&[]), 0), "an unstarted worker is no report source");
-    assert!(claim_holds(&[], &[], &rows, &started(&[]), 1), "a pending trigger still answers an unnamed claim");
+    assert!(
+      !claim_holds(&[], &[], &rows, &started(&[]), 0),
+      "an unstarted worker is no report source"
+    );
+    assert!(
+      claim_holds(&[], &[], &rows, &started(&[]), 1),
+      "a pending trigger still answers an unnamed claim"
+    );
 
     running_run(&home, &worker);
     let runs = run_records(&home, &worker).await;
-    assert!(runs.iter().any(|run| run["started_at"].is_string()), "the started run carries started_at");
-    assert!(claim_holds(&[], &[], &rows, &started(&[(worker.as_str(), true)]), 0), "a started worker is a source");
+    assert!(
+      runs.iter().any(|run| run["started_at"].is_string()),
+      "the started run carries started_at"
+    );
+    assert!(
+      claim_holds(&[], &[], &rows, &started(&[(worker.as_str(), true)]), 0),
+      "a started worker is a source"
+    );
   }
 
   #[tokio::test]
@@ -541,8 +593,14 @@ mod tests {
     let named = vec![worker.clone()];
 
     // The named session resolves only while it is an open, unarchived child with a started run.
-    assert!(!claim_holds(&named, &[], &rows, &started(&[]), 0), "a named but unstarted child fails");
-    assert!(claim_holds(&named, &[], &rows, &started(&[(worker.as_str(), true)]), 0), "a started child passes");
+    assert!(
+      !claim_holds(&named, &[], &rows, &started(&[]), 0),
+      "a named but unstarted child fails"
+    );
+    assert!(
+      claim_holds(&named, &[], &rows, &started(&[(worker.as_str(), true)]), 0),
+      "a started child passes"
+    );
     let by_short = vec![short];
     assert!(
       claim_holds(&by_short, &[], &rows, &started(&[(worker.as_str(), true)]), 0),
@@ -550,7 +608,13 @@ mod tests {
     );
     let fabricated = vec!["ffffffff-ffff-ffff-ffff-ffffffffffff".to_string()];
     assert!(
-      !claim_holds(&fabricated, &[], &rows, &started(&[("ffffffff-ffff-ffff-ffff-ffffffffffff", true)]), 0),
+      !claim_holds(
+        &fabricated,
+        &[],
+        &rows,
+        &started(&[("ffffffff-ffff-ffff-ffff-ffffffffffff", true)]),
+        0
+      ),
       "a fabricated id matches no child row"
     );
     let foreign = vec![root.clone()];
@@ -572,7 +636,10 @@ mod tests {
     assert!(!rows[0].open_unarchived(), "a closed worker reads archived");
 
     let named = vec![worker.clone()];
-    assert!(!claim_holds(&named, &[], &rows, &started(&[(worker.as_str(), true)]), 0), "a closed child cannot report");
+    assert!(
+      !claim_holds(&named, &[], &rows, &started(&[(worker.as_str(), true)]), 0),
+      "a closed child cannot report"
+    );
   }
 
   #[test]
@@ -586,7 +653,10 @@ mod tests {
       "the dashless id is one hex reference"
     );
     assert!(session_refs("no session named", &[]).is_empty());
-    assert!(session_refs("a short abc1234 stays out", &[]).is_empty(), "under eight hex digits is no reference");
+    assert!(
+      session_refs("a short abc1234 stays out", &[]).is_empty(),
+      "under eight hex digits is no reference"
+    );
   }
 
   #[test]
@@ -604,12 +674,19 @@ mod tests {
       row("2655d432-0764-560f-9744-bf490d55997b", "open", false, "worker"),
       row("11111111-2222-3333-4444-555555555555", "open", false, "worker"),
     ];
-    let answers =
-      started(&[("2655d432-0764-560f-9744-bf490d55997b", true), ("11111111-2222-3333-4444-555555555555", false)]);
-    let both =
-      vec!["2655d432-0764-560f-9744-bf490d55997b".to_string(), "11111111-2222-3333-4444-555555555555".to_string()];
+    let answers = started(&[
+      ("2655d432-0764-560f-9744-bf490d55997b", true),
+      ("11111111-2222-3333-4444-555555555555", false),
+    ]);
+    let both = vec![
+      "2655d432-0764-560f-9744-bf490d55997b".to_string(),
+      "11111111-2222-3333-4444-555555555555".to_string(),
+    ];
 
-    assert!(!claim_holds(&both, &[], &rows, &answers, 0), "one unstarted named child fails the claim");
+    assert!(
+      !claim_holds(&both, &[], &rows, &answers, 0),
+      "one unstarted named child fails the claim"
+    );
     let only_started = vec!["2655d432-0764-560f-9744-bf490d55997b".to_string()];
     assert!(claim_holds(&only_started, &[], &rows, &answers, 0));
   }
@@ -623,7 +700,13 @@ mod tests {
     let manager = row("bbbbbbbb-0000-0000-0000-000000000000", "open", false, "manager");
     assert!(manager.open_unarchived());
     assert!(
-      !claim_holds(&[], &[], &[manager], &started(&[("bbbbbbbb-0000-0000-0000-000000000000", true)]), 0),
+      !claim_holds(
+        &[],
+        &[],
+        &[manager],
+        &started(&[("bbbbbbbb-0000-0000-0000-000000000000", true)]),
+        0
+      ),
       "a started manager child is no generic worker source"
     );
   }
@@ -640,7 +723,11 @@ mod tests {
     let running_archived = tree_rows(&home, &child, false).await;
     assert_eq!(running_archived.len(), 1, "the default read keeps a running archived worker");
     assert_eq!(running_archived[0]["archived"], json!(true));
-    assert_eq!(candidates(&running_archived), [false], "an archived open worker is no source, though it runs");
+    assert_eq!(
+      candidates(&running_archived),
+      [false],
+      "an archived open worker is no source, though it runs"
+    );
   }
 
   #[tokio::test]
@@ -650,7 +737,11 @@ mod tests {
     let child = home.child(&root, "child").await;
     running_run(&home, &child);
 
-    assert_eq!(candidates(&tree_rows(&home, &root, false).await), [false], "only a worker is a source");
+    assert_eq!(
+      candidates(&tree_rows(&home, &root, false).await),
+      [false],
+      "only a worker is a source"
+    );
   }
 
   #[tokio::test]
@@ -683,8 +774,10 @@ mod tests {
 
   #[test]
   fn a_claim_naming_an_unstarted_child_by_name_is_refused_even_with_other_work() {
-    let rows =
-      vec![named_row(ID_ALPHA, "alpha", "open", false, "worker"), named_row(ID_BETA, "beta", "open", false, "worker")];
+    let rows = vec![
+      named_row(ID_ALPHA, "alpha", "open", false, "worker"),
+      named_row(ID_BETA, "beta", "open", false, "worker"),
+    ];
     let claim = "alpha will report the fix";
     let refs = session_refs(claim, &rows);
     let named = named_rows(claim, &rows);
@@ -696,8 +789,10 @@ mod tests {
 
   #[test]
   fn a_claim_naming_an_archived_child_by_name_is_refused_even_with_other_work() {
-    let rows =
-      vec![named_row(ID_ALPHA, "alpha", "closed", true, "worker"), named_row(ID_BETA, "beta", "open", false, "worker")];
+    let rows = vec![
+      named_row(ID_ALPHA, "alpha", "closed", true, "worker"),
+      named_row(ID_BETA, "beta", "open", false, "worker"),
+    ];
     let claim = "alpha will report the fix";
     let named = named_rows(claim, &rows);
     let answers = started(&[(ID_ALPHA, true), (ID_BETA, true)]);
@@ -709,13 +804,18 @@ mod tests {
 
   #[test]
   fn a_claim_with_one_childs_name_and_another_childs_id_is_refused() {
-    let rows =
-      vec![named_row(ID_ALPHA, "alpha", "open", false, "worker"), named_row(ID_BETA, "beta", "open", false, "worker")];
+    let rows = vec![
+      named_row(ID_ALPHA, "alpha", "open", false, "worker"),
+      named_row(ID_BETA, "beta", "open", false, "worker"),
+    ];
     let claim = format!("alpha ({ID_BETA}) will report");
     let named = named_rows(&claim, &rows);
     assert_eq!(named.len(), 1, "the name picks alpha");
     let answers = started(&[(ID_ALPHA, true), (ID_BETA, true)]);
-    assert!(!claim_holds(&session_refs(&claim, &rows), &named, &rows, &answers, 0), "name and id disagree");
+    assert!(
+      !claim_holds(&session_refs(&claim, &rows), &named, &rows, &answers, 0),
+      "name and id disagree"
+    );
   }
 
   #[test]
@@ -724,12 +824,18 @@ mod tests {
     let claim = format!("alpha ({ID_ALPHA}) will report");
     let named = named_rows(&claim, &rows);
     let refs = session_refs(&claim, &rows);
-    assert!(claim_holds(&refs, &named, &rows, &started(&[(ID_ALPHA, true)]), 0), "open, started, matching child");
+    assert!(
+      claim_holds(&refs, &named, &rows, &started(&[(ID_ALPHA, true)]), 0),
+      "open, started, matching child"
+    );
     assert!(!claim_holds(&refs, &named, &rows, &started(&[]), 0), "unstarted child fails");
 
     let closed = vec![named_row(ID_ALPHA, "alpha", "closed", true, "worker")];
     let named = named_rows(&claim, &closed);
-    assert!(!claim_holds(&refs, &named, &closed, &started(&[(ID_ALPHA, true)]), 0), "archived child fails");
+    assert!(
+      !claim_holds(&refs, &named, &closed, &started(&[(ID_ALPHA, true)]), 0),
+      "archived child fails"
+    );
   }
 
   #[test]
@@ -739,7 +845,10 @@ mod tests {
     let refs = session_refs(claim, &rows);
     let named = named_rows(claim, &rows);
     assert!(named.is_empty(), "no child name is quoted");
-    assert!(claim_holds(&refs, &named, &rows, &started(&[(ID_ALPHA, true)]), 0), "a started worker answers it");
+    assert!(
+      claim_holds(&refs, &named, &rows, &started(&[(ID_ALPHA, true)]), 0),
+      "a started worker answers it"
+    );
     assert!(claim_holds(&refs, &named, &rows, &started(&[]), 1), "a pending trigger answers it");
     assert!(!claim_holds(&refs, &named, &rows, &started(&[]), 0), "neither source fails it");
   }
@@ -760,19 +869,35 @@ mod tests {
     // The child's id does not start with its name, so only the name can match the claim's hex run.
     let rows = vec![named_row(ID_ALPHA, "deadbeef", "open", false, "worker")];
     let claim = "deadbeef will report";
-    assert!(session_refs(claim, &rows).is_empty(), "the name's hex run is the child, not a session id");
+    assert!(
+      session_refs(claim, &rows).is_empty(),
+      "the name's hex run is the child, not a session id"
+    );
     let named = named_rows(claim, &rows);
     assert_eq!(named.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec![ID_ALPHA]);
-    assert!(claim_holds(&session_refs(claim, &rows), &named, &rows, &started(&[(ID_ALPHA, true)]), 0));
+    assert!(claim_holds(
+      &session_refs(claim, &rows),
+      &named,
+      &rows,
+      &started(&[(ID_ALPHA, true)]),
+      0
+    ));
   }
 
   #[test]
   fn a_child_named_with_hex_digits_still_refuses_another_childs_short_id() {
     let other = "11111111-5555-6666-7777-888888888888";
-    let rows = vec![named_row(ID_ALPHA, "deadbeef", "open", false, "worker"), row(other, "open", false, "worker")];
+    let rows = vec![
+      named_row(ID_ALPHA, "deadbeef", "open", false, "worker"),
+      row(other, "open", false, "worker"),
+    ];
     let claim = "deadbeef (11111111) will report";
     let refs = session_refs(claim, &rows);
-    assert_eq!(refs, vec!["11111111".to_string()], "the hex run outside the name span is still a reference");
+    assert_eq!(
+      refs,
+      vec!["11111111".to_string()],
+      "the hex run outside the name span is still a reference"
+    );
     let named = named_rows(claim, &rows);
     let answers = started(&[(ID_ALPHA, true), (other, true)]);
     assert!(!claim_holds(&refs, &named, &rows, &answers, 0), "name and id name different children");
@@ -783,7 +908,11 @@ mod tests {
     let rows = vec![named_row(ID_ALPHA, "alpha", "open", false, "worker")];
     let claim = "deadbeef will report";
     let refs = session_refs(claim, &rows);
-    assert_eq!(refs, vec!["deadbeef".to_string()], "no child is named deadbeef, so the run is a session id");
+    assert_eq!(
+      refs,
+      vec!["deadbeef".to_string()],
+      "no child is named deadbeef, so the run is a session id"
+    );
     let named = named_rows(claim, &rows);
     assert!(!claim_holds(&refs, &named, &rows, &started(&[(ID_ALPHA, true)]), 0));
   }
@@ -793,20 +922,29 @@ mod tests {
     let name = "11111111-1111-1111-1111-111111111111";
     let child_id = "22222222-2222-2222-2222-222222222222";
     let other_id = "33333333-3333-3333-3333-333333333333";
-    let rows =
-      vec![named_row(child_id, name, "open", false, "worker"), named_row(other_id, "other", "open", false, "worker")];
+    let rows = vec![
+      named_row(child_id, name, "open", false, "worker"),
+      named_row(other_id, "other", "open", false, "worker"),
+    ];
     let claim = format!("{name} will report");
     let refs = session_refs(&claim, &rows);
     let named = named_rows(&claim, &rows);
 
     assert!(refs.is_empty(), "the UUID within the child name span is not a session id reference");
     assert_eq!(named.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec![child_id]);
-    assert!(claim_holds(&refs, &named, &rows, &started(&[(child_id, true)]), 0), "the started named child answers");
+    assert!(
+      claim_holds(&refs, &named, &rows, &started(&[(child_id, true)]), 0),
+      "the started named child answers"
+    );
 
     let claim_with_mismatch = format!("{name} ({other_id}) will report");
     let refs = session_refs(&claim_with_mismatch, &rows);
     let named = named_rows(&claim_with_mismatch, &rows);
-    assert_eq!(refs, vec![other_id.to_string()], "a UUID outside the name span remains a reference");
+    assert_eq!(
+      refs,
+      vec![other_id.to_string()],
+      "a UUID outside the name span remains a reference"
+    );
     assert!(
       !claim_holds(&refs, &named, &rows, &started(&[(child_id, true), (other_id, true)]), 0),
       "the name and id disagree"
@@ -818,7 +956,17 @@ mod tests {
     ];
     let refs = session_refs(&claim, &rows_without_name);
     let named = named_rows(&claim, &rows_without_name);
-    assert_eq!(refs, vec![name.to_string()], "without a matching name, the UUID remains a reference");
-    assert!(!claim_holds(&refs, &named, &rows_without_name, &started(&[(child_id, true), (other_id, true)]), 0));
+    assert_eq!(
+      refs,
+      vec![name.to_string()],
+      "without a matching name, the UUID remains a reference"
+    );
+    assert!(!claim_holds(
+      &refs,
+      &named,
+      &rows_without_name,
+      &started(&[(child_id, true), (other_id, true)]),
+      0
+    ));
   }
 }

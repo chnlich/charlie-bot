@@ -20,15 +20,22 @@ use crate::reply_shared::{DRAFT_SHA256, WebReplyError};
 
 /// Whether a draft whose body is `text` still needs a cold read before it registers: `{"unread": bool}`. The third
 /// submission after two held reads answers `false`. An unknown session is refused with 404.
-pub(crate) async fn unread(features: &FeatureContext, session_id: &str, text: &str) -> Result<Value, WebReplyError> {
+pub(crate) async fn unread(
+  features: &FeatureContext,
+  session_id: &str,
+  text: &str,
+) -> Result<Value, WebReplyError> {
   require_session(features, session_id).await?;
   if text.trim().is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "draft body is empty"));
   }
   let digest = sha256_hex(text);
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
-  let records: Vec<reply_rounds::CheckRecord> =
-    events.iter().filter(|event| is_draft_model_read(event, &digest)).map(reply_rounds::check_record_of).collect();
+  let records: Vec<reply_rounds::CheckRecord> = events
+    .iter()
+    .filter(|event| is_draft_model_read(event, &digest))
+    .map(reply_rounds::check_record_of)
+    .collect();
   Ok(json!({ "unread": matches!(reply_rounds::round_of(&records), Round::Read { .. }) }))
 }
 
@@ -94,7 +101,8 @@ mod tests {
     let sid = home.manager("session", None).await;
     let unread = |text: &'static str| json!({"session_id": sid, "text": text});
 
-    let (status, body) = home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread(DRAFT))).await;
+    let (status, body) =
+      home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread(DRAFT))).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"unread": true})));
 
     let held = json!({
@@ -105,24 +113,34 @@ mod tests {
       "findings": ["开关未解释"],
       "answer": ANSWER,
     });
-    let (status, body) = home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held.clone())).await;
+    let (status, body) =
+      home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held.clone())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["draft_sha256"].as_str().unwrap().len(), 64);
 
     // The second submission is read again, and a held second read leaves the third submission to register.
-    let (status, body) = home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread(DRAFT))).await;
+    let (status, body) =
+      home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread(DRAFT))).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"unread": true})));
-    let (status, _) = home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held)).await;
+    let (status, _) =
+      home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held)).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, body) = home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread(DRAFT))).await;
+    let (status, body) =
+      home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread(DRAFT))).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"unread": false})));
 
     // The counts are keyed by the body: another draft starts at its first read, and a web reply of the same text
     // is not counted as a draft read.
-    let (status, body) = home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread("另一张草稿。"))).await;
-    assert_eq!((status, body), (StatusCode::OK, json!({"unread": true})));
     let (status, body) =
-      home.send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": DRAFT}))).await;
+      home.send(Method::POST, "/api/internal/web/draft/unread", Some(unread("另一张草稿。"))).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"unread": true})));
+    let (status, body) = home
+      .send(
+        Method::POST,
+        "/api/internal/web/reply/unread",
+        Some(json!({"session_id": sid, "text": DRAFT})),
+      )
+      .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["round"], json!(1));
   }
@@ -133,14 +151,28 @@ mod tests {
     let sid = home.manager("session", None).await;
 
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/draft/unread", Some(json!({"session_id": "no-such", "text": DRAFT})))
+      .send(
+        Method::POST,
+        "/api/internal/web/draft/unread",
+        Some(json!({"session_id": "no-such", "text": DRAFT})),
+      )
       .await;
-    assert_eq!((status, body), (StatusCode::NOT_FOUND, json!({"detail": SESSION_NOT_FOUND_DETAIL})));
+    assert_eq!(
+      (status, body),
+      (StatusCode::NOT_FOUND, json!({"detail": SESSION_NOT_FOUND_DETAIL}))
+    );
 
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/draft/unread", Some(json!({"session_id": sid, "text": "   \n"})))
+      .send(
+        Method::POST,
+        "/api/internal/web/draft/unread",
+        Some(json!({"session_id": sid, "text": "   \n"})),
+      )
       .await;
-    assert_eq!((status, body), (StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": "draft body is empty"})));
+    assert_eq!(
+      (status, body),
+      (StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": "draft body is empty"}))
+    );
 
     let (status, body) = home
       .send(

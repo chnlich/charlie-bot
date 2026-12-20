@@ -20,8 +20,17 @@ pub(crate) fn gloss_hint(now: &[NowFinding], waiting: &[String]) -> Option<&'sta
 
 /// The hold lines of the checks, in print order: each Now finding, then each Waiting on you hold, then each Remaining
 /// hold. The Waiting on you and Remaining holds arrive as lines that already name their check and finding.
-pub(crate) fn hold_lines(now: &[NowFinding], waiting: &[String], remaining: &[String]) -> Vec<String> {
-  now.iter().map(NowFinding::refusal_line).chain(waiting.iter().cloned()).chain(remaining.iter().cloned()).collect()
+pub(crate) fn hold_lines(
+  now: &[NowFinding],
+  waiting: &[String],
+  remaining: &[String],
+) -> Vec<String> {
+  now
+    .iter()
+    .map(NowFinding::refusal_line)
+    .chain(waiting.iter().cloned())
+    .chain(remaining.iter().cloned())
+    .collect()
 }
 
 /// Whether the set stores: no check holds it, and the Now claims have a source.
@@ -41,7 +50,8 @@ mod tests {
   #[test]
   fn a_remaining_read_that_passes_holds_nothing_and_stores() {
     let remaining = remaining_rounds::hold_lines(
-      &remaining_rounds::ownership_findings("Remaining: yes.\nOWNERSHIP: none").expect("the answer reads"),
+      &remaining_rounds::ownership_findings("Remaining: yes.\nOWNERSHIP: none")
+        .expect("the answer reads"),
     );
     let holds = hold_lines(&[], &[], &remaining);
 
@@ -63,7 +73,8 @@ mod tests {
   fn a_waiting_read_holds_on_its_unknown_code_and_not_on_a_known_word() {
     let item = json!({"text": "Approve the release"});
     let known = ["take off".to_string()];
-    let waiting = ask_rounds::holds(&item, "CODES: take off, F12", &known).expect("the answer reads");
+    let waiting =
+      ask_rounds::holds(&item, "CODES: take off, F12", &known).expect("the answer reads");
 
     assert_eq!(waiting.len(), 1, "{waiting:?}");
     assert!(waiting[0].ends_with(": F12 stands without a gloss or a readable name"), "{waiting:?}");
@@ -75,24 +86,34 @@ mod tests {
       "text": "测试作业往生产实验日志流写数据的口子：修复测速脚本里清凭证那段代码的PR草稿已备好，在草稿卡（发出前给你看的待发卡片）上点发送，就以你的名义开到团队共用分支。",
       "context": "开：PR供人评审，合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出，合并仍由你来点。不开：我们自己的会话照样在作业里自己清凭证，别人用这个脚本时口子还在。两次独立评审都干净。现在问是因为草稿刚备好，以你名义开PR要你点。",
     });
-    let listing_both = ask_rounds::holds(&item, "CODES: 测速脚本, 代理测试", &[]).expect("the answer reads");
-    let listing_unglossed_only = ask_rounds::holds(&item, "CODES: 代理测试", &[]).expect("the answer reads");
+    let listing_both =
+      ask_rounds::holds(&item, "CODES: 测速脚本, 代理测试", &[]).expect("the answer reads");
+    let listing_unglossed_only =
+      ask_rounds::holds(&item, "CODES: 代理测试", &[]).expect("the answer reads");
 
     assert_eq!(listing_both.len(), 1, "{listing_both:?}");
-    assert!(listing_both[0].ends_with(": 代理测试 stands without a gloss or a readable name"), "{listing_both:?}");
+    assert!(
+      listing_both[0].ends_with(": 代理测试 stands without a gloss or a readable name"),
+      "{listing_both:?}"
+    );
     assert_eq!(listing_both, listing_unglossed_only);
   }
 
   #[test]
   fn a_remaining_finding_holds_with_a_line_that_names_its_check_and_item() {
     let remaining = remaining_rounds::hold_lines(
-      &remaining_rounds::ownership_findings("No.\nOWNERSHIP: item 2: the next step belongs to the parent session.")
-        .expect("the answer reads"),
+      &remaining_rounds::ownership_findings(
+        "No.\nOWNERSHIP: item 2: the next step belongs to the parent session.",
+      )
+      .expect("the answer reads"),
     );
     let holds = hold_lines(&[], &[], &remaining);
 
     assert!(!stores(&holds, true));
-    assert!(holds.iter().any(|line| line.contains("Remaining") && line.contains("item 2")), "{holds:?}");
+    assert!(
+      holds.iter().any(|line| line.contains("Remaining") && line.contains("item 2")),
+      "{holds:?}"
+    );
   }
 
   #[test]
@@ -107,7 +128,10 @@ mod tests {
 
   #[test]
   fn a_now_finding_holds_with_a_line_that_quotes_it() {
-    let now = [NowFinding { test: NowTest::UserAction, quote: "Pick A or B on the plan page.".to_string() }];
+    let now = [NowFinding {
+      test: NowTest::UserAction,
+      quote: "Pick A or B on the plan page.".to_string(),
+    }];
     let holds = hold_lines(&now, &[], &[]);
 
     assert!(!stores(&holds, true));
@@ -116,8 +140,12 @@ mod tests {
 
   #[test]
   fn the_gloss_line_prints_only_for_a_shorthand_finding() {
-    let user_action = [NowFinding { test: NowTest::UserAction, quote: "Pick A or B on the plan page.".to_string() }];
-    let shorthand = [NowFinding { test: NowTest::Shorthand, quote: "QX-7 stays open.".to_string() }];
+    let user_action = [NowFinding {
+      test: NowTest::UserAction,
+      quote: "Pick A or B on the plan page.".to_string(),
+    }];
+    let shorthand =
+      [NowFinding { test: NowTest::Shorthand, quote: "QX-7 stays open.".to_string() }];
 
     assert_eq!(gloss_hint(&user_action, &[]), None);
     assert_eq!(gloss_hint(&shorthand, &[]), Some(GLOSS_HINT));
@@ -129,6 +157,9 @@ mod tests {
     let waiting = ask_rounds::holds(&item, "CODES: F12", &[]).expect("the answer reads");
 
     assert_eq!(gloss_hint(&[], &waiting), Some(GLOSS_HINT));
-    assert_eq!(gloss_hint(&[], &ask_rounds::holds(&item, "CODES: none", &[]).expect("the answer reads")), None);
+    assert_eq!(
+      gloss_hint(&[], &ask_rounds::holds(&item, "CODES: none", &[]).expect("the answer reads")),
+      None
+    );
   }
 }

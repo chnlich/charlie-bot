@@ -75,14 +75,22 @@ pub(crate) fn verdict_read(
   fresh: impl FnOnce() -> Result<NowRead, CliExit>,
 ) -> Result<NowRead, CliExit> {
   let Some(replay) = replay else { return fresh() };
-  let reading = now_read::judge(&replay.answer).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  Ok(NowRead::Answered(NowAnswer { answer: replay.answer.clone(), backend: replay.backend.clone(), reading }))
+  let reading =
+    now_read::judge(&replay.answer).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  Ok(NowRead::Answered(NowAnswer {
+    answer: replay.answer.clone(),
+    backend: replay.backend.clone(),
+    reading,
+  }))
 }
 
 /// Splits the findings of one Now read by the held reads that precede it: the findings that hold the set, and the
 /// shorthands that the set lists and does not hold. A shorthand is listed only when no other finding stands beside it
 /// and `SHORTHAND_HOLD_LIMIT` held reads precede it.
-pub(crate) fn split(findings: Vec<NowFinding>, held_reads: usize) -> (Vec<NowFinding>, Vec<NowFinding>) {
+pub(crate) fn split(
+  findings: Vec<NowFinding>,
+  held_reads: usize,
+) -> (Vec<NowFinding>, Vec<NowFinding>) {
   let (shorthands, refusing): (Vec<NowFinding>, Vec<NowFinding>) =
     findings.into_iter().partition(|finding| finding.test == NowTest::Shorthand);
   if refusing.is_empty() && held_reads >= SHORTHAND_HOLD_LIMIT {
@@ -117,12 +125,20 @@ pub(crate) enum NowOutcome {
 /// The Now check of `status set` for a changed Now text. The unread result carries the window's round of that text. The
 /// verdict comes from a replay or a fresh read, and the read is recorded under the text it judged. Its findings are then
 /// split by the held reads that precede it.
-pub(crate) fn check_now(host: &CliHost, session_id: &str, now: &str, unread: &Value) -> Result<NowOutcome, CliExit> {
-  let round: NowRound = serde_json::from_value(field(unread, "now_round")?.clone())
-    .map_err(|error| CliExit::error(format!("the unread result's now_round is malformed: {error}")))?;
+pub(crate) fn check_now(
+  host: &CliHost,
+  session_id: &str,
+  now: &str,
+  unread: &Value,
+) -> Result<NowOutcome, CliExit> {
+  let round: NowRound =
+    serde_json::from_value(field(unread, "now_round")?.clone()).map_err(|error| {
+      CliExit::error(format!("the unread result's now_round is malformed: {error}"))
+    })?;
   let answer = match verdict_read(round.replay.as_ref(), || {
     now_read::read(host, now, |budget, prompt, system_prompt| {
-      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget)).map_err(anyhow_exit)
+      block_on(cold_read::run_probe_within(host, prompt, system_prompt, budget))
+        .map_err(anyhow_exit)
     })
   })? {
     NowRead::Answered(answer) => answer,
@@ -139,7 +155,10 @@ pub(crate) fn check_now(host: &CliHost, session_id: &str, now: &str, unread: &Va
   };
   client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
   let (holds, listed) = split(answer.reading.findings, round.held_reads);
-  Ok(NowOutcome::Checked(NowCheck { reading: NowReading { findings: holds, claims: answer.reading.claims }, listed }))
+  Ok(NowOutcome::Checked(NowCheck {
+    reading: NowReading { findings: holds, claims: answer.reading.claims },
+    listed,
+  }))
 }
 
 fn anyhow_exit(error: anyhow::Error) -> CliExit {
@@ -156,7 +175,8 @@ mod tests {
   /// A replay of a read that listed one shorthand.
   fn replay() -> Replay {
     Replay {
-      answer: "(1) none\n(2) \"协议 25\"\n(3) none\n(4) none".to_string(), backend: "probe-option".to_string()
+      answer: "(1) none\n(2) \"协议 25\"\n(3) none\n(4) none".to_string(),
+      backend: "probe-option".to_string(),
     }
   }
 
@@ -170,8 +190,8 @@ mod tests {
 
   #[test]
   fn a_replayed_text_gets_its_recorded_verdict_and_the_model_is_not_asked() {
-    let verdict =
-      verdict_read(Some(&replay()), || panic!("a replayed text is not read again")).expect("the replay is judged");
+    let verdict = verdict_read(Some(&replay()), || panic!("a replayed text is not read again"))
+      .expect("the replay is judged");
 
     let NowRead::Answered(answered) = verdict else { panic!("the replay answers") };
     assert_eq!(answered.backend, "probe-option");
@@ -202,13 +222,15 @@ mod tests {
 
   #[test]
   fn a_rule_wording_finding_holds_the_set_at_every_count() {
-    let (holds, _) = split(vec![finding(NowTest::RuleWording, "Reply to withdraw.")], SHORTHAND_HOLD_LIMIT);
+    let (holds, _) =
+      split(vec![finding(NowTest::RuleWording, "Reply to withdraw.")], SHORTHAND_HOLD_LIMIT);
     assert_eq!(quotes(&holds), ["Reply to withdraw."]);
   }
 
   #[test]
   fn a_shorthand_holds_below_the_limit_and_is_listed_at_it() {
-    let shorthands = || vec![finding(NowTest::Shorthand, "协议 25"), finding(NowTest::Shorthand, "DCL")];
+    let shorthands =
+      || vec![finding(NowTest::Shorthand, "协议 25"), finding(NowTest::Shorthand, "DCL")];
 
     for held in 0..SHORTHAND_HOLD_LIMIT {
       let (holds, listed) = split(shorthands(), held);
@@ -222,7 +244,8 @@ mod tests {
 
   #[test]
   fn a_refusing_finding_beside_a_shorthand_refuses_at_the_limit() {
-    let findings = vec![finding(NowTest::Shorthand, "协议 25"), finding(NowTest::UserAction, "Approve it.")];
+    let findings =
+      vec![finding(NowTest::Shorthand, "协议 25"), finding(NowTest::UserAction, "Approve it.")];
     let (holds, listed) = split(findings, SHORTHAND_HOLD_LIMIT);
 
     assert_eq!(quotes(&holds), ["Approve it.", "协议 25"]);

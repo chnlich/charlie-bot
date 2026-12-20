@@ -51,8 +51,11 @@ pub fn section() -> ConfigSection {
 }
 
 /// The all-off checks a config without the `web_reply` section reports.
-static DEFAULT_BASIS_CHECKS: BasisChecksConfig =
-  BasisChecksConfig { require_waiting_basis: false, reply_basis_phrases: Vec::new(), reply_marker_rules: Vec::new() };
+static DEFAULT_BASIS_CHECKS: BasisChecksConfig = BasisChecksConfig {
+  require_waiting_basis: false,
+  reply_basis_phrases: Vec::new(),
+  reply_marker_rules: Vec::new(),
+};
 
 /// The basis checks of the loaded config.
 ///
@@ -62,7 +65,10 @@ static DEFAULT_BASIS_CHECKS: BasisChecksConfig =
 pub fn basis_checks(config: &CharlieBotConfig) -> &BasisChecksConfig {
   match config.section_value(CONFIG_SECTION) {
     Some(value) => {
-      &value.downcast_ref::<WebReplyConfig>().expect("the web_reply section holds the web_reply settings").basis_checks
+      &value
+        .downcast_ref::<WebReplyConfig>()
+        .expect("the web_reply section holds the web_reply settings")
+        .basis_checks
     }
     None => &DEFAULT_BASIS_CHECKS,
   }
@@ -83,7 +89,9 @@ mod tests {
 
   #[test]
   fn an_unknown_key_refuses_the_section() {
-    assert!(serde_json::from_str::<WebReplyConfig>(r#"{"basis_checks": {"unknown": true}}"#).is_err());
+    assert!(
+      serde_json::from_str::<WebReplyConfig>(r#"{"basis_checks": {"unknown": true}}"#).is_err()
+    );
   }
 
   #[test]

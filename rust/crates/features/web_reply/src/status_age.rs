@@ -22,7 +22,8 @@ pub fn status_command_due(input: &TurnInput, now: UtcDateTime) -> bool {
   if input.status.is_null() {
     return true;
   }
-  let checked_at = input.status_checked_at.as_deref().and_then(|text| UtcDateTime::parse(text).ok());
+  let checked_at =
+    input.status_checked_at.as_deref().and_then(|text| UtcDateTime::parse(text).ok());
   checked_at.is_none_or(|at| now.into_inner() - at.into_inner() >= STATUS_COMMAND_INTERVAL)
 }
 
@@ -66,7 +67,11 @@ mod tests {
       ("2026-03-02T11:00:00.123400+00:00", false),
       ("2026-03-01T12:00:00+00:00", true),
     ] {
-      assert_eq!(status_command_due(&input(stored.clone(), Some(checked_at)), now), due, "{checked_at}");
+      assert_eq!(
+        status_command_due(&input(stored.clone(), Some(checked_at)), now),
+        due,
+        "{checked_at}"
+      );
     }
   }
 
@@ -84,8 +89,14 @@ mod tests {
   #[test]
   fn a_session_whose_status_checks_are_off_owes_no_command() {
     let now = at("2026-03-02T12:00:00Z");
-    let off = |status: Value, checked_at: Option<&str>| TurnInput { status_checks: false, ..input(status, checked_at) };
+    let off = |status: Value, checked_at: Option<&str>| TurnInput {
+      status_checks: false,
+      ..input(status, checked_at)
+    };
     assert!(!status_command_due(&off(Value::Null, None), now));
-    assert!(!status_command_due(&off(json!({"goal": "g", "waiting": []}), Some("2026-03-01T12:00:00Z")), now));
+    assert!(!status_command_due(
+      &off(json!({"goal": "g", "waiting": []}), Some("2026-03-01T12:00:00Z")),
+      now
+    ));
   }
 }

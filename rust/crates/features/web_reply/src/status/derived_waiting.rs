@@ -31,7 +31,9 @@ pub(super) async fn items(
   holders: Option<&HashSet<String>>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
   let mut items = Vec::new();
-  for (source, read) in features.hooks.derived_waiting_items_readers().map_err(WebReplyError::Failed)? {
+  for (source, read) in
+    features.hooks.derived_waiting_items_readers().map_err(WebReplyError::Failed)?
+  {
     match read(features).await {
       Ok(rows) => {
         for row in rows {

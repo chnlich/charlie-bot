@@ -20,13 +20,15 @@ pub fn gate(host: &CliHost, session_id: &str, unread: &[Value]) -> Result<(), Cl
     let Some(path) = file_urls::host_file(link).map_err(CliExit::error)? else {
       continue;
     };
-    let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let file_name =
+      path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     if cold_read_opening::is_plan_page(&file_name) {
       continue;
     }
     let page = files::read_text_mode(&path)?;
     let section = cold_read_opening::page_opening(&page, &file_name).map_err(anyhow_exit)?;
-    let verdict = cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
+    let verdict =
+      cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
     let label = path.display().to_string();
     lines.extend(cold_read_opening::refusal_lines(&label, &verdict));
   }

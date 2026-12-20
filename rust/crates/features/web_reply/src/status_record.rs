@@ -80,10 +80,9 @@ pub(crate) fn shown_since(item: &WaitingItem, confirmed_at: Option<UtcDateTime>)
 pub(crate) fn read_stored(meta: &SessionMetadata) -> anyhow::Result<Option<WebStatus>> {
   match meta.extra.get(event_types::WEB_STATUS) {
     None | Some(Value::Null) => Ok(None),
-    Some(value) => Ok(Some(
-      serde_json::from_value(value.clone())
-        .map_err(|error| anyhow::anyhow!("session {} holds an unreadable web status: {error}", meta.id))?,
-    )),
+    Some(value) => Ok(Some(serde_json::from_value(value.clone()).map_err(|error| {
+      anyhow::anyhow!("session {} holds an unreadable web status: {error}", meta.id)
+    })?)),
   }
 }
 
@@ -121,7 +120,8 @@ fn normalize_web_status(value: &mut Value) -> bool {
   });
   for name in [GOAL_FIELD, NOW_FIELD] {
     if status.get(name).is_some_and(|field| {
-      !field.is_null() && (!field.is_string() || field.as_str().is_some_and(|text| text.trim().is_empty()))
+      !field.is_null()
+        && (!field.is_string() || field.as_str().is_some_and(|text| text.trim().is_empty()))
     }) {
       return false;
     }
@@ -129,14 +129,19 @@ fn normalize_web_status(value: &mut Value) -> bool {
   }
   let remaining = status.entry(REMAINING_FIELD.to_string()).or_insert_with(|| json!([]));
   let Some(milestones) = remaining.as_array() else { return false };
-  if milestones.iter().any(|milestone| !milestone.as_str().is_some_and(|text| !text.trim().is_empty())) {
+  if milestones
+    .iter()
+    .any(|milestone| !milestone.as_str().is_some_and(|text| !text.trim().is_empty()))
+  {
     return false;
   }
   let waiting = status.entry(WAITING_FIELD.to_string()).or_insert_with(|| json!([]));
   let Some(items) = waiting.as_array_mut() else { return false };
   for item in items {
     let Some(item) = item.as_object_mut() else { return false };
-    if item.keys().any(|name| !["text", "context", "link", "kind", "since", "since_exact"].contains(&name.as_str())) {
+    if item.keys().any(|name| {
+      !["text", "context", "link", "kind", "since", "since_exact"].contains(&name.as_str())
+    }) {
       return false;
     }
     if !item.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) {
@@ -177,10 +182,13 @@ fn normalize_web_status(value: &mut Value) -> bool {
     item.entry("link".to_string()).or_insert(Value::Null);
   }
   let confirmed_at = status.entry(CONFIRMED_AT_FIELD.to_string()).or_insert(Value::Null);
-  if !confirmed_at.is_null() && !confirmed_at.as_str().is_some_and(|value| UtcDateTime::parse(value).is_ok()) {
+  if !confirmed_at.is_null()
+    && !confirmed_at.as_str().is_some_and(|value| UtcDateTime::parse(value).is_ok())
+  {
     return false;
   }
-  let updated_at =
-    status.entry(UPDATED_AT_FIELD.to_string()).or_insert_with(|| Value::String(UtcDateTime::now().to_str()));
+  let updated_at = status
+    .entry(UPDATED_AT_FIELD.to_string())
+    .or_insert_with(|| Value::String(UtcDateTime::now().to_str()));
   updated_at.as_str().is_some_and(|value| UtcDateTime::parse(value).is_ok())
 }

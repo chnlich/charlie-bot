@@ -22,20 +22,33 @@ async fn listen(home: &Home, platform: &str, place: &str, session_id: &str) {
     read_points: BTreeMap::new(),
   };
   let guard = home.features.store.control_lock().await;
-  listener_files::write_listener(&home.features.store.config().charliebot_home, platform, place, &file, &guard)
-    .expect("the listener file writes");
+  listener_files::write_listener(
+    &home.features.store.config().charliebot_home,
+    platform,
+    place,
+    &file,
+    &guard,
+  )
+  .expect("the listener file writes");
 }
 
 /// Removes the listener file of `place` on `platform`.
 async fn unlisten(home: &Home, platform: &str, place: &str) {
   let guard = home.features.store.control_lock().await;
-  listener_files::remove_listener(&home.features.store.config().charliebot_home, platform, place, &guard)
-    .expect("the listener file removes");
+  listener_files::remove_listener(
+    &home.features.store.config().charliebot_home,
+    platform,
+    place,
+    &guard,
+  )
+  .expect("the listener file removes");
 }
 
 /// The check's answer on the read path that `direct` chooses.
 async fn answer_on(home: &Home, input: &TurnInput, direct: bool) -> CheckResult {
-  check_pending_wake_slow_after(&home.features, input, direct, SLOW_CHECK).await.expect("the check answers")
+  check_pending_wake_slow_after(&home.features, input, direct, SLOW_CHECK)
+    .await
+    .expect("the check answers")
 }
 
 /// A web turn whose check has blocked once already, so a miss on it is the notice.
@@ -73,16 +86,40 @@ async fn a_listener_removed_or_moved_to_another_session_stops_the_wake_on_both_p
     let root = home.manager("root", None).await;
     let other = home.manager("other", None).await;
     listen(&home, "slack", "place-1", &root).await;
-    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass, "listening, direct: {direct}");
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      CheckResult::Pass,
+      "listening, direct: {direct}"
+    );
 
     unlisten(&home, "slack", "place-1").await;
-    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, block(), "removed, direct: {direct}");
-    assert_eq!(answer_on(&home, &after_block(&root), direct).await, notice(), "removed, direct: {direct}");
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      block(),
+      "removed, direct: {direct}"
+    );
+    assert_eq!(
+      answer_on(&home, &after_block(&root), direct).await,
+      notice(),
+      "removed, direct: {direct}"
+    );
 
     listen(&home, "slack", "place-1", &other).await;
-    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, block(), "moved away, direct: {direct}");
-    assert_eq!(answer_on(&home, &after_block(&root), direct).await, notice(), "moved away, direct: {direct}");
-    assert_eq!(answer_on(&home, &web_turn(&other), direct).await, CheckResult::Pass, "moved to, direct: {direct}");
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      block(),
+      "moved away, direct: {direct}"
+    );
+    assert_eq!(
+      answer_on(&home, &after_block(&root), direct).await,
+      notice(),
+      "moved away, direct: {direct}"
+    );
+    assert_eq!(
+      answer_on(&home, &web_turn(&other), direct).await,
+      CheckResult::Pass,
+      "moved to, direct: {direct}"
+    );
   }
 }
 
@@ -93,7 +130,11 @@ async fn an_open_child_holding_a_listener_passes_its_parent_on_both_paths() {
     let root = home.manager("root", None).await;
     let child = home.child(&root, "child").await;
     listen(&home, "discord", "place-2", &child).await;
-    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass, "direct: {direct}");
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      CheckResult::Pass,
+      "direct: {direct}"
+    );
   }
 }
 
@@ -125,8 +166,16 @@ async fn a_child_archived_by_its_closed_parent_does_not_pass_its_parent_on_both_
 async fn an_archived_child_kept_for_its_running_work_counts_its_listener_on_both_paths() {
   for direct in PATHS {
     let (home, root, child) = archived_open_child_case().await;
-    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, block(), "unlistened, direct: {direct}");
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      block(),
+      "unlistened, direct: {direct}"
+    );
     listen(&home, "slack", "place-5", &child).await;
-    assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass, "listened, direct: {direct}");
+    assert_eq!(
+      answer_on(&home, &web_turn(&root), direct).await,
+      CheckResult::Pass,
+      "listened, direct: {direct}"
+    );
   }
 }

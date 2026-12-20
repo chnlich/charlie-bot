@@ -24,12 +24,18 @@ async fn a_status_set_refuses_a_pull_request_or_a_session_link_and_stores_nothin
   ]})
   .to_string();
 
-  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
-  let unread = detail(unread_waiting(&home.features, &sid, &text).await.expect_err("the unread read is refused"));
+  let refusal =
+    detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+  let unread = detail(
+    unread_waiting(&home.features, &sid, &text).await.expect_err("the unread read is refused"),
+  );
 
   for refusal in [&refusal, &unread] {
     assert!(refusal.contains("waiting.0") && refusal.contains("waiting.1"), "{refusal}");
-    assert!(refusal.contains("artifacts/waiting_<slug>.html"), "the refusal names the page to add: {refusal}");
+    assert!(
+      refusal.contains("artifacts/waiting_<slug>.html"),
+      "the refusal names the page to add: {refusal}"
+    );
   }
   assert_eq!(stored(&home, &sid).await, Value::Null);
   assert!(status_events(&home, &sid).is_empty());
@@ -49,7 +55,8 @@ async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre_and_t
   ] {
     let page = session_artifact(&home, &sid, name);
     let item = linked_item(&format!("Decide with {name}"), &file_link(&page));
-    record_ask(&home, &sid, &item, "The page holds the decision.\nKIND: takeoff\nCODES: none").await;
+    record_ask(&home, &sid, &item, "The page holds the decision.\nKIND: takeoff\nCODES: none")
+      .await;
     items.push(item);
   }
   let card = linked_item("Send the drafted reply", &format!("/?session={sid}#draft-d1"));
@@ -73,7 +80,8 @@ async fn a_diff_link_is_refused_and_names_the_delivery_sitrep_page() {
   )]})
   .to_string();
 
-  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+  let refusal =
+    detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
 
   assert!(refusal.contains("waiting.0") && refusal.contains("sitrep page"), "{refusal}");
   assert_eq!(stored(&home, &sid).await, Value::Null);
@@ -99,9 +107,13 @@ async fn an_explain_page_an_unnamed_page_and_an_item_with_no_link_are_refused_to
   ]})
   .to_string();
 
-  let refusal = detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
+  let refusal =
+    detail(set_status(&home.features, &sid, &text).await.expect_err("the set is refused"));
 
-  assert!(refusal.contains("waiting.0") && refusal.contains("a page of genre explain"), "{refusal}");
+  assert!(
+    refusal.contains("waiting.0") && refusal.contains("a page of genre explain"),
+    "{refusal}"
+  );
   assert!(refusal.contains("waiting.1") && refusal.contains("notes.html"), "{refusal}");
   assert!(refusal.contains("waiting.2") && refusal.contains("has no link"), "{refusal}");
   assert_eq!(stored(&home, &sid).await, Value::Null);

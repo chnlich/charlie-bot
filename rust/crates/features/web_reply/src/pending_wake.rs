@@ -23,7 +23,8 @@ use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::TriggerStatus;
 use charliebot_triggers::triggers::{
-  MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, list_session_triggers, list_session_triggers_sync,
+  MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, list_session_triggers,
+  list_session_triggers_sync,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -60,7 +61,8 @@ pub(crate) fn block_reason() -> String {
 }
 
 /// The notice of a miss after a block in the same turn: the turn left no wake, so the line has stopped.
-const NOTICE: &str = "pending-wake check: this turn left no wake, so the line has stopped. A reply restarts it.";
+const NOTICE: &str =
+  "pending-wake check: this turn left no wake, so the line has stopped. A reply restarts it.";
 
 /// The state of a tree row whose run is in progress.
 const RUNNING: &str = "running";
@@ -84,8 +86,12 @@ struct TreePage {
 }
 
 /// Answers the check for one turn of a turn-end run.
-pub async fn check_pending_wake(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<CheckResult> {
-  check_pending_wake_slow_after(features, input, direct_pending_wake_enabled_from_env(), SLOW_CHECK).await
+pub async fn check_pending_wake(
+  features: &Arc<FeatureContext>,
+  input: &TurnInput,
+) -> anyhow::Result<CheckResult> {
+  check_pending_wake_slow_after(features, input, direct_pending_wake_enabled_from_env(), SLOW_CHECK)
+    .await
 }
 
 /// Answers the check on the direct path when `direct` is set and on the legacy path otherwise. The check logs its step
@@ -137,13 +143,19 @@ fn blocked_before(turn: &[Value]) -> bool {
   turn.iter().any(|event| {
     event["type"] == TURN_HOOKS
       && event["results"].as_array().is_some_and(|results| {
-        results.iter().any(|result| result["name"] == PENDING_WAKE_ENTRY && result["result"] == "block")
+        results
+          .iter()
+          .any(|result| result["name"] == PENDING_WAKE_ENTRY && result["result"] == "block")
       })
   })
 }
 
 /// Whether the session or an open descendant holds a wake. Each step is timed into `steps`.
-async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &StepTimes) -> anyhow::Result<bool> {
+async fn wake_found(
+  features: &Arc<FeatureContext>,
+  input: &TurnInput,
+  steps: &StepTimes,
+) -> anyhow::Result<bool> {
   if steps.timed("status", || waiting_on_user(&input.status))? {
     return Ok(true);
   }
@@ -154,8 +166,14 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
   if listened.contains(&input.session_id) {
     return Ok(true);
   }
-  let (scheduled, held) = steps.timed("bound_next_fire", || bound_fire_of(features, &input.session_id))?;
-  if held || steps.timed_async("pending_triggers", pending_trigger_count(features, &input.session_id)).await? > 0 {
+  let (scheduled, held) =
+    steps.timed("bound_next_fire", || bound_fire_of(features, &input.session_id))?;
+  if held
+    || steps
+      .timed_async("pending_triggers", pending_trigger_count(features, &input.session_id))
+      .await?
+      > 0
+  {
     return Ok(true);
   }
   let held_runs = steps.timed("held_runs", || features.hooks.held_runs()?.held_run_reasons())?;
@@ -165,7 +183,10 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput, steps: &S
 /// The sessions that a bound scheduled task names at `now`, and whether the checked session holds a next fire: it is one
 /// of them and its task is open. The read takes no session history, so the open state is read for the checked session
 /// alone, and only when the read names it.
-fn bound_fire_of(features: &Arc<FeatureContext>, session_id: &str) -> anyhow::Result<(HashSet<String>, bool)> {
+fn bound_fire_of(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+) -> anyhow::Result<(HashSet<String>, bool)> {
   let reader = features.hooks.bound_next_fire_reader()?;
   let scheduled = reader(features, UtcDateTime::now())?;
   let held = scheduled.contains(session_id) && features.store.task_state_fast(session_id)? == OPEN;
@@ -209,7 +230,9 @@ fn wake_found_direct(
     return Ok(true);
   }
   let (scheduled, held) = steps.timed("bound_next_fire", || bound_fire_of(features, session_id))?;
-  if held || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0 {
+  if held
+    || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0
+  {
     return Ok(true);
   }
   let snapshot = steps.timed("tree_snapshot", || features.store.task_tree_snapshot())?;
@@ -247,13 +270,19 @@ fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool>
 }
 
 /// The number of a session's pending delayed triggers.
-async fn pending_trigger_count(features: &FeatureContext, session_id: &str) -> anyhow::Result<usize> {
+async fn pending_trigger_count(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<usize> {
   let triggers = list_session_triggers(features, session_id).await?;
   Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
 }
 
 /// The number of a session's pending delayed triggers, read through the trigger list's blocking form.
-fn pending_trigger_count_sync(features: &FeatureContext, session_id: &str) -> anyhow::Result<usize> {
+fn pending_trigger_count_sync(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<usize> {
   let triggers = list_session_triggers_sync(features, session_id)?;
   Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
 }
@@ -291,7 +320,10 @@ fn subtree_holds_wake_direct(
   };
   let metadata_wake = steps.timed("subtree_metadata", || -> anyhow::Result<bool> {
     for child_id in &open {
-      if dir_wake(features, child_id)? || scheduled.contains(child_id) || listened.contains(child_id) {
+      if dir_wake(features, child_id)?
+        || scheduled.contains(child_id)
+        || listened.contains(child_id)
+      {
         return Ok(true);
       }
     }
@@ -335,9 +367,11 @@ async fn subtree_holds_wake(
   let mut open = Vec::new();
   let mut cursor: Option<String> = None;
   loop {
-    let value = steps.timed_async("subtree_page", subtree_page(features, held, parent_id, cursor.take())).await?;
-    let page: TreePage =
-      serde_json::from_value(value).with_context(|| format!("the session tree page of {parent_id} does not parse"))?;
+    let value = steps
+      .timed_async("subtree_page", subtree_page(features, held, parent_id, cursor.take()))
+      .await?;
+    let page: TreePage = serde_json::from_value(value)
+      .with_context(|| format!("the session tree page of {parent_id} does not parse"))?;
     let open_rows = page.items.into_iter().filter(|row| row.task_state == OPEN);
     for row in open_rows {
       if row.work_state == RUNNING {
@@ -387,7 +421,8 @@ async fn subtree_page(
   .await
   .context("join the session tree read")?
   .map_err(|error| anyhow::anyhow!("read the session tree of {parent_id}: {error:?}"))?;
-  serde_json::from_slice(&bytes).with_context(|| format!("the session tree page of {parent_id} does not parse"))
+  serde_json::from_slice(&bytes)
+    .with_context(|| format!("the session tree page of {parent_id} does not parse"))
 }
 
 #[cfg(test)]
@@ -441,7 +476,9 @@ mod tests {
 
   /// A turn whose only event is the user message it answers.
   pub(super) fn user_turn() -> Vec<Value> {
-    vec![json!({"type": "user", "id": "u1", "content": "go on", "received_at": "2026-11-19T10:00:00Z"})]
+    vec![
+      json!({"type": "user", "id": "u1", "content": "go on", "received_at": "2026-11-19T10:00:00Z"}),
+    ]
   }
 
   /// A web turn with no Waiting on you item: the input every wake case starts from.
@@ -463,7 +500,11 @@ mod tests {
   }
 
   /// Rewrites the metadata of `session_id` after `update`.
-  async fn update_metadata(home: &Home, session_id: &str, update: impl FnOnce(&mut SessionMetadata)) {
+  async fn update_metadata(
+    home: &Home,
+    session_id: &str,
+    update: impl FnOnce(&mut SessionMetadata),
+  ) {
     let mut meta = home.meta(session_id).await;
     update(&mut meta);
     let text = meta.to_json_string(&home.features.hooks.metadata_slots(), true);
@@ -472,7 +513,8 @@ mod tests {
 
   /// Records a run of `session_id` whose process is this test's own, so the run reads as running.
   fn running_run(home: &Home, session_id: &str) {
-    let process = charliebot_core::proc_identity::read_pid_stat(std::process::id()).expect("the test process exists");
+    let process = charliebot_core::proc_identity::read_pid_stat(std::process::id())
+      .expect("the test process exists");
     let run_path = home.features.store.run_metadata_path(session_id, "run-live");
     fs::create_dir_all(run_path.parent().expect("the run directory")).expect("the run directory");
     let run = json!({
@@ -498,7 +540,8 @@ mod tests {
       "message": "wake",
       "status": "pending",
     });
-    fs::write(directory.join(format!("{trigger_id}.json")), record.to_string()).expect("the trigger record");
+    fs::write(directory.join(format!("{trigger_id}.json")), record.to_string())
+      .expect("the trigger record");
   }
 
   /// Writes one pending trigger for `session_id` whose deadline has passed.
@@ -519,7 +562,8 @@ mod tests {
   async fn a_turn_that_claimed_a_no_wake_message_is_judged_as_any_other_turn() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    let mut events = vec![json!({"type": "agent_message", "id": "m1", "content": "fyi", "no_wake": true})];
+    let mut events =
+      vec![json!({"type": "agent_message", "id": "m1", "content": "fyi", "no_wake": true})];
     events.extend(user_turn());
     let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": []}), events);
     assert_eq!(answer(&home, &input).await, CheckResult::Block(block_reason()));
@@ -551,7 +595,9 @@ mod tests {
     let home = Home::new();
     let root = home.manager("root", None).await;
     let fire_at = time::OffsetDateTime::now_utc() + time::Duration::seconds(MAX_WATCH_WAIT_SECONDS);
-    let fire_at = fire_at.format(&time::format_description::well_known::Rfc3339).expect("the fire time formats");
+    let fire_at = fire_at
+      .format(&time::format_description::well_known::Rfc3339)
+      .expect("the fire time formats");
     add_pending_trigger_at(&home, &root, "t-watch", &fire_at);
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
   }
@@ -565,9 +611,18 @@ mod tests {
     let watch_limit = format!("up to {watch_days} days ({MAX_WATCH_WAIT_SECONDS}s)");
     let check_interval = format!("every {delay_hours} hours");
     let delay_limit = format!("within {delay_hours} hours ({MAX_TRIGGER_DELAY_SECONDS}s)");
-    assert!(!reason.contains("fires within four hours"), "the reason names the four-hour trigger: {reason}");
-    let expected =
-      ["--watch", "--cmd", "without a watch", watch_limit.as_str(), check_interval.as_str(), delay_limit.as_str()];
+    assert!(
+      !reason.contains("fires within four hours"),
+      "the reason names the four-hour trigger: {reason}"
+    );
+    let expected = [
+      "--watch",
+      "--cmd",
+      "without a watch",
+      watch_limit.as_str(),
+      check_interval.as_str(),
+      delay_limit.as_str(),
+    ];
     for text in expected {
       assert!(reason.contains(text), "the reason lacks {text:?}: {reason}");
     }
@@ -628,7 +683,8 @@ mod tests {
       .await
       .expect("the child reparents");
 
-    let page = tree_page(&home.features.store, &[], Some(&new_parent), true, 100, None).expect("the tree page reads");
+    let page = tree_page(&home.features.store, &[], Some(&new_parent), true, 100, None)
+      .expect("the tree page reads");
     let page: Value = serde_json::from_slice(&page).expect("the tree page is JSON");
     assert!(
       page["items"].as_array().unwrap().iter().any(|row| row["id"] == child),
@@ -647,8 +703,9 @@ mod tests {
       run_id: "run-1".to_string(),
       held_reason: "waits for its turn: 0 held runs ahead; checked every 5 minutes".to_string(),
     };
-    let page =
-      subtree_page(&home.features, std::slice::from_ref(&reason), &parent, None).await.expect("the subtree page reads");
+    let page = subtree_page(&home.features, std::slice::from_ref(&reason), &parent, None)
+      .await
+      .expect("the subtree page reads");
     let row = page["items"]
       .as_array()
       .unwrap()
@@ -672,7 +729,13 @@ mod tests {
   async fn a_waiting_on_you_item_of_the_turn_passes() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": [{"text": "an answer"}]}), user_turn());
+    let input = turn(
+      &root,
+      false,
+      0,
+      json!({"goal": "a goal", "waiting": [{"text": "an answer"}]}),
+      user_turn(),
+    );
     assert_eq!(answer(&home, &input).await, CheckResult::Pass);
   }
 
@@ -758,12 +821,14 @@ mod tests {
         "trigger" => add_pending_trigger(&home, &child, "t0"),
         _ => {}
       }
-      let scheduled = if wake == "schedule" { HashSet::from([child.clone()]) } else { HashSet::new() };
+      let scheduled =
+        if wake == "schedule" { HashSet::from([child.clone()]) } else { HashSet::new() };
       let listened = HashSet::new();
       let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
       let steps = StepTimes::default();
-      let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
-        .expect("the direct subtree answers");
+      let direct =
+        subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
+          .expect("the direct subtree answers");
       let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &[], &steps)
         .await
         .expect("the tree-page subtree answers");
@@ -789,8 +854,9 @@ mod tests {
     let scheduled = HashSet::new();
     let listened = HashSet::new();
     let steps = StepTimes::default();
-    let direct = subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
-      .expect("the direct subtree answers");
+    let direct =
+      subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled, &listened, &steps)
+        .expect("the direct subtree answers");
     let legacy = subtree_holds_wake(&home.features, &root, &scheduled, &listened, &[], &steps)
       .await
       .expect("the tree-page subtree answers");
@@ -808,7 +874,11 @@ mod tests {
     close_task(&home, &grandchild).await;
     let calls = home.features.store.task_tree_activity_call_count();
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
-    assert_eq!(home.features.store.task_tree_activity_call_count() - calls, 1, "only the open child itself is read");
+    assert_eq!(
+      home.features.store.task_tree_activity_call_count() - calls,
+      1,
+      "only the open child itself is read"
+    );
   }
 
   #[tokio::test]
@@ -823,11 +893,14 @@ mod tests {
       acquired_send.send(()).expect("the acquisition is reported");
       let _ = release.recv();
     });
-    acquired.recv_timeout(std::time::Duration::from_secs(1)).expect("the holder takes the tree rows lock");
+    acquired
+      .recv_timeout(std::time::Duration::from_secs(1))
+      .expect("the holder takes the tree rows lock");
     let locks = home.features.store.tree_rows_lock_count();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(1), answer(&home, &web_turn(&root)))
-      .await
-      .expect("the check answers within one second");
+    let result =
+      tokio::time::timeout(std::time::Duration::from_secs(1), answer(&home, &web_turn(&root)))
+        .await
+        .expect("the check answers within one second");
     assert_eq!(result, CheckResult::Block(block_reason()));
     assert_eq!(home.features.store.tree_rows_lock_count(), locks);
     drop(release_send);
@@ -854,7 +927,8 @@ mod tests {
   async fn an_unreadable_triggers_directory_fails_the_check() {
     let home = Home::new();
     let root = home.manager("root", None).await;
-    fs::write(home.features.store.session_dir(&root).join("triggers"), "not a directory").expect("the trigger path");
+    fs::write(home.features.store.session_dir(&root).join("triggers"), "not a directory")
+      .expect("the trigger path");
     assert!(check_pending_wake(&home.features, &web_turn(&root)).await.is_err());
   }
 
@@ -864,7 +938,9 @@ mod tests {
     let root = home.manager("root", None).await;
     add_pending_trigger(&home, &root, "t0");
     assert!(
-      wake_found(&home.features, &web_turn(&root), &StepTimes::default()).await.expect("the legacy path answers")
+      wake_found(&home.features, &web_turn(&root), &StepTimes::default())
+        .await
+        .expect("the legacy path answers")
     );
   }
 
@@ -890,9 +966,10 @@ mod tests {
     let recorded = RecordedEvents::default();
     let _capture = install_events(Arc::new(recorded.clone()));
 
-    let answered = check_pending_wake_slow_after(&home.features, &web_turn(&root), true, Duration::ZERO)
-      .await
-      .expect("the check answers");
+    let answered =
+      check_pending_wake_slow_after(&home.features, &web_turn(&root), true, Duration::ZERO)
+        .await
+        .expect("the check answers");
 
     assert_eq!(answered, CheckResult::Block(block_reason()));
     let events = recorded.events();

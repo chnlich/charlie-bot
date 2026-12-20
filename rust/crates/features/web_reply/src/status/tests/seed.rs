@@ -55,7 +55,12 @@ async fn a_manager_without_task_text_seeds_its_first_input_message() {
 #[tokio::test]
 async fn a_manager_with_task_text_seeds_the_goal_section() {
   let home = Home::new();
-  let sid = manager_with_task(&home, "seed-task", "## Goal\n\nShip the panel.\n\n## Requester Words\n\n- words").await;
+  let sid = manager_with_task(
+    &home,
+    "seed-task",
+    "## Goal\n\nShip the panel.\n\n## Requester Words\n\n- words",
+  )
+  .await;
 
   let meta = home.meta(&sid).await;
   seed_goal(&home.features, &meta).await.expect("the seed writes");
@@ -67,7 +72,9 @@ async fn a_manager_with_task_text_seeds_the_goal_section() {
 async fn a_stored_goal_and_a_worker_keep_their_status_untouched() {
   let home = Home::new();
   let manager = home.manager("seed-kept", None).await;
-  set_status(&home.features, &manager, r#"{"goal": "The real goal"}"#).await.expect("the set stores");
+  set_status(&home.features, &manager, r#"{"goal": "The real goal"}"#)
+    .await
+    .expect("the set stores");
   let worker = home.worker(&manager, "seed-worker").await;
 
   for sid in [manager.as_str(), worker.as_str()] {

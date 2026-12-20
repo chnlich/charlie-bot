@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_core::event_types::{
-  self, INPUT_EVENT_ID, OWNER_RUN_ID, TASK_CLOSE_REQUESTED, TURN_HOOKS, WEB_REPLY, WEB_REPLY_NOTICE, WEB_STATUS,
-  WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
+  self, INPUT_EVENT_ID, OWNER_RUN_ID, TASK_CLOSE_REQUESTED, TURN_HOOKS, WEB_REPLY,
+  WEB_REPLY_NOTICE, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{CheckResult, TurnInput};
@@ -78,16 +78,19 @@ pub fn web_turn_checks_apply(input: &TurnInput) -> bool {
 fn blocked_before(turn: &[Value], name: &str) -> bool {
   turn.iter().any(|event| {
     event["type"] == TURN_HOOKS
-      && event["results"]
-        .as_array()
-        .is_some_and(|results| results.iter().any(|result| result["name"] == name && result["result"] == "block"))
+      && event["results"].as_array().is_some_and(|results| {
+        results.iter().any(|result| result["name"] == name && result["result"] == "block")
+      })
   })
 }
 
 /// The `web-reply` entry: each user message the turn received has a web reply later than its receipt, or an async
 /// handoff after its receipt (`handoff::has_async_handoff_after`). The first miss blocks with the nudge text of each
 /// open message; a miss after that passes with the notice.
-pub async fn check_web_reply(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<CheckResult> {
+pub async fn check_web_reply(
+  features: &Arc<FeatureContext>,
+  input: &TurnInput,
+) -> anyhow::Result<CheckResult> {
   if !web_turn_checks_apply(input) {
     return Ok(CheckResult::Pass);
   }
@@ -109,7 +112,10 @@ pub fn check_web_status(input: &TurnInput, now: UtcDateTime) -> CheckResult {
   if !web_turn_checks_apply(input) || !status_command_due(input, now) {
     return CheckResult::Pass;
   }
-  let recorded = input.turn.iter().any(|event| event["type"] == WEB_STATUS || event["type"] == WEB_STATUS_CONFIRMED);
+  let recorded = input
+    .turn
+    .iter()
+    .any(|event| event["type"] == WEB_STATUS || event["type"] == WEB_STATUS_CONFIRMED);
   if recorded {
     return CheckResult::Pass;
   }
@@ -137,7 +143,8 @@ pub fn check_status_reread(input: &TurnInput, now: UtcDateTime) -> CheckResult {
     return CheckResult::Pass;
   };
   let after = &input.turn[last + 1..];
-  let unset: Vec<StatusList> = required_lists(input).into_iter().filter(|list| !names_list(after, list.key)).collect();
+  let unset: Vec<StatusList> =
+    required_lists(input).into_iter().filter(|list| !names_list(after, list.key)).collect();
   if unset.is_empty() {
     return CheckResult::Pass;
   }
@@ -160,9 +167,17 @@ struct StatusList {
 fn required_lists(input: &TurnInput) -> Vec<StatusList> {
   let mut lists = Vec::new();
   if !input.parent_approved {
-    lists.push(StatusList { key: WAITING_FIELD, label: "Waiting on you", items: waiting_texts(&input.status) });
+    lists.push(StatusList {
+      key: WAITING_FIELD,
+      label: "Waiting on you",
+      items: waiting_texts(&input.status),
+    });
   }
-  lists.push(StatusList { key: REMAINING_FIELD, label: "Remaining", items: remaining_texts(&input.status) });
+  lists.push(StatusList {
+    key: REMAINING_FIELD,
+    label: "Remaining",
+    items: remaining_texts(&input.status),
+  });
   lists.retain(|list| !list.items.is_empty());
   lists
 }
@@ -231,8 +246,10 @@ fn reread_reason(input: &TurnInput, last: usize, unset: &[StatusList]) -> String
 
 /// The notice of a `status-reread` second miss: the lists the turn left unset, each with its items as stored.
 fn left_items_notice(unset: &[StatusList]) -> String {
-  let left: Vec<String> =
-    unset.iter().map(|list| format!("The {} items left as stored: {}.", list.label, list.items.join("; "))).collect();
+  let left: Vec<String> = unset
+    .iter()
+    .map(|list| format!("The {} items left as stored: {}.", list.label, list.items.join("; ")))
+    .collect();
   format!(
     "Session status check: your last turn received an input and stored no status set after it that names {}. {}",
     list_names(unset),
@@ -247,10 +264,9 @@ fn unanswered_user_messages(turn: &[Value]) -> anyhow::Result<Vec<(String, Strin
   let mut seen = HashSet::new();
   let mut unanswered = Vec::new();
   for receipt in received_receipts(turn)? {
-    let Some(input) = events
-      .iter()
-      .find(|event| event.get("id").and_then(CompactValue::as_str) == Some(receipt.input_event_id.as_str()))
-    else {
+    let Some(input) = events.iter().find(|event| {
+      event.get("id").and_then(CompactValue::as_str) == Some(receipt.input_event_id.as_str())
+    }) else {
       continue;
     };
     let Some(user_id) = reply::answered_user_id(input) else { continue };
@@ -303,7 +319,10 @@ pub async fn show_notice(
   for (user_id, _) in open {
     if notices.iter().any(|event| {
       event.get("content").and_then(CompactValue::as_str) == Some(message)
-        && event.get(WEB_REPLY_NOTICE).and_then(|record| record.get(INPUT_EVENT_ID)).and_then(CompactValue::as_str)
+        && event
+          .get(WEB_REPLY_NOTICE)
+          .and_then(|record| record.get(INPUT_EVENT_ID))
+          .and_then(CompactValue::as_str)
           == Some(user_id.as_str())
     }) {
       continue;
@@ -326,7 +345,10 @@ pub async fn show_notice(
 
 /// Whether the session's newest run left a close request pending. A request that a
 /// later run owns was voided by the wake that started that run, so it does not count.
-pub(crate) async fn close_request_pending(store: &Arc<Store>, session_id: &str) -> anyhow::Result<bool> {
+pub(crate) async fn close_request_pending(
+  store: &Arc<Store>,
+  session_id: &str,
+) -> anyhow::Result<bool> {
   let store = Arc::clone(store);
   let session = session_id.to_string();
   tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
@@ -340,7 +362,8 @@ pub(crate) async fn close_request_pending(store: &Arc<Store>, session_id: &str) 
       .collect();
     Ok(facts.close_requests.iter().any(|request| {
       let request_id = request.get(event_types::REQUEST_ID).and_then(CompactValue::as_str);
-      request.get(OWNER_RUN_ID).and_then(CompactValue::as_str) == newest_run_id && !closed.contains(&request_id)
+      request.get(OWNER_RUN_ID).and_then(CompactValue::as_str) == newest_run_id
+        && !closed.contains(&request_id)
     }))
   })
   .await
@@ -349,7 +372,9 @@ pub(crate) async fn close_request_pending(store: &Arc<Store>, session_id: &str) 
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::event_types::{AGENT_MESSAGE, CHILD_REPORT, COLD_READ_CHECK, SCHEDULED_TRIGGER, TASK_DELEGATED};
+  use charliebot_core::event_types::{
+    AGENT_MESSAGE, CHILD_REPORT, COLD_READ_CHECK, SCHEDULED_TRIGGER, TASK_DELEGATED,
+  };
   use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
   use charliebot_tasks::task_input_prompt::child_report_text;
 
@@ -407,13 +432,15 @@ mod tests {
     let home = Home::new();
     let session = home.manager("web", None).await;
     let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z")];
-    let first = check_web_reply(&home.features, &input_of(&session, false, 0, turn.clone())).await.unwrap();
+    let first =
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn.clone())).await.unwrap();
     assert!(matches!(first, CheckResult::Block(_)), "{first:?}");
     assert!(text_of(&first).contains("The unanswered message begins: \"the question\"."));
 
     let mut second_turn = turn;
     second_turn.push(block_record(WEB_REPLY_ENTRY));
-    let second = check_web_reply(&home.features, &input_of(&session, false, 0, second_turn)).await.unwrap();
+    let second =
+      check_web_reply(&home.features, &input_of(&session, false, 0, second_turn)).await.unwrap();
     assert_eq!(second, CheckResult::Notice(reply::NOTICE_TEXT.to_string()));
   }
 
@@ -421,15 +448,24 @@ mod tests {
   async fn a_web_reply_after_the_receipt_answers_the_message() {
     let home = Home::new();
     let session = home.manager("web", None).await;
-    let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z"), reply_at("r1", "2026-01-01T00:00:05Z")];
-    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+    let turn = vec![
+      user("u1", "the question", "2026-01-01T00:00:01Z"),
+      reply_at("r1", "2026-01-01T00:00:05Z"),
+    ];
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Pass
+    );
   }
 
   #[tokio::test]
   async fn a_reply_at_the_receipt_instant_does_not_answer_it() {
     let home = Home::new();
     let session = home.manager("web", None).await;
-    let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z"), reply_at("r1", "2026-01-01T00:00:01Z")];
+    let turn = vec![
+      user("u1", "the question", "2026-01-01T00:00:01Z"),
+      reply_at("r1", "2026-01-01T00:00:01Z"),
+    ];
     assert!(matches!(
       check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
       CheckResult::Block(_)
@@ -472,10 +508,13 @@ mod tests {
     let mut turn = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
     turn.push(block_record(WEB_REPLY_ENTRY));
     turn.push(block_record(WEB_STATUS_ENTRY));
-    let text = text_of(&check_web_status(&failed_continuation_of(&session, turn.clone()))).to_string();
+    let text =
+      text_of(&check_web_status(&failed_continuation_of(&session, turn.clone()))).to_string();
     assert_eq!(text, FAILED_CONTINUATION_STATUS_NOTICE);
     assert_eq!(
-      check_web_reply(&home.features, &failed_continuation_of(&session, turn.clone())).await.unwrap(),
+      check_web_reply(&home.features, &failed_continuation_of(&session, turn.clone()))
+        .await
+        .unwrap(),
       CheckResult::Notice(reply::NOTICE_TEXT.to_string())
     );
 
@@ -490,14 +529,18 @@ mod tests {
     let session = home.manager("web", None).await;
     let unanswered = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
     assert_eq!(
-      check_web_reply(&home.features, &input_of(&session, false, 1, unanswered.clone())).await.unwrap(),
+      check_web_reply(&home.features, &input_of(&session, false, 1, unanswered.clone()))
+        .await
+        .unwrap(),
       CheckResult::Pass
     );
 
     let mut closing = unanswered;
     closing.push(json!({"type": TASK_CLOSE_REQUESTED, "id": "close-1"}));
     assert_eq!(
-      check_web_reply(&home.features, &input_of(&session, false, 0, closing.clone())).await.unwrap(),
+      check_web_reply(&home.features, &input_of(&session, false, 0, closing.clone()))
+        .await
+        .unwrap(),
       CheckResult::Pass
     );
     assert_eq!(check_web_status(&input_of(&session, false, 0, closing)), CheckResult::Pass);
@@ -515,7 +558,10 @@ mod tests {
     read_only.status = status.clone();
     let mut operator = input_of(&session, false, 0, turn);
     operator.status = status;
-    assert!(matches!(check_web_reply(&home.features, &read_only).await.unwrap(), CheckResult::Block(_)));
+    assert!(matches!(
+      check_web_reply(&home.features, &read_only).await.unwrap(),
+      CheckResult::Block(_)
+    ));
     assert!(matches!(check_web_status(&read_only), CheckResult::Block(_)));
     assert!(matches!(check_status_reread(&read_only), CheckResult::Block(_)));
     assert_eq!(
@@ -525,7 +571,12 @@ mod tests {
   }
 
   /// The input of a turn of `session`, so the reads of the turn-end check reach that session's triggers and children.
-  fn input_of(session: &str, colleague_read_only: bool, exit_code: i64, turn: Vec<Value>) -> TurnInput {
+  fn input_of(
+    session: &str,
+    colleague_read_only: bool,
+    exit_code: i64,
+    turn: Vec<Value>,
+  ) -> TurnInput {
     TurnInput { session_id: session.to_string(), ..input(colleague_read_only, exit_code, turn) }
   }
 
@@ -561,8 +612,12 @@ mod tests {
   async fn a_delegation_after_the_receipt_hands_the_message_off() {
     let home = Home::new();
     let session = home.manager("delegating", None).await;
-    let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z"), delegated("2026-01-01T00:00:05Z")];
-    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+    let turn =
+      vec![user("u1", "the question", "2026-01-01T00:00:01Z"), delegated("2026-01-01T00:00:05Z")];
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Pass
+    );
   }
 
   #[tokio::test]
@@ -571,7 +626,10 @@ mod tests {
     let session = home.manager("triggering", None).await;
     arm_trigger(&home, &session, "2026-01-01T00:00:05Z");
     let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z")];
-    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Pass
+    );
   }
 
   #[tokio::test]
@@ -580,7 +638,10 @@ mod tests {
     let session = home.manager("parent", None).await;
     home.child(&session, "helper").await;
     let turn = vec![user("u1", "the question", "2000-01-01T00:00:01Z")];
-    assert_eq!(check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(), CheckResult::Pass);
+    assert_eq!(
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap(),
+      CheckResult::Pass
+    );
   }
 
   #[tokio::test]
@@ -612,7 +673,8 @@ mod tests {
       delegated("2026-01-01T00:00:05Z"),
       user("u2", "the second question", "2026-01-01T00:00:10Z"),
     ];
-    let result = check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap();
+    let result =
+      check_web_reply(&home.features, &input_of(&session, false, 0, turn)).await.unwrap();
     assert!(matches!(result, CheckResult::Block(_)), "{result:?}");
     assert!(text_of(&result).contains("the second question"), "{result:?}");
     assert!(!text_of(&result).contains("the first question"), "{result:?}");
@@ -644,13 +706,20 @@ mod tests {
     let legacy = json!({"goal": "g", "waiting": [{"text": "legacy item", "context": "c"}]});
     let received = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
 
-    let no_set = TurnInput { parent_approved: true, status: legacy.clone(), ..input(false, 0, received.clone()) };
+    let no_set = TurnInput {
+      parent_approved: true,
+      status: legacy.clone(),
+      ..input(false, 0, received.clone())
+    };
     assert_eq!(check_status_reread(&no_set), CheckResult::Pass);
 
     let mut cleared = received.clone();
     cleared.push(json!({"type": WEB_STATUS, "id": "s1", "web_status_changed": ["waiting"]}));
-    let empty_list =
-      TurnInput { parent_approved: true, status: json!({"goal": "g", "waiting": []}), ..input(false, 0, cleared) };
+    let empty_list = TurnInput {
+      parent_approved: true,
+      status: json!({"goal": "g", "waiting": []}),
+      ..input(false, 0, cleared)
+    };
     assert_eq!(check_status_reread(&empty_list), CheckResult::Pass);
   }
 
@@ -662,13 +731,20 @@ mod tests {
     let received = vec![user("u1", "q", "2026-01-01T00:00:01Z")];
 
     let blocked = TurnInput { status: legacy.clone(), ..input(false, 0, received.clone()) };
-    let CheckResult::Block(reason) = check_status_reread(&blocked) else { panic!("the reminder blocks") };
-    assert!(reason.starts_with("Session status reminder:") && reason.contains("holds 1 item"), "{reason}");
+    let CheckResult::Block(reason) = check_status_reread(&blocked) else {
+      panic!("the reminder blocks")
+    };
+    assert!(
+      reason.starts_with("Session status reminder:") && reason.contains("holds 1 item"),
+      "{reason}"
+    );
 
     let mut second = received;
     second.push(block_record(STATUS_REREAD_ENTRY));
     let noticed = TurnInput { status: legacy, ..input(false, 0, second) };
-    let CheckResult::Notice(notice) = check_status_reread(&noticed) else { panic!("the second miss notices") };
+    let CheckResult::Notice(notice) = check_status_reread(&noticed) else {
+      panic!("the second miss notices")
+    };
     assert!(notice.contains("legacy item"), "{notice}");
   }
 
@@ -680,7 +756,8 @@ mod tests {
   /// The stored status of a session whose Waiting on you list holds `waiting` and whose Remaining list holds
   /// `remaining`.
   fn stored_lists(waiting: &[&str], remaining: &[&str]) -> Value {
-    let items: Vec<Value> = waiting.iter().map(|text| json!({"text": text, "context": "c"})).collect();
+    let items: Vec<Value> =
+      waiting.iter().map(|text| json!({"text": text, "context": "c"})).collect();
     json!({"goal": "g", "waiting": items, "remaining": remaining})
   }
 
@@ -694,30 +771,44 @@ mod tests {
   #[test]
   fn an_input_turn_with_remaining_needs_a_set_that_names_remaining_after_the_input() {
     let status = stored_lists(&[], &["Land the list"]);
-    let turn = |after: Vec<Value>| TurnInput { status: status.clone(), ..input(false, 0, input_turn(after)) };
+    let turn = |after: Vec<Value>| TurnInput {
+      status: status.clone(),
+      ..input(false, 0, input_turn(after))
+    };
 
     // A confirm alone blocks with the reason naming Remaining; the second miss notices the list left.
     let confirm = json!({"type": WEB_STATUS_CONFIRMED, "id": "c1"});
     let CheckResult::Block(reason) = check_status_reread(&turn(vec![confirm.clone()])) else {
       panic!("the confirm blocks")
     };
-    assert!(reason.contains("Remaining holds 1 item") && reason.contains("the Remaining list"), "{reason}");
+    assert!(
+      reason.contains("Remaining holds 1 item") && reason.contains("the Remaining list"),
+      "{reason}"
+    );
     let mut second = input_turn(vec![confirm]);
     second.push(block_record(STATUS_REREAD_ENTRY));
     let noticed = TurnInput { status: status.clone(), ..input(false, 0, second) };
-    let CheckResult::Notice(notice) = check_status_reread(&noticed) else { panic!("the second miss notices") };
+    let CheckResult::Notice(notice) = check_status_reread(&noticed) else {
+      panic!("the second miss notices")
+    };
     assert!(notice.contains("The Remaining items left as stored: Land the list."), "{notice}");
 
     // A set that names Remaining after the input passes.
     assert_eq!(check_status_reread(&turn(vec![status_set(&["remaining"])])), CheckResult::Pass);
 
     // A set that names only Now blocks.
-    assert!(matches!(check_status_reread(&turn(vec![status_set(&["now"])])), CheckResult::Block(_)));
+    assert!(matches!(
+      check_status_reread(&turn(vec![status_set(&["now"])])),
+      CheckResult::Block(_)
+    ));
 
     // An exit-3 set prints its cold read and stores nothing: only the record of that read follows the input.
     let record = json!({"type": COLD_READ_CHECK, "id": "k1", "name": "remaining"});
     assert!(matches!(check_status_reread(&turn(vec![record.clone()])), CheckResult::Block(_)));
-    assert_eq!(check_status_reread(&turn(vec![record, status_set(&["remaining"])])), CheckResult::Pass);
+    assert_eq!(
+      check_status_reread(&turn(vec![record, status_set(&["remaining"])])),
+      CheckResult::Pass
+    );
   }
 
   #[test]
@@ -731,7 +822,9 @@ mod tests {
 
     assert_eq!(check_status_reread(&turn(vec![status_set(&["remaining"])])), CheckResult::Pass);
     let confirm = json!({"type": WEB_STATUS_CONFIRMED, "id": "c1"});
-    let CheckResult::Block(reason) = check_status_reread(&turn(vec![confirm])) else { panic!("the confirm blocks") };
+    let CheckResult::Block(reason) = check_status_reread(&turn(vec![confirm])) else {
+      panic!("the confirm blocks")
+    };
     assert!(reason.contains("Remaining holds 1 item"), "{reason}");
     assert!(!reason.contains("Waiting on you"), "{reason}");
   }
@@ -739,18 +832,30 @@ mod tests {
   #[test]
   fn an_input_turn_with_both_lists_names_each_list_its_set_leaves_out() {
     let status = stored_lists(&["Choose the title"], &["Land the list"]);
-    let turn = |after: Vec<Value>| TurnInput { status: status.clone(), ..input(false, 0, input_turn(after)) };
+    let turn = |after: Vec<Value>| TurnInput {
+      status: status.clone(),
+      ..input(false, 0, input_turn(after))
+    };
 
-    let CheckResult::Block(reason) = check_status_reread(&turn(vec![status_set(&["waiting"])])) else {
+    let CheckResult::Block(reason) = check_status_reread(&turn(vec![status_set(&["waiting"])]))
+    else {
       panic!("the set without Remaining blocks")
     };
-    assert!(reason.contains("Remaining holds 1 item") && !reason.contains("Waiting on you holds"), "{reason}");
+    assert!(
+      reason.contains("Remaining holds 1 item") && !reason.contains("Waiting on you holds"),
+      "{reason}"
+    );
 
     let confirm = json!({"type": WEB_STATUS_CONFIRMED, "id": "c1"});
-    let CheckResult::Block(reason) = check_status_reread(&turn(vec![confirm])) else { panic!("the confirm blocks") };
+    let CheckResult::Block(reason) = check_status_reread(&turn(vec![confirm])) else {
+      panic!("the confirm blocks")
+    };
     assert!(reason.contains("Waiting on you holds 1 item and Remaining holds 1 item"), "{reason}");
 
-    assert_eq!(check_status_reread(&turn(vec![status_set(&["waiting", "remaining"])])), CheckResult::Pass);
+    assert_eq!(
+      check_status_reread(&turn(vec![status_set(&["waiting", "remaining"])])),
+      CheckResult::Pass
+    );
   }
 
   /// An agent message that the turn received at 00:00:01.
@@ -789,8 +894,13 @@ mod tests {
       scheduled_trigger_input(),
     ];
     for event in inputs {
-      let confirmed = TurnInput { status: status.clone(), ..input(false, 0, vec![event.clone(), confirm.clone()]) };
-      let CheckResult::Block(reason) = check_status_reread(&confirmed) else { panic!("the confirm blocks: {event}") };
+      let confirmed = TurnInput {
+        status: status.clone(),
+        ..input(false, 0, vec![event.clone(), confirm.clone()])
+      };
+      let CheckResult::Block(reason) = check_status_reread(&confirmed) else {
+        panic!("the confirm blocks: {event}")
+      };
       assert!(reason.contains("Remaining holds 1 item"), "{event}: {reason}");
 
       let named = vec![event.clone(), status_set(&["remaining"])];
@@ -804,15 +914,21 @@ mod tests {
   fn an_agent_message_only_turn_still_needs_waiting_on_you() {
     let waiting = stored_lists(&["Choose the title"], &["Land the list"]);
     let confirm = json!({"type": WEB_STATUS_CONFIRMED, "id": "c1"});
-    let turn = TurnInput { status: waiting, ..input(false, 0, vec![agent_message_input(), confirm]) };
-    let CheckResult::Block(reason) = check_status_reread(&turn) else { panic!("the confirm blocks") };
+    let turn =
+      TurnInput { status: waiting, ..input(false, 0, vec![agent_message_input(), confirm]) };
+    let CheckResult::Block(reason) = check_status_reread(&turn) else {
+      panic!("the confirm blocks")
+    };
     assert!(reason.contains("Waiting on you holds 1 item"), "{reason}");
   }
 
   #[test]
   fn a_turn_without_an_input_passes_with_a_remaining_list() {
     let status = stored_lists(&[], &["Land the list"]);
-    let no_input = TurnInput { status, ..input(false, 0, vec![json!({"type": WEB_STATUS_CONFIRMED, "id": "c1"})]) };
+    let no_input = TurnInput {
+      status,
+      ..input(false, 0, vec![json!({"type": WEB_STATUS_CONFIRMED, "id": "c1"})])
+    };
     assert_eq!(check_status_reread(&no_input), CheckResult::Pass);
   }
 
@@ -839,7 +955,9 @@ mod tests {
         ..input(false, 0, Vec::new())
       };
       let opening = reply::message_opening(&child_report_text(&report, provenance));
-      let CheckResult::Block(reason) = check_status_reread(&turn) else { panic!("the reminder blocks") };
+      let CheckResult::Block(reason) = check_status_reread(&turn) else {
+        panic!("the reminder blocks")
+      };
       assert!(reason.contains(&format!("begins \"{opening}\"")), "{reason}");
       assert!(!reason.contains("begins \"\""), "{reason}");
     }
@@ -850,14 +968,19 @@ mod tests {
     let trigger = json!({
       "type": SCHEDULED_TRIGGER, "id": "t1", "content": "Nightly sweep", "received_at": "2026-01-01T00:00:01Z",
     });
-    let cases = [(user("u1", "the question", "2026-01-01T00:00:01Z"), "the question"), (trigger, "Nightly sweep")];
+    let cases = [
+      (user("u1", "the question", "2026-01-01T00:00:01Z"), "the question"),
+      (trigger, "Nightly sweep"),
+    ];
     for (event, content) in cases {
       let turn = TurnInput {
         status: json!({"waiting": [{"text": "Review the draft"}]}),
         turn: vec![event],
         ..input(false, 0, Vec::new())
       };
-      let CheckResult::Block(reason) = check_status_reread(&turn) else { panic!("the reminder blocks") };
+      let CheckResult::Block(reason) = check_status_reread(&turn) else {
+        panic!("the reminder blocks")
+      };
       assert!(reason.contains(&format!("begins \"{content}\"")), "{reason}");
     }
   }
@@ -869,10 +992,16 @@ mod tests {
     let turn = vec![user("u1", "the question", "2026-01-01T00:00:01Z")];
 
     assert!(show_notice(&home.features, &session_id, &turn, "no reply").await.unwrap());
-    assert_eq!(home.events(&session_id).iter().filter(|event| event["type"] == WEB_REPLY_NOTICE).count(), 1);
+    assert_eq!(
+      home.events(&session_id).iter().filter(|event| event["type"] == WEB_REPLY_NOTICE).count(),
+      1
+    );
 
     // A turn without an unanswered user message attaches nothing, so the runner records the notice itself.
     assert!(!show_notice(&home.features, &session_id, &[], "no reply").await.unwrap());
-    assert_eq!(home.events(&session_id).iter().filter(|event| event["type"] == WEB_REPLY_NOTICE).count(), 1);
+    assert_eq!(
+      home.events(&session_id).iter().filter(|event| event["type"] == WEB_REPLY_NOTICE).count(),
+      1
+    );
   }
 }

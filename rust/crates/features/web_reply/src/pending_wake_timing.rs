@@ -25,7 +25,11 @@ impl StepTimes {
   }
 
   /// Awaits `step` and records its duration under `name`, whatever it returns.
-  pub(crate) async fn timed_async<T>(&self, name: &'static str, step: impl Future<Output = T>) -> T {
+  pub(crate) async fn timed_async<T>(
+    &self,
+    name: &'static str,
+    step: impl Future<Output = T>,
+  ) -> T {
     let started = Instant::now();
     let value = step.await;
     self.record_since(name, started);
@@ -47,7 +51,12 @@ impl StepTimes {
     let total_ms = total.as_millis() as u64;
     tracing::warn!(session = session_id, total_ms, steps = steps.len(), "pending_wake_slow");
     for (step, elapsed) in steps.iter() {
-      tracing::warn!(session = session_id, step, ms = elapsed.as_millis() as u64, "pending_wake_step");
+      tracing::warn!(
+        session = session_id,
+        step,
+        ms = elapsed.as_millis() as u64,
+        "pending_wake_step"
+      );
     }
   }
 }

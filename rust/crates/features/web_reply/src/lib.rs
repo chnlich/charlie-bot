@@ -81,7 +81,9 @@ mod tests {
   #[test]
   fn registers_one_router_that_claims_the_web_reply_paths_only() {
     let mut registry = RuntimeHooks::new();
-    registry.install_package("features.web_reply", register).expect("the web reply package registers");
+    registry
+      .install_package("features.web_reply", register)
+      .expect("the web reply package registers");
 
     let routers = registry.routers();
     assert_eq!(routers.len(), 1);
@@ -104,23 +106,37 @@ mod tests {
     let sid = home.manager("session", None).await;
     let reply = "/api/internal/web/reply";
 
-    let (status, body) = home.send(Method::POST, reply, Some(json!({"session_id": sid, "text": "the answer"}))).await;
+    let (status, body) =
+      home.send(Method::POST, reply, Some(json!({"session_id": sid, "text": "the answer"}))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"posted": true, "chars": 10, "over_budget": false}));
 
-    let (status, body) = home.send(Method::POST, reply, Some(json!({"session_id": "no-such", "text": "x"}))).await;
-    assert_eq!((status, body), (StatusCode::NOT_FOUND, json!({"detail": SESSION_NOT_FOUND_DETAIL})));
+    let (status, body) =
+      home.send(Method::POST, reply, Some(json!({"session_id": "no-such", "text": "x"}))).await;
+    assert_eq!(
+      (status, body),
+      (StatusCode::NOT_FOUND, json!({"detail": SESSION_NOT_FOUND_DETAIL}))
+    );
 
-    let (status, body) = home.send(Method::POST, reply, Some(json!({"session_id": sid, "text": " "}))).await;
-    assert_eq!((status, body), (StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": "Reply text is empty"})));
+    let (status, body) =
+      home.send(Method::POST, reply, Some(json!({"session_id": sid, "text": " "}))).await;
+    assert_eq!(
+      (status, body),
+      (StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": "Reply text is empty"}))
+    );
 
-    let (status, body) = home.send(Method::POST, reply, Some(json!({"session_id": 5, "text": "x"}))).await;
+    let (status, body) =
+      home.send(Method::POST, reply, Some(json!({"session_id": 5, "text": "x"}))).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], json!("value_error"));
     assert_eq!(body["detail"][0]["loc"], json!(["body", "session_id"]));
 
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/status", Some(json!({"session_id": sid, "text": r#"{"now": "Running"}"#})))
+      .send(
+        Method::POST,
+        "/api/internal/web/status",
+        Some(json!({"session_id": sid, "text": r#"{"now": "Running"}"#})),
+      )
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["now"], json!("Running"));
@@ -129,9 +145,13 @@ mod tests {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["loc"], json!(["query", "session_id"]));
 
-    let (status, body) = home.send(Method::GET, &format!("/api/internal/web/dialog?session_id={sid}"), None).await;
+    let (status, body) =
+      home.send(Method::GET, &format!("/api/internal/web/dialog?session_id={sid}"), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"session_id": sid, "entries": [{"role": "web_reply", "content": "the answer"}]}));
+    assert_eq!(
+      body,
+      json!({"session_id": sid, "entries": [{"role": "web_reply", "content": "the answer"}]})
+    );
   }
 
   #[tokio::test]
@@ -147,7 +167,8 @@ mod tests {
     let status_text = json!({"waiting": [item.clone()]}).to_string();
     let unread_body = json!({"session_id": sid, "text": status_text});
 
-    let (status, body) = home.send(Method::POST, "/api/internal/web/status/unread", Some(unread_body.clone())).await;
+    let (status, body) =
+      home.send(Method::POST, "/api/internal/web/status/unread", Some(unread_body.clone())).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"unread": [item]})));
 
     let (status, body) = home
@@ -166,11 +187,17 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["item_sha256"].as_str().unwrap().len(), 64);
 
-    let (status, body) = home.send(Method::POST, "/api/internal/web/status/unread", Some(unread_body)).await;
+    let (status, body) =
+      home.send(Method::POST, "/api/internal/web/status/unread", Some(unread_body)).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"unread": []})));
 
-    let (status, body) =
-      home.send(Method::POST, "/api/internal/web/status", Some(json!({"session_id": sid, "text": status_text}))).await;
+    let (status, body) = home
+      .send(
+        Method::POST,
+        "/api/internal/web/status",
+        Some(json!({"session_id": sid, "text": status_text})),
+      )
+      .await;
     assert_eq!(status, StatusCode::OK);
     let stored_item = &body["waiting"][0];
     assert_eq!(stored_item["text"], item["text"]);
@@ -192,8 +219,11 @@ mod tests {
     assert_eq!(body["detail"][0]["type"], "value_error");
     assert_eq!(body["detail"][0]["loc"], json!(["body", "item"]));
 
-    let ask_checks =
-      home.events(&sid).into_iter().filter(|event| event["type"] == "cold_read_check").collect::<Vec<_>>();
+    let ask_checks = home
+      .events(&sid)
+      .into_iter()
+      .filter(|event| event["type"] == "cold_read_check")
+      .collect::<Vec<_>>();
     assert_eq!(ask_checks.len(), 1);
     assert_eq!(ask_checks[0]["name"], "ask");
     assert_eq!(ask_checks[0]["backend"], "haiku");
@@ -221,7 +251,11 @@ mod tests {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["remaining_sha256"].as_str().unwrap().len(), 64);
 
-    let checks = home.events(&sid).into_iter().filter(|event| event["type"] == "cold_read_check").collect::<Vec<_>>();
+    let checks = home
+      .events(&sid)
+      .into_iter()
+      .filter(|event| event["type"] == "cold_read_check")
+      .collect::<Vec<_>>();
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0]["name"], "remaining");
     assert_eq!(checks[0]["content"], "Cold read of the Remaining list");
@@ -267,20 +301,36 @@ mod tests {
     // 1. Plain reply posts at first submission
     let plain_text = "已确认修复完成，测试全部通过。";
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": plain_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/reply/unread",
+        Some(json!({"session_id": sid, "text": plain_text})),
+      )
       .await;
-    assert_eq!((status, body["unread"].clone(), body["round"].clone()), (StatusCode::OK, json!(true), json!(1)));
+    assert_eq!(
+      (status, body["unread"].clone(), body["round"].clone()),
+      (StatusCode::OK, json!(true), json!(1))
+    );
     assert_eq!(body["code_findings"], json!([]));
 
-    let (status, body) =
-      home.send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": plain_text}))).await;
+    let (status, body) = home
+      .send(
+        Method::POST,
+        "/api/internal/web/reply",
+        Some(json!({"session_id": sid, "text": plain_text})),
+      )
+      .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["posted"], json!(true));
 
     // 2. Reply with bare commit hash is refused by the code check, which records the refused submission
     let bare_hash_text = "已合并 a6799847a 修复状态折叠。";
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": bare_hash_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/reply/unread",
+        Some(json!({"session_id": sid, "text": bare_hash_text})),
+      )
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["unread"], json!(true));
@@ -290,7 +340,11 @@ mod tests {
 
     // First attempt to post directly without a model read is refused with 422
     let (status, _) = home
-      .send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": bare_hash_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/reply",
+        Some(json!({"session_id": sid, "text": bare_hash_text})),
+      )
       .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
@@ -314,7 +368,11 @@ mod tests {
 
     // The recorded code finding is listed: the reply has its submissions, so unread returns unread: false
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": bare_hash_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/reply/unread",
+        Some(json!({"session_id": sid, "text": bare_hash_text})),
+      )
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["unread"], json!(false));
@@ -322,7 +380,11 @@ mod tests {
 
     // Second submission posts and records the code finding on the web_reply event
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/reply", Some(json!({"session_id": sid, "text": bare_hash_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/reply",
+        Some(json!({"session_id": sid, "text": bare_hash_text})),
+      )
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["posted"], json!(true));
@@ -337,7 +399,11 @@ mod tests {
     // 3. Reply with rule-defined term such as 读回 is flagged
     let rule_term_text = "把提交和读回要求交给测试。";
     let (status, body) = home
-      .send(Method::POST, "/api/internal/web/reply/unread", Some(json!({"session_id": sid, "text": rule_term_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/reply/unread",
+        Some(json!({"session_id": sid, "text": rule_term_text})),
+      )
       .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["unread"], json!(true));
@@ -349,10 +415,13 @@ mod tests {
   /// The session-api routes of `home`, answered for one GET request.
   async fn session_api_get(home: &test_support::Home, uri: &str) -> Value {
     let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
-    let response =
-      charliebot_session_api::routes(&home.handles).oneshot(request).await.expect("the router is infallible");
+    let response = charliebot_session_api::routes(&home.handles)
+      .oneshot(request)
+      .await
+      .expect("the router is infallible");
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+    let bytes =
+      axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     serde_json::from_slice(&bytes).expect("the body is JSON")
   }
 
@@ -376,7 +445,11 @@ mod tests {
     let token = full["token"].as_str().expect("a poll names its state").to_string();
 
     let (status, _) = home
-      .send(Method::POST, "/api/internal/web/status/unread", Some(json!({"session_id": sid, "text": status_text})))
+      .send(
+        Method::POST,
+        "/api/internal/web/status/unread",
+        Some(json!({"session_id": sid, "text": status_text})),
+      )
       .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = home
@@ -393,18 +466,39 @@ mod tests {
       )
       .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) =
-      home.send(Method::POST, "/api/internal/web/status", Some(json!({"session_id": sid, "text": status_text}))).await;
+    let (status, _) = home
+      .send(
+        Method::POST,
+        "/api/internal/web/status",
+        Some(json!({"session_id": sid, "text": status_text})),
+      )
+      .await;
     assert_eq!(status, StatusCode::OK);
 
-    let raised = session_api_get(&home, &format!("/api/sessions/status?ids={sid}&since={token}")).await;
-    assert_eq!(raised["rows"].as_object().expect("rows are an object").keys().collect::<Vec<_>>(), vec![&sid]);
+    let raised =
+      session_api_get(&home, &format!("/api/sessions/status?ids={sid}&since={token}")).await;
+    assert_eq!(
+      raised["rows"].as_object().expect("rows are an object").keys().collect::<Vec<_>>(),
+      vec![&sid]
+    );
     assert_eq!(raised["rows"][&sid]["has_waiting_items"], json!(true));
 
-    home.features.store.archive_session(&sid).await.expect("the session archives").expect("the session exists");
+    home
+      .features
+      .store
+      .archive_session(&sid)
+      .await
+      .expect("the session archives")
+      .expect("the session exists");
     let archived = session_api_get(&home, &format!("/api/sessions/status?ids={sid}")).await;
     assert_eq!(archived["rows"][&sid]["has_waiting_items"], json!(true));
-    home.features.store.unarchive_session(&sid).await.expect("the session unarchives").expect("the session exists");
+    home
+      .features
+      .store
+      .unarchive_session(&sid)
+      .await
+      .expect("the session unarchives")
+      .expect("the session exists");
     let token = archived["token"].as_str().expect("a full poll names its state").to_string();
 
     let (status, _) = home
@@ -415,12 +509,16 @@ mod tests {
       )
       .await;
     assert_eq!(status, StatusCode::OK);
-    let cleared = session_api_get(&home, &format!("/api/sessions/status?ids={sid}&since={token}")).await;
+    let cleared =
+      session_api_get(&home, &format!("/api/sessions/status?ids={sid}&since={token}")).await;
     assert_eq!(cleared["rows"][&sid]["has_waiting_items"], json!(false));
 
     let listing = session_api_get(&home, "/api/sessions/").await;
-    let row =
-      listing.as_array().expect("the Workspace listing is a row array").iter().find(|row| row["id"] == json!(sid));
+    let row = listing
+      .as_array()
+      .expect("the Workspace listing is a row array")
+      .iter()
+      .find(|row| row["id"] == json!(sid));
     assert_eq!(row.expect("the manager is listed")["has_waiting_items"], json!(false));
   }
 
@@ -453,6 +551,9 @@ mod tests {
       assert_eq!(validate_session_fields(&mut values), None);
     }
     let mut values = Map::from_iter([(event_types::STATUS_CHECKS.to_string(), json!("off"))]);
-    assert_eq!(validate_session_fields(&mut values), Some("status_checks must be true or false".to_string()));
+    assert_eq!(
+      validate_session_fields(&mut values),
+      Some("status_checks must be true or false".to_string())
+    );
   }
 }

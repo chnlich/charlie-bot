@@ -26,7 +26,10 @@ const PAGE_TO_ADD: &str = "Link each item to its own decision page: a waiting pa
 
 /// Refuse a Waiting on you list that holds an item whose link is neither a decision page nor an action link. The
 /// refusal names each refused item with its reason and the page to add; the caller stores nothing.
-pub(crate) fn refuse_non_decision_links(features: &FeatureContext, items: &[WaitingItem]) -> Result<(), WebReplyError> {
+pub(crate) fn refuse_non_decision_links(
+  features: &FeatureContext,
+  items: &[WaitingItem],
+) -> Result<(), WebReplyError> {
   if items.is_empty() {
     return Ok(());
   }
@@ -81,7 +84,9 @@ pub(crate) fn decision_page_reason(link: &str, page_genre: PageGenreFn) -> Resul
     Err(error) => Err(format!("links {link:?}, which cannot be read as a link: {error}")),
     Ok(Some(page)) => match page_genre(&page) {
       Some(genre) if DECISION_GENRES.contains(&genre) => Ok(()),
-      Some(genre) => Err(format!("links {link:?}, a page of genre {genre}, which is not a decision page")),
+      Some(genre) => {
+        Err(format!("links {link:?}, a page of genre {genre}, which is not a decision page"))
+      }
       None => Err(format!("links {link:?}, which is not a decision page")),
     },
     Ok(None) => Err(format!("links {link:?}, which is not a decision page")),
@@ -98,7 +103,10 @@ fn is_draft_card(link: &str) -> bool {
   };
   url.path() == "/"
     && url.query_pairs().any(|(key, value)| key == "session" && !value.is_empty())
-    && url.fragment().and_then(|fragment| fragment.strip_prefix(DRAFT_FRAGMENT_PREFIX)).is_some_and(|id| !id.is_empty())
+    && url
+      .fragment()
+      .and_then(|fragment| fragment.strip_prefix(DRAFT_FRAGMENT_PREFIX))
+      .is_some_and(|id| !id.is_empty())
 }
 
 #[cfg(test)]
@@ -122,14 +130,16 @@ mod tests {
   #[test]
   fn a_decision_page_of_each_decision_genre_stands() {
     for genre in DECISION_GENRES {
-      let link = format!("/absolute_filepath/srv/charliebot/sessions/s1/artifacts/{genre}_topic_v1.html");
+      let link =
+        format!("/absolute_filepath/srv/charliebot/sessions/s1/artifacts/{genre}_topic_v1.html");
       assert_eq!(judge_link(Some(&link), genre_of), Ok(()), "{link}");
     }
   }
 
   #[test]
   fn an_explain_page_or_a_page_without_a_genre_is_not_a_decision_page() {
-    let explain = refusal("/absolute_filepath/srv/charliebot/sessions/s1/artifacts/explain_topic_v1.html");
+    let explain =
+      refusal("/absolute_filepath/srv/charliebot/sessions/s1/artifacts/explain_topic_v1.html");
     assert!(explain.contains("a page of genre explain, which is not a decision page"), "{explain}");
     let bare = refusal("/absolute_filepath/srv/charliebot/notes/linked-page.html");
     assert!(bare.contains("is not a decision page"), "{bare}");
@@ -150,14 +160,18 @@ mod tests {
 
   #[test]
   fn the_action_links_stay_as_they_are() {
-    for link in ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6", "/?session=abc#draft-d1"] {
+    for link in
+      ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6", "/?session=abc#draft-d1"]
+    {
       assert_eq!(judge_link(Some(link), genre_of), Ok(()), "{link}");
     }
   }
 
   #[test]
   fn a_session_route_without_a_complete_draft_card_is_refused() {
-    for link in ["/?session=abc", "/?session=abc#notes", "/?session=abc#draft-", "/?session=#draft-d1"] {
+    for link in
+      ["/?session=abc", "/?session=abc#notes", "/?session=abc#draft-", "/?session=#draft-d1"]
+    {
       assert!(refusal(link).contains("is not a decision page"), "{link}");
     }
     let absolute = refusal("https://host.invalid/?session=abc#draft-d1");

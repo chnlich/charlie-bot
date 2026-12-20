@@ -25,8 +25,11 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
     return Ok(());
   }
   // The input scan reads the chat log, so it runs only when the task text gives no Goal and no stored Goal exists.
-  let input_goal =
-    if task_goal::has_task_text(meta.task.as_ref()) { None } else { first_input_text(features, &meta.id)? };
+  let input_goal = if task_goal::has_task_text(meta.task.as_ref()) {
+    None
+  } else {
+    first_input_text(features, &meta.id)?
+  };
   let guard = features.store.control_lock().await;
   let fresh = features.store.load_task_meta(&meta.id).await?;
   if fresh.profile != TaskProfile::Manager {

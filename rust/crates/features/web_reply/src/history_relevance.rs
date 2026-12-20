@@ -4,10 +4,10 @@
 //! allowlist below names that output. Every other event type, and every type the list does not name, is relevant.
 
 use charliebot_core::event_types::{
-  AI_TITLE, ASSISTANT, ATIS_LATCH, ATTACHMENT, COMMAND, COMMAND_LIFECYCLE, CONTEXT, COST_STATE, FILE_HISTORY_SNAPSHOT,
-  FILE_WRITE, LAST_PROMPT, LISTENER_SUBTYPE, MODE, OBSERVATION, PARENT_TOOL_USE_ID, PERMISSION_MODE, PR_LINK,
-  QUEUE_OPERATION, RATE_LIMIT_EVENT, SESSION, SYSTEM, THINKING, THOUGHT, TOOL_PROGRESS, TOOL_RESULT, TOOL_USE,
-  UPLOADED_FILES, USER, is_truthy,
+  AI_TITLE, ASSISTANT, ATIS_LATCH, ATTACHMENT, COMMAND, COMMAND_LIFECYCLE, CONTEXT, COST_STATE,
+  FILE_HISTORY_SNAPSHOT, FILE_WRITE, LAST_PROMPT, LISTENER_SUBTYPE, MODE, OBSERVATION,
+  PARENT_TOOL_USE_ID, PERMISSION_MODE, PR_LINK, QUEUE_OPERATION, RATE_LIMIT_EVENT, SESSION, SYSTEM,
+  THINKING, THOUGHT, TOOL_PROGRESS, TOOL_RESULT, TOOL_USE, UPLOADED_FILES, USER, is_truthy,
 };
 use charliebot_store::control_events;
 use charliebot_store::{ChatEvent, CompactValue};
@@ -41,13 +41,19 @@ const TURN_INTERNAL_TYPES: &[&str] = &[
 
 /// The relevance predicate of one request. The request's own event is always relevant, so a concurrent duplicate of
 /// the same request resolves as a replay.
-pub(crate) fn relevance(session_id: &str, request_id: Option<&str>) -> impl FnMut(&ChatEvent) -> bool {
-  let target = request_id.map(|request_id| control_events::stable_request_event_id(session_id, request_id));
+pub(crate) fn relevance(
+  session_id: &str,
+  request_id: Option<&str>,
+) -> impl FnMut(&ChatEvent) -> bool {
+  let target =
+    request_id.map(|request_id| control_events::stable_request_event_id(session_id, request_id));
   move |event| is_relevant_web_reply_change(event, target.as_deref())
 }
 
 fn is_relevant_web_reply_change(event: &ChatEvent, target_event_id: Option<&str>) -> bool {
-  if target_event_id.is_some_and(|target| event.get("id").and_then(CompactValue::as_str) == Some(target)) {
+  if target_event_id
+    .is_some_and(|target| event.get("id").and_then(CompactValue::as_str) == Some(target))
+  {
     return true;
   }
   !is_turn_internal(event)

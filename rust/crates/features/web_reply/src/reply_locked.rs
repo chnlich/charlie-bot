@@ -34,7 +34,10 @@ pub(super) enum LockedOutcome {
 /// The refusal of a reply whose history changed since its snapshot, when no stored reply answers
 /// the request.
 pub(super) fn changed_history() -> WebReplyError {
-  WebReplyError::refused(StatusCode::CONFLICT, "Session history changed while checking the reply; retry the reply")
+  WebReplyError::refused(
+    StatusCode::CONFLICT,
+    "Session history changed while checking the reply; retry the reply",
+  )
 }
 
 /// Check the history under the control lock and, when no event that can alter the reply's judgment
@@ -88,7 +91,13 @@ fn locked_replay(
   version: &ChatHistoryVersion,
 ) -> Result<LockedOutcome, WebReplyError> {
   let Some(request_id) = request_id else { return Err(changed_history()) };
-  match reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, version)? {
+  match reply_history::replay_after_snapshot(
+    &features.store,
+    session_id,
+    text,
+    request_id,
+    version,
+  )? {
     SuffixReplay::Replayed(existing) => Ok(LockedOutcome::Replayed(existing)),
     SuffixReplay::Absent => Err(changed_history()),
     SuffixReplay::Unreadable => Ok(LockedOutcome::Unreadable),

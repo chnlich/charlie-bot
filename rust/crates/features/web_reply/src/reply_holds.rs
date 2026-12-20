@@ -6,7 +6,9 @@
 use axum::http::StatusCode;
 use charliebot_services::FeatureContext;
 use charliebot_tasks::cold_read_advice;
-use charliebot_user_text_checks::{self as user_text_checks, TextViolation, UserTextChecks, UserTextChecksConfig};
+use charliebot_user_text_checks::{
+  self as user_text_checks, TextViolation, UserTextChecks, UserTextChecksConfig,
+};
 
 use crate::reply_shared::WebReplyError;
 use crate::shorthand_gloss;
@@ -19,7 +21,8 @@ pub(crate) const BOUNDARY_REFUSAL: &str = "Boundary refusal: ";
 pub(crate) const WORDING_HOLD: &str = "Wording hold: ";
 
 /// The finding that the language check makes: a reply with almost no Chinese to a Chinese message.
-pub(crate) const LANGUAGE_FINDING: &str = "the reply has almost no Chinese, and the user's last message is in Chinese";
+pub(crate) const LANGUAGE_FINDING: &str =
+  "the reply has almost no Chinese, and the user's last message is in Chinese";
 
 /// The 409 detail of a reply that only the language check holds. The agent reads it: it rewrites the reply in Chinese, or
 /// adds `--keep-language`.
@@ -33,7 +36,10 @@ pub(crate) const LANGUAGE_HOLD_DETAIL: &str = concat!(
 );
 
 /// The wording findings of `text`: the code check's, then the shorthand gloss check's, each finding once.
-pub(crate) fn wording_of(features: &FeatureContext, text: &str) -> Result<Vec<String>, WebReplyError> {
+pub(crate) fn wording_of(
+  features: &FeatureContext,
+  text: &str,
+) -> Result<Vec<String>, WebReplyError> {
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
   let checks = UserTextChecks::new(
     config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
@@ -50,7 +56,9 @@ fn code_findings(violations: &[TextViolation]) -> Vec<String> {
   violations
     .iter()
     .map(|v| match v.check {
-      user_text_checks::COMMIT_NAMED => format!("bare commit hash {} stands without a readable name", v.snippet),
+      user_text_checks::COMMIT_NAMED => {
+        format!("bare commit hash {} stands without a readable name", v.snippet)
+      }
       user_text_checks::VOCABULARY_RULE_TERM => agent_work_finding(&v.snippet),
       _ => v.correction(),
     })
@@ -59,7 +67,10 @@ fn code_findings(violations: &[TextViolation]) -> Vec<String> {
 
 /// The finding that a reply's listed agent-work term makes: the term stays out of text for the user, whatever its gloss.
 fn agent_work_finding(term: &str) -> String {
-  cold_read_advice::with_advice(&format!("rule-defined agent-work term '{term}'"), cold_read_advice::AGENT_WORK_ADVICE)
+  cold_read_advice::with_advice(
+    &format!("rule-defined agent-work term '{term}'"),
+    cold_read_advice::AGENT_WORK_ADVICE,
+  )
 }
 
 /// `recorded` followed by each finding of `new` that it does not already hold, in order.

@@ -12,8 +12,8 @@ use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use serde_json::Value;
 
 use crate::route_paths::{
-  COLD_READ_CHECK_PATH, DIALOG_PATH, DRAFT_UNREAD_PATH, PATHS, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH,
-  STATUS_PATH, STATUS_UNREAD_PATH,
+  COLD_READ_CHECK_PATH, DIALOG_PATH, DRAFT_UNREAD_PATH, PATHS, REPLY_PATH, REPLY_UNREAD_PATH,
+  STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH,
 };
 use crate::sidebar::WebReplySidebar;
 use crate::turn_contribution::WebReplyTurnContribution;

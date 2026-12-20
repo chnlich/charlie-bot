@@ -46,13 +46,17 @@ pub(crate) fn unread_answer(
   if let Some(now) = current_now(meta)? {
     answer["current_now"] = json!(now);
   }
-  answer[UNREAD_MATCHED_SOURCES_FIELD] = json!(on_demand_context::unread_matched_sources(features, meta, &turn)?);
+  answer[UNREAD_MATCHED_SOURCES_FIELD] =
+    json!(on_demand_context::unread_matched_sources(features, meta, &turn)?);
   Ok(answer)
 }
 
 /// The latest non-empty web replies the session has posted, oldest first, each cut to `RECENT_REPLY_MAX_CHARS` Unicode
 /// scalar values. Empty before the session's first reply.
-fn recent_replies(features: &FeatureContext, meta: &SessionMetadata) -> anyhow::Result<Vec<String>> {
+fn recent_replies(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+) -> anyhow::Result<Vec<String>> {
   let events = features.store.chat_facts_of_types_sync(&meta.id, &[WEB_REPLY])?;
   let texts: Vec<&str> = events
     .iter()
@@ -89,30 +93,43 @@ mod tests {
   async fn unread_answer_reads_turn_waking_message_and_own_goal_never_parent_goal() {
     let home = Home::new();
     let parent = home.manager("parent", None).await;
-    set_status(&home.features, &parent, r#"{"goal": "Parent background goal"}"#).await.expect("the parent Goal stores");
+    set_status(&home.features, &parent, r#"{"goal": "Parent background goal"}"#)
+      .await
+      .expect("the parent Goal stores");
 
     let child = home.child(&parent, "child").await;
     let run_id = "reply-inputs-run";
-    let user_event =
-      json!({"type": "user", "id": "u1", "timestamp": "2026-01-01T00:00:01Z", "content": "Why is A slow?"});
+    let user_event = json!({"type": "user", "id": "u1", "timestamp": "2026-01-01T00:00:01Z", "content": "Why is A slow?"});
     home.append(&child, user_event).await;
     home.launch_run(&child, run_id, &["u1"], "2026-01-01T00:00:02Z");
 
     // Without its own Goal, the child carries user_message and turn_text, and omits the parent's Goal.
-    let unread = unread_reply(&home.features, &child, "回复全文。", Some(run_id), None).await.unwrap();
+    let unread =
+      unread_reply(&home.features, &child, "回复全文。", Some(run_id), None).await.unwrap();
     assert!(unread["turn_text"].as_str().unwrap().contains("Why is A slow?"), "{unread}");
     assert_eq!(unread["user_message"], json!("Why is A slow?"));
     assert!(unread.get("goal").is_none(), "parent Goal must never reach the probe: {unread}");
-    assert!(unread["unread_matched_sources"].is_array(), "the matched sources are always present: {unread}");
+    assert!(
+      unread["unread_matched_sources"].is_array(),
+      "the matched sources are always present: {unread}"
+    );
 
     // With its own Goal set, the child carries its own Goal.
-    set_status(&home.features, &child, r#"{"goal": "Own child goal"}"#).await.expect("own Goal stores");
-    let unread = unread_reply(&home.features, &child, "回复全文。", Some(run_id), None).await.unwrap();
+    set_status(&home.features, &child, r#"{"goal": "Own child goal"}"#)
+      .await
+      .expect("own Goal stores");
+    let unread =
+      unread_reply(&home.features, &child, "回复全文。", Some(run_id), None).await.unwrap();
     assert_eq!(unread["goal"], json!("Own child goal"));
 
     // After a new turn woken by a child_report instead of a user message, user_message is omitted.
     home.end_run(&child, run_id, "2026-01-01T00:00:03Z");
-    home.append(&child, json!({"type": "master_done", "id": "d1", "timestamp": "2026-01-01T00:00:03Z"})).await;
+    home
+      .append(
+        &child,
+        json!({"type": "master_done", "id": "d1", "timestamp": "2026-01-01T00:00:03Z"}),
+      )
+      .await;
     home
       .append(
         &child,
@@ -121,8 +138,12 @@ mod tests {
       .await;
     let next_run = "reply-inputs-run-2";
     home.launch_run(&child, next_run, &["c1"], "2026-01-01T00:00:05Z");
-    let unread = unread_reply(&home.features, &child, "回复全文。", Some(next_run), None).await.unwrap();
-    assert!(unread.get("user_message").is_none(), "child_report turn has no waking user message: {unread}");
+    let unread =
+      unread_reply(&home.features, &child, "回复全文。", Some(next_run), None).await.unwrap();
+    assert!(
+      unread.get("user_message").is_none(),
+      "child_report turn has no waking user message: {unread}"
+    );
     assert_eq!(unread["goal"], json!("Own child goal"));
   }
 
@@ -150,7 +171,9 @@ mod tests {
     assert_eq!(kept.chars().count(), 600, "{cut}");
     assert!(kept.chars().all(|c| c == '\u{4e2d}'), "{cut}");
 
-    set_status(&home.features, &session, r#"{"now": "  Waiting on the build.  "}"#).await.expect("Now stores");
+    set_status(&home.features, &session, r#"{"now": "  Waiting on the build.  "}"#)
+      .await
+      .expect("Now stores");
     let with_now = unread_reply(&home.features, &session, "The reply.", None, None).await.unwrap();
     assert_eq!(with_now["current_now"], json!("Waiting on the build."), "{with_now}");
   }

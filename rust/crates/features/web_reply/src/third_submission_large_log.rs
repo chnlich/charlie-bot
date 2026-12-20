@@ -23,12 +23,14 @@ use crate::test_support::Home;
 
 /// The events of the generated log. With the text below, each event is about 6.4 KB and the file about 773 MB.
 const LOG_EVENTS: usize = 120_700;
-const EVENT_TEXT: &str = "The reply covers the migration plan and its open checks, with the next step named. ";
+const EVENT_TEXT: &str =
+  "The reply covers the migration plan and its open checks, with the next step named. ";
 const EVENT_TEXT_REPEATS: usize = 75;
 
 /// Writes the generated chat log to `path`.
 fn write_chat_log(path: &Path) {
-  fs::create_dir_all(path.parent().expect("the chat log has a directory")).expect("the session directory exists");
+  fs::create_dir_all(path.parent().expect("the chat log has a directory"))
+    .expect("the session directory exists");
   let text = EVENT_TEXT.repeat(EVENT_TEXT_REPEATS);
   let mut out = BufWriter::new(File::create(path).expect("the chat log file is created"));
   for index in 0..LOG_EVENTS {
@@ -98,7 +100,10 @@ async fn third_submission_after_two_unanswered_reads(load: bool) {
       assert!(outcome.is_err(), "submission {submission} counts a round and exits with an error");
     } else {
       assert!(matches!(outcome, Ok(Outcome::Posted(_))), "the third submission posts");
-      assert!(started.elapsed() < WEB_REPLY_SERVER_LIMIT, "the third submission posts within the server limit");
+      assert!(
+        started.elapsed() < WEB_REPLY_SERVER_LIMIT,
+        "the third submission posts within the server limit"
+      );
     }
   }
 }

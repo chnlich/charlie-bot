@@ -93,7 +93,11 @@ pub struct CheckRecord<'a> {
 }
 
 /// Record one `cold_read_check` event and name its check.
-pub async fn record(features: &FeatureContext, session_id: &str, record: CheckRecord<'_>) -> anyhow::Result<()> {
+pub async fn record(
+  features: &FeatureContext,
+  session_id: &str,
+  record: CheckRecord<'_>,
+) -> anyhow::Result<()> {
   let mut event = Map::new();
   event.insert("type".to_string(), json!(COLD_READ_CHECK));
   event.insert("content".to_string(), json!(content(record.name)));
@@ -141,12 +145,17 @@ mod tests {
     let ask = json!({"type": WEB_ASK_CHECK, "item_sha256": "d"});
     assert_eq!(cold_read_record_name(&ask), Some(cold_read::ASK));
     assert_eq!(cold_read_record_name(&json!({"type": "web_status"})), None);
-    assert_eq!(cold_read_record_name(&json!({"type": COLD_READ_CHECK})), None, "a unified record names its check");
+    assert_eq!(
+      cold_read_record_name(&json!({"type": COLD_READ_CHECK})),
+      None,
+      "a unified record names its check"
+    );
   }
 
   #[test]
   fn the_mapping_reads_the_stores_compact_form_the_same_way() {
-    let unified = CompactValue::from_value(&json!({"type": COLD_READ_CHECK, "name": cold_read::ASK}));
+    let unified =
+      CompactValue::from_value(&json!({"type": COLD_READ_CHECK, "name": cold_read::ASK}));
     assert_eq!(cold_read_record_name(&unified), Some(cold_read::ASK));
     let reply = CompactValue::from_value(&json!({"type": WEB_REPLY_CHECK}));
     assert_eq!(cold_read_record_name(&reply), Some(cold_read::REPLY));

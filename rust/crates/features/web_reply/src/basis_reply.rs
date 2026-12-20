@@ -18,7 +18,10 @@ use crate::config::{ReplyMarkerRule, WebReplyConfig, section};
 /// reply path reads no other section and composes no host.
 pub(crate) fn reply_findings(home: &Path, text: &str) -> anyhow::Result<Vec<String>> {
   let value = load_section(home, &section()).map_err(|error| anyhow::anyhow!("{error}"))?;
-  let checks = &value.downcast_ref::<WebReplyConfig>().expect("the web_reply section parses as its model").basis_checks;
+  let checks = &value
+    .downcast_ref::<WebReplyConfig>()
+    .expect("the web_reply section parses as its model")
+    .basis_checks;
   let mut findings = Vec::new();
   let hits: Vec<&str> = checks
     .reply_basis_phrases
@@ -47,7 +50,8 @@ fn marker_finding(rule: &ReplyMarkerRule, text: &str) -> Option<String> {
   if rule.required_prefix.is_empty() {
     return None;
   }
-  let trigger = rule.triggers.iter().find(|trigger| !trigger.is_empty() && trigger_hit(text, trigger))?;
+  let trigger =
+    rule.triggers.iter().find(|trigger| !trigger.is_empty() && trigger_hit(text, trigger))?;
   if marker_has_content(text, &rule.required_prefix) {
     return None;
   }
@@ -99,9 +103,9 @@ fn is_word_byte(byte: u8) -> bool {
 
 /// Whether `<prefix>:` or `<prefix>：` is followed by non-blank text.
 fn marker_has_content(text: &str, prefix: &str) -> bool {
-  [format!("{prefix}:"), format!("{prefix}：")]
-    .iter()
-    .any(|marker| text.find(marker.as_str()).is_some_and(|at| !text[at + marker.len()..].trim().is_empty()))
+  [format!("{prefix}:"), format!("{prefix}：")].iter().any(|marker| {
+    text.find(marker.as_str()).is_some_and(|at| !text[at + marker.len()..].trim().is_empty())
+  })
 }
 
 #[cfg(test)]
@@ -111,7 +115,10 @@ mod tests {
   use super::*;
 
   fn rule(triggers: &[&str], prefix: &str) -> ReplyMarkerRule {
-    ReplyMarkerRule { triggers: triggers.iter().map(|t| t.to_string()).collect(), required_prefix: prefix.into() }
+    ReplyMarkerRule {
+      triggers: triggers.iter().map(|t| t.to_string()).collect(),
+      required_prefix: prefix.into(),
+    }
   }
 
   #[test]
@@ -143,7 +150,10 @@ mod tests {
     assert!(marker_finding(&rule, "We will deploy tonight").is_some());
     assert!(marker_finding(&rule, "We will deploy tonight\nAction: roll back if red").is_none());
     assert!(marker_finding(&rule, "Nothing to report").is_none(), "no trigger, no requirement");
-    assert!(marker_finding(&super::tests::rule(&["deploy"], ""), "deploy").is_none(), "an empty prefix checks nothing");
+    assert!(
+      marker_finding(&super::tests::rule(&["deploy"], ""), "deploy").is_none(),
+      "an empty prefix checks nothing"
+    );
   }
 
   /// The findings of `text` under the home's config, which the test writes.
@@ -168,15 +178,35 @@ mod tests {
 
     assert!(findings(&home_dir, "All good.").is_empty());
     assert_eq!(findings(&home_dir, "Nothing needed from you.").len(), 1, "a phrase with no basis");
-    assert!(findings(&home_dir, "NOTHING NEEDED from you: memory/entries/policy/rules.md:1").is_empty());
-    assert!(findings(&home_dir, "Please Deploy it.").len() == 1, "an ASCII trigger without its marker");
-    assert!(findings(&home_dir, "Please Deploy it.\nAction: roll back if red").is_empty());
-    assert_eq!(findings(&home_dir, "The café is open.").len(), 2, "the Unicode phrase and trigger both fail");
-    assert_eq!(findings(&home_dir, "The café is open.\nAction：serve tea").len(), 1, "the basis is missing");
     assert!(
-      findings(&home_dir, "The café is open.\nAction：serve tea\nBasis: memory/entries/policy/rules.md:1").is_empty()
+      findings(&home_dir, "NOTHING NEEDED from you: memory/entries/policy/rules.md:1").is_empty()
     );
-    assert!(findings(&home_dir, "redeployment only").is_empty(), "a longer ASCII word is no trigger");
+    assert!(
+      findings(&home_dir, "Please Deploy it.").len() == 1,
+      "an ASCII trigger without its marker"
+    );
+    assert!(findings(&home_dir, "Please Deploy it.\nAction: roll back if red").is_empty());
+    assert_eq!(
+      findings(&home_dir, "The café is open.").len(),
+      2,
+      "the Unicode phrase and trigger both fail"
+    );
+    assert_eq!(
+      findings(&home_dir, "The café is open.\nAction：serve tea").len(),
+      1,
+      "the basis is missing"
+    );
+    assert!(
+      findings(
+        &home_dir,
+        "The café is open.\nAction：serve tea\nBasis: memory/entries/policy/rules.md:1"
+      )
+      .is_empty()
+    );
+    assert!(
+      findings(&home_dir, "redeployment only").is_empty(),
+      "a longer ASCII word is no trigger"
+    );
 
     let off = crate::test_support::Home::new();
     assert!(findings(&off.root(), "Nothing needed. Deploy now.").is_empty());

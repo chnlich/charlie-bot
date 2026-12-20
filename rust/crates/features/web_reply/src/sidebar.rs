@@ -34,8 +34,8 @@ impl SidebarContribution for WebReplySidebar {
 /// metadata file stores none.
 fn stored_unanswered(store: &Store, session_id: &str) -> anyhow::Result<bool> {
   let path = layout::metadata_path(&store.session_dir(session_id));
-  let meta =
-    read_session_metadata(&path).map_err(|error| anyhow::anyhow!("{} is unreadable: {error:?}", path.display()))?;
+  let meta = read_session_metadata(&path)
+    .map_err(|error| anyhow::anyhow!("{} is unreadable: {error:?}", path.display()))?;
   match meta {
     Some(meta) => has_unanswered_waiting(store, &meta),
     None => Ok(false),

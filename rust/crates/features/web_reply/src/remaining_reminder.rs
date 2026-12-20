@@ -44,13 +44,19 @@ pub async fn reminder(
   if !enabled_from_env() {
     return Ok(None);
   }
-  let loaded = reply_history::facts_of_types(features, session_id, &[MASTER_DONE, COLD_READ_CHECK, WEB_STATUS]).await?;
+  let loaded = reply_history::facts_of_types(
+    features,
+    session_id,
+    &[MASTER_DONE, COLD_READ_CHECK, WEB_STATUS],
+  )
+  .await?;
   let turn_start = loaded
     .iter()
     .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))
     .map_or(0, |index| index + 1);
-  let Some(read_index) =
-    (turn_start..loaded.len()).rev().find(|&index| cold_read_record_name(&loaded[index]) == Some(cold_read::REMAINING))
+  let Some(read_index) = (turn_start..loaded.len())
+    .rev()
+    .find(|&index| cold_read_record_name(&loaded[index]) == Some(cold_read::REMAINING))
   else {
     return Ok(None);
   };
@@ -66,8 +72,10 @@ pub async fn reminder(
   if stored_since_read && !judged_list_is_stored(&record, stored, &loaded[..read_index])? {
     return Ok(None);
   }
-  let record_id =
-    record.get("id").and_then(Value::as_str).ok_or_else(|| anyhow!("a Remaining cold-read record carries no id"))?;
+  let record_id = record
+    .get("id")
+    .and_then(Value::as_str)
+    .ok_or_else(|| anyhow!("a Remaining cold-read record carries no id"))?;
   tracing::info!(session = %session_id, record = record_id, "remaining_reminder_given");
   Ok(Some(format!("{REMINDER_OPENING}\nThe answer:\n{answer}")))
 }
@@ -111,8 +119,8 @@ fn list_values(list: &[String]) -> Vec<Value> {
 /// and the markup characters that lead a rendered answer do not count.
 fn answer_says_no(answer: &str) -> bool {
   let head = answer.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '#' | '>'));
-  let opens_with_no =
-    head.get(..2).is_some_and(|word| word.eq_ignore_ascii_case("no")) && !head[2..].starts_with(char::is_alphanumeric);
+  let opens_with_no = head.get(..2).is_some_and(|word| word.eq_ignore_ascii_case("no"))
+    && !head[2..].starts_with(char::is_alphanumeric);
   opens_with_no || ["否", "不是", "不完整"].iter().any(|word| head.starts_with(word))
 }
 
@@ -172,15 +180,21 @@ mod tests {
     let previous = vec!["Build".to_string()];
     let changed_text = remaining_read_text(&list_values(&stored), Some(&list_values(&previous)));
     let changed = json!({(REMAINING_SHA256): sha256_bytes_hex(changed_text.as_bytes())});
-    let status_event = json!({"type": WEB_STATUS, (WEB_STATUS): {"remaining": ["Build"], "waiting": []}});
+    let status_event =
+      json!({"type": WEB_STATUS, (WEB_STATUS): {"remaining": ["Build"], "waiting": []}});
     let before = [CompactValue::from_value(&status_event)];
-    assert!(judged_list_is_stored(&changed, &stored, &before).unwrap(), "the replaced list is the prior status");
+    assert!(
+      judged_list_is_stored(&changed, &stored, &before).unwrap(),
+      "the replaced list is the prior status"
+    );
     assert!(!judged_list_is_stored(&changed, &["Other".to_string()], &before).unwrap());
   }
 
   /// The reminder the status read answers for the session.
   async fn reminder_of(home: &Home, session_id: &str) -> Option<String> {
-    let answer = status::read_status_with_reminder(&home.features, session_id).await.expect("the status reads");
+    let answer = status::read_status_with_reminder(&home.features, session_id)
+      .await
+      .expect("the status reads");
     answer[REMINDER_FIELD].as_str().map(str::to_string)
   }
 
@@ -190,7 +204,13 @@ mod tests {
 
   /// Records one Remaining cold read of `list`, against `previous` when the set changed the list, with `answer` and the
   /// ownership line that every read carries, which names no item.
-  async fn read_remaining(home: &Home, session_id: &str, list: &[&str], previous: Option<&[&str]>, answer: &str) {
+  async fn read_remaining(
+    home: &Home,
+    session_id: &str,
+    list: &[&str],
+    previous: Option<&[&str]>,
+    answer: &str,
+  ) {
     let text = remaining_read_text(&values(list), previous.map(values).as_deref());
     let answer = format!("{answer}\nOWNERSHIP: none");
     status::record_remaining_check(&home.features, session_id, &text, "synthetic-haiku", &answer)
@@ -207,7 +227,9 @@ mod tests {
 
   /// Whether a bare goal set echoes `remaining_missing: true`.
   async fn echoes_missing(home: &Home, session_id: &str) -> bool {
-    let echo = status::set_status(&home.features, session_id, r#"{"goal": "Ship"}"#).await.expect("the set stores");
+    let echo = status::set_status(&home.features, session_id, r#"{"goal": "Ship"}"#)
+      .await
+      .expect("the set stores");
     echo["remaining_missing"] == json!(true)
   }
 
@@ -216,9 +238,19 @@ mod tests {
     let home = Home::new();
     let session = home.manager("reminded", None).await;
     store_list(&home, &session, &[], &["Build"]).await;
-    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Milestone #5588 is missing.").await;
+    read_remaining(
+      &home,
+      &session,
+      &["Build", "Test"],
+      Some(&["Build"]),
+      "No. Milestone #5588 is missing.",
+    )
+    .await;
     let reminder = reminder_of(&home, &session).await.expect("a no answer reminds");
-    assert_eq!(reminder, format!("{REMINDER_OPENING}\nThe answer:\nNo. Milestone #5588 is missing.\nOWNERSHIP: none"));
+    assert_eq!(
+      reminder,
+      format!("{REMINDER_OPENING}\nThe answer:\nNo. Milestone #5588 is missing.\nOWNERSHIP: none")
+    );
   }
 
   #[tokio::test]
@@ -226,11 +258,19 @@ mod tests {
     let home = Home::new();
     let session = home.manager("archived-reminder", None).await;
     store_list(&home, &session, &[], &["Build"]).await;
-    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.").await;
+    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.")
+      .await;
     let before = reminder_of(&home, &session).await;
 
-    let far_future = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-    home.features.store.archive_events_before(&session, far_future).await.unwrap().expect("the history archives");
+    let far_future =
+      charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    home
+      .features
+      .store
+      .archive_events_before(&session, far_future)
+      .await
+      .unwrap()
+      .expect("the history archives");
 
     assert_eq!(reminder_of(&home, &session).await, before);
   }
@@ -240,10 +280,15 @@ mod tests {
     let home = Home::new();
     let session = home.manager("judged", None).await;
     store_list(&home, &session, &[], &["Build"]).await;
-    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.").await;
-    status::set_status(&home.features, &session, r#"{"goal": "Ship", "remaining": ["Build", "Test"]}"#)
-      .await
-      .expect("the judged list stores");
+    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.")
+      .await;
+    status::set_status(
+      &home.features,
+      &session,
+      r#"{"goal": "Ship", "remaining": ["Build", "Test"]}"#,
+    )
+    .await
+    .expect("the judged list stores");
     assert!(reminder_of(&home, &session).await.is_some(), "the stored list is the judged list");
   }
 
@@ -253,7 +298,8 @@ mod tests {
     let home = Home::new();
     let session = home.manager("replaced", None).await;
     store_list(&home, &session, &[], &["Build"]).await;
-    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.").await;
+    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.")
+      .await;
     store_list(&home, &session, &["Build"], &["Build", "Test", "Deploy"]).await;
     assert_eq!(reminder_of(&home, &session).await, None, "the later list's own read answered yes");
   }
@@ -263,13 +309,18 @@ mod tests {
     let home = Home::new();
     let yes = home.manager("yes", None).await;
     store_list(&home, &yes, &[], &["Build"]).await;
-    read_remaining(&home, &yes, &["Build", "Test"], Some(&["Build"]), "Yes. Every change shows.").await;
+    read_remaining(&home, &yes, &["Build", "Test"], Some(&["Build"]), "Yes. Every change shows.")
+      .await;
     assert_eq!(reminder_of(&home, &yes).await, None);
 
     let earlier = home.manager("earlier", None).await;
     read_remaining(&home, &earlier, &["Build"], Some(&[]), "No. Build is missing.").await;
     home.append(&earlier, json!({"type": MASTER_DONE})).await;
-    assert_eq!(reminder_of(&home, &earlier).await, None, "a read before the turn's master_done does not carry over");
+    assert_eq!(
+      reminder_of(&home, &earlier).await,
+      None,
+      "a read before the turn's master_done does not carry over"
+    );
   }
 
   #[tokio::test]
@@ -280,7 +331,13 @@ mod tests {
     let under_closed = home.child(&closed, "under closed").await;
     home.append(&closed, json!({"type": TASK_CLOSED, "outcome": "completed"})).await;
     assert!(echoes_missing(&home, &open).await, "an open goal with an empty list echoes true");
-    assert!(!echoes_missing(&home, &closed).await, "a task_closed session echoes false with its metadata active");
-    assert!(!echoes_missing(&home, &under_closed).await, "a session under a closed ancestor echoes false");
+    assert!(
+      !echoes_missing(&home, &closed).await,
+      "a task_closed session echoes false with its metadata active"
+    );
+    assert!(
+      !echoes_missing(&home, &under_closed).await,
+      "a session under a closed ancestor echoes false"
+    );
   }
 }

@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axum::http::StatusCode;
-use charliebot_compat::host_auth_page::{LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_link};
+use charliebot_compat::host_auth_page::{
+  LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_link,
+};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::SudoIsPendingFn;
 use charliebot_services::host_row::{HostLoginRow, RowState};
@@ -85,20 +87,30 @@ pub(crate) fn is_panel_row(link: Option<&str>) -> bool {
 pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[ClickRecord]) -> bool {
   items.iter().any(|item| {
     !is_panel_row(item.link.as_deref())
-      && !clicked.iter().any(|click| click.closes_item() && click.item_id == waiting_id::item_id(item))
+      && !clicked
+        .iter()
+        .any(|click| click.closes_item() && click.item_id == waiting_id::item_id(item))
   })
 }
 
 /// The write gate of `web status set`. A login link is refused outright — the login's ask derives from the open
 /// `login` watches, so no write stores one — and the refusal names the registration command. A sudo item waits only
 /// while its request holds the operator's decision; a settled request refuses the write.
-pub(crate) async fn gate_written_items(features: &FeatureContext, items: &[WaitingItem]) -> Result<(), WebReplyError> {
-  let sudo_ids: Vec<String> = items.iter().filter_map(|item| sudo_target_id(item.link.as_deref())).collect();
+pub(crate) async fn gate_written_items(
+  features: &FeatureContext,
+  items: &[WaitingItem],
+) -> Result<(), WebReplyError> {
+  let sudo_ids: Vec<String> =
+    items.iter().filter_map(|item| sudo_target_id(item.link.as_deref())).collect();
   if !sudo_ids.is_empty() {
-    let is_pending = features.hooks.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
+    let is_pending =
+      features.hooks.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
     for id in &sudo_ids {
       if !is_pending(id).map_err(WebReplyError::Failed)? {
-        return Err(refuse(StatusCode::BAD_REQUEST, format!("sudo request {id:?} is not pending, so it cannot wait")));
+        return Err(refuse(
+          StatusCode::BAD_REQUEST,
+          format!("sudo request {id:?} is not pending, so it cannot wait"),
+        ));
       }
     }
   }
@@ -203,7 +215,8 @@ fn merge_rows(
   descendants: &mut [Value],
   derived: &mut [Value],
 ) -> Result<Vec<Value>, WebReplyError> {
-  let mut names: HashMap<String, Option<String>> = HashMap::from([(own_id.to_string(), Some(own_name.to_string()))]);
+  let mut names: HashMap<String, Option<String>> =
+    HashMap::from([(own_id.to_string(), Some(own_name.to_string()))]);
   let mut found = Vec::new();
   if let Some(own) = own {
     let items = own[WAITING_FIELD].as_array_mut().expect("a status payload has a waiting list");
@@ -257,11 +270,16 @@ fn merge_rows(
 /// The row of one login: its own item when the session holds one, otherwise its first source, and the earliest shown
 /// time of its sources, which is the time the row's age counts from.
 fn merged_row(login: &str, sources: &[Source], own_id: &str) -> Result<Value, WebReplyError> {
-  let own = sources.iter().find(|source| source.kind == SESSION_SOURCE && source.session_id == own_id);
+  let own =
+    sources.iter().find(|source| source.kind == SESSION_SOURCE && source.session_id == own_id);
   let lead = own.unwrap_or(&sources[0]);
   let starts = sources.iter().filter_map(|source| source.item["shown_since"].as_str());
-  let earliest =
-    starts.map(UtcDateTime::parse).collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::from)?.into_iter().min();
+  let earliest = starts
+    .map(UtcDateTime::parse)
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(anyhow::Error::from)?
+    .into_iter()
+    .min();
   let listed: Vec<Value> = sources
     .iter()
     .map(
@@ -329,7 +347,9 @@ mod tests {
 
   #[test]
   fn a_login_link_names_its_row_in_relative_and_absolute_form() {
-    for link in ["/host-auth#login:rancher", "https://host.example.internal:18498/host-auth#login:rancher"] {
+    for link in
+      ["/host-auth#login:rancher", "https://host.example.internal:18498/host-auth#login:rancher"]
+    {
       assert_eq!(login_target_name(Some(link)).as_deref(), Some("rancher"), "{link}");
     }
   }
@@ -373,8 +393,10 @@ mod tests {
 
   #[test]
   fn a_login_row_hides_a_stored_item_that_its_cached_state_answers() {
-    let rows =
-      [row("rancher", RowState::Ok, None), row("okta", RowState::NeedsUser, Some("2026-12-04T10:05:00+00:00"))];
+    let rows = [
+      row("rancher", RowState::Ok, None),
+      row("okta", RowState::NeedsUser, Some("2026-12-04T10:05:00+00:00")),
+    ];
     let mut items = vec![
       item("rancher waits", Some("/host-auth#login:rancher"), "2026-12-04T09:10:00+00:00"),
       item("okta is stale", Some("/host-auth#login:okta"), "2026-12-04T09:10:00+00:00"),
@@ -405,14 +427,25 @@ mod tests {
       "context": null, "link": "/host-auth#login:rancher", "since": "2026-12-04T09:30:00+00:00",
       "shown_since": "2026-12-04T09:30:00+00:00", "task": "nightly",
     })];
-    let login_rows = merge_rows(&rows, always_pending, Some(&mut own), "own", "root", &mut descendants, &mut derived)
-      .expect("the tree merges");
+    let login_rows = merge_rows(
+      &rows,
+      always_pending,
+      Some(&mut own),
+      "own",
+      "root",
+      &mut descendants,
+      &mut derived,
+    )
+    .expect("the tree merges");
     assert_eq!(login_rows.len(), 1, "{login_rows:?}");
     let merged = &login_rows[0];
     assert_eq!(merged["login"], json!("rancher"));
     assert_eq!(merged["link"], json!("/host-auth#login:rancher"));
     assert_eq!(merged["own_item"]["text"], json!("Rancher approval"));
-    assert_eq!(merged["shown_since"], json!(UtcDateTime::parse("2026-12-04T09:10:00+00:00").unwrap().to_str()));
+    assert_eq!(
+      merged["shown_since"],
+      json!(UtcDateTime::parse("2026-12-04T09:10:00+00:00").unwrap().to_str())
+    );
     let sources = merged["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 3, "{sources:?}");
     assert_eq!(sources[0]["name"], json!("root"));
@@ -430,7 +463,8 @@ mod tests {
       "waiting": [item("Rancher for B", Some("/host-auth#login:rancher"), "2026-12-04T09:20:00+00:00")],
     })];
     let login_rows =
-      merge_rows(&rows, always_pending, None, "own", "root", &mut descendants, &mut []).expect("the tree merges");
+      merge_rows(&rows, always_pending, None, "own", "root", &mut descendants, &mut [])
+        .expect("the tree merges");
     assert_eq!(login_rows[0]["own_item"], Value::Null);
     assert_eq!(login_rows[0]["sources"][0]["session_id"], json!("child-b"));
   }

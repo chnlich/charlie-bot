@@ -3,7 +3,7 @@
 //!
 //! A check run is one job of one workflow run. The check-runs list names each job and its check suite; the Actions
 //! runs list of the same commit names each workflow run's event (`push` or `pull_request`) and its check suite. The
-//! join is by check suite, so no URL is parsed. `post_merge` judges a commit by these rows.
+//! join is by check suite, so no URL is parsed. The head gate and the queued push judge a commit by these rows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -21,8 +21,7 @@ use crate::github_api::{CachedRead, EtagCache, GhOutput, cached_get, run_gh};
 /// A required check with no run this many counted seconds after its commit was written is `ci-not-started`. A
 /// pull_request job of an in-progress run that has registered another job is not missing: `unstarted_pull_request_jobs`
 /// lists it as running, and `TIMEOUT_SECS` bounds it. Counted seconds are the watch clock's (`watch_clock`): the time
-/// that a rate limit holds the reads and the time that a required check waits for a runner are left out. The
-/// completion's re-read (`completion_reread`) counts them the same way.
+/// that a rate limit holds the reads and the time that a required check waits for a runner are left out.
 pub const NOT_STARTED_SECS: i64 = 600;
 /// Required checks still unfinished this many counted seconds after their commit was written are `ci-timeout`. The
 /// time that a required check waits for a runner is not counted: that wait has its own bound, `QUEUE_WAIT`.
@@ -90,13 +89,8 @@ const PER_PAGE: usize = 100;
 /// The conclusions that pass a check.
 const GREEN: [&str; 3] = ["success", "skipped", "neutral"];
 
-/// The conclusion of a required check that runs only on pull requests and has no live run on a commit that a merge
-/// wrote: the check did not run there. It passes nothing and fails nothing, and the record names it.
-pub(crate) const NOT_RUN: &str = "not-run";
-
-/// The id of a row that stands for a job with no check run, since GitHub has created none for it: a row with the
-/// `NOT_RUN` conclusion and each row of `unstarted_push_jobs` and `unstarted_pull_request_jobs`. No check run has this
-/// id.
+/// The id of a row that stands for a job with no check run, since GitHub has created none for it: a row of
+/// `unstarted_push_jobs` and `unstarted_pull_request_jobs`. No check run has this id.
 pub(crate) const NO_CHECK_RUN: i64 = 0;
 
 /// Whether a conclusion passes a check.
@@ -104,9 +98,9 @@ pub(crate) fn is_green(conclusion: &str) -> bool {
   GREEN.contains(&conclusion)
 }
 
-/// Whether a conclusion fails a check: it neither passes nor says the check did not run.
+/// Whether a conclusion fails a check: it does not pass.
 pub(crate) fn is_failure(conclusion: &str) -> bool {
-  conclusion != NOT_RUN && !is_green(conclusion)
+  !is_green(conclusion)
 }
 
 /// Whether a run holds no verdict because GitHub cancelled it: a pull request run that concluded `cancelled`, as a newer
@@ -562,81 +556,6 @@ impl Expectation {
   /// for them.
   pub(crate) fn replaced_on_main(&self, runs: &[ObservedRun]) -> Vec<String> {
     replaced_among(runs, self.push_checks())
-  }
-
-  /// The `name (push)` pairs that no run of `runs` holds yet. After a merge no pull request run of the commit can still
-  /// arrive, so a pull_request pair is never waited for: `with_not_run` names the checks that run only on pull requests.
-  pub(crate) fn missing(&self, runs: &[ObservedRun]) -> Vec<String> {
-    let mut missing = Vec::new();
-    for (name, set) in &self.events {
-      if set.contains("push") && !runs.iter().any(|run| &run.name == name && run.event.as_deref() == Some("push")) {
-        missing.push(format!("{name} (push)"));
-      }
-    }
-    missing
-  }
-
-  /// `runs` with a `not-run` row added for each required check that runs only on pull requests and has no live run of
-  /// its own: a merge cancelled it, or its closed event skipped it. After a merge that check can produce no run, so the
-  /// record names it as not run.
-  pub(crate) fn with_not_run(&self, runs: &[ObservedRun]) -> Vec<ObservedRun> {
-    let mut filled = runs.to_vec();
-    for (name, set) in &self.events {
-      if set.contains("push") {
-        continue;
-      }
-      let live = runs.iter().any(|run| {
-        &run.name == name
-          && run.event.as_deref() == Some("pull_request")
-          && !superseded(run)
-          && run.run_conclusion.as_deref() != Some("skipped")
-      });
-      if !live {
-        filled.push(ObservedRun {
-          id: NO_CHECK_RUN,
-          name: name.clone(),
-          conclusion: Some(NOT_RUN.to_string()),
-          url: None,
-          completed_at: None,
-          event: Some("pull_request".to_string()),
-          run_conclusion: None,
-          run_id: None,
-          jobs_url: None,
-          queued: false,
-          started_at: None,
-          rerun: false,
-        });
-      }
-    }
-    filled
-  }
-
-  /// Whether the required check runs only on pull requests: no workflow that declares its job triggers on push, so a
-  /// commit on main never runs it.
-  pub(crate) fn runs_only_on_pull_requests(&self, check: &str) -> bool {
-    self.events.get(check).is_some_and(|set| !set.contains("push"))
-  }
-
-  /// Whether an expected run has not concluded.
-  pub(super) fn running(&self, runs: &[ObservedRun]) -> bool {
-    runs.iter().any(|run| self.expects(run) && run.conclusion.is_none())
-  }
-
-  /// The `name (event)` of each expected run in `runs` that has not concluded: the runs that `running` waits for.
-  pub(crate) fn unconcluded(&self, runs: &[ObservedRun]) -> Vec<String> {
-    runs
-      .iter()
-      .filter(|run| self.expects(run) && run.conclusion.is_none())
-      .filter_map(|run| run.event.as_deref().map(|event| format!("{} ({event})", run.name)))
-      .collect()
-  }
-
-  /// What a watch waits for on `runs`, and names when its bound passes: each required push check with no push run
-  /// (`missing`) and each expected run that has not concluded (`unconcluded`). Empty exactly when the watch is done.
-  pub(crate) fn awaited(&self, runs: &[ObservedRun]) -> Vec<String> {
-    let mut awaited = self.missing(runs);
-    awaited.extend(self.unconcluded(runs));
-    awaited
   }
 
   /// The `name (push)` of each required check that runs on push and that `runs` has no concluded push run of. A check

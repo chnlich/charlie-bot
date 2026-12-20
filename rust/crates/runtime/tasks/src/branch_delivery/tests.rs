@@ -203,7 +203,6 @@ async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() 
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: 0,
     queue_ref: None,

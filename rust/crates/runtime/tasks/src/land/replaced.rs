@@ -7,49 +7,21 @@
 //! walk waits on it while it has not concluded. A later commit with no push run of the check, such as one whose
 //! workflow did not run for its paths, is passed over, so the walk never waits on it. The verdict run's commit contains
 //! the replaced commit's changes, so its run tests them too. A failure in that run counts against that later commit,
-//! whose own landing judges it; the replaced commit records `landed` with a note that names the run.
-//!
-//! A landing's reference is the newest commit before its group that no check replaced (`reference`). The walk over the
-//! base's commits stops at the first commit whose checks still run, which the landing waits for, and at the first
-//! commit that no check replaced. It passes over a replaced commit whose checks have settled, rather than reading that
-//! commit's verdict run: the landing's own commit can be that run, and the landing's findings already judge it.
+//! whose own landing judges it.
 
 use super::ci_gate::{self, Expectation, ObservedRun};
-use super::expectation::has_required_checks;
 use super::history;
-use super::record::LandingRecord;
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
 use super::watch_clock;
 use crate::review_text;
 
-/// How many first-parent commits before a landing's base `reference` reads for a commit that settled. A walk that finds
-/// no such commit within this many fails the landing.
-const REFERENCE_WALK: usize = 100;
-
-/// The run that holds the verdict of a replaced check: the run of a later commit of main.
-#[derive(Clone)]
-pub(crate) struct Tester {
-  pub(super) check: String,
-  pub(super) commit: String,
-  pub(super) run: ObservedRun,
-}
-
 /// The verdict of a commit's replaced checks, read now.
 pub(super) enum Settle {
   /// Each replaced check's verdict run concluded.
-  Settled(Vec<Tester>),
-  /// A replaced check has no concluded verdict run yet. `pending` names each such check; `waiting_on` is the commit whose
-  /// run is still going, with its runs, for the watch to note on its clock.
-  Waiting { pending: Vec<String>, waiting_on: Option<(String, Vec<ObservedRun>)> },
-}
-
-/// The reference of a landing, read now.
-pub(super) enum Reference {
-  /// The newest commit before the group, whose runs are still going.
-  Running { commit: String, runs: Vec<ObservedRun> },
-  /// The newest commit before the group whose checks settled and that no check replaced, with its runs. `commit` is
-  /// `None` when the walk reached a commit that holds no required list.
-  Settled { commit: Option<String>, runs: Vec<ObservedRun> },
+  Settled(Vec<ObservedRun>),
+  /// A replaced check has no concluded verdict run yet. `pending` names each such check and the commit whose run is
+  /// still going.
+  Waiting { pending: Vec<String> },
 }
 
 /// The verdict of `commit`'s replaced required checks, read from the commits of main after it. A commit with no
@@ -79,29 +51,26 @@ pub(super) async fn settle_checks<R: LandRemote>(
   fetch_base(&ctx.worktree, published).await?;
   let tip = remote_main_tip(&ctx.worktree, published).await?;
   let later = history::first_parent_commits_oldest(&ctx.worktree, &format!("{commit}..{tip}")).await?;
-  let mut testers = Vec::new();
+  let mut verdicts = Vec::new();
   let mut pending = Vec::new();
-  let mut waiting_on = None;
   for check in checks {
     match verdict_run(remote, ctx, &later, check).await? {
-      Verdict::Found(tester) => testers.push(*tester),
-      Verdict::Waiting { commit, runs } => {
+      Verdict::Found(run) => verdicts.push(run),
+      Verdict::Waiting { commit } => {
         pending.push(format!("{check} (push) replaced, and its run on {commit} is still going"));
-        waiting_on.get_or_insert((commit, runs));
       }
       Verdict::NoLater => pending.push(format!("{check} (push) replaced, and no later commit of main has run it")),
     }
   }
-  if pending.is_empty() { Ok(Settle::Settled(testers)) } else { Ok(Settle::Waiting { pending, waiting_on }) }
+  if pending.is_empty() { Ok(Settle::Settled(verdicts)) } else { Ok(Settle::Waiting { pending }) }
 }
 
 /// One replaced check's verdict in the commits after its replaced commit.
 enum Verdict {
-  Found(Box<Tester>),
+  Found(ObservedRun),
   /// The first commit whose push run of the check was not replaced has no concluded run yet.
   Waiting {
     commit: String,
-    runs: Vec<ObservedRun>,
   },
   /// No commit after the replaced commit holds a push run of the check that was not replaced.
   NoLater,
@@ -125,63 +94,19 @@ async fn verdict_run<R: LandRemote>(
       continue;
     }
     return Ok(if run.conclusion.is_some() {
-      Verdict::Found(Box::new(Tester { check: check.to_string(), commit: commit.clone(), run: run.clone() }))
+      Verdict::Found(run.clone())
     } else {
-      Verdict::Waiting { commit: commit.clone(), runs }
+      Verdict::Waiting { commit: commit.clone() }
     });
   }
   Ok(Verdict::NoLater)
 }
 
-/// The reference of a landing whose base is `base`: the newest first-parent commit of `base` that no check replaced.
-/// The walk returns `Running` at the first commit whose checks still run, replaced or not, and passes over a replaced
-/// commit whose checks have settled. It returns `Settled` at the first commit that no check replaced, and `Settled`
-/// with no commit when the walk reaches a commit that holds no required list.
-pub(super) async fn reference<R: LandRemote>(
-  remote: &R,
-  ctx: &TaskLanding,
-  base: &str,
-  expectation: &Expectation,
-) -> anyhow::Result<Reference> {
-  let commits = history::first_parent_commits(&ctx.worktree, base, REFERENCE_WALK).await?;
-  for commit in &commits {
-    if !has_required_checks(&ctx.worktree, commit).await? {
-      return Ok(Reference::Settled { commit: None, runs: Vec::new() });
-    }
-    let runs = watch_clock::runs_of(remote.observed_runs(ctx, commit).await?, commit)?;
-    if expectation.running(&runs) {
-      return Ok(Reference::Running { commit: commit.clone(), runs });
-    }
-    if expectation.replaced_on_main(&runs).is_empty() {
-      return Ok(Reference::Settled { commit: Some(commit.clone()), runs });
-    }
-  }
-  anyhow::bail!(
-    "none of the {REFERENCE_WALK} first-parent commits of {base} holds a settled check that no check replaced"
-  )
-}
-
 /// The runs of a landing's commit with the verdict run of each replaced check added, so the record names the run that
 /// verified each check. The replaced runs stay in the list; `Expectation::expects` and `with_checks` leave them out,
 /// since they hold no verdict.
-pub(super) fn with_testers_runs(runs: &[ObservedRun], testers: &[Tester]) -> Vec<ObservedRun> {
-  runs.iter().cloned().chain(testers.iter().map(|tester| tester.run.clone())).collect()
-}
-
-/// The record `template` becomes with a note for each replaced check, which names the run that holds its verdict.
-pub(super) fn with_notes(template: LandingRecord, testers: &[Tester]) -> LandingRecord {
-  if testers.is_empty() {
-    return template;
-  }
-  let notes: Vec<String> = testers
-    .iter()
-    .map(|tester| format!("{} was replaced on main; its verdict is the run of {}", tester.check, tester.commit))
-    .collect();
-  let error = match template.error {
-    Some(error) => format!("{error}; {}", notes.join("; ")),
-    None => notes.join("; "),
-  };
-  LandingRecord { error: Some(error), ..template }
+pub(super) fn with_verdict_runs(runs: &[ObservedRun], verdicts: &[ObservedRun]) -> Vec<ObservedRun> {
+  runs.iter().cloned().chain(verdicts.iter().cloned()).collect()
 }
 
 #[cfg(test)]
@@ -190,7 +115,7 @@ mod tests {
   use std::path::Path;
 
   use super::*;
-  use crate::land::junit::JobFailures;
+  use crate::land::failure_key::JobFailures;
   use crate::land::shared::ResolvedPrText;
 
   const CHECK: &str = "rust-test";
@@ -266,12 +191,12 @@ mod tests {
       ("c2".to_string(), vec![run(CHECK, "push", 2, Some("cancelled"), Some("cancelled"))]),
       ("c3".to_string(), vec![run(CHECK, "push", 3, Some("success"), Some("success"))]),
     ]));
-    let Verdict::Found(tester) =
+    let Verdict::Found(run) =
       verdict_run(&remote, &landing(), &later(&["c1", "c2", "c3"]), CHECK).await.expect("the walk reads the runs")
     else {
       panic!("the verdict is the run of c3");
     };
-    assert_eq!(tester.commit, "c3");
+    assert_eq!(run.run_id, Some(3));
   }
 
   #[tokio::test]

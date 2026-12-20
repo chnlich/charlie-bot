@@ -1,5 +1,5 @@
-//! The landing record that `land` prints and the task session's `landing.json` holds, and the states it can take.
-//! A leaf of the landing modules: `land` and its CI verdict module both name these types.
+//! The landing record that `land` prints and the task session's `landing.json` holds, the states it can take, and the
+//! record writes the landing's ends share. `land` and its gate modules both name these types.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::path::Path;
 use charliebot_core::fsutil;
 use serde::{Deserialize, Serialize};
 
-use super::ci_gate::CheckRow;
+use super::ci_gate::{self, CheckRow, ObservedRun};
 use crate::web_screenshots::ScreenshotCheck;
 
 pub const STATE_LANDED: &str = "landed";
@@ -28,8 +28,7 @@ pub const STATE_CI_TIMEOUT: &str = "ci-timeout";
 pub const STATE_PR_MERGE_REQUIRED: &str = "pr-merge-required";
 /// A queued landing that ended in an error with no verdict on its commit: before its write, or after it. A record
 /// in this state names its cause in `error`, and its queue entry is gone. When `pushed_at` is set, main holds the
-/// commit and its CI was not observed. A rebase conflict at the chain's last fix round also ends here, with its paths
-/// in `error`.
+/// commit. A rebase conflict at the chain's last fix round also ends here, with its paths in `error`.
 pub const STATE_LANDING_ERROR: &str = "landing-error";
 /// Fix rounds one landing chain may make: each landing that follows a write of the chain, a rebase conflict, or a head
 /// that moved after its review is one. A landing past the last allowed round is refused: main keeps the head that the
@@ -46,7 +45,8 @@ pub fn names_landed_commit(record: &LandingRecord) -> bool {
   }
 }
 
-/// A check failure that the landed commit adds over its parent, as `land` reads it back from GitHub.
+/// A check failure that the head's red runs name and the reds it is judged against did not hold, as the head gate's
+/// verdict reads it from GitHub.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewFailure {
   /// The required check that failed.
@@ -75,13 +75,12 @@ pub struct LandingRecord {
   pub pr_url: Option<String>,
   pub checks: Vec<CheckRow>,
   pub head_pushed_at: Option<String>,
-  pub ci_passed_at: Option<String>,
   pub pushed_at: Option<String>,
   pub rebase_retries: i64,
   /// The waiting entry of the landing queue this landing is in (`refs/land-queue/...`), while it waits.
   pub queue_ref: Option<String>,
-  /// The main tip that the write of this commit replaced. Set once the commit is on main; a `ci-failed` record reads
-  /// its new failures back against this commit, which may be several commits below the head.
+  /// The main tip that the write of this commit replaced. Set once the commit is on main; it can sit several commits
+  /// below the head when main moved between the head's push and the write.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub base_before: Option<String>,
   /// The fix rounds of this landing chain: 0 for its first landing, and each landing that follows a write, a rebase
@@ -97,19 +96,16 @@ pub struct LandingRecord {
   /// Every record that the chain writes after that landing carries it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub approved_sha: Option<String>,
-  /// The new failures of a `ci-failed` record, or the failures a `landed` record's newest main repaired. A landed write's
-  /// failures are read back from GitHub and not stored. A head that the gate refused before its write keeps them in its
-  /// record, since no later read judges it.
+  /// The new failures of a `ci-failed` record: a head the gate refused before its write keeps them in its record,
+  /// since no later read judges it. A landed write's record holds none.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub new_failures: Option<Vec<NewFailure>>,
   /// The inputs of the landing's screenshot check (`review_gate`). The queued push judges them again before it writes
   /// main.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub screenshot_check: Option<ScreenshotCheck>,
-  /// The cause of a `landing-error` record, as the landing names it; a `ci-timeout` record names the newest main's
-  /// pending runs here when the head's failures wait on them; a `rebase-conflict` record names its conflicting paths
-  /// and the base commit; a `landed` record names here the newest main commit that repaired the failures listed in
-  /// `new_failures`.
+  /// The cause of a `landing-error` record, as the landing names it; a `ci-not-started` or `ci-timeout` record names
+  /// the unsettled checks here; a `rebase-conflict` record names its conflicting paths and the base commit.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }
@@ -213,4 +209,60 @@ pub(crate) fn chain_after(prev: Option<&LandingRecord>) -> anyhow::Result<(i64, 
   }
   let prior_write = if wrote { Some(record.sha.clone()) } else { record.prior_write.clone() };
   Ok((rounds, prior_write))
+}
+
+/// The `landing-error` record of a landing that stopped on the commit of `template`, with its cause named. The record
+/// holds no queue entry: the queued command released its own, or names in `error` why it could not.
+pub(crate) fn errored(template: LandingRecord, error: &anyhow::Error) -> LandingRecord {
+  LandingRecord {
+    state: STATE_LANDING_ERROR.to_string(),
+    error: Some(format!("{error:#}")),
+    queue_ref: None,
+    ..template
+  }
+}
+
+/// The landing record `template` becomes once `runs` settled: the state, the check rows, and no queue entry, since
+/// the entry is released by the write. A superseded or replaced run keeps no row: it holds no verdict, so the record
+/// would otherwise read a cancelled check as a failure.
+pub(crate) fn with_checks(template: LandingRecord, state: &str, runs: &[ObservedRun]) -> LandingRecord {
+  let held: Vec<&ObservedRun> = runs
+    .iter()
+    .filter(|run| {
+      !ci_gate::superseded(run) && !ci_gate::replaced(run) && run.run_conclusion.as_deref() != Some("skipped")
+    })
+    .collect();
+  LandingRecord {
+    state: state.to_string(),
+    checks: held.iter().map(|run| run.row()).collect(),
+    queue_ref: None,
+    new_failures: None,
+    error: None,
+    ..template
+  }
+}
+
+/// The end of a queued command, once its claim is released. `named` is the sha that the command's record names: the
+/// queued head before the command writes main, the written commit after it. An error ends that `waiting` record as
+/// `landing-error` with its cause, so no record stays `waiting` once the command ends. A landing that failed before its
+/// write keeps its error as the command's end. One that failed after its write, while main holds the commit, ends as
+/// its record. A record that a newer call replaced, and an end that is not an error, keep their end.
+pub(crate) fn end_queued(session_dir: &Path, named: &str, end: anyhow::Result<QueueEnd>) -> anyhow::Result<QueueEnd> {
+  let Err(error) = &end else {
+    return end;
+  };
+  let Some(record) = read_landing_record(session_dir)? else {
+    return end;
+  };
+  if record.state != STATE_WAITING || record.sha != named {
+    return end;
+  }
+  let cause = format!("{error:#}");
+  tracing::error!(target: "charliebot_tasks", sha = %named, cause = %cause, "land_queued_command_ended_in_error");
+  let written = record.pushed_at.is_some();
+  let record = errored(record, error);
+  if !write_queued_record(session_dir, named, &record)? {
+    return Ok(QueueEnd::Superseded);
+  }
+  if written { Ok(QueueEnd::Record(Box::new(record))) } else { end }
 }

@@ -1,4 +1,4 @@
-//! The detail of a failing test, and the key that a landing compares failures by.
+//! The detail of a failing test, the failure's identity, and the failures that one job's reports name.
 //!
 //! A failing testcase carries its panic message. The detail is the message's first line with its real values: the panic
 //! header is left out, since it names the process. Two failures of one test are the same failure when their details have
@@ -9,6 +9,7 @@
 //! failure. The lines after the first carry run-specific values too, so they are left out. The module-cycle check reports
 //! one block per cycle, and each block names its package and modules, so each cycle is a failure of its own.
 
+use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -73,6 +74,71 @@ pub(crate) fn key_of(detail: &str) -> String {
 /// The line with its words joined by single spaces.
 fn words(line: &str) -> String {
   line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One failure of one test: its binary id, its name and its detail, the message the failure reports. Two failures are
+/// equal when they name the same binary and test and their details have one key (`key_of`), so a failure that differs
+/// from another only in its numbers is the same failure.
+#[derive(Clone, Debug)]
+pub(crate) struct TestId {
+  pub(crate) binary: String,
+  pub(crate) name: String,
+  pub(crate) detail: String,
+}
+
+impl TestId {
+  /// What a landing compares: the binary, the name and the key of the detail.
+  fn identity(&self) -> (&str, &str, String) {
+    (&self.binary, &self.name, key_of(&self.detail))
+  }
+}
+
+impl PartialEq for TestId {
+  fn eq(&self, other: &Self) -> bool {
+    self.identity() == other.identity()
+  }
+}
+
+impl Eq for TestId {}
+
+impl PartialOrd for TestId {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for TestId {
+  fn cmp(&self, other: &Self) -> Ordering {
+    self.identity().cmp(&other.identity())
+  }
+}
+
+/// What one job's reports say about its failures: the failing tests they name, or the time limit of a step that cut a
+/// report off, which names no test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum JobFailures {
+  /// The failing tests of the job's reports, in document order.
+  Tests(Vec<TestId>),
+  /// A report that a step's time limit cut off: the note names the step and its limit.
+  CutOff(String),
+}
+
+impl JobFailures {
+  /// The failing tests the job's reports name; `None` when a time limit cut a report off, so the tests are unknown.
+  pub(crate) fn named_tests(self) -> Option<Vec<TestId>> {
+    match self {
+      Self::Tests(found) => Some(found),
+      Self::CutOff(_) => None,
+    }
+  }
+
+  /// The note of the time limit that cut a report off, when one did.
+  pub(crate) fn cut_off(&self) -> Option<&str> {
+    match self {
+      Self::Tests(_) => None,
+      Self::CutOff(note) => Some(note.as_str()),
+    }
+  }
 }
 
 #[cfg(test)]

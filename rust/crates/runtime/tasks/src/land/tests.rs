@@ -3,16 +3,15 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
-  Expectation, NO_CHECK_RUN, NOT_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at, join_runs,
+  Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at, join_runs,
   newest_pull_request_runs, read_check_runs, workflow_jobs,
 };
-use super::delivery::ignored_note;
 use super::expectation::{parse_all_checks, parse_pre_merge_checks};
 use super::failure_key::failure_details;
+use super::failure_key::{JobFailures, TestId};
 use super::job_rerun::Reruns;
-use super::junit::{JobFailures, TestId, failing_tests};
-use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, failure_names, needs_reread};
-use super::post_merge::github_failing_tests_with;
+use super::junit::{failing_tests, github_failing_tests_with};
+use super::main_verdict::{Failed, Finding, Reds, Verdict, classify};
 use super::review_gate_tests::git_in;
 use super::shared::{parse_commit_messages, pr_text_genre_path};
 use super::watch_clock::{RateLimited, WatchClock};
@@ -522,10 +521,10 @@ fn a_required_check_must_be_the_job_of_a_pull_request_workflow() {
     rerun: false,
     id: 0,
   };
-  // After a merge each required check waits for its push run, and the push run that is missing is named. A pull_request
-  // run of the commit can no longer arrive, so none is waited for.
+  // On a main commit each required check waits for its push run, and the push run that has not concluded is named. A
+  // pull_request run of the commit can no longer arrive, so none is waited for.
   let runs = [run("rust-test", "pull_request"), run("Lint", "push")];
-  assert_eq!(expectation.missing(&runs), ["rust-test (push)"]);
+  assert_eq!(expectation.unfinished_on_main(&runs), ["rust-test (push)"]);
   assert!(Expectation::of(&["codecov".to_string()], &workflows).is_err());
 }
 
@@ -581,7 +580,7 @@ fn a_cancelled_pull_request_run_is_superseded_and_not_red() {
   let finished = ObservedRun { run_conclusion: Some("cancelled".to_string()), ..run("pull_request", "failure") };
   assert!(expectation.red(std::slice::from_ref(&finished)).is_empty());
   let cancelled = [run("pull_request", "cancelled"), run("push", "success")];
-  assert!(expectation.missing(&cancelled).is_empty());
+  assert!(expectation.unfinished_on_main(&cancelled).is_empty());
   assert!(expectation.red(&cancelled).is_empty());
   assert_eq!(expectation.red(&[run("push", "cancelled")]).len(), 1);
 }
@@ -647,16 +646,11 @@ async fn a_merged_head_records_only_the_runs_that_really_ran() {
     panic!("the limit is not spent");
   };
   let workflows = workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses");
-  let expectation =
-    Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
-  assert!(expectation.missing(&observed).is_empty(), "the push run holds the commit");
-  let filled = expectation.with_not_run(&observed);
-  let landed =
-    post_merge::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &filled);
+  Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
+  let landed = record::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &observed);
   let rows: Vec<(&str, Option<&str>)> =
     landed.checks.iter().map(|row| (row.name.as_str(), row.conclusion.as_deref())).collect();
   assert_eq!(rows, [("rust-test", Some("success"))]);
-  assert!(!needs_reread(&landed));
 }
 
 /// A pull request closed and reopened on one head: the earlier close's skipped job leaves no row, so the reopened run's
@@ -708,51 +702,10 @@ async fn a_job_a_normal_pull_request_run_skips_stays_a_green_row() {
   let expectation =
     Expectation::of(&["rust-test".to_string()], &workflows).expect("rust-test runs on push and pull_request");
   assert!(expectation.red(&observed).is_empty());
-  let landed =
-    post_merge::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &observed);
+  let landed = record::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &observed);
   let rows: Vec<(&str, Option<&str>)> =
     landed.checks.iter().map(|row| (row.name.as_str(), row.conclusion.as_deref())).collect();
   assert_eq!(rows, [("rust-test", Some("skipped"))]);
-  assert!(!needs_reread(&landed));
-}
-
-/// A required check that runs only on pull requests, and that a merge cancelled, is recorded as not run: the row passes
-/// nothing and fails nothing, so the landing needs no re-read for it. The watch waits for a run still going, and does
-/// not wait for a run that never came.
-#[test]
-fn a_pull_request_only_check_the_merge_cancelled_is_recorded_as_not_run() {
-  let size =
-    workflow(".github/workflows/size.yml", "on: pull_request\njobs:\n  key-file-growth:\n    runs-on: ubuntu\n");
-  let workflows =
-    workflow_jobs(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW), size]).expect("the workflows parse");
-  let expectation = Expectation::of(&["key-file-growth".to_string()], &workflows).expect("runs on pull_request");
-  let pull_request_run = |conclusion: Option<&str>| ObservedRun {
-    id: 1,
-    name: "key-file-growth".to_string(),
-    conclusion: conclusion.map(str::to_string),
-    url: None,
-    completed_at: None,
-    event: Some("pull_request".to_string()),
-    run_conclusion: Some("cancelled".to_string()),
-    run_id: None,
-    jobs_url: None,
-    queued: false,
-    started_at: None,
-    rerun: false,
-  };
-  let cancelled = [pull_request_run(Some("cancelled"))];
-  let filled = expectation.with_not_run(&cancelled);
-  assert!(expectation.missing(&filled).is_empty(), "no push run is waited for");
-  assert!(expectation.red(&filled).is_empty());
-  let rows: Vec<Option<&str>> = filled.iter().map(|run| run.conclusion.as_deref()).collect();
-  assert_eq!(rows, [Some("cancelled"), Some(NOT_RUN)]);
-  let landed =
-    post_merge::with_checks(record(STATE_LANDED, "abc123", "2026-12-16T01:00:00Z", 0), STATE_LANDED, &filled);
-  assert!(!needs_reread(&landed), "a check that did not run is no failure");
-  // A run that its workflow has not cancelled is still going: the watch waits for it, and no row stands in for it.
-  let still_going = [ObservedRun { run_conclusion: None, ..pull_request_run(None) }];
-  assert_eq!(expectation.with_not_run(&still_going).len(), 1, "a run still going is not replaced by a not-run row");
-  assert!(expectation.running(&expectation.with_not_run(&still_going)));
 }
 
 /// The job of a pull_request workflow that no required check names: the screenshots status job. Its pull request run
@@ -909,7 +862,6 @@ fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> 
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: Some(head_pushed_at.to_string()),
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries,
     queue_ref: None,
@@ -1065,7 +1017,6 @@ fn the_landing_record_round_trips_through_landing_json() {
       completed_at: Some("2026-11-10T03:00:00Z".to_string()),
     }],
     head_pushed_at: Some("2026-11-10T02:00:00Z".to_string()),
-    ci_passed_at: Some("2026-11-10T03:01:00Z".to_string()),
     pushed_at: Some("2026-11-10T03:02:00Z".to_string()),
     rebase_retries: 1,
     queue_ref: None,
@@ -1084,6 +1035,23 @@ fn the_landing_record_round_trips_through_landing_json() {
   };
   write_landing_record(session.path(), &record).expect("the record is written");
   assert_eq!(read_landing_record(session.path()).expect("the record is read"), Some(record));
+}
+
+/// A `landing.json` an older landing wrote may carry `ci_passed_at`: the field is gone, and a record that names it
+/// still reads, since the record keeps no unknown-field refusal.
+#[test]
+fn a_record_with_a_retired_field_still_reads() {
+  let session = tempfile::tempdir().expect("temporary directory is available");
+  let mut record = record(STATE_LANDED, &"a".repeat(40), "2026-11-10T01:00:00Z", 0);
+  record.pushed_at = Some("2026-11-10T02:00:00Z".to_string());
+  let mut text = serde_json::to_value(&record).expect("the record serializes");
+  text
+    .as_object_mut()
+    .expect("the record is an object")
+    .insert("ci_passed_at".to_string(), serde_json::Value::String("2026-11-10T03:01:00Z".to_string()));
+  std::fs::write(session.path().join(LANDING_FILE_NAME), serde_json::to_string_pretty(&text).unwrap())
+    .expect("the record is written");
+  assert_eq!(read_landing_record(session.path()).expect("the record reads"), Some(record));
 }
 
 /// A record a release before this one wrote still reads: a field that release carried and this one dropped is
@@ -1274,7 +1242,6 @@ fn finding(check: &str, test: Option<TestId>) -> Finding {
     check: check.to_string(),
     failed: test.map(Failed::Test),
     url: Some(format!("https://runs.example.test/{check}")),
-    pull_request_only: false,
     cut_off: None,
   }
 }
@@ -1285,7 +1252,6 @@ fn finding_step(check: &str, step: &str) -> Finding {
     check: check.to_string(),
     failed: Some(Failed::Step(step.to_string())),
     url: Some(format!("https://runs.example.test/{check}")),
-    pull_request_only: false,
     cut_off: None,
   }
 }
@@ -1301,23 +1267,9 @@ fn a_cut_off_step_counts_as_a_failure_of_its_check_with_its_note() {
   let note = "step \"Run selected node integration tests\" hit its 780 s time limit; its JUnit report is cut off";
   let mut cut = finding("node-integration", None);
   cut.cut_off = Some(note.to_string());
-  let verdict = classify(&[cut], &Reds::default(), false, None);
+  let verdict = classify(&[cut], &Reds::default());
   assert_eq!(counted(&verdict), vec![("node-integration".to_string(), None)]);
   assert_eq!(verdict.new[0].cut_off.as_deref(), Some(note));
-}
-
-/// A cut-off red that the newest main does not hold is ignored, and the note that names it still names the step and its
-/// limit rather than "no test named".
-#[test]
-fn an_ignored_cut_off_red_keeps_its_step_and_limit_in_the_note() {
-  let note = "step \"Run selected node integration tests\" hit its 780 s time limit; its JUnit report is cut off";
-  let mut cut = finding("node-integration", None);
-  cut.cut_off = Some(note.to_string());
-  let verdict = classify(&[cut], &Reds::default(), false, Some(("newer", &Reds::default())));
-  assert!(verdict.new.is_empty());
-  let text = ignored_note("abc", &verdict.ignored);
-  assert!(text.contains(&format!("node-integration ({note}): ")), "{text}");
-  assert!(!text.contains("no test named"), "{text}");
 }
 
 #[test]
@@ -1362,32 +1314,11 @@ module cycle in b among 2 modules: p, q
 }
 
 #[test]
-fn a_red_that_the_newest_main_does_not_hold_is_ignored() {
-  // A flake of the head: red on its run, and the newest main commit has no red run of the check.
-  let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
-  let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &Reds::default())));
-  assert!(verdict.new.is_empty());
-  assert_eq!(verdict.ignored.len(), 1);
-  assert_eq!(verdict.main.as_deref(), Some("newer"));
-}
-
-#[test]
-fn a_red_that_the_newest_main_still_holds_under_the_same_detail_counts() {
-  let test = failure_of("breaks", "boom");
-  let findings = [finding("rust-test", Some(test.clone()))];
-  let current = reds_of(&[("rust-test", Some(vec![test]))]);
-  let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &current)));
-  assert_eq!(counted(&verdict), [("rust-test".to_string(), Some("breaks".to_string()))]);
-  assert!(verdict.ignored.is_empty());
-}
-
-#[test]
 fn a_failure_that_differs_from_the_inherited_one_only_in_its_numbers_is_inherited() {
   // The recorded pair: the head fails "served 10260", and the commit it replaces fails "served 10263" of the same test.
-  // The pre-queue gate judges a head the same way, against the reds of main's newest concluded commit.
   let findings = [finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")))];
   let parent = reds_of(&[("session-api", Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]))]);
-  let verdict = classify(&findings, &parent, true, None);
+  let verdict = classify(&findings, &parent);
   assert!(verdict.new.is_empty());
   assert_eq!(verdict.ignored.len(), 1);
 }
@@ -1397,50 +1328,25 @@ fn a_failure_of_another_test_or_with_other_words_or_that_the_parent_passes_stays
   let parent = reds_of(&[("session-api", Some(vec![failure_of("first_screen_trim", "served 10263 over the budget")]))]);
   let other_test = finding("session-api", Some(failure_of("other_test", "served 10260 over the budget")));
   let other_words = finding("session-api", Some(failure_of("first_screen_trim", "served 10260 under the budget")));
-  assert_eq!(classify(&[other_test], &parent, true, None).new.len(), 1);
-  assert_eq!(classify(&[other_words], &parent, true, None).new.len(), 1);
+  assert_eq!(classify(&[other_test], &parent).new.len(), 1);
+  assert_eq!(classify(&[other_words], &parent).new.len(), 1);
   let passed_by_parent = finding("session-api", Some(failure_of("first_screen_trim", "served 10260 over the budget")));
-  assert_eq!(classify(&[passed_by_parent], &Reds::default(), true, None).new.len(), 1);
-}
-
-#[test]
-fn a_module_cycle_that_main_fixed_is_ignored_even_when_main_has_another_cycle_of_the_test() {
-  // The head's cycle is gone from main, which holds a different cycle of the same test.
-  let head =
-    failure_of("no_crate_has_a_module_cycle", "module cycle in charliebot-cli among 2 modules: artifact, kept_read");
-  let main = failure_of(
-    "no_crate_has_a_module_cycle",
-    "module cycle in charliebot-usage-page among 2 modules: ledger, list_usd",
-  );
-  let findings = [finding("structure", Some(head))];
-  let current = reds_of(&[("structure", Some(vec![main]))]);
-  let verdict = classify(&findings, &Reds::default(), true, Some(("newer", &current)));
-  assert!(verdict.new.is_empty());
-  assert_eq!(verdict.ignored.len(), 1);
+  assert_eq!(classify(&[passed_by_parent], &Reds::default()).new.len(), 1);
 }
 
 #[test]
 fn a_failure_the_parent_had_under_the_same_test_and_detail_is_inherited() {
   let test = failure_of("breaks", "boom");
   let findings = [finding("rust-test", Some(test.clone()))];
-  let parent = reds_of(&[("rust-test", Some(vec![test.clone()]))]);
-  let current = reds_of(&[("rust-test", Some(vec![test]))]);
-  assert!(classify(&findings, &parent, true, Some(("newer", &current))).new.is_empty());
-  // A parent that is the chain's previous write inherits nothing, so the same failure is new.
-  assert_eq!(
-    counted(&classify(&findings, &parent, false, None)),
-    [("rust-test".to_string(), Some("breaks".to_string()))]
-  );
+  let parent = reds_of(&[("rust-test", Some(vec![test]))]);
+  assert!(classify(&findings, &parent).new.is_empty());
 }
 
 #[test]
-fn a_red_check_without_test_names_counts_while_the_newest_main_has_a_red_run_of_it() {
+fn a_red_check_that_names_no_test_counts_when_the_parent_lacks_it() {
   let findings = [finding("rust-test", None)];
   let parent = reds_of(&[("rust-test", None)]);
-  assert_eq!(counted(&classify(&findings, &parent, true, None)), [("rust-test".to_string(), None)]);
-  let red = reds_of(&[("rust-test", None)]);
-  assert_eq!(counted(&classify(&findings, &Reds::default(), true, Some(("newer", &red)))).len(), 1);
-  assert!(classify(&findings, &Reds::default(), true, Some(("newer", &Reds::default()))).new.is_empty());
+  assert_eq!(counted(&classify(&findings, &parent)), [("rust-test".to_string(), None)]);
 }
 
 #[test]
@@ -1448,104 +1354,19 @@ fn a_failed_job_without_named_tests_is_compared_and_reported_by_step() {
   let mut main = Reds::default();
   main.add("lint", vec![Failed::Step("format".to_string())]);
   let same_step = [finding_step("lint", "format")];
-  assert!(classify(&same_step, &main, true, None).new.is_empty());
+  assert!(classify(&same_step, &main).new.is_empty());
 
   let different_steps = [finding_step("lint", "format"), finding_step("lint", "clippy")];
-  let verdict = classify(&different_steps, &main, true, None);
+  let verdict = classify(&different_steps, &main);
   assert_eq!(verdict.new.len(), 1);
   assert_eq!(verdict.new[0].step.as_deref(), Some("clippy"));
   assert_eq!(verdict.new[0].url.as_deref(), Some("https://runs.example.test/lint"));
 }
 
 #[test]
-fn a_newest_main_red_run_that_names_no_test_holds_every_failure_of_its_check() {
+fn a_failure_the_parent_lacks_counts() {
   let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
-  let current = reds_of(&[("rust-test", None)]);
-  assert_eq!(counted(&classify(&findings, &Reds::default(), true, Some(("newer", &current)))).len(), 1);
-}
-
-#[test]
-fn the_head_judged_as_the_newest_main_keeps_every_failure_the_parent_lacks() {
-  let findings = [finding("rust-test", Some(failure_of("breaks", "boom")))];
-  let verdict = classify(&findings, &Reds::default(), true, None);
-  assert_eq!(counted(&verdict).len(), 1);
-  assert_eq!(verdict.main, None);
-}
-
-/// The two `rust-integration` failures that PR #7068's parent a10a49a88f already had.
-pub(super) const PARENT_INTEGRATION: [&str; 2] = [
-  "delegate::repo_less_request_passes_the_schema_gate",
-  "worker_run::a_router_failure_takes_the_pool_and_records_the_failure",
-];
-
-/// The eleven `rust-integration` failures that PR #7068's commit eef9b1c531 adds over its parent, and that ca72de309c
-/// repaired.
-pub(super) const ADDED_INTEGRATION: [&str; 11] = [
-  "charliebot-script-tests::release test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_starts",
-  "charliebot-script-tests::release test_trial_serve_view_seed_binds_the_seeded_defaults_to_its_first_session",
-  "charliebot-server::startup_signal a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start",
-  "charliebot-server::startup_signal startup_seeds_the_missing_default_cron_files",
-  "charliebot-usage-page page::tests::last_week_reads_the_same_rows_on_the_table_and_the_aggregate",
-  "charliebot-usage-page page::tests::ledger_stamps_name_their_zone_day_and_the_week_holds_them",
-  "charliebot-usage-page page::tests::the_to_date_window_names_no_end_before_its_start",
-  "charliebot-usage-page page::tests::this_week_to_date_runs_from_monday_midnight_to_the_capture",
-  "charliebot-cli::setup the_runner_calls_each_step_in_registration_order_with_the_dry_run_flag",
-  "charliebot-cli::setup the_runner_calls_each_step_in_registration_order_and_writes_the_scratch_home_in_a_real_run",
-  "charliebot-cli::setup the_seeded_host_files_match_the_recorded_bytes",
-];
-
-/// The `rust-integration` findings of a head that names `names` as its failing tests.
-fn integration_findings(names: &[&str]) -> Vec<Finding> {
-  names.iter().map(|name| finding("rust-integration", Some(failure_of(name, "boom")))).collect()
-}
-
-/// A failure the head adds that the newest main commit no longer fails is repaired: it does not count, and the verdict
-/// lists it, so a landed record can still name it. The failures the parent has are neither counted nor listed.
-#[test]
-fn a_failure_the_head_adds_that_the_newest_main_repaired_is_listed_as_repaired() {
-  let parent = reds_of(&[("rust-integration", Some(test_ids_of(&PARENT_INTEGRATION)))]);
-  let head: Vec<&str> = PARENT_INTEGRATION.iter().chain(&ADDED_INTEGRATION).copied().collect();
-  let verdict = classify(&integration_findings(&head), &parent, true, Some(("newer", &Reds::default())));
-  assert!(verdict.new.is_empty(), "{:?}", counted(&verdict));
-  let repaired: Vec<String> = verdict.repaired.iter().filter_map(|failure| failure.test.clone()).collect();
-  assert_eq!(repaired, ADDED_INTEGRATION.map(str::to_string));
-  assert_eq!(verdict.ignored.len(), 13, "the two inherited failures and the eleven repaired ones are ignored");
-  assert_eq!(verdict.main.as_deref(), Some("newer"));
-}
-
-/// A failure that the parent also has is inherited: it is ignored, and it is not listed as repaired even when the newest
-/// main commit no longer fails it.
-#[test]
-fn a_failure_the_parent_also_has_is_neither_counted_nor_listed_as_repaired() {
-  let parent = reds_of(&[("rust-integration", Some(test_ids_of(&PARENT_INTEGRATION[..1])))]);
-  let verdict =
-    classify(&integration_findings(&PARENT_INTEGRATION[..1]), &parent, true, Some(("newer", &Reds::default())));
-  assert!(verdict.new.is_empty());
-  assert!(verdict.repaired.is_empty());
-  assert_eq!(verdict.ignored.len(), 1);
-}
-
-/// A red job whose report names no failing test has no test to match against the parent or the newest main. Its job is
-/// repaired by the newest main commit, and the report names it as unreadable by test rather than as a silent pass.
-#[test]
-fn a_red_job_whose_report_names_no_test_is_repaired_and_named_as_unreadable_by_test() {
-  let verdict =
-    classify(&[finding("rust-integration", None)], &Reds::default(), true, Some(("newer", &Reds::default())));
-  assert!(verdict.new.is_empty());
-  assert_eq!(counted_repaired(&verdict), [("rust-integration".to_string(), None)]);
-  assert_eq!(failure_names(&verdict.repaired), "rust-integration (cannot be read by test: no failing test named)");
-  let note = ignored_note("abc", &verdict.ignored);
-  assert!(note.contains("rust-integration (cannot be read by test: no failing test named): "), "{note}");
-}
-
-/// The test names of the failures `names` name, under one detail.
-fn test_ids_of(names: &[&str]) -> Vec<TestId> {
-  names.iter().map(|name| failure_of(name, "boom")).collect()
-}
-
-/// The repaired failures, named as `(check, test)` pairs.
-fn counted_repaired(verdict: &Verdict) -> Vec<(String, Option<String>)> {
-  verdict.repaired.iter().map(|failure| (failure.check.clone(), failure.test.clone())).collect()
+  assert_eq!(counted(&classify(&findings, &Reds::default())).len(), 1);
 }
 
 /// Each watch of a commit polls the commit's check list, and the list does not change between the polls. A poller that
@@ -1811,7 +1632,7 @@ async fn a_push_run_cancelled_before_any_job_joins_as_replaced_rows_of_its_jobs(
   let required: Vec<String> = ["rust-test", "Lint", "contract-check", "node-integration"].map(str::to_string).into();
   let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
     .expect("the required checks have push workflows");
-  assert_eq!(expectation.missing(&observed), Vec::<String>::new(), "no required push check lacks a run");
+  assert_eq!(expectation.unfinished_on_main(&observed), Vec::<String>::new(), "no required push check is unsettled");
   assert_eq!(expectation.replaced_on_main(&observed), ["Lint", "node-integration", "rust-test"]);
   let replaced: Vec<(&str, Option<i64>)> =
     observed.iter().filter(|run| ci_gate::replaced(run)).map(|run| (run.name.as_str(), run.run_id)).collect();
@@ -1842,8 +1663,11 @@ async fn a_queued_push_run_stands_for_each_job_it_has_not_started() {
   let required: Vec<String> = ["rust-test", "Lint"].map(str::to_string).into();
   let expectation = Expectation::of(&required, &workflow_jobs(&workflows).expect("the workflows parse"))
     .expect("the required checks have push workflows");
-  assert!(expectation.missing(&observed).is_empty(), "a waiting job is not missing: {observed:?}");
-  assert!(expectation.running(&observed), "a waiting job is running: {observed:?}");
+  assert_eq!(
+    expectation.pending_on_main(&observed),
+    ["rust-test (push)", "Lint (push)"],
+    "a waiting job is pending: {observed:?}"
+  );
 }
 
 /// A cancelled push run names the workflow file it ran; a commit that does not hold that file has

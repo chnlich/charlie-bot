@@ -15,7 +15,7 @@ use charliebot_store::run_records::RunRecord;
 
 use crate::git;
 use crate::land::delivery::Delivery;
-use crate::land::{self, GitHub, LandingRecord, TaskLanding};
+use crate::land::{self, LandingRecord, TaskLanding};
 use crate::review_text;
 use crate::work_branch;
 
@@ -59,13 +59,12 @@ pub(crate) async fn landing_for_work(
   };
   let repo = Path::new(repo_path);
   let target = review_text::review_landing_target(base_branch);
-  let (settled, landing_ctx) = match land::read_landing_record(session_dir)? {
+  let settled = match land::read_landing_record(session_dir)? {
     Some(record) => {
       let ctx = TaskLanding::for_work(work_run, session_dir, session_cgroup).await?;
-      let standing = land::standing::settle_completed(&GitHub::default(), &ctx, record, None).await?;
-      (Some(standing), Some(ctx))
+      Some(land::standing::settle(&ctx, record, None).await?)
     }
-    None => (None, None),
+    None => None,
   };
   let record = settled.as_ref().map(|standing| &standing.record);
   let commit = match settled.as_ref().filter(|standing| standing.on_main) {
@@ -75,7 +74,7 @@ pub(crate) async fn landing_for_work(
       Err(refusal) => return Ok(WorkLanding::refused(refusal)),
     },
   };
-  match land::delivery::check(&GitHub::default(), landing_ctx.as_ref(), repo, base_branch, record, &commit).await {
+  match land::delivery::check(repo, base_branch, record, &commit).await {
     Ok(Delivery::Clear { note }) => Ok(WorkLanding {
       delivered: Some((target, commit.clone(), repo_path.to_string())),
       on_main: Some(commit),

@@ -2199,11 +2199,12 @@ async fn a_work_commit_on_main_without_a_landing_record_reports_the_missing_gate
   Ok(())
 }
 
-/// A commit that reached main, whose observation timed out, is reported as landed on main: its CI is not settled, so the
-/// work is not delivered, but the report never says the commit did not land.
+/// A commit that reached main under a landing record whose CI observation timed out — a record an older landing
+/// wrote — is reported as landed on main: main holds the commit, so the work is a landing, but the record does not
+/// read `landed`, so the work is not delivered. No check run is read: the delivery gate reads the record alone.
 ///
-/// The completion's re-read of a `ci-timeout` record asks GitHub for the commit's runs through `gh` on PATH, and this
-/// test process has no `gh` login. So the body runs in a child whose PATH starts with the stand-in.
+/// The body runs in a child whose PATH starts with a `gh` stand-in, so a check-run read would be recorded and fail
+/// the parent.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed() -> anyhow::Result<()> {
@@ -2222,8 +2223,9 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );
-  // A child that ran no test passes too, so the parent also requires the call the body makes through the stand-in.
-  assert!(stand_in.join(GH_CALLS_FILE).exists(), "the child did not reach the re-read");
+  // The delivery reads the landing record alone: no `gh` call for the commit's check runs reaches the stand-in.
+  let calls = fs::read_to_string(stand_in.join(GH_CALLS_FILE)).unwrap_or_default();
+  assert!(!calls.contains("check-runs"), "the delivery read a check run: {calls}");
   Ok(())
 }
 
@@ -2231,7 +2233,7 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
 /// child, under its stand-in, and passes as a plain test otherwise.
 #[tokio::test]
 async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed_child() -> anyhow::Result<()> {
-  let Some(stand_in) = std::env::var_os(GH_STAND_IN_ENV) else {
+  if std::env::var_os(GH_STAND_IN_ENV).is_none() {
     return Ok(());
   };
   let repo = SyntheticRepo::create()?;
@@ -2250,7 +2252,7 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
   git(&worktree, &["commit", "--allow-empty", "-m", "synthetic timed-out commit"])?;
   repo.publish_worktree(&worktree)?;
   let commit = git(&repo.repo, &["rev-parse", branch])?;
-  // The write reached main, and the observation of its CI ended at the timeout without a verdict.
+  // The write reached main, and the record an older landing wrote for it timed out before its CI verdict.
   let record = LandingRecord {
     approved_sha: None,
     state: STATE_CI_TIMEOUT.to_string(),
@@ -2260,7 +2262,6 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: Some("2026-12-11T00:00:00Z".to_string()),
     rebase_retries: 0,
     queue_ref: None,
@@ -2287,15 +2288,9 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     )),
     "{head}"
   );
-  // The stand-in lists no workflow run, and the record's push is past the not-started bound, so the completion's
-  // re-read gives the landing's verdict for a required check with no run: `ci-not-started`.
-  assert!(head.contains("the CI verdict is not settled: the landing record holds state ci-not-started"), "{head}");
+  // The record is not `landed`, so the delivery refuses the landing with the state the record holds.
+  assert!(head.contains("the landing record holds state ci-timeout: the CI of the commit is still running"), "{head}");
   assert!(!head.contains("ended without landing"), "{head}");
-  let calls = fs::read_to_string(Path::new(&stand_in).join(GH_CALLS_FILE))?;
-  assert!(
-    calls.contains(&format!("/commits/{commit}/check-runs")),
-    "the re-read did not ask for the commit's runs: {calls}"
-  );
   Ok(())
 }
 
@@ -2325,7 +2320,6 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: 0,
     queue_ref: None,
@@ -2375,7 +2369,6 @@ fn write_review_needed_record(stack: &Stack, session_id: &str, sha: &str) -> any
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: 0,
     queue_ref: None,
@@ -2402,7 +2395,6 @@ fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sh
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: 0,
     queue_ref: None,

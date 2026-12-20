@@ -5,8 +5,8 @@
 # conditions. A head without it is not held by the CI gate: `charliebot land` records `landed-no-ci`, and
 # `charliebot land queue pr-merge` merges with no check wait.
 #
-# charliebot land waits for these checks on the reviewed head before queueing it, then reads them again on the written
-# commit (land/head_gate.rs and land/post_merge.rs). The release gate (scripts/release/required-checks.sh) refuses a
+# charliebot land waits for these checks on the reviewed head before queueing it, and the write records the landed
+# state without reading them again (land/head_gate.rs). The release gate (scripts/release/required-checks.sh) refuses a
 # commit unless each of these has a successful run on it. The rust/crates/runtime/tasks tests keep this list equal to
 # the job names of the pull_request workflows, except the status jobs that land/tests.rs names (STATUS_JOBS). A new job
 # must be added here, and a job removed from the workflows must be removed here.

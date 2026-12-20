@@ -2563,7 +2563,6 @@ fn record_landing(stack: &Stack, session_id: &str, repo: &SyntheticRepo, branch:
     "pr_url": null,
     "checks": [],
     "head_pushed_at": "2026-01-01T00:00:00Z",
-    "ci_passed_at": null,
     "pushed_at": "2026-01-01T00:00:00Z",
     "rebase_retries": 0,
     "queue_ref": null,

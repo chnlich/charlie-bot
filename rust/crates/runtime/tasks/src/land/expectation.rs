@@ -78,3 +78,13 @@ pub(crate) async fn expectation_at(ctx: &TaskLanding, sha: &str) -> anyhow::Resu
   let workflows = workflow_files_at(&ctx.worktree, sha).await?;
   Expectation::of(&pre_merge_checks(&ctx.worktree, sha).await?, &ci_gate::workflow_jobs(&workflows)?)
 }
+
+/// Checks, before a gated commit is written to main, that its required checks can be read at the commit: the required
+/// list names checks, and each one is the job of a push or pull_request workflow. A commit that the gate does not hold
+/// has no checks to read.
+pub(crate) async fn check_before_write(ctx: &TaskLanding, sha: &str, gated: bool) -> anyhow::Result<()> {
+  if !gated {
+    return Ok(());
+  }
+  expectation_at(ctx, sha).await.map(|_| ())
+}

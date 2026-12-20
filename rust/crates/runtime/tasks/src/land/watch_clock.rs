@@ -6,8 +6,8 @@
 //! leaves out, and it counts each second once however many of the spans below cover it.
 //!
 //! A rate-limited read says nothing about the CI, so the clock does not count the time that a limit holds the reads. A
-//! read that GitHub's rate limit refuses is the `RateLimited` error: `observe` waits for the reset that GitHub names, on
-//! this clock, and then makes its pass again. The total time that rate limits may hold one watch is bounded by
+//! read that GitHub's rate limit refuses is the `RateLimited` error: the watch waits for the reset that GitHub names,
+//! on this clock, and then makes its pass again. The total time that rate limits may hold one watch is bounded by
 //! `RATE_LIMIT_WAIT`, one primary quota window: a reset beyond that allowance ends the watch with `reason`.
 //!
 //! A required check that is queued waits for a runner, which is not CI time either. Each expected check run leaves out

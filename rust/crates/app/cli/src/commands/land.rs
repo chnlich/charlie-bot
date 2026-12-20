@@ -45,13 +45,9 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      from outside is rerun once by the landing, and a job cancelled again after that rerun records ci-timeout. A head \
      that passes a check that the newest concluded main commit fails enters the queue at its front. The wait covers the pull_request \
      checks of the queued head only: the turn then rebases that head onto the base and writes it without waiting \
-     for checks of the rebased head, and the CI of the written commit decides the record. After the write, the \
-     queued command \
-     reads the CI of the written commit, and a repeat call returns its record: landed when no check failure counts \
-     against the commit, ci-failed with new_failures otherwise, ci-not-started or ci-timeout when the checks do not \
-     settle, and landing-error when the result cannot be read. A failure counts when the last concluded main commit \
-     before the write does not fail it under the same test and the newest main commit still does. A replaced check's \
-     failure counts against the commit whose run holds it, and the replaced commit records landed, naming that run. \
+     for checks of the rebased head, and the write reads no check of the written commit: the head's checks were \
+     judged before the queue, and main's own CI is scripts/release.sh's gate. The queued command records landed for \
+     a gated head and landed-no-ci for a landing whose head does not meet the gate's conditions. \
      Elsewhere, \
      open no PR and push no task branch: the base moves and the \
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several work commits \

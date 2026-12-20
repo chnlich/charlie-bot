@@ -26,11 +26,10 @@ use super::expectation::expectation_at;
 use super::history;
 use super::job_rerun::{self, Reruns};
 use super::main_verdict::{self, ConcludedMain, Failed, Finding, Reds, Watch};
-use super::post_merge;
 use super::queue_round::{Lane, Round, stopped_record};
 use super::record::{
   LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDING_ERROR,
-  STATE_WAITING, write_queued_record,
+  STATE_WAITING, errored, with_checks, write_queued_record,
 };
 use super::replaced::{self, Settle};
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
@@ -240,8 +239,8 @@ async fn judge_head<R: LandRemote>(
       return Ok(HeadGate::Unsettled { runs: runs.to_vec(), not_started: false, named });
     }
   };
-  let verdict = main_verdict::classify(&findings, &reds, true, None);
-  post_merge::log_ignored(sha, &verdict);
+  let verdict = main_verdict::classify(&findings, &reds);
+  main_verdict::log_ignored(sha, &verdict);
   if verdict.new.is_empty() {
     return Ok(HeadGate::Clear { repairs: main_verdict::repairs(&reds, runs, &findings) });
   }
@@ -261,8 +260,8 @@ async fn judge_head<R: LandRemote>(
         Ok(HeadGate::Unsettled { runs: runs.to_vec(), not_started: false, named })
       }
       BaseRead::Settled(base_reds) => {
-        let base_verdict = main_verdict::classify(&findings, &base_reds, true, None);
-        post_merge::log_ignored(sha, &base_verdict);
+        let base_verdict = main_verdict::classify(&findings, &base_reds);
+        main_verdict::log_ignored(sha, &base_verdict);
         if !base_verdict.new.is_empty() {
           return Ok(HeadGate::Refused { runs: runs.to_vec(), new: base_verdict.new, base });
         }
@@ -328,11 +327,11 @@ pub(super) async fn await_base<R: LandRemote>(
           unfinished
         } else {
           match replaced::settle(remote, ctx, base, &expectation, &runs).await? {
-            Settle::Settled(testers) => {
-              let verdict_runs = replaced::with_testers_runs(&runs, &testers);
+            Settle::Settled(verdicts) => {
+              let verdict_runs = replaced::with_verdict_runs(&runs, &verdicts);
               return Ok(BaseRead::Settled(main_verdict::reds(remote, ctx, &expectation, &verdict_runs).await?));
             }
-            Settle::Waiting { pending, .. } => pending,
+            Settle::Waiting { pending } => pending,
           }
         }
       }
@@ -370,7 +369,7 @@ pub(crate) async fn queue_order<R: LandRemote>(
   let gate = match await_head(remote, ctx, &round.sha, watch).await {
     Ok(gate) => gate,
     Err(error) => {
-      let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
+      let record = errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
       return Ok(Err(gate_stop(ctx, start_sha, record)?));
     }
   };
@@ -378,7 +377,7 @@ pub(crate) async fn queue_order<R: LandRemote>(
     HeadGate::Clear { repairs: false } => return Ok(Ok(order_now()?)),
     HeadGate::Clear { repairs: true } => return Ok(Ok(order_at_front())),
     HeadGate::Refused { runs, new, base } => {
-      let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
+      let record = with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
       LandingRecord { new_failures: Some(new), base_before: Some(base), ..record }
     }
     HeadGate::Unsettled { runs, not_started, named } => unsettled(lane, round, &runs, not_started, named),
@@ -390,7 +389,7 @@ pub(crate) async fn queue_order<R: LandRemote>(
 /// or never concluded, and `named` gives the reason.
 fn unsettled(lane: &Lane<'_>, round: &Round, runs: &[ObservedRun], not_started: bool, named: String) -> LandingRecord {
   let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
-  let record = post_merge::with_checks(stopped_record(lane, round, STATE_WAITING), state, runs);
+  let record = with_checks(stopped_record(lane, round, STATE_WAITING), state, runs);
   LandingRecord { error: Some(named), ..record }
 }
 
@@ -444,7 +443,7 @@ mod tests {
 
   use super::*;
   use crate::github_api::{EtagCache, GhOutput};
-  use crate::land::junit::JobFailures;
+  use crate::land::failure_key::JobFailures;
   use crate::land::shared::{ResolvedPrText, now_rfc3339};
   use crate::land_queue::Cadence;
 

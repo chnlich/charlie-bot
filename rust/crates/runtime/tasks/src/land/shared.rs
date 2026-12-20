@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
-use super::junit::JobFailures;
+use super::failure_key::JobFailures;
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land_queue::merge::QueueWait;

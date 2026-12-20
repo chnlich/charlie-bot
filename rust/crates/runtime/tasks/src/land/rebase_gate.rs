@@ -1,9 +1,8 @@
 //! The queue gate remains the one selected for its queued head.
 
 use super::applicability::{GateApplicability, gate_applicability};
-use super::post_merge;
 use super::queue_round::{Lane, Round, stopped_record};
-use super::record::{QueueEnd, STATE_LANDING_ERROR, write_queued_record};
+use super::record::{QueueEnd, STATE_LANDING_ERROR, errored, write_queued_record};
 use crate::land_queue::Claim;
 
 /// Ends the queued round when its rebase changes whether its head holds the required-checks list.
@@ -28,7 +27,7 @@ pub(super) async fn stop_if_changed(
      {published} it {now} that list: land again, so that the CI gate judges the head that is written",
     round.sha
   );
-  let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
+  let record = errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
   if !write_queued_record(&lane.ctx.session_dir, lane.queued, &record)? {
     return Ok(Some(QueueEnd::Superseded));
   }

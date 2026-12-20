@@ -538,7 +538,6 @@ impl Venue {
       "pr_url": null,
       "checks": [],
       "head_pushed_at": null,
-      "ci_passed_at": null,
       "pushed_at": null,
       "rebase_retries": 0,
       "queue_ref": null,

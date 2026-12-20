@@ -1,14 +1,12 @@
-//! A task commit that is already on main needs a record and CI verdict, but no main write.
+//! A task commit that is already on main needs a landed record, but no main write and no CI read.
 
 use std::path::Path;
 
 use super::history;
-use super::post_merge;
-use super::record::{LandingRecord, QueueEnd, STATE_LANDED_NO_CI, write_queued_record};
+use super::record::{LandingRecord, QueueEnd, STATE_LANDED, STATE_LANDED_NO_CI, write_queued_record};
 use super::shared::{LandRemote, TaskLanding, now_rfc3339};
-use super::standing;
 use crate::git;
-use crate::land_queue::{Cadence, Claim};
+use crate::land_queue::Claim;
 
 /// A commit on main that already contains the task branch's changes, and the base before that commit.
 pub(super) struct ExistingCommit {
@@ -39,8 +37,8 @@ pub(super) async fn find(
   Ok(Some(ExistingCommit { sha, base_before }))
 }
 
-/// Record and observe a task commit that already reached `tested_base` before this turn writes main. Releases the
-/// queue claim before observing CI so other landings do not wait behind a commit that needs no write.
+/// Record a task commit that already reached `tested_base` before this turn writes main, and close its PRs. Releases
+/// the queue claim before closing the PRs so other landings do not wait behind a commit that needs no write.
 #[allow(clippy::too_many_arguments, reason = "each argument is one part of the queued landing state")]
 pub(super) async fn try_finish<R: LandRemote>(
   remote: &R,
@@ -51,7 +49,6 @@ pub(super) async fn try_finish<R: LandRemote>(
   queued_sha: &str,
   published: &str,
   gated: bool,
-  cadence: Cadence,
   record_sha: &mut String,
 ) -> anyhow::Result<Option<QueueEnd>> {
   let Some(existing) = find(&ctx.worktree, tested_base, &ctx.branch_name, &waiting.sha).await? else {
@@ -60,37 +57,15 @@ pub(super) async fn try_finish<R: LandRemote>(
   waiting.sha = existing.sha;
   waiting.base_before = Some(existing.base_before);
   waiting.pushed_at = Some(now_rfc3339());
+  waiting.state = if gated { STATE_LANDED } else { STATE_LANDED_NO_CI }.to_string();
   if !write_queued_record(&ctx.session_dir, queued_sha, &waiting)? {
     claim.release().await?;
     return Ok(Some(QueueEnd::Superseded));
   }
   claim.release().await?;
   *record_sha = waiting.sha.clone();
-  let record = finish(remote, ctx, waiting, published, gated, cadence).await?;
-  Ok(Some(QueueEnd::Record(Box::new(record))))
-}
-
-/// Observe a commit that was already on main when `charliebot land` ran.
-async fn finish<R: LandRemote>(
-  remote: &R,
-  ctx: &TaskLanding,
-  waiting: LandingRecord,
-  published: &str,
-  gated: bool,
-  cadence: Cadence,
-) -> anyhow::Result<LandingRecord> {
-  standing::require_main_commit(ctx, &waiting.sha).await?;
-  let landed_sha = waiting.sha.clone();
-  let record = if gated {
-    post_merge::observe_or_error(remote, ctx, waiting, cadence).await
-  } else {
-    LandingRecord { state: STATE_LANDED_NO_CI.to_string(), ..waiting }
-  };
-  if !write_queued_record(&ctx.session_dir, &landed_sha, &record)? {
-    tracing::info!(target: "charliebot_tasks", sha = %record.sha, state = %record.state, "land_existing_observed_superseded");
-  }
-  remote.close_task_prs(ctx, published, &record.sha).await.map_err(|error| {
-    anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", record.sha, record.state)
+  remote.close_task_prs(ctx, published, &waiting.sha).await.map_err(|error| {
+    anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", waiting.sha, waiting.state)
   })?;
-  Ok(record)
+  Ok(Some(QueueEnd::Record(Box::new(waiting))))
 }

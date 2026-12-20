@@ -42,15 +42,12 @@
 //! a check that the newest concluded main commit fails goes to the front of the queue.
 //! The entry then takes the turn, rebases
 //! onto the base, pushes the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and
-//! the entry. The rebase does not wait for the head's checks again. The command then observes the required checks of
-//! the written commit (`post_merge`) and records `landed` when no failure counts against the commit, `ci-failed` with
-//! failures that count (`main_verdict`: new against the last concluded main commit before the write and still red on the
-//! newest main), `ci-not-started` or `ci-timeout` when checks do not settle, or `landing-error` when the observation
-//! fails. A replaced check's verdict is the run of a later main commit (`replaced`, `post_merge`): a failure of that run
-//! counts against the commit that ran it, which its own landing judges, and the replaced commit records `landed` with a
-//! note that names the run. The writing task reads those
-//! back from `land` as `new_failures` and fixes them, at most `MAX_FIX_ROUNDS` times; a `landed` record's `new_failures`
-//! names only the failures that main repaired, and opens no round. A rebase that conflicts records
+//! the entry. The rebase does not wait for the head's checks again. The command then writes the commit to main and
+//! records `landed`, or `landed-no-ci` when the gate does not hold it, at once: main's own CI is `scripts/release.sh`'s
+//! gate, not the landing's, so no check of the written commit is read here. A failure of a replaced check's verdict
+//! run counts against the commit that ran it, whose own landing judges it (`replaced`). The task reads a `ci-failed`
+//! record's `new_failures` back from `land` and fixes them, at most `MAX_FIX_ROUNDS` times. A rebase that conflicts
+//! records
 //! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`) while a fix round is left, and the task's
 //! review run resolves them as that round; at the chain's last fix round the record is `landing-error` and the task ends
 //! blocked. A review that moves the head past the chain's last fix round lands it as usual: the limit bounds the
@@ -59,7 +56,7 @@
 //! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
 //! session's landing record names the head that is current, and a newer `land` call of the task replaces the record
 //! before it arms its own command. The not-started clock and the 90-minute timeout of the head's gate run from the
-//! head's push; those of the written commit run from the time the write pushed it to main. A busy main costs
+//! head's push. A busy main costs
 //! `rebase_retries`, never a timeout. Main is pushed only by the queued write, after the leak scan and the backend
 //! literal check pass for the commit; no state falls back to a direct push.
 //!
@@ -107,7 +104,6 @@ use applicability::{GateApplicability, gate_applicability};
 mod already_landed;
 mod applicability;
 pub(crate) mod ci_gate;
-mod completion_reread;
 mod concluded_wait;
 pub(crate) mod delivery;
 mod expectation;
@@ -121,10 +117,8 @@ mod main_verdict;
 #[cfg(test)]
 mod main_verdict_tests;
 mod merge_check;
-mod post_merge;
 mod pre_land;
 mod queue_round;
-mod rate_reread;
 mod rebase_conflict;
 mod rebase_gate;
 mod record;
@@ -145,8 +139,8 @@ pub(crate) mod watch_clock;
 pub mod write_credential;
 pub use ci_gate::CheckRow;
 use ci_gate::{ObservedRun, PagedRead, RunsRead};
+use failure_key::JobFailures;
 pub use head_gate::PrHeadGate;
-use junit::JobFailures;
 use main_verdict::Watch;
 use queue_round::{Lane, Round, keep_turn_alive, stopped_record};
 pub use record::{
@@ -765,16 +759,15 @@ pub async fn land(
   let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   let mut options = options.clone();
   options.review = ReviewGuard::of_run(caller.as_ref().map(|caller| &caller.run));
-  land_in(&ctx, registry, home, &options, &GitHub::default()).await
+  land_in(&ctx, registry, home, &options).await
 }
 
 /// The body of `land` on a task venue that the caller has loaded. `land` reads the venue from `home` and calls this.
-async fn land_in<R: LandRemote>(
+async fn land_in(
   ctx: &TaskLanding,
   registry: &RuntimeHooks,
   home: &Path,
   options: &LandOptions,
-  remote: &R,
 ) -> anyhow::Result<LandingRecord> {
   // The session's own call works in the session's worktree; a queued command never reads it.
   if !ctx.worktree.is_dir() {
@@ -792,7 +785,7 @@ async fn land_in<R: LandRemote>(
   if let Some(record) = prev.as_ref().filter(|record| record.pushed_at.is_some())
     && (record.sha == landed_head || main_holds_head(&ctx.worktree, &base_ref, record).await?)
   {
-    return standing::read_back(remote, ctx, record.clone(), Some(&landed_head)).await;
+    return standing::read_back(ctx, record.clone(), Some(&landed_head)).await;
   }
   if let Some(record) = prev.as_ref().filter(|record| record.sha == landed_head && record.state == STATE_WAITING) {
     let wakes = ctx.queue_owner().pending().await?;
@@ -860,7 +853,6 @@ async fn land_in<R: LandRemote>(
         pr_url: None,
         checks: Vec::new(),
         head_pushed_at: None,
-        ci_passed_at: None,
         pushed_at: None,
         rebase_retries: retries,
         queue_ref: None,
@@ -892,7 +884,7 @@ async fn land_in<R: LandRemote>(
   let gated =
     matches!(gate_applicability(&ctx.repo_path, &ctx.worktree, published, &sha).await?, GateApplicability::Applies);
   // Refused here, before any record or queued command names the head, so no `waiting` record outlives the refusal.
-  post_merge::check_before_write(ctx, &sha, gated).await?;
+  expectation::check_before_write(ctx, &sha, gated).await?;
   let head_pushed_at = carried_pushed_at(prev.as_ref(), &sha, &now_rfc3339());
   let queue_ref = prev.as_ref().filter(|record| record.sha == sha).and_then(|record| record.queue_ref.clone());
   // A gated head that the rebase left with no commit of its own already holds its change on the base. No draft PR can
@@ -929,7 +921,6 @@ async fn land_in<R: LandRemote>(
     pr_url,
     checks: Vec::new(),
     head_pushed_at,
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: retries,
     queue_ref,
@@ -1027,9 +1018,7 @@ pub async fn pr_head_gate(
 
 /// The command `charliebot land queue run --sha` runs: enters the queue, takes the turn when it is the earliest entry,
 /// rebases, pushes the task branch, and writes `main` in one atomic push that also releases the turn and the entry.
-/// Then it observes the CI of the written commit and records the verdict. The caller check runs first. A waiting record
-/// whose write already reached main is never written again: its command reads that commit's CI once instead, through
-/// `standing::wake_reread`, and enters no queue.
+/// It then records the written commit as landed at once. The caller check runs first.
 pub async fn run_queued(
   registry: &RuntimeHooks,
   home: &Path,
@@ -1041,20 +1030,12 @@ pub async fn run_queued(
   crate::landing_caller::refuse_land_caller(home, caller_run_token, Some(task_session_id))?;
   let session_cgroup = SessionCgroupConfig::from_config(&registry.load_config(home)?);
   let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
-  // A wake of a waiting record whose write reached main reads its CI once and never writes main again.
-  if let Some(record) = read_landing_record(&ctx.session_dir)?
-    .filter(|record| record.sha == sha && record.state == STATE_WAITING && record.pushed_at.is_some())
-  {
-    let end =
-      standing::wake_reread(&GitHub::default(), &ctx, record).await.map(|record| QueueEnd::Record(Box::new(record)));
-    return post_merge::end_queued(&ctx, sha, end);
-  }
   queued_landing(&ctx, registry, home, sha, &GitHub::default(), cadence).await
 }
 
 /// The queued landing of one task, over the remote `R`, in a scratch worktree of its own at `start_sha`. A SIGTERM or
 /// SIGINT ends it with an error. Every end releases the queue entry this command holds, and an error ends its `waiting`
-/// record as `landing-error` with its cause (`post_merge::end_queued`). The scratch worktree is removed when this
+/// record as `landing-error` with its cause (`record::end_queued`). The scratch worktree is removed when this
 /// returns, on every exit path.
 async fn queued_landing<R: LandRemote>(
   ctx: &TaskLanding,
@@ -1075,7 +1056,7 @@ async fn queued_landing<R: LandRemote>(
   record::require_queued_head(&ctx.session_dir, start_sha)?;
   let scratch = match LandingWorktree::add(&ctx.repo_path, &landing_worktree::root_in(home), start_sha).await {
     Ok(scratch) => scratch,
-    Err(error) => return post_merge::end_queued(ctx, &held.sha, Err(error)),
+    Err(error) => return record::end_queued(&ctx.session_dir, &held.sha, Err(error)),
   };
   let scratch_ctx = TaskLanding { worktree: scratch.path().to_path_buf(), ..ctx.clone() };
   let end = tokio::select! {
@@ -1096,12 +1077,12 @@ async fn queued_landing<R: LandRemote>(
     },
   };
   drop(scratch);
-  post_merge::end_queued(ctx, &held.sha, end)
+  record::end_queued(&ctx.session_dir, &held.sha, end)
 }
 
 /// What a queued command holds until `queued_landing` ends it: the queue claim it entered, and the sha that its landing
 /// record names. That sha is the queued head until the command writes main; from then on it is the commit it wrote, so a
-/// stop or error after the write ends that record (`post_merge::end_queued`).
+/// stop or error after the write ends that record (`record::end_queued`).
 struct Held {
   claim: Option<Claim>,
   /// The site, PR and owner of the entry that the enter is about to push. A stop can end the enter after its push
@@ -1219,7 +1200,6 @@ async fn hold_and_publish<R: LandRemote>(
       lane.queued,
       &published,
       lane.gated,
-      lane.cadence,
       record_sha,
     )
     .await?
@@ -1275,7 +1255,7 @@ async fn hold_and_publish<R: LandRemote>(
     outbound_checks(lane.home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &tested_base, None).await?;
     let checked = github_retry::retry_in_turn(
       "the pre-write check",
-      async || post_merge::check_before_write(ctx, &round.sha, lane.gated).await,
+      async || expectation::check_before_write(ctx, &round.sha, lane.gated).await,
       async || keep_turn_alive(lane, claim, &round.sha).await,
     )
     .await;
@@ -1284,7 +1264,7 @@ async fn hold_and_publish<R: LandRemote>(
       Ok(Err(end)) => return Ok(end),
       Err(error) => {
         claim.release().await?;
-        let record = post_merge::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
+        let record = record::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
         if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
           return Ok(QueueEnd::Superseded);
         }
@@ -1361,12 +1341,11 @@ async fn hold_and_publish<R: LandRemote>(
   )
 }
 
-/// The verdict of a landing whose commit is on main, after the turn is released. A landing whose head the gate does
-/// not hold records `landed-no-ci`. A gated landing clears its head's checks before the queue (`head_gate`), then waits
-/// for the CI of the written commit (`post_merge::observe_or_error`), which records `landed`, `ci-failed` with its new
-/// failures, a not-started or timeout state, or `landing-error` with its cause when the observation itself fails. A
-/// newer call that replaced the record keeps the session's record, and this call still returns the verdict of the
-/// commit that main holds.
+/// The record of a landing whose commit is on main, written while the turn is released. A gated head's checks were
+/// cleared before the queue (`head_gate`), so the write records `landed` at once and reads no check of the written
+/// commit: main's own CI is `scripts/release.sh`'s gate. A landing whose head the gate does not hold records
+/// `landed-no-ci`. A newer call that replaced the record keeps the session's record, and this call still returns the
+/// record of the commit that main holds.
 /// `record_sha` names the sha the record holds: the queued head until this write, then the written commit. Every write
 /// after the `waiting` record names the written commit, because the rebase or squash may have changed the queued head.
 async fn settle_written<R: LandRemote>(
@@ -1378,19 +1357,11 @@ async fn settle_written<R: LandRemote>(
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
-  let written = LandingRecord {
+  let state = if lane.gated { STATE_LANDED } else { STATE_LANDED_NO_CI };
+  let record = LandingRecord {
     pushed_at: Some(now_rfc3339()),
     base_before: Some(tested_base.to_string()),
-    ..stopped_record(lane, round, STATE_WAITING)
-  };
-  let record = if lane.gated {
-    if !write_queued_record(&ctx.session_dir, record_sha.as_str(), &written)? {
-      tracing::info!(target: "charliebot_tasks", sha = %written.sha, "land_queue_written_superseded");
-    }
-    *record_sha = written.sha.clone();
-    post_merge::observe_or_error(remote, ctx, written, lane.cadence).await
-  } else {
-    LandingRecord { state: STATE_LANDED_NO_CI.to_string(), ..written }
+    ..stopped_record(lane, round, state)
   };
   // main holds the commit whether or not a newer call replaced the record, which that call keeps.
   if !write_queued_record(&ctx.session_dir, record_sha.as_str(), &record)? {
@@ -1398,9 +1369,10 @@ async fn settle_written<R: LandRemote>(
       target: "charliebot_tasks",
       sha = %record.sha,
       state = %record.state,
-      "land_queue_observed_superseded"
+      "land_queue_written_superseded"
     );
   }
+  *record_sha = record.sha.clone();
   remote.close_task_prs(ctx, &published, &record.sha).await.map_err(|error| {
     anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", record.sha, record.state)
   })?;

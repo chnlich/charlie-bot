@@ -53,7 +53,7 @@ When a task-spec step reads your task branch from origin (such as a queue submis
 <!-- section: workflow_force_push_grant -->
 Your task holds a force-push grant for `{{ref}}` on origin. The grant lifts the push check for that one branch: you may force-push `{{ref}}` to origin under a lease, with `--force-with-lease` or with `--force`, and the push is accepted only while that remote branch still holds the commit it held when this run started. If the remote branch has moved since, the push is refused and the remote keeps its commits; do not work around the refusal. The push rule above still governs your own task branch, which takes a push without force. Pushing any other branch, deleting `{{ref}}`, and pushing to another remote stay refused. The grant lifts the push check only; the approval that a push needs is unchanged.
 <!-- section: workflow_implement -->
-Stop after your commit and any such task-spec step: do not rebase, merge into or push the base branch, or remove the worktree. The review run lands your work through `charliebot land` after its clean verdict, and that call is refused from this work run. `charliebot land` writes the reviewed head to the base branch. CI then reports on the written commit.
+Stop after your commit and any such task-spec step: do not rebase, merge into or push the base branch, or remove the worktree. The review run lands your work through `charliebot land` after its clean verdict, and that call is refused from this work run. `charliebot land` writes the reviewed head to the base branch.
 <!-- section: workflow_no_reviewer -->
 No reviewer run follows this run. This removes the delegated reviewer only.
 A review that the task spec's own protocol names still runs before the landing, and its verdict gates the landing.

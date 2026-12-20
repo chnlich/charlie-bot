@@ -9,11 +9,10 @@ fn a_shared_failed_step_stays_inherited_when_another_step_fails() {
     check: "job".to_string(),
     failed: Some(Failed::Step(step.to_string())),
     url: Some("https://example.test/run/1".to_string()),
-    pull_request_only: false,
     cut_off: None,
   });
 
-  let verdict = classify(&findings, &main, true, None);
+  let verdict = classify(&findings, &main);
 
   assert_eq!(verdict.new.len(), 1);
   assert_eq!(verdict.new[0].check, "job");

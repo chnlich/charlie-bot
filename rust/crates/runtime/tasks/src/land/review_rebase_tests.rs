@@ -17,7 +17,6 @@ fn record(state: &str, fix_rounds: i64, wrote: bool) -> LandingRecord {
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: wrote.then(|| "2026-12-17T00:00:00Z".to_string()),
     rebase_retries: 0,
     queue_ref: None,

@@ -4,9 +4,25 @@
 
 use serde_json::{Value, json};
 
-use super::super::ci_gate::NOT_STARTED_SECS;
-use super::replaced_runs::replayed_runs;
+use crate::github_api::EtagCache;
+
+use super::super::ci_gate::{NOT_STARTED_SECS, join_runs};
+use super::super::shared::workflow_files_at;
+use super::super::tests::scripted_gh;
 use super::*;
+
+/// The head's runs as `join_runs` reads GitHub's `(check runs, workflow runs)` answers for it, with
+/// the workflow files of the head's own commit.
+async fn replayed_runs(ctx: &TaskLanding, sha: &str, answers: (Value, Value)) -> Vec<ObservedRun> {
+  let workflows = workflow_files_at(&ctx.worktree, sha).await.expect("the head's workflow files read");
+  let gh = scripted_gh(vec![("check-runs", answers.0), ("actions/runs", answers.1)]);
+  let joined =
+    join_runs(&gh, &EtagCache::default(), "synthetic/charlie-bot", sha, &workflows).await.expect("the runs read");
+  let RunsRead::Runs(runs) = joined else {
+    panic!("the limit is not spent");
+  };
+  runs
+}
 
 /// GitHub's answers for the head's pull_request run: its check runs are `checks`, and its own conclusion is
 /// `run_conclusion`, `null` while it runs.

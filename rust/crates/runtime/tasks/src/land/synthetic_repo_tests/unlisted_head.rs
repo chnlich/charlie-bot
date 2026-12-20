@@ -41,7 +41,7 @@ async fn a_pr_head_without_the_required_list_merges_with_no_check_read() {
 }
 
 /// A queued head without the required list lands with no check read: it reaches main, and its record is
-/// `landed-no-ci`, which no post-merge observation writes.
+/// `landed-no-ci`, which the write records when the gate does not hold the head.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_queued_head_without_the_required_list_records_landed_no_ci_with_no_check_read() {

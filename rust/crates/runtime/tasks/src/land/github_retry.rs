@@ -13,8 +13,8 @@ use charliebot_core::git::heads_ref;
 
 use super::ci_gate;
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
-use super::junit::JobFailures;
-use super::post_merge;
+use super::failure_key::JobFailures;
+use super::junit;
 use super::queue_round::{Lane, Round, keep_turn_alive};
 use super::record::{LANDING_FILE_NAME, QueueEnd};
 use super::review_gate;
@@ -181,18 +181,18 @@ pub(super) async fn run_jobs(workdir: &Path, cache: &EtagCache, jobs_url: &str) 
   retry_transient("the check run jobs", async || ci_gate::run_jobs(workdir, cache, jobs_url).await).await
 }
 
-/// `post_merge::github_failing_tests`, tried again through a server error.
+/// `junit::github_failing_tests`, tried again through a server error.
 pub(super) async fn failing_tests(
   workdir: &Path,
   repo: &str,
   run: &ObservedRun,
 ) -> anyhow::Result<Option<JobFailures>> {
-  retry_transient("the failing tests", async || post_merge::github_failing_tests(workdir, repo, run).await).await
+  retry_transient("the failing tests", async || junit::github_failing_tests(workdir, repo, run).await).await
 }
 
-/// `post_merge::github_failed_steps`, tried again through a server error.
+/// `junit::github_failed_steps`, tried again through a server error.
 pub(super) async fn failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
-  retry_transient("the failed steps", async || post_merge::github_failed_steps(workdir, repo, run).await).await
+  retry_transient("the failed steps", async || junit::github_failed_steps(workdir, repo, run).await).await
 }
 
 /// The commit status of the landing's head, tried again through a server error while the turn is held. The write has no

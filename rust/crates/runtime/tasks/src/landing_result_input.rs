@@ -93,7 +93,6 @@ mod tests {
       pr_url: None,
       checks: Vec::new(),
       head_pushed_at: None,
-      ci_passed_at: None,
       pushed_at: None,
       rebase_retries: 0,
       queue_ref: None,

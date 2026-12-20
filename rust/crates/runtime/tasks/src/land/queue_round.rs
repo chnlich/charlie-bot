@@ -59,7 +59,6 @@ pub(super) fn stopped_record(lane: &Lane<'_>, round: &Round, state: &str) -> Lan
     pr_url: lane.prev.pr_url.clone(),
     checks: Vec::new(),
     head_pushed_at: round.head_pushed_at.clone(),
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: round.retries,
     queue_ref: None,

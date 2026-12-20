@@ -244,7 +244,6 @@ fn write_landing_record(h: &CompletionHarness, session_id: &str, state: &str, ba
       "pr_url": null,
       "checks": [],
       "head_pushed_at": "2026-01-01T00:00:00Z",
-      "ci_passed_at": null,
       "pushed_at": pushed_at,
       "rebase_retries": 0,
       "queue_ref": null,

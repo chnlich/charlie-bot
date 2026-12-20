@@ -64,7 +64,6 @@ pub(crate) async fn check_review_head(
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: prev.map_or(0, |record| record.rebase_retries),
     queue_ref: None,

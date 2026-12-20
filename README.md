@@ -4,7 +4,7 @@ CharlieBot is a highly autonomous agent team that runs on your own machine. You 
 
 ## How it works
 
-Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. Each worker runs in its own git worktree on its own branch. When a worker succeeds, an independent reviewer runs on the same task: it checks the diff, commits only to repair a blocking defect or to resolve a rebase conflict, reports every other finding, and runs `charliebot land`. That call rebases the branch onto the base branch, writes it there, and reads CI on the commit it wrote. A head that holds a repair or a resolved conflict gets a new independent review first, so only a head with no unreviewed change lands. A scheduled task can start the same kind of work without a message from you.
+Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. Each worker runs in its own git worktree on its own branch. When a worker succeeds, an independent reviewer runs on the same task: it checks the diff, commits only to repair a blocking defect or to resolve a rebase conflict, reports every other finding, and runs `charliebot land`. That call waits for the head's checks, rebases the branch onto the base branch, and writes it there. A head that holds a repair or a resolved conflict gets a new independent review first, so only a head with no unreviewed change lands. A scheduled task can start the same kind of work without a message from you.
 
 The team asks you to confirm its reading of a goal only when the work is large (about one worker-day) or its result reaches other people. A host rule that requires a tracking issue makes the team ask for that answer whatever the size. A goal you hand over in one message can also carry approval for its high-consequence steps, until it is delivered or you withdraw it. See [Where you step in](#where-you-step-in).
 
@@ -157,7 +157,7 @@ release. By workflow:
 **Delegation and planning**
 
 - `charliebot delegate` — delegate a task to a worker agent in its own worktree
-- `charliebot land` — rebase a reviewed branch onto the base branch, write it there, and read CI on the written commit; a work run's own call is refused
+- `charliebot land` — wait for the reviewed head's checks, then rebase it onto the base branch and write it there; a work run's own call is refused
 - `charliebot improve start` / `improve stop` — start, or stop after the current iteration, an autonomous improvement loop on this session
 - `charliebot plan` — present, amend, approve, close, diff, and list a session's plans
 - `charliebot session` — create sessions, page the task tree, send a message to another session (`send`), archive, retry, cancel, and set a task's approver; `session trigger` schedules a delayed trigger, `session trigger cancel` cancels one, and `session pending-triggers` lists them

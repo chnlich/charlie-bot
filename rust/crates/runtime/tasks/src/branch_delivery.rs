@@ -116,7 +116,6 @@ pub(crate) async fn publish(
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: Some(land::now_rfc3339()),
-    ci_passed_at: None,
     pushed_at: None,
     rebase_retries: 0,
     queue_ref: None,

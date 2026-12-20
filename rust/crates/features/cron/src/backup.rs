@@ -18,6 +18,7 @@ use charliebot_core::home::{
   CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME, PUBLISH_DIR_NAME, RELEASE_LOCK_FILE_NAME,
   RELEASE_LOGS_DIR_NAME, REMOTE_RUNS_DIR_NAME, RUN_STATE_DIR_NAME,
 };
+use charliebot_core::paths::PYCACHE_DIR_NAME;
 use charliebot_services::FeatureContext;
 use charliebot_store::run_records::THREADS_DIR_NAME;
 
@@ -39,7 +40,7 @@ pub fn exclude_patterns(home: &Path) -> Vec<String> {
     CLAUDE_CONFIG_DIR_NAME.to_string(),
     // CREDENTIALS_FILENAME is the profile's secrets file. It must never ride a snapshot.
     CREDENTIALS_FILENAME.to_string(),
-    "__pycache__".to_string(),
+    PYCACHE_DIR_NAME.to_string(),
     "*.pyc".to_string(),
     // Every session's thread directory and everything under it.
     format!("{home}/{SESSIONS_DIR_NAME}/*/{THREADS_DIR_NAME}"),

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::git::{
   GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, output_within,
 };
-use charliebot_core::paths::VENV_DIR_NAME;
+use charliebot_core::paths::{PYCACHE_DIR_NAME, VENV_DIR_NAME};
 use tokio::runtime::Handle;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ pub(crate) struct WorktreeInspection {
 /// these. A `.venv` entry is judged by `venv_entry_is_rebuildable`: a real `.venv` directory in a linked task worktree
 /// is rebuildable too, since the env is rebuilt from the lockfile.
 const REBUILDABLE_CACHE_DIRS: [&str; 4] =
-  ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
+  [PYCACHE_DIR_NAME, ".pytest_cache", ".mypy_cache", ".ruff_cache"];
 const TORCH_LOCK_NAME: &str = ".torch-runtime.lock";
 
 pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {

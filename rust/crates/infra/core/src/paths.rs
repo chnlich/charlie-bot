@@ -21,6 +21,9 @@ pub const DEFAULT_PATH: &str = "/bin:/usr/bin";
 /// The name of a checkout's Python virtual environment directory, as `uv venv` and `python -m venv` create it.
 pub const VENV_DIR_NAME: &str = ".venv";
 
+/// The name of the directory that Python writes its bytecode cache into, beside each module it compiles.
+pub const PYCACHE_DIR_NAME: &str = "__pycache__";
+
 /// The name of the file that makes its directory a Python virtual environment, as `uv venv` and
 /// `python -m venv` write it.
 pub const PYVENV_CFG_NAME: &str = "pyvenv.cfg";

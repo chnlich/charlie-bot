@@ -76,6 +76,7 @@ pub mod ui_config;
 pub mod ui_text;
 pub mod utc_datetime;
 pub mod web_search;
+pub mod yaml_scalar;
 
 pub use metadata_slot::{MetadataFile, MetadataSlot, MetadataSlotValidator, SlotField};
 pub use repo_root::RepoRoot;

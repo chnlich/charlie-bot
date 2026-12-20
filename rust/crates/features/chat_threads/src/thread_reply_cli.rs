@@ -7,17 +7,18 @@ use charliebot_cli_common::fields::{SESSION_ID, TEXT};
 use charliebot_cli_common::{files, json_out, resolve};
 use charliebot_core::config::CallClass;
 use charliebot_tasks::cold_read_answer::parse_questions;
-use charliebot_tasks::cold_read_probe::read_probe;
+use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_probe};
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
+use charliebot_tasks::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
 use serde_json::{Map, Value, json};
 
 use charliebot_tasks::cold_read;
 
-/// One answered cold read, or a read that did not give a verdict.
-struct Reading {
-  backend: String,
-  answer: Option<String>,
-  findings: Vec<String>,
+/// What the model read of a thread reply gave: the findings of an answering reader with its backend and answer, or the
+/// reason that no reader gave a verdict.
+enum Reading {
+  Verdict { backend: String, answer: String, findings: Vec<String> },
+  NoVerdict(String),
 }
 
 struct ReplySubmission<'a> {
@@ -80,28 +81,68 @@ fn run_reply(
       .get("target")
       .and_then(Value::as_str)
       .ok_or_else(|| CliExit::error("the thread-reply check lacks a target string"))?;
-    let reading = read(submission.text, turn_text);
-    if !reading.findings.is_empty() {
-      let record = json!({
-        (SESSION_ID): submission.session_id,
-        "name": cold_read::THREAD_REPLY,
-        "text": submission.text,
-        "backend": reading.backend,
-        "findings": reading.findings.clone(),
-        "answer": reading.answer.clone(),
-        "target": target,
-      });
-      post(COLD_READ_CHECK_PATH, record)?;
-      for finding in &reading.findings {
-        println!("FAIL: {finding}");
+    match read(submission.text, turn_text) {
+      Reading::Verdict { backend, answer, findings } => {
+        if !findings.is_empty() {
+          let record = check_record(
+            submission.session_id,
+            submission.text,
+            &backend,
+            &findings,
+            Some(&answer),
+            target,
+          );
+          post(COLD_READ_CHECK_PATH, record)?;
+          for finding in &findings {
+            println!("FAIL: {finding}");
+          }
+          return Err(CliExit::contract(json!({"error": "thread reply held"}), 3));
+        }
       }
-      return Err(CliExit::contract(json!({"error": "thread reply held"}), 3));
+      Reading::NoVerdict(reason) => {
+        let record = check_record(
+          submission.session_id,
+          submission.text,
+          UNANSWERED_READ_BACKEND,
+          &[unanswered_finding(&reason)],
+          None,
+          target,
+        );
+        post(COLD_READ_CHECK_PATH, record)?;
+        return Err(CliExit::error(format!(
+          "The cold read of this reply {reason}. This submission counts as a round; nothing was posted."
+        )));
+      }
     }
   }
   post(
     submission.post_endpoint,
     reply_payload(submission.session_id, submission.text, submission.post_extra),
   )
+}
+
+/// The record one read's submission posts to the cold-read check: the reply text and thread target the read judged,
+/// the backend that answered or `none` when no verdict came, its findings, and its answer when a reader gave one.
+fn check_record(
+  session_id: &str,
+  text: &str,
+  backend: &str,
+  findings: &[String],
+  answer: Option<&str>,
+  target: &str,
+) -> Value {
+  let mut record = json!({
+    (SESSION_ID): session_id,
+    "name": cold_read::THREAD_REPLY,
+    "text": text,
+    "backend": backend,
+    "findings": findings,
+    "target": target,
+  });
+  if let Some(answer) = answer {
+    record["answer"] = json!(answer);
+  }
+  record
 }
 
 fn reply_payload(session_id: &str, text: &str, extra: Option<&Map<String, Value>>) -> Value {
@@ -113,40 +154,34 @@ fn reply_payload(session_id: &str, text: &str, extra: Option<&Map<String, Value>
   Value::Object(payload)
 }
 
+/// The model read of `text` against the turn record the check returned: a verdict with its findings, or the reason
+/// that no verdict came.
 fn read_reply(host: &LazyHost, text: &str, turn_text: &str) -> Reading {
-  let probe = (|| -> anyhow::Result<_> {
-    let host = host.get()?;
-    let (system, questions) = cold_read::row(cold_read::THREAD_REPLY)
-      .expect("the thread reply row is registered")
-      .prompt_pair(&host.repo_root)?;
-    let prompt = cold_read::thread_reply_probe_input(text, turn_text, &questions);
-    read_probe(host, CallClass::ColdRead, &prompt, &system, |answer| {
-      parse_questions(answer, 2).map(|_| ())
-    })
-  })();
-  match probe {
-    Ok(probe) => match (probe.backend_id, probe.answer) {
-      (Some(backend), Some(answer)) => match parse_questions(&answer, 2) {
-        Ok(readings) => Reading {
-          backend,
-          answer: Some(answer),
-          findings: readings.into_iter().flatten().collect(),
-        },
-        Err(_) => no_verdict(),
-      },
-      _ => no_verdict(),
-    },
-    Err(_) => no_verdict(),
-  }
+  read_verdict(host, text, turn_text)
+    .unwrap_or_else(|error| Reading::NoVerdict(no_verdict_reason(&error)))
 }
 
-fn no_verdict() -> Reading {
-  tracing::warn!(event = "thread_reply_cold_read_no_verdict");
-  Reading {
-    backend: "none".to_string(),
-    answer: None,
-    findings: vec!["The cold read gave no verdict.".to_string()],
-  }
+/// The model read's verdict: the answering backend, its answer and the parsed findings. A probe whose members all
+/// failed gives no verdict with its attempts named.
+fn read_verdict(host: &LazyHost, text: &str, turn_text: &str) -> anyhow::Result<Reading> {
+  let host = host.get()?;
+  let (system, questions) = cold_read::row(cold_read::THREAD_REPLY)
+    .expect("the thread reply row is registered")
+    .prompt_pair(&host.repo_root)?;
+  let prompt = cold_read::thread_reply_probe_input(text, turn_text, &questions);
+  let probe = read_probe(host, CallClass::ColdRead, &prompt, &system, |answer| {
+    parse_questions(answer, 2).map(|_| ())
+  })?;
+  let Some(backend) = probe.backend_id else {
+    return Ok(Reading::NoVerdict(format!(
+      "could not start a reader; attempts: {}",
+      attempts_text(&probe.attempts)
+    )));
+  };
+  let answer =
+    probe.answer.expect("a successful thread-reply probe has the answering backend's response");
+  let findings = parse_questions(&answer, 2)?.into_iter().flatten().collect();
+  Ok(Reading::Verdict { backend, answer, findings })
 }
 
 #[cfg(test)]

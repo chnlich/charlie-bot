@@ -6,7 +6,7 @@
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::CallClass;
-use charliebot_tasks::cold_read_probe::{ReadBudgetSpent, ReaderFaultSpent, read_probe};
+use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_probe};
 use charliebot_tasks::on_demand_context::{
   UNREAD_MATCHED_SOURCES_FIELD, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX,
 };
@@ -115,28 +115,6 @@ fn read_verdict(lazy_host: &LazyHost, text: &str, turn: &ProbeTurn) -> anyhow::R
   Ok(ReplyRead::Verdict { backend, answer, findings })
 }
 
-/// The reason of a read that gave no verdict, from the error that ended it. A read that ran out of its limit did not
-/// answer in time; a read whose answers all broke the format gave off-form answers; any other error is a reader or
-/// configuration fault that stopped the reader from starting.
-fn no_verdict_reason(error: &anyhow::Error) -> String {
-  if error.is::<ReadBudgetSpent>() {
-    format!("did not answer in time: {error:#}")
-  } else if error.is::<ReaderFaultSpent>() {
-    "gave three answers the reader could not read".to_string()
-  } else {
-    format!("could not start a reader: {error:#}")
-  }
-}
-
-/// The failed attempts of a probe, each with its backend, in order.
-fn attempts_text(attempts: &[(String, String)]) -> String {
-  attempts
-    .iter()
-    .map(|(backend, error)| format!("{backend}: {error}"))
-    .collect::<Vec<_>>()
-    .join("; ")
-}
-
 /// The session's recent web replies that the unread answer carries, oldest first. The server omits the field when the
 /// session has no web reply yet, which reads as an empty list.
 fn recent_reply_texts(unread: &Value) -> Result<Vec<String>, CliExit> {
@@ -190,13 +168,10 @@ fn unread_sources(unread: &Value) -> Result<Vec<String>, CliExit> {
 #[cfg(test)]
 mod tests {
   use charliebot_tasks::cold_read;
-  use charliebot_tasks::cold_read_probe::{LightProbe, budget_left, read_until_answer};
-  use charliebot_tasks::cold_read_reread::ReadBudget;
   use charliebot_tasks::on_demand_context::{UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX};
   use serde_json::json;
-  use std::time::Duration;
 
-  use super::{no_verdict_reason, unread_sources};
+  use super::unread_sources;
   use crate::reply_decisions::DECISION_INDEX;
 
   #[test]
@@ -258,41 +233,5 @@ mod tests {
   fn the_reply_question_count_and_the_decision_index_keep_their_positions() {
     assert_eq!(cold_read::REPLY_QUESTION_COUNT, 12);
     assert_eq!(DECISION_INDEX, 8);
-  }
-
-  #[test]
-  fn each_no_verdict_error_gives_its_own_reason() {
-    let spent = budget_left(
-      &ReadBudget::new(Duration::ZERO),
-      &[("probe".to_string(), "timed out".to_string())],
-    )
-    .expect_err("a spent budget ends the read");
-    let timed_out = no_verdict_reason(&spent);
-    assert!(
-      timed_out.starts_with("did not answer in time: cold read reached its total limit"),
-      "{timed_out}"
-    );
-    assert!(timed_out.contains("probe: timed out"), "{timed_out}");
-
-    let Err(off_form) = read_until_answer(
-      |_| {
-        Ok(LightProbe {
-          attempts: Vec::new(),
-          backend_id: Some("probe".to_string()),
-          answer: Some("off".to_string()),
-        })
-      },
-      |_: &str| -> anyhow::Result<()> { Err(anyhow::anyhow!("answer 5 is not a list")) },
-    ) else {
-      panic!("three off-form answers end the read");
-    };
-    assert_eq!(no_verdict_reason(&off_form), "gave three answers the reader could not read");
-
-    let configuration =
-      anyhow::anyhow!("no probe backend resolvable: backends.calls.probe is unset");
-    assert_eq!(
-      no_verdict_reason(&configuration),
-      "could not start a reader: no probe backend resolvable: backends.calls.probe is unset"
-    );
   }
 }

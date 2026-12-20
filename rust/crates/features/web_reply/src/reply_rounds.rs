@@ -8,24 +8,14 @@ use charliebot_core::event_types::{
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
-pub(crate) use charliebot_tasks::reply_rounds::{CheckRecord, Round, recorded_findings, round_of};
+pub(crate) use charliebot_tasks::reply_rounds::{
+  CheckRecord, Round, UNANSWERED_READ_BACKEND, recorded_findings, round_of, unanswered_finding,
+};
 use charliebot_tasks::{cold_read, cold_read_advice, cold_read_answer, cold_read_shorthand};
 
 use crate::cold_read_record;
 use crate::reply_decisions;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
-
-/// The finding that a submission records when its read gave no verdict. `reason` is the read's true reason: it did not
-/// answer in time, no reader could start, or its answers were off-form. The submission counts as a round like any held
-/// one, so a reader or configuration fault cannot keep a reply from its third submission; the third submission posts
-/// with this finding printed and recorded. The text names an earlier read, because a later submission may read the reply
-/// cleanly and still post with this finding recorded.
-pub(crate) fn unanswered_finding(reason: &str) -> String {
-  format!("An earlier cold read of this reply {reason}.")
-}
-
-/// The backend that an unanswered read records in place of an answering backend's name.
-pub(crate) const UNANSWERED_READ_BACKEND: &str = "none";
 
 /// The model read that a cold-read event records: its findings. A round count reads each record through this.
 pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {

@@ -102,7 +102,7 @@ async fn the_queued_push_gives_the_push_hook_the_landing_record() {
   let pushed = Site::new(work.clone())
     .push(
       &[Change::Create { refname: "refs/heads/topic".to_string(), new: head }],
-      &[(SCREENSHOTS_LANDING_ENV, "/synthetic/landing.json"), ("GIT_CONFIG_COUNT", "0")],
+      &[(SCREENSHOTS_LANDING_ENV, "/synthetic/landing.json")],
     )
     .await
     .expect("the queued push runs");

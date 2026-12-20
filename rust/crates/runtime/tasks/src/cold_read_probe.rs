@@ -226,6 +226,24 @@ pub fn read_probe<T>(
   )
 }
 
+/// The reason of a read that gave no verdict, from the error that ended it. A read that ran out of its limit did not
+/// answer in time; a read whose answers all broke the format gave off-form answers; any other error is a reader or
+/// configuration fault that stopped the reader from starting.
+pub fn no_verdict_reason(error: &anyhow::Error) -> String {
+  if error.is::<ReadBudgetSpent>() {
+    format!("did not answer in time: {error:#}")
+  } else if error.is::<ReaderFaultSpent>() {
+    "gave three answers the reader could not read".to_string()
+  } else {
+    format!("could not start a reader: {error:#}")
+  }
+}
+
+/// The failed attempts of a probe, each with its backend, in order.
+pub fn attempts_text(attempts: &[(String, String)]) -> String {
+  attempts.iter().map(|(backend, error)| format!("{backend}: {error}")).collect::<Vec<_>>().join("; ")
+}
+
 /// The probe input of a draft card: the text, the READER VOCABULARY block, the SHORTHAND RULE block, then `questions`.
 pub fn text_probe_prompt(host: &CliHost, text: &str, questions: &str) -> anyhow::Result<String> {
   let rule = cold_read_shorthand::text_rule(host, text)?;

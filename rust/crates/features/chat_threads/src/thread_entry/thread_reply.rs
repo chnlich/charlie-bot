@@ -77,7 +77,7 @@ pub(crate) async fn check_reply_to_thread(
       Ok(json!({
         "read_required": true,
         "round": round,
-        "turn_text": session_turn::turn_text(&turn),
+        "turn_text": session_turn::thread_reply_turn_text(&turn),
         "target": key,
       }))
     }

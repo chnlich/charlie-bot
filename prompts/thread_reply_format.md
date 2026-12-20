@@ -59,8 +59,10 @@ A reply the platform refuses with `stale_thread` (412) is not posted. The refusa
 not read; the session reads them through the platform's contract, and the same reply then goes out.
 
 A reply to a thread that holds a message from another person is read against this turn's record before it posts. A held
-reply (exit 3) is not posted and names each factual sentence without a basis; read its source in this turn, or give the
-sentence its label, then submit the reply again.
+reply (exit 3) is not posted and names each factual sentence that this turn's record does not support: a read of code
+or data in the record supports a sentence about how that code or data behaves, and only a measured result supports a
+conclusion about a result. Read or measure the sentence's source in this turn, or give the sentence its label, then
+submit the reply again.
 
 Every sentence of the reply speaks to the thread, answers the summoner, or names an action only the operator can take.
 

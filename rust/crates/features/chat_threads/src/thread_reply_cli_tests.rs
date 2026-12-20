@@ -52,11 +52,15 @@ fn reading(findings: &[&str]) -> Reading {
       findings.iter().map(|finding| format!("(1) {finding}")).collect::<Vec<_>>().join("\n")
     )
   };
-  Reading {
+  Reading::Verdict {
     backend: "reader-stub".to_string(),
-    answer: Some(answer),
+    answer,
     findings: findings.iter().map(|finding| finding.to_string()).collect(),
   }
+}
+
+fn no_verdict(reason: &str) -> Reading {
+  Reading::NoVerdict(reason.to_string())
 }
 
 fn execute(
@@ -199,17 +203,64 @@ fn each_platform_skips_the_reader_when_no_other_message_requires_one() {
 }
 
 #[test]
-fn each_platform_counts_a_reader_without_a_verdict_as_a_held_submission() {
+fn each_platform_records_a_failed_read_as_a_round_and_exits_1() {
   for (check_endpoint, post_endpoint) in PLATFORMS {
     let calls = Calls::new([read_required()]);
     let result = execute(check_endpoint, post_endpoint, "Synthetic reply.", &calls, |_, _| {
-      super::no_verdict()
+      no_verdict("the reader timed out")
     });
-    assert_eq!(result.unwrap_err().code, 3, "{check_endpoint}");
+    let error = result.unwrap_err();
+    assert_eq!(error.code, 1, "{check_endpoint}");
+    assert!(
+      error.body["error"].as_str().unwrap().contains("the reader timed out"),
+      "{check_endpoint}: {error:?}"
+    );
     let calls = calls.into_inner();
     assert_eq!(calls.requests.len(), 2, "{check_endpoint}");
     assert_eq!(calls.requests[1].0, COLD_READ_CHECK_PATH, "{check_endpoint}");
-    assert_eq!(calls.requests[1].1["findings"], json!(["The cold read gave no verdict."]));
+    let record = &calls.requests[1].1;
+    assert_eq!(record["name"], "thread_reply", "{check_endpoint}");
+    assert_eq!(record["backend"], "none", "{check_endpoint}");
+    let findings = record["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{check_endpoint}");
+    assert!(findings[0].as_str().unwrap().contains("the reader timed out"), "{check_endpoint}");
+    assert!(record.get("answer").is_none(), "{check_endpoint}");
+    assert!(
+      !calls.requests.iter().any(|(endpoint, _)| endpoint == post_endpoint),
+      "{check_endpoint}"
+    );
+  }
+}
+
+#[test]
+fn each_platform_posts_on_the_third_submission_after_two_failed_reads() {
+  for (check_endpoint, post_endpoint) in PLATFORMS {
+    let calls = Calls::new([
+      read_required(),
+      read_required(),
+      json!({"read_required": false, "findings": ["An earlier cold read of this reply the reader timed out."], "target": "synthetic:thread"}),
+    ]);
+    for _ in 0..2 {
+      let result = execute(check_endpoint, post_endpoint, "Synthetic reply.", &calls, |_, _| {
+        no_verdict("the reader timed out")
+      });
+      assert_eq!(result.unwrap_err().code, 1, "{check_endpoint}");
+    }
+    let result = execute(check_endpoint, post_endpoint, "Synthetic reply.", &calls, |_, _| {
+      panic!("the third submission must not start a reader")
+    })
+    .unwrap();
+    assert_eq!(result["posted"], true, "{check_endpoint}");
+    let calls = calls.into_inner();
+    assert_eq!(
+      calls.requests.iter().filter(|(endpoint, _)| endpoint == COLD_READ_CHECK_PATH).count(),
+      2,
+      "{check_endpoint}"
+    );
+    assert!(
+      calls.requests.iter().any(|(endpoint, _)| endpoint == post_endpoint),
+      "{check_endpoint}"
+    );
   }
 }
 

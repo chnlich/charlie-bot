@@ -370,11 +370,8 @@ mod tests {
   fn source_files_outside_the_allowed_home_are_refused_even_without_a_repository() {
     use std::os::unix::fs::symlink;
 
-    let home = tempfile::Builder::new().prefix("source-home-").tempdir_in("/tmp").expect("a temporary home on tmpfs");
-    let outside = tempfile::Builder::new()
-      .prefix("source-outside-")
-      .tempdir_in("/tmp")
-      .expect("a separate temporary directory on tmpfs");
+    let home = tempfile::Builder::new().prefix("source-home-").tempdir().expect("a temporary home");
+    let outside = tempfile::Builder::new().prefix("source-outside-").tempdir().expect("a separate temporary directory");
     let allowed = home.path().join("source.md");
     let external = outside.path().join("source.md");
     let linked = home.path().join("linked.md");

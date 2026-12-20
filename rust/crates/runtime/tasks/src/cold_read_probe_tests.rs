@@ -500,6 +500,29 @@ fn reset_duration_becomes_an_absolute_utc_time() {
 }
 
 #[test]
+fn each_no_verdict_error_gives_its_own_reason() {
+  let spent = budget_left(&ReadBudget::new(Duration::ZERO), &[("probe".to_string(), "timed out".to_string())])
+    .expect_err("a spent budget ends the read");
+  let timed_out = no_verdict_reason(&spent);
+  assert!(timed_out.starts_with("did not answer in time: cold read reached its total limit"), "{timed_out}");
+  assert!(timed_out.contains("probe: timed out"), "{timed_out}");
+
+  let Err(off_form) = read_until_answer(
+    |_| Ok(LightProbe { attempts: Vec::new(), backend_id: Some("probe".to_string()), answer: Some("off".to_string()) }),
+    |_: &str| -> anyhow::Result<()> { Err(anyhow!("answer 5 is not a list")) },
+  ) else {
+    panic!("three off-form answers end the read");
+  };
+  assert_eq!(no_verdict_reason(&off_form), "gave three answers the reader could not read");
+
+  let configuration = anyhow!("no probe backend resolvable: backends.calls.probe is unset");
+  assert_eq!(
+    no_verdict_reason(&configuration),
+    "could not start a reader: no probe backend resolvable: backends.calls.probe is unset"
+  );
+}
+
+#[test]
 fn only_the_whole_provider_quota_error_answer_matches() {
   let error =
     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h15m47s.";

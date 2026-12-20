@@ -16,6 +16,11 @@
 //! settle <items_json> <turn_file>      the settle check's production input (settle_probe_input)
 //! turn <session_dir>                   the turn record of a session's live log, the events after its last master_done,
 //!                                      as turn_text writes it (received_at is not read from the store)
+//! threadturn <events_file>              the turn record the thread reply's read receives: the events of the file, the
+//!                                      ones after its last master_done, as thread_reply_turn_text writes them
+//! threadreply <text_file> <turn_file>   the thread reply check's production read (thread_reply_probe_input and the
+//!                                      row's questions) through read_probe on the cold-read call class; prints the
+//!                                      answer, the backend, the failed attempts, the parsed findings, or the error
 //! remaining <list_json> <waiting_json> <turn_file>
 //!                                      the Remaining check's production input (remaining_probe_input)
 //! segments <page>                      the quoted segments of a page's opening, one per line
@@ -32,9 +37,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use charliebot_agents::cli_host::CliHost;
+use charliebot_core::config::CallClass;
 use charliebot_tasks::{
   cold_read, cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening, cold_read_opening_terms,
-  cold_read_segment, cold_read_shorthand, reader_vocabulary,
+  cold_read_probe, cold_read_segment, cold_read_shorthand, reader_vocabulary,
 };
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -52,6 +58,8 @@ fn main() -> anyhow::Result<()> {
     Some("ask") if args.len() == 4 => ask(&args[2], &args[3]),
     Some("settle") if args.len() == 4 => settle(&args[2], &args[3]),
     Some("turn") if args.len() == 3 => turn(&args[2]),
+    Some("threadturn") if args.len() == 3 => thread_turn(&args[2]),
+    Some("threadreply") if args.len() == 4 => thread_reply(&args[2], &args[3]),
     Some("remaining") if args.len() == 5 => remaining(&args[2], &args[3], &args[4]),
     Some("segments") if args.len() == 3 => segments(&args[2]),
     Some("segment") if args.len() >= 3 => segment(&args[2..]),
@@ -60,7 +68,8 @@ fn main() -> anyhow::Result<()> {
       "usage: opening_probe check <page> <session_dir> <label> | code <page> <session_dir> | hits <page> | \
        logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> <turn_file> <message_file|-> \
        <goal_file|-> | now <text_file> | \
-       ask <item_json> <linked_page|-> | settle <items_json> <turn_file> | remaining <list_json> <waiting_json> \
+       ask <item_json> <linked_page|-> | settle <items_json> <turn_file> | turn <session_dir> | \
+       threadturn <events_file> | threadreply <text_file> <turn_file> | remaining <list_json> <waiting_json> \
        <turn_file> | segments <page> | segment <text>... | judge <page> <candidates_file>"
     ),
   }
@@ -325,6 +334,52 @@ fn turn(session_dir: &str) -> anyhow::Result<()> {
     .rposition(|event| event["type"] == charliebot_core::event_types::MASTER_DONE)
     .map_or(0, |index| index + 1);
   print!("{}", charliebot_tasks::session_turn::turn_text(&events[start..]));
+  Ok(())
+}
+
+/// The turn record the thread reply's cold read receives: the events of `events_file`, the ones after its last
+/// `master_done`, through `thread_reply_turn_text`.
+fn thread_turn(events_file: &str) -> anyhow::Result<()> {
+  let log = std::fs::read_to_string(events_file)?;
+  let events: Vec<Value> =
+    log.lines().filter(|line| !line.trim().is_empty()).map(serde_json::from_str).collect::<Result<_, _>>()?;
+  let start = events
+    .iter()
+    .rposition(|event| event["type"] == charliebot_core::event_types::MASTER_DONE)
+    .map_or(0, |index| index + 1);
+  print!("{}", charliebot_tasks::session_turn::thread_reply_turn_text(&events[start..]));
+  Ok(())
+}
+
+/// The thread reply check's read: the reply text and the turn record the check rendered, through `read_probe` on the
+/// cold-read call class with the row's questions as its parse. Prints the answer, the backend, the failed attempts and
+/// the parsed findings, or the error that ended the read.
+fn thread_reply(text_file: &str, turn_file: &str) -> anyhow::Result<()> {
+  let host = charliebot_cli::host::compose()?;
+  let row = cold_read::row(cold_read::THREAD_REPLY).expect("the thread reply row is registered");
+  let (system, questions) = row.prompt_pair(&host.repo_root)?;
+  let text = std::fs::read_to_string(text_file)?;
+  let turn_text = std::fs::read_to_string(turn_file)?;
+  let prompt = cold_read::thread_reply_probe_input(&text, &turn_text, &questions);
+  let started = Instant::now();
+  let read = cold_read_probe::read_probe(&host, CallClass::ColdRead, &prompt, &system, |answer| {
+    cold_read_answer::parse_questions(answer, 2).map(|_| ())
+  });
+  let secs = started.elapsed().as_secs_f64();
+  let line = match read {
+    Ok(probe) => json!({
+      "secs": secs,
+      "answer": probe.answer,
+      "backend": probe.backend_id,
+      "attempts": probe.attempts,
+      "verdict": probe
+        .answer
+        .as_deref()
+        .map(|answer| parse_verdict(cold_read_answer::parse_questions(answer, 2))),
+    }),
+    Err(error) => json!({"secs": secs, "error": format!("{error:#}")}),
+  };
+  println!("{line}");
   Ok(())
 }
 

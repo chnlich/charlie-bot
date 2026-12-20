@@ -1858,6 +1858,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
            `Vary`, and the transport gzip appends it.",
   },
   OwnerRow {
+    name: "x-goog-api-key",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::headers::X_GOOG_API_KEY`; the Gemini live session and the Google search request state \
+           the Google API key in it.",
+  },
+  OwnerRow {
     name: "application/x-www-form-urlencoded",
     owner: "infra/core",
     hint: "Use `charliebot_core::headers::FORM_URLENCODED`; the CLI's Google token requests state it, and the \

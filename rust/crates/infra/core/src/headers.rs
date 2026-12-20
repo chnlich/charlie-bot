@@ -14,6 +14,10 @@ pub const CONTENT_TYPE: &str = "Content-Type";
 /// body varies by one of them names this header in `Vary`.
 pub const ACCEPT_ENCODING: &str = "Accept-Encoding";
 
+/// The `x-goog-api-key` header name. A Google API request carries its key in this header: the Gemini live session and
+/// the Google search request both state it.
+pub const X_GOOG_API_KEY: &str = "x-goog-api-key";
+
 /// The media type of a urlencoded form body. A `Content-Type` header carrying it announces name-and-value pairs, which
 /// the request's form reader takes apart.
 pub const FORM_URLENCODED: &str = "application/x-www-form-urlencoded";

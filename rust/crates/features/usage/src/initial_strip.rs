@@ -11,6 +11,10 @@ use charliebot_core::instance_zone;
 use charliebot_html::{EscapeContext, escape};
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::TemplateValue;
+use charliebot_services::usage::{
+  PANEL_EXPIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+};
 use charliebot_store::metadata::UtcDateTime;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -193,7 +197,7 @@ fn summary_segments<'a>(
   for (key, value) in providers {
     let data =
       value.as_object().ok_or_else(|| format!("ext_usage: entry {key} is not an object"))?;
-    let provider = text(data, "provider").unwrap_or(key.as_str());
+    let provider = text(data, PANEL_PROVIDER).unwrap_or(key.as_str());
     let account = Account { key: key.as_str(), data, reading: summary_reading(data) };
     match groups.iter_mut().find(|(name, _)| *name == provider) {
       Some((_, accounts)) => accounts.push(account),
@@ -255,8 +259,8 @@ fn summary_reading(data: &Map<String, Value>) -> Reading<'_> {
   if truthy(data.get("error")) {
     return Reading::words("error".to_string());
   }
-  let plan = text(data, "plan_type").map_or(String::new(), |plan| format!(" · {plan}"));
-  let windows = array_field(data, "windows");
+  let plan = text(data, PANEL_PLAN_TYPE).map_or(String::new(), |plan| format!(" · {plan}"));
+  let windows = array_field(data, PANEL_WINDOWS);
   if windows.is_empty() {
     if credits_metered(data) {
       let balance = data.get("credits").and_then(|credits| credits.get("balance"));
@@ -406,7 +410,7 @@ fn is_healthy_login(data: &Map<String, Value>) -> bool {
   {
     return false;
   }
-  let near_full = array_field(data, "windows")
+  let near_full = array_field(data, PANEL_WINDOWS)
     .iter()
     .any(|window| window.get("bar_tone").and_then(Value::as_str) == Some("near_full"));
   if near_full {
@@ -419,8 +423,8 @@ fn is_healthy_login(data: &Map<String, Value>) -> bool {
 
 /// `_fiveHourWindow`: a 300-minute window with a number that has not expired.
 fn five_hour_window(data: &Map<String, Value>) -> Option<&Value> {
-  array_field(data, "windows").iter().find(|window| {
-    window.get("window_minutes").and_then(Value::as_f64) == Some(FIVE_HOUR_WINDOW_MINUTES)
+  array_field(data, PANEL_WINDOWS).iter().find(|window| {
+    window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_f64) == Some(FIVE_HOUR_WINDOW_MINUTES)
       && !is_expired(window)
       && utilization(window).is_some()
   })
@@ -438,10 +442,12 @@ fn tone_text_class(tone: Option<&str>) -> Result<&'static str, String> {
 }
 
 fn provider_pill(data: &Map<String, Value>) -> Result<String, String> {
-  let provider =
-    data.get("provider").and_then(Value::as_str).ok_or("ext_usage: an entry has no provider")?;
+  let provider = data
+    .get(PANEL_PROVIDER)
+    .and_then(Value::as_str)
+    .ok_or("ext_usage: an entry has no provider")?;
   let label = data
-    .get("provider_label")
+    .get(PANEL_PROVIDER_LABEL)
     .and_then(Value::as_str)
     .ok_or("ext_usage: an entry has no provider_label")?;
   Ok(format!(
@@ -472,7 +478,7 @@ fn array_field<'a>(data: &'a Map<String, Value>, field: &str) -> &'a [Value] {
 }
 
 fn has_windows(data: &Map<String, Value>) -> bool {
-  !array_field(data, "windows").is_empty()
+  !array_field(data, PANEL_WINDOWS).is_empty()
 }
 
 fn credits_metered(data: &Map<String, Value>) -> bool {
@@ -480,11 +486,11 @@ fn credits_metered(data: &Map<String, Value>) -> bool {
 }
 
 fn utilization(window: &Value) -> Option<f64> {
-  window.get("utilization").and_then(Value::as_f64)
+  window.get(PANEL_UTILIZATION).and_then(Value::as_f64)
 }
 
 fn is_expired(window: &Value) -> bool {
-  window.get("expired") == Some(&Value::Bool(true))
+  window.get(PANEL_EXPIRED) == Some(&Value::Bool(true))
 }
 
 /// `_formatCreditsBalance`: the balance rounded and grouped in thousands, or a dash when it is not a number.

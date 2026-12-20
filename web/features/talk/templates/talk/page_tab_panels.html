@@ -1,0 +1,67 @@
+{%- if talk_enabled() %}
+<div id="tab-talk" class="hidden flex-1 min-h-0 min-w-0 flex flex-col">
+  <div class="talk-stage">
+    <section id="talk-start" class="talk-start">
+      <div class="talk-hero">
+        <div class="talk-hero-copy">
+          <span class="talk-kicker">Talk mode</span>
+          <h2 id="talk-title" class="talk-title"></h2>
+          <p id="talk-parked-note" class="talk-parked"></p>
+        </div>
+        <div class="talk-mark" aria-hidden="true">{{ icon('voice', 56, 'talk-mic') }}</div>
+      </div>
+      <div class="talk-setup">
+        <article class="talk-card">
+          <span class="talk-card-num">1</span>
+          <div class="talk-card-body">
+            <h3 class="talk-card-title" id="talk-mic-title"></h3>
+            <p class="talk-card-text" id="talk-mic-text"></p>
+          </div>
+          <span class="talk-card-status" id="talk-mic-status"></span>
+        </article>
+        <article class="talk-card">
+          <span class="talk-card-num">2</span>
+          <div class="talk-card-body">
+            <h3 class="talk-card-title" id="talk-parked-title"></h3>
+            <label class="talk-check">
+              <input id="talk-parked" type="checkbox">
+              <span id="talk-parked-label"></span>
+            </label>
+          </div>
+          <span class="talk-card-status talk-card-status-warn" id="talk-parked-status"></span>
+        </article>
+        <article class="talk-card">
+          <span class="talk-card-num">3</span>
+          <div class="talk-card-body">
+            <h3 class="talk-card-title" id="talk-chief-label"></h3>
+            <div class="talk-chief-name" id="talk-chief-name"></div>
+            <p class="talk-card-text" id="talk-chief-text"></p>
+          </div>
+          <span class="talk-card-status" id="talk-chief-status"></span>
+        </article>
+      </div>
+    </section>
+    <section id="talk-main" class="talk-live" hidden>
+      <div class="talk-state-zone">
+        <p id="talk-state" class="talk-state" data-key="idle" aria-live="polite"></p>
+        <div class="talk-orb" aria-hidden="true"><span class="talk-orb-bars"><i></i><i></i><i></i><i></i><i></i></span></div>
+      </div>
+      <div class="talk-content">
+        <article id="talk-pending" class="talk-pending" hidden>
+          <div class="talk-pending-copy">
+            <span class="talk-who" id="talk-pending-who"></span>
+            <p id="talk-pending-text" class="talk-pending-text"></p>
+          </div>
+          <p class="talk-pending-rule" id="talk-pending-rule"></p>
+        </article>
+        <ol id="talk-log" class="talk-log" aria-label="Talk log"></ol>
+      </div>
+    </section>
+    <div class="talk-actions">
+      <p id="talk-notice" class="talk-notice" role="alert" hidden></p>
+      <button id="talk-toggle" class="talk-toggle" type="button"></button>
+      <button id="talk-retry" class="talk-retry" type="button" hidden></button>
+    </div>
+  </div>
+</div>
+{%- endif %}

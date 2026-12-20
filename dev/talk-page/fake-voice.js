@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
-// The browser-side fakes the talk page harness injects before the page's own scripts run: a voice endpoint that
-// answers the token request, a live socket the harness answers frame by frame, a silent microphone, the task tree and
-// the events of the sessions the test holds, and the chat route's send. The page's code is the real code; only the
-// network, the socket and the microphone are fake. The harness reads `window.__fake` and drives `window.__emit`.
+// The browser-side fakes the talk tab harnesses inject before the page's own scripts run: a voice endpoint that
+// answers the token request, a live socket the harness answers frame by frame on the fake.invalid URL only, a
+// silent microphone, the task tree and the events of the sessions the test holds, and the chat route's send. The
+// page's code is the real code; only the voice network, the voice socket and the microphone are fake — the session
+// page's own socket and fetches run for real. The harness reads `window.__fake` and drives `window.__emit`.
 // ---------------------------------------------------------------------------
 module.exports = `
 (() => {
@@ -10,7 +11,7 @@ module.exports = `
   if (!location.href.startsWith('http')) return;
   const state = window.__fake = {
     socket: null, sockets: 0, sent: [], chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
-    micPermission: 'granted', micBlocked: false,
+    micPermission: 'granted', micBlocked: false, micStreams: [], chatDown: false, pageSession: null,
   };
   const json = (body, status = 200) =>
     new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}});
@@ -37,31 +38,40 @@ module.exports = `
     const events = url.pathname.match(/^\\/api\\/sessions\\/([^/]+)\\/events$/);
     if (events) {
       const s = state.sessions.find((x) => x.id === decodeURIComponent(events[1]));
+      // A session the page itself has open is real; its reads pass through to the server.
+      if (!s) return realFetch(path, init);
       if (state.eventsFail === s.id) return json({detail: 'synthetic read failure'}, 500);
       const limit = Number(url.searchParams.get('limit') || 40);
       const before = url.searchParams.get('before');
       if (before === null) return json({detail: [{type: 'missing', loc: ['query', 'before'], msg: 'Field required'}]}, 422);
       const all = s.messages.filter((m) => m.event_index < Number(before));
       const page = all.slice(-limit);
-      return json({messages: page, has_more: page.length < all.length, next_before: page.length ? page[0].event_index : null});
+      return json({messages: page, has_more: page.length < all.length, next_before: page.length ? page[0].event_index : 0});
     }
     const read = url.pathname.match(/^\\/api\\/sessions\\/([^/]+)\\/read$/);
     if (read && method === 'POST') {
       const s = state.sessions.find((x) => x.id === decodeURIComponent(read[1]));
+      if (!s) return realFetch(path, init);
       s.unread = false;
-      state.reads.push(s.id);
+      // The session page marks its own open session read; the harness's reads list counts the talk's marks only.
+      if (s.id !== state.pageSession) state.reads.push(s.id);
       return json({ok: true});
     }
     const chat = url.pathname.match(/^\\/api\\/chat\\/([^/]+)\\/message$/);
     if (chat && method === 'POST') {
+      if (state.chatDown) throw new TypeError('synthetic network failure');
       state.chat.push({session: decodeURIComponent(chat[1]), body: JSON.parse(init.body)});
       return json({ok: true, event_index: 99});
     }
     return realFetch(path, init);
   };
 
+  // The session page keeps its own socket: only the voice relay's fake.invalid URL is faked, every other socket is
+  // the real one. A constructor that returns an object yields that object, so the real socket serves untouched.
+  const NativeWS = window.WebSocket;
   class FakeSocket {
-    constructor(url) {
+    constructor(url, protocols) {
+      if (!String(url).includes('fake.invalid')) return new NativeWS(url, protocols);
       this.url = url;
       this.readyState = 0;
       this.frames = [];
@@ -103,6 +113,7 @@ module.exports = `
     gain.gain.value = 0;
     oscillator.connect(gain).connect(destination);
     oscillator.start();
+    state.micStreams.push(destination.stream);
     return destination.stream;
   };
 })();

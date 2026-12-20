@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// The talk page, the home page and the chat page in a headless Chrome, against a CharlieBot server on a synthetic home
+// The talk tab, the home page and the chat page in a headless Chrome, against a CharlieBot server on a synthetic home
 // with about 150 open sessions and long histories. Each page opens once: its load time, its console errors, and what it
-// shows. The talk page is opened but never started, so it mints no voice token and spends nothing. The chat check opens
+// shows. The talk tab is opened but never started, so it mints no voice token and spends nothing. The chat check opens
 // one long session, confirms its history renders and its composer is enabled, and sends one message. The message POST
 // is answered by the network layer, not the server: a real send starts an agent run on this home's backends. The
 // page's send path runs unchanged; the server's own send path is not exercised here.
@@ -76,6 +76,10 @@ async function openPage(chrome, label, route, size) {
   await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
   await page.send('Emulation.setDeviceMetricsOverride', {...size, deviceScaleFactor: 1, mobile: size === PHONE});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: size === PHONE});
+  // The page's fetch wrapper reads the key from localStorage (config.js); the cookie serves navigations only, and
+  // without the stored key the auth overlay covers the page and its screenshots.
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source:
+    `if (location.href.startsWith('http')) localStorage.setItem('charliebot_access_key', ${JSON.stringify(ACCESS_KEY)});`});
   const started = Date.now();
   await page.send('Page.navigate', {url: `${base}${route}`});
   await waitFor(page, `document.readyState === 'complete'`, `${label} to finish loading`);
@@ -120,24 +124,27 @@ let chrome = null;
 try {
   chrome = await launchChrome(profileDir, `${PHONE.width},${PHONE.height}`);
 
-  // The talk page: the chief picker fills from the sessions; nothing is pressed.
-  const talk = await openPage(chrome, 'the talk page', '/talk', PHONE);
-  const pickerMs = await waitFor(talk.page, `document.getElementById('talk-chief') && document.getElementById('talk-chief').options.length >= 2`,
-    'the talk page chief picker');
-  const pickerOptions = await talk.page.evaluate(`document.getElementById('talk-chief').options.length`);
+  // The talk tab on the session page: `?talk=1` opens it on the first session; nothing is pressed, so no token is
+  // minted. Its session reads are the same tree walk the standalone page's picker did.
+  const talk = await openPage(chrome, 'the talk tab', '/?talk=1', PHONE);
+  const tabMs = await waitFor(talk.page, `document.getElementById('tab-talk')
+    && !document.getElementById('tab-talk').classList.contains('hidden')
+    && document.getElementById('talk-chief-name').textContent.length > 0`,
+    'the talk tab on its start screen', 60000);
+  const chiefName = await talk.page.evaluate(`document.getElementById('talk-chief-name').textContent`);
   const talkWalk = await talk.page.evaluate(TREE_WALK);
   await screenshot(talk.page, 'large-talk-start');
-  pages.push({page: 'talk', viewport: PHONE, timing: talk.timing, chiefPickerMs: pickerMs, chiefOptions: pickerOptions,
+  pages.push({page: 'talk', viewport: PHONE, timing: talk.timing, talkTabMs: tabMs, chiefName,
     treeWalk: talkWalk, consoleErrors: talk.errors});
-  check('the talk page loads and its chief picker fills on the large home', pickerOptions >= 2, `${pickerOptions} options`);
-  check('the talk page reads every root page of the task tree to its cursor end', talkWalk.cursorEnded && !talkWalk.error,
+  check('the talk tab opens on the session page on the large home', chiefName.length > 0, chiefName.slice(0, 60));
+  check('the talk tab reads every root page of the task tree to its cursor end', talkWalk.cursorEnded && !talkWalk.error,
     JSON.stringify(talkWalk));
-  check('the talk page shows no console error on load', talk.errors.length === 0, talk.errors.join(' | '));
+  check('the talk tab shows no console error on load', talk.errors.length === 0, talk.errors.join(' | '));
   await talk.page.send('Page.navigate', {url: 'about:blank'});
 
   // The home page: it must show the talk card, since the synthetic config has the voice.talk block.
   const home = await openPage(chrome, 'the home page', '/home', PHONE);
-  const talkCards = await home.page.evaluate(`document.querySelectorAll('a[href^="/talk"]').length`);
+  const talkCards = await home.page.evaluate(`document.querySelectorAll('a[href*="talk=1"]').length`);
   await screenshot(home.page, 'large-home');
   pages.push({page: 'home', viewport: PHONE, timing: home.timing, talkCards, consoleErrors: home.errors});
   check('the home page loads on the large home', home.timing.loadMs > 0, JSON.stringify(home.timing));

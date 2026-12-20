@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
-// The talk page's real-model trials. The page's own code runs in headless Chrome against the server's voice route and
-// the live model. The microphone is a synthetic stream: speech clips and generated noise. Each trial's reply is appended
+// The talk tab's real-model trials. The session page's own code runs in headless Chrome against the server's voice
+// route and the live model; each trial opens `?session=<chief>&talk=1` so the tab's send target is that session.
+// The microphone is a synthetic stream: speech clips and generated noise. Each trial's reply is appended
 // to one open session's event log, and the page reads it. The page's audio output and its socket frames are recorded
 // by hooks installed before the page loads; the measurements are computed from those records.
 //
@@ -80,6 +81,9 @@ function clipBase64(name) {
 const HOOKS = `
 (() => {
   if (!location.href.startsWith('http')) return;
+  // The page's fetch wrapper and socket read the key from localStorage; the cookie serves the navigation only, and
+  // without the stored key the auth overlay covers the tab and takes the toggle's click.
+  localStorage.setItem('charliebot_access_key', ${JSON.stringify(KEY)});
   const now = () => performance.now();
   const rec = window.__rec = {socks: [], frames: [], srcs: [], fetches: [], inj: [], raw: [], wsList: [], ticks: []};
   // The page's timer ticks, with the wall clock of each: a tick that comes late shows the page's own delay.
@@ -91,6 +95,10 @@ const HOOKS = `
   const NativeWS = window.WebSocket;
   class RecWS extends NativeWS {
     constructor(url, protocols) {
+      // Only the voice sockets are recorded: the session page's own /ws/sessions/ socket passes through untouched,
+      // so the connected minutes and the frame records measure the talk alone. A derived constructor may return a
+      // different object, which is how the pass-through yields a real socket.
+      if (/\\/ws\\/sessions\\//.test(String(url))) return new NativeWS(url, protocols);
       super(url, protocols);
       const sock = {index: rec.socks.length, t0: now(), w0: Date.now(), t1: null, code: null, sent: 0};
       rec.socks.push(sock);
@@ -291,17 +299,15 @@ async function waitFor(page, expression, what, ms) {
 }
 
 // One page load, with the start screen answered and the microphone built. The page is listening when its open-session
-// reads have all returned.
+// reads have all returned. The chief is the session in the URL: the talk tab's send target is the open session, so
+// the trial opens `?session=<chief>&talk=1` — no `from`, an entry that never starts by itself.
 async function startTalk(page, chief, spec) {
-  await page.send('Page.navigate', {url: `${BASE}/talk`});
-  await waitFor(page, `!!document.getElementById('talk-start')`, 'the start screen', 20000);
+  await page.send('Page.navigate', {url: `${BASE}/?session=${encodeURIComponent(chief)}&talk=1`});
+  await waitFor(page, `document.getElementById('tab-talk')
+    && !document.getElementById('tab-talk').classList.contains('hidden')
+    && !!document.getElementById('talk-start')`, 'the talk tab on its start screen', 30000);
   await page.evaluate(`window.__buildMic(${JSON.stringify(spec)})`);
-  await waitFor(page, `document.getElementById('talk-chief').options.length > 1`, 'the chief picker to list the sessions', 60000);
-  await page.evaluate(`(() => {
-    document.getElementById('talk-chief').value = ${JSON.stringify(chief)};
-    document.getElementById('talk-parked').checked = true;
-    return true;
-  })()`);
+  await page.evaluate(`document.getElementById('talk-parked').checked = true; true`);
   const at = await page.evaluate(`(() => {
     const r = document.getElementById('talk-toggle').getBoundingClientRect();
     return {x: r.x + r.width / 2, y: r.y + r.height / 2};

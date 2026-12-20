@@ -177,6 +177,44 @@ test('the terminal package registers its tab', () => {
   assert.deepEqual(tabLayouts(tabs), [{id: 'terminal', showsChat: false, fullScreenOnMobile: false, keepOnSessionSwitch: true}]);
 });
 
+// The talk adapter binds to the #tab-talk panel at load, so its registration test gives the page part's elements.
+function talkPageDom() {
+  const elements = new Map();
+  const listeners = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id, hidden: false, disabled: false, checked: false, textContent: '', dataset: {}, style: {},
+        classList: {add() {}, remove() {}, contains: () => false, toggle() {}},
+        addEventListener: (type, fn) => listeners.set(`${id}:${type}`, fn),
+        append() {}, appendChild() {}, replaceChildren() {}, scrollIntoView() {}, closest: () => null,
+      });
+    }
+    return elements.get(id);
+  };
+  return {
+    document: {
+      visibilityState: 'visible',
+      getElementById: element,
+      createElement: element,
+      addEventListener: (type, fn) => listeners.set(`document:${type}`, fn),
+    },
+  };
+}
+
+test('the talk package registers its tab', () => {
+  const {tabs} = loadPackageScripts('talk', ['talk-text.js', 'talk-page.js'], {
+    ...talkPageDom(),
+    localStorage: {getItem: () => null, setItem() {}, removeItem() {}},
+    SESSION_ID: 'session-a',
+    location: {href: 'https://app.test/?session=session-a', search: '?session=session-a', pathname: '/'},
+    history: {state: null, replaceState() {}},
+    navigator: {},
+  });
+
+  assert.deepEqual(tabLayouts(tabs), [{id: 'talk', showsChat: false, fullScreenOnMobile: false, keepOnSessionSwitch: true}]);
+});
+
 test('the artifacts package registers the Plans tab, its plan events and its session listener', () => {
   const connectHandlers = [];
   const {context, tabs, handlers, listeners} = loadPackageScripts('artifacts', ['plan-events.js', 'plan-panel.js'], {

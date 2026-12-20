@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
-// The talk page in a headless Chrome, at phone size, against a running CharlieBot server on a synthetic home.
-// The page's own code runs; the voice endpoint, the live socket, the microphone and the sessions the page reads are
-// fakes injected before the page loads (fake-voice.js). The run takes each state the approved plan's screens show,
-// writes one screenshot per state, and asserts the sends and the reads the states imply.
+// The talk tab in a headless Chrome, at phone size, against a running CharlieBot server on a synthetic home.
+// The session page's own code runs; the voice endpoint, the live socket, the microphone and the sessions the page
+// reads are fakes injected before the page loads (fake-voice.js). The run opens the first real session with the
+// talk tab's `?talk=1` entry — no `from`, so the start screen waits for the press — takes each state the approved
+// plan's screens show, writes one screenshot per state, and asserts the sends and the reads the states imply.
 //
 // Usage: CHARLIEBOT_TEST_CHROME_BIN=<chrome> TALK_ACCESS_KEY=<the server home's access key> \
 //   node dev/talk-page/browser-check.mjs <server-base-url> <out-dir>
@@ -36,6 +37,9 @@ const shots = [];
 const consoleErrors = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const OLD = '2026-12-16T08:00:00.000Z';
+// The session the check opens: the synthetic home's first open row, read through the server's own route. The talk
+// tab's chief is the open session, so the send assertions name this id.
+let OPEN_SESSION = null;
 
 function check(name, ok, detail = '') {
   checks.push({name, ok: Boolean(ok), detail});
@@ -71,11 +75,11 @@ async function click(page, selector) {
 // The state line's key, as the page sets it on the screen.
 const stateKey = `document.getElementById('talk-state').dataset.key`;
 
-// The sessions the page reads: one chief and one session that gets a new reply after the page starts.
+// The sessions the page's talk reads: the open session itself (its events are faked empty, so the chat column stays
+// quiet) and one session that gets a new reply after the page starts.
 function sessions() {
   return [
-    {id: 'chief-1', name: 'Chief', unread: false,
-      messages: [{event_index: 1, role: 'user', content: 'Morning.', timestamp: OLD}]},
+    {id: OPEN_SESSION, name: 'Open session', unread: false, messages: []},
     {id: 'bench-1', name: 'Benchmark', unread: false,
       messages: [{event_index: 1, role: 'web_reply', content: 'Earlier run finished.', timestamp: OLD}]},
   ];
@@ -91,7 +95,21 @@ const SILENCE_CHUNK = Buffer.alloc(4800).toString('base64');
 // Audible model audio: silence is not speech, so a reply is read to its end only on audible output.
 const SPEECH_CHUNK = Buffer.from(Int16Array.from({length: 480}, (_, i) => (i % 2 ? 3000 : -3000)).buffer).toString('base64');
 
-async function openTalk(chrome, query, tokenFails) {
+// The first open session of the synthetic home, through the server's own tree route with the login cookie.
+async function openSessionId() {
+  if (!ACCESS_KEY) throw new Error('TALK_ACCESS_KEY must hold the access key of the server home');
+  const response = await fetch(`${base}/api/sessions/tree?limit=200`,
+    {headers: {cookie: `charliebot_access_key=${ACCESS_KEY}`}});
+  if (!response.ok) throw new Error(`the session tree answered ${response.status}`);
+  const body = await response.json();
+  const row = body.items.find((item) => item.task_state === 'open');
+  if (!row) throw new Error('the synthetic home lists no open session');
+  return row.id;
+}
+
+// The session page with the talk tab open on its start screen: `?talk=1` without a `from` is an entry that never
+// auto-starts, so every run presses the parked test and the toggle itself.
+async function openTalk(chrome, tokenFails) {
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
   const page = new Page(chrome.cdp, sessionId, targetId);
@@ -102,18 +120,25 @@ async function openTalk(chrome, query, tokenFails) {
   await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
   await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
-  // The seed is set before the page's scripts run, so the chief picker and the page's first poll see these sessions.
+  // The seed is set before the page's scripts run, so the session list and the page's first poll see these sessions.
+  // The page's fetch wrapper and socket read the key from localStorage; the cookie serves the navigation only, and
+  // without the stored key the auth overlay covers the tab and takes every click.
   const seed = `if (location.href.startsWith('http')) {
+    localStorage.setItem('charliebot_access_key', ${JSON.stringify(ACCESS_KEY)});
     window.__fake.sessions = ${JSON.stringify(sessions())}; window.__fake.tokenFails = ${tokenFails};
+    window.__fake.pageSession = ${JSON.stringify(OPEN_SESSION)};
   }`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE + seed});
-  await page.send('Page.navigate', {url: `${base}/talk${query}`});
-  await waitFor(page, `document.getElementById('talk-chief') && document.getElementById('talk-chief').options.length >= 3`,
-    'the chief picker to fill');
+  await page.send('Page.navigate',
+    {url: `${base}/?session=${encodeURIComponent(OPEN_SESSION)}&talk=1`});
+  await waitFor(page, `document.getElementById('tab-talk')
+    && !document.getElementById('tab-talk').classList.contains('hidden')
+    && document.getElementById('talk-toggle').textContent.length > 0`,
+    'the talk tab to open on its start screen');
   return page;
 }
 
-// The home page at this size: the talk card is there, and the page shows it.
+// The home page at this size: the talk card is there, and its href is the session page's talk entry.
 async function runHome(chrome) {
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -123,20 +148,22 @@ async function runHome(chrome) {
   await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
   await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
+  // The home page's own auth overlay reads the same stored key; without it the card shot would show the lock screen.
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source:
+    `if (location.href.startsWith('http')) localStorage.setItem('charliebot_access_key', ${JSON.stringify(ACCESS_KEY)});`});
   await page.send('Page.navigate', {url: `${base}/home`});
-  await waitFor(page, `document.readyState === 'complete' && document.querySelectorAll('a[href^="/talk"]').length >= 1`,
+  await waitFor(page, `document.readyState === 'complete' && document.querySelectorAll('a[href*="talk=1"]').length >= 1`,
     'the home page with its talk card');
-  check('the home page shows the talk card, which opens the talk page', await page.evaluate(
-    `document.querySelector('a[href^="/talk"]').getAttribute('href').startsWith('/talk')`));
-  await page.evaluate(`document.querySelector('a[href^="/talk"]').scrollIntoView({block: 'center'}); true`);
+  check('the home page shows the talk card, which opens the session page in talk mode', await page.evaluate(
+    `document.querySelector('a[href*="talk=1"]').getAttribute('href').includes('talk=1')`));
+  await page.evaluate(`document.querySelector('a[href*="talk=1"]').scrollIntoView({block: 'center'}); true`);
   await sleep(200);
   await shot(page, 'home');
   await page.send('Page.navigate', {url: 'about:blank'});
 }
 
 async function runPageA(chrome) {
-  const page = await openTalk(chrome, '', 0);
-  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  const page = await openTalk(chrome, 0);
   await click(page, '#talk-parked');
   await shot(page, 'start');
   check('the start screen names the parked rule', await page.evaluate(
@@ -171,7 +198,7 @@ async function runPageA(chrome) {
   await waitFor(page, `window.__fake.chat.length === 1`, 'the one chief message');
   const body = await page.evaluate(`window.__fake.chat[0]`);
   check('the yes sends one chief message holding the words and the voice sentence',
-    body.session === 'chief-1' && body.body.content.startsWith(said) && body.body.content.includes('This is a voice message.')
+    body.session === OPEN_SESSION && body.body.content.startsWith(said) && body.body.content.includes('This is a voice message.')
       && body.body.input_mode === 'voice' && /^[0-9a-f]{16}$/.test(body.body.request_id), JSON.stringify(body.body.content));
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u3', source: 'user'})}); true`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u3', transcription_type: 'final', text: 'Yes.'})}); true`);
@@ -192,16 +219,65 @@ async function runPageA(chrome) {
   check('an approval word is refused on the page and never reaches the chief',
     await page.evaluate(`window.__fake.chat.length === 1`));
 
+  // A yes the network cannot carry stays on the phone under its request id. The recovered send carries that same id
+  // once, and the store is cleared only then.
+  const queued = 'Ask for the queue length.';
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'm4', source: 'model'})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'm4', transcription_type: 'final', text: `${queued} Say yes to send it.`})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
+    arguments: {text: queued}, call_id: 'c3'})}); true`);
+  await waitFor(page, `${stateKey} === 'waiting'`, 'the waiting state for the queued send');
+  const sentBefore = await page.evaluate(`window.__fake.chat.length`);
+  await page.evaluate(`window.__fake.chatDown = true; true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u5', source: 'user'})}); true`);
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u5', transcription_type: 'final', text: 'Yes.'})}); true`);
+  const storeOf = `readPendingSends(${JSON.stringify(OPEN_SESSION)})`;
+  await waitFor(page, `${storeOf}.length === 1`, 'the stored send while the network is down');
+  const storedId = await page.evaluate(`${storeOf}[0].request_id`);
+  check('a yes the network cannot carry stays on the phone and reaches no one yet',
+    /^[0-9a-f]{16}$/.test(storedId) && await page.evaluate(`window.__fake.chat.length === ${sentBefore}`), storedId);
+  await page.evaluate(`window.__fake.chatDown = false; true`);
+  await waitFor(page, `window.__fake.chat.length === ${sentBefore + 1} && ${storeOf}.length === 0`,
+    'the recovered send and the cleared store', 40000);
+  const recovered = await page.evaluate(`window.__fake.chat.slice(${sentBefore})`);
+  check('the recovered send carries the stored request id once, as a voice message, and clears the store',
+    recovered.length === 1 && recovered[0].body.request_id === storedId && recovered[0].body.input_mode === 'voice',
+    JSON.stringify(recovered.map((c) => c.body.request_id)));
+
+  // The chat tab hides the talk: its microphone stops at once. The talk tab shows it again on a visible page, and the
+  // microphone starts again on a new stream.
+  const liveMic = `window.__fake.micStreams[window.__fake.micStreams.length - 1].getAudioTracks()[0].readyState`;
+  await click(page, '#btn-chat');
+  await waitFor(page, `${stateKey} === 'paused'`, 'the paused state once the chat tab shows');
+  check('the chat tab pauses the talk and stops its microphone', await page.evaluate(`${liveMic} === 'ended'`));
+  await click(page, '#btn-talk');
+  await waitFor(page, `${stateKey} === 'listening'`, 'the listening state once the talk tab shows again');
+  check('the talk tab resumes the talk and opens the microphone again', await page.evaluate(`${liveMic} === 'live'`));
+  // The resumed listening connection connects like the first one; the reads below need it ready.
+  await waitFor(page, `window.__fake.socket !== null && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
+    'the resumed connection to send its connect frame');
+  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+
   // A new reply from the benchmark session arrives while listening; the page reads it, then marks it read.
   const socketsBefore = await page.evaluate(`window.__fake.sockets`);
-  await page.evaluate(`window.__fake.sessions[1].messages.push({event_index: 2, role: 'web_reply',
+  await page.evaluate(`window.__fake.sessions.find((s) => s.id === 'bench-1').messages.push({event_index: 2, role: 'web_reply',
     content: 'Benchmark finished. It took 38 minutes.', timestamp: new Date().toISOString()});
-    window.__fake.sessions[1].unread = true; true`);
-  // The reading opens a new socket; the check waits for that one, not for the listening connection's frames.
-  await waitFor(page, `window.__fake.sockets > ${socketsBefore} && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
-    'the reading connection to open and send its connect frame');
-  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
-  await waitFor(page, `${stateKey} === 'reading'`, 'the reading state after its connection');
+    window.__fake.sessions.find((s) => s.id === 'bench-1').unread = true; true`);
+  // The reading opens a new socket. A quiet listening connection can reopen first (it is closed after its quiet
+  // time), so each new socket is answered in turn until the page shows the reading.
+  let answered = socketsBefore;
+  const readingDeadline = Date.now() + 30000;
+  while ((await page.evaluate(stateKey)) !== 'reading') {
+    if (Date.now() > readingDeadline) throw new Error('timed out waiting for the reading state after its connection');
+    const sockets = await page.evaluate(`window.__fake.sockets`);
+    const connects = sockets > answered
+      && await page.evaluate(`window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`);
+    if (connects) {
+      answered = sockets;
+      await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
+    }
+    await sleep(100);
+  }
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.audio.append', data: SPEECH_CHUNK})}); true`);
   const reading = await page.evaluate(`window.__fake.lastTalkBody`);
   check('a reply is read with its session name first, and the context holds the recent talk',
@@ -219,8 +295,8 @@ async function runPageA(chrome) {
 // One session's read fails when the page starts: the notice names that session and the cause, and the page goes on
 // with the other sessions.
 async function runPageC(chrome) {
-  const page = await openTalk(chrome, '', 0);
-  await page.evaluate(`window.__fake.eventsFail = 'bench-1'; document.getElementById('talk-chief').value = 'chief-1'; true`);
+  const page = await openTalk(chrome, 0);
+  await page.evaluate(`window.__fake.eventsFail = 'bench-1'; true`);
   await click(page, '#talk-toggle');
   await waitFor(page, `document.getElementById('talk-notice').hidden === false`, 'the notice of the failed read', 30000);
   check('a failed read names its session and its cause on the screen', await page.evaluate(
@@ -230,8 +306,7 @@ async function runPageC(chrome) {
 }
 
 async function runPageB(chrome) {
-  const page = await openTalk(chrome, '', 1);
-  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  const page = await openTalk(chrome, 1);
   await click(page, '#talk-toggle');
   await waitFor(page, `${stateKey} === 'offline'`, 'the offline state after a failed token');
   check('a failed token shows a line on the screen with a retry', await page.evaluate(
@@ -249,8 +324,7 @@ async function runPageB(chrome) {
 
 // A fresh page with one reply: the reading state is shown with nothing earlier in the log.
 async function runCleanReading(chrome) {
-  const page = await openTalk(chrome, '', 0);
-  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  const page = await openTalk(chrome, 0);
   // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
   if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
   await click(page, '#talk-toggle');
@@ -259,9 +333,9 @@ async function runCleanReading(chrome) {
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
   await waitFor(page, `${stateKey} === 'listening'`, 'the listening state');
   const socketsBefore = await page.evaluate(`window.__fake.sockets`);
-  await page.evaluate(`window.__fake.sessions[1].messages.push({event_index: 2, role: 'web_reply',
+  await page.evaluate(`window.__fake.sessions.find((s) => s.id === 'bench-1').messages.push({event_index: 2, role: 'web_reply',
     content: 'Benchmark finished. It took 38 minutes.', timestamp: new Date().toISOString()});
-    window.__fake.sessions[1].unread = true; true`);
+    window.__fake.sessions.find((s) => s.id === 'bench-1').unread = true; true`);
   await waitFor(page, `window.__fake.sockets > ${socketsBefore} && window.__fake.socket.frames.some((f) => f.event_type === 'interaction.connect')`,
     'the reading connection to open and send its connect frame');
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
@@ -278,8 +352,7 @@ async function runCleanReading(chrome) {
 
 // A fresh page where the model proposes a text with an approval word: the refused state, with nothing earlier in the log.
 async function runCleanRefused(chrome) {
-  const page = await openTalk(chrome, '', 0);
-  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  const page = await openTalk(chrome, 0);
   // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
   if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
   await click(page, '#talk-toggle');
@@ -305,8 +378,7 @@ async function runCleanRefused(chrome) {
 // goes, and the screen says the words were not sent. The sent count stays at zero, so a later
 // yes has no proposal to send.
 async function runNotSent(chrome) {
-  const page = await openTalk(chrome, '', 0);
-  await page.evaluate(`document.getElementById('talk-chief').value = 'chief-1'; true`);
+  const page = await openTalk(chrome, 0);
   // The parked test is kept in the browser, so an earlier page of this run may have confirmed it already.
   if (!(await page.evaluate(`document.getElementById('talk-parked').checked`))) await click(page, '#talk-parked');
   await click(page, '#talk-toggle');
@@ -335,6 +407,7 @@ async function runNotSent(chrome) {
 const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-page-check-'));
 let chrome = null;
 try {
+  OPEN_SESSION = await openSessionId();
   chrome = await launchChrome(profileDir, `${VIEW.width},${VIEW.height}`);
   const errorListener = (message) => {
     if (message.method === 'Runtime.exceptionThrown') {

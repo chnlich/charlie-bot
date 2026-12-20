@@ -1,26 +1,557 @@
-/* The talk page: a phone column with the state line in large type, the talk log below it, and one button that starts
-   or ends the talk. The layout uses the base styles of the standalone pages. */
-body { padding:20px 18px 32px; max-width:560px; margin:0 auto }
-.talk { display:flex; flex-direction:column; gap:18px; min-height:calc(100vh - 60px) }
-h1 { font-size:22px; margin:0 0 8px }
-.start { display:flex; flex-direction:column; gap:14px }
-.parked { color:var(--mut); margin:0; font-size:14px }
-.check { display:flex; gap:10px; align-items:flex-start; font-size:15px }
-.chief { display:flex; flex-direction:column; gap:6px; font-size:14px; color:var(--mut) }
-.chief select { font-size:16px; padding:10px; border:1px solid var(--bd); border-radius:10px; background:var(--panel);
-  color:var(--tx) }
-.live { display:flex; flex-direction:column; gap:14px }
-.state { font-size:34px; font-weight:650; line-height:1.25; margin:0; min-height:2.5em }
-.notice { margin:0; padding:12px 14px; border-radius:12px; background:var(--panel2); border:1px solid var(--bd);
-  font-size:16px }
-.log { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; max-height:42vh;
-  overflow-y:auto }
-.log li { font-size:16px; line-height:1.45 }
-.log .who { display:block; font-size:12px; font-weight:620; color:var(--mut); text-transform:uppercase;
-  letter-spacing:.4px }
-.actions { margin-top:auto; display:flex; flex-direction:column; gap:12px }
-.toggle { font-size:24px; font-weight:650; padding:22px; border-radius:18px; border:0; background:var(--acc);
-  color:#fff; width:100% }
-.retry { font-size:18px; padding:14px; border-radius:14px; border:1px solid var(--bd); background:var(--panel);
-  color:var(--tx); width:100% }
-[hidden] { display:none !important }
+/* The talk tab's panel, scoped to #tab-talk so nothing here reaches the chat column, the header or the sidebar.
+   The layout follows the approved mock: the start screen pairs a large title with three setup cards that fill the
+   space down to the action, and the driving view sets a large state line over a pending card and the talk log that
+   share the row. Colors reuse the session shell's slate/blue palette. */
+
+#tab-talk .talk-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(circle at 74% 28%, rgba(37, 99, 235, 0.14), transparent 33%),
+    radial-gradient(circle at 22% 82%, rgba(96, 165, 250, 0.08), transparent 34%);
+}
+#tab-talk [hidden] { display: none !important; }
+
+/* ---------- start screen ---------- */
+
+#tab-talk .talk-start {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(16px, 2.5vh, 28px);
+  padding: clamp(20px, 3vw, 46px);
+  overflow-y: auto;
+}
+#tab-talk .talk-hero {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+#tab-talk .talk-hero-copy { min-width: 0; }
+#tab-talk .talk-kicker {
+  display: block;
+  margin-bottom: 7px;
+  color: #93c5fd;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+#tab-talk .talk-title {
+  margin: 0;
+  font-size: clamp(48px, 5.5vw, 108px);
+  font-weight: 780;
+  letter-spacing: -0.045em;
+  line-height: 0.98;
+  color: #f8fafc;
+}
+#tab-talk .talk-parked {
+  max-width: 760px;
+  margin: clamp(14px, 2vh, 22px) 0 0;
+  padding: 12px 15px;
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  border-radius: 14px;
+  background: rgba(120, 53, 15, 0.24);
+  color: #fde68a;
+  font-size: clamp(14px, 1vw, 19px);
+  line-height: 1.4;
+}
+/* The mic mark is the mock's decorative tile: the voice icon scaled to the tile, hidden on phones. */
+#tab-talk .talk-mark {
+  flex: 0 0 auto;
+  width: clamp(104px, 9vw, 156px);
+  height: clamp(104px, 9vw, 156px);
+  border-radius: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  background: rgba(30, 41, 59, 0.54);
+  box-shadow: inset 0 0 30px rgba(96, 165, 250, 0.08);
+}
+#tab-talk .talk-mic {
+  display: block;
+  width: 52%;
+  height: auto;
+  color: #bfdbfe;
+}
+
+/* The three setup cards fill the space between the hero and the actions: one column of three rows on compact
+   windows, a row of three on wide ones. Each card's number, body and status share one grid track set. The chief
+   card's session name is the one line that can run long, so on compact windows it takes the larger row. */
+#tab-talk .talk-setup {
+  flex: 1;
+  min-height: 180px;
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 10px;
+}
+#tab-talk .talk-card {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: safe center;
+  column-gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid #334155;
+  border-radius: 16px;
+  background: rgba(30, 41, 59, 0.56);
+  box-shadow: 0 22px 60px rgba(2, 6, 23, 0.18);
+  overflow-y: auto;
+}
+#tab-talk .talk-card-num {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: rgba(37, 99, 235, 0.24);
+  color: #bfdbfe;
+  font-weight: 800;
+  font-size: 14px;
+}
+#tab-talk .talk-card-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+#tab-talk .talk-card-title {
+  margin: 0 0 5px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+#tab-talk .talk-card-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.42;
+  color: #cbd5e1;
+}
+#tab-talk .talk-card-status {
+  justify-self: end;
+  padding: 4px 9px;
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  border-radius: 999px;
+  color: #34d399;
+  font-size: 12px;
+  font-weight: 720;
+  white-space: nowrap;
+}
+#tab-talk .talk-card-status-warn {
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fbbf24;
+}
+#tab-talk .talk-card-status-bad {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+#tab-talk .talk-check {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  min-height: 30px;
+  font-size: 14px;
+  line-height: 1.35;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+#tab-talk .talk-check input {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  margin: 2px 0 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+/* A session's name can run long; the header shows the whole name and the card scrolls inside its row. */
+#tab-talk .talk-chief-name {
+  margin: 2px 0 4px;
+  font-size: 24px;
+  font-weight: 730;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+  color: #f1f5f9;
+  overflow-wrap: anywhere;
+}
+#tab-talk .talk-chief-name.talk-chief-none { color: #94a3b8; font-weight: 500; }
+
+/* ---------- live (driving) view ---------- */
+
+#tab-talk .talk-live {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(16px, 2.5vh, 28px);
+  padding: clamp(20px, 3vw, 46px);
+  overflow-y: auto;
+}
+#tab-talk .talk-state-zone {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 132px;
+}
+/* With nothing pending and an empty log the state line takes the room instead of leaving a dead band. */
+#tab-talk .talk-live:has(> .talk-content:has(> #talk-pending[hidden]):not(:has(> .talk-log li))) > .talk-state-zone {
+  flex: 1;
+}
+#tab-talk .talk-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: clamp(48px, 5.1vw, 118px);
+  font-weight: 780;
+  letter-spacing: -0.045em;
+  line-height: 1;
+  color: #f8fafc;
+  overflow-wrap: anywhere;
+}
+#tab-talk .talk-state[data-key="waiting"],
+#tab-talk .talk-state[data-key="sending"],
+#tab-talk .talk-state[data-key="sent"] { color: #93c5fd; }
+#tab-talk .talk-state[data-key="refused"] { color: #fbbf24; }
+#tab-talk .talk-state[data-key="offline"],
+#tab-talk .talk-state[data-key="paused"] { color: #cbd5e1; }
+
+/* The orb is the mock's decorative voice mark beside the state line; it dims while the microphone is off. */
+#tab-talk .talk-orb {
+  flex: 0 0 auto;
+  position: relative;
+  width: clamp(112px, 10vw, 168px);
+  height: clamp(112px, 10vw, 168px);
+  border-radius: 50%;
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.3) 0 18%, rgba(59, 130, 246, 0.1) 19% 42%, rgba(30, 41, 59, 0.4) 43% 100%);
+  box-shadow: 0 0 58px rgba(37, 99, 235, 0.2), inset 0 0 34px rgba(147, 197, 253, 0.08);
+}
+#tab-talk .talk-orb::before,
+#tab-talk .talk-orb::after {
+  content: "";
+  position: absolute;
+  inset: 18%;
+  border: 1px solid rgba(147, 197, 253, 0.28);
+  border-radius: 50%;
+}
+#tab-talk .talk-orb::after {
+  inset: 34%;
+  background: rgba(147, 197, 253, 0.16);
+  border-color: rgba(147, 197, 253, 0.44);
+}
+#tab-talk .talk-orb-bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+#tab-talk .talk-orb-bars i {
+  display: block;
+  width: 5px;
+  border-radius: 99px;
+  background: #bfdbfe;
+  opacity: 0.86;
+}
+#tab-talk .talk-orb-bars i:nth-child(1) { height: 20%; }
+#tab-talk .talk-orb-bars i:nth-child(2) { height: 34%; }
+#tab-talk .talk-orb-bars i:nth-child(3) { height: 48%; }
+#tab-talk .talk-orb-bars i:nth-child(4) { height: 30%; }
+#tab-talk .talk-orb-bars i:nth-child(5) { height: 18%; }
+#tab-talk .talk-state-zone:has(> .talk-state[data-key="paused"]),
+#tab-talk .talk-state-zone:has(> .talk-state[data-key="offline"]) .talk-orb { opacity: 0.3; }
+
+/* The pending card and the log share the content row: the pending words get the larger share while a yes waits. */
+#tab-talk .talk-content {
+  flex: 1;
+  min-height: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(16px, 2vw, 28px);
+}
+#tab-talk .talk-content:has(> #talk-pending[hidden]):not(:has(> .talk-log li)) { display: none; }
+
+/* The pending card: the words a yes sends, set as the visual focus while the state waits. */
+#tab-talk .talk-pending {
+  flex: 1.4;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(22px, 3vw, 46px);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: clamp(18px, 2vw, 28px);
+  background: linear-gradient(145deg, rgba(37, 99, 235, 0.22), rgba(30, 41, 59, 0.66) 52%, rgba(15, 23, 42, 0.72));
+  box-shadow: 0 22px 60px rgba(2, 6, 23, 0.2);
+  overflow-y: auto;
+}
+#tab-talk .talk-pending-copy {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+}
+#tab-talk .talk-who {
+  font-size: clamp(11px, 0.8vw, 13px);
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+#tab-talk .talk-pending-text {
+  margin: 0;
+  font-size: clamp(25px, 2.2vw, 64px);
+  font-weight: 720;
+  letter-spacing: -0.025em;
+  line-height: 1.13;
+  color: #f8fafc;
+  overflow-wrap: anywhere;
+}
+#tab-talk .talk-pending-rule {
+  flex: 0 0 auto;
+  margin: clamp(16px, 2.2vh, 24px) 0 0;
+  padding-top: clamp(13px, 1.8vh, 20px);
+  border-top: 1px solid rgba(147, 197, 253, 0.22);
+  color: #bfdbfe;
+  font-size: clamp(14px, 0.85vw, 20px);
+  line-height: 1.35;
+}
+
+/* The talk log is the secondary context: what was said and sent, newest at the bottom, scrolling inside its share.
+   An empty log takes no space; with lines it reads as a panel like the pending card. */
+#tab-talk .talk-log {
+  flex: 0.92;
+  min-height: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  font-size: clamp(14px, 0.85vw, 24px);
+  line-height: 1.34;
+  color: #cbd5e1;
+}
+#tab-talk .talk-log:not(:has(> li)) { display: none; }
+#tab-talk .talk-log:has(> li) {
+  padding: clamp(18px, 2.2vw, 34px);
+  border: 1px solid #334155;
+  border-radius: clamp(18px, 2vw, 28px);
+  background: rgba(30, 41, 59, 0.56);
+  box-shadow: 0 22px 60px rgba(2, 6, 23, 0.18);
+}
+/* Each entry row grows to share the log's height when the entries fit, as the mock's space-evenly does: the blank
+   space belongs to the rows and each row centers its content. Rows never shrink below their content, so when the
+   entries overflow they keep their natural height and the list scrolls from its first entry. */
+#tab-talk .talk-log li {
+  flex: 1 0 auto;
+  min-width: 0;
+  min-height: min-content;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-left: 14px;
+  border-left: 2px solid rgba(148, 163, 184, 0.28);
+}
+#tab-talk .talk-log .who {
+  display: block;
+  margin-bottom: 3px;
+  font-size: clamp(10px, 0.72vw, 12px);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+/* ---------- actions ---------- */
+
+#tab-talk .talk-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: clamp(88px, 12vh, 118px);
+  margin-inline: clamp(20px, 3vw, 46px);
+  padding: 10px 0 14px;
+  border-top: 1px solid rgba(51, 65, 85, 0.68);
+}
+#tab-talk .talk-notice {
+  width: min(560px, 100%);
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #475569;
+  background: rgba(30, 41, 59, 0.85);
+  font-size: clamp(14px, 1.4vw, 16px);
+  line-height: 1.4;
+  color: #e2e8f0;
+}
+#tab-talk .talk-toggle {
+  width: min(520px, 100%);
+  min-height: clamp(64px, 8.2vh, 82px);
+  border: 0;
+  border-radius: 20px;
+  background: #2563eb;
+  color: #fff;
+  font-size: clamp(23px, 1.8vw, 31px);
+  font-weight: 760;
+  letter-spacing: -0.015em;
+  cursor: pointer;
+  box-shadow: 0 14px 36px rgba(37, 99, 235, 0.25);
+}
+#tab-talk .talk-toggle:hover:not(:disabled) { background: #3b82f6; }
+#tab-talk .talk-toggle:disabled { opacity: 0.5; cursor: default; box-shadow: none; }
+#tab-talk .talk-retry {
+  min-height: 44px;
+  padding: 10px 22px;
+  border: 1px solid #475569;
+  border-radius: 14px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: clamp(15px, 1.5vw, 18px);
+  font-weight: 600;
+  cursor: pointer;
+}
+#tab-talk .talk-retry:hover { background: #334155; }
+
+/* ---------- wide windows: three setup cards in a row, pending and log share the row ---------- */
+
+@media (min-width: 1100px) {
+  #tab-talk .talk-setup {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: clamp(16px, 2vw, 26px);
+  }
+  /* Between 1100 and 2199px each card stacks its number, centered body and bottom status. */
+  #tab-talk .talk-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    padding: clamp(20px, 2.6vw, 38px);
+  }
+  #tab-talk .talk-card-num {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    font-size: 15px;
+    margin-bottom: clamp(8px, 1.5vh, 14px);
+  }
+  #tab-talk .talk-card-body { flex: 1; min-height: 0; justify-content: center; }
+  #tab-talk .talk-card-status { align-self: flex-end; margin-top: clamp(14px, 2vh, 24px); }
+  #tab-talk .talk-card-title { font-size: clamp(22px, 1.8vw, 36px); margin-bottom: 10px; }
+  #tab-talk .talk-card-text { font-size: clamp(14px, 1vw, 17px); }
+  #tab-talk .talk-check { font-size: clamp(16px, 1.2vw, 22px); }
+  #tab-talk .talk-chief-name {
+    font-size: clamp(25px, 2vw, 42px);
+    margin: 2px 0 12px;
+  }
+  #tab-talk .talk-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(330px, 0.88fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: clamp(16px, 2vw, 28px);
+  }
+  #tab-talk .talk-pending { grid-column: 1; grid-row: 1; }
+  #tab-talk .talk-log { grid-column: 2; grid-row: 1; }
+  /* With no proposal waiting the log takes the whole row; with an empty log the pending card does. */
+  #tab-talk .talk-content:has(> #talk-pending[hidden]) .talk-log { grid-column: 1 / -1; }
+  #tab-talk .talk-content:not(:has(> .talk-log li)) .talk-pending { grid-column: 1 / -1; }
+}
+
+/* Past 2200px each setup card reads as one horizontal row: number, body, status. */
+@media (min-width: 2200px) {
+  #tab-talk .talk-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: clamp(16px, 1.2vw, 32px);
+  }
+  #tab-talk .talk-card-num { margin-bottom: 0; }
+  #tab-talk .talk-card-body { justify-content: center; }
+  #tab-talk .talk-card-status { align-self: center; margin-top: 0; }
+}
+
+/* ---------- compact windows: one column, large but controlled targets ---------- */
+
+@media (max-width: 1100px) {
+  #tab-talk .talk-start { padding: 18px; gap: 14px; }
+  #tab-talk .talk-live { padding: 18px; gap: 14px; }
+  #tab-talk .talk-hero { align-items: center; }
+  #tab-talk .talk-title { font-size: clamp(38px, 6vw, 56px); }
+  #tab-talk .talk-parked { margin-top: 10px; padding: 10px 12px; font-size: 14px; }
+  #tab-talk .talk-mark { width: 78px; height: 78px; border-radius: 22px; }
+  #tab-talk .talk-state-zone { min-height: 108px; }
+  /* A long session name keeps two lines on a compact start card; the header shows the whole name. */
+  #tab-talk .talk-chief-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  /* The state word leads the line ("Reading a reply from ..."), so a long session name is cut after two lines here. */
+  #tab-talk .talk-state {
+    font-size: clamp(38px, 6vw, 56px);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  #tab-talk .talk-orb { width: 86px; height: 86px; }
+  /* The utterance is never cut: the card keeps its content's height and the log below it takes the shortfall. */
+  #tab-talk .talk-pending { padding: 20px; border-radius: 18px; min-height: min-content; }
+  #tab-talk .talk-pending-text { font-size: clamp(22px, 3.4vw, 26px); }
+  #tab-talk .talk-pending-rule { font-size: 14px; }
+  #tab-talk .talk-log { font-size: 14px; line-height: 1.28; gap: 8px; }
+  #tab-talk .talk-log li { padding-left: 10px; }
+  #tab-talk .talk-log:has(> li) { padding: 14px 16px; border-radius: 18px; }
+  #tab-talk .talk-log .who { font-size: 10px; margin-bottom: 1px; }
+  #tab-talk .talk-actions { min-height: 88px; margin-inline: 18px; }
+  #tab-talk .talk-toggle { min-height: 66px; border-radius: 18px; font-size: 24px; }
+}
+
+@media (max-width: 768px) {
+  #tab-talk .talk-start { padding: 14px; gap: 12px; }
+  #tab-talk .talk-live { padding: 14px; gap: 12px; }
+  #tab-talk .talk-hero { align-items: flex-start; }
+  #tab-talk .talk-title { font-size: clamp(35px, 10vw, 43px); }
+  #tab-talk .talk-parked { font-size: 13px; line-height: 1.32; }
+  #tab-talk .talk-mark { display: none; }
+  #tab-talk .talk-setup { gap: 9px; }
+  #tab-talk .talk-card { padding: 12px 14px; }
+  #tab-talk .talk-card-title { font-size: 18px; }
+  #tab-talk .talk-card-text, #tab-talk .talk-check { font-size: 13px; }
+  #tab-talk .talk-check input { width: 22px; height: 22px; }
+  #tab-talk .talk-card-status { font-size: 11px; padding: 4px 7px; }
+  #tab-talk .talk-chief-name { font-size: 22px; }
+  #tab-talk .talk-state-zone { min-height: 104px; }
+  #tab-talk .talk-state { font-size: clamp(34px, 10.4vw, 43px); }
+  #tab-talk .talk-orb { display: none; }
+  #tab-talk .talk-pending { padding: 18px; }
+  #tab-talk .talk-pending-text { font-size: clamp(21px, 6.1vw, 26px); }
+  #tab-talk .talk-pending-rule { font-size: 13px; }
+  #tab-talk .talk-log { font-size: 13px; }
+  #tab-talk .talk-log:has(> li) { padding: 12px 14px; }
+  #tab-talk .talk-actions { min-height: 86px; margin-inline: 14px; }
+  #tab-talk .talk-toggle { min-height: 64px; border-radius: 18px; font-size: 23px; }
+}
+
+@media (max-width: 430px) {
+  #tab-talk .talk-start { padding: 13px 12px; gap: 10px; }
+}

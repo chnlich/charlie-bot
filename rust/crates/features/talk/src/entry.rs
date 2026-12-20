@@ -1,13 +1,13 @@
-//! The registration entry of the talk page: its router. The home card that opens it belongs to the voice feature,
-//! which owns the `voice.talk` block it is gated on.
+//! The registration entry of the talk feature: its web tree. The Talk tab of the session page lives in
+//! `web/features/talk`; `install_package` lists that tree's page parts and static files after this call. The live
+//! session the tab opens is `POST /api/voice/talk` in the voice package, which also owns the `voice.talk` gate the
+//! tab's entries read.
 
 use charliebot_services::{HookError, RuntimeHooks};
 
-use crate::api;
-
-/// `register`: the page's router and the gated home card that opens it.
-pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.router(api::routes, api::matches)
+/// `register`: the package mounts no routes; the page package listing carries its web tree.
+pub fn register(_registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  Ok(())
 }
 
 #[cfg(test)]
@@ -15,13 +15,13 @@ mod tests {
   use super::*;
 
   #[test]
-  fn register_mounts_the_page_route_and_no_home_card() {
+  fn register_lists_the_page_package_and_no_home_card() {
     let mut registry = RuntimeHooks::new();
 
     registry.install_package("features.talk", register).expect("register talk");
 
     assert!(registry.home_cards().is_empty());
     assert!(registry.gated_home_cards().is_empty());
-    assert!(api::matches("/talk"));
+    assert_eq!(registry.page_packages(), ["features.talk"]);
   }
 }

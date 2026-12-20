@@ -229,6 +229,18 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/css/triggers-tray.css': 'pending triggers: the stylesheet of the triggers tray',
   '/static/features/explain/explain.js': 'explain: asks the server for each explanation',
   '/static/features/artifacts/plan-panel.js': 'plans panel: fetches the plans from the server; the copy holds none',
+  '/static/features/talk/talk-text.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-approval.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-message.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-replies.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-api.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-send.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-live.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-audio.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-sessions.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-controller.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-page.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk.css': 'talk tab: the stylesheet of the voice panel',
 });
 
 // The versioned URLs the page requests for the kept files (utils.js pageAssetUrl), so the worker's stored keys are the

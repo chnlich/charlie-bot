@@ -1,9 +1,10 @@
 // ---------------------------------------------------------------------------
 // The chat page's sidebar Talk link, in a headless Chrome, against a running CharlieBot server on a synthetic home.
-// The link sits left of the Workspace-Threads-Later-Archive tab row. A tap on it is a link: it leaves the selected
-// filter and the session list as they were, and it opens the talk page with ?from=sidebar, which starts by itself
-// when the microphone is allowed and the parked test is confirmed. The talk page's voice endpoint, socket and
-// microphone are the fakes of fake-voice.js, so no model call is made.
+// The link sits left of the Workspace-Threads-Later-Archive tab row. A tap on it opens the session page's Talk tab
+// in place — the link's href stays a real URL so a middle-click lands on the same entry — and with the parked test
+// confirmed and the microphone allowed it starts by itself. The talk surface's voice endpoint, socket and
+// microphone are the fakes of fake-voice.js, which leave the page's own socket and fetches alone, so no model call
+// is made.
 //
 // Usage: TALK_ACCESS_KEY=<the server home's access key> [TALK_CHECK_SIZE=WxH] [TALK_CHECK_TOUCH=0|1] \
 //   [CHARLIEBOT_TEST_CHROME_BIN=<chrome>] node dev/talk-page/sidebar-link-check.mjs <server-base-url> <out-dir>
@@ -87,16 +88,32 @@ const SELECTED_PILL = `(() => {
 const TAB_ROW_READY = `document.getElementById('sidebar-talk')
   && document.querySelectorAll('#sidebar-filter-pills button').length >= 3`;
 
-// The talk page's seed: a chief picker with two sessions, as browser-check.mjs sets it. The fakes install on /talk
-// only, so the chat page keeps its own WebSocket.
-function talkSeed() {
+// The talk tab's entry URL: the shell's empty session lets the stored-chief rule pick the session, `talk=1` opens
+// the tab and `from=sidebar` marks the tap source that may start the talk by itself.
+const TALK_ENTRY_HREF = '/?session=&talk=1&from=sidebar';
+
+// The session the chat page opens at `/`: the server embeds it as the page's SESSION_ID, and the talk's stored-chief
+// rule accepts a start only for a session the fake tree lists as open, so the seed must carry it.
+async function bootSessionId() {
+  const response = await fetch(`${base}/`, {headers: {cookie: `charliebot_access_key=${ACCESS_KEY}`}});
+  if (!response.ok) throw new Error(`the chat page answered ${response.status}`);
+  const match = (await response.text()).match(/let SESSION_ID = "([^"]+)"/);
+  if (!match) throw new Error('the chat page embeds no open session');
+  return match[1];
+}
+
+// The talk surface's seed: the sessions its reads see, as browser-check.mjs sets them, plus the session the shell
+// opens. The fakes install on every http page; the voice socket's fake.invalid URL is the only socket they take, so
+// the chat page's own socket and fetches run for real.
+function talkSeed(bootSession) {
   const sessions = [
     {id: 'chief-1', name: 'Chief', unread: false,
       messages: [{event_index: 1, role: 'user', content: 'Morning.', timestamp: OLD}]},
     {id: 'bench-1', name: 'Benchmark', unread: false,
       messages: [{event_index: 1, role: 'web_reply', content: 'Earlier run finished.', timestamp: OLD}]},
+    {id: bootSession, name: 'Open session', unread: false, messages: []},
   ];
-  return `if (location.pathname === '/talk') {
+  return `if (location.href.startsWith('http')) {
     ${FAKE}
     window.__fake.sessions = ${JSON.stringify(sessions)}; window.__fake.tokenFails = 0;
   }`;
@@ -114,7 +131,8 @@ try {
   await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
   await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: talkSeed()});
+  const bootSession = await bootSessionId();
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: talkSeed(bootSession)});
   // The page's fetch wrapper reads the key from localStorage (config.js); the cookie serves navigations only.
   await page.send('Page.navigate', {url: `${base}/`});
   await sleep(500);
@@ -176,8 +194,8 @@ try {
   check('the Talk link is the first item of the tab row, outside the filter pills',
     layout.talkIsLink && layout.talkBeforePills && !layout.talkInsidePills && layout.talkFirstPill,
     `labels ${layout.pillLabels.join(', ')}`);
-  check('the Talk link points at the talk page with the sidebar tap source', layout.talkHref === '/talk?from=sidebar',
-    layout.talkHref);
+  check('the Talk link points at the session page\'s talk entry, middle-clickable',
+    layout.talkHref === TALK_ENTRY_HREF, layout.talkHref);
   check('the Talk link has the accessible name Talk', layout.talkLabel === 'Talk', layout.talkLabel);
   check('the tab row stays on one line: pills and Talk share a line', layout.pillsOneLine && layout.talkOneLine,
     `talk ${layout.talkTop}-${layout.talkBottom}`);
@@ -188,10 +206,23 @@ try {
     `${layout.talkLeft}-${layout.talkRight} of ${layout.sidebarWidth}`);
   await shot(page, DRAWER ? 'drawer' : 'sidebar');
 
-  // A tap on the link is not a filter: the selected pill and the list stay as they were. The check holds the
-  // navigation, so the chat page stays for the reading that follows.
+  // A tap on the link is not a filter: the selected pill and the list stay as they were, and the page's own entry
+  // opens the Talk tab in place — the chat column hides and the address gains the talk mode flag.
+  // The pill's selected class lands before its listing fetch does, so the list can still show the Workspace paint
+  // when the check reads it. Count the listing fetches so the measurement sees the Threads paint instead.
+  await page.evaluate(`(() => {
+    window.__listFetches = 0;
+    const realFetch = window.fetch;
+    window.fetch = (...args) => realFetch(...args).then((res) => {
+      if (String(args[0]?.url ?? args[0]).includes('/api/sessions/chat-threads')) window.__listFetches += 1;
+      return res;
+    });
+    return true;
+  })()`);
   await clickSelector(page, '#filter-threads');
   await waitFor(page, `${SELECTED_PILL} === 'filter-threads'`, 'the Threads pill to select');
+  await waitFor(page, `window.__listFetches > 0`, 'the Threads listing fetch', 30000);
+  await sleep(300);
   const before = await page.evaluate(`({search: location.search, selected: ${SELECTED_PILL},
     listRows: document.getElementById('session-list').children.length})`);
   await page.evaluate(`(() => {
@@ -209,13 +240,18 @@ try {
   check('a tap on Talk leaves the selected filter as it was',
     after.selected === before.selected && after.selected === 'filter-threads',
     `${before.selected} -> ${after.selected}`);
-  check('a tap on Talk changes no list or URL state',
-    after.search === before.search && after.listRows === before.listRows,
-    `search ${JSON.stringify(after.search)}, rows ${before.listRows} -> ${after.listRows}`);
+  check('a tap on Talk changes no list state',
+    after.listRows === before.listRows, `rows ${before.listRows} -> ${after.listRows}`);
+  await waitFor(page, `document.getElementById('tab-talk')
+    && !document.getElementById('tab-talk').classList.contains('hidden')`,
+    'the Talk tab to open in place', 30000);
+  check('the tap opens the Talk tab on the same page and marks the talk mode in the address', await page.evaluate(
+    `document.getElementById('tab-chat').classList.contains('hidden')
+      && new URLSearchParams(location.search).get('talk') === '1'`));
 
-  // The real tap: the browser follows the link to the talk page, which starts by itself when the microphone is
-  // allowed and the parked test is confirmed.
-  // A user who has started the talk before has its chief and the parked test stored; the tap then starts by itself.
+  // The real tap: the page's own entry opens the Talk tab, which starts by itself when the microphone is allowed
+  // and the parked test is confirmed — no navigation, no second page.
+  // A user who has started the talk before has its parked test stored; the tap then starts by itself.
   await page.evaluate(`localStorage.setItem('charliebot-talk-parked-confirmed', '1');
     localStorage.setItem('charliebot-talk-chief', 'chief-1'); true`);
   await page.send('Page.navigate', {url: `${base}/`});
@@ -226,14 +262,12 @@ try {
     await sleep(300);
   }
   await clickSelector(page, '#sidebar-talk');
-  await waitFor(page, `location.pathname === '/talk' && location.search === '?from=sidebar'`,
-    'the talk page after the tap');
   await waitFor(page, `window.__fake && window.__fake.socket !== null
     && window.__fake.sent.some((f) => f.event_type === 'interaction.connect')`,
-    'the talk page to open its live socket');
+    'the talk tab to open its live socket', 60000);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
-  await waitFor(page, `document.getElementById('talk-state').dataset.key === 'listening'`, 'the listening state');
-  check('the talk page is ready to listen after the tap, with no model call', await page.evaluate(
+  await waitFor(page, `document.getElementById('talk-state').dataset.key === 'listening'`, 'the listening state', 30000);
+  check('the talk tab is ready to listen after the tap, with no model call', await page.evaluate(
     `document.getElementById('talk-state').dataset.key === 'listening' && window.__fake.tokens === 1`));
   await sleep(300);
   await shot(page, 'talk-ready');

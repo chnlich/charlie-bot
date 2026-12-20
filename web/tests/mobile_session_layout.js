@@ -5,6 +5,7 @@ const path = require('node:path');
 const {test} = require('node:test');
 
 const {openPage, renderJinja, section, until} = require('./session_page_fixture');
+const {readPackageStatic} = require('./lib/static_sources');
 
 const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
@@ -32,6 +33,7 @@ const DETAIL_WINDOWS = MESSAGE_WINDOWS;
 const SCREENSHOT_DIR = process.env.CHARLIEBOT_MOBILE_LAYOUT_SHOTS || null;
 const STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
 const USAGE_STYLES = fs.readFileSync(path.join(WEB_DIR, 'features', 'usage', 'static', 'usage.css'), 'utf8');
+const TALK_STYLES = fs.readFileSync(path.join(WEB_DIR, 'features', 'talk', 'static', 'talk.css'), 'utf8');
 const TRIGGER_STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'triggers-tray.css'), 'utf8');
 const BADGE_STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'concurrency-badge.css'), 'utf8');
 const TRIGGER_MODULE = fs.readFileSync(path.join(WEB_DIR, 'static', 'js', 'chat', 'triggers-tray.js'), 'utf8');
@@ -127,9 +129,14 @@ function sessionControlsScript() {
     };
     window.switchTab = (tab) => {
       const planSelected = tab === 'chat-plans';
-      document.getElementById('tab-chat').classList.toggle('hidden', planSelected);
+      const talkSelected = tab === 'talk';
+      const chatHidden = planSelected || talkSelected;
+      document.getElementById('tab-chat').classList.toggle('hidden', chatHidden);
       document.getElementById('tab-chat-plans').classList.toggle('hidden', !planSelected);
-      for (const [id, selected] of [['btn-chat-plans', planSelected], ['btn-terminal', false], ['btn-chat', !planSelected]]) {
+      const talkPanel = document.getElementById('tab-talk');
+      if (talkPanel) talkPanel.classList.toggle('hidden', !talkSelected);
+      for (const [id, selected] of [['btn-chat-plans', planSelected], ['btn-terminal', false],
+        ['btn-talk', talkSelected], ['btn-chat', !chatHidden]]) {
         const button = document.getElementById(id);
         button.classList.toggle('bg-blue-600/20', selected);
         button.classList.toggle('text-blue-300', selected);
@@ -165,7 +172,8 @@ function pageHtml() {
   const addedTabs = '<button onclick="switchTab(\'chat-plans\')" id="btn-chat-plans"'
       + ' class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400">Plans</button>'
       + '<button onclick="switchTab(\'terminal\')" id="btn-terminal"'
-      + ' class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400">Terminal</button>';
+      + ' class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400">Terminal</button>'
+      + renderPagePart(readPackageStatic('features', 'talk', 'page_tab_buttons.html'));
   header = header.replace(chatButton, addedTabs + chatButton);
   header = renderPagePart(header);
 
@@ -190,7 +198,11 @@ function pageHtml() {
         <ul class="space-y-2 text-sm text-slate-300"><li>• Compact header row on foldable screens</li><li>• Details drawer for model, Compact, usage and events</li><li>• One-line pending trigger summary</li></ul>
       </article>
     </div>`;
-  column = column.replace('<!-- end tab content wrapper -->', plans + '\n      <!-- end tab content wrapper -->');
+  // The page renders its tab_panels parts inside the row wrapper, as siblings of #tab-chat; the fixture places its
+  // panels the same way, before the wrapper's own closing tag.
+  column = column.replace('</div><!-- end tab content wrapper -->', plans
+      + renderPagePart(readPackageStatic('features', 'talk', 'page_tab_panels.html'))
+      + '\n      </div><!-- end tab content wrapper -->');
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -199,6 +211,7 @@ function pageHtml() {
     <link rel="stylesheet" href="/static/css/tailwind.css">
     <link rel="stylesheet" href="/static/css/triggers-tray.css">
     <style>${USAGE_STYLES}</style>
+    <style>${TALK_STYLES}</style>
     </head><body class="chat-page dark bg-slate-900 text-slate-100 overflow-hidden" style="height:100dvh;margin:0">
       <div class="flex" style="height:100dvh">
         <aside id="sidebar" class="flex-shrink-0 bg-slate-850 border-r border-slate-700 flex flex-col" style="width:320px">
@@ -569,6 +582,381 @@ test('the compact trigger expands to its full list and the Plans tab keeps the c
       assert.equal(plans.concurrencyVisible, true, 'Plans hides the concurrency badge');
       assert.equal(plans.menuVisible, true, 'the phone menu is hidden');
       await capture(page, 'plans', size);
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+    }
+  }));
+
+// The Talk tab's two states with real-length content: the start screen's setup rows and the driving view's state
+// line, pending words and log. The texts mirror TALK_SCREEN's longest forms so the measurement covers what the page
+// shows in use.
+const TALK_START_TEXT = `(() => {
+  document.getElementById('talk-title').textContent = 'Talk to the chief';
+  document.getElementById('talk-parked-note').textContent = 'Use it only while parked until you have done the parked test.';
+  document.getElementById('talk-mic-title').textContent = 'Microphone access';
+  document.getElementById('talk-mic-text').textContent = 'The browser asks for microphone access in this page when the talk starts.';
+  document.getElementById('talk-mic-status').textContent = 'Allowed';
+  document.getElementById('talk-parked-title').textContent = 'Parked test';
+  document.getElementById('talk-parked-label').textContent = 'I tested this page while parked and it works.';
+  document.getElementById('talk-parked-status').textContent = 'Required';
+  document.getElementById('talk-parked-status').classList.add('talk-card-status-warn');
+  document.getElementById('talk-chief-label').textContent = 'Chief session';
+  document.getElementById('talk-chief-name').textContent = ${JSON.stringify(SESSION_TITLE)};
+  document.getElementById('talk-chief-text').textContent = 'Inherited from the session you are already in.';
+  document.getElementById('talk-chief-status').textContent = 'Current session';
+  document.getElementById('talk-toggle').textContent = 'Start talking';
+  document.getElementById('talk-retry').textContent = 'Try again';
+  document.getElementById('talk-pending-who').textContent = 'You';
+  document.getElementById('talk-pending-rule').textContent = 'Say yes to send. Anything else keeps it unsent.';
+})()`;
+
+// A session's name is the header's full name, which can run to many lines. The start screen keeps the parked test on
+// screen whatever the name's length; this text is that long case.
+const LONG_SESSION_TITLE = `${SESSION_TITLE} `.repeat(20);
+const LONG_CHIEF_TEXT = `(() => {
+  document.getElementById('talk-chief-name').textContent = ${JSON.stringify(LONG_SESSION_TITLE)};
+})()`;
+
+const talkLiveText = (entries, stateText) => `(() => {
+  document.getElementById('talk-start').hidden = true;
+  document.getElementById('talk-main').hidden = false;
+  const state = document.getElementById('talk-state');
+  state.dataset.key = 'waiting';
+  state.textContent = ${JSON.stringify(stateText)};
+  const pending = document.getElementById('talk-pending');
+  pending.hidden = false;
+  document.getElementById('talk-pending-who').textContent = 'You';
+  document.getElementById('talk-pending-text').textContent = 'Move the review of the tokenizer fix to Friday morning and tell the author the new slot once the calendar confirms it.';
+  document.getElementById('talk-pending-rule').textContent = 'Say yes to send. Anything else keeps it unsent.';
+  const log = document.getElementById('talk-log');
+  log.replaceChildren();
+  for (const [who, line] of ${JSON.stringify(entries)}) {
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    label.className = 'who';
+    label.textContent = who;
+    const body = document.createElement('span');
+    body.textContent = line;
+    item.append(label, body);
+    log.append(item);
+  }
+  document.getElementById('talk-toggle').textContent = 'End talk';
+  document.getElementById('talk-retry').hidden = false;
+})()`;
+
+const TALK_LIVE_TEXT = talkLiveText([
+  ['You', 'What is the status of the tokenizer fix review?'],
+  ['Reply from Chief session', 'The review moved to Friday morning; the author has the new slot and the blocking issues list is updated.'],
+  ['Sent to the chief', 'Remind me to check the staging deploy health before the standup.'],
+  ['Reply from Chief session', 'The staging deploy passed its health checks on all three nodes at noon; the report draft still needs the cost table.'],
+], 'Reading a reply from ' + SESSION_TITLE);
+
+// Two short real entries under the waiting state's own short line, the case the log panel must spread through its
+// height instead of centering as a strip.
+const TALK_LIVE_TWO_TEXT = talkLiveText([
+  ['You', 'What is the status of the tokenizer fix review?'],
+  ['Reply from Chief session', 'The review moved to Friday morning.'],
+], 'Waiting for your yes');
+
+// Enough entries to overflow the log panel; the list must scroll from its first entry without clipping it.
+const TALK_LIVE_OVERFLOW_TEXT = talkLiveText([
+  ['You', 'What is the status of the tokenizer fix review?'],
+  ['Reply from Chief session', 'The review moved to Friday morning; the author has the new slot and the blocking issues list is updated.'],
+  ...Array.from({length: 14}, (_, index) => [
+    index % 2 ? 'Reply from Chief session' : 'You',
+    `Follow-up number ${index + 1} about the deploy and the review schedule for next week.`,
+  ]),
+], 'Waiting for your yes');
+
+const TALK_LAYOUT_STATE = `(() => {
+  const rect = (element) => {
+    const box = element.getBoundingClientRect();
+    return {width: box.width, height: box.height, left: box.left, right: box.right, top: box.top, bottom: box.bottom};
+  };
+  const panel = document.getElementById('tab-talk');
+  const chat = document.getElementById('tab-chat');
+  const header = document.querySelector('main > header[data-session-header]');
+  const toggle = document.getElementById('talk-toggle');
+  const retry = document.getElementById('talk-retry');
+  const check = document.querySelector('#tab-talk .talk-check');
+  const pending = document.getElementById('talk-pending');
+  const state = document.getElementById('talk-state');
+  const log = document.getElementById('talk-log');
+  const visible = (element) => element.getClientRects().length > 0;
+  const cardEls = [...document.querySelectorAll('#tab-talk .talk-card')];
+  return {
+    width: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    scrollWidth: document.documentElement.scrollWidth,
+    panelScrollWidth: panel.scrollWidth,
+    panelClientWidth: panel.clientWidth,
+    panelBox: rect(panel),
+    talkVisible: !panel.classList.contains('hidden') && visible(panel),
+    chatHidden: chat.classList.contains('hidden'),
+    headerHeight: header.getBoundingClientRect().height,
+    toggle: rect(toggle),
+    toggleDisabled: toggle.disabled,
+    retry: {...rect(retry), visible: visible(retry)},
+    check: rect(check),
+    checkInput: rect(document.getElementById('talk-parked')),
+    startBox: rect(document.getElementById('talk-start')),
+    heroBox: rect(document.querySelector('#tab-talk .talk-hero')),
+    setupBox: rect(document.querySelector('#tab-talk .talk-setup')),
+    cards: cardEls.map((card) => rect(card)),
+    // Content taller than its box scrolls inside the box; a card or the pending card must fit its own box.
+    cardOverflow: cardEls.map((card) => card.scrollHeight - card.clientHeight),
+    stateZone: rect(document.querySelector('#tab-talk .talk-state-zone')),
+    liveBox: rect(document.getElementById('talk-main')),
+    contentBox: rect(document.querySelector('#tab-talk .talk-content')),
+    actionsBox: rect(document.querySelector('#tab-talk .talk-actions')),
+    pendingVisible: visible(pending),
+    pendingBox: rect(pending),
+    pendingOverflow: pending.scrollHeight - pending.clientHeight,
+    logBox: rect(log),
+    logItems: [...log.querySelectorAll(':scope > li')].map((item) => rect(item)),
+    logItemContent: [...log.querySelectorAll(':scope > li')].map((item) => {
+      const who = item.querySelector('.who').getBoundingClientRect();
+      const body = item.children[1].getBoundingClientRect();
+      return {top: Math.min(who.top, body.top), bottom: Math.max(who.bottom, body.bottom)};
+    }),
+    logScrollTop: log.scrollTop,
+    logScrollHeight: log.scrollHeight,
+    logClientHeight: log.clientHeight,
+    logPadTop: parseFloat(getComputedStyle(log).paddingTop),
+    logPadBottom: parseFloat(getComputedStyle(log).paddingBottom),
+    logBorderTop: parseFloat(getComputedStyle(log).borderTopWidth),
+    stateFont: parseFloat(getComputedStyle(state).fontSize),
+    logOverflows: log.scrollHeight > log.clientHeight + 1,
+  };
+})()`;
+
+// The approved layout's contract: the start screen's three setup cards fill the space between the hero and the
+// actions with no dead band, and the driving view's pending card and log share the content area on every size.
+function assertTalkCards(state, label) {
+  assert.equal(state.cards.length, 3, `the start screen does not show three setup cards at ${label}`);
+  const {setupBox, panelBox} = state;
+  assert.ok(setupBox.height > 0, `the setup grid has no height at ${label}`);
+  const wide = state.width >= 1100;
+  for (const [index, card] of state.cards.entries()) {
+    assert.ok(card.width > 0 && card.height > 0, `setup card ${index + 1} is empty at ${label}`);
+    assert.ok(state.cardOverflow[index] <= 1,
+      `setup card ${index + 1} scrolls inside its ${card.height}px box by ${state.cardOverflow[index]}px ` +
+      `(setup grid ${setupBox.height}px) at ${label}`);
+    assert.ok(card.left >= panelBox.left - 1 && card.right <= panelBox.right + 1,
+      `setup card ${index + 1} spills outside the panel at ${label}: ${JSON.stringify(card)}`);
+    assert.ok(card.top >= setupBox.top - 1 && card.bottom <= setupBox.bottom + 1,
+      `setup card ${index + 1} leaves the setup grid at ${label}: ${JSON.stringify(card)}`);
+    if (wide) {
+      assert.ok(card.height >= setupBox.height * 0.6,
+        `setup card ${index + 1} is ${card.height}px in ${setupBox.height}px at ${label}`);
+    } else {
+      assert.ok(card.height >= 40, `setup card ${index + 1} is only ${card.height}px tall at ${label}`);
+      assert.ok(card.height >= setupBox.height * 0.2,
+        `setup card ${index + 1} lost its share of the grid at ${label}`);
+      if (index > 0) {
+        const before = state.cards[index - 1];
+        assert.ok(card.top >= before.bottom - 1, `setup card ${index + 1} overlaps the one before at ${label}`);
+        assert.ok(card.top - before.bottom <= 24, `a dead band opens between setup cards at ${label}`);
+      }
+    }
+  }
+  if (wide) {
+    const [first, , last] = state.cards;
+    assert.ok(Math.abs(first.top - last.top) <= 8, `the wide setup cards are not in one row at ${label}`);
+    assert.ok(last.right - first.left >= setupBox.width * 0.8,
+      `the wide setup cards do not fill the width at ${label}`);
+    for (const card of state.cards) {
+      assert.ok(card.width >= setupBox.width * 0.25, `a wide setup card is only ${card.width}px at ${label}`);
+    }
+  } else {
+    const lefts = state.cards.map((card) => card.left);
+    assert.ok(Math.max(...lefts) - Math.min(...lefts) <= 8,
+      `the setup cards do not share one column at ${label}`);
+  }
+  assert.ok(state.setupBox.top - state.heroBox.bottom <= 48,
+    `a dead band sits above the setup cards at ${label}`);
+  assert.ok(state.actionsBox.top - state.setupBox.bottom <= 48,
+    `a dead band sits below the setup cards at ${label}`);
+}
+
+function assertTalkContent(state, label) {
+  if (state.contentBox.height <= 0) {
+    // Nothing pending and an empty log: the state line takes the room rather than leaving a dead band.
+    assert.ok(state.stateZone.height >= state.liveBox.height * 0.5,
+      `the state zone does not take the empty content's room at ${label}`);
+    return;
+  }
+  assert.ok(state.contentBox.top - state.stateZone.bottom <= 40,
+    `a dead band sits under the state line at ${label}`);
+  assert.ok(state.actionsBox.top - state.contentBox.bottom <= 48,
+    `a dead band sits above the actions at ${label}`);
+  if (state.logItems.length) {
+    // The entries spread over the log's height, so their span covers most of the panel instead of a centered strip.
+    const span = state.logItems[state.logItems.length - 1].bottom - state.logItems[0].top;
+    assert.ok(span >= state.logBox.height * 0.5,
+      `the talk log's ${state.logItems.length} entries span ${Math.round(span)}px of ${state.logBox.height}px at ${label}`);
+  }
+  if (!state.pendingVisible) return;
+  assert.ok(state.pendingOverflow <= 1,
+    `the pending card scrolls inside its box by ${state.pendingOverflow}px at ${label}`);
+  assert.ok(state.pendingBox.height >= state.contentBox.height * 0.3,
+    `the pending card is ${state.pendingBox.height}px of ${state.contentBox.height}px at ${label}`);
+  assert.ok(state.logBox.height >= state.contentBox.height * 0.2,
+    `the talk log is ${state.logBox.height}px of ${state.contentBox.height}px at ${label} ` +
+    `(live ${state.liveBox.height}px, state ${state.stateZone.height}px, pending ${state.pendingBox.height}px, ` +
+    `actions ${state.actionsBox.height}px)`);
+  if (state.width >= 1100) {
+    assert.ok(Math.abs(state.pendingBox.top - state.logBox.top) <= 8
+      && Math.abs(state.pendingBox.bottom - state.logBox.bottom) <= 8,
+      `the pending card and the log do not share the row at ${label}`);
+    assert.ok(state.logBox.left - state.pendingBox.right <= 40,
+      `a dead band splits the pending card and the log at ${label}`);
+    assert.ok(state.pendingBox.width > state.logBox.width,
+      `the pending card is not the wider half at ${label}`);
+  } else {
+    assert.ok(state.logBox.top - state.pendingBox.bottom <= 24,
+      `a dead band splits the pending card and the log at ${label}`);
+    assert.ok(Math.abs(state.pendingBox.left - state.logBox.left) <= 8,
+      `the pending card and the log do not share one column at ${label}`);
+  }
+}
+
+function assertTalkLayout(state, chatHeaderHeight, label, {startScreen = false} = {}) {
+  assert.equal(state.talkVisible, true, `the Talk panel is hidden at ${label}`);
+  assert.equal(state.chatHidden, true, `the chat column shows beside Talk at ${label}`);
+  assert.ok(Math.abs(state.headerHeight - chatHeaderHeight) <= 1,
+    `the header changed with Talk at ${label}: ${state.headerHeight}px vs ${chatHeaderHeight}px`);
+  assert.ok(state.scrollWidth <= state.width + 0.5, `horizontal page overflow at ${label}: ${state.scrollWidth}px`);
+  assert.ok(state.panelScrollWidth <= state.panelClientWidth + 1,
+    `the Talk panel scrolls sideways at ${label}: ${state.panelScrollWidth}px in ${state.panelClientWidth}px`);
+  assert.ok(state.toggle.height >= 30, `the talk toggle is ${state.toggle.height}px at ${label}`);
+  if (startScreen) {
+    // The row is the parked checkbox's touch target; the contract is the 30px floor the other talk targets keep.
+    assert.ok(state.check.height >= 30, `the parked check row is ${state.check.height}px at ${label}`);
+    assert.ok(state.checkInput.top >= state.check.top - 1 && state.checkInput.bottom <= state.check.bottom + 1,
+      `the parked checkbox is clipped at ${label}`);
+    assertTalkCards(state, label);
+  } else {
+    assertTalkContent(state, label);
+  }
+  assert.ok(state.stateFont >= 26, `the state line is ${state.stateFont}px at ${label}`);
+}
+
+// Two short entries must occupy separate vertical regions of the log panel: their rows grow to share the panel's
+// height, so first and last rows span most of it and each entry's content sits centered inside its row. A centered
+// strip of content-sized rows fails the span check.
+function assertTalkLogSpread(state, label) {
+  assert.equal(state.logItems.length, 2, `expected two log entries at ${label}`);
+  const first = state.logItems[0];
+  const last = state.logItems[state.logItems.length - 1];
+  const span = last.bottom - first.top;
+  const contentHeight = state.logClientHeight - state.logPadTop - state.logPadBottom;
+  assert.ok(span >= contentHeight * 0.85,
+    `two log entries span ${Math.round(span)}px of the log's ${Math.round(contentHeight)}px content height at ${label}`);
+  for (const index of [0, state.logItems.length - 1]) {
+    const row = state.logItems[index];
+    const content = state.logItemContent[index];
+    const rowCenter = (row.top + row.bottom) / 2;
+    const contentCenter = (content.top + content.bottom) / 2;
+    assert.ok(Math.abs(contentCenter - rowCenter) <= (row.bottom - row.top) * 0.25,
+      `log entry ${index + 1} content is not centered in its ${Math.round(row.bottom - row.top)}px row at ${label}`);
+  }
+}
+
+function assertTalkLogOverflow(state, label) {
+  assert.ok(state.logOverflows, `the talk log does not overflow at ${label}`);
+  assert.ok(state.logScrollHeight > state.logClientHeight + 1,
+    `the talk log cannot scroll at ${label}: ${state.logScrollHeight}px in ${state.logClientHeight}px`);
+}
+
+// At scrollTop 0 the first entry's row starts at the top of the scrollable content: not clipped, not detached.
+function assertTalkLogOverflowTop(state, label) {
+  assertTalkLogOverflow(state, label);
+  const contentTop = state.logBox.top + state.logBorderTop + state.logPadTop;
+  const firstTop = state.logItems[0].top;
+  assert.ok(Math.abs(firstTop - contentTop) <= 8,
+    `the first log entry does not start at the scroll content's top at ${label}: ` +
+    `${Math.round(firstTop)} vs ${Math.round(contentTop)}`);
+}
+
+test('the Talk tab keeps the compact header, hides chat and fills its cards at every window size',
+  {timeout: 120000}, mobileFixtureTest(getChrome, async () => {
+    for (const size of WINDOW_SIZES) {
+      const page = await openFixturePage(size);
+      try {
+        const label = `${size.width}x${size.height}`;
+        const chatHeader = await page.evaluate(
+          `document.querySelector('main > header[data-session-header]').getBoundingClientRect().height`);
+        await page.evaluate(TALK_START_TEXT);
+        await page.evaluate("switchTab('talk')");
+        await paint(page);
+        const start = await page.evaluate(TALK_LAYOUT_STATE);
+        assertTalkLayout(start, chatHeader, `${label} start`, {startScreen: true});
+        assert.equal(start.pendingVisible, false, `the pending card shows before a wait at ${label}`);
+        await capture(page, 'talk-start', size);
+
+        await page.evaluate(LONG_CHIEF_TEXT);
+        await paint(page);
+        const longStart = await page.evaluate(TALK_LAYOUT_STATE);
+        // The start screen scrolls inside its own box; the parked row must stay in that box, not spill above its top.
+        assert.ok(longStart.check.top >= longStart.startBox.top && longStart.check.bottom <= longStart.startBox.bottom,
+          `the parked check row is outside the start screen with a long session name at ${label}: ` +
+          `${longStart.check.top}..${longStart.check.bottom} in ${longStart.startBox.top}..${longStart.startBox.bottom}`);
+
+        await page.evaluate(TALK_LIVE_TEXT);
+        await paint(page);
+        const live = await page.evaluate(TALK_LAYOUT_STATE);
+        assertTalkLayout(live, chatHeader, `${label} live`);
+        assert.equal(live.pendingVisible, true, `the pending card is hidden while waiting at ${label}`);
+        assert.equal(live.retry.visible, true, `the retry target is hidden at ${label}`);
+        assert.ok(live.retry.height >= 30, `the retry target is ${live.retry.height}px at ${label}`);
+        await capture(page, 'talk-live', size);
+      } finally {
+        await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+      }
+    }
+  }));
+
+// The log panel's two contracts at a phone size and one wide desktop size: two short entries spread through the
+// panel's height, and an overflowing list scrolls from its first entry without clipping it.
+test('the Talk log spreads two entries and scrolls overflow entries without clipping',
+  {timeout: 120000}, mobileFixtureTest(getChrome, async () => {
+    for (const size of [{width: 411, height: 830, touch: true}, {width: 1920, height: 955, touch: false}]) {
+      const page = await openFixturePage(size);
+      try {
+        const label = `${size.width}x${size.height}`;
+        await page.evaluate(TALK_START_TEXT);
+        await page.evaluate("switchTab('talk')");
+        await page.evaluate(TALK_LIVE_TWO_TEXT);
+        await paint(page);
+        assertTalkLogSpread(await page.evaluate(TALK_LAYOUT_STATE), `${label} two entries`);
+
+        await page.evaluate(TALK_LIVE_OVERFLOW_TEXT);
+        await paint(page);
+        assertTalkLogOverflow(await page.evaluate(TALK_LAYOUT_STATE), `${label} overflow`);
+        await page.evaluate(`document.getElementById('talk-log').scrollTop = 0`);
+        assertTalkLogOverflowTop(await page.evaluate(TALK_LAYOUT_STATE), `${label} overflow at top`);
+      } finally {
+        await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+      }
+    }
+  }));
+
+// The start screen's chief card holds a real-length ASCII session name at phone size without an inner scrollbar,
+// and the parked row keeps its 30px touch target.
+test('the Talk start screen fits a real-length session name at phone size',
+  {timeout: 120000}, mobileFixtureTest(getChrome, async () => {
+    const size = {width: 411, height: 830, touch: true};
+    const page = await openFixturePage(size);
+    try {
+      const chatHeader = await page.evaluate(
+        `document.querySelector('main > header[data-session-header]').getBoundingClientRect().height`);
+      await page.evaluate(TALK_START_TEXT);
+      await page.evaluate(`document.getElementById('talk-chief-name').textContent = 'release checklist / #366'`);
+      await page.evaluate("switchTab('talk')");
+      await paint(page);
+      assertTalkLayout(await page.evaluate(TALK_LAYOUT_STATE), chatHeader, '411x830 start ascii name',
+        {startScreen: true});
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
     }

@@ -1,0 +1,79 @@
+{%- if talk_enabled() %}
+<script>
+  // The talk tab's screen text comes from the server's language table, once, as the standalone page set it.
+  window.TALK_TABLE = {{ talk_table()|tojson }};
+
+  // A shell boot (`?session=` empty) with `talk=1` names no session: the stored chief fills the empty parameter
+  // before the page's own boot reads it, so the open that follows lands on the session the last talk used. An
+  // absent or closed stored target leaves the parameter empty and the person picks a session in the sidebar.
+  (function () {
+    const params = new URLSearchParams(location.search);
+    if (params.get('talk') === '1' && params.get('session') === '') {
+      const chief = localStorage.getItem('charliebot-talk-chief');
+      if (chief) {
+        params.set('session', chief);
+        history.replaceState(history.state, '', location.pathname + '?' + params.toString());
+      }
+    }
+  })();
+
+  // The talk surface loads on the first entry, as the terminal tab does: eleven modules and one stylesheet cost
+  // nothing to a reader who never opens it. The order is the standalone page's script order, which the modules'
+  // load-time reads depend on; talk-page.js registers the tab, so the switch that follows finds it.
+  const TALK_SCRIPTS = [
+    '/static/features/talk/talk-text.js',
+    '/static/features/talk/talk-approval.js',
+    '/static/features/talk/talk-message.js',
+    '/static/features/talk/talk-replies.js',
+    '/static/features/talk/talk-api.js',
+    '/static/features/talk/talk-send.js',
+    '/static/features/talk/talk-live.js',
+    '/static/features/talk/talk-audio.js',
+    '/static/features/talk/talk-sessions.js',
+    '/static/features/talk/talk-controller.js',
+    '/static/features/talk/talk-page.js',
+  ];
+
+  // The welcome view carries no tab panels; an entry that lands before a session renders waits for the render that
+  // carries #tab-talk.
+  function landTalkTab(source) {
+    if (document.getElementById('tab-talk')) {
+      switchTab('talk');
+      if (typeof window.talkEnter === 'function') window.talkEnter(source);
+      return;
+    }
+    const again = () => {
+      document.removeEventListener('charliebot:session-rendered', again);
+      document.removeEventListener('charliebot:session-switched', again);
+      landTalkTab(source);
+    };
+    document.addEventListener('charliebot:session-rendered', again);
+    document.addEventListener('charliebot:session-switched', again);
+  }
+
+  globalThis.openTalkTab = function (source) {
+    Promise.all([
+      loadPageStyles('talk', ['/static/features/talk/talk.css']),
+      loadPageScripts('talk', TALK_SCRIPTS),
+    ]).then(() => landTalkTab(source)).catch((error) => console.error(error));
+  };
+
+  // The sidebar's Talk link keeps a middle-clickable href to the same entry. A plain click on a session page opens the
+  // tab here instead of navigating. Modified clicks, middle clicks and the welcome view, which has no tab panel to open
+  // in place, fall through to the href, which boots the shell with talk=1.
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('#sidebar-talk');
+    if (!link || !document.getElementById('tab-talk')) return;
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openTalkTab('sidebar');
+  });
+
+  // `talk=1` in the address is the talk mode: the tab opens once the page's own boot has run, and the `from`
+  // parameter marks a tap entry, which the adapter reads for its automatic start.
+  document.addEventListener('DOMContentLoaded', () => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('talk') === '1') openTalkTab(params.get('from'));
+  });
+</script>
+{%- endif %}

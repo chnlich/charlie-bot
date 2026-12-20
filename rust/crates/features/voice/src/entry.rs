@@ -9,8 +9,9 @@ use crate::talk;
 use crate::turn::VoiceTurnContribution;
 use crate::{api, config, relay};
 
-/// The talk page's link on the home page. `from=home` tells the page it was opened by a tap.
-const TALK_HOME_CARD_URL: &str = "/talk?from=home";
+/// The talk tab's link on the home page. The empty `session` opens the shell, whose stored-chief rule lands on the
+/// session the last talk used; `talk=1` opens the tab and `from=home` marks the tap entry.
+const TALK_HOME_CARD_URL: &str = "/?session=&talk=1&from=home";
 
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
@@ -50,7 +51,7 @@ mod tests {
 
     let gated = registry.gated_home_cards();
     assert_eq!(gated.len(), 1);
-    assert_eq!(gated[0].0.url, "/talk?from=home");
+    assert_eq!(gated[0].0.url, "/?session=&talk=1&from=home");
   }
 
   #[test]
@@ -94,7 +95,7 @@ mod tests {
     let configured = render(
       "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n",
     );
-    assert!(configured.contains("href=\"/talk?from=sidebar\""), "{configured}");
+    assert!(configured.contains("href=\"/?session=&amp;talk=1&amp;from=sidebar\""), "{configured}");
     let plain = render("");
     assert!(
       !plain.contains("sidebar-talk"),

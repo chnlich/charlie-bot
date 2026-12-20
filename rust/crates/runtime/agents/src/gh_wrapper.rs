@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use charliebot_core::gh::GH_PROGRAM;
 use charliebot_services::backend::Env;
 
 /// The repository directory that holds the wrapper script.
@@ -33,7 +34,7 @@ pub fn dir_under(repo_root: &Path) -> PathBuf {
 /// The wrapper script in `dir`, the directory [`dir_under`] names. `agent_environment` records this path in
 /// [`WRAPPER_PATH_VAR`], so the spawn check and the agent environment name the same file.
 pub fn script_path(dir: &Path) -> PathBuf {
-  dir.join("gh")
+  dir.join(GH_PROGRAM)
 }
 
 /// Set or clear the App token command in an agent environment.
@@ -106,7 +107,7 @@ pub fn require_gh_wrapper(env: &mut Env) -> anyhow::Result<()> {
 
 /// The first executable `gh` on a PATH value, or `None` when no entry holds one.
 fn resolve_gh(path: &str) -> Option<PathBuf> {
-  charliebot_core::paths::executable_on_path("gh", OsStr::new(path))
+  charliebot_core::paths::executable_on_path(GH_PROGRAM, OsStr::new(path))
 }
 
 fn is_same_file(found: &Path, wrapper: &Path) -> bool {

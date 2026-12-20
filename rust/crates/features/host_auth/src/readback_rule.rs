@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use charliebot_core::config::{BrowserLoginConfig, CharlieBotConfig};
+use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::paths::HOME_ENV;
 use charliebot_core::ssh::SSH_PROGRAM;
 use serde::{Deserialize, Serialize};
@@ -296,8 +297,8 @@ fn login_form(name: &str, args: &[String]) -> Option<String> {
     "aws" if contains_run(args, &["sso", "login"]) => "aws sso login",
     "aws" if contains_run(args, &["configure", "sso"]) => "aws configure sso",
     "aws" if contains_run(args, &["login"]) => "aws login",
-    "gh" if contains_run(args, &["auth", "login"]) => "gh auth login",
-    "gh" if contains_run(args, &["auth", "refresh"]) => "gh auth refresh",
+    GH_PROGRAM if contains_run(args, &["auth", "login"]) => "gh auth login",
+    GH_PROGRAM if contains_run(args, &["auth", "refresh"]) => "gh auth refresh",
     "databricks" if contains_run(args, &["auth", "login"]) => "databricks auth login",
     "databricks" if contains_run(args, &["auth", "token"]) => "databricks auth token",
     "claude" if contains_run(args, &["auth", "login"]) => "claude auth login",

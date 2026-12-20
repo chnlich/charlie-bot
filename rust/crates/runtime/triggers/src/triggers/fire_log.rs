@@ -11,7 +11,11 @@ use crate::end_record::{self, EndSource, RemoteTargetEnd};
 /// One wake's lag, in ms: the fire moment minus the later of the recorded remote end and the trigger's
 /// registration. Every end source reports this one quantity, and `seen_gone_at` never enters it: how long the server
 /// took to learn the end, or to read it back, is part of the wake rather than of the job's end.
-pub(super) fn fire_lag_ms(fired_at: UtcDateTime, end_at: OffsetDateTime, created_at: OffsetDateTime) -> i64 {
+pub(super) fn fire_lag_ms(
+  fired_at: UtcDateTime,
+  end_at: OffsetDateTime,
+  created_at: OffsetDateTime,
+) -> i64 {
   (fired_at.into_inner() - end_at.max(created_at)).whole_milliseconds() as i64
 }
 
@@ -35,7 +39,12 @@ pub(super) fn build_fire_log(
       lag_ms: fire_lag_ms(fired_at, end_at, created_at),
       clock_offset_ms,
     });
-  FireLog { seen_gone_at, end, recovered, wait_s: (fired_at.into_inner() - created_at).as_seconds_f64() }
+  FireLog {
+    seen_gone_at,
+    end,
+    recovered,
+    wait_s: (fired_at.into_inner() - created_at).as_seconds_f64(),
+  }
 }
 
 /// The `trigger_fired` line of a remote-target trigger. The end-derived fields are absent when no end was
@@ -79,7 +88,9 @@ pub(super) fn log_remote_fired(trigger: &PendingTrigger, reason: WaitReason, log
       end_source = %end_source,
       "trigger_fired"
     ),
-    (Some(_), None) => unreachable!("an end reading carries the moment the server saw the target gone"),
+    (Some(_), None) => {
+      unreachable!("an end reading carries the moment the server saw the target gone")
+    }
   }
 }
 

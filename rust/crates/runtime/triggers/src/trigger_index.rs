@@ -88,8 +88,14 @@ impl TriggerIndex {
   }
 
   /// Whether this boot may skip reading a file: the index proved this file not pending under this identity.
-  pub(crate) fn serves(&self, session_id: &str, file_name: &str, identity: TriggerFileIdentity) -> bool {
-    let served = self.rows.get(session_id).and_then(|files| files.get(file_name)) == Some(&identity);
+  pub(crate) fn serves(
+    &self,
+    session_id: &str,
+    file_name: &str,
+    identity: TriggerFileIdentity,
+  ) -> bool {
+    let served =
+      self.rows.get(session_id).and_then(|files| files.get(file_name)) == Some(&identity);
     #[cfg(test)]
     if served {
       SERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -162,27 +168,58 @@ mod tests {
   #[test]
   fn a_written_index_serves_only_the_files_that_keep_their_identity() {
     let home = tempfile::tempdir().expect("temporary directory exists");
-    write(home.path(), &[row("session-a", "trigger-1.json", identity(12, 34))]).expect("the index writes");
+    write(home.path(), &[row("session-a", "trigger-1.json", identity(12, 34))])
+      .expect("the index writes");
     let index = TriggerIndex::read(home.path());
-    assert!(index.serves("session-a", "trigger-1.json", identity(12, 34)), "the recorded identity is served");
-    assert!(!index.serves("session-a", "trigger-1.json", identity(13, 34)), "a changed size is read");
-    assert!(!index.serves("session-a", "trigger-1.json", identity(12, 35)), "a changed mtime is read");
-    assert!(!index.serves("session-b", "trigger-1.json", identity(12, 34)), "another session's file is read");
-    assert!(!index.serves("session-a", "trigger-2.json", identity(12, 34)), "a file with no row is read");
+    assert!(
+      index.serves("session-a", "trigger-1.json", identity(12, 34)),
+      "the recorded identity is served"
+    );
+    assert!(
+      !index.serves("session-a", "trigger-1.json", identity(13, 34)),
+      "a changed size is read"
+    );
+    assert!(
+      !index.serves("session-a", "trigger-1.json", identity(12, 35)),
+      "a changed mtime is read"
+    );
+    assert!(
+      !index.serves("session-b", "trigger-1.json", identity(12, 34)),
+      "another session's file is read"
+    );
+    assert!(
+      !index.serves("session-a", "trigger-2.json", identity(12, 34)),
+      "a file with no row is read"
+    );
   }
 
   #[test]
   fn a_missing_torn_or_foreign_index_serves_nothing() {
     let home = tempfile::tempdir().expect("temporary directory exists");
-    assert!(!TriggerIndex::read(home.path()).serves("session-a", "trigger-1.json", identity(12, 34)));
+    assert!(!TriggerIndex::read(home.path()).serves(
+      "session-a",
+      "trigger-1.json",
+      identity(12, 34)
+    ));
 
     let path = boot_trigger_index_path(home.path());
-    std::fs::create_dir_all(path.parent().expect("the index path has a parent")).expect("the state directory exists");
-    std::fs::write(&path, b"{\"version\": 1}\nsession-a\ttrigger-1.json\t12\n").expect("the torn index writes");
-    assert!(!TriggerIndex::read(home.path()).serves("session-a", "trigger-1.json", identity(12, 34)));
+    std::fs::create_dir_all(path.parent().expect("the index path has a parent"))
+      .expect("the state directory exists");
+    std::fs::write(&path, b"{\"version\": 1}\nsession-a\ttrigger-1.json\t12\n")
+      .expect("the torn index writes");
+    assert!(!TriggerIndex::read(home.path()).serves(
+      "session-a",
+      "trigger-1.json",
+      identity(12, 34)
+    ));
 
-    std::fs::write(&path, b"{\"version\": 2}\nsession-a\ttrigger-1.json\t12\t34\n").expect("the foreign index writes");
-    assert!(!TriggerIndex::read(home.path()).serves("session-a", "trigger-1.json", identity(12, 34)));
+    std::fs::write(&path, b"{\"version\": 2}\nsession-a\ttrigger-1.json\t12\t34\n")
+      .expect("the foreign index writes");
+    assert!(!TriggerIndex::read(home.path()).serves(
+      "session-a",
+      "trigger-1.json",
+      identity(12, 34)
+    ));
   }
 
   #[test]

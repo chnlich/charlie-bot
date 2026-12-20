@@ -23,6 +23,8 @@ pub fn max_delay_seconds(watched: bool) -> i64 {
 /// The refusal detail of a registration that asks for a longer wait than its kind accepts, or `None` within the limit.
 pub(super) fn delay_refusal(delay_seconds: i64, watched: bool) -> Option<String> {
   let limit = max_delay_seconds(watched);
-  let kind = if watched { "a trigger with watch targets" } else { "a trigger without watch targets" };
-  (delay_seconds > limit).then(|| format!("delay_seconds {delay_seconds} exceeds the {limit} second limit of {kind}"))
+  let kind =
+    if watched { "a trigger with watch targets" } else { "a trigger without watch targets" };
+  (delay_seconds > limit)
+    .then(|| format!("delay_seconds {delay_seconds} exceeds the {limit} second limit of {kind}"))
 }

@@ -7,10 +7,10 @@ use charliebot_services::hooks::HostRowReaders;
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 
 use super::{
-  ACCESS_KEY, Arc, BoxFuture, CREDENTIALS_FILENAME, Duration, FeatureContext, MAX_PENDING_TRIGGERS, RuntimeHooks,
-  SESSION_ID, SessionMetadata, StdMutex, TaskProfile, TriggerCreateError, TriggerManager, TriggerStatus, UtcDateTime,
-  WaitReason, WatchTarget, add_session, add_task_node, archive_task, manager_over, manager_value_over, near_future,
-  pending_trigger, sleep, timeout,
+  ACCESS_KEY, Arc, BoxFuture, CREDENTIALS_FILENAME, Duration, FeatureContext, MAX_PENDING_TRIGGERS,
+  RuntimeHooks, SESSION_ID, SessionMetadata, StdMutex, TaskProfile, TriggerCreateError,
+  TriggerManager, TriggerStatus, UtcDateTime, WaitReason, WatchTarget, add_session, add_task_node,
+  archive_task, manager_over, manager_value_over, near_future, pending_trigger, sleep, timeout,
 };
 use crate::triggers::login_watch::derived_waiting_rows;
 
@@ -81,10 +81,15 @@ fn stub_login_check<'a>(
 /// The feature context over an isolated home whose host row readers are the login stubs.
 fn login_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("temporary home");
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-    .expect("credentials file");
+  std::fs::write(
+    home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .expect("credentials file");
   let mut hooks = RuntimeHooks::new();
-  hooks.host_rows(HostRowReaders { rows: stub_login_rows, check: stub_login_check }).expect("register host rows");
+  hooks
+    .host_rows(HostRowReaders { rows: stub_login_rows, check: stub_login_check })
+    .expect("register host rows");
   let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
   (home, features)
 }
@@ -94,14 +99,23 @@ fn add_named_session(features: &FeatureContext, session_id: &str, name: &str) {
   let metadata = SessionMetadata::new(session_id, name, TaskProfile::Manager);
   let directory = features.store.session_dir(session_id);
   std::fs::create_dir_all(directory.join("data")).expect("session data directory");
-  std::fs::write(directory.join("metadata.json"), metadata.to_json_string(&features.hooks.metadata_slots(), true))
-    .expect("session metadata");
+  std::fs::write(
+    directory.join("metadata.json"),
+    metadata.to_json_string(&features.hooks.metadata_slots(), true),
+  )
+  .expect("session metadata");
   std::fs::write(directory.join("data").join("chat_events.jsonl"), "").expect("empty event stream");
   features.store.invalidate_cache(session_id);
 }
 
 /// One pending `login` watch trigger of `session_id`, saved so the session scan finds it.
-async fn save_login_watch(manager: &TriggerManager, session_id: &str, id: &str, names: &[&str], created_at: &str) {
+async fn save_login_watch(
+  manager: &TriggerManager,
+  session_id: &str,
+  id: &str,
+  names: &[&str],
+  created_at: &str,
+) {
   let mut trigger = pending_trigger(
     id,
     session_id,
@@ -144,7 +158,11 @@ async fn a_login_watch_registration_refuses_an_unknown_row_a_working_row_and_a_d
   assert!(unknown.to_string().contains("not a configured"), "{unknown}");
 
   // A row whose readback finds it working has no approval to wait for.
-  set_login_check(home.path(), "rancher", StubAnswer::Answer(Some((RowState::Ok, Finding::Check { exit: Some(0) }))));
+  set_login_check(
+    home.path(),
+    "rancher",
+    StubAnswer::Answer(Some((RowState::Ok, Finding::Check { exit: Some(0) }))),
+  );
   let working = manager
     .create_trigger(SESSION_ID, 3600, "wake", Some(vec![login_target("rancher")]), None, None, true)
     .await
@@ -154,13 +172,29 @@ async fn a_login_watch_registration_refuses_an_unknown_row_a_working_row_and_a_d
   // The seven-day bound registers.
   set_login_check(home.path(), "rancher", needs_user_check());
   manager
-    .create_trigger(SESSION_ID, 604_800, "wake", Some(vec![login_target("rancher")]), None, None, true)
+    .create_trigger(
+      SESSION_ID,
+      604_800,
+      "wake",
+      Some(vec![login_target("rancher")]),
+      None,
+      None,
+      true,
+    )
     .await
     .expect("the largest watch wait registers");
 
   // The same session waits on the row once.
   let duplicate = manager
-    .create_trigger(SESSION_ID, 3600, "wake again", Some(vec![login_target("rancher")]), None, None, true)
+    .create_trigger(
+      SESSION_ID,
+      3600,
+      "wake again",
+      Some(vec![login_target("rancher")]),
+      None,
+      None,
+      true,
+    )
     .await
     .expect_err("a second watch on the same row refuses");
   assert!(duplicate.to_string().contains("already waits"), "{duplicate}");
@@ -172,8 +206,12 @@ async fn a_login_watch_registration_refuses_an_unknown_row_a_working_row_and_a_d
 async fn the_pending_cap_counts_a_login_watch() {
   let (home, features) = login_features();
   add_session(&features, SESSION_ID);
-  let names: Vec<String> = (0..=MAX_PENDING_TRIGGERS).map(|index| format!("login-{index}")).collect();
-  set_login_rows(home.path(), names.iter().map(|name| login_row(name, RowState::NeedsUser)).collect());
+  let names: Vec<String> =
+    (0..=MAX_PENDING_TRIGGERS).map(|index| format!("login-{index}")).collect();
+  set_login_rows(
+    home.path(),
+    names.iter().map(|name| login_row(name, RowState::NeedsUser)).collect(),
+  );
   for name in &names {
     set_login_check(home.path(), name, needs_user_check());
   }
@@ -185,7 +223,15 @@ async fn the_pending_cap_counts_a_login_watch() {
       .expect("a login watch fits a pending slot");
   }
   let refused = manager
-    .create_trigger(SESSION_ID, 3600, "wake", Some(vec![login_target(&names[MAX_PENDING_TRIGGERS])]), None, None, true)
+    .create_trigger(
+      SESSION_ID,
+      3600,
+      "wake",
+      Some(vec![login_target(&names[MAX_PENDING_TRIGGERS])]),
+      None,
+      None,
+      true,
+    )
     .await
     .expect_err("the sixth pending trigger refuses even as a login watch");
   assert!(matches!(refused, TriggerCreateError::PendingLimit(_)), "{refused:?}");
@@ -212,7 +258,8 @@ async fn the_login_wait_leg_fires_within_one_poll_of_the_row_recovering() {
   set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser)]);
   let mut manager = manager_value_over(&features);
   manager.timing.login_poll = Duration::from_millis(50);
-  let trigger = pending_trigger("tr-login", SESSION_ID, near_future(3600), vec![login_target("rancher")]);
+  let trigger =
+    pending_trigger("tr-login", SESSION_ID, near_future(3600), vec![login_target("rancher")]);
   let home_path = home.path().to_path_buf();
 
   let (leg, ()) = timeout(Duration::from_secs(10), async {
@@ -226,7 +273,11 @@ async fn the_login_wait_leg_fires_within_one_poll_of_the_row_recovering() {
   let leg = leg.expect("the leg");
 
   assert_eq!(leg.outcome.reason, WaitReason::Completed);
-  assert!(leg.outcome.finished.iter().any(|label| label == "login:rancher"), "{:?}", leg.outcome.finished);
+  assert!(
+    leg.outcome.finished.iter().any(|label| label == "login:rancher"),
+    "{:?}",
+    leg.outcome.finished
+  );
 }
 
 #[tokio::test(start_paused = true)]
@@ -235,7 +286,8 @@ async fn the_login_wait_leg_fails_when_its_row_leaves_the_catalog() {
   set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser)]);
   let mut manager = manager_value_over(&features);
   manager.timing.login_poll = Duration::from_millis(50);
-  let trigger = pending_trigger("tr-gone", SESSION_ID, near_future(3600), vec![login_target("rancher")]);
+  let trigger =
+    pending_trigger("tr-gone", SESSION_ID, near_future(3600), vec![login_target("rancher")]);
   let home_path = home.path().to_path_buf();
 
   let (leg, ()) = timeout(Duration::from_secs(10), async {
@@ -256,19 +308,28 @@ async fn a_multi_login_watch_waits_for_every_row_and_a_broken_row_keeps_waiting(
   let (home, features) = login_features();
   // Rancher has recovered and okta is broken before the leg starts. The leg reads both rows, then runs out at its
   // fire time 40 ms of real time away, with okta still watched.
-  set_login_rows(home.path(), vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::Broken)]);
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::Broken)],
+  );
   let mut manager = manager_value_over(&features);
   manager.timing.login_poll = Duration::from_millis(50);
   let targets = vec![login_target("rancher"), login_target("okta")];
   let trigger = pending_trigger("tr-two", SESSION_ID, near_future_millis(40), targets);
 
-  let leg =
-    timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger)).await.expect("the leg ends").expect("the leg");
+  let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg");
 
   // One row recovered and the broken one kept its state: the leg ran out with okta still watched. The row that
   // recovered stays renewable, so the next leg still watches it.
   assert_eq!(leg.outcome.reason, WaitReason::Timeout);
-  assert!(leg.outcome.finished.iter().any(|label| label == "login:rancher"), "{:?}", leg.outcome.finished);
+  assert!(
+    leg.outcome.finished.iter().any(|label| label == "login:rancher"),
+    "{:?}",
+    leg.outcome.finished
+  );
   assert_eq!(leg.outcome.still_alive, ["login:okta".to_string()]);
   assert_eq!(leg.renewable, vec![login_target("rancher"), login_target("okta")]);
 }
@@ -276,26 +337,44 @@ async fn a_multi_login_watch_waits_for_every_row_and_a_broken_row_keeps_waiting(
 #[tokio::test(start_paused = true)]
 async fn a_multi_login_watch_fires_only_when_every_row_reads_ok_in_one_poll() {
   let (home, features) = login_features();
-  set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::NeedsUser)]);
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::NeedsUser)],
+  );
   let mut manager = manager_value_over(&features);
   manager.timing.login_poll = Duration::from_millis(50);
-  let trigger =
-    pending_trigger("tr-flip", SESSION_ID, near_future(3), vec![login_target("rancher"), login_target("okta")]);
+  let trigger = pending_trigger(
+    "tr-flip",
+    SESSION_ID,
+    near_future(3),
+    vec![login_target("rancher"), login_target("okta")],
+  );
   let home_path = home.path().to_path_buf();
   // Rancher recovers, then needs the user again while okta recovers. The wait keeps watching rancher, so it fires
   // only at the last step, when both rows read ok.
   tokio::spawn(async move {
     sleep(Duration::from_millis(120)).await;
-    set_login_rows(&home_path, vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::NeedsUser)]);
+    set_login_rows(
+      &home_path,
+      vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::NeedsUser)],
+    );
     sleep(Duration::from_millis(200)).await;
-    set_login_rows(&home_path, vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::Ok)]);
+    set_login_rows(
+      &home_path,
+      vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::Ok)],
+    );
     sleep(Duration::from_millis(400)).await;
-    set_login_rows(&home_path, vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::Ok)]);
+    set_login_rows(
+      &home_path,
+      vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::Ok)],
+    );
   });
 
   let started = tokio::time::Instant::now();
-  let leg =
-    timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger)).await.expect("the leg ends").expect("the leg");
+  let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg");
 
   assert_eq!(leg.outcome.reason, WaitReason::Completed);
   assert!(
@@ -312,16 +391,28 @@ async fn the_derived_reader_gives_one_item_per_needs_user_row_held_by_the_ranked
   add_named_session(&features, "session-b", "Session B");
   add_named_session(&features, "session-multi", "Session Multi");
   let manager = manager_over(&features);
-  set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::NeedsUser)]);
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::NeedsUser)],
+  );
 
   // The multi-login watch registers first; the two single-login watches register later.
-  save_login_watch(&manager, "session-multi", "tr-multi", &["rancher", "okta"], "2026-12-04T09:00:00Z").await;
+  save_login_watch(
+    &manager,
+    "session-multi",
+    "tr-multi",
+    &["rancher", "okta"],
+    "2026-12-04T09:00:00Z",
+  )
+  .await;
   save_login_watch(&manager, "session-a", "tr-a", &["rancher"], "2026-12-04T09:10:00Z").await;
   save_login_watch(&manager, "session-b", "tr-b", &["rancher"], "2026-12-04T09:20:00Z").await;
 
   let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
-  let rancher =
-    rows.iter().find(|row| row.link.as_deref() == Some("/host-auth#login:rancher")).expect("the rancher row");
+  let rancher = rows
+    .iter()
+    .find(|row| row.link.as_deref() == Some("/host-auth#login:rancher"))
+    .expect("the rancher row");
   assert_eq!(rancher.session_id, "session-a", "the earliest single-login watch holds");
   assert_eq!(rancher.text, "synthetic wake");
   let context = rancher.context.as_deref().expect("the item carries its readback context");
@@ -330,24 +421,40 @@ async fn the_derived_reader_gives_one_item_per_needs_user_row_held_by_the_ranked
   assert!(context.contains("Session B") && context.contains("Session Multi"), "{context}");
 
   // Each needs_user row derives its own item; the multi watch holds okta, the only watcher of that row.
-  let okta = rows.iter().find(|row| row.link.as_deref() == Some("/host-auth#login:okta")).expect("the okta row");
+  let okta = rows
+    .iter()
+    .find(|row| row.link.as_deref() == Some("/host-auth#login:okta"))
+    .expect("the okta row");
   assert_eq!(okta.session_id, "session-multi");
   assert_eq!(rows.len(), 2, "{rows:?}");
 
   // The holder's watch ends: the next ranked watcher of the row takes the item over.
-  let mut fired = pending_trigger("tr-a", "session-a", near_future(3600), vec![login_target("rancher")]);
+  let mut fired =
+    pending_trigger("tr-a", "session-a", near_future(3600), vec![login_target("rancher")]);
   fired.status = TriggerStatus::Fired;
   manager.save_trigger(&fired).await.expect("fire the holder's watch");
   let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
-  let rancher =
-    rows.iter().find(|row| row.link.as_deref() == Some("/host-auth#login:rancher")).expect("the rancher row");
+  let rancher = rows
+    .iter()
+    .find(|row| row.link.as_deref() == Some("/host-auth#login:rancher"))
+    .expect("the rancher row");
   assert_eq!(rancher.session_id, "session-b", "the next watcher holds after the first ends");
-  assert!(rancher.context.as_deref().unwrap().contains("Also waiting (1):"), "{:?}", rancher.context);
+  assert!(
+    rancher.context.as_deref().unwrap().contains("Also waiting (1):"),
+    "{:?}",
+    rancher.context
+  );
 
   // The row recovers: no item derives for it.
-  set_login_rows(home.path(), vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::NeedsUser)]);
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::Ok), login_row("okta", RowState::NeedsUser)],
+  );
   let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
-  assert!(rows.iter().all(|row| row.link.as_deref() != Some("/host-auth#login:rancher")), "{rows:?}");
+  assert!(
+    rows.iter().all(|row| row.link.as_deref() != Some("/host-auth#login:rancher")),
+    "{rows:?}"
+  );
   assert_eq!(rows.len(), 1, "only okta still needs the user: {rows:?}");
 }
 
@@ -357,13 +464,18 @@ async fn the_derived_reader_skips_a_closed_session_and_a_row_that_is_not_needs_u
   add_task_node(&features, "session-a").await;
   add_named_session(&features, "session-b", "Session B");
   let manager = manager_over(&features);
-  set_login_rows(home.path(), vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::Broken)]);
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::NeedsUser), login_row("okta", RowState::Broken)],
+  );
   save_login_watch(&manager, "session-a", "tr-a", &["rancher"], "2026-12-04T09:10:00Z").await;
-  save_login_watch(&manager, "session-b", "tr-b", &["rancher", "okta"], "2026-12-04T09:20:00Z").await;
+  save_login_watch(&manager, "session-b", "tr-b", &["rancher", "okta"], "2026-12-04T09:20:00Z")
+    .await;
 
   // session-a's watch ends and its session closes: session-b holds the rancher row alone, and the broken okta row
   // derives nothing.
-  let mut fired = pending_trigger("tr-a", "session-a", near_future(3600), vec![login_target("rancher")]);
+  let mut fired =
+    pending_trigger("tr-a", "session-a", near_future(3600), vec![login_target("rancher")]);
   fired.status = TriggerStatus::Fired;
   manager.save_trigger(&fired).await.expect("fire the first watch");
   archive_task(&features, "session-a").await;

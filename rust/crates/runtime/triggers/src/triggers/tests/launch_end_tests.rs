@@ -9,10 +9,11 @@ use charliebot_core::proc_identity::read_pid_stat;
 use charliebot_tasks::completion::PendingTriggerCancel;
 
 use super::{
-  Arc, CANCELLED_TRIGGERS_FIELD, CallerIdentity, CreateTask, Duration, FeatureContext, LateCancel, Map, PendingTrigger,
-  SESSION_ID, StatusCode, TaskCaller, TaskProfile, TaskSpec, TriggerManager, TriggerStatus, Value, WatchTarget,
-  add_session, add_task_node, fake_probe_manager, feature_context, install_dispatcher, json, manager_over, near_future,
-  pending_trigger, post_cancel, probe_behavior, response_json, routes, run_probe_shell, spawn_sleeper, wait_until,
+  Arc, CANCELLED_TRIGGERS_FIELD, CallerIdentity, CreateTask, Duration, FeatureContext, LateCancel,
+  Map, PendingTrigger, SESSION_ID, StatusCode, TaskCaller, TaskProfile, TaskSpec, TriggerManager,
+  TriggerStatus, Value, WatchTarget, add_session, add_task_node, fake_probe_manager,
+  feature_context, install_dispatcher, json, manager_over, near_future, pending_trigger,
+  post_cancel, probe_behavior, response_json, routes, run_probe_shell, spawn_sleeper, wait_until,
 };
 use crate::triggers::launch_end::end_command_line;
 
@@ -29,8 +30,11 @@ impl CmdGroup {
     std::fs::create_dir_all(launch_dir).expect("the launch directory");
     let child_file = launch_dir.join("child-pid");
     let exit_file = launch_dir.join("exit");
-    let script =
-      format!("sleep 600 & echo $! > '{}'; sleep 600; echo 0 > '{}'", child_file.display(), exit_file.display());
+    let script = format!(
+      "sleep 600 & echo $! > '{}'; sleep 600; echo 0 > '{}'",
+      child_file.display(),
+      exit_file.display()
+    );
     let leader = Command::new("sh")
       .args(["-c", &script])
       .stdin(Stdio::null())
@@ -40,7 +44,8 @@ impl CmdGroup {
       .spawn()
       .expect("the command group starts");
     wait_until(|| child_file.exists(), "the background child writes its pid").await;
-    let child_pid = std::fs::read_to_string(&child_file).expect("the child pid").trim().parse().expect("a pid");
+    let child_pid =
+      std::fs::read_to_string(&child_file).expect("the child pid").trim().parse().expect("a pid");
     Self { leader, child_pid }
   }
 
@@ -75,7 +80,12 @@ fn has_ended(pid: u32) -> bool {
 }
 
 /// Saves a pending `--cmd` trigger whose wrapper is `group`, with the start tick the CLI records at launch.
-async fn save_cmd_trigger(manager: &TriggerManager, id: &str, group: &CmdGroup, launch_dir: &Path) -> PendingTrigger {
+async fn save_cmd_trigger(
+  manager: &TriggerManager,
+  id: &str,
+  group: &CmdGroup,
+  launch_dir: &Path,
+) -> PendingTrigger {
   let target = WatchTarget::LocalPid {
     pid: i64::from(group.pid()),
     exit_file: Some(launch_dir.join("exit").display().to_string()),
@@ -89,7 +99,12 @@ async fn save_cmd_trigger(manager: &TriggerManager, id: &str, group: &CmdGroup, 
 
 /// Saves a pending `--cmd` trigger whose wrapper is `pid` with no start tick, the shape of a trigger registered before
 /// the tick was recorded.
-async fn save_untimed_cmd_trigger(manager: &TriggerManager, id: &str, pid: u32, launch_dir: &Path) -> PendingTrigger {
+async fn save_untimed_cmd_trigger(
+  manager: &TriggerManager,
+  id: &str,
+  pid: u32,
+  launch_dir: &Path,
+) -> PendingTrigger {
   let target = WatchTarget::LocalPid {
     pid: i64::from(pid),
     exit_file: Some(launch_dir.join("exit").display().to_string()),
@@ -103,7 +118,8 @@ async fn save_untimed_cmd_trigger(manager: &TriggerManager, id: &str, pid: u32, 
 
 /// Saves a pending `--watch` trigger on a process it did not start: no exit file and no start tick.
 async fn save_watch_trigger(manager: &TriggerManager, id: &str, pid: u32) -> PendingTrigger {
-  let target = WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None, pid_start: None };
+  let target =
+    WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None, pid_start: None };
   let trigger = pending_trigger(id, SESSION_ID, near_future(3600), vec![target]);
   manager.save_trigger(&trigger).await.expect("save the --watch trigger");
   trigger
@@ -135,9 +151,14 @@ async fn cancel_keeps_a_watched_process_the_trigger_did_not_start() {
   let mut sleeper = spawn_sleeper();
   let trigger = save_watch_trigger(&manager, "synthetic-watch-cancel", sleeper.id()).await;
 
-  assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the --watch trigger"));
+  assert!(
+    manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the --watch trigger")
+  );
 
-  assert!(read_pid_stat(sleeper.id()).is_some_and(|stat| stat.state != "Z"), "the watched process is still alive");
+  assert!(
+    read_pid_stat(sleeper.id()).is_some_and(|stat| stat.state != "Z"),
+    "the watched process is still alive"
+  );
   sleeper.kill().expect("kill the sleeper");
   sleeper.wait().expect("reap the sleeper");
 }
@@ -150,18 +171,30 @@ async fn cancel_after_a_restart_ends_the_cmd_group_and_keeps_the_watch() {
   let before_restart = manager_over(&features);
   let launch_dir = home.path().join("launch-2");
   let group = CmdGroup::start(&launch_dir).await;
-  let cmd_trigger = save_cmd_trigger(&before_restart, "synthetic-cmd-restart", &group, &launch_dir).await;
+  let cmd_trigger =
+    save_cmd_trigger(&before_restart, "synthetic-cmd-restart", &group, &launch_dir).await;
   let mut sleeper = spawn_sleeper();
-  let watch_trigger = save_watch_trigger(&before_restart, "synthetic-watch-restart", sleeper.id()).await;
+  let watch_trigger =
+    save_watch_trigger(&before_restart, "synthetic-watch-restart", sleeper.id()).await;
   drop(before_restart);
 
   let restarted = manager_over(&features);
   restarted.recover_pending().await.expect("recover the pending triggers after the restart");
 
-  assert!(restarted.cancel_trigger(SESSION_ID, &cmd_trigger.id).await.expect("cancel the --cmd trigger"));
-  assert!(restarted.cancel_trigger(SESSION_ID, &watch_trigger.id).await.expect("cancel the --watch trigger"));
+  assert!(
+    restarted.cancel_trigger(SESSION_ID, &cmd_trigger.id).await.expect("cancel the --cmd trigger")
+  );
+  assert!(
+    restarted
+      .cancel_trigger(SESSION_ID, &watch_trigger.id)
+      .await
+      .expect("cancel the --watch trigger")
+  );
   wait_until(|| has_ended(group.child_pid), "the background child ends after the restart").await;
-  assert!(read_pid_stat(sleeper.id()).is_some_and(|stat| stat.state != "Z"), "the watched process is still alive");
+  assert!(
+    read_pid_stat(sleeper.id()).is_some_and(|stat| stat.state != "Z"),
+    "the watched process is still alive"
+  );
   sleeper.kill().expect("kill the sleeper");
   sleeper.wait().expect("reap the sleeper");
 }
@@ -179,7 +212,11 @@ async fn ending_a_task_ends_the_cmd_process_group_of_its_triggers() {
   let outcome = manager.cancel_pending(SESSION_ID).await;
 
   assert_eq!(outcome.cancelled, [trigger.id]);
-  assert!(outcome.failures.is_empty(), "the command ended, so nothing failed: {:?}", outcome.failures);
+  assert!(
+    outcome.failures.is_empty(),
+    "the command ended, so nothing failed: {:?}",
+    outcome.failures
+  );
   wait_until(|| has_ended(group.child_pid), "the background child ends with the task").await;
   let status = group.leader.wait().expect("the leader is reaped");
   assert_eq!(status.signal(), Some(9), "the group was ended by SIGKILL: {status}");
@@ -198,10 +235,16 @@ async fn cancel_of_a_command_that_has_finished_leaves_the_trigger_cancelled() {
   group.leader.wait().expect("the leader is reaped");
   wait_until(|| has_ended(group.child_pid), "the background child ends").await;
 
-  let command =
-    end_command_line(&manager.command_ends(&trigger).await.expect("the --cmd trigger names its wrapper")[0]);
+  let command = end_command_line(
+    &manager.command_ends(&trigger).await.expect("the --cmd trigger names its wrapper")[0],
+  );
   assert_eq!(run_probe_shell(&command).trim(), "FINISHED");
-  assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the finished --cmd trigger"));
+  assert!(
+    manager
+      .cancel_trigger(SESSION_ID, &trigger.id)
+      .await
+      .expect("cancel the finished --cmd trigger")
+  );
 }
 
 #[tokio::test]
@@ -218,13 +261,22 @@ async fn cancel_leaves_a_pid_whose_start_tick_is_not_the_recorded_one() {
     log: None,
     pid_start: Some("1".to_string()),
   };
-  let trigger = pending_trigger("synthetic-cmd-reused", SESSION_ID, near_future(3600), vec![target]);
+  let trigger =
+    pending_trigger("synthetic-cmd-reused", SESSION_ID, near_future(3600), vec![target]);
   manager.save_trigger(&trigger).await.expect("save the --cmd trigger with another start tick");
 
-  assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the reused-pid trigger"));
+  assert!(
+    manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the reused-pid trigger")
+  );
 
-  assert!(read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"), "the reused pid was not signalled");
-  assert!(read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"), "its group was not signalled");
+  assert!(
+    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    "the reused pid was not signalled"
+  );
+  assert!(
+    read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"),
+    "its group was not signalled"
+  );
 }
 
 #[tokio::test]
@@ -242,11 +294,13 @@ async fn remote_end_command_line_ends_the_group_like_the_local_check() {
     log: None,
     pid_start: Some(group.start_tick()),
   };
-  let trigger = pending_trigger("synthetic-remote-cmd", SESSION_ID, near_future(3600), vec![target]);
+  let trigger =
+    pending_trigger("synthetic-remote-cmd", SESSION_ID, near_future(3600), vec![target]);
   manager.save_trigger(&trigger).await.expect("save the remote --cmd trigger");
 
-  let command =
-    end_command_line(&manager.command_ends(&trigger).await.expect("the remote --cmd trigger names its wrapper")[0]);
+  let command = end_command_line(
+    &manager.command_ends(&trigger).await.expect("the remote --cmd trigger names its wrapper")[0],
+  );
   assert_eq!(run_probe_shell(&command).trim(), "KILLED");
   group.leader.wait().expect("the leader is reaped");
   wait_until(|| has_ended(group.child_pid), "the remote command's background child ends").await;
@@ -260,18 +314,31 @@ async fn cancel_route_refuses_a_cmd_trigger_without_a_start_tick_while_its_wrapp
   let manager = manager_over(&features);
   let launch_dir = home.path().join("launch-untimed-live");
   let group = CmdGroup::start(&launch_dir).await;
-  let trigger = save_untimed_cmd_trigger(&manager, "synthetic-cmd-untimed", group.pid(), &launch_dir).await;
+  let trigger =
+    save_untimed_cmd_trigger(&manager, "synthetic-cmd-untimed", group.pid(), &launch_dir).await;
 
   let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", trigger.id);
   let refused = post_cancel(&routes(&manager), &path, None).await;
 
   assert_eq!(refused.status(), StatusCode::CONFLICT);
-  let detail = response_json(refused).await["detail"].as_str().expect("a refusal carries its reason").to_string();
+  let detail = response_json(refused).await["detail"]
+    .as_str()
+    .expect("a refusal carries its reason")
+    .to_string();
   assert!(detail.contains(&trigger.id) && detail.contains(&group.pid().to_string()), "{detail}");
   assert!(detail.contains("stays pending"), "{detail}");
-  assert_eq!(manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger").status, TriggerStatus::Pending);
-  assert!(read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"), "the unverified wrapper was not signalled");
-  assert!(read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"), "its group was not signalled");
+  assert_eq!(
+    manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger").status,
+    TriggerStatus::Pending
+  );
+  assert!(
+    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    "the unverified wrapper was not signalled"
+  );
+  assert!(
+    read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"),
+    "its group was not signalled"
+  );
 }
 
 #[tokio::test]
@@ -282,7 +349,9 @@ async fn cancel_route_cancels_a_cmd_trigger_without_a_start_tick_once_its_wrappe
   let manager = manager_over(&features);
   let launch_dir = home.path().join("launch-untimed-ended");
   let mut group = CmdGroup::start(&launch_dir).await;
-  let trigger = save_untimed_cmd_trigger(&manager, "synthetic-cmd-untimed-ended", group.pid(), &launch_dir).await;
+  let trigger =
+    save_untimed_cmd_trigger(&manager, "synthetic-cmd-untimed-ended", group.pid(), &launch_dir)
+      .await;
   kill_group(group.pid());
   group.leader.wait().expect("the leader is reaped");
   wait_until(|| has_ended(group.child_pid), "the background child ends").await;
@@ -344,7 +413,8 @@ async fn worker_with_watch(
     )
     .await
     .expect("create worker task node");
-  let trigger = pending_trigger("synthetic-worker-cmd", &worker.id, near_future(3600), vec![target]);
+  let trigger =
+    pending_trigger("synthetic-worker-cmd", &worker.id, near_future(3600), vec![target]);
   manager.save_trigger(&trigger).await.expect("save the worker's --cmd trigger");
   (worker.id, trigger)
 }
@@ -363,14 +433,23 @@ async fn cancel_route_answers_409_when_a_remote_cmd_end_fails_and_names_the_proc
     Duration::from_secs(3600),
   ));
   let launch_dir = home.path().join("launch-remote-unreachable");
-  let trigger =
-    save_remote_cmd_trigger(&manager, "synthetic-remote-unreachable", 4242, Some("1".into()), &launch_dir).await;
+  let trigger = save_remote_cmd_trigger(
+    &manager,
+    "synthetic-remote-unreachable",
+    4242,
+    Some("1".into()),
+    &launch_dir,
+  )
+  .await;
 
   let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", trigger.id);
   let answer = post_cancel(&routes(&manager), &path, None).await;
 
   assert_eq!(answer.status(), StatusCode::CONFLICT);
-  let detail = response_json(answer).await["detail"].as_str().expect("a failed end carries its statement").to_string();
+  let detail = response_json(answer).await["detail"]
+    .as_str()
+    .expect("a failed end carries its statement")
+    .to_string();
   for part in [trigger.id.as_str(), "synthetic-host", "4242", "is cancelled", "may still run"] {
     assert!(detail.contains(part), "{detail}");
   }
@@ -406,12 +485,16 @@ async fn repeat_cancel_ends_a_remote_cmd_command_whose_first_end_failed() {
 
   let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", trigger.id);
   assert_eq!(post_cancel(&routes(&manager), &path, None).await.status(), StatusCode::CONFLICT);
-  assert!(read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"), "the failed end left the command running");
+  assert!(
+    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    "the failed end left the command running"
+  );
 
   // The host answers again: the fake ssh runs the remote command on this host.
   let probe_path = home.path().join("fake-bin/probe.json");
-  let mut behavior: Value = serde_json::from_slice(&std::fs::read(&probe_path).expect("read the probe behavior"))
-    .expect("the probe behavior is JSON");
+  let mut behavior: Value =
+    serde_json::from_slice(&std::fs::read(&probe_path).expect("read the probe behavior"))
+      .expect("the probe behavior is JSON");
   behavior["fake-ssh"] = json!({ "run_remote": true });
   std::fs::write(&probe_path, serde_json::to_vec(&behavior).expect("serialize probe behavior"))
     .expect("write probe behavior");
@@ -435,8 +518,14 @@ async fn repeat_cancel_of_a_remote_cmd_whose_command_finished_answers_already_ca
     Duration::from_secs(3600),
   ));
   let launch_dir = home.path().join("launch-remote-finished");
-  let mut trigger =
-    save_remote_cmd_trigger(&manager, "synthetic-remote-finished", 4242, Some("1".into()), &launch_dir).await;
+  let mut trigger = save_remote_cmd_trigger(
+    &manager,
+    "synthetic-remote-finished",
+    4242,
+    Some("1".into()),
+    &launch_dir,
+  )
+  .await;
   trigger.status = TriggerStatus::Cancelled;
   manager.save_trigger(&trigger).await.expect("save the cancelled trigger");
 
@@ -444,7 +533,10 @@ async fn repeat_cancel_of_a_remote_cmd_whose_command_finished_answers_already_ca
   let answer = post_cancel(&routes(&manager), &path, None).await;
 
   assert_eq!(answer.status(), StatusCode::CONFLICT);
-  let detail = response_json(answer).await["detail"].as_str().expect("a refusal carries its reason").to_string();
+  let detail = response_json(answer).await["detail"]
+    .as_str()
+    .expect("a refusal carries its reason")
+    .to_string();
   assert!(detail.contains("already cancelled"), "{detail}");
 }
 
@@ -454,7 +546,8 @@ async fn closing_a_worker_reports_a_remote_cmd_end_that_failed() {
   let (home, features) = feature_context();
   install_dispatcher(&features);
   let late = Arc::new(LateCancel(std::sync::OnceLock::new()));
-  let tasks = charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
+  let tasks =
+    charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
   let manager = Arc::new(fake_probe_manager(
     Arc::clone(&features),
     home.path(),
@@ -475,7 +568,12 @@ async fn closing_a_worker_reports_a_remote_cmd_end_that_failed() {
 
   let answer = tasks
     .completion
-    .cancel_task(&worker_id, "cancel-worker-remote-end", "stop", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &worker_id,
+      "cancel-worker-remote-end",
+      "stop",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .expect("the close answers, and names the process that may still run");
 
@@ -496,7 +594,8 @@ async fn closing_a_worker_reports_an_untimed_cmd_wrapper_that_stays_pending() {
   let (home, features) = feature_context();
   install_dispatcher(&features);
   let late = Arc::new(LateCancel(std::sync::OnceLock::new()));
-  let tasks = charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
+  let tasks =
+    charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
   let manager = manager_over(&features);
   assert!(late.0.set(Arc::clone(&manager)).is_ok(), "the trigger manager is set once");
   let launch_dir = home.path().join("launch-close-untimed");
@@ -511,13 +610,24 @@ async fn closing_a_worker_reports_an_untimed_cmd_wrapper_that_stays_pending() {
 
   let answer = tasks
     .completion
-    .cancel_task(&worker_id, "cancel-worker-untimed", "stop", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &worker_id,
+      "cancel-worker-untimed",
+      "stop",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .expect("the close answers, and names the wrapper that stays pending");
 
   assert_eq!(answer[CANCELLED_TRIGGERS_FIELD], json!([]));
   let failures = answer["failures"].to_string();
   assert!(failures.contains(&trigger.id) && failures.contains("stays pending"), "{failures}");
-  assert_eq!(manager.load_trigger(&worker_id, &trigger.id).await.expect("read trigger").status, TriggerStatus::Pending);
-  assert!(read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"), "the unverified wrapper was not signalled");
+  assert_eq!(
+    manager.load_trigger(&worker_id, &trigger.id).await.expect("read trigger").status,
+    TriggerStatus::Pending
+  );
+  assert!(
+    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    "the unverified wrapper was not signalled"
+  );
 }

@@ -20,8 +20,9 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use super::fire_log::{build_fire_log, end_reading_or_warn, format_suffix, seen_gone_only};
 use super::model::{
-  LegOutcome, LocalPid, ProbeStatus, RemotePid, SLURM_ACTIVE_STATES, SacctReading, SlurmJob, SshPurpose,
-  TriggerManager, WaitGroup, WaitGroupOutcome, WaitOutcome, WaitReason, remaining_until,
+  LegOutcome, LocalPid, ProbeStatus, RemotePid, SLURM_ACTIVE_STATES, SacctReading, SlurmJob,
+  SshPurpose, TriggerManager, WaitGroup, WaitGroupOutcome, WaitOutcome, WaitReason,
+  remaining_until,
 };
 use super::probe::{open_pidfd, pid_probe_command, program_available, unsettled_target_labels};
 use super::target_labels::{alive_label, probe_error_note, slurm_label};
@@ -31,7 +32,10 @@ use crate::held_session::{HeldEnd, HeldTarget};
 
 impl TriggerManager {
   /// One trigger's whole wait. A pure delay sleeps to its deadline, and a watch waits in renewed legs.
-  pub(super) async fn wait_for_trigger(&self, trigger: &PendingTrigger) -> anyhow::Result<WaitOutcome> {
+  pub(super) async fn wait_for_trigger(
+    &self,
+    trigger: &PendingTrigger,
+  ) -> anyhow::Result<WaitOutcome> {
     if trigger.watch_targets.is_empty() {
       sleep(remaining_until(trigger.fire_at)).await;
       return Ok(WaitOutcome {
@@ -81,7 +85,8 @@ impl TriggerManager {
             still_alive.push(label);
           }
         }
-        let outcome = WaitOutcome { reason: WaitReason::Held, finished, held, still_alive, remote_ends };
+        let outcome =
+          WaitOutcome { reason: WaitReason::Held, finished, held, still_alive, remote_ends };
         return Ok(LegOutcome { outcome, renewable: Vec::new(), watch_failed });
       }
     }
@@ -103,7 +108,11 @@ impl TriggerManager {
     }
   }
 
-  pub(super) async fn wait_and_fire(self: &Arc<Self>, trigger: PendingTrigger, recovered: bool) -> anyhow::Result<()> {
+  pub(super) async fn wait_and_fire(
+    self: &Arc<Self>,
+    trigger: PendingTrigger,
+    recovered: bool,
+  ) -> anyhow::Result<()> {
     let outcome = tokio::select! {
       biased;
       dormant = self.watch_dormancy(&trigger.session_id) => {
@@ -152,7 +161,8 @@ impl TriggerManager {
     let mut watch_failed = false;
     let mut waiting = Vec::new();
     let mut join_set = JoinSet::new();
-    let targets_by_pid = targets.iter().map(|target| (target.pid, target.clone())).collect::<HashMap<_, _>>();
+    let targets_by_pid =
+      targets.iter().map(|target| (target.pid, target.clone())).collect::<HashMap<_, _>>();
     for target in targets {
       match open_pidfd(target.pid) {
         Ok(fd) => {
@@ -212,7 +222,14 @@ impl TriggerManager {
       })
       .collect::<Vec<_>>();
     let still_alive = renewable.iter().map(alive_label).collect();
-    Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends: Vec::new(), renewable, watch_failed })
+    Ok(WaitGroupOutcome {
+      finished,
+      still_alive,
+      held: Vec::new(),
+      remote_ends: Vec::new(),
+      renewable,
+      watch_failed,
+    })
   }
 
   pub(super) async fn wait_with_remote_probe(
@@ -230,14 +247,18 @@ impl TriggerManager {
         remaining.push((target.host.clone(), target.pid, target.clone()));
       }
     }
-    let keys = remaining.iter().map(|(host, pid, _)| HeldTarget::Pid { host: host.clone(), pid: *pid }).collect();
+    let keys = remaining
+      .iter()
+      .map(|(host, pid, _)| HeldTarget::Pid { host: host.clone(), pid: *pid })
+      .collect();
     let mut held = self.held.watch(&trigger.id, keys);
     let mut finished = Vec::new();
     let mut watch_failed = false;
     let mut remote_ends = Vec::new();
     let mut step = 0;
     // The next interval probe keeps the schedule it has without a held session: a held end never moves it.
-    let mut next_probe = Instant::now() + self.remote_interval(step).min(remaining_until(trigger.fire_at));
+    let mut next_probe =
+      Instant::now() + self.remote_interval(step).min(remaining_until(trigger.fire_at));
     loop {
       if remaining_until(trigger.fire_at).is_zero() {
         break;
@@ -331,7 +352,14 @@ impl TriggerManager {
       })
       .collect::<Vec<_>>();
     let still_alive = renewable.iter().map(alive_label).collect();
-    Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends, renewable, watch_failed })
+    Ok(WaitGroupOutcome {
+      finished,
+      still_alive,
+      held: Vec::new(),
+      remote_ends,
+      renewable,
+      watch_failed,
+    })
   }
 
   pub(super) async fn wait_with_sacct(
@@ -400,9 +428,10 @@ impl TriggerManager {
       });
     }
     let keys = match host {
-      Some(host) => {
-        remaining.iter().map(|job_id| HeldTarget::Slurm { host: host.to_string(), job_id: *job_id }).collect()
-      }
+      Some(host) => remaining
+        .iter()
+        .map(|job_id| HeldTarget::Slurm { host: host.to_string(), job_id: *job_id })
+        .collect(),
       None => Vec::new(),
     };
     let mut session_watch = self.held.watch(&trigger.id, keys);
@@ -569,7 +598,8 @@ impl TriggerManager {
   }
 
   pub(super) fn remote_interval(&self, step: usize) -> Duration {
-    let base = self.timing.remote_intervals.get(step).copied().unwrap_or(self.timing.remote_plateau);
+    let base =
+      self.timing.remote_intervals.get(step).copied().unwrap_or(self.timing.remote_plateau);
     let noise = if self.timing.noise_max_seconds == 0 {
       0
     } else {

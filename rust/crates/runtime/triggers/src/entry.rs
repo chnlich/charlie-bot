@@ -11,7 +11,8 @@ use crate::triggers::{self, TriggerManager, login_watch};
 /// Register the trigger routes and the trigger step over the manager the server built.
 pub fn register(hooks: &mut RuntimeHooks, manager: &Late<TriggerManager>) -> Result<(), HookError> {
   let router_manager = manager.clone();
-  hooks.router_patterns(move |_| triggers::routes(&router_manager.get()), triggers::ROUTE_PATTERNS)?;
+  hooks
+    .router_patterns(move |_| triggers::routes(&router_manager.get()), triggers::ROUTE_PATTERNS)?;
   hooks.derived_waiting_items("login_watch", login_watch::derived_waiting_rows)?;
   let step_manager = manager.clone();
   hooks.trigger_step(

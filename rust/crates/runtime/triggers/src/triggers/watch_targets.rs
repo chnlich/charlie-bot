@@ -1,14 +1,16 @@
 //! The watched targets of one trigger, grouped into the local, remote, SLURM and login waits that they need.
 
-use charliebot_store::trigger_files::{LOCAL_PID_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND, WatchTarget};
+use charliebot_store::trigger_files::{
+  LOCAL_PID_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND, WatchTarget,
+};
 
 use super::model::{LocalPid, LoginWatch, RemotePid, SlurmJob, WaitGroup};
 
 /// Whether one watch target reaches a remote host, and so gains the end fields on its `trigger_fired` line.
 pub(super) fn has_remote_target(targets: &[WatchTarget]) -> bool {
-  targets
-    .iter()
-    .any(|target| matches!(target, WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { host: Some(_), .. }))
+  targets.iter().any(|target| {
+    matches!(target, WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { host: Some(_), .. })
+  })
 }
 
 pub(super) fn local_pid(target: &WatchTarget) -> Option<LocalPid> {
@@ -20,7 +22,9 @@ pub(super) fn local_pid(target: &WatchTarget) -> Option<LocalPid> {
       log: log.clone(),
       pid_start: pid_start.clone(),
     }),
-    WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => None,
+    WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => {
+      None
+    }
   }
 }
 
@@ -43,14 +47,18 @@ pub(super) fn slurm_job(target: &WatchTarget) -> Option<SlurmJob> {
     WatchTarget::SlurmJob { host, job_id } => {
       Some(SlurmJob { kind: SLURM_JOB_KIND.to_string(), host: host.clone(), job_id: *job_id })
     }
-    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::Login { .. } => None,
+    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::Login { .. } => {
+      None
+    }
   }
 }
 
 pub(super) fn login_watch(target: &WatchTarget) -> Option<LoginWatch> {
   match target {
     WatchTarget::Login { name } => Some(LoginWatch { name: name.clone() }),
-    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => None,
+    WatchTarget::LocalPid { .. } | WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } => {
+      None
+    }
   }
 }
 

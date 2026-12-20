@@ -20,20 +20,26 @@ fn read_and_write_equal_trigger_records() {
   fs::create_dir_all(&rust_dir).expect("Rust record directory");
   write_recorded_files(&python_dir, &fixture["python_written_files"]);
 
-  let mut rust_records = trigger_files::iter_trigger_file_stats(&python_dir).expect("walk Python trigger files");
+  let mut rust_records =
+    trigger_files::iter_trigger_file_stats(&python_dir).expect("walk Python trigger files");
   rust_records.sort_by(|left, right| left.0.cmp(&right.0));
   let loaded = rust_records
     .iter()
     .map(|(path, _)| {
       let body = fs::read(path).expect("read Python trigger file");
-      let trigger: PendingTrigger = serde_json::from_slice(&body).expect("Rust reads Python trigger record");
+      let trigger: PendingTrigger =
+        serde_json::from_slice(&body).expect("Rust reads Python trigger record");
       serde_json::to_value(trigger).expect("serialize Rust trigger record")
     })
     .collect::<Vec<_>>();
-  assert_eq!(python_records, loaded, "Python records must survive Rust deserialization and serialization");
+  assert_eq!(
+    python_records, loaded,
+    "Python records must survive Rust deserialization and serialization"
+  );
 
   for record in &loaded {
-    let trigger: PendingTrigger = serde_json::from_value(record.clone()).expect("Rust record deserializes");
+    let trigger: PendingTrigger =
+      serde_json::from_value(record.clone()).expect("Rust record deserializes");
     let path = rust_dir.join(format!("{}.json", trigger.id));
     let mut body = serde_json::to_vec_pretty(&trigger).expect("serialize Rust trigger file");
     body.push(b'\n');
@@ -42,20 +48,28 @@ fn read_and_write_equal_trigger_records() {
   // The recorded read below holds for exactly these bytes, so Rust must still write them.
   for (name, text) in fixture["rust_written_files"].as_object().unwrap() {
     let written = fs::read_to_string(rust_dir.join(name)).expect("read Rust trigger file");
-    assert_eq!(written, text.as_str().unwrap(), "Rust trigger file {name} differs from the recorded bytes");
+    assert_eq!(
+      written,
+      text.as_str().unwrap(),
+      "Rust trigger file {name} differs from the recorded bytes"
+    );
   }
   let mut from_rust = trigger_files::iter_trigger_file_stats(&rust_dir)
     .expect("walk Rust trigger files")
     .into_iter()
     .map(|(path, _)| {
       let body = fs::read(path).expect("read Rust trigger file");
-      let trigger: PendingTrigger = serde_json::from_slice(&body).expect("read Rust trigger record");
+      let trigger: PendingTrigger =
+        serde_json::from_slice(&body).expect("read Rust trigger record");
       serde_json::to_value(trigger).expect("serialize Rust trigger record")
     })
     .collect::<Vec<_>>();
   from_rust.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
   let python_read = fixture["python_read_of_rust_files"].as_array().unwrap();
-  assert_eq!(python_read, &from_rust, "Python must read Rust trigger records without changing their fields");
+  assert_eq!(
+    python_read, &from_rust,
+    "Python must read Rust trigger records without changing their fields"
+  );
 
   assert_eq!(loaded.len(), 7);
   assert!(loaded.iter().any(|record| record["status"] == "pending"));
@@ -64,16 +78,14 @@ fn read_and_write_equal_trigger_records() {
   assert!(loaded.iter().any(|record| record["watch_targets"][0]["kind"] == "local_pid"));
   assert!(loaded.iter().any(|record| record["watch_targets"][0]["kind"] == "remote_pid"));
   assert!(loaded.iter().any(|record| record["watch_targets"][0]["kind"] == "slurm_job"));
-  assert!(
-    loaded
-      .iter()
-      .any(|record| record["watch_targets"][0]["kind"] == "slurm_job" && record["watch_targets"][0]["host"].is_null())
-  );
+  assert!(loaded.iter().any(|record| record["watch_targets"][0]["kind"] == "slurm_job"
+    && record["watch_targets"][0]["host"].is_null()));
 }
 
 fn write_recorded_files(directory: &Path, files: &Value) {
   for (name, text) in files.as_object().unwrap() {
-    fs::write(directory.join(name), text.as_str().unwrap()).expect("write recorded Python trigger file");
+    fs::write(directory.join(name), text.as_str().unwrap())
+      .expect("write recorded Python trigger file");
   }
 }
 

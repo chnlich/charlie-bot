@@ -36,7 +36,10 @@ impl TriggerManager {
   /// The check times follow the trigger file: each is one interval after the last `renewed_at` entry, or after the
   /// creation. A restarted server therefore resumes the same schedule, and a check that came due while it was down
   /// runs at once.
-  pub(super) async fn wait_with_renewals(&self, trigger: &PendingTrigger) -> anyhow::Result<WaitOutcome> {
+  pub(super) async fn wait_with_renewals(
+    &self,
+    trigger: &PendingTrigger,
+  ) -> anyhow::Result<WaitOutcome> {
     let mut leg = trigger.clone();
     let mut last_check = trigger.renewed_at.last().copied().unwrap_or(trigger.created_at);
     let mut finished = Vec::new();
@@ -44,7 +47,8 @@ impl TriggerManager {
     let mut watch_failed = false;
     loop {
       leg.fire_at = self.check_after(last_check).min(trigger.fire_at);
-      let LegOutcome { mut outcome, renewable, watch_failed: leg_failed } = self.wait_one_leg(&leg).await?;
+      let LegOutcome { mut outcome, renewable, watch_failed: leg_failed } =
+        self.wait_one_leg(&leg).await?;
       for label in std::mem::take(&mut outcome.finished) {
         if !finished.contains(&label) {
           finished.push(label);
@@ -90,9 +94,10 @@ impl TriggerManager {
     let session_dir = self.features.store.session_dir(&trigger.session_id);
     let renewal = self.renewal.clone();
     let renewed_at = UtcDateTime::now();
-    let renewals = tokio::task::spawn_blocking(move || renewal.stamp_renewal(&path, &session_dir, renewed_at))
-      .await
-      .context("trigger renewal task failed")??;
+    let renewals =
+      tokio::task::spawn_blocking(move || renewal.stamp_renewal(&path, &session_dir, renewed_at))
+        .await
+        .context("trigger renewal task failed")??;
     let Some(renewals) = renewals else { return Ok(None) };
     tracing::info!(
       target: TRIGGERS_LOG_TARGET,
@@ -110,7 +115,11 @@ impl TriggerManager {
   /// a Slurm job by one sacct query per host. A local pid needs no question, because its pidfd reports the exit
   /// itself. A probe that finds a target finished counts as an answer, and the renewed wait then settles that
   /// target. The labels are the wake's still-alive labels, and a target that did not answer carries the probe error.
-  pub(super) async fn check_liveness(&self, targets: &[WatchTarget], trigger_id: &str) -> LivenessCheck {
+  pub(super) async fn check_liveness(
+    &self,
+    targets: &[WatchTarget],
+    trigger_id: &str,
+  ) -> LivenessCheck {
     let remote_pids = targets.iter().filter_map(remote_pid).collect::<Vec<_>>();
     let pid_probes = remote_pids.iter().map(|target| {
       // The check reads no end file: the wait's own DEAD probe reads and deletes it.
@@ -125,8 +134,9 @@ impl TriggerManager {
         None => slurm_hosts.push((job.host, vec![job.job_id])),
       }
     }
-    let slurm_probes =
-      slurm_hosts.iter().map(|(host, ids)| self.probe_sacct(ids, trigger_id, host.as_deref(), SshPurpose::Check));
+    let slurm_probes = slurm_hosts
+      .iter()
+      .map(|(host, ids)| self.probe_sacct(ids, trigger_id, host.as_deref(), SshPurpose::Check));
     let (pid_outcomes, slurm_readings) = tokio::join!(join_all(pid_probes), join_all(slurm_probes));
     let mut pid_outcomes = pid_outcomes.into_iter();
     let mut check = LivenessCheck { labels: Vec::new(), all_answered: true };
@@ -139,7 +149,10 @@ impl TriggerManager {
           (outcome.status == ProbeStatus::Error).then_some(outcome.raw)
         }
         WatchTarget::SlurmJob { host, .. } => {
-          let index = slurm_hosts.iter().position(|(probed, _)| probed == host).expect("each Slurm host was probed");
+          let index = slurm_hosts
+            .iter()
+            .position(|(probed, _)| probed == host)
+            .expect("each Slurm host was probed");
           slurm_readings[index].error.clone()
         }
       };
@@ -156,6 +169,9 @@ impl TriggerManager {
 
   /// The next liveness check after the last one. The first follows the trigger's creation.
   fn check_after(&self, last_check: UtcDateTime) -> UtcDateTime {
-    last_check.into_inner().checked_add(self.renewal.check_interval).map_or(last_check, UtcDateTime::from)
+    last_check
+      .into_inner()
+      .checked_add(self.renewal.check_interval)
+      .map_or(last_check, UtcDateTime::from)
   }
 }

@@ -56,7 +56,9 @@ pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<(PathBuf, Pending
         require_listed_session(&session_dir)?;
         continue;
       }
-      Err(error) => return Err(error).with_context(|| format!("reading trigger directory {}", dir.display())),
+      Err(error) => {
+        return Err(error).with_context(|| format!("reading trigger directory {}", dir.display()));
+      }
     };
     let mut paths = Vec::new();
     for entry in entries {

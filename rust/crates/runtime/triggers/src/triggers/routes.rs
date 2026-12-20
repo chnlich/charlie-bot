@@ -21,8 +21,8 @@ use serde_json::{Map, Value, json};
 
 use super::launch_end::{CommandEndFailed, CommandUnverified};
 use super::model::{
-  CANCEL_TRIGGER_PATH, SCHEDULE_TRIGGER_PATH, ScheduleTriggerRequest, TRIGGER_ID_FIELD, TriggerCreateError,
-  TriggerManager,
+  CANCEL_TRIGGER_PATH, SCHEDULE_TRIGGER_PATH, ScheduleTriggerRequest, TRIGGER_ID_FIELD,
+  TriggerCreateError, TriggerManager,
 };
 use super::wait_limits;
 
@@ -44,7 +44,10 @@ pub fn routes(manager: &Arc<TriggerManager>) -> Router {
     .with_state(TriggerRouteState(Arc::clone(manager)))
 }
 
-pub(super) async fn schedule_trigger(State(state): State<TriggerRouteState>, request: Request<Body>) -> Response {
+pub(super) async fn schedule_trigger(
+  State(state): State<TriggerRouteState>,
+  request: Request<Body>,
+) -> Response {
   let features = Arc::clone(state.0.features());
   let (parts, stream) = request.into_parts();
   let json = match extract::read_json(&parts.headers, stream).await {
@@ -60,7 +63,12 @@ pub(super) async fn schedule_trigger(State(state): State<TriggerRouteState>, req
   };
   match features.store.get_session(&request.session_id).await {
     Ok(Some(_)) => {}
-    Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
+    Ok(None) => {
+      return responses::json(
+        StatusCode::NOT_FOUND,
+        &json!({ "detail": SESSION_NOT_FOUND_DETAIL }),
+      );
+    }
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   }
   let watched = request.watch_targets.as_ref().is_some_and(|targets| !targets.is_empty());
@@ -132,7 +140,8 @@ pub(super) async fn schedule_trigger(State(state): State<TriggerRouteState>, req
     watch_targets = %serde_json::to_string(&trigger.watch_targets).expect("watch targets serialize"),
     "trigger_scheduled"
   );
-  let mut body = json!({ (TRIGGER_ID_FIELD): trigger.id, (FIRE_AT_FIELD): trigger.fire_at.to_isoformat_text() });
+  let mut body =
+    json!({ (TRIGGER_ID_FIELD): trigger.id, (FIRE_AT_FIELD): trigger.fire_at.to_isoformat_text() });
   if !watch_probe.is_empty() {
     body["watch_probe"] = Value::Object(watch_probe);
   }
@@ -192,7 +201,10 @@ pub(super) fn cancel_failure(error: anyhow::Error) -> Response {
   if let Some(failed) = error.downcast_ref::<CommandEndFailed>() {
     return responses::json(StatusCode::CONFLICT, &json!({ "detail": failed.statement() }));
   }
-  if error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == ErrorKind::NotFound) {
+  if error
+    .downcast_ref::<io::Error>()
+    .is_some_and(|io_error| io_error.kind() == ErrorKind::NotFound)
+  {
     return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Trigger not found" }));
   }
   responses::internal_error("RuntimeError", error.to_string())

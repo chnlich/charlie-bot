@@ -16,7 +16,9 @@ use crate::triggers::TriggerManager;
 pub(crate) const WALK_RETRY_EVERY: Duration = Duration::from_secs(60);
 
 /// Runs the boot walk of the manager's pending triggers until one walk succeeds.
-pub(crate) async fn recover_pending_until_walked(manager: Arc<TriggerManager>) -> anyhow::Result<()> {
+pub(crate) async fn recover_pending_until_walked(
+  manager: Arc<TriggerManager>,
+) -> anyhow::Result<()> {
   let stop = manager.features().services.startup_stop.clone();
   retry_until_walked(WALK_RETRY_EVERY, &stop, || {
     let manager = Arc::clone(&manager);
@@ -28,7 +30,11 @@ pub(crate) async fn recover_pending_until_walked(manager: Arc<TriggerManager>) -
 /// Runs `walk` until it succeeds, waiting `retry_every` after each failure. The wait ends early
 /// when the startup stop is cancelled, and the call returns `Ok` then, as a walk does when the stop
 /// ends its own scan.
-async fn retry_until_walked<Walk, Fut>(retry_every: Duration, stop: &StartupStop, mut walk: Walk) -> anyhow::Result<()>
+async fn retry_until_walked<Walk, Fut>(
+  retry_every: Duration,
+  stop: &StartupStop,
+  mut walk: Walk,
+) -> anyhow::Result<()>
 where
   Walk: FnMut() -> Fut,
   Fut: Future<Output = anyhow::Result<()>>,

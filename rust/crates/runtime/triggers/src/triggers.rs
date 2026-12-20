@@ -13,7 +13,9 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::startup_timing::SlowBootStep;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus, WatchTarget, fresh_uuid};
+use charliebot_store::trigger_files::{
+  self, PendingTrigger, TriggerStatus, WatchTarget, fresh_uuid,
+};
 use charliebot_store::{StoreError, layout};
 use charliebot_tasks::completion::{PendingTriggerCancel, PendingTriggerCancelOutcome};
 use charliebot_tasks::dispatch::Dispatcher;
@@ -58,14 +60,22 @@ use watch_targets::{remote_pid, slurm_job};
 
 /// One session's trigger files, in newest-first creation order. The files are the state, so a
 /// listing needs the store's session directory and no manager.
-pub async fn list_session_triggers(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
+pub async fn list_session_triggers(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Vec<PendingTrigger>> {
   let directory = layout::triggers_dir(&features.store.session_dir(session_id));
-  tokio::task::spawn_blocking(move || trigger_list::list(&directory)).await.context("trigger-file list task failed")?
+  tokio::task::spawn_blocking(move || trigger_list::list(&directory))
+    .await
+    .context("trigger-file list task failed")?
 }
 
 /// `list_session_triggers` for a caller already on a blocking thread, through the same list
 /// implementation.
-pub fn list_session_triggers_sync(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
+pub fn list_session_triggers_sync(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Vec<PendingTrigger>> {
   trigger_list::list(&layout::triggers_dir(&features.store.session_dir(session_id)))
 }
 
@@ -125,7 +135,9 @@ impl TriggerManager {
       )));
     }
 
-    if targets.iter().any(|target| matches!(target, WatchTarget::LocalPid { .. })) && !pidfd_available() {
+    if targets.iter().any(|target| matches!(target, WatchTarget::LocalPid { .. }))
+      && !pidfd_available()
+    {
       return Err(TriggerCreateError::Runtime(
         "pidfd_open unavailable: need Linux 5.3+ with kernel pidfd_open support".to_string(),
       ));
@@ -141,19 +153,29 @@ impl TriggerManager {
     verify_local_pids(&targets).map_err(TriggerCreateError::Verify)?;
     self.verify_login_watches(&targets).await?;
     let remote_pids = targets.iter().filter_map(remote_pid).collect::<Vec<_>>();
-    let remote_slurm = targets.iter().filter_map(slurm_job).filter(|target| target.host.is_some()).collect::<Vec<_>>();
+    let remote_slurm = targets
+      .iter()
+      .filter_map(slurm_job)
+      .filter(|target| target.host.is_some())
+      .collect::<Vec<_>>();
     // The id exists before the verifications because the verify ssh starts a pid-only target's end
     // recorder under it, and every verify's remote_ssh_started row names it. A refused registration
     // leaves a recorder that its own timeout bounds.
     let trigger_id = fresh_uuid();
     if !remote_pids.is_empty() {
-      self.verify_remote_pids(&remote_pids, &trigger_id, delay_seconds).await.map_err(TriggerCreateError::Verify)?;
+      self
+        .verify_remote_pids(&remote_pids, &trigger_id, delay_seconds)
+        .await
+        .map_err(TriggerCreateError::Verify)?;
     }
 
     let observed = if remote_slurm.is_empty() {
       Map::new()
     } else {
-      self.verify_remote_slurm(&remote_slurm, &trigger_id).await.map_err(TriggerCreateError::Verify)?
+      self
+        .verify_remote_slurm(&remote_slurm, &trigger_id)
+        .await
+        .map_err(TriggerCreateError::Verify)?
     };
     if let Some(probe_out) = probe_out {
       probe_out.extend(observed);
@@ -168,7 +190,8 @@ impl TriggerManager {
 
     if enforce_pending_limit {
       let pending = self.list_triggers(session_id).await.map_err(TriggerCreateError::Failure)?;
-      let pending_count = pending.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count();
+      let pending_count =
+        pending.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count();
       if pending_count + 1 > MAX_PENDING_TRIGGERS {
         return Err(TriggerCreateError::PendingLimit(format!(
           "session {session_id} has {pending_count} pending triggers (limit {MAX_PENDING_TRIGGERS}); watch several targets with one trigger: --watch A --watch B"
@@ -218,8 +241,8 @@ impl TriggerManager {
     let probes = targets.iter().map(|target| {
       // A pid-only target gets its end recorder inside this verify ssh. A `--cmd` target reads its
       // end from the exit file's mtime instead.
-      let recorder =
-        (target.exit_file.is_none() && max_wait_seconds > 0).then_some(RecorderStart { trigger_id, max_wait_seconds });
+      let recorder = (target.exit_file.is_none() && max_wait_seconds > 0)
+        .then_some(RecorderStart { trigger_id, max_wait_seconds });
       let remote = pid_probe_command(target, recorder.as_ref(), None);
       async move { self.ssh_probe_pid(target, trigger_id, SshPurpose::Verify, &remote).await }
     });
@@ -244,10 +267,17 @@ impl TriggerManager {
     }
   }
 
-  async fn verify_remote_slurm(&self, targets: &[SlurmJob], trigger_id: &str) -> Result<Map<String, Value>, String> {
+  async fn verify_remote_slurm(
+    &self,
+    targets: &[SlurmJob],
+    trigger_id: &str,
+  ) -> Result<Map<String, Value>, String> {
     let mut by_host: HashMap<String, Vec<i64>> = HashMap::new();
     for target in targets {
-      by_host.entry(target.host.clone().expect("remote SLURM targets have hosts")).or_default().push(target.job_id);
+      by_host
+        .entry(target.host.clone().expect("remote SLURM targets have hosts"))
+        .or_default()
+        .push(target.job_id);
     }
     let mut hosts = by_host.keys().cloned().collect::<Vec<_>>();
     hosts.sort();
@@ -319,7 +349,9 @@ impl TriggerManager {
     let ends = self.command_ends(&trigger).await?;
     trigger.status = TriggerStatus::Cancelled;
     self.save_trigger(&trigger).await?;
-    if let Some(task) = self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id) {
+    if let Some(task) =
+      self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id)
+    {
       task.abort();
     }
     tracing::info!(target: TRIGGERS_LOG_TARGET, trigger_id, session = session_id, "trigger_cancelled");
@@ -343,9 +375,10 @@ impl TriggerManager {
     let _walk_timer = SlowBootStep::start("trigger_walk");
     let index = TriggerIndex::read(&home);
     let walk_stop = stop.clone();
-    let walk = tokio::task::spawn_blocking(move || read_session_triggers(&sessions_dir, &walk_stop, &index))
-      .await
-      .context("trigger recovery walk task failed")?;
+    let walk =
+      tokio::task::spawn_blocking(move || read_session_triggers(&sessions_dir, &walk_stop, &index))
+        .await
+        .context("trigger recovery walk task failed")?;
     for session in walk.sessions {
       let mut recovered = 0u64;
       for (path, loaded) in session.triggers {
@@ -421,13 +454,19 @@ impl TriggerManager {
     trigger_files::trigger_path(&self.features.store.session_dir(session_id), trigger_id)
   }
 
-  async fn load_trigger(&self, session_id: &str, trigger_id: &str) -> anyhow::Result<PendingTrigger> {
+  async fn load_trigger(
+    &self,
+    session_id: &str,
+    trigger_id: &str,
+  ) -> anyhow::Result<PendingTrigger> {
     self.load_trigger_path(&self.trigger_path(session_id, trigger_id)).await
   }
 
   async fn load_trigger_path(&self, path: &Path) -> anyhow::Result<PendingTrigger> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || trigger_files::read_trigger(&path)).await.expect("trigger read task completes")
+    tokio::task::spawn_blocking(move || trigger_files::read_trigger(&path))
+      .await
+      .expect("trigger read task completes")
   }
 
   async fn save_trigger(&self, trigger: &PendingTrigger) -> anyhow::Result<()> {
@@ -439,7 +478,10 @@ impl TriggerManager {
       .expect("trigger publish task completes")
   }
 
-  async fn reload_pending(&self, trigger: &PendingTrigger) -> anyhow::Result<Option<PendingTrigger>> {
+  async fn reload_pending(
+    &self,
+    trigger: &PendingTrigger,
+  ) -> anyhow::Result<Option<PendingTrigger>> {
     let path = self.trigger_path(&trigger.session_id, &trigger.id);
     let fresh = match self.load_trigger_path(&path).await {
       Ok(fresh) => fresh,
@@ -452,7 +494,11 @@ impl TriggerManager {
     Ok((fresh.status == TriggerStatus::Pending).then_some(fresh))
   }
 
-  async fn cancel_undeliverable(&self, trigger: &mut PendingTrigger, reason: String) -> anyhow::Result<()> {
+  async fn cancel_undeliverable(
+    &self,
+    trigger: &mut PendingTrigger,
+    reason: String,
+  ) -> anyhow::Result<()> {
     trigger.status = TriggerStatus::Cancelled;
     trigger.fire_reason = Some(reason.clone());
     self.save_trigger(trigger).await?;
@@ -472,12 +518,22 @@ impl TriggerManager {
     Ok(())
   }
 
-  async fn fire_task_tree(&self, trigger: &mut PendingTrigger, message: &str) -> anyhow::Result<()> {
+  async fn fire_task_tree(
+    &self,
+    trigger: &mut PendingTrigger,
+    message: &str,
+  ) -> anyhow::Result<()> {
     self.features.store.load_task_meta(&trigger.session_id).await?;
     let fields = json!({ (event_types::INPUT_ID): trigger.id });
     match self
       .dispatcher
-      .admit_input(&trigger.session_id, event_types::SCHEDULED_TRIGGER, message, ACTOR_SYSTEM, fields)
+      .admit_input(
+        &trigger.session_id,
+        event_types::SCHEDULED_TRIGGER,
+        message,
+        ACTOR_SYSTEM,
+        fields,
+      )
       .await
     {
       Ok(_) => {}
@@ -529,13 +585,18 @@ impl TriggerManager {
 }
 
 impl PendingTriggerCancel for TriggerManager {
-  fn cancel_pending<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
+  fn cancel_pending<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, PendingTriggerCancelOutcome> {
     Box::pin(async move {
       let mut outcome = PendingTriggerCancelOutcome::default();
       let triggers = match self.list_triggers(session_id).await {
         Ok(triggers) => triggers,
         Err(error) => {
-          outcome.failures.push(format!("the pending triggers of session {session_id} could not be listed: {error:#}"));
+          outcome.failures.push(format!(
+            "the pending triggers of session {session_id} could not be listed: {error:#}"
+          ));
           return outcome;
         }
       };
@@ -578,8 +639,10 @@ fn pending_cancel_failure(trigger_id: &str, error: anyhow::Error) -> String {
 
 fn deadline_after(delay_seconds: i64) -> anyhow::Result<UtcDateTime> {
   let duration = time::Duration::seconds(delay_seconds);
-  let deadline =
-    UtcDateTime::now().into_inner().checked_add(duration).ok_or_else(|| anyhow!("delay_seconds is out of range"))?;
+  let deadline = UtcDateTime::now()
+    .into_inner()
+    .checked_add(duration)
+    .ok_or_else(|| anyhow!("delay_seconds is out of range"))?;
   UtcDateTime::parse(&deadline.format(&Rfc3339)?).context("format trigger deadline")
 }
 

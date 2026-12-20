@@ -1,17 +1,19 @@
 //! The tests of the long-watch wait limits and of watch renewal (`watch_renewal.rs`).
 
 use super::{
-  Arc, CompactValue, Duration, FeatureContext, LogCapture, MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, Method,
-  Path, PendingTrigger, SESSION_ID, StatusCode, TRIGGER_ID_FIELD, TriggerManager, TriggerStatus, UtcDateTime, Value,
-  WaitReason, WatchTarget, add_session, add_task_node, event_types, fake_argv, fake_probe_manager, feature_context,
-  install_dispatcher, manager_over, near_future, pending_trigger, probe_behavior, response_json, routes, send, sleep,
+  Arc, CompactValue, Duration, FeatureContext, LogCapture, MAX_TRIGGER_DELAY_SECONDS,
+  MAX_WATCH_WAIT_SECONDS, Method, Path, PendingTrigger, SESSION_ID, StatusCode, TRIGGER_ID_FIELD,
+  TriggerManager, TriggerStatus, UtcDateTime, Value, WaitReason, WatchTarget, add_session,
+  add_task_node, event_types, fake_argv, fake_probe_manager, feature_context, install_dispatcher,
+  manager_over, near_future, pending_trigger, probe_behavior, response_json, routes, send, sleep,
   spawn_sleeper, wait_until_fired,
 };
 
 impl TriggerManager {
   /// The test builder with the liveness checks of a watch at the given interval.
   fn with_check_interval(mut self, interval: Duration) -> Self {
-    self.renewal.check_interval = time::Duration::try_from(interval).expect("the test interval is representable");
+    self.renewal.check_interval =
+      time::Duration::try_from(interval).expect("the test interval is representable");
     self
   }
 }
@@ -25,8 +27,15 @@ fn renewing_manager(
 ) -> Arc<TriggerManager> {
   let empty = probe_behavior("", "", 0);
   Arc::new(
-    fake_probe_manager(features, root, ssh_behavior, empty.clone(), empty, Duration::from_millis(10))
-      .with_check_interval(check),
+    fake_probe_manager(
+      features,
+      root,
+      ssh_behavior,
+      empty.clone(),
+      empty,
+      Duration::from_millis(10),
+    )
+    .with_check_interval(check),
   )
 }
 
@@ -44,7 +53,12 @@ impl Sleeper {
   }
 
   fn target(&self) -> WatchTarget {
-    WatchTarget::LocalPid { pid: i64::from(self.pid()), exit_file: None, log: None, pid_start: None }
+    WatchTarget::LocalPid {
+      pid: i64::from(self.pid()),
+      exit_file: None,
+      log: None,
+      pid_start: None,
+    }
   }
 
   fn end(self) {}
@@ -58,7 +72,13 @@ impl Drop for Sleeper {
 }
 
 fn dark_remote_pid() -> WatchTarget {
-  WatchTarget::RemotePid { host: "synthetic-host".to_string(), pid: 41, exit_file: None, log: None, pid_start: None }
+  WatchTarget::RemotePid {
+    host: "synthetic-host".to_string(),
+    pid: 41,
+    exit_file: None,
+    log: None,
+    pid_start: None,
+  }
 }
 
 /// The content of every scheduled input the session holds.
@@ -68,13 +88,21 @@ fn scheduled_inputs(features: &FeatureContext) -> Vec<String> {
     .load_all_facts(SESSION_ID)
     .expect("read task events")
     .iter()
-    .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER))
-    .map(|event| event.get("content").and_then(CompactValue::as_str).expect("input content").to_string())
+    .filter(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
+    })
+    .map(|event| {
+      event.get("content").and_then(CompactValue::as_str).expect("input content").to_string()
+    })
     .collect()
 }
 
 /// The wait until one trigger's file holds at least `count` renewals.
-async fn wait_for_renewals(manager: &Arc<TriggerManager>, trigger_id: &str, count: usize) -> PendingTrigger {
+async fn wait_for_renewals(
+  manager: &Arc<TriggerManager>,
+  trigger_id: &str,
+  count: usize,
+) -> PendingTrigger {
   for _ in 0..1000 {
     if let Ok(trigger) = manager.load_trigger(SESSION_ID, trigger_id).await
       && trigger.renewed_at.len() >= count
@@ -101,8 +129,12 @@ async fn a_live_watch_is_renewed_without_a_wake_and_fires_once_when_its_targets_
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
-  let manager =
-    renewing_manager(Arc::clone(&features), home.path(), probe_behavior("", "", 0), Duration::from_millis(100));
+  let manager = renewing_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    Duration::from_millis(100),
+  );
   let log = LogCapture::default();
   let _capture = log.install();
   let (first, second) = (Sleeper::spawn(), Sleeper::spawn());
@@ -116,17 +148,27 @@ async fn a_live_watch_is_renewed_without_a_wake_and_fires_once_when_its_targets_
   assert_eq!(renewed.status, TriggerStatus::Pending);
   assert_eq!(renewed.fire_at, trigger.fire_at, "a renewal keeps the trigger's own deadline");
   assert!(scheduled_inputs(&features).is_empty(), "a renewal admits no input");
-  assert!(log.text().lines().any(|line| line.contains("trigger_renewed") && line.contains(&trigger.id)));
+  assert!(
+    log.text().lines().any(|line| line.contains("trigger_renewed") && line.contains(&trigger.id))
+  );
 
   first.end();
-  let after_first_end = wait_for_renewals(&manager, &trigger.id, renewed.renewed_at.len() + 2).await;
-  assert_eq!(after_first_end.status, TriggerStatus::Pending, "one finished target does not end the watch");
+  let after_first_end =
+    wait_for_renewals(&manager, &trigger.id, renewed.renewed_at.len() + 2).await;
+  assert_eq!(
+    after_first_end.status,
+    TriggerStatus::Pending,
+    "one finished target does not end the watch"
+  );
   assert!(scheduled_inputs(&features).is_empty());
 
   second.end();
   let fired = wait_until_fired(&manager, &trigger.id).await;
   assert_eq!(fired.fire_reason.as_deref(), Some("completed"));
-  assert!(fired.renewed_at.len() >= after_first_end.renewed_at.len(), "the fired record keeps its renewals");
+  assert!(
+    fired.renewed_at.len() >= after_first_end.renewed_at.len(),
+    "the fired record keeps its renewals"
+  );
   let inputs = scheduled_inputs(&features);
   assert_eq!(inputs.len(), 1, "{inputs:?}");
   assert!(inputs[0].contains("[Scheduled trigger fired | completed]"), "{}", inputs[0]);
@@ -146,10 +188,15 @@ async fn a_renewed_watch_fires_timeout_at_its_own_deadline() {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
-  let manager =
-    renewing_manager(Arc::clone(&features), home.path(), probe_behavior("", "", 0), Duration::from_millis(200));
+  let manager = renewing_manager(
+    Arc::clone(&features),
+    home.path(),
+    probe_behavior("", "", 0),
+    Duration::from_millis(200),
+  );
   let sleeper = Sleeper::spawn();
-  let trigger = pending_trigger("synthetic-ceiling", SESSION_ID, near_future(1), vec![sleeper.target()]);
+  let trigger =
+    pending_trigger("synthetic-ceiling", SESSION_ID, near_future(1), vec![sleeper.target()]);
   manager.save_trigger(&trigger).await.expect("save trigger");
   manager.wait_and_fire(trigger.clone(), false).await.expect("fire at the deadline");
   let fired = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read fired trigger");
@@ -169,8 +216,10 @@ async fn a_renewed_watch_fires_timeout_at_its_own_deadline() {
 async fn a_remote_pid_that_does_not_answer_its_check_fires_timeout() {
   let (home, features) = feature_context();
   let dark = probe_behavior("", "synthetic ssh refusal\n", 255);
-  let manager = renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_millis(100));
-  let trigger = pending_trigger("synthetic-dark-pid", SESSION_ID, near_future(120), vec![dark_remote_pid()]);
+  let manager =
+    renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_millis(100));
+  let trigger =
+    pending_trigger("synthetic-dark-pid", SESSION_ID, near_future(120), vec![dark_remote_pid()]);
   manager.save_trigger(&trigger).await.expect("save trigger");
   let outcome = manager.wait_for_trigger(&trigger).await.expect("wait");
   assert_eq!(outcome.reason, WaitReason::Timeout);
@@ -188,9 +237,11 @@ async fn a_slurm_host_dark_past_its_grace_fires_timeout_without_a_renewal() {
   let dark = probe_behavior("", "synthetic ssh refusal\n", 255);
   let manager = renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_secs(1));
   let target = WatchTarget::SlurmJob { host: Some("synthetic-host".to_string()), job_id: 123 };
-  let mut trigger = pending_trigger("synthetic-dark-slurm", SESSION_ID, near_future(120), vec![target]);
+  let mut trigger =
+    pending_trigger("synthetic-dark-slurm", SESSION_ID, near_future(120), vec![target]);
   // The first check is already due, so the leg ends as soon as the group answers.
-  trigger.created_at = UtcDateTime::from(time::OffsetDateTime::now_utc() - time::Duration::hours(1));
+  trigger.created_at =
+    UtcDateTime::from(time::OffsetDateTime::now_utc() - time::Duration::hours(1));
   manager.save_trigger(&trigger).await.expect("save trigger");
   let dark_past_grace = manager.wait_for_trigger(&trigger).await.expect("wait");
   assert_eq!(dark_past_grace.reason, WaitReason::Timeout);
@@ -210,14 +261,21 @@ async fn the_liveness_check_asks_remote_targets_and_trusts_a_local_pidfd() {
   let (home, features) = feature_context();
   let dark = probe_behavior("", "synthetic ssh refusal\n", 255);
   let manager = renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_secs(1));
-  let local =
-    WatchTarget::LocalPid { pid: 7, exit_file: None, log: Some("/synthetic/log".to_string()), pid_start: None };
+  let local = WatchTarget::LocalPid {
+    pid: 7,
+    exit_file: None,
+    log: Some("/synthetic/log".to_string()),
+    pid_start: None,
+  };
   let slurm = WatchTarget::SlurmJob { host: Some("synthetic-host".to_string()), job_id: 123 };
 
   let local_only = manager.check_liveness(std::slice::from_ref(&local), "synthetic-check").await;
   assert!(local_only.all_answered);
   assert_eq!(local_only.labels, ["7, log /synthetic/log"]);
-  assert!(!home.path().join("fake-bin/fake-ssh.argv.jsonl").exists(), "a local pid starts no probe");
+  assert!(
+    !home.path().join("fake-bin/fake-ssh.argv.jsonl").exists(),
+    "a local pid starts no probe"
+  );
 
   let mixed = manager.check_liveness(&[local, dark_remote_pid(), slurm], "synthetic-check").await;
   assert!(!mixed.all_answered);
@@ -245,8 +303,10 @@ async fn an_answering_remote_pid_is_renewed_and_a_cancel_stops_the_renewals() {
   add_task_node(&features, SESSION_ID).await;
   install_dispatcher(&features);
   let alive = probe_behavior("ALIVE\n", "", 0);
-  let manager = renewing_manager(Arc::clone(&features), home.path(), alive, Duration::from_millis(100));
-  let trigger = pending_trigger("synthetic-alive-pid", SESSION_ID, near_future(120), vec![dark_remote_pid()]);
+  let manager =
+    renewing_manager(Arc::clone(&features), home.path(), alive, Duration::from_millis(100));
+  let trigger =
+    pending_trigger("synthetic-alive-pid", SESSION_ID, near_future(120), vec![dark_remote_pid()]);
   manager.save_trigger(&trigger).await.expect("save trigger");
   manager.start_task(trigger.clone(), false);
   let renewed = wait_for_renewals(&manager, &trigger.id, 2).await;
@@ -256,7 +316,11 @@ async fn an_answering_remote_pid_is_renewed_and_a_cancel_stops_the_renewals() {
   assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel"));
   sleep(Duration::from_millis(350)).await;
   let cancelled = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger");
-  assert_eq!(cancelled.status, TriggerStatus::Cancelled, "no renewal puts a cancelled trigger back to pending");
+  assert_eq!(
+    cancelled.status,
+    TriggerStatus::Cancelled,
+    "no renewal puts a cancelled trigger back to pending"
+  );
   assert!(scheduled_inputs(&features).is_empty());
 }
 
@@ -271,10 +335,17 @@ async fn a_restart_resumes_the_renewal_schedule_from_the_trigger_file() {
   install_dispatcher(&features);
   let interval = Duration::from_millis(400);
   let sleeper = Sleeper::spawn();
-  let mut trigger = pending_trigger("synthetic-restart-renewal", SESSION_ID, near_future(120), vec![sleeper.target()]);
-  trigger.created_at = UtcDateTime::from(time::OffsetDateTime::now_utc() - time::Duration::hours(1));
+  let mut trigger = pending_trigger(
+    "synthetic-restart-renewal",
+    SESSION_ID,
+    near_future(120),
+    vec![sleeper.target()],
+  );
+  trigger.created_at =
+    UtcDateTime::from(time::OffsetDateTime::now_utc() - time::Duration::hours(1));
 
-  let first_boot = renewing_manager(Arc::clone(&features), home.path(), probe_behavior("", "", 0), interval);
+  let first_boot =
+    renewing_manager(Arc::clone(&features), home.path(), probe_behavior("", "", 0), interval);
   first_boot.save_trigger(&trigger).await.expect("save trigger");
   first_boot.recover_pending().await.expect("recover the overdue watch");
   let overdue = wait_for_renewals(&first_boot, &trigger.id, 1).await;
@@ -284,7 +355,8 @@ async fn a_restart_resumes_the_renewal_schedule_from_the_trigger_file() {
   let recorded = *stored.renewed_at.last().expect("the renewal is on file");
 
   let second_root = home.path().join("second-boot");
-  let second_boot = renewing_manager(Arc::clone(&features), &second_root, probe_behavior("", "", 0), interval);
+  let second_boot =
+    renewing_manager(Arc::clone(&features), &second_root, probe_behavior("", "", 0), interval);
   second_boot.recover_pending().await.expect("recover the renewed watch");
   let next = wait_for_renewals(&second_boot, &trigger.id, stored.renewed_at.len() + 1).await;
   let gap = next.renewed_at[stored.renewed_at.len()].into_inner() - recorded.into_inner();
@@ -350,6 +422,9 @@ async fn schedule_route_takes_a_watch_up_to_the_watch_limit() {
   let id = body[TRIGGER_ID_FIELD].as_str().expect("trigger id");
   let stored = manager.load_trigger(SESSION_ID, id).await.expect("saved trigger");
   let wait = stored.fire_at.into_inner() - stored.created_at.into_inner();
-  assert!(wait > time::Duration::seconds(MAX_TRIGGER_DELAY_SECONDS), "the deadline is the requested one: {wait}");
+  assert!(
+    wait > time::Duration::seconds(MAX_TRIGGER_DELAY_SECONDS),
+    "the deadline is the requested one: {wait}"
+  );
   manager.cancel_trigger(SESSION_ID, id).await.expect("cancel the watch");
 }

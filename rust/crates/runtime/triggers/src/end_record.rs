@@ -107,7 +107,12 @@ pub fn reading(
 ) -> Option<RemoteTargetEnd> {
   let offset_ms = clock_offset_ms(remote_now_ns, local_midpoint_ns);
   let end_at = ns_to_datetime(end_remote_ns - i128::from(offset_ms) * 1_000_000)?;
-  Some(RemoteTargetEnd { end_at: Some(end_at), source: Some(source), clock_offset_ms: Some(offset_ms), seen_gone_at })
+  Some(RemoteTargetEnd {
+    end_at: Some(end_at),
+    source: Some(source),
+    clock_offset_ms: Some(offset_ms),
+    seen_gone_at,
+  })
 }
 
 /// The end-file path of one watched pid, as a remote shell word. Double quotes keep `$HOME` expandable while the
@@ -124,8 +129,9 @@ pub fn end_file_word(trigger_id: &str, pid: i64) -> String {
 pub fn recorder_command(pid: i64, trigger_id: &str, max_wait_seconds: i64) -> String {
   let dir = format!("\"{REMOTE_RUNS_DIR}/{WATCH_DIR_NAME_PREFIX}{trigger_id}\"");
   let end_file = end_file_word(trigger_id, pid);
-  let payload =
-    format!("timeout {max_wait_seconds} tail --pid={pid} -f /dev/null >/dev/null 2>&1 && date +%s.%N > {end_file}");
+  let payload = format!(
+    "timeout {max_wait_seconds} tail --pid={pid} -f /dev/null >/dev/null 2>&1 && date +%s.%N > {end_file}"
+  );
   format!("mkdir -p {dir} && {{ setsid sh -c '{payload}' </dev/null >/dev/null 2>&1 & }}; ")
 }
 
@@ -171,8 +177,11 @@ pub const READBACK_END_TAG: &str = "T2";
 /// clock the offset math uses is the midpoint of the two dates, because the local midpoint spans the same wait.
 pub fn pid_readback_read(stdout: &str) -> PidProbeRead {
   let lines: Vec<&str> = stdout.trim().lines().collect();
-  let tagged =
-    |tag: &str| lines.iter().find_map(|line| line.strip_prefix(tag).and_then(|rest| parse_epoch_ns(rest.trim())));
+  let tagged = |tag: &str| {
+    lines
+      .iter()
+      .find_map(|line| line.strip_prefix(tag).and_then(|rest| parse_epoch_ns(rest.trim())))
+  };
   let start = tagged(READBACK_START_TAG);
   let now_ns = match (start, tagged(READBACK_END_TAG)) {
     (Some(start), Some(end)) => Some(start + (end - start) / 2),
@@ -289,7 +298,9 @@ pub fn system_epoch_ns(at: SystemTime) -> Option<i128> {
 
 /// One epoch ns instant, as a UTC datetime.
 pub fn ns_to_datetime(ns: i128) -> Option<OffsetDateTime> {
-  OffsetDateTime::from_unix_timestamp_nanos(ns).ok().map(|datetime| datetime.to_offset(UtcOffset::UTC))
+  OffsetDateTime::from_unix_timestamp_nanos(ns)
+    .ok()
+    .map(|datetime| datetime.to_offset(UtcOffset::UTC))
 }
 
 /// One UTC datetime, as the RFC 3339 text the `trigger_fired` fields carry.

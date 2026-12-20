@@ -32,10 +32,11 @@ fn main() {
   let data_path = link.with_file_name(PROBE_FILE_NAME);
   let body = fs::read_to_string(&data_path)
     .unwrap_or_else(|error| panic!("read probe behavior {}: {error}", data_path.display()));
-  let behavior: Value =
-    serde_json::from_str(&body).unwrap_or_else(|error| panic!("parse probe behavior {}: {error}", data_path.display()));
-  let role_behavior =
-    behavior.get(&role).unwrap_or_else(|| panic!("probe behavior {} states no role {role}", data_path.display()));
+  let behavior: Value = serde_json::from_str(&body)
+    .unwrap_or_else(|error| panic!("parse probe behavior {}: {error}", data_path.display()));
+  let role_behavior = behavior
+    .get(&role)
+    .unwrap_or_else(|| panic!("probe behavior {} states no role {role}", data_path.display()));
   let entry = sequence_entry(role_behavior, &link, &role);
   record_invocation(&argv, &link, &role);
   if role_behavior.get("run_remote").and_then(Value::as_bool) == Some(true) {
@@ -81,7 +82,10 @@ fn sequence_entry(role_behavior: &Value, link: &Path, role: &str) -> Value {
   let entries = sequence.as_array().expect("probe behavior sequence is a list");
   assert!(!entries.is_empty(), "probe behavior sequence for {role} is empty");
   let calls_path = link.with_file_name(format!("{role}.calls"));
-  let index = fs::read_to_string(&calls_path).ok().and_then(|text| text.trim().parse::<usize>().ok()).unwrap_or(0);
+  let index = fs::read_to_string(&calls_path)
+    .ok()
+    .and_then(|text| text.trim().parse::<usize>().ok())
+    .unwrap_or(0);
   fs::write(&calls_path, format!("{}", index + 1)).expect("record the invocation index");
   entries.get(index).unwrap_or_else(|| entries.last().expect("the sequence is non-empty")).clone()
 }
@@ -90,13 +94,15 @@ fn sequence_entry(role_behavior: &Value, link: &Path, role: &str) -> Value {
 fn record_invocation(argv: &[String], link: &Path, role: &str) {
   let argv_path = link.with_file_name(format!("{role}.argv.jsonl"));
   let line = serde_json::to_string(argv).expect("serialize argv");
-  let mut file = OpenOptions::new().create(true).append(true).open(&argv_path).expect("open argv log");
+  let mut file =
+    OpenOptions::new().create(true).append(true).open(&argv_path).expect("open argv log");
   file.write_all(format!("{line}\n").as_bytes()).expect("append argv log");
 }
 
 /// The helper host's clock, as `date +%s.%N` prints it. A sequence entry writes `$NOW_NS` where a real date line
 /// belongs, so the offset math of the code under test measures a same-host clock.
 fn now_epoch_ns() -> String {
-  let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("the system time is after the Unix epoch");
+  let now =
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("the system time is after the Unix epoch");
   format!("{}.{:09}", now.as_secs(), now.subsec_nanos())
 }

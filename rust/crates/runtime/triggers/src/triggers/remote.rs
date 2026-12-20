@@ -10,12 +10,13 @@ use time::OffsetDateTime;
 
 use super::fire_log::{end_reading_or_warn, seen_gone_only};
 use super::model::{
-  Finish, LocalPid, PROBE_ALIVE_WORD, PROBE_DEAD_WORD, PidProbeOutcome, ProbeStatus, RemotePid, SQUEUE_SECTION_MARKER,
-  SQUEUE_STATUS_PREFIX, SQUEUE_STATUS_SUFFIX, SSH_OVERALL_TIMEOUT_SECONDS, SacctReading, SlurmProbe, SshPurpose,
-  SshRun, TriggerManager, failed_watch_end,
+  Finish, LocalPid, PROBE_ALIVE_WORD, PROBE_DEAD_WORD, PidProbeOutcome, ProbeStatus, RemotePid,
+  SQUEUE_SECTION_MARKER, SQUEUE_STATUS_PREFIX, SQUEUE_STATUS_SUFFIX, SSH_OVERALL_TIMEOUT_SECONDS,
+  SacctReading, SlurmProbe, SshPurpose, SshRun, TriggerManager, failed_watch_end,
 };
 use super::probe::{
-  exit_state_label, pid_readback_command, read_slurm_probe, remote_ssh_argv, run_probe_command, sh_word,
+  exit_state_label, pid_readback_command, read_slurm_probe, remote_ssh_argv, run_probe_command,
+  sh_word,
 };
 use crate::end_record::{self, EndSource, ExitRead, PidProbeRead, RemoteTargetEnd};
 
@@ -55,11 +56,19 @@ impl TriggerManager {
       _ => {
         let combined = raw.trim();
         let error = if combined.is_empty() {
-          format!("ssh exit {}", output.status.code().map_or_else(|| "None".to_string(), |code| code.to_string()))
+          format!(
+            "ssh exit {}",
+            output.status.code().map_or_else(|| "None".to_string(), |code| code.to_string())
+          )
         } else {
           combined.to_string()
         };
-        return PidProbeOutcome { status: ProbeStatus::Error, raw: error, read, local_mid_ns: run.local_mid_ns };
+        return PidProbeOutcome {
+          status: ProbeStatus::Error,
+          raw: error,
+          read,
+          local_mid_ns: run.local_mid_ns,
+        };
       }
     };
     PidProbeOutcome { status, raw, read, local_mid_ns: run.local_mid_ns }
@@ -67,21 +76,42 @@ impl TriggerManager {
 
   /// The confirmation of one pid that the held session reported gone, with the same verdict and end-file read the
   /// fire path takes from an interval probe. The ssh is a readback: the held report is only the trigger for it.
-  pub(super) async fn held_readback_pid(&self, target: &RemotePid, trigger_id: &str) -> PidProbeOutcome {
+  pub(super) async fn held_readback_pid(
+    &self,
+    target: &RemotePid,
+    trigger_id: &str,
+  ) -> PidProbeOutcome {
     // Only a pid-only target has a recorder end file. A `--cmd` target's end is the exit file `remote_finish` reads,
     // so its readback waits for no recorder and stays short.
-    let end_file = target.exit_file.is_none().then(|| end_record::end_file_word(trigger_id, target.pid));
+    let end_file =
+      target.exit_file.is_none().then(|| end_record::end_file_word(trigger_id, target.pid));
     let remote = pid_readback_command(target.pid, end_file.as_deref());
-    self.ssh_probe_pid_with(target, trigger_id, SshPurpose::Readback, &remote, end_record::pid_readback_read).await
+    self
+      .ssh_probe_pid_with(
+        target,
+        trigger_id,
+        SshPurpose::Readback,
+        &remote,
+        end_record::pid_readback_read,
+      )
+      .await
   }
 
   /// One remote ssh process, run with the `remote_ssh_started` row logged to count ssh processes per wake across
   /// restarts. The local midpoint brackets the whole run, so a readback's offset math measures the same ssh it
   /// reads the remote time from.
-  pub(super) async fn run_remote_ssh(&self, host: &str, remote: &str, trigger_id: &str, purpose: SshPurpose) -> SshRun {
+  pub(super) async fn run_remote_ssh(
+    &self,
+    host: &str,
+    remote: &str,
+    trigger_id: &str,
+    purpose: SshPurpose,
+  ) -> SshRun {
     let command = match self.ssh_argv(host, remote) {
       Ok(command) => command,
-      Err(error) => return SshRun { result: Err(format!("spawn failed: {error}")), local_mid_ns: None },
+      Err(error) => {
+        return SshRun { result: Err(format!("spawn failed: {error}")), local_mid_ns: None };
+      }
     };
     tracing::info!(
       target: TRIGGERS_LOG_TARGET,
@@ -91,7 +121,12 @@ impl TriggerManager {
       "remote_ssh_started"
     );
     let started = SystemTime::now();
-    let result = run_probe_command(command, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), SSH_PROGRAM).await;
+    let result = run_probe_command(
+      command,
+      Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)),
+      SSH_PROGRAM,
+    )
+    .await;
     let local_mid_ns = end_record::local_midpoint_ns(started, SystemTime::now());
     SshRun { result, local_mid_ns }
   }
@@ -112,7 +147,8 @@ impl TriggerManager {
     purpose: SshPurpose,
   ) -> SacctReading {
     let ids = job_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let sacct_args = format!("-j {ids} -X -n -P --format={}", end_record::SACCT_FORMAT_COLUMNS.join(","));
+    let sacct_args =
+      format!("-j {ids} -X -n -P --format={}", end_record::SACCT_FORMAT_COLUMNS.join(","));
     let squeue_args = format!("-j {ids} -h -o {}", sh_word("%A|%T|%r"));
     let script = |sacct: &str, squeue: &str| {
       format!(
@@ -125,7 +161,8 @@ impl TriggerManager {
     };
     let (output, local_mid_ns) = match host {
       Some(host) => {
-        let remote = format!("{}; {}", end_record::SACCT_REMOTE_CLOCK_PREFIX, script("sacct", "squeue"));
+        let remote =
+          format!("{}; {}", end_record::SACCT_REMOTE_CLOCK_PREFIX, script("sacct", "squeue"));
         let run = self.run_remote_ssh(host, &remote, trigger_id, purpose).await;
         match run.result {
           Ok(output) => (output, run.local_mid_ns),
@@ -139,9 +176,14 @@ impl TriggerManager {
         let path_prefix = Path::new(&self.probe_programs.sacct)
           .parent()
           .filter(|dir| !dir.as_os_str().is_empty())
-          .map_or_else(String::new, |dir| format!("PATH={}:$PATH; export PATH; ", sh_word(&dir.to_string_lossy())));
-        let command =
-          vec!["sh".to_string(), "-c".to_string(), format!("{path_prefix}{}", script(&sacct_program, "squeue"))];
+          .map_or_else(String::new, |dir| {
+            format!("PATH={}:$PATH; export PATH; ", sh_word(&dir.to_string_lossy()))
+          });
+        let command = vec![
+          "sh".to_string(),
+          "-c".to_string(),
+          format!("{path_prefix}{}", script(&sacct_program, "squeue")),
+        ];
         match run_probe_command(command, None, "sacct").await {
           Ok(output) => (output, None),
           Err(error) => return SacctReading::error(error),
@@ -173,13 +215,23 @@ impl TriggerManager {
         return SacctReading::error(message);
       }
     };
-    SacctReading { states, reasons, error: None, prefix: end_record::sacct_probe_prefix(&stdout), local_mid_ns }
+    SacctReading {
+      states,
+      reasons,
+      error: None,
+      prefix: end_record::sacct_probe_prefix(&stdout),
+      local_mid_ns,
+    }
   }
 
   /// One `--cmd` target's exit file read back over ssh: the exit code, the file's mtime as the launch's end
   /// instant, and the date line that measures the offset. A failure is logged and yields no reading. It never
   /// delays or blocks the fire.
-  pub(super) async fn remote_exit_read(&self, target: &RemotePid, trigger_id: &str) -> (ExitRead, Option<i128>) {
+  pub(super) async fn remote_exit_read(
+    &self,
+    target: &RemotePid,
+    trigger_id: &str,
+  ) -> (ExitRead, Option<i128>) {
     let failed = |read: ExitRead| (read, None);
     let Some(exit_file) = target.exit_file.as_deref() else {
       return failed(ExitRead { code: None, mtime_ns: None, now_ns: None });
@@ -244,22 +296,42 @@ impl TriggerManager {
     }
     let (read, local_mid_ns) = self.remote_exit_read(target, trigger_id).await;
     let end = match (read.mtime_ns, read.now_ns, local_mid_ns) {
-      (Some(mtime_ns), Some(now_ns), Some(local_mid_ns)) => {
-        end_reading_or_warn(mtime_ns, now_ns, local_mid_ns, EndSource::ExitFileMtime, seen_gone_at, trigger_id, &base)
-          .unwrap_or_else(|| seen_gone_only(seen_gone_at))
-      }
+      (Some(mtime_ns), Some(now_ns), Some(local_mid_ns)) => end_reading_or_warn(
+        mtime_ns,
+        now_ns,
+        local_mid_ns,
+        EndSource::ExitFileMtime,
+        seen_gone_at,
+        trigger_id,
+        &base,
+      )
+      .unwrap_or_else(|| seen_gone_only(seen_gone_at)),
       (None, _, _) | (_, None, _) | (_, _, None) => {
         tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id, target = %base, "remote_end_read_failed");
         seen_gone_only(seen_gone_at)
       }
     };
     let failed = failed_watch_end(target.exit_file.as_deref(), read.code.as_deref());
-    (Finish { label: exit_state_label(&base, read.code.as_deref(), target.log.as_deref()), failed }, end)
+    (
+      Finish {
+        label: exit_state_label(&base, read.code.as_deref(), target.log.as_deref()),
+        failed,
+      },
+      end,
+    )
   }
 
-  pub(super) async fn local_finished_label(&self, target: &LocalPid, gone_at_start: bool) -> Finish {
+  pub(super) async fn local_finished_label(
+    &self,
+    target: &LocalPid,
+    gone_at_start: bool,
+  ) -> Finish {
     if target.exit_file.is_none() {
-      let label = if gone_at_start { format!("{} (gone at start)", target.pid) } else { target.pid.to_string() };
+      let label = if gone_at_start {
+        format!("{} (gone at start)", target.pid)
+      } else {
+        target.pid.to_string()
+      };
       return Finish { label, failed: false };
     }
     let exit_file = target.exit_file.as_deref().expect("an exit file was checked");

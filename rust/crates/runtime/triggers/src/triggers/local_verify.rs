@@ -15,8 +15,12 @@ pub(super) fn verify_local_pids(targets: &[WatchTarget]) -> Result<(), String> {
   let bad = targets
     .iter()
     .filter_map(|target| match target {
-      WatchTarget::LocalPid { pid, .. } => check_local_pid(*pid).err().map(|reason| format!("{pid} -> {reason}")),
-      WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => None,
+      WatchTarget::LocalPid { pid, .. } => {
+        check_local_pid(*pid).err().map(|reason| format!("{pid} -> {reason}"))
+      }
+      WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => {
+        None
+      }
     })
     .collect::<Vec<_>>();
   if bad.is_empty() {

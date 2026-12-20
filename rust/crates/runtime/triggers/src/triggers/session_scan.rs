@@ -30,7 +30,11 @@ pub(super) fn log_slow_trigger_recovery(session_dir: &Path, recovered: u64, read
 /// The trigger walk over every session's trigger files under `sessions_dir`: they are read in directory order, until a
 /// stop request or an error. The sessions are read in parallel, and the walk keeps those before the first error in
 /// directory order.
-pub(super) fn read_session_triggers(sessions_dir: &Path, stop: &StartupStop, index: &TriggerIndex) -> TriggerWalk {
+pub(super) fn read_session_triggers(
+  sessions_dir: &Path,
+  stop: &StartupStop,
+  index: &TriggerIndex,
+) -> TriggerWalk {
   let none_read = |end| TriggerWalk { sessions: Vec::new(), index_rows: Vec::new(), end };
   let entries = match std::fs::read_dir(sessions_dir) {
     Ok(entries) => entries,
@@ -92,7 +96,8 @@ pub(super) fn read_one_session_triggers(
   let mut triggers = Vec::with_capacity(files.len());
   let mut index_rows = Vec::new();
   for (path, stat) in files {
-    let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let file_name =
+      path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let identity = TriggerFileIdentity::of(&stat);
     // A row the file still matches proves it not pending: the status can change only by replacing the file.
     if index.serves(&session_id, &file_name, identity) {
@@ -107,5 +112,10 @@ pub(super) fn read_one_session_triggers(
     }
     triggers.push((path, loaded));
   }
-  Ok(Some(SessionTriggers { dir: entry.path(), triggers, index_rows, read_time: started.elapsed() }))
+  Ok(Some(SessionTriggers {
+    dir: entry.path(),
+    triggers,
+    index_rows,
+    read_time: started.elapsed(),
+  }))
 }

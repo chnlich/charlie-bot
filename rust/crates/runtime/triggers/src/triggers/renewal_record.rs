@@ -24,11 +24,18 @@ pub(super) struct RenewalState {
 
 impl RenewalState {
   pub(super) fn new() -> Self {
-    Self { check_interval: Duration::seconds(MAX_TRIGGER_DELAY_SECONDS), record_lock: Arc::new(StdMutex::new(())) }
+    Self {
+      check_interval: Duration::seconds(MAX_TRIGGER_DELAY_SECONDS),
+      record_lock: Arc::new(StdMutex::new(())),
+    }
   }
 
   /// One trigger file written under the record lock. It blocks, so the caller runs it on a blocking thread.
-  pub(super) fn write_trigger(&self, session_dir: &Path, trigger: &PendingTrigger) -> anyhow::Result<()> {
+  pub(super) fn write_trigger(
+    &self,
+    session_dir: &Path,
+    trigger: &PendingTrigger,
+  ) -> anyhow::Result<()> {
     let _guard = self.record_lock.lock().expect("trigger record lock is not poisoned");
     trigger_files::write_trigger(session_dir, trigger)
   }

@@ -152,7 +152,9 @@ fn cmd_wrappers(trigger: &PendingTrigger) -> impl Iterator<Item = CmdWrapper<'_>
 
 /// The ends of a trigger's wrappers that carry their start tick. A wrapper without a tick is not in this list.
 pub(super) fn timed_command_ends(trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
-  cmd_wrappers(trigger).filter_map(|wrapper| wrapper.pid_start.map(|tick| wrapper.end(tick))).collect()
+  cmd_wrappers(trigger)
+    .filter_map(|wrapper| wrapper.pid_start.map(|tick| wrapper.end(tick)))
+    .collect()
 }
 
 /// The marker of one launch: its launch directory and its exit file name, which the wrapper's command line carries.
@@ -167,7 +169,10 @@ fn launch_marker(exit_file: &str) -> anyhow::Result<String> {
 impl TriggerManager {
   /// The wrappers that a cancel of `trigger` ends. A wrapper without its recorded start tick is not signalled: it needs
   /// no end when the untimed check finds it gone, and otherwise the cancel is refused before any state change.
-  pub(super) async fn command_ends(&self, trigger: &PendingTrigger) -> anyhow::Result<Vec<CommandEnd>> {
+  pub(super) async fn command_ends(
+    &self,
+    trigger: &PendingTrigger,
+  ) -> anyhow::Result<Vec<CommandEnd>> {
     for wrapper in cmd_wrappers(trigger).filter(|wrapper| wrapper.pid_start.is_none()) {
       self.check_untimed_wrapper(&trigger.id, wrapper.host, wrapper.pid).await?;
     }
@@ -184,7 +189,12 @@ impl TriggerManager {
   ) -> Result<(), CommandUnverified> {
     let answer = match host {
       None => run_local_untimed_check(pid).await,
-      Some(host) => self.run_remote_ssh(host, &untimed_check_line(pid), trigger_id, SshPurpose::Check).await.result,
+      Some(host) => {
+        self
+          .run_remote_ssh(host, &untimed_check_line(pid), trigger_id, SshPurpose::Check)
+          .await
+          .result
+      }
     };
     let reason = match answer {
       Ok(output) => {
@@ -192,7 +202,8 @@ impl TriggerManager {
         match (output.status.success(), stdout.as_str()) {
           (true, "GONE") => return Ok(()),
           (true, "ALIVE") => {
-            "the process is alive, and without its start tick it is not confirmed as the wrapper".to_string()
+            "the process is alive, and without its start tick it is not confirmed as the wrapper"
+              .to_string()
           }
           _ => format!("the check answered {stdout:?} and exited with {}", output.status),
         }
@@ -205,7 +216,11 @@ impl TriggerManager {
   /// Ends each wrapper's process group, one after another. Every wrapper is attempted, so a failure does not leave a later
   /// command running unannounced: the failures are returned together as a `CommandEndFailed` that names each one. Ok
   /// holds whether an end killed a group.
-  pub(super) async fn end_command_groups(&self, trigger_id: &str, ends: &[CommandEnd]) -> anyhow::Result<bool> {
+  pub(super) async fn end_command_groups(
+    &self,
+    trigger_id: &str,
+    ends: &[CommandEnd],
+  ) -> anyhow::Result<bool> {
     let mut killed = false;
     let mut failures = Vec::new();
     for end in ends {
@@ -239,12 +254,23 @@ impl TriggerManager {
         }
       }
     }
-    if failures.is_empty() { Ok(killed) } else { Err(CommandEndFailed::new(trigger_id, &failures).into()) }
+    if failures.is_empty() {
+      Ok(killed)
+    } else {
+      Err(CommandEndFailed::new(trigger_id, &failures).into())
+    }
   }
 
-  async fn run_remote_end(&self, host: &str, trigger_id: &str, end: &CommandEnd) -> anyhow::Result<&'static str> {
+  async fn run_remote_end(
+    &self,
+    host: &str,
+    trigger_id: &str,
+    end: &CommandEnd,
+  ) -> anyhow::Result<&'static str> {
     let run = self.run_remote_ssh(host, &end_command_line(end), trigger_id, SshPurpose::End).await;
-    let output = run.result.map_err(|error| anyhow!("ssh to {host} failed while ending pid {}: {error}", end.pid))?;
+    let output = run
+      .result
+      .map_err(|error| anyhow!("ssh to {host} failed while ending pid {}: {error}", end.pid))?;
     parse_outcome(end, &output)
   }
 }
@@ -259,16 +285,22 @@ async fn run_local_end(end: &CommandEnd) -> anyhow::Result<&'static str> {
     end.pid_start.clone(),
     end.marker.clone(),
   ];
-  let output = run_probe_command(argv, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), "sh")
-    .await
-    .map_err(|error| anyhow!("running the end check for pid {} failed: {error}", end.pid))?;
+  let output =
+    run_probe_command(argv, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), "sh")
+      .await
+      .map_err(|error| anyhow!("running the end check for pid {} failed: {error}", end.pid))?;
   parse_outcome(end, &output)
 }
 
 /// The check of a wrapper without a start tick, run on this host.
 async fn run_local_untimed_check(pid: i64) -> Result<ProbeOutput, String> {
-  let argv =
-    vec!["sh".to_string(), "-c".to_string(), UNTIMED_WRAPPER_SCRIPT.to_string(), "sh".to_string(), pid.to_string()];
+  let argv = vec![
+    "sh".to_string(),
+    "-c".to_string(),
+    UNTIMED_WRAPPER_SCRIPT.to_string(),
+    "sh".to_string(),
+    pid.to_string(),
+  ];
   run_probe_command(argv, Some(Duration::from_secs(SSH_OVERALL_TIMEOUT_SECONDS)), "sh").await
 }
 

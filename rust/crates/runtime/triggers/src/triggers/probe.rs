@@ -33,7 +33,9 @@ use crate::held_session::SshArgv;
 /// The shell test that a pid has not ended. `kill -0` succeeds for a zombie on Linux, so the state column of `ps`
 /// decides too: a zombie's state starts with `Z`. A missing or unreadable state fails the check.
 pub(super) fn not_zombie_test(pid: i64) -> String {
-  format!("state=$(ps -o stat= -p {pid} 2>/dev/null) && [ -n \"$state\" ] && [ \"${{state#Z}}\" = \"$state\" ]")
+  format!(
+    "state=$(ps -o stat= -p {pid} 2>/dev/null) && [ -n \"$state\" ] && [ \"${{state#Z}}\" = \"$state\" ]"
+  )
 }
 
 /// The remote command one pid probe runs. The end-recorder start and the end-file readback ride this command, so
@@ -50,7 +52,11 @@ pub(super) fn pid_probe_command(
   );
   let mut segments = Vec::new();
   if let Some(recorder) = recorder {
-    segments.push(end_record::recorder_command(target.pid, recorder.trigger_id, recorder.max_wait_seconds));
+    segments.push(end_record::recorder_command(
+      target.pid,
+      recorder.trigger_id,
+      recorder.max_wait_seconds,
+    ));
   }
   if let Some(end_file) = end_read {
     segments.push(end_record::probe_read_prefix(end_file));
@@ -142,7 +148,9 @@ pub(super) fn read_slurm_probe(stdout: &str) -> Result<SlurmProbe, String> {
       }
       // A remote probe leads with the epoch line that carries a decimal and the zone line that reads like a signed
       // integer. Neither is a job row, and a job row names four columns.
-      if line.split('|').next().is_some_and(|first| first.parse::<i64>().is_err()) || is_zone_line(line) {
+      if line.split('|').next().is_some_and(|first| first.parse::<i64>().is_err())
+        || is_zone_line(line)
+      {
         continue;
       }
       let fields = line.split('|').collect::<Vec<_>>();
@@ -160,14 +168,21 @@ pub(super) fn read_slurm_probe(stdout: &str) -> Result<SlurmProbe, String> {
       let end_raw = (!end_raw.is_empty()).then(|| end_raw.to_string());
       states.insert(
         job_id,
-        SlurmRow { state: fields[1].trim().to_string(), exit_code: fields[2].trim().to_string(), end_raw },
+        SlurmRow {
+          state: fields[1].trim().to_string(),
+          exit_code: fields[2].trim().to_string(),
+          end_raw,
+        },
       );
       continue;
     }
-    if let Some(code) = line.strip_prefix(SQUEUE_STATUS_PREFIX).and_then(|rest| rest.strip_suffix(SQUEUE_STATUS_SUFFIX))
+    if let Some(code) = line
+      .strip_prefix(SQUEUE_STATUS_PREFIX)
+      .and_then(|rest| rest.strip_suffix(SQUEUE_STATUS_SUFFIX))
     {
-      let code =
-        code.parse::<i32>().map_err(|_| format!("squeue status is not a number: {}", text_repr::str_repr(line)))?;
+      let code = code
+        .parse::<i32>()
+        .map_err(|_| format!("squeue status is not a number: {}", text_repr::str_repr(line)))?;
       if code != 0 && code != SQUEUE_UNKNOWN_JOB_EXIT {
         return Err(format!("squeue exit {code}"));
       }
@@ -231,7 +246,8 @@ pub(super) fn program_available_on_path(program: &str, paths: Option<&OsStr>) ->
   }
   #[cfg(test)]
   PROGRAM_SEARCHES.fetch_add(1, Ordering::Relaxed);
-  let available = paths.is_some_and(|paths| charliebot_core::paths::executable_on_path(program, paths).is_some());
+  let available =
+    paths.is_some_and(|paths| charliebot_core::paths::executable_on_path(program, paths).is_some());
   cached.insert(key, available);
   available
 }
@@ -276,10 +292,16 @@ pub(super) fn target_label(target: &WatchTarget) -> String {
 }
 
 /// The targets a held wake does not name as finished or held: their group had not answered, so they still wait.
-pub(super) fn unsettled_target_labels(targets: &[WatchTarget], finished: &[String], held: &[String]) -> Vec<String> {
+pub(super) fn unsettled_target_labels(
+  targets: &[WatchTarget],
+  finished: &[String],
+  held: &[String],
+) -> Vec<String> {
   let settled = |label: &str| {
     finished.iter().chain(held.iter()).any(|entry| {
-      entry.strip_prefix(label).is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with(" ("))
+      entry
+        .strip_prefix(label)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with(" ("))
     })
   };
   let mut labels = Vec::new();

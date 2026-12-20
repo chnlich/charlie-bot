@@ -20,13 +20,17 @@ use charliebot_compat::host_auth_page::login_row_link;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::OpenWaitingRow;
-use charliebot_services::host_row::{Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState};
+use charliebot_services::host_row::{
+  Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState,
+};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, WatchTarget};
 use futures_util::future::{BoxFuture, join_all};
 use tokio::time::sleep;
 
-use super::model::{LoginWatch, TriggerCreateError, TriggerManager, WaitGroupOutcome, remaining_until};
+use super::model::{
+  LoginWatch, TriggerCreateError, TriggerManager, WaitGroupOutcome, remaining_until,
+};
 use crate::pending_scan::pending_in_sessions;
 
 /// The interval between cached login-row reads of a `login` watch.
@@ -47,7 +51,10 @@ pub(super) fn login_names(targets: &[WatchTarget]) -> Vec<String> {
 
 /// Whether one pending trigger of a session already watches login `name`.
 fn watches_login(trigger: &PendingTrigger, name: &str) -> bool {
-  trigger.watch_targets.iter().any(|target| matches!(target, WatchTarget::Login { name: watched } if watched == name))
+  trigger
+    .watch_targets
+    .iter()
+    .any(|target| matches!(target, WatchTarget::Login { name: watched } if watched == name))
 }
 
 impl TriggerManager {
@@ -140,7 +147,10 @@ impl TriggerManager {
   /// The registration check of `login` watch targets: every name must be a configured `host_auth.browser_logins`
   /// row whose live readback still needs the user. The readbacks run concurrently, each bounded by the readback
   /// timeout; any other answer refuses the registration.
-  pub(super) async fn verify_login_watches(&self, targets: &[WatchTarget]) -> Result<(), TriggerCreateError> {
+  pub(super) async fn verify_login_watches(
+    &self,
+    targets: &[WatchTarget],
+  ) -> Result<(), TriggerCreateError> {
     let names = login_names(targets);
     if names.is_empty() {
       return Ok(());
@@ -149,7 +159,9 @@ impl TriggerManager {
     let rows = (readers.rows)(&self.features).map_err(TriggerCreateError::Failure)?;
     for name in &names {
       if !rows.iter().any(|row| row.name == *name) {
-        return Err(TriggerCreateError::Verify(format!("login {name:?} is not a configured /host-auth login row")));
+        return Err(TriggerCreateError::Verify(format!(
+          "login {name:?} is not a configured /host-auth login row"
+        )));
       }
     }
     let checks = names.iter().map(|name| {
@@ -171,7 +183,9 @@ impl TriggerManager {
       let (name, found) = answer?;
       let row = rows.iter().find(|row| row.name == name).expect("the catalog check passed");
       let Some((state, finding)) = found else {
-        return Err(TriggerCreateError::Verify(format!("login {name:?} is not in the /host-auth table")));
+        return Err(TriggerCreateError::Verify(format!(
+          "login {name:?} is not in the /host-auth table"
+        )));
       };
       judge_login_check(&name, row, state, finding)?;
     }
@@ -189,22 +203,24 @@ fn judge_login_check(
 ) -> Result<(), TriggerCreateError> {
   match (state, finding) {
     (RowState::NeedsUser, Finding::Check { exit: Some(_) } | Finding::Probe(_)) => Ok(()),
-    (RowState::Ok, _) => {
-      Err(TriggerCreateError::Verify(format!("login {name:?} is already valid, so it has no approval to wait for")))
-    }
+    (RowState::Ok, _) => Err(TriggerCreateError::Verify(format!(
+      "login {name:?} is already valid, so it has no approval to wait for"
+    ))),
     (RowState::Broken, Finding::CannotRun) => Err(TriggerCreateError::Verify(format!(
       "login {name:?} cannot run its check: {}",
       row.detail.lines().next().unwrap_or_default()
     ))),
-    (RowState::NeedsUser, Finding::Check { exit: None }) => Err(TriggerCreateError::Verify(format!(
-      "login {name:?} timed out: its check did not finish within {READBACK_TIMEOUT_SEC} seconds"
-    ))),
+    (RowState::NeedsUser, Finding::Check { exit: None }) => {
+      Err(TriggerCreateError::Verify(format!(
+        "login {name:?} timed out: its check did not finish within {READBACK_TIMEOUT_SEC} seconds"
+      )))
+    }
     (RowState::Unreachable, Finding::Probe(ProbeStatus::Unreachable)) => {
       Err(TriggerCreateError::Verify(format!("login {name:?}: its host did not answer the probe")))
     }
-    (RowState::Unchecked, Finding::Superseded) => {
-      Err(TriggerCreateError::Verify(format!("login {name:?} has an attempt in progress, so its check left no result")))
-    }
+    (RowState::Unchecked, Finding::Superseded) => Err(TriggerCreateError::Verify(format!(
+      "login {name:?} has an attempt in progress, so its check left no result"
+    ))),
     (state, finding) => Err(TriggerCreateError::Failure(anyhow::anyhow!(
       "login {name:?}: the check {finding:?} leaves its row {}, which the login watch has no rule for",
       state.id()
@@ -214,7 +230,9 @@ fn judge_login_check(
 
 /// The derived Waiting on you items (`registry.derived_waiting_items`): one per `needs_user` login row that an open
 /// session's pending `login` watch holds.
-pub(crate) fn derived_waiting_rows(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+pub(crate) fn derived_waiting_rows(
+  features: &FeatureContext,
+) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
   Box::pin(derived_rows(features))
 }
 
@@ -241,11 +259,17 @@ async fn status_state(features: &FeatureContext, session_id: &str) -> anyhow::Re
 }
 
 /// The session's name and whether it is open, or `None` when it has no session record.
-async fn session_info(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<SessionInfo>> {
+async fn session_info(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Option<SessionInfo>> {
   let Some(meta) = features.store.load_meta(session_id).await? else {
     return Ok(None);
   };
-  Ok(Some(SessionInfo { name: meta.name, open: status_state(features, session_id).await? == "open" }))
+  Ok(Some(SessionInfo {
+    name: meta.name,
+    open: status_state(features, session_id).await? == "open",
+  }))
 }
 
 /// One item per `needs_user` row with an open watcher. The watchers of a row rank a single-login watch before a
@@ -253,8 +277,11 @@ async fn session_info(features: &FeatureContext, session_id: &str) -> anyhow::Re
 async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
   let read_rows = features.hooks.host_row_readers()?.rows;
   let catalog = read_rows(features)?;
-  let needs_user: HashMap<&str, &HostLoginRow> =
-    catalog.iter().filter(|row| row.state == RowState::NeedsUser).map(|row| (row.name.as_str(), row)).collect();
+  let needs_user: HashMap<&str, &HostLoginRow> = catalog
+    .iter()
+    .filter(|row| row.state == RowState::NeedsUser)
+    .map(|row| (row.name.as_str(), row))
+    .collect();
   if needs_user.is_empty() {
     return Ok(Vec::new());
   }
@@ -284,7 +311,8 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     let mut open = Vec::new();
     for watcher in candidates.drain(..) {
       if !infos.contains_key(&watcher.session_id) {
-        infos.insert(watcher.session_id.clone(), session_info(features, &watcher.session_id).await?);
+        infos
+          .insert(watcher.session_id.clone(), session_info(features, &watcher.session_id).await?);
       }
       let Some(info) = infos.get(&watcher.session_id).and_then(Option::as_ref) else {
         continue;
@@ -306,7 +334,11 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     if !others.is_empty() {
       context.push_str(&format!("\nAlso waiting ({}):", others.len()));
       for (watcher, name) in &others {
-        context.push_str(&format!("\n- {name} · {}: {}", short_id(&watcher.session_id), watcher.message));
+        context.push_str(&format!(
+          "\n- {name} · {}: {}",
+          short_id(&watcher.session_id),
+          watcher.message
+        ));
       }
     }
     rows.push(OpenWaitingRow {

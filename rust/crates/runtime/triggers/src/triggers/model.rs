@@ -209,9 +209,10 @@ pub enum TriggerCreateError {
 impl Display for TriggerCreateError {
   fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
-      Self::Verify(message) | Self::Archived(message) | Self::PendingLimit(message) | Self::Runtime(message) => {
-        f.write_str(message)
-      }
+      Self::Verify(message)
+      | Self::Archived(message)
+      | Self::PendingLimit(message)
+      | Self::Runtime(message) => f.write_str(message),
       Self::Failure(error) => write!(f, "{error:#}"),
     }
   }
@@ -343,7 +344,8 @@ impl SacctReading {
   /// reason. An ordinary pending job has a reason like `Priority` and answers `None`.
   pub(super) fn held_reason(&self, job_id: i64, state_key: &str) -> Option<&str> {
     let reason = self.reasons.get(&job_id)?;
-    (SLURM_HELD_STATES.contains(&state_key) && is_slurm_hold_reason(reason)).then_some(reason.as_str())
+    (SLURM_HELD_STATES.contains(&state_key) && is_slurm_hold_reason(reason))
+      .then_some(reason.as_str())
   }
 }
 

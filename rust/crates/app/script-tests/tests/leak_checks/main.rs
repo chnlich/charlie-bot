@@ -1835,6 +1835,27 @@ fn the_hooks_check_staged_bytes_and_commit_fields() {
   assert!(commit.stderr.contains("committer identity"), "{}", commit.stderr);
 
   assert_eq!(leak_run(&repo, &env, &["commit", "-m", "clean message"]).code, 0);
+
+  // A backend's generator-attribution lines are its own notices, not provenance the hooks judge: an
+  // otherwise clean message that carries them commits. The forms are incident fixtures, not required ones.
+  std::fs::write(repo.join("attributed.txt"), "clean\n").unwrap();
+  assert_eq!(leak_run(&repo, &env, &["add", "attributed.txt"]).code, 0);
+  let commit = leak_run(
+    &repo,
+    &env,
+    &[
+      "commit",
+      "-m",
+      "clean message",
+      "-m",
+      "Generated with [Devin](https://devin.ai)",
+      "-m",
+      "Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>",
+      "-m",
+      "Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>",
+    ],
+  );
+  assert_eq!(commit.code, 0, "{}", commit.describe());
 }
 
 #[test]

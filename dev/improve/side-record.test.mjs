@@ -938,6 +938,27 @@ test('pr-create sends gh the call without the --evidence-dir argument', () => {
   assert.equal(result.calls.filter((call) => call.includes('--evidence-dir')).length, 0);
 });
 
+test('pr-create accepts a body that carries generator-attribution lines', () => {
+  const run = newRound('post-attribution');
+  const binary = binaryOf('server-post-attribution', 'server build\n');
+  assert.equal(runSide({ run, binary, label: 'attributed', status: 0 }).status, 0);
+  const [record] = sideRecords(run);
+  // The forms are incident fixtures, not required ones: a backend's own notices pass the body checks.
+  const body = writeFile(
+    'pr-body-attribution.md',
+    `## Evidence\n\nSide record: ${path.basename(record)}\n\n` +
+      'Generated with [Devin](https://devin.ai)\n\n' +
+      'Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>\n' +
+      'Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>\n',
+  );
+  const args = [
+    'pr-create', '--title', 'change', '--body-file', body, '--evidence-dir', run, '--base', 'main', '--head', 'b',
+  ];
+  const result = post(args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.calls.filter((call) => call.startsWith('pr create --title change ')).length, 1);
+});
+
 test('a draft pr-create sends without a cited record', () => {
   const run = newRound('post-draft');
   const binary = binaryOf('server-post-draft', 'server build\n');

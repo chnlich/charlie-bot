@@ -45,3 +45,17 @@ Style for commit messages and pull request descriptions.
 - Name that docstring before the description uses the term.
 - Name a run by its measurement and its rerun command. Run identifiers, codenames, and hostnames resolve only
   for their author, and they date the text.
+
+## Generator trailers
+
+In a commit message or PR description, `Generated with ...` lines, and `Co-Authored-By ...` lines that name an
+agent, model or bot, are backend-owned notices, not CharlieBot provenance. Write them only when the backend's own
+instructions require them, in exactly the form those instructions give. Do not copy a form from git history. Never
+read a backend option, pool, pool member, or model from them. A task spec must not require one backend's
+generator-trailer form unless the delegation pins that backend and the required form is that backend's own form.
+Without that pin, the spec either names no trailer requirement or requires only the writer's own
+backend-required form.
+
+Their presence, absence, or wording is not a review defect by itself. No commit or fix round rewrites a message
+only to change them. The run record is the evidence for a run's backend and model. Already landed history stays
+unchanged.

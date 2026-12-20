@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 
 use charliebot_artifacts::plans;
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::is_user_or_summon_message;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;

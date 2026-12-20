@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -23,6 +24,7 @@ use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::page_phases::PagePhases;
 use crate::sidebar::DerivedSidebarMap;
 
 /// The fields one sidebar row renders: which derived facts it carries and whether it names the run's backend.
@@ -273,6 +275,7 @@ impl<'a> PageRowsScope<'a> {
 ///
 /// The text carries the fields of `projection` over the session value of `schema`, so each pair needs a memo of its
 /// own. A memo serves the pair it filled from, and another projection or schema renders other values.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn page_json_text(
   store: &Store,
   page: &PageRows,
@@ -281,6 +284,7 @@ pub(crate) fn page_json_text(
   memo: &PageRowsMemo,
   projection: SidebarProjection,
   schema: RowSchema,
+  mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<Arc<String>> {
   // The corpus check answers the common request before it walks every row's inputs. It proves every input the text
   // reads still holds, so the text it returns is the text a rebuild would render.
@@ -292,6 +296,7 @@ pub(crate) fn page_json_text(
       && whole.active.as_deref() == active
       && whole.source.holds(page)
     {
+      PagePhases::note(phases.as_deref_mut(), |p| p.rows_memo_hit = Some(true));
       return Ok(Arc::clone(&whole.text));
     }
   }
@@ -303,15 +308,20 @@ pub(crate) fn page_json_text(
     .as_ref()
     .map(|screen| screen.kept.iter().map(|&index| Arc::clone(&page.rows[index])).collect());
   let selected_rows = kept_rows.as_deref().unwrap_or(page.rows.as_slice());
-  let inputs = row_inputs(store, selected_rows, &page.derived, &page.sequence_fields, projection)?;
+  let inputs_started = Instant::now();
+  let inputs = row_inputs(store, selected_rows, &page.derived, &page.sequence_fields, projection);
+  PagePhases::record_lap(phases.as_deref_mut(), inputs_started, |p| &mut p.sidebar_inputs_ms);
+  let inputs = inputs?;
   let mut state = memo.state.lock().expect("the page row memo mutex is not poisoned");
   if let Some(whole) = &state.whole
     && whole.clear_unread.as_deref() == clear_unread
     && whole.active.as_deref() == active
     && whole.inputs == inputs
   {
+    PagePhases::note(phases.as_deref_mut(), |p| p.rows_memo_hit = Some(true));
     return Ok(Arc::clone(&whole.text));
   }
+  PagePhases::note(phases, |p| p.rows_memo_hit = Some(false));
   let previous: HashMap<String, RowInputs> =
     state.whole.take().map_or_else(HashMap::new, |whole| {
       whole.inputs.into_iter().map(|row| (row.meta.id.clone(), row)).collect()

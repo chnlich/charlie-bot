@@ -2,7 +2,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -13,11 +13,6 @@ use bytes::Bytes;
 use charliebot_agents::model_pool::{MISSING_BACKEND_OPTION, POOL_MEMBER_FIELD};
 use charliebot_agents::pool_display::session_metadata_shown;
 use charliebot_cli_common::route;
-use charliebot_compat::brotli_form;
-use charliebot_compat::compression::{
-  CompressedEncoding, PageTail, ResponseEncoding, coded_entity_tag, entity_tag, gzip_memoized_body,
-  zstd_data_memo_body,
-};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
@@ -25,9 +20,11 @@ use charliebot_compat::routing::get_only;
 use charliebot_core::config::{CharlieBotConfig, HomeService};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
+use charliebot_core::timefmt::duration_millis;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
+use charliebot_services::templating::{STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
 use charliebot_session_api::api as session_routes;
+use charliebot_session_api::page_phases::PagePhases;
 use charliebot_session_api::{detail, listing};
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
@@ -38,8 +35,11 @@ use serde_json::{Map, Value, json};
 
 use super::asset_version::stamp_asset_version;
 use super::family::Family;
+use super::page_load;
+use super::page_memos::{
+  PAGE_BODY_MEMO_ENTRIES_PER_PAGE, PageCompressed, PageEncoding, encoding_name, page_body,
+};
 
-use crate::gzip;
 use crate::state::AppState;
 
 pub const FAMILY: Family = Family { routes, matches: |_, path| is_page_path(path) };
@@ -66,13 +66,13 @@ fn is_page_path(path: &str) -> bool {
 /// The sidebar text is far larger than its template, and the template engine copies every value it writes, so the
 /// template writes this placeholder and the finished page substitutes the text once. JSON escapes control characters,
 /// so the sidebar text itself never carries this placeholder.
-const INITIAL_SESSIONS_PLACEHOLDER: &str = "\u{1}charliebot-initial-sessions\u{1}";
+pub(super) const INITIAL_SESSIONS_PLACEHOLDER: &str = "\u{1}charliebot-initial-sessions\u{1}";
 
 /// Stands in for the page's session bootstrap JSON, as [`INITIAL_SESSIONS_PLACEHOLDER`] does for the sidebar text.
 ///
 /// The bootstrap is the page's other large value, and the page writes it as JSON text; the finished page substitutes
 /// the text once. JSON escapes control characters, so the bootstrap text never carries this placeholder.
-const SESSION_BOOTSTRAP_PLACEHOLDER: &str = "\u{2}charliebot-session-bootstrap\u{2}";
+pub(super) const SESSION_BOOTSTRAP_PLACEHOLDER: &str = "\u{2}charliebot-session-bootstrap\u{2}";
 
 /// The text a page without a session bootstrap carries: JSON's `null`.
 const NO_SESSION_BOOTSTRAP: &str = "null";
@@ -88,258 +88,6 @@ static PAGE_ROWS_MEMO: LazyLock<listing::PageRowsMemo> =
 /// unchanged.
 static PAGE_BOOTSTRAP_MEMO: LazyLock<detail::PageBootstrapMemo> =
   LazyLock::new(detail::PageBootstrapMemo::default);
-
-/// The number of finished bodies one page keeps: the body it served most recently, and the ones before it that the
-/// reader comes back to. A reader who moves between two sessions reopens a body the page built a moment ago, and a
-/// single slot would rebuild it on every switch.
-const PAGE_BODY_MEMO_ENTRIES_PER_PAGE: usize = 4;
-
-/// The finished bodies of the pages, up to `PAGE_BODY_MEMO_ENTRIES_PER_PAGE` of each, every body kept while its
-/// rendered template and its own texts still hold their value.
-///
-/// A page's body is its rendered template with the sidebar text and, on the chat page, the session bootstrap
-/// substituted in. The chat page's sidebar text runs to about nine megabytes for a full home, and the events viewer's
-/// document carries its stylesheet, so a body is far larger than the template it came from. Rendering and deflating
-/// it again on every request costs the copy, the substitution and the deflate each time, so the memo serves the body
-/// it already built.
-///
-/// The rendered template is part of the key: a template, page part or template directory edited on disk renders
-/// different bytes and never matches. The chat page's two large texts compare by identity, and an entry keeps their
-/// `Arc`s alive, so an address an entry holds is never handed to a different text.
-#[derive(Default)]
-struct PageBodyMemo {
-  entries: Vec<PageBodyEntry>,
-  /// The compressed forms of each page's static tail, one entry per page, kept while the tail's bytes hold.
-  tails: Vec<PageTailEntry>,
-  #[cfg(test)]
-  builds: usize,
-}
-
-struct PageBodyEntry {
-  name: &'static str,
-  template_html: Arc<String>,
-  sidebar_text: Option<Arc<String>>,
-  bootstrap_text: Option<Arc<String>>,
-  body: Bytes,
-  /// The identity body's entity tag, hashed once when the body is built.
-  tag: String,
-  /// The bytes this body ends with in common with the page's last body: the tail a page keeps compressed once.
-  tail: Bytes,
-  gzip: Option<Bytes>,
-  zstd: Option<Bytes>,
-  brotli: Option<Bytes>,
-}
-
-struct PageTailEntry {
-  name: &'static str,
-  tail: PageTail,
-}
-
-/// The encoding a page body travels in: the shared response-encoding negotiation.
-type PageEncoding = ResponseEncoding;
-
-/// A page body's compressed form, its coding, and the form's entity tag: the identity body's tag with the coding's
-/// name.
-#[derive(Clone)]
-struct PageCompressed {
-  encoding: CompressedEncoding,
-  bytes: Bytes,
-  tag: String,
-}
-
-/// The shortest tail worth keeping compressed: a smaller one saves less deflate than the memo costs to compare.
-const PAGE_TAIL_MINIMUM: usize = 16 * 1024;
-
-/// The tail `body` shares with the page's last body: the bytes it ends with that the last body ended with too.
-///
-/// A page places every value that changes with the request before its scripts and its trailing markup, so the bytes
-/// after the last of them are the same in every body the page serves. The shared suffix is the longest such run this
-/// body and the last one have, and any run shorter than [`PAGE_TAIL_MINIMUM`] is no tail at all. The memo's kept tail
-/// answers first, because a request that repeats a page's round takes it without a scan.
-fn page_tail(
-  name: &'static str,
-  body: &Bytes,
-  previous: Option<&Bytes>,
-  tails: &[PageTailEntry],
-) -> Bytes {
-  if let Some(entry) = tails.iter().find(|entry| entry.name == name)
-    && body.ends_with(entry.tail.bytes())
-  {
-    return body.slice(body.len() - entry.tail.len()..);
-  }
-  let Some(previous) = previous else { return Bytes::new() };
-  let len = common_suffix_len(previous, body);
-  if len < PAGE_TAIL_MINIMUM { Bytes::new() } else { body.slice(body.len() - len..) }
-}
-
-/// The length of the longest suffix `new` shares with `last`, at most the shorter body's length.
-fn common_suffix_len(last: &[u8], new: &[u8]) -> usize {
-  let max = last.len().min(new.len());
-  let (mut low, mut high) = (0, max);
-  while low < high {
-    let middle = low + (high - low).div_ceil(2);
-    if new[new.len() - middle..] == last[last.len() - middle..] {
-      low = middle;
-    } else {
-      high = middle - 1;
-    }
-  }
-  low
-}
-
-/// The compressed form of `body`, whose kept tail is `tail`.
-///
-/// A body without a tail — every page but the chat page, and the first body of each version — compresses whole. A body
-/// with one deflates the head a request built and appends the tail's form from the memo, which the first body with
-/// those tail bytes built. A brotli stream cannot be continued after its end, so a brotli body always compresses whole.
-fn compressed_page(
-  name: &'static str,
-  body: &Bytes,
-  tail: &Bytes,
-  encoding: PageEncoding,
-  tails: &mut Vec<PageTailEntry>,
-) -> Bytes {
-  if tail.is_empty() || encoding == PageEncoding::Brotli {
-    return Bytes::from(match encoding {
-      PageEncoding::Gzip => gzip_memoized_body(body),
-      PageEncoding::Zstd => zstd_data_memo_body(body),
-      PageEncoding::Brotli => brotli_form::memo_body(body),
-      PageEncoding::Identity => unreachable!("an identity page body travels whole"),
-    });
-  }
-  let head = &body[..body.len() - tail.len()];
-  let held = tails.iter().position(|entry| entry.name == name && entry.tail.holds(tail));
-  let index = match held {
-    Some(index) => index,
-    None => {
-      let entry = PageTailEntry { name, tail: PageTail::new(tail) };
-      match tails.iter().position(|entry| entry.name == name) {
-        Some(index) => {
-          tails[index] = entry;
-          index
-        }
-        None => {
-          tails.push(entry);
-          tails.len() - 1
-        }
-      }
-    }
-  };
-  Bytes::from(match encoding {
-    PageEncoding::Gzip => tails[index].tail.gzip(head),
-    PageEncoding::Zstd => tails[index].tail.zstd(head),
-    PageEncoding::Brotli => unreachable!("a brotli body compresses whole"),
-    PageEncoding::Identity => unreachable!("an identity page body travels whole"),
-  })
-}
-
-/// Whether an optional substituted text still holds its value: both absent, or the same `Arc`.
-fn same_text(held: Option<&Arc<String>>, current: Option<&Arc<String>>) -> bool {
-  match (held, current) {
-    (Some(held), Some(current)) => Arc::ptr_eq(held, current),
-    (None, None) => true,
-    _ => false,
-  }
-}
-
-impl PageBodyMemo {
-  /// The finished page body, from the memo when every input still holds its value.
-  fn body(
-    &mut self,
-    name: &'static str,
-    template_html: &Arc<String>,
-    substitutions: &[(&str, &str)],
-    sidebar_text: Option<&Arc<String>>,
-    bootstrap_text: Option<&Arc<String>>,
-    encoding: PageEncoding,
-  ) -> Result<(Bytes, Option<PageCompressed>), Failure> {
-    let held = self.entries.iter().position(|entry| {
-      entry.name == name
-        && (Arc::ptr_eq(&entry.template_html, template_html)
-          || entry.template_html.as_str() == template_html.as_str())
-        && same_text(entry.sidebar_text.as_ref(), sidebar_text)
-        && same_text(entry.bootstrap_text.as_ref(), bootstrap_text)
-    });
-    let index = match held {
-      Some(index) => {
-        // A body served again is this page's most recent entry, so an eviction takes the body it served longest ago.
-        let entry = self.entries.remove(index);
-        self.entries.push(entry);
-        self.entries.len() - 1
-      }
-      None => {
-        let html = templating::substitute_placeholders(
-          name,
-          template_html.as_str().to_string(),
-          substitutions,
-        )
-        .map_err(|error| failure(error.kind(), error))?;
-        let body = Bytes::from(html);
-        let tag = entity_tag(&body);
-        let previous =
-          self.entries.iter().find(|entry| entry.name == name).map(|entry| &entry.body);
-        let tail = page_tail(name, &body, previous, &self.tails);
-        let entry = PageBodyEntry {
-          name,
-          template_html: Arc::clone(template_html),
-          sidebar_text: sidebar_text.cloned(),
-          bootstrap_text: bootstrap_text.cloned(),
-          body,
-          tag,
-          tail,
-          gzip: None,
-          zstd: None,
-          brotli: None,
-        };
-        self.entries.push(entry);
-        #[cfg(test)]
-        {
-          self.builds += 1;
-        }
-        let mut index = self.entries.len() - 1;
-        // The page's least recently served body goes once the page holds one past its limit.
-        let mut held_bodies = self.entries.iter().filter(|entry| entry.name == name).count();
-        while held_bodies > PAGE_BODY_MEMO_ENTRIES_PER_PAGE {
-          let oldest = self
-            .entries
-            .iter()
-            .position(|entry| entry.name == name)
-            .expect("the page holds a body");
-          self.entries.remove(oldest);
-          if oldest < index {
-            index -= 1;
-          }
-          held_bodies -= 1;
-        }
-        index
-      }
-    };
-    let PageBodyMemo { entries, tails, .. } = self;
-    let entry = entries.get_mut(index).expect("the page body entry matched or was built");
-    let body = entry.body.clone();
-    let tail = entry.tail.clone();
-    let compressed = if let Some(coding) = encoding.compressed()
-      && body.len() >= gzip::MINIMUM_SIZE
-    {
-      let tag = coded_entity_tag(&entry.tag, coding);
-      let slot = match encoding {
-        PageEncoding::Gzip => &mut entry.gzip,
-        PageEncoding::Zstd => &mut entry.zstd,
-        PageEncoding::Brotli => &mut entry.brotli,
-        PageEncoding::Identity => unreachable!("an identity page body travels whole"),
-      };
-      let bytes =
-        slot.get_or_insert_with(|| compressed_page(name, &body, &tail, encoding, tails)).clone();
-      Some(PageCompressed { encoding: coding, bytes, tag })
-    } else {
-      None
-    };
-    Ok((body, compressed))
-  }
-}
-
-static PAGE_BODY_MEMO: LazyLock<Mutex<PageBodyMemo>> =
-  LazyLock::new(|| Mutex::new(PageBodyMemo::default()));
 
 /// The header a navigation preload carries. The offline shell worker reads the preload answer's `X-Asset-Version` to
 /// learn the server's build before it serves a stored shell, so the chat page answers a preload with no body and that
@@ -432,20 +180,27 @@ impl IndexAnswerKey {
 }
 
 impl IndexAnswerMemo {
-  /// The answer for these inputs, or the one `build` renders and this memo keeps.
+  /// The answer for these inputs, or the one `build` renders and this memo keeps, recording the memo wait, hit and
+  /// build lap into `phases`.
   fn answer(
     &mut self,
     key: &IndexAnswerKey,
-    build: impl FnOnce() -> Result<(Bytes, Option<PageCompressed>), Failure>,
+    build: impl FnOnce(Option<&mut PagePhases>) -> Result<(Bytes, Option<PageCompressed>), Failure>,
+    mut phases: Option<&mut PagePhases>,
   ) -> Result<(Bytes, Option<PageCompressed>), Failure> {
     if let Some(at) = self.entries.iter().position(|entry| entry.key.matches(key)) {
       // The answer served again is the newest, so an eviction takes the one served longest ago.
       let entry = self.entries.remove(at);
       let answer = (entry.body.clone(), entry.compressed.clone());
       self.entries.push(entry);
+      PagePhases::note(phases.as_deref_mut(), |p| p.index_memo_hit = Some(true));
       return Ok(answer);
     }
-    let (body, compressed) = build()?;
+    PagePhases::note(phases.as_deref_mut(), |p| p.index_memo_hit = Some(false));
+    let build_started = Instant::now();
+    let built = build(phases.as_deref_mut());
+    PagePhases::record_lap(phases, build_started, |p| &mut p.index_build_ms);
+    let (body, compressed) = built?;
     self.entries.push(IndexAnswerEntry {
       key: key.clone(),
       body: body.clone(),
@@ -480,10 +235,24 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
   // The page reads the session row, its bootstrap, the sidebar rows and the rendered body, and a repeat request
   // re-checks the memo of each. One blocking task runs every check and the render, so the request pays one
   // blocking-pool round trip instead of one per piece.
-  let rendered =
-    tokio::task::spawn_blocking(move || chat_page(&state, &request, cfg, auth_enabled, session))
-      .await
-      .expect("the chat page task does not panic");
+  let submitted = Instant::now();
+  let (rendered, mut phases, blocking_ended) = tokio::task::spawn_blocking(move || {
+    let blocking_started = Instant::now();
+    let mut phases = PagePhases {
+      spawn_queue_ms: Some(duration_millis(blocking_started.duration_since(submitted))),
+      ..Default::default()
+    };
+    let rendered = chat_page(&state, &request, cfg, auth_enabled, session, &mut phases);
+    if let Err(error) = &rendered {
+      phases.error = Some(error.kind.clone());
+    }
+    phases.total_blocking_ms = Some(duration_millis(blocking_started.elapsed()));
+    (rendered, phases, Instant::now())
+  })
+  .await
+  .expect("the chat page task does not panic");
+  phases.blocking_return_ms = Some(duration_millis(blocking_ended.elapsed()));
+  page_load::emit(&phases);
   match rendered {
     Ok(mut response) => {
       // The body answers a navigation without the preload header, so a cache keeps the page apart from the body-less
@@ -506,6 +275,7 @@ fn chat_page(
   cfg: Arc<CharlieBotConfig>,
   auth_enabled: bool,
   session: Option<String>,
+  phases: &mut PagePhases,
 ) -> Result<Response, Failure> {
   let mut load_errors = Vec::new();
   let mut meta = None;
@@ -517,24 +287,36 @@ fn chat_page(
   // list comes from the listing route.
   let shell = session.as_deref() == Some("");
   let (session, first_row_error) = match session {
-    None => match listing::first_page_row_id(&state.features.store) {
-      Ok(first) => (first, None),
-      Err(error) => (None, Some(error)),
-    },
+    None => {
+      let started = Instant::now();
+      let found = listing::first_page_row_id(&state.features.store);
+      PagePhases::record(&mut phases.first_row_ms, started);
+      match found {
+        Ok(first) => (first, None),
+        Err(error) => (None, Some(error)),
+      }
+    }
     named => (named, None),
   };
   if let Some(session_id) = session.as_deref().filter(|session_id| !session_id.is_empty()) {
-    match state.features.store.get_session_cached_or_read_sync(session_id) {
+    let meta_started = Instant::now();
+    let row = state.features.store.get_session_cached_or_read_sync(session_id);
+    PagePhases::record(&mut phases.session_meta_ms, meta_started);
+    match row {
       Ok(Some(row)) => {
         let usage_owner = Arc::clone(&state.handles.get().usage);
-        let loaded = detail::live_state(&usage_owner, &state.features, &row).and_then(|live| {
-          detail::page_bootstrap(
+        let live_started = Instant::now();
+        let live = detail::live_state(&usage_owner, &state.features, &row);
+        PagePhases::record(&mut phases.live_state_ms, live_started);
+        let loaded = live.and_then(|live| {
+          detail::page_bootstrap_timed(
             &PAGE_BOOTSTRAP_MEMO,
             &state.features.store,
             &state.features.hooks,
             &cfg,
             &row,
             &live,
+            Some(&mut *phases),
           )
         });
         // The row identifies the open session whether or not its bootstrap loads: the page keeps showing it
@@ -545,6 +327,7 @@ fn chat_page(
             // The active row is marked read only when its bootstrap loaded; a failed load keeps
             // the unread mark.
             clear_unread = Some(session_id.to_string());
+            phases.bootstrap_bytes = Some(loaded.text.len() as u64);
             bootstrap = Some(loaded);
           }
           Err(error) => {
@@ -565,14 +348,27 @@ fn chat_page(
   } else if shell {
     Ok(Arc::new(NO_INITIAL_SESSIONS.to_string()))
   } else {
-    listing::active_page_rows(&state.features.store, &state.features.hooks).and_then(|page| {
-      listing::active_page_json_text(
+    let rows_started = Instant::now();
+    listing::active_page_rows_timed(
+      &state.features.store,
+      &state.features.hooks,
+      Some(&mut *phases),
+    )
+    .and_then(|page| {
+      PagePhases::record(&mut phases.sidebar_rows_ms, rows_started);
+      let text_started = Instant::now();
+      listing::active_page_json_text_timed(
         &state.features.store,
         &page,
         clear_unread.as_deref(),
         session.as_deref(),
         &PAGE_ROWS_MEMO,
+        Some(&mut *phases),
       )
+      .inspect(|text| {
+        PagePhases::record(&mut phases.sidebar_text_ms, text_started);
+        phases.sidebar_bytes = Some(text.len() as u64);
+      })
     })
   };
   let initial_sessions_json = match listing_result {
@@ -585,10 +381,12 @@ fn chat_page(
   };
 
   let encoding = PageEncoding::for_request(&request.headers);
+  phases.encoding = Some(encoding_name(encoding));
   let hostname = hostname()?;
   let build = |meta: Option<&SessionMetadata>,
                bootstrap: Option<&detail::PageBootstrap>,
-               load_errors: Vec<String>| {
+               load_errors: Vec<String>,
+               phases: Option<&mut PagePhases>| {
     index_answer(
       state,
       request,
@@ -602,13 +400,16 @@ fn chat_page(
       bootstrap,
       Arc::clone(&initial_sessions_json),
       load_errors,
+      phases,
     )
   };
   let (body, compressed) = match (meta.as_ref(), bootstrap.as_ref()) {
     (Some(meta), Some(bootstrap)) => {
       let templating = Arc::clone(&state.features.services.templating);
+      let globals_started = Instant::now();
       let globals =
         templating.render_globals(&state.features).map_err(|error| failure(error.kind(), error))?;
+      PagePhases::record(&mut phases.render_globals_ms, globals_started);
       let key = IndexAnswerKey {
         revision: templating.revision(),
         encoding,
@@ -628,11 +429,21 @@ fn chat_page(
         globals,
         load_errors: load_errors.clone(),
       };
+      let memo_started = Instant::now();
       let mut memo = INDEX_ANSWER_MEMO.lock().expect("the index answer memo mutex is not poisoned");
-      memo.answer(&key, || build(Some(meta.as_ref()), Some(bootstrap), load_errors))?
+      PagePhases::record(&mut phases.index_memo_wait_ms, memo_started);
+      memo.answer(
+        &key,
+        |answer_phases| build(Some(meta.as_ref()), Some(bootstrap), load_errors, answer_phases),
+        Some(&mut *phases),
+      )?
     }
-    _ => build(meta.as_deref(), bootstrap.as_ref(), load_errors)?,
+    _ => build(meta.as_deref(), bootstrap.as_ref(), load_errors, Some(&mut *phases))?,
   };
+  phases.identity_bytes = Some(body.len() as u64);
+  if let Some(compressed) = &compressed {
+    phases.compressed_bytes = Some(compressed.bytes.len() as u64);
+  }
   Ok(page_response(body, compressed, StatusCode::OK))
 }
 
@@ -654,6 +465,7 @@ fn index_answer(
   bootstrap: Option<&detail::PageBootstrap>,
   sidebar_text: Arc<String>,
   load_errors: Vec<String>,
+  phases: Option<&mut PagePhases>,
 ) -> Result<(Bytes, Option<PageCompressed>), Failure> {
   let mut active_session = Value::Null;
   let mut pending_draft = Value::Null;
@@ -729,7 +541,7 @@ fn index_answer(
   });
   let runtime =
     PageRuntime::Index { cfg: Arc::clone(cfg), auth_enabled, sidebar_text, bootstrap_text };
-  page_answer(state, request, "index.html", context, &runtime, encoding, hostname)
+  page_answer(state, request, "index.html", context, &runtime, encoding, hostname, phases)
 }
 
 /// The offline shell's worker script: the shell's worker source behind its config, the switch and the release version
@@ -984,6 +796,7 @@ fn events_page(
         &PageRuntime::Events,
         encoding,
         &key.hostname,
+        None,
       )
     })?;
   Ok(page_response(answer.0, answer.1, StatusCode::OK))
@@ -1063,11 +876,12 @@ fn render_page_blocking(
   let encoding = PageEncoding::for_request(&request.headers);
   let hostname = hostname()?;
   let (body, compressed) =
-    page_answer(state, request, name, context, &runtime, encoding, &hostname)?;
+    page_answer(state, request, name, context, &runtime, encoding, &hostname, None)?;
   Ok(page_response(body, compressed, status))
 }
 
 /// One page's body, from the template and the body memo, with the values the page reads from the state it runs in.
+#[allow(clippy::too_many_arguments)]
 fn page_answer(
   state: &Arc<AppState>,
   request: &Parts,
@@ -1076,6 +890,7 @@ fn page_answer(
   runtime: &PageRuntime,
   encoding: PageEncoding,
   hostname: &str,
+  mut phases: Option<&mut PagePhases>,
 ) -> Result<(Bytes, Option<PageCompressed>), Failure> {
   let templating = Arc::clone(&state.features.services.templating);
   let object = context.as_object_mut().expect("a page context is a JSON object");
@@ -1096,32 +911,26 @@ fn page_answer(
       object.insert(STATIC_ASSET_VERSION_KEY.to_string(), Value::String(asset_version));
     }
   }
+  let template_started = Instant::now();
   let template_html = templating
     .render_page_template(&state.features, name, &context, request)
-    .map_err(|error| failure(error.kind(), error))?;
-  page_body(name, &template_html, runtime, encoding)
-}
-
-/// The finished body of a page, with its compressed form when the client asked for one.
-fn page_body(
-  name: &'static str,
-  template_html: &Arc<String>,
-  runtime: &PageRuntime,
-  encoding: PageEncoding,
-) -> Result<(Bytes, Option<PageCompressed>), Failure> {
+    .map_err(|error| failure(error.kind(), error));
+  PagePhases::record_lap(phases.as_deref_mut(), template_started, |p| &mut p.template_render_ms);
+  let template_html = template_html?;
   let (sidebar_text, bootstrap_text) = match runtime {
     PageRuntime::Index { sidebar_text, bootstrap_text, .. } => {
       (Some(sidebar_text), bootstrap_text.as_ref())
     }
     PageRuntime::Home | PageRuntime::Events => (None, None),
   };
-  PAGE_BODY_MEMO.lock().expect("the page body memo mutex is not poisoned").body(
+  page_body(
     name,
-    template_html,
+    &template_html,
     &runtime.substitutions(),
     sidebar_text,
     bootstrap_text,
     encoding,
+    phases,
   )
 }
 
@@ -1249,11 +1058,14 @@ fn compact_facts(
 mod tests {
   use super::*;
   use crate::auth::ACCESS_KEY_COOKIE;
-  use crate::composition::composed_app;
+  use crate::composition::composed_app_at;
   use crate::routes::asset_version::ASSET_VERSION_HEADER;
+  use crate::routes::page_memos::PageBodyMemo;
   use axum::body::to_bytes;
   use axum::http::{Method, Request};
-  use charliebot_compat::compression::gzip_level_one;
+  use charliebot_compat::compression::{
+    CompressedEncoding, coded_entity_tag, entity_tag, gzip_level_one,
+  };
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{CreateTask, TaskCaller};
   use flate2::read::GzDecoder;
@@ -1273,22 +1085,6 @@ mod tests {
   /// A page body that grew pages past the transport's minimum size.
   fn page_html() -> String {
     "a chat page body ".repeat(200)
-  }
-
-  /// A chat page template carrying both placeholders, so the memo's substitution path runs.
-  fn index_template() -> String {
-    format!(
-      "const INITIAL_SESSIONS = {INITIAL_SESSIONS_PLACEHOLDER}; const SESSION_BOOTSTRAP = {SESSION_BOOTSTRAP_PLACEHOLDER};"
-    )
-  }
-
-  /// A chat page template whose static scripts carry more than [`PAGE_TAIL_MINIMUM`], as the served page's do.
-  fn tailed_index_template() -> String {
-    format!("{}<script>{}</script>", index_template(), "const tail = 1;".repeat(1600))
-  }
-
-  fn substitutions<'a>(sidebar: &'a str, bootstrap: &'a str) -> Vec<(&'static str, &'a str)> {
-    vec![(INITIAL_SESSIONS_PLACEHOLDER, sidebar), (SESSION_BOOTSTRAP_PLACEHOLDER, bootstrap)]
   }
 
   fn label_config() -> CharlieBotConfig {
@@ -1414,10 +1210,14 @@ mod tests {
     };
     fn answer(memo: &mut IndexAnswerMemo, key: &IndexAnswerKey, builds: &mut usize) -> Bytes {
       memo
-        .answer(key, || {
-          *builds += 1;
-          Ok((Bytes::from_static(b"page body"), None))
-        })
+        .answer(
+          key,
+          |_| {
+            *builds += 1;
+            Ok((Bytes::from_static(b"page body"), None))
+          },
+          None,
+        )
         .unwrap()
         .0
     }
@@ -1522,236 +1322,6 @@ mod tests {
     assert_eq!(builds, 3, "a moved session row renders again");
   }
 
-  #[test]
-  fn a_repeat_page_body_is_served_from_the_memo_until_an_input_changes() {
-    let mut memo = PageBodyMemo::default();
-    let sidebar = Arc::new("x".repeat(4096));
-    let bootstrap = Arc::new("{\"messages\":[]}".to_string());
-    let template = Arc::new(index_template());
-    let (first, gzip) = memo
-      .body(
-        "index.html",
-        &template,
-        &substitutions(sidebar.as_str(), bootstrap.as_str()),
-        Some(&sidebar),
-        Some(&bootstrap),
-        PageEncoding::Gzip,
-      )
-      .unwrap();
-    let gzip = gzip.expect("a gzip client gets a compressed body");
-    assert_eq!(gunzip(&gzip.bytes), String::from_utf8(first.to_vec()).unwrap());
-    let (again, again_gzip) = memo
-      .body(
-        "index.html",
-        &template,
-        &substitutions(sidebar.as_str(), bootstrap.as_str()),
-        Some(&sidebar),
-        Some(&bootstrap),
-        PageEncoding::Gzip,
-      )
-      .unwrap();
-    assert_eq!(again.as_ptr(), first.as_ptr(), "a repeat request serves the body the memo kept");
-    assert_eq!(again_gzip.expect("the compressed body was kept").bytes, gzip.bytes);
-
-    let new_bootstrap = Arc::new("{\"messages\":[1]}".to_string());
-    let (rebuilt, _) = memo
-      .body(
-        "index.html",
-        &template,
-        &substitutions(sidebar.as_str(), new_bootstrap.as_str()),
-        Some(&sidebar),
-        Some(&new_bootstrap),
-        PageEncoding::Identity,
-      )
-      .unwrap();
-    assert!(rebuilt.ends_with(b"{\"messages\":[1]};"), "a new bootstrap text rebuilds the body");
-  }
-
-  #[test]
-  fn every_session_of_a_page_serves_its_one_static_tail_form() {
-    let mut memo = PageBodyMemo::default();
-    let template = Arc::new(tailed_index_template());
-    let sidebar = Arc::new("x".repeat(4096));
-    for bootstrap_text in ["{\"messages\":[]}", "{\"messages\":[1,2,3]}"] {
-      let bootstrap = Arc::new(bootstrap_text.to_string());
-      let (body, compressed) = memo
-        .body(
-          "index.html",
-          &template,
-          &substitutions(sidebar.as_str(), bootstrap.as_str()),
-          Some(&sidebar),
-          Some(&bootstrap),
-          PageEncoding::Gzip,
-        )
-        .unwrap();
-      let body = String::from_utf8(body.to_vec()).unwrap();
-      assert!(body.ends_with("</script>"), "the body carries the template's tail");
-      let gzip = compressed.expect("a gzip client gets a compressed body");
-      assert_eq!(gunzip(&gzip.bytes), body);
-    }
-    assert_eq!(memo.tails.len(), 1, "both bodies take the same tail form, built once");
-    let tail = memo.tails[0].tail.bytes();
-    assert!(
-      tail.len() >= PAGE_TAIL_MINIMUM && tail.ends_with(b"</script>"),
-      "the kept tail is the template's scripts"
-    );
-
-    let bootstrap = Arc::new("{\"messages\":[1,2,3]}".to_string());
-    let mut page = |encoding| {
-      memo
-        .body(
-          "index.html",
-          &template,
-          &substitutions(sidebar.as_str(), bootstrap.as_str()),
-          Some(&sidebar),
-          Some(&bootstrap),
-          encoding,
-        )
-        .unwrap()
-    };
-    let (body, _) = page(PageEncoding::Identity);
-    let (_, compressed) = page(PageEncoding::Zstd);
-    let stream = compressed.expect("a zstd client gets a compressed body").bytes;
-    let decoded = zstd::decode_all(stream.as_ref()).expect("a zstd page body decodes");
-    assert_eq!(decoded, body.to_vec(), "the two zstd frames decode to the head and the tail");
-  }
-
-  #[test]
-  fn a_reader_switching_between_two_sessions_serves_each_kept_body() {
-    let mut memo = PageBodyMemo::default();
-    let template = Arc::new(index_template());
-    let sidebar = Arc::new("x".repeat(4096));
-    let a = Arc::new("{\"messages\":[\"a\"]}".to_string());
-    let b = Arc::new("{\"messages\":[\"b\"]}".to_string());
-    let open = |memo: &mut PageBodyMemo, bootstrap: &Arc<String>| {
-      memo
-        .body(
-          "index.html",
-          &template,
-          &substitutions(sidebar.as_str(), bootstrap.as_str()),
-          Some(&sidebar),
-          Some(bootstrap),
-          PageEncoding::Identity,
-        )
-        .unwrap()
-        .0
-    };
-    let first_a = open(&mut memo, &a);
-    let first_b = open(&mut memo, &b);
-    let again_a = open(&mut memo, &a);
-    let again_b = open(&mut memo, &b);
-    assert_eq!(
-      again_a.as_ptr(),
-      first_a.as_ptr(),
-      "the session opened before is served from the memo"
-    );
-    assert_eq!(again_b.as_ptr(), first_b.as_ptr(), "and so is the one opened after it");
-    assert_eq!(memo.builds, 2, "each session's body is built once");
-  }
-
-  #[test]
-  fn a_page_keeps_its_newest_bodies_and_rebuilds_the_one_it_dropped() {
-    let mut memo = PageBodyMemo::default();
-    let template = Arc::new(index_template());
-    let sidebar = Arc::new("x".repeat(4096));
-    let bootstraps: Vec<Arc<String>> = (0..=PAGE_BODY_MEMO_ENTRIES_PER_PAGE)
-      .map(|at| Arc::new(format!("{{\"messages\":[{at}]}}")))
-      .collect();
-    let open = |memo: &mut PageBodyMemo, bootstrap: &Arc<String>| {
-      memo
-        .body(
-          "index.html",
-          &template,
-          &substitutions(sidebar.as_str(), bootstrap.as_str()),
-          Some(&sidebar),
-          Some(bootstrap),
-          PageEncoding::Identity,
-        )
-        .unwrap()
-        .0
-    };
-    for bootstrap in &bootstraps {
-      open(&mut memo, bootstrap);
-    }
-    assert_eq!(
-      memo.builds,
-      PAGE_BODY_MEMO_ENTRIES_PER_PAGE + 1,
-      "each new session's body is built once"
-    );
-    open(&mut memo, &bootstraps[PAGE_BODY_MEMO_ENTRIES_PER_PAGE - 1]);
-    assert_eq!(
-      memo.builds,
-      PAGE_BODY_MEMO_ENTRIES_PER_PAGE + 1,
-      "the last bodies the page kept are still there"
-    );
-    open(&mut memo, &bootstraps[0]);
-    assert_eq!(
-      memo.builds,
-      PAGE_BODY_MEMO_ENTRIES_PER_PAGE + 2,
-      "the body the page dropped is built again"
-    );
-  }
-
-  #[test]
-  fn a_changed_template_rebuilds_the_page_body() {
-    let mut memo = PageBodyMemo::default();
-    let sidebar = Arc::new("[]".to_string());
-    let bootstrap = Arc::new("null".to_string());
-    let substitutions = substitutions(sidebar.as_str(), bootstrap.as_str());
-    let (first, _) = memo
-      .body(
-        "index.html",
-        &Arc::new(index_template()),
-        &substitutions,
-        Some(&sidebar),
-        Some(&bootstrap),
-        PageEncoding::Identity,
-      )
-      .unwrap();
-    let edited = Arc::new(format!("{} // edited on disk", index_template()));
-    let (second, _) = memo
-      .body(
-        "index.html",
-        &edited,
-        &substitutions,
-        Some(&sidebar),
-        Some(&bootstrap),
-        PageEncoding::Identity,
-      )
-      .unwrap();
-    assert_ne!(first, second, "a template edited on disk never matches the memo");
-    assert!(second.ends_with(b"// edited on disk"));
-  }
-
-  #[test]
-  fn each_page_keeps_its_own_body() {
-    // A page's body is keyed by its name as well as its rendered template: rendering the home page between two
-    // events viewer requests leaves the viewer's body in the memo, and a returning request serves it again.
-    let mut memo = PageBodyMemo::default();
-    let home_template: Arc<String> = Arc::new("<p>home</p>".to_string());
-    let events_template: Arc<String> = Arc::new("<p>events</p>".to_string());
-    let (home, _) =
-      memo.body("home.html", &home_template, &[], None, None, PageEncoding::Identity).unwrap();
-    let (events, _) = memo
-      .body("events_viewer.html", &events_template, &[], None, None, PageEncoding::Identity)
-      .unwrap();
-    let (home_again, _) =
-      memo.body("home.html", &home_template, &[], None, None, PageEncoding::Identity).unwrap();
-    assert_eq!(
-      home_again.as_ptr(),
-      home.as_ptr(),
-      "the home page keeps its body beside another page's"
-    );
-    assert_eq!(events, "<p>events</p>");
-    let changed: Arc<String> = Arc::new("<p>other session</p>".to_string());
-    let (events_changed, _) =
-      memo.body("events_viewer.html", &changed, &[], None, None, PageEncoding::Identity).unwrap();
-    assert_eq!(
-      events_changed, "<p>other session</p>",
-      "a changed context rebuilds that page's body"
-    );
-  }
-
   #[tokio::test]
   async fn a_gzip_client_gets_the_compressed_page_with_the_transport_headers() {
     let html = page_html();
@@ -1832,7 +1402,7 @@ mod tests {
             let mut memo = PageBodyMemo::default();
             let encoding = PageEncoding::for_request(req.headers());
             let (body, compressed) =
-              memo.body("home.html", &template, &[], None, None, encoding).unwrap();
+              memo.body("home.html", &template, &[], None, None, encoding, None).unwrap();
             page_response(body, compressed, StatusCode::OK)
           }
         }),
@@ -1885,10 +1455,12 @@ mod tests {
     let mut memo = PageBodyMemo::default();
     let template = Arc::new(page_html());
     let (plain, none) =
-      memo.body("home.html", &template, &[], None, None, PageEncoding::Identity).unwrap();
+      memo.body("home.html", &template, &[], None, None, PageEncoding::Identity, None).unwrap();
     assert!(none.is_none(), "an identity client gets no compressed form");
-    let (_, gzip) = memo.body("home.html", &template, &[], None, None, PageEncoding::Gzip).unwrap();
-    let (_, zstd) = memo.body("home.html", &template, &[], None, None, PageEncoding::Zstd).unwrap();
+    let (_, gzip) =
+      memo.body("home.html", &template, &[], None, None, PageEncoding::Gzip, None).unwrap();
+    let (_, zstd) =
+      memo.body("home.html", &template, &[], None, None, PageEncoding::Zstd, None).unwrap();
     let gzip = gzip.expect("a gzip client gets the gzip form");
     let zstd = zstd.expect("a zstd client gets the zstd form");
     assert_eq!(gzip.encoding, CompressedEncoding::Gzip);
@@ -1996,6 +1568,14 @@ mod tests {
 
   /// The composed app over a home whose access key is [`TEST_ACCESS_KEY`], with one session in its store.
   pub(super) async fn gated_app_with_session(home: &tempfile::TempDir) -> (TestApp, String) {
+    gated_app_with_session_at(home, &checkout_root()).await
+  }
+
+  /// [`gated_app_with_session`] over the checkout at `repo_root`, so a test can serve a synthetic template tree.
+  pub(super) async fn gated_app_with_session_at(
+    home: &tempfile::TempDir,
+    repo_root: &std::path::Path,
+  ) -> (TestApp, String) {
     std::fs::write(
       home.path().join("credentials.yaml"),
       format!("charliebot:\n  access_key: {TEST_ACCESS_KEY}\n"),
@@ -2006,7 +1586,7 @@ mod tests {
       "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
     )
     .expect("the config file");
-    let (app, features) = composed_app(home.path());
+    let (app, features) = composed_app_at(home.path(), repo_root);
     let meta = features
       .store
       .create_task(
@@ -2026,6 +1606,11 @@ mod tests {
       .await
       .expect("a synthetic session node");
     (app, meta.id)
+  }
+
+  /// This repository's checkout root, the templates the composed app renders by default.
+  fn checkout_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
   }
 
   /// Whether `text` holds a UUID in its 8-4-4-4-12 hexadecimal form.
@@ -2138,6 +1723,244 @@ mod tests {
       .await
       .expect("the events viewer answers");
     assert_eq!(response.status(), StatusCode::OK);
+  }
+
+  /// Whether an event field carries a set value: `Some(..)` rather than `None`.
+  fn is_set(field: &str) -> bool {
+    field.starts_with("Some(")
+  }
+
+  /// The `u64` inside a `Some(n)` field value.
+  fn some_number(field: &str) -> u64 {
+    field
+      .trim_start_matches("Some(")
+      .trim_end_matches(')')
+      .parse()
+      .unwrap_or_else(|_| panic!("not a Some(number) field: {field}"))
+  }
+
+  /// One field of a recorded event.
+  fn phase<'a>(event: &'a std::collections::BTreeMap<String, String>, name: &str) -> &'a str {
+    event.get(name).unwrap_or_else(|| panic!("the page_load_phases event has no {name}")).as_str()
+  }
+
+  /// Every field name the event carries, whether the build reached its phase or not.
+  const PAGE_LOAD_PHASE_FIELDS: &[&str] = &[
+    "spawn_queue_ms",
+    "blocking_return_ms",
+    "total_blocking_ms",
+    "first_row_ms",
+    "session_meta_ms",
+    "live_state_ms",
+    "bootstrap_inputs_ms",
+    "bootstrap_memo_wait_ms",
+    "bootstrap_memo_hit",
+    "bootstrap_build_ms",
+    "bootstrap_bytes",
+    "sidebar_rows_ms",
+    "corpus_memo_hit",
+    "listing_corpus_memo_hit",
+    "sequence_fields_ms",
+    "sidebar_row_count",
+    "sidebar_text_ms",
+    "rows_memo_hit",
+    "sidebar_inputs_ms",
+    "sidebar_bytes",
+    "render_globals_ms",
+    "index_memo_wait_ms",
+    "index_memo_hit",
+    "index_build_ms",
+    "template_render_ms",
+    "page_body_memo_wait_ms",
+    "page_body_hit",
+    "page_body_build_ms",
+    "substitution_ms",
+    "compression_ms",
+    "encoding",
+    "identity_bytes",
+    "compressed_bytes",
+    "error",
+  ];
+
+  /// A chat-page build leaves one `page_load_phases` event per request: the spawn, data-read, memo, render and
+  /// compression phases on a miss, the memo hits on a repeat, counts and bytes — and no session content, name,
+  /// key or query string. The synthetic checkout keeps the first render inside the unit-test bound.
+  #[tokio::test]
+  async fn a_chat_page_build_leaves_a_page_load_phases_event() {
+    let recorded = charliebot_core::test_support::RecordedEvents::default();
+    let _capture = charliebot_core::test_support::install_events(Arc::new(recorded.clone()));
+    let home = tempfile::tempdir().expect("a temporary home");
+    let repo = tempfile::tempdir().expect("a synthetic checkout");
+    let web = repo.path().join("web");
+    std::fs::create_dir_all(web.join("templates")).expect("the templates directory");
+    // The template writes the two placeholders the body memo substitutes, padded past the compression minimum so
+    // the event carries compressed bytes.
+    std::fs::write(
+      web.join("templates/index.html"),
+      format!(
+        "<script>const SESSION_BOOTSTRAP = {{{{ session_bootstrap_json|safe }}}};\nconst INITIAL_SESSIONS = {{{{ initial_sessions_json|safe }}}};\nconst LOAD_ERRORS = {{{{ load_errors|tojson }}}};</script>\n<!-- {} -->",
+        "padding ".repeat(400),
+      ),
+    )
+    .expect("the template");
+    std::os::unix::fs::symlink(checkout_root().join("web/static"), web.join("static"))
+      .expect("the static link");
+    let (app, session_id) = gated_app_with_session_at(&home, repo.path()).await;
+
+    let request = |path: &str| {
+      Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(header::ACCEPT, "text/html")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .header(header::COOKIE, format!("{ACCESS_KEY_COOKIE}={TEST_ACCESS_KEY}"))
+        .body(Body::empty())
+        .expect("the request builds")
+    };
+    for path in [
+      format!("/?session={session_id}"),
+      format!("/?session={session_id}"),
+      format!("/?session={session_id}"),
+      format!("/?session={session_id}"),
+      "/".to_string(),
+    ] {
+      let response = app.clone().oneshot(request(&path)).await.expect("the chat page answers");
+      let status = response.status();
+      let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+      assert_eq!(status, StatusCode::OK, "{path}: {}", String::from_utf8_lossy(&body));
+    }
+
+    let events = recorded.events();
+    let phases: Vec<_> = events
+      .iter()
+      .filter(|event| {
+        event.get("message").is_some_and(|message| message.contains("page_load_phases"))
+      })
+      .collect();
+    assert_eq!(phases.len(), 5, "each build leaves one event: {events:?}");
+    for event in &phases {
+      for name in PAGE_LOAD_PHASE_FIELDS {
+        assert!(event.contains_key(*name), "the event has no {name} field: {event:?}");
+      }
+    }
+
+    // The first build: every phase ran, every memo missed, and the deflate is timed at its own site.
+    let first = phases[0];
+    for name in [
+      "spawn_queue_ms",
+      "blocking_return_ms",
+      "total_blocking_ms",
+      "session_meta_ms",
+      "live_state_ms",
+      "bootstrap_inputs_ms",
+      "bootstrap_memo_wait_ms",
+      "bootstrap_build_ms",
+      "bootstrap_bytes",
+      "sidebar_rows_ms",
+      "corpus_memo_hit",
+      "listing_corpus_memo_hit",
+      "sequence_fields_ms",
+      "sidebar_row_count",
+      "sidebar_text_ms",
+      "rows_memo_hit",
+      "sidebar_inputs_ms",
+      "sidebar_bytes",
+      "render_globals_ms",
+      "index_memo_wait_ms",
+      "index_memo_hit",
+      "index_build_ms",
+      "template_render_ms",
+      "page_body_memo_wait_ms",
+      "page_body_hit",
+      "page_body_build_ms",
+      "substitution_ms",
+      "compression_ms",
+      "identity_bytes",
+      "compressed_bytes",
+    ] {
+      let field = phase(first, name);
+      assert!(is_set(field), "{name} is unset on the first build: {field}");
+    }
+    assert_eq!(phase(first, "first_row_ms"), "None", "a named session skips the lookup");
+    assert_eq!(phase(first, "bootstrap_memo_hit"), "Some(false)");
+    assert_eq!(phase(first, "corpus_memo_hit"), "Some(false)");
+    assert_eq!(phase(first, "listing_corpus_memo_hit"), "Some(false)");
+    assert_eq!(phase(first, "rows_memo_hit"), "Some(false)");
+    assert_eq!(phase(first, "index_memo_hit"), "Some(false)");
+    assert_eq!(phase(first, "page_body_hit"), "Some(false)");
+    assert_eq!(phase(first, "encoding"), "Some(\"gzip\")");
+    assert_eq!(phase(first, "error"), "None");
+    assert_eq!(some_number(phase(first, "sidebar_row_count")), 1);
+    assert!(
+      some_number(phase(first, "compressed_bytes")) < some_number(phase(first, "identity_bytes")),
+      "the gzip form is smaller than the identity body"
+    );
+
+    // Every event pays the queue and blocking timings, and a successful build carries no error.
+    for event in &phases {
+      for name in ["spawn_queue_ms", "blocking_return_ms", "total_blocking_ms"] {
+        assert!(is_set(phase(event, name)), "{name} is unset: {event:?}");
+      }
+      assert_eq!(phase(event, "error"), "None", "{event:?}");
+    }
+
+    // The second build: the answer memo already hits while the corpus inputs are still settling.
+    let second = phases[1];
+    assert_eq!(phase(second, "bootstrap_memo_hit"), "Some(true)");
+    assert_eq!(phase(second, "bootstrap_build_ms"), "None");
+    assert_eq!(phase(second, "corpus_memo_hit"), "Some(false)");
+    assert_eq!(phase(second, "listing_corpus_memo_hit"), "Some(false)");
+    assert_eq!(phase(second, "rows_memo_hit"), "Some(true)");
+    assert_eq!(phase(second, "index_memo_hit"), "Some(true)");
+    assert_eq!(phase(second, "index_build_ms"), "None");
+    assert_eq!(phase(second, "page_body_hit"), "None", "the answer memo served the whole build");
+    assert_eq!(phase(second, "substitution_ms"), "None");
+    assert_eq!(phase(second, "compression_ms"), "None", "no deflate ran on a memo hit");
+    assert!(is_set(phase(second, "index_memo_wait_ms")), "the memo wait is still paid");
+
+    // The settled repeat: every memo hits, so no build, substitution or deflate runs again.
+    let third = phases[2];
+    assert_eq!(phase(third, "corpus_memo_hit"), "Some(true)");
+    assert_eq!(
+      phase(third, "listing_corpus_memo_hit"),
+      "None",
+      "a corpus hit never consults the listing corpus"
+    );
+    assert_eq!(phase(third, "rows_memo_hit"), "Some(true)");
+    assert_eq!(phase(third, "index_memo_hit"), "Some(true)");
+    assert_eq!(phase(third, "index_build_ms"), "None");
+    assert_eq!(phase(third, "page_body_hit"), "None");
+    assert_eq!(phase(third, "compression_ms"), "None");
+
+    // The root: the first-row lookup runs, the query differs so the answer memo misses,
+    // and the page-body memo still serves the compressed form without a second deflate.
+    let root = phases[4];
+    assert!(is_set(phase(root, "first_row_ms")), "the unnamed request looks the row up");
+    assert_eq!(phase(root, "corpus_memo_hit"), "Some(true)");
+    assert_eq!(phase(root, "index_memo_hit"), "Some(false)");
+    assert!(is_set(phase(root, "index_build_ms")), "the new query rebuilds the answer");
+    assert!(is_set(phase(root, "template_render_ms")));
+    assert_eq!(phase(root, "page_body_hit"), "Some(true)");
+    assert_eq!(phase(root, "page_body_build_ms"), "None");
+    assert_eq!(phase(root, "substitution_ms"), "None");
+    assert_eq!(phase(root, "compression_ms"), "None", "the memo serves the compressed bytes");
+    assert!(is_set(phase(root, "identity_bytes")));
+    assert!(is_set(phase(root, "compressed_bytes")));
+
+    // The event carries timings, counts, byte lengths, memo states and the encoding — never content.
+    for event in &phases {
+      for (name, value) in event.iter() {
+        for secret in [
+          session_id.as_str(),
+          SYNTHETIC_SESSION_NAME,
+          TEST_ACCESS_KEY,
+          "session=",
+          "charliebot-initial-sessions",
+        ] {
+          assert!(!value.contains(secret), "the {name} field carries {secret:?}: {event:?}");
+        }
+      }
+    }
   }
 }
 

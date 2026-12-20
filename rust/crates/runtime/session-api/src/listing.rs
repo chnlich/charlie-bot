@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
+use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::http::Request;
@@ -31,6 +32,7 @@ use page_rows::{
 };
 use serde_json::{Map, Value};
 
+use crate::page_phases::PagePhases;
 use crate::route_support::Query;
 use crate::sidebar::{self, SidebarFields};
 
@@ -183,6 +185,15 @@ pub fn active_listing_corpus(
   store: &Arc<Store>,
   registry: &Arc<RuntimeHooks>,
 ) -> StoreResult<ListingCorpus> {
+  active_listing_corpus_timed(store, registry, None)
+}
+
+/// [`active_listing_corpus`] recording the corpus memo state into `phases`.
+pub fn active_listing_corpus_timed(
+  store: &Arc<Store>,
+  registry: &Arc<RuntimeHooks>,
+  mut phases: Option<&mut PagePhases>,
+) -> StoreResult<ListingCorpus> {
   let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
   let archived = store.derived_archived_ids()?;
   let sidebar_generation = charliebot_store::sidebar_state::derived_generation();
@@ -194,6 +205,7 @@ pub fn active_listing_corpus(
       .map(|entry| (Arc::clone(&entry.rows), Arc::clone(&entry.derived)))
   };
   if let Some((rows, derived)) = cached {
+    PagePhases::note(phases.as_deref_mut(), |p| p.listing_corpus_memo_hit = Some(true));
     // A memo hit still polls, because the periodic self-heal sweep is what catches an edit from outside the server.
     sidebar::count_memoized_read(store, registry, &rows)?;
     // The controllers' fields follow their own bindings, which move without the metadata corpus, so a repeat read
@@ -201,6 +213,7 @@ pub fn active_listing_corpus(
     let sequence_fields = store.sequence_listing_fields(&rows)?;
     return Ok(ListingCorpus { rows: rows.as_ref().clone(), derived, sequence_fields });
   }
+  PagePhases::note(phases, |p| p.listing_corpus_memo_hit = Some(false));
   let listed = store.list_sessions(Some(SessionStatus::Active), None, Some(false))?;
   let derived = sidebar::resolve_sidebar_state(
     store,
@@ -279,8 +292,22 @@ impl PageCorpusEntry {
 /// The sidebar corpus read without rendering a row. A memo hit still polls the sidebar state, because the periodic
 /// self-heal sweep is what catches an edit from outside the server.
 pub fn active_page_rows(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> StoreResult<PageRows> {
-  let corpus = page_corpus(store, registry, true)?;
-  let sequence_fields = store.sequence_listing_fields(&corpus.rows)?;
+  active_page_rows_timed(store, registry, None)
+}
+
+/// [`active_page_rows`] recording the corpus memo state, the controller-fields lap and the sidebar row count into
+/// `phases`.
+pub fn active_page_rows_timed(
+  store: &Arc<Store>,
+  registry: &Arc<RuntimeHooks>,
+  mut phases: Option<&mut PagePhases>,
+) -> StoreResult<PageRows> {
+  let corpus = page_corpus(store, registry, true, phases.as_deref_mut())?;
+  PagePhases::note(phases.as_deref_mut(), |p| p.sidebar_row_count = Some(corpus.rows.len() as u64));
+  let sequence_started = Instant::now();
+  let sequence_fields = store.sequence_listing_fields(&corpus.rows);
+  PagePhases::record_lap(phases, sequence_started, |p| &mut p.sequence_fields_ms);
+  let sequence_fields = sequence_fields?;
   Ok(PageRows { rows: corpus.rows, index: corpus.index, derived: corpus.derived, sequence_fields })
 }
 
@@ -303,7 +330,7 @@ pub fn page_corpus_rows(
   registry: &Arc<RuntimeHooks>,
   register: bool,
 ) -> StoreResult<PageCorpusRows> {
-  let corpus = page_corpus(store, registry, register)?;
+  let corpus = page_corpus(store, registry, register, None)?;
   Ok(PageCorpusRows { rows: corpus.rows, derived: corpus.derived })
 }
 
@@ -314,7 +341,7 @@ pub fn active_page_rows_for(
   registry: &Arc<RuntimeHooks>,
   ids: &[String],
 ) -> StoreResult<PageRows> {
-  let corpus = page_corpus(store, registry, true)?;
+  let corpus = page_corpus(store, registry, true, None)?;
   let sequence_fields = store.sequence_listing_fields_for(ids)?;
   Ok(PageRows { rows: corpus.rows, index: corpus.index, derived: corpus.derived, sequence_fields })
 }
@@ -339,6 +366,7 @@ fn page_corpus(
   store: &Arc<Store>,
   registry: &Arc<RuntimeHooks>,
   register: bool,
+  mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<PageCorpus> {
   let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
   let archived = store.derived_archived_ids()?;
@@ -354,12 +382,15 @@ fn page_corpus(
       .map(|entry| (Arc::clone(&entry.rows), Arc::clone(&entry.index), Arc::clone(&entry.derived)))
   };
   if let Some((rows, index, derived)) = cached {
+    PagePhases::note(phases.as_deref_mut(), |p| p.corpus_memo_hit = Some(true));
     if register {
       sidebar::count_memoized_read(store, registry, &rows)?;
     }
     return Ok(PageCorpus { rows, index, derived });
   }
-  let ListingCorpus { mut rows, derived, .. } = active_listing_corpus(store, registry)?;
+  PagePhases::note(phases.as_deref_mut(), |p| p.corpus_memo_hit = Some(false));
+  let ListingCorpus { mut rows, derived, .. } =
+    active_listing_corpus_timed(store, registry, phases)?;
   rows.retain(|row| outside_owned_subtrees(row, &roots));
   let rows = Arc::new(rows);
   let index = page_row_index(&rows);
@@ -462,6 +493,18 @@ pub fn active_page_json_text(
   active: Option<&str>,
   memo: &PageRowsMemo,
 ) -> StoreResult<Arc<String>> {
+  active_page_json_text_timed(store, page, clear_unread, active, memo, None)
+}
+
+/// [`active_page_json_text`] recording the rows memo state and the row-inputs lap into `phases`.
+pub fn active_page_json_text_timed(
+  store: &Store,
+  page: &PageRows,
+  clear_unread: Option<&str>,
+  active: Option<&str>,
+  memo: &PageRowsMemo,
+  phases: Option<&mut PagePhases>,
+) -> StoreResult<Arc<String>> {
   page_json_text(
     store,
     page,
@@ -470,6 +513,7 @@ pub fn active_page_json_text(
     memo,
     PAGE_PROJECTION,
     RowSchema::Page,
+    phases,
   )
 }
 
@@ -671,6 +715,7 @@ pub fn row_refresh_text_for(
     &PageRowsMemo::default(),
     projection,
     RowSchema::Listing,
+    None,
   )?;
   let gone = serde_json::to_string(&gone).expect("a list of session ids serializes");
   Ok(format!(r#"{{"sessions":{columns},"gone":{gone}}}"#))

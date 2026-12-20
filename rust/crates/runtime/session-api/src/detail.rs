@@ -23,7 +23,6 @@ use charliebot_compat::kept_form::CachedEncoding;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};
-use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::paging;
 use charliebot_core::text_repr;
@@ -32,7 +31,7 @@ use charliebot_services::task_errors::task_http_error;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
+use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_records::{HostBoot, RunFacts, RunOrder, RunRecord};
 use charliebot_store::{Store, StoreError, StoreResult, TaskFacts, path_error};
 use http::header::HeaderValue;
@@ -54,6 +53,7 @@ mod live_state;
 #[cfg(test)]
 mod live_state_tests;
 mod negotiation;
+mod page_bootstrap;
 
 use bootstrap_body_memo::cached_bootstrap_body;
 pub(crate) use bootstrap_payload::response_metadata;
@@ -66,13 +66,11 @@ use bootstrap_payload::{
   PLAN_REGISTRY_FIELD, PLAN_REGISTRY_WIRE_CAP_BYTES, displayed_backend_id,
   fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
 };
-use bootstrap_payload::{
-  EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity,
-  page_bootstrap_inputs,
-};
+use bootstrap_payload::{EventLogIdentity, active_backend_payload, live_event_log_identity};
 use events_range::events_range_messages;
 use events_read::store_error;
 pub use live_state::{LiveState, live_state};
+pub use page_bootstrap::{PageBootstrap, PageBootstrapMemo, page_bootstrap, page_bootstrap_timed};
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on
@@ -94,75 +92,6 @@ pub(crate) fn routes() -> Router<SessionRouteState> {
     .route(api::SESSION_EVENTS_JSONL_PATH, get_only(events_jsonl))
     .route(api::SESSION_RUNS_PATH, get_only(session_runs))
     .route(api::SESSION_TASK_INPUTS_PENDING_PATH, get_only(pending_task_inputs))
-}
-
-/// A session page's bootstrap payload as the page carries it.
-///
-/// The `session` object is the payload's largest value, and the page reads it without changing it. A memo hit
-/// therefore hands back the object the memo built instead of copying it.
-#[derive(Clone)]
-pub struct PageBootstrap {
-  /// The payload's Jinja `tojson` text, the value the page's `SESSION_BOOTSTRAP` constant carries.
-  pub text: Arc<String>,
-  /// The payload's `session` object.
-  pub session: Arc<Value>,
-  pub pending_draft: Value,
-  pub event_count: Value,
-}
-
-/// The page bootstraps the last few sessions produced, newest last, each kept while every payload input still holds
-/// its value.
-///
-/// The payload is the page's largest value, and its text is its whole escaped form, so a page request that rebuilds it
-/// serializes the session's message tail from scratch. A reader who moves between two sessions asks for a payload the
-/// page built a moment ago, and one slot would rebuild it on every switch.
-#[derive(Default)]
-pub struct PageBootstrapMemo {
-  entries: Mutex<Vec<(PageBootstrapKey, PageBootstrap)>>,
-}
-
-/// The bootstraps one page keeps: the session it served most recently, and the ones before it a reader comes back to.
-const PAGE_BOOTSTRAP_MEMO_ENTRIES: usize = 4;
-
-/// The bootstrap payload of `meta`, with its text taken from `memo` when every payload input still holds its value.
-///
-/// A memo hit hands back the payload the memo holds, whose `session` object it shares, so a page request serves the
-/// largest value the page carries without copying it.
-pub fn page_bootstrap(
-  memo: &PageBootstrapMemo,
-  store: &Store,
-  hooks: &RuntimeHooks,
-  cfg: &Arc<CharlieBotConfig>,
-  meta: &SessionMetadata,
-  live: &LiveState,
-) -> StoreResult<PageBootstrap> {
-  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta, live)?;
-  if let Some(inputs) = &inputs {
-    let mut entries = memo.entries.lock().expect("the page bootstrap memo mutex is not poisoned");
-    if let Some(at) = entries.iter().position(|(cached_key, _)| cached_key.matches(inputs)) {
-      // The session served again is the newest entry, so an eviction takes the one served longest ago.
-      let entry = entries.remove(at);
-      let bootstrap = entry.1.clone();
-      entries.push(entry);
-      return Ok(bootstrap);
-    }
-  }
-  let mut payload = build_bootstrap_payload(store, hooks, cfg, meta)?;
-  live.insert_into(payload.value.as_object_mut().expect("the bootstrap payload is an object"));
-  let bootstrap = PageBootstrap {
-    text: Arc::new(charliebot_compat::jinja::tojson_text(&payload.value)),
-    session: Arc::new(payload.value["session"].clone()),
-    pending_draft: payload.value[PENDING_DRAFT_FIELD].clone(),
-    event_count: payload.value[EVENT_COUNT_FIELD].clone(),
-  };
-  if let Some(inputs) = inputs {
-    let mut entries = memo.entries.lock().expect("the page bootstrap memo mutex is not poisoned");
-    entries.push((PageBootstrapKey::from_inputs(&inputs), bootstrap.clone()));
-    if entries.len() > PAGE_BOOTSTRAP_MEMO_ENTRIES {
-      entries.remove(0);
-    }
-  }
-  Ok(bootstrap)
 }
 
 pub(crate) async fn session_detail(

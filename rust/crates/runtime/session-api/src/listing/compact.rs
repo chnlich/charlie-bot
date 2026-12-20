@@ -91,6 +91,7 @@ impl CompactListingMemo {
       rows_memo,
       LISTING_PROJECTION,
       form.schema(),
+      None,
     ) {
       Ok(text) => text,
       Err(error) => {

@@ -28,12 +28,30 @@ pub(crate) fn composed_app(home: &std::path::Path) -> ComposedApp {
   composed_app_with_mounts(home, Vec::new())
 }
 
+/// The composed app over `home`, rendering the checkout at `repo_root` instead of this repository's; see
+/// [`composed_app_with_mounts`]. A test that needs a small template tree points this at a synthetic checkout.
+#[cfg(test)]
+pub(crate) fn composed_app_at(home: &std::path::Path, repo_root: &std::path::Path) -> ComposedApp {
+  composed_app_at_with_mounts(home, repo_root, Vec::new())
+}
+
 /// The composed app over `home`, whose access key is the one its `credentials.yaml` names, with the repository's
 /// templates rendering the pages and `static_mounts` serving the `/static` tree. Returns the features beside the
 /// service, so a test seeds the store the app reads.
 #[cfg(test)]
 pub(crate) fn composed_app_with_mounts(
   home: &std::path::Path,
+  static_mounts: Vec<crate::state::StaticMount>,
+) -> ComposedApp {
+  let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  composed_app_at_with_mounts(home, &repo_root, static_mounts)
+}
+
+/// [`composed_app_with_mounts`] over the checkout at `repo_root`.
+#[cfg(test)]
+fn composed_app_at_with_mounts(
+  home: &std::path::Path,
+  repo_root: &std::path::Path,
   static_mounts: Vec<crate::state::StaticMount>,
 ) -> ComposedApp {
   use std::sync::Arc;
@@ -46,9 +64,8 @@ pub(crate) fn composed_app_with_mounts(
   use crate::buildinfo::BuildInfo;
   use crate::state::AppState;
 
-  let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   let wired = charliebot_wiring::register_all().expect("the listed packages register");
-  let features = test_home::features_at(home, &repo_root, Env::new(), Arc::clone(&wired.hooks));
+  let features = test_home::features_at(home, repo_root, Env::new(), Arc::clone(&wired.hooks));
   charliebot_wiring::build_objects(Arc::clone(&features), &wired.late)
     .expect("the task objects build");
   let state = Arc::new(AppState {

@@ -7,6 +7,8 @@
 
 mod asset_version;
 pub mod family;
+mod page_load;
+mod page_memos;
 pub mod pages;
 pub mod system;
 pub mod websockets;

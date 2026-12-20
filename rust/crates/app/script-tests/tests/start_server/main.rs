@@ -58,6 +58,13 @@ while :; do
 done
 "#;
 
+// Each start appends its own command line, NUL bytes as spaces, to command-lines beside the release binary.
+const COMMAND_LINE_RECORDING_BINARY: &str = r#"#!/usr/bin/env bash
+record="$(dirname "$0")/command-lines"
+tr '\0' ' ' < "/proc/$$/cmdline" >> "$record"
+printf '\n' >> "$record"
+"#;
+
 const FAKE_UV_RECORDING: &str = r#"printf 'called\n' > "$FAKE_RECORD"
 printf '%s\n' "fake_server_ready"
 "#;
@@ -216,7 +223,7 @@ fn launcher_with_current_runs_the_release_binary_with_the_repo_root() {
   let record_path = release.join("run.json");
   assert!(record_path.exists(), "{}", run.stderr);
   assert_eq!(run.code, 0, "{}", run.stderr);
-  assert_server_scope(&run, &sandbox);
+  assert_server_scope(&run, &sandbox, "charliebot-server", &releases);
   let record: serde_json::Value =
     serde_json::from_slice(&fs::read(&record_path).expect("read the release environment record"))
       .expect("the release environment record is JSON");
@@ -230,6 +237,37 @@ fn launcher_with_current_runs_the_release_binary_with_the_repo_root() {
   let first_line = log_lines.first().expect("the launcher line");
   assert!(first_line.contains("rust") && first_line.contains(RELEASE_SHA));
   assert!(log_lines.contains(&"fake_release_ready"));
+}
+
+/// A launch from the host release root is the production server. Its check and its server run as charliebot-prod, so
+/// no command line the launcher starts holds the default name that a `pgrep -f charliebot-server` matches.
+#[test]
+#[ignore = "integration"]
+fn launcher_from_the_host_release_root_runs_the_server_as_charliebot_prod() {
+  let sandbox = Sandbox::new();
+  sandbox.install_systemd_stubs();
+  let user_home = sandbox.dir("user-home");
+  let releases = sandbox.dir("user-home/tools/charliebot-releases");
+  let release = install_release(&releases, COMMAND_LINE_RECORDING_BINARY);
+  std::os::unix::fs::symlink("charliebot-server", release.join("charliebot-prod"))
+    .expect("the production name link, as scripts/release.sh installs it");
+  let (mut env, _) = launcher_environment(&sandbox, &releases);
+  env.insert("HOME".to_string(), user_home.display().to_string());
+  let mut command = harness::command("bash", &env);
+  command.arg(harness::repo_root().join("scripts/start-server.sh"));
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_server_scope(&run, &sandbox, "charliebot-prod", &releases);
+  let text = fs::read_to_string(release.join("command-lines")).expect("the recorded command lines");
+  let lines = text.lines().collect::<Vec<_>>();
+  assert_eq!(lines.len(), 2, "one --check-config and one server start: {text:?}");
+  let default_name = Regex::new("charliebot-server").expect("the default-name pattern");
+  let launch_path = releases.join("current/charliebot-prod").display().to_string();
+  for line in lines {
+    assert!(line.contains(&launch_path), "{line:?}");
+    assert!(!default_name.is_match(line), "{line:?}");
+  }
 }
 
 #[test]
@@ -870,15 +908,23 @@ fn install_release(releases: &Path, binary: &str) -> PathBuf {
   release
 }
 
-fn assert_server_scope(run: &Run, sandbox: &Sandbox) {
+/// The one scope the launcher started: named for `server_name`, and running that name in the `current` release.
+fn assert_server_scope(run: &Run, sandbox: &Sandbox, server_name: &str, releases: &Path) {
   let records = sandbox.scope_records();
   assert_eq!(records.len(), 1);
   let record = &records[0];
   let unit_name = &record.unit_name;
   assert!(
-    Regex::new(r"^charliebot-server-\d{8}_\d{6}-\d+$")
+    Regex::new(&format!(r"^{server_name}-\d{{8}}_\d{{6}}-\d+$"))
       .expect("the unit pattern")
-      .is_match(unit_name)
+      .is_match(unit_name),
+    "{unit_name}"
+  );
+  let separator =
+    record.arguments.iter().position(|argument| argument == "--").expect("the command separator");
+  assert_eq!(
+    record.arguments[separator + 1..],
+    [releases.join("current").join(server_name).display().to_string()]
   );
   let expected_scope_line = format!("  scope  -> {unit_name}");
   assert!(run.stdout.lines().any(|line| line == expected_scope_line));

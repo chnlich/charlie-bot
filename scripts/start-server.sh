@@ -5,6 +5,11 @@
 # The current link in the release root selects the Rust release; without it the launcher refuses to start.
 #
 # Each server start has a timestamp-and-PID scope so earlier runs can keep their processes.
+# A launch from the host release root (CHARLIEBOT_RELEASES_HOME) is the production server: it runs as charliebot-prod,
+# the link that scripts/release.sh installs beside charliebot-server, and its scope takes the same name. A match on the
+# default name charliebot-server (pgrep -f, pkill -f, a scope glob) then reaches trial and test servers and never the
+# production one. A launch from any other release root, as the launcher and switch tests and the release lab make,
+# keeps the default name.
 # Before starting, the launcher checks the agents' slice against its unit file; a missing slice or a memory limit,
 # CPUWeight or IOWeight that differs stops the start visibly. --preflight checks the slice and creates a trial scope
 # without writing a server log. --preflight --installed-units DIR checks the CPUWeight against the installed unit file
@@ -210,7 +215,13 @@ main() {
   fi
   mkdir -p "$LOG_DIR"
   LOG="$LOG_DIR/server_${TS}.log"
-  SERVER_SCOPE_NAME="charliebot-server-${TS}-$$"
+  if [ "$RELEASES_DIR" -ef "$CHARLIEBOT_RELEASES_HOME" ]; then
+    SERVER_NAME=charliebot-prod
+  else
+    SERVER_NAME=charliebot-server
+  fi
+  SERVER="$CURRENT/$SERVER_NAME"
+  SERVER_SCOPE_NAME="${SERVER_NAME}-${TS}-$$"
   ln -sfn "$LOG" "$LOG_DIR/server-latest.log"   # stable pointer to the newest log
   RELEASE_SHA="$(basename "$(readlink -f "$CURRENT")")"
   echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: implementation=rust release=${RELEASE_SHA}" | tee -a "$LOG"
@@ -231,13 +242,13 @@ main() {
   # The release reads its configuration root from this variable. --check-config validates the home without taking its
   # writer lock or starting the server; a failure stops here with the binary's error and the rollback.
   export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
-  "$CURRENT/charliebot-server" --check-config
+  "$SERVER" --check-config
   CHECK_RC=$?
   if [ "$CHECK_RC" -ne 0 ]; then
     echo "launcher: --check-config failed (rc=${CHECK_RC}); roll back with: scripts/switch-server.sh rust <previous-sha>"
     exit "$CHECK_RC"
   fi
-  run_in_scope "$SERVER_SCOPE_NAME" "$CURRENT/charliebot-server" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
+  run_in_scope "$SERVER_SCOPE_NAME" "$SERVER" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
   SERVER_RC="${PIPESTATUS[0]}"
   EXIT_LINE="$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: server exited rc=${SERVER_RC}"
   echo "$EXIT_LINE" >> "$LOG"

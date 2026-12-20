@@ -263,6 +263,26 @@ mod tests {
     assert_eq!(actual["hookSpecificOutput"]["hookEventName"], json!("PreToolUse"));
   }
 
+  /// The production server runs as charliebot-prod and trial servers as charliebot-server; a name kill of either is
+  /// refused, in each form that reaches every process of the user.
+  #[test]
+  fn hook_refuses_name_kills_of_the_production_and_default_server_names() {
+    for name in ["charliebot-prod", "charliebot-server"] {
+      for command in [
+        format!(r#"pkill -f "{name}""#),
+        format!("pkill {name}"),
+        format!("killall {name}"),
+        format!("kill $(pgrep -f {name})"),
+      ] {
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": command}}).to_string();
+        let (result, output) = run_input(&input);
+        result.unwrap();
+        let actual: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(actual["hookSpecificOutput"]["permissionDecision"], json!("deny"), "{command}");
+      }
+    }
+  }
+
   #[test]
   fn hook_refuses_a_devin_exec_pkill_and_passes_a_scoped_match() {
     let (result, output) = run_input(

@@ -58,8 +58,9 @@
 #
 # The release directory holds charliebot-server and charliebot from the same CI build, release.log with each stage's
 # verdict, the served trees of the commit (web/, prompts/ and skills/, and the markdown files of dev/improve/), and
-# sha256sums.txt over all of them. The server reads its pages, prompt documents, skill files and cron prompt files from
-# those trees (see charliebot_core::served_tree). It does not change the current link.
+# sha256sums.txt over all of them. It also holds charliebot-prod, a link to charliebot-server: scripts/start-server.sh
+# runs the production server through it. The server reads its pages, prompt documents, skill files and cron prompt
+# files from those trees (see charliebot_core::served_tree). It does not change the current link.
 #
 # The log directory holds each stage's text log and a copy of the artifact's sha256sums.txt, and holds no binary: the
 # binaries stay in the temporary directory, which every exit of the script removes, a failed stage and an interrupt
@@ -225,8 +226,11 @@ stage_install() {
   local tmp="$RELEASES_DIR/.$COMMIT.$$" line
   rm -rf "$tmp"
   mkdir -m 700 "$tmp" || return 1
+  # charliebot-prod is the name scripts/start-server.sh runs the production server under; a relative link, so the
+  # name follows the directory through its rename.
   if ! cp "$ARTIFACT_DIR/charliebot-server" "$ARTIFACT_DIR/charliebot" "$tmp/" \
-    || ! chmod 755 "$tmp/charliebot-server" "$tmp/charliebot"; then
+    || ! chmod 755 "$tmp/charliebot-server" "$tmp/charliebot" \
+    || ! ln -s charliebot-server "$tmp/charliebot-prod"; then
     rm -rf "$tmp"
     return 1
   fi

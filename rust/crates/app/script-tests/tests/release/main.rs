@@ -1239,6 +1239,7 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
     names,
     [
       "charliebot",
+      "charliebot-prod",
       "charliebot-server",
       "dev",
       "prompts",
@@ -1247,6 +1248,11 @@ fn test_a_passing_run_installs_both_binaries_and_leaves_current() {
       "skills",
       "web"
     ]
+  );
+  assert_eq!(
+    fs::read_link(release.join("charliebot-prod")).expect("the production name link"),
+    Path::new("charliebot-server"),
+    "the launcher runs the production server through charliebot-prod"
   );
   assert_eq!(
     fs::read_to_string(release.join("dev/improve/direction.md")).expect("the installed direction"),

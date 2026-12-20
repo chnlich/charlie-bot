@@ -13,6 +13,7 @@ use anyhow::Context as _;
 use tokio::process::Command;
 
 use super::read::TransientRead;
+use super::reexec::ReleaseReplaced;
 use super::{
   Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder, Renewal, Site, Step, TURN_ENV, Take,
   WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd, reexec, turn_belongs_to, turn_step,
@@ -161,7 +162,7 @@ pub async fn run_pr_merge_queued<R: DraftState>(
       claim.release_on_end(result).await
     }
     // The entry keeps its place for the command that re-executes on the release that `current` names.
-    Err(error) if error.is::<reexec::ReleaseReplaced>() => Err(error),
+    Err(error) if error.is::<ReleaseReplaced>() => Err(error),
     Err(error) => claim.release_on_end(Err(error)).await,
   }
 }

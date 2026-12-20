@@ -17,7 +17,9 @@ use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::task_errors::task_http_error;
-use charliebot_store::metadata::{HAS_UNREAD, RoundRating, THUMBS_DOWN, THUMBS_UP};
+use charliebot_store::metadata::{
+  HAS_UNREAD, RoundRating, SessionMetadata, THUMBS_DOWN, THUMBS_UP,
+};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, Store};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -270,7 +272,7 @@ fn resolve_request_caller(
   caller::resolve_caller(request.headers(), features)
 }
 
-fn metadata_response(store: &Store, meta: charliebot_store::metadata::SessionMetadata) -> Response {
+fn metadata_response(store: &Store, meta: SessionMetadata) -> Response {
   let value = session_metadata_shown(store, &meta);
   responses::fast_json(StatusCode::OK, &value)
 }

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use charliebot_core::fsutil::FileBytes;
 use charliebot_core::text_repr::sha256_hex;
+use memchr::memmem::Finder;
 
 use crate::compact::{CompactValue, ParseKeys};
 use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
@@ -162,7 +163,7 @@ impl PrefixIndex {
   /// The indexed events whose stored line contains `text`, in history order. Only the matching lines are parsed.
   fn events_containing(&self, text: &str) -> Vec<SharedChatEvent> {
     let lines = &self.bytes[self.lines_start..self.lines_end];
-    let finder = memchr::memmem::Finder::new(text);
+    let finder = Finder::new(text);
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(at) = finder.find(&lines[from..]).map(|at| from + at) {

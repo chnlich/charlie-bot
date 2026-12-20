@@ -275,6 +275,53 @@ async fn a_null_goal_is_refused_and_the_stored_goal_stays() {
   assert_eq!(status_events(&home, &sid).len(), 1, "the refused set records no event");
 }
 
+/// A `goal` value that fails the Goal form refuses the set and names each failed condition; the stored Goal stays.
+/// A set without a `goal` key succeeds on a session whose stored Goal is longer than the form allows.
+#[tokio::test]
+async fn a_goal_that_fails_the_form_is_refused_and_a_set_without_goal_stores() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  set_status(&home.features, &sid, r#"{"goal": "Ship the panel", "now": "Running"}"#)
+    .await
+    .expect("the set stores");
+
+  for (goal, condition) in [
+    ("", "no text"),
+    ("  ", "no text"),
+    ("Ship it.\nKeep it.", "line break"),
+    ("Ship it.\rKeep it.", "line break"),
+    ("# Ship it", "a Markdown heading"),
+    (&"x".repeat(201), "201 characters"),
+  ] {
+    let error = set_status(&home.features, &sid, &json!({"goal": goal}).to_string())
+      .await
+      .expect_err("a Goal that fails the form refuses the set");
+    let refusal = detail(error);
+    assert!(refusal.contains(condition), "{condition}: {refusal}");
+    assert!(refusal.contains("one line of at most 200 characters"), "{refusal}");
+  }
+  let kept = stored(&home, &sid).await;
+  assert_eq!(kept["goal"], json!("Ship the panel"));
+  assert_eq!(status_events(&home, &sid).len(), 1, "the refused sets record no event");
+
+  let long_goal = "x".repeat(425);
+  write_stored_status(
+    &home,
+    &sid,
+    json!({"goal": long_goal, "now": null, "waiting": [], "updated_at": UtcDateTime::now().to_str()}),
+  )
+  .await;
+  let response = set_status(&home.features, &sid, r#"{"now": "Still running"}"#)
+    .await
+    .expect("a set without a goal key stores over a longer stored Goal");
+  assert_eq!(
+    response["goal"],
+    json!(long_goal),
+    "the stored Goal stays until its manager changes it"
+  );
+  assert_eq!(stored(&home, &sid).await["now"], json!("Still running"));
+}
+
 #[tokio::test]
 async fn a_status_set_reports_the_unicode_now_length_and_keeps_budget_fields_out_of_storage() {
   for (chars, over_budget) in [(200, false), (201, true)] {
@@ -498,7 +545,6 @@ fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
     ("[1, 2]", "Status file is not a JSON object"),
     ("{}", "Status file names no item: give goal, now, waiting or remaining"),
     (r#"{"colour": "red"}"#, "Status file is invalid: colour: Extra inputs are not permitted"),
-    (r#"{"goal": " "}"#, "Status file is invalid: goal: Value error, must not be blank"),
     (r#"{"now": true}"#, "Status file is invalid: now: Input should be a valid string"),
     (r#"{"waiting": "x"}"#, "Status file is invalid: waiting: Input should be a valid list"),
     (r#"{"remaining": "x"}"#, "Status file is invalid: remaining: Input should be a valid list"),
@@ -536,6 +582,12 @@ fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
     let error = parse_patch(text).expect_err("the status file is refused");
     assert_eq!(detail(error), expected, "text {text}");
   }
+  assert_eq!(
+    parse_patch(r#"{"goal": " "}"#)
+      .expect("the shared Goal-form check receives the blank Goal")
+      .goal,
+    Some(Some(" ".to_string()))
+  );
 }
 
 #[tokio::test]

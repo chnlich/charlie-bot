@@ -184,6 +184,17 @@
     return row;
   }
 
+  // The Goal row of a manager that stores no Goal: the muted not-written label in the reader's language, also while
+  // the session stores no status at all.
+  function goalNotWrittenRow() {
+    const row = statusRow('goal');
+    row.appendChild(labelSpan('Goal'));
+    const value = textSpan('min-w-0 break-words text-slate-400', goalNotWrittenLabel());
+    value.dataset.goalNotWritten = 'true';
+    row.appendChild(value);
+    return row;
+  }
+
   // The Remaining row: the open milestones in the order the work reaches them, under their count. The caller draws
   // no row for an empty list.
   function remainingRow(items) {
@@ -625,6 +636,7 @@
   function statusPanelBody(el) {
     StatusShortcuts.observe(panelSessionId, panelStatus, panelDescendants);
     if (!panelStatus) {
+      el.appendChild(goalNotWrittenRow());
       el.appendChild(noStatusRow());
       const held = derivedFor(panelSessionId);
       const hasItemRows = held.length || panelLogins.length || pendingForSession(panelSessionId).length
@@ -633,8 +645,9 @@
         el.appendChild(waitingRow([], held, panelLogins));
       }
     } else {
-      // The Goal row appears once the session reports a goal. A label with no value reads as missing content.
+      // The Goal row always leads: the stored Goal, or the muted not-written label while none is stored.
       if (panelStatus.goal) el.appendChild(goalRow(panelStatus.goal));
+      else el.appendChild(goalNotWrittenRow());
       if (panelStatus.remaining.length) el.appendChild(remainingRow(panelStatus.remaining));
       el.appendChild(nowRow(panelStatus));
       el.appendChild(waitingRow(panelStatus.waiting, derivedFor(panelSessionId), panelLogins));

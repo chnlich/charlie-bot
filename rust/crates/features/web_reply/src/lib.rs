@@ -17,6 +17,7 @@ mod config;
 mod decision_link;
 mod draft_rounds;
 mod entry;
+mod goal_check;
 mod handoff;
 mod history_relevance;
 mod login_wait;

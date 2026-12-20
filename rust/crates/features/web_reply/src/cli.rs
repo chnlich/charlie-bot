@@ -119,7 +119,8 @@ struct SessionArgs {
 #[derive(Args)]
 struct StatusSetArgs {
   /// JSON object with any of these keys: goal and now (text); waiting (a list of objects with text, context, link and
-  /// kind); remaining (a list of text). An omitted key keeps its stored value. kind is one of takeoff, user_action or
+  /// kind); remaining (a list of text). An omitted key keeps its stored value. goal is one line of at most 200
+  /// characters with no Markdown heading. kind is one of takeoff, user_action or
   /// review. waiting and remaining replace the whole list: run `web status show` first and write every
   /// item that stays. - reads stdin
   #[arg(long)]

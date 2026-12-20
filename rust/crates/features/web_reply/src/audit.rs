@@ -75,7 +75,7 @@ pub fn web_turn_checks_apply(input: &TurnInput) -> bool {
 }
 
 /// Whether the turn already blocked on the entry `name`: a `turn_hooks` record of this turn holds its block.
-fn blocked_before(turn: &[Value], name: &str) -> bool {
+pub(crate) fn blocked_before(turn: &[Value], name: &str) -> bool {
   turn.iter().any(|event| {
     event["type"] == TURN_HOOKS
       && event["results"].as_array().is_some_and(|results| {

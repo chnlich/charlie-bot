@@ -11,7 +11,7 @@ use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::str_repr;
 use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NODE, SCOPE_SUBTREE};
-use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType, requester_words_heading_line};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, requester_words_heading_line};
 
 use super::{
   HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE, MODEL_OVERLAYS_DIR_NAME,
@@ -148,7 +148,7 @@ fn goal_segment(meta: &SessionMetadata, inputs: &RuleInputs<'_>) -> RuleSegment 
     lines.push(goal_line(PARENT_GOAL_LABEL, inputs.goals.parent.as_deref()));
     sources.push(goal_source(&parent.session_id, inputs.goals.parent_field));
   }
-  lines.push(goal_line("This session's Goal", inputs.goals.own.as_deref()));
+  lines.push(own_goal_line(meta, inputs.goals.own.as_deref()));
   sources.push(goal_source(&meta.id, inputs.goals.own_field));
   RuleSegment { text: lines.join("\n"), sources, delivery: DELIVERY_FULL.to_string() }
 }
@@ -156,6 +156,17 @@ fn goal_segment(meta: &SessionMetadata, inputs: &RuleInputs<'_>) -> RuleSegment 
 /// One Goal line: its label, then the Goal text or `not set`.
 fn goal_line(label: &str, goal: Option<&str>) -> String {
   format!("{label}: {}", goal.unwrap_or("not set"))
+}
+
+/// The session's own Goal line. A manager with no stored Goal reads the not-set line that has it store the Goal in
+/// this turn; every other side keeps the plain `not set`.
+fn own_goal_line(meta: &SessionMetadata, own: Option<&str>) -> String {
+  if meta.profile == TaskProfile::Manager && own.is_none() {
+    return "This session's Goal: not set — store it in this turn with `charliebot web status set`, as one sentence \
+            with the result and the completion condition"
+      .to_string();
+  }
+  goal_line("This session's Goal", own)
 }
 
 /// The source of a Goal line: the metadata field of the session that holds the Goal.
@@ -387,13 +398,18 @@ mod tests {
     SessionGoals { parent: parent.map(String::from), own: own.map(String::from), ..SessionGoals::default() }
   }
 
+  /// The own Goal line a manager with no stored Goal reads: the not-set state and the `web status set` that stores
+  /// the Goal in this turn.
+  const GOAL_NOT_SET: &str = "This session's Goal: not set — store it in this turn with `charliebot web status set`, \
+                            as one sentence with the result and the completion condition";
+
   #[test]
   fn a_root_session_carries_its_own_goal_line_only() {
     let root = session("root");
     let chain = [link("root")];
 
     assert_eq!(text_of(&root, &chain, &goals(None, Some("ship it"))), "This session's Goal: ship it");
-    assert_eq!(text_of(&root, &chain, &goals(None, None)), "This session's Goal: not set");
+    assert_eq!(text_of(&root, &chain, &goals(None, None)), GOAL_NOT_SET);
   }
 
   #[test]
@@ -405,10 +421,7 @@ mod tests {
       text_of(&child, &chain, &goals(Some("ship it"), Some("the middle"))),
       format!("{PARENT_GOAL_LABEL}: ship it\nThis session's Goal: the middle")
     );
-    assert_eq!(
-      text_of(&child, &chain, &goals(None, None)),
-      format!("{PARENT_GOAL_LABEL}: not set\nThis session's Goal: not set")
-    );
+    assert_eq!(text_of(&child, &chain, &goals(None, None)), format!("{PARENT_GOAL_LABEL}: not set\n{GOAL_NOT_SET}"));
   }
 
   #[test]

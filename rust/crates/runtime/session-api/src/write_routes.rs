@@ -30,7 +30,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::{
   AGENT_CREATE_SCOPE_REFUSAL, CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError,
-  StoreResult, TASK_CREATE_REQUEST_ID_REQUIRED,
+  StoreResult, TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller,
 };
 use charliebot_tasks::routes::ColdReadSpecBody;
 use serde::de::Error as _;
@@ -280,9 +280,18 @@ async fn create(
       group: fields.group,
       session_id: None,
     };
+    let task_caller = caller.task_caller();
+    // A run token's manager child carries its Goal in the task text; every other create path keeps no such rule.
+    if matches!(task_caller, TaskCaller::Agent { .. })
+      && request.profile == TaskProfile::Manager
+      && let Some(refusal) =
+        charliebot_store::task_goal::agent_manager_goal_error(request.task.as_ref())
+    {
+      return Err(store_error(StoreError::invalid(refusal)));
+    }
     let meta = features
       .store
-      .create_task(request, caller.task_caller(), slot_values)
+      .create_task(request, task_caller, slot_values)
       .await
       .map_err(task_http_error)?;
     tracing::info!(

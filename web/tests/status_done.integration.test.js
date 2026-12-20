@@ -83,6 +83,7 @@ function pageHtml(mobile) {
 <script src="/static/js/icons.js"></script>
 <script src="/static/js/comment_post.js"></script>
 <script src="/static/js/view-requests.js"></script>
+<script src="/static/js/utils.js"></script>
 <script>
   window.__posts = [];
   const status = ${JSON.stringify(STATUS)};
@@ -120,6 +121,7 @@ function serve(mobile) {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
     '/static/js/view-requests.js': path.join(WEB_DIR, 'static', 'js', 'view-requests.js'),
+    '/static/js/utils.js': path.join(WEB_DIR, 'static', 'js', 'utils.js'),
     '/static/js/sidebar/namespace.js': path.join(WEB_DIR, 'static', 'js', 'sidebar', 'namespace.js'),
     '/static/js/chat/shared.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'shared.js'),
     '/static/js/reply_shortcuts.js': path.join(WEB_DIR, 'static', 'js', 'reply_shortcuts.js'),

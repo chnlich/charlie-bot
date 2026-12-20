@@ -33,6 +33,9 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 const BACKEND_ID: &str = "golden";
+/// The own Goal line of a manager that stores no Goal: the not-set state and the `web status set` that stores it.
+const MANAGER_GOAL_NOT_SET: &str = "This session's Goal: not set — store it in this turn with `charliebot web status \
+                                    set`, as one sentence with the result and the completion condition";
 
 struct NoHooks;
 
@@ -986,7 +989,7 @@ async fn the_goal_block_closes_each_role_prompt_with_the_goals_it_names() {
   );
   assert_eq!(
     goal_block_text(&harness.snapshot_for(&tree.low, "manager_turn").await).as_deref(),
-    Some(format!("{PARENT_GOAL_LABEL}: Mid goal\nThis session's Goal: not set").as_str()),
+    Some(format!("{PARENT_GOAL_LABEL}: Mid goal\n{MANAGER_GOAL_NOT_SET}").as_str()),
     "the low manager has set no Goal"
   );
   assert_eq!(

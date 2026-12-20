@@ -14,6 +14,8 @@ Web replies show in the For-you view; the session status is the Status Block of 
 
 - Store `web status set` when Goal, Remaining, Now or Waiting on you changes. The server asks for a set or `web status confirm`
   once the status is 24 hours old.
+- A manager with no Goal stores one in that turn: `web status set` with `goal` as one sentence naming the result and the
+  completion condition, one line of at most 200 characters with no Markdown heading.
 - Before each set, act on each kept item its cold read prints: remove settled ones, rewrite changed ones.
 - A child's progress or correction that changes the next milestone sets **Now**; so does your correction of a web reply that
   another input woke.

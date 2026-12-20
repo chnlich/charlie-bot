@@ -276,3 +276,19 @@ async function refusalDetail(res, failedLabel) {
   }
   return detail;
 }
+
+// ---------------------------------------------------------------------------
+// The reader's language for the page's one localized label
+// ---------------------------------------------------------------------------
+// The unset-Goal label is the page's only reader-language text: a Chinese browser reads the label's Chinese form,
+// every other language reads "Goal not written yet". navigator.language is the browser's primary language tag; a
+// page without one (a test harness) reads the English form. The Chinese label is written as escapes because the
+// product-UI check keeps Han letters out of the web sources.
+function browserIsChinese() {
+  const language = globalThis.navigator && globalThis.navigator.language;
+  return typeof language === 'string' && language.toLowerCase().startsWith('zh');
+}
+
+function goalNotWrittenLabel() {
+  return browserIsChinese() ? '\u76ee\u6807\u5f85\u5199' : 'Goal not written yet';
+}

@@ -21,6 +21,7 @@ use charliebot_services::backend::ReviewImageReads;
 use charliebot_services::usage::CODEX_THREAD_STARTED;
 use charliebot_store::run_records::{RunRecord, read_run_record_file};
 use serde_json::Value;
+use url::Url;
 
 /// The event of a Codex rollout that carries one completed item, and the item type that records an image view.
 const EVENT_MSG: &str = "event_msg";
@@ -171,7 +172,7 @@ fn codex_view_paths(codex_home: &Path, thread_id: &str) -> anyhow::Result<Vec<Pa
       .and_then(|payload| payload.pointer("/item/path"))
       .and_then(Value::as_str)
       .with_context(|| format!("an ImageView item of {} names no path", newest.display()))?;
-    let path = url::Url::parse(url)
+    let path = Url::parse(url)
       .with_context(|| format!("an ImageView path of {} is not a URL: {url}", newest.display()))?
       .to_file_path()
       .map_err(|()| anyhow::anyhow!("an ImageView path of {} is not a file URL: {url}", newest.display()))?;

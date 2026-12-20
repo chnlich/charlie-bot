@@ -5,12 +5,15 @@
 # bound session owns the backend and the group, so no entry names a task-level
 # backend or a group.
 #
-# The scheduler binds a task's session on the first tick that finds the task
-# unbound. A default task's session sits under the CharlieBot Manager session in
-# the CharlieBot group, which every host with a backend for a new session runs;
-# the manager's startup reconcile also moves an enabled default task's existing
-# open root session under it. Other sessions start in no group. Agents change
-# task settings through /api/cron, and the session page shows them.
+# A task is built-in when its name is listed here, its handler is registered,
+# or all its prompt files are shipped under prompts/cron/. A built-in task with
+# no session binds under the open CharlieBot Manager. Startup and tick also move
+# its existing open root session in no group or in the CharlieBot group under
+# the manager, whether the task is enabled or disabled. A session shared with a
+# non-built-in task, an archived session, one in another group, or one that
+# already has a parent keeps its place. An archived manager stays archived and
+# adopts no tasks. Agents change task settings through /api/cron, and the
+# session page shows them.
 #
 # The prompt source of every task is exactly one of `prompt_file`, `steps`,
 # or `handler`. A `handler` task may set `handler_args`, a map the handler

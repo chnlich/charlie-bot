@@ -1005,9 +1005,12 @@ async fn an_agent_binding_a_new_task_to_a_user_archived_child_does_not_reopen_it
 }
 
 #[tokio::test]
-async fn an_agent_run_now_of_an_unbound_task_refuses_its_user_archived_auto_bind_node() {
+async fn an_agent_run_now_of_an_unbound_builtin_task_checks_its_manager_auto_bind_node() {
   let (home, tasks) = keyed_context();
   let features = Arc::clone(&tasks.features);
+  let scheduler = scheduler_over(&tasks);
+  scheduler.reconcile_default_manager().await.unwrap();
+  let manager_id = crate::default_manager::default_manager_session_id();
   let caller = manager(&features, "cron-run-caller").await.unwrap();
   let token = agent_token(&features, &caller.id).await;
   let node = features
@@ -1015,7 +1018,7 @@ async fn an_agent_run_now_of_an_unbound_task_refuses_its_user_archived_auto_bind
     .create_task(
       CreateTask {
         request_id: crate::auto_bind::auto_bind_request_id("unbound-task"),
-        task_parent_id: None,
+        task_parent_id: Some(manager_id.clone()),
         profile: TaskProfile::Manager,
         task: None,
         name: Some("unbound-task".to_string()),
@@ -1028,14 +1031,13 @@ async fn an_agent_run_now_of_an_unbound_task_refuses_its_user_archived_auto_bind
     )
     .await
     .unwrap();
-  assert_eq!(node.id, crate::auto_bind::auto_bind_node_id_for_parent(None, "unbound-task"));
+  assert_eq!(node.id, crate::auto_bind::auto_bind_node_id_for_parent(Some(&manager_id), "unbound-task"));
   archive_for(&tasks, &node.id, &ArchiveAuthority::Operator).await;
   let path = write_task(home.path(), "unbound-task", &json!({"cron": "0 8 * * *", "handler": "synthetic_handler"}));
   let before = std::fs::read_to_string(&path).unwrap();
 
   let (status, refused) =
-    send_as(&routes(&scheduler_over(&tasks)), "POST", "/api/cron/tasks/unbound-task/run", json!(null), Some(&token))
-      .await;
+    send_as(&routes(&scheduler), "POST", "/api/cron/tasks/unbound-task/run", json!(null), Some(&token)).await;
 
   assert_eq!(status, StatusCode::CONFLICT);
   let send_path_text = check_session_reopen(&features.store, &caller.id, &node.id, false).await.unwrap_err();

@@ -328,6 +328,9 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("aborted_first_synthetic_handler", aborted_first_synthetic_handler)?;
   registry.scheduled_handler("failing_chain_synthetic_handler", failing_chain_synthetic_handler)?;
   registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)?;
+  registry.scheduled_handler("disk_sweep", |_features, _args| {
+    Box::pin(async { Ok("synthetic disk sweep result".to_string()) })
+  })?;
   registry.scheduled_handler("gated_synthetic_handler", gated_synthetic_handler)
 }
 

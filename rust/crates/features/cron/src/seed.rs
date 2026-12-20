@@ -157,8 +157,7 @@ pub fn disable_cron_tasks(cfg: &CharlieBotConfig, repo_root: &RepoRoot) -> Resul
   Ok(names)
 }
 
-/// The names of the repo's default cron tasks, read from the same list the seed reads. The default manager reconciles
-/// the host's tasks against it, so no other code keeps a copy of the names.
+/// The names of the repo's seeded cron tasks, which are one criterion for a task to be built-in.
 pub(crate) fn default_task_names(repo_root: &RepoRoot) -> Result<BTreeSet<String>, String> {
   default_task_entries(repo_root)?.iter().map(|entry| split_entry(entry).map(|(name, _)| name)).collect()
 }

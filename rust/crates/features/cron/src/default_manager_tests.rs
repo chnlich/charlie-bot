@@ -26,9 +26,10 @@ fn scheduler_over(tasks: &Arc<TaskRuntime>) -> CronScheduler {
   CronScheduler::new(Arc::clone(tasks), FireRuns::default())
 }
 
-/// Writes the cron host file of a default task, bound to `session_id` when it is given.
-fn write_default_task(home: &Path, name: &str, enabled: bool, session_id: Option<&str>) -> PathBuf {
-  let mut body = json!({"cron": "30 4 * * *", "handler": "synthetic_handler", "enabled": enabled, "timezone": "UTC"});
+/// Writes a task with an unregistered handler, so its name or prompt must make it built-in.
+fn write_task_with_unregistered_handler(home: &Path, name: &str, enabled: bool, session_id: Option<&str>) -> PathBuf {
+  let mut body =
+    json!({"cron": "30 4 * * *", "handler": "user_written_handler", "enabled": enabled, "timezone": "UTC"});
   if let Some(session_id) = session_id {
     body["session_id"] = json!(session_id);
   }
@@ -79,6 +80,15 @@ async fn parent_of(features: &FeatureContext, session_id: &str) -> Option<String
   features.store.get_session(session_id).await.unwrap().unwrap().task_parent_id
 }
 
+/// Writes a legacy conversation session that has metadata but no task-tree creation or import boundary.
+fn legacy_chat_session(features: &FeatureContext, id: &str) -> SessionMetadata {
+  let session = SessionMetadata::new(id, "legacy conversation", TaskProfile::Manager);
+  let path = features.store.metadata_path(id);
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(path, serde_json::to_vec(&features.store.session_metadata_value(&session)).unwrap()).unwrap();
+  session
+}
+
 /// A guard that reports one pending input on every node, as a busy session does.
 struct BusyNodes;
 
@@ -96,7 +106,7 @@ impl StructuralBlockers for BusyNodes {
 async fn startup_creates_the_manager_in_the_default_group_and_binds_default_tasks_under_it_once() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
-  let path = write_default_task(home.path(), STORAGE_COOL, true, None);
+  let path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, None);
   let scheduler = scheduler_over(&tasks);
 
   scheduler.reconcile_default_manager().await.unwrap();
@@ -133,7 +143,7 @@ async fn a_tick_refreshes_a_late_backend_before_creating_the_manager() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let backend = features.config.get().unwrap().backends.new_session_backend().unwrap();
-  let task_path = write_default_task(home.path(), STORAGE_COOL, false, None);
+  let task_path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, false, None);
   // Model a store built before the current config exposed its new-session backend.
   features.store.refresh_new_session_backend(None);
   let scheduler = scheduler_over(&tasks);
@@ -147,18 +157,50 @@ async fn a_tick_refreshes_a_late_backend_before_creating_the_manager() {
 }
 
 #[tokio::test]
-async fn a_host_with_every_default_task_disabled_gets_the_manager_and_keeps_the_disabled_bindings() {
+async fn a_disabled_builtin_with_an_open_root_binding_moves_under_the_manager() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let pre_bound = session_in(&features, "pre-bound-root", None, None).await;
-  write_default_task(home.path(), STORAGE_COOL, false, Some(&pre_bound.id));
+  write_task_with_unregistered_handler(home.path(), STORAGE_COOL, false, Some(&pre_bound.id));
   let scheduler = scheduler_over(&tasks);
 
   scheduler.reconcile_default_manager().await.unwrap();
 
   let manager_meta = features.store.get_session(&default_manager_session_id()).await.unwrap().unwrap();
   assert_eq!(manager_meta.group.as_deref(), Some(DEFAULT_GROUP));
-  assert_eq!(parent_of(&features, &pre_bound.id).await, None);
+  assert_eq!(parent_of(&features, &pre_bound.id).await.as_deref(), Some(manager_meta.id.as_str()));
+}
+
+#[tokio::test]
+async fn a_builtin_bound_to_a_legacy_chat_session_keeps_it_in_place_without_reconcile_retries() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let legacy = legacy_chat_session(&features, "legacy-cron-chat");
+  let path = write_task(
+    home.path(),
+    "legacy-chat-bound-task",
+    &json!({
+      "cron": "0 8 * * *",
+      "enabled": false,
+      "prompt_file": "prompts/cron/failure_triage.md",
+      "session_id": legacy.id,
+      "timezone": "UTC"
+    }),
+  );
+  let metadata_path = features.store.metadata_path(&legacy.id);
+  let before = std::fs::read(&metadata_path).unwrap();
+  let scheduler = scheduler_over(&tasks);
+
+  scheduler.reconcile_default_manager().await.unwrap();
+  assert_eq!(parent_of(&features, &legacy.id).await, None);
+  assert_eq!(std::fs::read(&metadata_path).unwrap(), before, "the legacy chat metadata stays unchanged");
+  assert_eq!(bound_session(&path).as_deref(), Some(legacy.id.as_str()));
+  assert!(!needs_reconcile(&tasks).await, "a non-task chat session cannot be adopted");
+
+  scheduler.tick_at(chrono::Utc::now()).await.unwrap();
+
+  assert_eq!(std::fs::read(&metadata_path).unwrap(), before, "a settled tick makes no session write");
+  assert!(!needs_reconcile(&tasks).await, "a settled tick does not retry the impossible move");
 }
 
 #[tokio::test]
@@ -167,7 +209,7 @@ async fn a_default_task_admitted_after_startup_binds_under_the_manager_on_the_ne
   let features = Arc::clone(&tasks.features);
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
-  let path = write_default_task(home.path(), STORAGE_COOL, true, None);
+  let path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, None);
 
   scheduler.reconcile_default_manager().await.unwrap();
 
@@ -176,7 +218,95 @@ async fn a_default_task_admitted_after_startup_binds_under_the_manager_on_the_ne
 }
 
 #[tokio::test]
-async fn an_upgrade_adopts_enabled_root_default_sessions_and_leaves_the_others_in_place() {
+async fn registered_backup_and_disk_sweep_handlers_bind_under_the_manager() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let backup =
+    write_task(home.path(), "backup-task", &json!({"cron": "0 8 * * *", "handler": "backup", "timezone": "UTC"}));
+  let disk_sweep = write_task(
+    home.path(),
+    "disk-sweep-task",
+    &json!({"cron": "0 8 * * *", "handler": "disk_sweep", "timezone": "UTC"}),
+  );
+
+  scheduler_over(&tasks).reconcile_default_manager().await.unwrap();
+
+  let manager_id = default_manager_session_id();
+  for path in [backup, disk_sweep] {
+    let session_id = bound_session(&path).expect("a registered handler task binds");
+    assert_eq!(parent_of(&features, &session_id).await.as_deref(), Some(manager_id.as_str()));
+  }
+  assert!(!needs_reconcile(&tasks).await, "one reconcile places every registered-handler task");
+}
+
+#[tokio::test]
+async fn repo_prompts_bind_under_the_manager_and_profile_prompts_stay_roots() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let prompt = "prompts/cron/proactive_agent/prompt.md";
+  let served_prompt = features.services.repo_root.served_path(prompt);
+  let absolute_prompt = served_prompt.display().to_string();
+  let canonical_absolute_prompt = std::fs::canonicalize(served_prompt).unwrap().display().to_string();
+  let relative = write_task(
+    home.path(),
+    "repo-prompt-relative",
+    &json!({"cron": "0 8 * * *", "prompt_file": prompt, "enabled": false, "timezone": "UTC"}),
+  );
+  let absolute = write_task(
+    home.path(),
+    "repo-prompt-absolute",
+    &json!({"cron": "0 8 * * *", "prompt_file": absolute_prompt, "enabled": false, "timezone": "UTC"}),
+  );
+  let canonical_absolute = write_task(
+    home.path(),
+    "repo-prompt-canonical-absolute",
+    &json!({"cron": "0 8 * * *", "prompt_file": canonical_absolute_prompt, "enabled": false, "timezone": "UTC"}),
+  );
+  let profile_prompt = home.path().join("user-prompt.md");
+  std::fs::write(&profile_prompt, "User-owned scheduled prompt.\n").unwrap();
+  let profile_prompt = profile_prompt.display().to_string();
+  let profile = write_task(
+    home.path(),
+    "profile-prompt",
+    &json!({
+      "cron": "0 8 * * *",
+      "prompt_file": profile_prompt.clone(),
+      "enabled": false,
+      "timezone": "UTC"
+    }),
+  );
+  let mixed_steps = write_task(
+    home.path(),
+    "mixed-prompt-steps",
+    &json!({
+      "cron": "0 8 * * *",
+      "enabled": false,
+      "steps": [
+        {"name": "repo", "prompt_file": prompt},
+        {"name": "profile", "prompt_file": profile_prompt}
+      ],
+      "timezone": "UTC"
+    }),
+  );
+
+  let scheduler = scheduler_over(&tasks);
+  scheduler.reconcile_default_manager().await.unwrap();
+  scheduler.tick_at(chrono::Utc::now()).await.unwrap();
+
+  let manager_id = default_manager_session_id();
+  for path in [relative, absolute, canonical_absolute] {
+    let session_id = bound_session(&path).expect("a repo prompt task binds");
+    assert_eq!(parent_of(&features, &session_id).await.as_deref(), Some(manager_id.as_str()));
+  }
+  for path in [profile, mixed_steps] {
+    let session_id = bound_session(&path).expect("a profile prompt task binds");
+    assert_eq!(parent_of(&features, &session_id).await, None);
+  }
+  assert!(!needs_reconcile(&tasks).await, "a root user task is not pending adoption");
+}
+
+#[tokio::test]
+async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preserves_user_sessions() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let scheduler = scheduler_over(&tasks);
@@ -188,11 +318,36 @@ async fn an_upgrade_adopts_enabled_root_default_sessions_and_leaves_the_others_i
   let other_manager = session_in(&features, "other-manager", None, None).await;
   let under_other = session_in(&features, "under-other-manager", Some(&other_manager.id), None).await;
   let disabled = session_in(&features, "disabled-root", None, None).await;
-  let storage = write_default_task(home.path(), STORAGE_COOL, true, Some(&ungrouped.id));
-  let curator = write_default_task(home.path(), MEMORY_CURATOR, true, Some(&in_default_group.id));
-  write_default_task(home.path(), "host-auth-login-check", true, Some(&in_custom_group.id));
-  write_default_task(home.path(), "run-log-compaction", true, Some(&under_other.id));
-  write_default_task(home.path(), "disabled-default", false, Some(&disabled.id));
+  let storage = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&ungrouped.id));
+  let curator = write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, false, Some(&in_default_group.id));
+  write_task_with_unregistered_handler(home.path(), "host-auth-login-check", true, Some(&in_custom_group.id));
+  write_task(
+    home.path(),
+    "run-log-compaction",
+    &json!({
+      "cron": "0 8 * * *",
+      "handler": "backup",
+      "session_id": under_other.id.clone(),
+      "timezone": "UTC"
+    }),
+  );
+  write_task_with_unregistered_handler(home.path(), "disabled-default", false, Some(&disabled.id));
+  let shared = session_in(&features, "shared-root", None, None).await;
+  write_task(
+    home.path(),
+    "registered-handler-sharing-user-session",
+    &json!({"cron": "0 8 * * *", "handler": "backup", "session_id": shared.id.clone(), "timezone": "UTC"}),
+  );
+  write_task(
+    home.path(),
+    "user-written-sharing-session",
+    &json!({
+      "cron": "0 8 * * *",
+      "handler": "user_written_handler",
+      "session_id": shared.id.clone(),
+      "timezone": "UTC"
+    }),
+  );
   let storage_before = std::fs::read_to_string(&storage).unwrap();
   let curator_before = std::fs::read_to_string(&curator).unwrap();
 
@@ -204,6 +359,7 @@ async fn an_upgrade_adopts_enabled_root_default_sessions_and_leaves_the_others_i
   assert_eq!(parent_of(&features, &in_custom_group.id).await, None);
   assert_eq!(parent_of(&features, &under_other.id).await.as_deref(), Some(other_manager.id.as_str()));
   assert_eq!(parent_of(&features, &disabled.id).await, None);
+  assert_eq!(parent_of(&features, &shared.id).await, None, "a user task keeps a shared session in place");
   assert_eq!(std::fs::read_to_string(&storage).unwrap(), storage_before, "the task file is not rewritten");
   assert_eq!(std::fs::read_to_string(&curator).unwrap(), curator_before, "the task file is not rewritten");
   assert!(!needs_reconcile(&tasks).await, "a reconciled host needs no further reconcile");
@@ -217,7 +373,7 @@ async fn an_archived_enabled_root_default_session_is_not_adopted_and_does_not_sp
   scheduler.reconcile_default_manager().await.unwrap();
   let archived = session_in(&features, "archived-root", None, None).await;
   archive_task(&features, &archived.id).await;
-  write_default_task(home.path(), STORAGE_COOL, true, Some(&archived.id));
+  write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&archived.id));
 
   assert!(!needs_reconcile(&tasks).await, "an archived session is not adoptable");
   scheduler.reconcile_default_manager().await.unwrap();
@@ -264,11 +420,12 @@ async fn a_user_archived_default_manager_is_not_unarchived_and_reconcile_still_r
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
   archive_task(&features, &default_manager_session_id()).await;
-  write_default_task(home.path(), STORAGE_COOL, true, None);
+  let path = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, None);
 
   scheduler.reconcile_default_manager().await.unwrap();
 
   assert_eq!(features.store.task_state(&default_manager_session_id()).unwrap(), "archived");
+  assert!(bound_session(&path).is_none(), "the archived manager takes no task");
 }
 
 #[tokio::test]
@@ -288,10 +445,13 @@ async fn a_busy_adoption_is_refused_and_a_later_idle_reconcile_adopts_it() {
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
   let root = session_in(&features, "busy-root", None, None).await;
-  write_default_task(home.path(), STORAGE_COOL, true, Some(&root.id));
+  write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&root.id));
   let manager_id = default_manager_session_id();
+  let cfg = features.config.get().unwrap();
+  let task =
+    loader::load_snapshot(&features, &cfg).unwrap().tasks.into_iter().find(|task| task.name == STORAGE_COOL).unwrap();
 
-  default_manager::adopt(&features, &manager_id, STORAGE_COOL, &root.id, &BusyNodes).await.unwrap();
+  default_manager::adopt(&features, &manager_id, &task, &Default::default(), &BusyNodes).await.unwrap();
   assert_eq!(parent_of(&features, &root.id).await, None, "a busy session does not move");
 
   scheduler.reconcile_default_manager().await.unwrap();

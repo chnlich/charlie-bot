@@ -154,7 +154,7 @@ impl CronScheduler {
     Ok(())
   }
 
-  /// Reconciles the host's default manager and default tasks (see `default_manager`).
+  /// Reconciles the host's default manager and built-in tasks (see `default_manager`).
   pub(super) async fn reconcile_default_manager(&self) -> anyhow::Result<()> {
     default_manager::reconcile(&self.tasks).await
   }

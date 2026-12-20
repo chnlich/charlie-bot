@@ -102,13 +102,17 @@ pub(crate) async fn authorize_run_now(
   let cfg = features.config.get().map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
   let snapshot =
     loader::load_snapshot(features, &cfg).map_err(|error| responses::internal_error("OSError", error.to_string()))?;
-  if !snapshot.tasks.iter().any(|task| task.name == task_name && task.session_id.is_none()) {
+  let Some(task) = snapshot
+    .tasks
+    .iter()
+    .find(|task| task.name == task_name && task.session_id.as_deref().filter(|id| !id.is_empty()).is_none())
+  else {
     return Ok(());
-  }
-  let parent = default_manager::parent_for_task(features, &cfg, task_name)
+  };
+  let parent = default_manager::parent_for_task(features, &cfg, task)
     .await
     .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
-  let node = auto_bind::auto_bind_node_id_for_parent(parent.as_deref(), task_name);
+  let node = auto_bind::auto_bind_node_id_for_parent(parent.as_deref(), &task.name);
   if features.store.get_session(&node).await.map_err(store_error)?.is_none() {
     return Ok(());
   }

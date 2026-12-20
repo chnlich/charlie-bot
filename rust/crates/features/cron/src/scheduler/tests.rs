@@ -865,8 +865,11 @@ async fn auto_bind_replays_each_durable_migration_boundary_to_one_node_and_bindi
       .await
       .unwrap();
     write_legacy_session_slots(&features, &legacy.id, &[(LAST_SCHEDULED_RUN, json!("2026-10-19T09:00:00+00:00"))]);
-    let path =
-      write_task(home.path(), &task_name, &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}));
+    let path = write_task(
+      home.path(),
+      &task_name,
+      &json!({"cron":"0 8 * * *","handler":"user_written_handler","enabled":false}),
+    );
     let node = features
       .store
       .create_task(

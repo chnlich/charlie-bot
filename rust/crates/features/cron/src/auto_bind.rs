@@ -1,6 +1,6 @@
 //! The auto-bind of a cron task that has no session: the task's node is created under the parent the caller names,
-//! restored when it is archived, and written to the task file as its `session_id`. A default task's node sits under the
-//! default manager, and every other task's node is a root.
+//! restored when it is archived, and written to the task file as its `session_id`. A built-in task's node sits under the
+//! open default manager when one exists; every other node is a root.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,8 +18,8 @@ use crate::loader;
 
 const AUTO_BIND_PREFIX: &str = "scheduled-node:";
 
-/// The request id of a task's auto-bind node. The node is a root session, and `create_task` gives it the same id on every
-/// call, so the id names the node a task without a binding fires on.
+/// The request id of a task's auto-bind node. `create_task` gives it the same id for a given parent on every call, so the
+/// id names the node a task without a binding fires on.
 pub(crate) fn auto_bind_request_id(name: &str) -> String {
   format!("{AUTO_BIND_PREFIX}{name}")
 }

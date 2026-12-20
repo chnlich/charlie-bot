@@ -11,7 +11,7 @@ mod shared_world;
 mod shipped_prompts;
 mod world;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
@@ -3004,9 +3004,170 @@ fn run_copy_seed_sessions(sandbox: &Sandbox, seed: &Path, home: &Path) -> Run {
   env.insert("TRIAL_CB_HOME".to_string(), home.display().to_string());
   env.insert("SESSIONS_DIR".to_string(), home.join("sessions").display().to_string());
   env.insert("FREE_FLOOR_MIB".to_string(), "0".to_string());
+  env.insert("CP_ARG_LOG".to_string(), sandbox.root().join("cp-args.log").display().to_string());
   let mut command = harness::command("bash", &env);
   command.arg(&driver);
   harness::run(&mut command)
+}
+
+/// The real `cp` on this test process's PATH — the test's PATH holds no stub directory, so the first `cp` found is
+/// the system one. The cp-counting stub execs it, so the copy under test still runs the real cp.
+fn real_cp() -> PathBuf {
+  let path = std::env::var_os("PATH").expect("PATH is set");
+  std::env::split_paths(&path)
+    .map(|directory| directory.join("cp"))
+    .find(|candidate| candidate.is_file())
+    .expect("a cp is on PATH")
+}
+
+/// Installs a `cp` stub that appends each call's argument list to the log `$CP_ARG_LOG` names — one `@@CALL@@`
+/// marker, then one argument per line — and execs the real cp, so the copy runs unchanged while the test counts the
+/// cp processes and reads their argument lists.
+fn install_cp_arg_log(sandbox: &Sandbox) {
+  sandbox.stub(
+    "cp",
+    &format!(
+      "{{ printf '@@CALL@@\\n'; printf '%s\\n' \"$@\"; }} >>\"$CP_ARG_LOG\"\nexec \"{}\" \"$@\"\n",
+      real_cp().display()
+    ),
+  );
+}
+
+/// The argument lists the cp-counting stub logged, one `Vec` of arguments per `@@CALL@@` marker.
+fn cp_arg_calls(log: &Path) -> Vec<Vec<String>> {
+  fs::read_to_string(log)
+    .expect("the cp argument log")
+    .split("@@CALL@@\n")
+    .filter(|call| !call.is_empty())
+    .map(|call| call.lines().map(str::to_string).collect())
+    .collect()
+}
+
+/// The cp calls that copy session directories: their last argument is the sessions directory with the trailing
+/// slash `copy_seed_sessions` passes. The seed's dot-prefixed items copy through other destinations.
+fn session_copy_calls<'a>(calls: &'a [Vec<String>], sessions_dir: &Path) -> Vec<&'a Vec<String>> {
+  let destination = format!("{}/", sessions_dir.display());
+  calls.iter().filter(|call| call.last() == Some(&destination)).collect()
+}
+
+/// The argument byte budget one `cp -a` call of `copy_seed_sessions` may carry, read from the function's own text
+/// so the batching assertions follow the constant the script sets.
+fn seed_copy_arg_budget() -> usize {
+  let function = trial_function("copy_seed_sessions");
+  let at = function.find("cp_arg_budget=").expect("copy_seed_sessions sets cp_arg_budget");
+  function[at + "cp_arg_budget=".len()..]
+    .chars()
+    .take_while(|c| c.is_ascii_digit())
+    .collect::<String>()
+    .parse()
+    .expect("cp_arg_budget is a whole number of bytes")
+}
+
+/// Assert `copy` is `seed`'s exact tree: the same names, file types, permission bits, mtimes, link targets and
+/// file contents at every level.
+fn assert_same_tree(seed: &Path, copy: &Path) {
+  let seed_md =
+    fs::symlink_metadata(seed).unwrap_or_else(|e| panic!("stat {}: {e}", seed.display()));
+  let copy_md =
+    fs::symlink_metadata(copy).unwrap_or_else(|e| panic!("stat {}: {e}", copy.display()));
+  assert_eq!(seed_md.is_dir(), copy_md.is_dir(), "directory-ness of {}", seed.display());
+  assert_eq!(
+    seed_md.file_type().is_symlink(),
+    copy_md.file_type().is_symlink(),
+    "symlink-ness of {}",
+    seed.display()
+  );
+  assert_eq!(seed_md.is_file(), copy_md.is_file(), "file-ness of {}", seed.display());
+  assert_eq!(
+    seed_md.permissions().mode() & 0o7777,
+    copy_md.permissions().mode() & 0o7777,
+    "permission bits of {}",
+    seed.display()
+  );
+  assert_eq!(
+    seed_md.modified().expect("the seed mtime"),
+    copy_md.modified().expect("the copy mtime"),
+    "mtime of {}",
+    seed.display()
+  );
+  assert_ne!(
+    (seed_md.dev(), seed_md.ino()),
+    (copy_md.dev(), copy_md.ino()),
+    "{} shares an inode with its seed",
+    seed.display()
+  );
+  if seed_md.is_dir() {
+    let seed_names: BTreeSet<OsString> = fs::read_dir(seed)
+      .expect("the seed directory")
+      .map(|entry| entry.expect("a seed entry").file_name())
+      .collect();
+    let copy_names: BTreeSet<OsString> = fs::read_dir(copy)
+      .expect("the copy directory")
+      .map(|entry| entry.expect("a copy entry").file_name())
+      .collect();
+    assert_eq!(seed_names, copy_names, "entries of {}", seed.display());
+    for name in &seed_names {
+      assert_same_tree(&seed.join(name), &copy.join(name));
+    }
+  } else if seed_md.file_type().is_symlink() {
+    assert_eq!(
+      fs::read_link(seed).expect("the seed link"),
+      fs::read_link(copy).expect("the copy link"),
+      "link target of {}",
+      seed.display()
+    );
+  } else {
+    assert_eq!(
+      fs::read(seed).expect("the seed file"),
+      fs::read(copy).expect("the copy file"),
+      "content of {}",
+      seed.display()
+    );
+  }
+}
+
+/// The hard-link classes of `root`'s regular files: each class is the set of relative paths that share one
+/// (device, inode). Two trees match when their class sets match — the same files stay linked together, whatever
+/// inode numbers the copy received. Symlinks and directories take no part: a link is a separate inode and a
+/// directory cannot be hard-linked.
+fn hard_link_classes(root: &Path) -> BTreeSet<BTreeSet<PathBuf>> {
+  fn walk(dir: &Path, root: &Path, classes: &mut BTreeMap<(u64, u64), BTreeSet<PathBuf>>) {
+    for entry in fs::read_dir(dir).expect("a tree directory") {
+      let path = entry.expect("a tree entry").path();
+      let meta = fs::symlink_metadata(&path).expect("tree entry metadata");
+      let rel = path.strip_prefix(root).expect("the entry is under the root").to_path_buf();
+      if meta.is_dir() {
+        walk(&path, root, classes);
+      } else if meta.file_type().is_file() {
+        classes.entry((meta.dev(), meta.ino())).or_default().insert(rel);
+      }
+    }
+  }
+  let mut classes = BTreeMap::new();
+  walk(root, root, &mut classes);
+  classes.into_values().collect()
+}
+
+/// A minimal session directory under `seed`: a log hard-linked into its run record's directory, the run record
+/// itself, a fixed old mtime and a restrictive mode on the log, and a symlink, so the copy check covers content,
+/// type, permission bits, mtime preservation and the session's internal hard-link relation.
+fn write_seed_session(seed: &Path, name: &str) {
+  let dir = seed.join(name);
+  let data = dir.join("data");
+  fs::create_dir_all(data.join("runs/run-1")).expect("the session's run directory");
+  let log = data.join("chat_events.jsonl");
+  fs::write(&log, format!("{name}\n")).expect("the session log");
+  let time = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+  fs::File::open(&log)
+    .and_then(|handle| handle.set_times(fs::FileTimes::new().set_modified(time)))
+    .expect("the session log's mtime");
+  fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).expect("the session log's mode");
+  fs::hard_link(&log, data.join("runs/run-1/events.jsonl")).expect("the session's hard link");
+  fs::write(data.join("runs/run-1/metadata.json"), "{\"ended_at\":null}\n")
+    .expect("the run record");
+  symlink("chat_events.jsonl", data.join("latest")).expect("the session symlink");
+  fs::write(dir.join("metadata.json"), format!("{{\"id\":\"{name}\"}}\n"))
+    .expect("the session metadata");
 }
 
 /// trial.sh names the seed's request directory as the server's DIR_NAME in sudo_store.rs names it, without the dot the
@@ -3079,6 +3240,163 @@ fn test_trial_seed_copy_places_the_request_dir_at_the_profile_home_root() {
       run.describe()
     );
   }
+}
+
+/// A seed with session directories — names with spaces and shell metacharacters included — and every dot-prefixed
+/// item the copy places: the request directory, one cron task, the three boot files, plus a dot entry the copy must
+/// not take. One `cp -a` call carries every session directory, the result tree matches the seed entry for entry,
+/// and each dot-prefixed item lands where the trial home reads it.
+#[test]
+#[ignore = "integration"]
+fn test_trial_seed_copy_batches_sessions_and_places_every_seed_item() {
+  let sandbox = Sandbox::new();
+  install_cp_arg_log(&sandbox);
+  let seed = sandbox.dir("seed");
+  let home = sandbox.dir("home/.charliebot");
+  let session_names = [
+    LIVE_SESSION.to_string(),
+    SETTLED_SESSION.to_string(),
+    "sess with space".to_string(),
+    "sess;$(touch PWNED)".to_string(),
+    "sess`tick`".to_string(),
+    "sess\"quo'te".to_string(),
+    "sess*star?".to_string(),
+  ];
+  for name in &session_names {
+    write_seed_session(&seed, name);
+  }
+  let requests = seed.join(".host_auth_requests");
+  fs::create_dir_all(&requests).expect("the request directory");
+  fs::write(requests.join("req.json"), "{\"id\":\"req\",\"status\":\"pending\"}\n")
+    .expect("the request file");
+  let cron = seed.join(".cron.d");
+  fs::create_dir_all(&cron).expect("the cron directory");
+  fs::write(cron.join("task-a.yaml"), "name: task-a\n").expect("the cron task");
+  fs::write(cron.join("notes.txt"), "not a task\n").expect("a non-task file");
+  for boot in ["boot_recovery.json", "boot_skip_proof.json", "boot_trigger_index.json"] {
+    fs::write(seed.join(boot), format!("{{\"file\":\"{boot}\"}}\n")).expect("the boot file");
+  }
+  fs::create_dir_all(seed.join(".unrelated/inner")).expect("the unrelated dot directory");
+  fs::write(seed.join(".unrelated/inner/f"), "x\n").expect("the unrelated file");
+  fs::write(seed.join(".unrelated_file"), "x\n").expect("the unrelated dot file");
+
+  let run = run_copy_seed_sessions(&sandbox, &seed, &home);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let sessions_dir = home.join("sessions");
+  let mut expected_names = session_names.to_vec();
+  expected_names.sort();
+  assert_eq!(sorted_names(&sessions_dir), expected_names, "{}", run.describe());
+  for name in &session_names {
+    assert_same_tree(&seed.join(name), &sessions_dir.join(name));
+    let seed_classes = hard_link_classes(&seed.join(name));
+    assert!(
+      seed_classes.iter().any(|class| class.len() > 1),
+      "the seed session {name} holds a hard link"
+    );
+    assert_eq!(
+      seed_classes,
+      hard_link_classes(&sessions_dir.join(name)),
+      "hard-link classes of {name}"
+    );
+  }
+  // The dot-prefixed items land where the trial home reads them.
+  assert_same_tree(&requests, &home.join("host_auth_requests"));
+  assert_eq!(
+    fs::read_to_string(home.join("config.d/cron.d/task-a.yaml")).expect("the copied cron task"),
+    "name: task-a\n"
+  );
+  assert!(!home.join("config.d/cron.d/notes.txt").exists(), "a non-yaml cron file is not copied");
+  for boot in ["boot_recovery.json", "boot_skip_proof.json", "boot_trigger_index.json"] {
+    assert_eq!(
+      fs::read(seed.join(boot)).expect("the seed boot file"),
+      fs::read(home.join("state").join(boot)).expect("the copied boot file"),
+      "{boot}"
+    );
+  }
+  // A dot entry the copy does not name goes nowhere.
+  assert!(!home.join(".unrelated").exists(), "{}", run.describe());
+  assert!(!home.join("sessions/.unrelated").exists(), "{}", run.describe());
+  assert!(!home.join(".unrelated_file").exists(), "{}", run.describe());
+  assert!(!sandbox.root().join("PWNED").exists(), "a session name never runs: {}", run.describe());
+
+  // One cp call carried every session directory; the dot-prefixed items keep their per-file copies — the request
+  // directory, the one cron task and the three boot files make five more calls.
+  let calls = cp_arg_calls(&sandbox.root().join("cp-args.log"));
+  let session_calls = session_copy_calls(&calls, &sessions_dir);
+  assert_eq!(session_calls.len(), 1, "one cp call carries the sessions: {calls:?}");
+  let call = session_calls[0];
+  assert_eq!(call[0], "-a", "the session copy keeps cp -a: {call:?}");
+  assert_eq!(call[1], "--", "the session copy keeps cp -a --: {call:?}");
+  let mut sources: Vec<String> = call[2..call.len() - 1].to_vec();
+  sources.sort();
+  let mut expected_sources: Vec<String> =
+    session_names.iter().map(|name| seed.join(name).display().to_string()).collect();
+  expected_sources.sort();
+  assert_eq!(sources, expected_sources, "the one call's sources are the session directories");
+  assert_eq!(calls.len(), 6, "five dot-item copies beside the session batch: {calls:?}");
+}
+
+/// Enough session directories — with names near the component-length limit — that their paths overflow one `cp -a`
+/// argument budget, so the copy splits them across several calls. Every call stays within the budget the script
+/// sets, the calls' sources partition the session set exactly, and every copied tree matches its seed.
+#[test]
+#[ignore = "integration"]
+fn test_trial_seed_copy_splits_session_directories_into_bounded_batches() {
+  let sandbox = Sandbox::new();
+  install_cp_arg_log(&sandbox);
+  let seed = sandbox.dir("seed");
+  let home = sandbox.dir("home/.charliebot");
+  let budget = seed_copy_arg_budget();
+  // Names near the 255-byte component limit keep the session count low while the path bytes overflow the budget.
+  let stem = format!("sess-{}", "x".repeat(240));
+  let entry_bytes = seed.join(format!("{stem}-0000")).display().to_string().len() + 1;
+  let count = budget / entry_bytes + 3;
+  let mut session_names = Vec::with_capacity(count);
+  for index in 0..count {
+    let name = format!("{stem}-{index:04}");
+    write_seed_session(&seed, &name);
+    session_names.push(name);
+  }
+
+  let run = run_copy_seed_sessions(&sandbox, &seed, &home);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let sessions_dir = home.join("sessions");
+  let mut expected_names = session_names.clone();
+  expected_names.sort();
+  assert_eq!(sorted_names(&sessions_dir), expected_names, "{}", run.describe());
+  for name in &session_names {
+    assert_same_tree(&seed.join(name), &sessions_dir.join(name));
+    let seed_classes = hard_link_classes(&seed.join(name));
+    assert!(
+      seed_classes.iter().any(|class| class.len() > 1),
+      "the seed session {name} holds a hard link"
+    );
+    assert_eq!(
+      seed_classes,
+      hard_link_classes(&sessions_dir.join(name)),
+      "hard-link classes of {name}"
+    );
+  }
+
+  let calls = cp_arg_calls(&sandbox.root().join("cp-args.log"));
+  let session_calls = session_copy_calls(&calls, &sessions_dir);
+  assert!(session_calls.len() >= 2, "the paths overflow one budget: {calls:?}");
+  let mut sources = Vec::new();
+  for call in &session_calls {
+    let bytes: usize = call[2..call.len() - 1].iter().map(|arg| arg.len() + 1).sum();
+    assert!(bytes <= budget, "one cp call stays within the {budget}-byte budget: {call:?}");
+    sources.extend(call[2..call.len() - 1].iter().cloned());
+  }
+  sources.sort();
+  let mut expected_sources: Vec<String> =
+    session_names.iter().map(|name| seed.join(name).display().to_string()).collect();
+  expected_sources.sort();
+  assert_eq!(
+    sources, expected_sources,
+    "the calls' sources are the session directories, once each"
+  );
 }
 
 #[test]

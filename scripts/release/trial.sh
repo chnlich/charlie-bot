@@ -1081,15 +1081,31 @@ http_get() {
 # boot marker and skip proof go where the task-tree walk reads them, so the walk compares the copied file times with the
 # seed's marker and serves the seed proof's rows while those times still hold. Its usage ledger, when it holds one, goes
 # last (trial_seed_ledger_copy). The copy starts only when the trial home's filesystem has the floor free
-# (free_floor_check), so a stop writes nothing.
+# (free_floor_check), so a stop writes nothing. The session directories copy in serial `cp -a` batches of at most
+# cp_arg_budget bytes of paths each, so a seed of any size costs a few cp processes rather than one per session.
 copy_seed_sessions() {
   local entry
+  # LC_ALL=C makes ${#entry} count bytes, so the batch bound is argument bytes, not characters.
+  local LC_ALL=C
+  local -a batch=()
+  local batch_bytes=0
+  local -r cp_arg_budget=131072
   free_floor_check "$FREE_FLOOR_MIB" "$TRIAL_CB_HOME" "the seed-home copy"
   mkdir -m 700 -p "$SESSIONS_DIR" || return 1
   for entry in "$SEED_HOME"/*/; do
     [[ -d $entry ]] || continue
-    cp -a -- "${entry%/}" "$SESSIONS_DIR/" || return 1
+    entry=${entry%/}
+    if ((${#batch[@]} > 0)) && ((batch_bytes + ${#entry} + 1 > cp_arg_budget)); then
+      cp -a -- "${batch[@]}" "$SESSIONS_DIR/" || return 1
+      batch=()
+      batch_bytes=0
+    fi
+    batch+=("$entry")
+    batch_bytes=$((batch_bytes + ${#entry} + 1))
   done
+  if ((${#batch[@]} > 0)); then
+    cp -a -- "${batch[@]}" "$SESSIONS_DIR/" || return 1
+  fi
   if [[ -d $SEED_HOME/.$HOST_AUTH_REQUESTS_DIR_NAME ]]; then
     cp -a -- "$SEED_HOME/.$HOST_AUTH_REQUESTS_DIR_NAME" "$TRIAL_CB_HOME/$HOST_AUTH_REQUESTS_DIR_NAME" || return 1
   fi

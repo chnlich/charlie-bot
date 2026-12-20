@@ -5,6 +5,10 @@
 //! recalculating it.
 
 use anyhow::{Context, anyhow};
+use charliebot_services::usage::{
+  PANEL_EXPIRED, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -94,7 +98,7 @@ pub(crate) fn read(
     let data =
       value.as_object().ok_or_else(|| anyhow!("ext_usage: entry {key} is not an object"))?;
     let provider = data
-      .get("provider")
+      .get(PANEL_PROVIDER)
       .and_then(Value::as_str)
       .ok_or_else(|| anyhow!("ext_usage: entry {key} has no provider"))?;
     if provider != "claude" {
@@ -139,7 +143,7 @@ pub(crate) fn read(
 
 /// One login's readings, or `None` when its account-wide 5-hour or 7-day window has no number (the login is unread).
 fn login<'a>(name: &'a str, data: &Map<String, Value>) -> anyhow::Result<Option<Login<'a>>> {
-  let windows = data.get("windows").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+  let windows = data.get(PANEL_WINDOWS).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
   let (Some(five), Some(seven)) =
     (account_window(windows, FIVE_HOUR_MINUTES), account_window(windows, SEVEN_DAY_MINUTES))
   else {
@@ -160,8 +164,8 @@ fn login<'a>(name: &'a str, data: &Map<String, Value>) -> anyhow::Result<Option<
 /// The first window of the given length that has no scope label, so it is account-wide.
 fn account_window(windows: &[Value], minutes: i64) -> Option<&Value> {
   windows.iter().find(|window| {
-    window.get("scope_label").is_none_or(Value::is_null)
-      && window.get("window_minutes").and_then(Value::as_i64) == Some(minutes)
+    window.get(PANEL_SCOPE_LABEL).is_none_or(Value::is_null)
+      && window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64) == Some(minutes)
   })
 }
 
@@ -171,7 +175,7 @@ fn used(window: &Value) -> Option<f64> {
   if is_expired(window) {
     return Some(0.0);
   }
-  window.get("utilization").and_then(Value::as_f64)
+  window.get(PANEL_UTILIZATION).and_then(Value::as_f64)
 }
 
 /// A window's reset in epoch milliseconds: `None` when it has none, or when it expired and its next reset is unknown.
@@ -179,7 +183,7 @@ fn reset(window: &Value) -> anyhow::Result<Option<i64>> {
   if is_expired(window) {
     return Ok(None);
   }
-  let Some(text) = window.get("resets_at").and_then(Value::as_str) else {
+  let Some(text) = window.get(PANEL_RESETS_AT).and_then(Value::as_str) else {
     return Ok(None);
   };
   let parsed = UtcDateTime::parse(text).with_context(|| format!("ext_usage: resets_at {text}"))?;
@@ -187,7 +191,7 @@ fn reset(window: &Value) -> anyhow::Result<Option<i64>> {
 }
 
 fn is_expired(window: &Value) -> bool {
-  window.get("expired") == Some(&Value::Bool(true))
+  window.get(PANEL_EXPIRED) == Some(&Value::Bool(true))
 }
 
 /// The quota left of a login: the smaller of its 5-hour remainder and its 7-day remainder in 5-hour units.

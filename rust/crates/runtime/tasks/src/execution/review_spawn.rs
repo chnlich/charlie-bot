@@ -8,7 +8,7 @@
 
 use super::model::*;
 use super::support::*;
-use crate::land::{LandingRecord, is_moved_head_state, read_landing_record};
+use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, read_landing_record};
 use crate::later_run::{EndSource, success_report_held};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
 use charliebot_agents::backend_pool::BackendRoute;
@@ -34,7 +34,7 @@ impl TaskExecutionAdapter {
     let Some(record) = read_landing_record(&store.session_dir(session_id))? else {
       return Ok(false);
     };
-    if !is_moved_head_state(&record.state) {
+    if record.state != STATE_REVIEW_NEEDED {
       return Ok(false);
     }
     let guard = store.control_lock().await;
@@ -273,10 +273,10 @@ impl TaskExecutionAdapter {
   }
 }
 
-/// Whether `run` starts at the head that `record` names as a moved head (`review-needed` or `final-review-needed`): the
-/// review that the server queued for it.
+/// Whether `run` starts at the head that `record` names as a moved head (`review-needed`): the review that the server
+/// queued for it.
 fn starts_at_moved_head(record: &LandingRecord, run: &RunRecord) -> bool {
-  is_moved_head_state(&record.state) && run.review_start_sha.as_deref() == Some(record.sha.as_str())
+  record.state == STATE_REVIEW_NEEDED && run.review_start_sha.as_deref() == Some(record.sha.as_str())
 }
 
 /// The review runs of `work_run`, in the order the run listing gives them.

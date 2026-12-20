@@ -872,7 +872,6 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
 
 fn record(state: &str, sha: &str, head_pushed_at: &str, rebase_retries: i64) -> LandingRecord {
   LandingRecord {
-    final_step_taken: false,
     approved_sha: None,
     state: state.to_string(),
     repo: "owner/repo".to_string(),
@@ -1024,7 +1023,6 @@ fn landing_states_carry_distinct_exit_codes_with_the_landings_at_zero() {
 fn the_landing_record_round_trips_through_landing_json() {
   let session = tempfile::tempdir().expect("temporary directory is available");
   let record = LandingRecord {
-    final_step_taken: false,
     approved_sha: None,
     state: STATE_LANDED.to_string(),
     repo: "owner/repo".to_string(),
@@ -1056,6 +1054,19 @@ fn the_landing_record_round_trips_through_landing_json() {
     error: Some("GitHub refused the check-run read".to_string()),
   };
   write_landing_record(session.path(), &record).expect("the record is written");
+  assert_eq!(read_landing_record(session.path()).expect("the record is read"), Some(record));
+}
+
+/// A record a release before this one wrote still reads: a field that release carried and this one dropped is
+/// ignored.
+#[test]
+fn a_landing_record_with_a_field_this_release_dropped_still_reads() {
+  let session = tempfile::tempdir().expect("temporary directory is available");
+  let record = record(STATE_LANDED, &"a".repeat(40), "2026-11-10T02:00:00Z", 0);
+  let mut text = serde_json::to_string_pretty(&record).expect("the record serializes");
+  let dropped = concat!("final_", "step", "_taken");
+  text = text.replacen('{', &format!("{{\"{dropped}\":true,"), 1);
+  std::fs::write(session.path().join(LANDING_FILE_NAME), text).expect("the record is written");
   assert_eq!(read_landing_record(session.path()).expect("the record is read"), Some(record));
 }
 

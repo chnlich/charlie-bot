@@ -7,7 +7,6 @@ use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::github_rest;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_shell_harness::write_executable;
-use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{layout, run_records};
 
 use crate::land_queue::wake_cgroup::test_config;
@@ -22,7 +21,6 @@ use super::*;
 
 mod completion_judgment;
 mod concluded_wait;
-mod continuation_repair;
 mod job_rerun;
 mod newest_main;
 mod replaced_runs;
@@ -1227,7 +1225,6 @@ fn venue(worktree: &Path, branch: &str, session_id: &str) -> TaskLanding {
 /// check with no inputs, which the queued push judges as a change that alters no page.
 fn queue_record(pr: u64, sha: &str) -> LandingRecord {
   LandingRecord {
-    final_step_taken: false,
     approved_sha: None,
     state: STATE_WAITING.to_string(),
     repo: "synthetic/synthetic".to_string(),
@@ -2167,10 +2164,8 @@ async fn a_repeat_land_call_keeps_a_queued_landing_while_main_moves_behind_a_hol
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_WAITING, sha.as_str()));
   // A repo review run without a review start repeats the call: its refusal is checked after the waiting record returns.
   let review = review_run_without_start(SESSION_REPEAT, &repo);
-  let by_review = LandOptions {
-    review: crate::landing_caller::ReviewGuard::of_run(home, Some(&review)).expect("the review guard reads"),
-    ..LandOptions::default()
-  };
+  let by_review =
+    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
   let repeated_by_review =
     land_in(&ctx, &registry, home, &by_review, &remote).await.expect("the review run's repeat call returns");
   assert_eq!((repeated_by_review.state.as_str(), repeated_by_review.sha.as_str()), (STATE_WAITING, sha.as_str()));
@@ -2397,8 +2392,7 @@ const SESSION_QUEUED_SHA: &str = "00000000-0000-4000-8000-000000000063";
 const SESSION_QUEUED_NO_RECORD: &str = "00000000-0000-4000-8000-000000000064";
 const SESSION_REVIEW_REBASED: &str = "00000000-0000-4000-8000-000000000065";
 const SESSION_REVIEW_CONFLICT: &str = "00000000-0000-4000-8000-000000000066";
-const SESSION_FINAL_REBASED: &str = "00000000-0000-4000-8000-000000000076";
-const SESSION_FINAL_REBASED_EXTRA: &str = "00000000-0000-4000-8000-000000000077";
+const SESSION_LAST_ROUND_REBASED: &str = "00000000-0000-4000-8000-000000000076";
 
 /// Moves main by one commit that writes `file` as `content`, the way another task's landing moves it.
 async fn push_main_writing(outside: &Path, file: &str, content: &str) {
@@ -2410,7 +2404,7 @@ async fn push_main_writing(outside: &Path, file: &str, content: &str) {
 
 /// The review start a repo review run's record holds for the queued head `sha`.
 fn review_start(sha: &str) -> crate::landing_caller::ReviewStart {
-  crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string(), started_at: None }
+  crate::landing_caller::ReviewStart { run_id: "synthetic-review".to_string(), sha: sha.to_string() }
 }
 
 fn review_guard(sha: &str) -> crate::landing_caller::ReviewGuard {
@@ -2559,54 +2553,23 @@ async fn a_review_landing_accepts_the_reviewed_change_rebased_onto_a_moved_main(
   assert_eq!(waiting.sha, rebased, "the landing arms the rebased head");
 }
 
-/// Commits `file` with its author and committer dates at `author_secs` Unix seconds, as a run made at that time.
-/// A rebase keeps author dates and rewrites committer dates, so a rebased commit's author date still reads as made at
-/// that time.
-fn commit_authored_at(repo: &Path, file: &str, content: &str, author_secs: i64) {
-  fs::write(repo.join(file), content).expect("the file is written");
-  git_ok(repo, &["add", "."]);
-  let status = Command::new("git")
-    .arg("-C")
-    .arg(repo)
-    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
-    .args(["commit", "-q", "-m", file])
-    .env("GIT_AUTHOR_DATE", format!("@{author_secs} +0000"))
-    .env("GIT_COMMITTER_DATE", format!("@{author_secs} +0000"))
-    .status()
-    .expect("git commits");
-  assert!(status.success(), "the commit of {file} failed");
-}
-
-/// The review guard of a repo review run that started at `started` and reviewed the head `sha`.
-fn review_guard_started(sha: &str, started: UtcDateTime) -> crate::landing_caller::ReviewGuard {
-  let start = crate::landing_caller::ReviewStart {
-    run_id: "synthetic-review".to_string(),
-    sha: sha.to_string(),
-    started_at: Some(started),
-  };
-  crate::landing_caller::ReviewGuard { start: Some(start), ..Default::default() }
-}
-
-/// A chain at its last fix round, whose review run repaired the reviewed head after its start and then rebased the
-/// branch onto a main that moved. `extra` adds a commit that another run made before the review started.
-struct RebasedRepair {
-  home: PathBuf,
-  ctx: TaskLanding,
-  work: PathBuf,
-  outside: PathBuf,
-  options: LandOptions,
-  rebased: String,
-}
-
-async fn rebased_last_round_repair(root: &Path, session_id: &str, extra: bool) -> RebasedRepair {
-  let repo = synthetic_queue_repo(root, "main");
-  let origin_url = format!("file://{}", root.join("origin.git").display());
+/// The review run's repair of a last-round head, rebased onto a moved main, lands as usual: the fix-round limit bounds
+/// the reviews a chain queues, not the head the last review leaves, so the landing arms the moved head.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_last_round_repair_rebased_onto_a_moved_main_lands_as_usual() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_queue_repo(root.path(), "main");
+  let origin_url = format!("file://{}", root.path().join("origin.git").display());
   git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
-  let work = task_clone(root, "task");
-  let home = root.join("home");
+  let work = task_clone(root.path(), "task");
+  let home = root.path().join("home");
   fs::create_dir_all(&home).expect("the home is created");
-  write_task_session(&home, session_id, &repo, &work, "task");
-  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
+  write_task_session(&home, SESSION_LAST_ROUND_REBASED, &repo, &work, "task");
+  let mut ctx =
+    TaskLanding::load(&home, SESSION_LAST_ROUND_REBASED, &test_config(&home)).await.expect("the task session loads");
+  let (owner, _) = stub_owner(&home, &work, SESSION_LAST_ROUND_REBASED);
+  ctx.queue_program = owner.program.clone();
   let reviewed = head(&work);
   let last_round = LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
@@ -2615,60 +2578,27 @@ async fn rebased_last_round_repair(root: &Path, session_id: &str, extra: bool) -
   };
   write_landing_record(&ctx.session_dir, &last_round).expect("the chain's last record is written");
 
-  let started = UtcDateTime::now();
-  let secs = started.into_inner().unix_timestamp();
-  if extra {
-    commit_authored_at(&work, "other.txt", "other\n", secs - 60);
-  }
-  commit_authored_at(&work, "repair.txt", "repair\n", secs + 60);
-  let outside = task_clone(root, "outside");
+  // The review run repairs the head, and main moves before the landing rebases the branch onto it.
+  commit(&work, "repair.txt", "repair\n");
+  let outside = task_clone(root.path(), "outside");
   push_main_writing(&outside, "main.txt", "main\n").await;
   git_ok(&work, &["fetch", "-q", "origin"]);
   git_ok(&work, &["rebase", "-q", "origin/main"]);
   let rebased = head(&work);
-  let options = LandOptions { review: review_guard_started(&reviewed, started), ..LandOptions::default() };
-  RebasedRepair { home, ctx, work, outside, options, rebased }
-}
+  assert_ne!(rebased, reviewed, "the repair and the rebase moved the head");
+  let options = LandOptions {
+    title: Some("task".to_string()),
+    body: Some("the task".to_string()),
+    review: review_guard(&reviewed),
+    ..LandOptions::default()
+  };
+  let remote = QueueRemote::new(&outside);
 
-/// The review run's repair of a last-round head, rebased onto a moved main, is the chain's final review: the record is
-/// `final-review-needed` on the rebased head, the run makes no commit, and nothing is pushed.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_last_round_repair_rebased_onto_a_moved_main_takes_the_final_review() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let repair = rebased_last_round_repair(root.path(), SESSION_FINAL_REBASED, false).await;
-  let remote = QueueRemote::new(&repair.outside);
-  let tip = main_tip(&repair.work).await;
-
-  let review = land_in(&repair.ctx, &RuntimeHooks::new(), &repair.home, &repair.options, &remote)
+  let waiting = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
     .await
-    .expect("the rebased repair takes the chain's final review");
-  assert_eq!(review.state, STATE_FINAL_REVIEW_NEEDED, "{review:?}");
-  assert_eq!(review.sha, repair.rebased, "the final review reads the rebased head");
-  assert_eq!(review.fix_rounds, MAX_FIX_ROUNDS, "{review:?}");
-  assert!(review.final_step_taken, "{review:?}");
-  assert_eq!(head(&repair.work), repair.rebased, "the final review makes no commit");
-  assert_eq!(main_tip(&repair.work).await, tip, "nothing is pushed");
-  let stored = read_landing_record(&repair.ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored, review, "landing.json holds the final review");
-}
-
-/// A commit that another run made before the review started is not the review's move, also after the landing rebases it:
-/// the rebased head is refused past the chain's last fix round, and nothing is pushed.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_rebased_last_round_head_with_another_runs_commit_is_refused_past_the_fix_rounds() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let repair = rebased_last_round_repair(root.path(), SESSION_FINAL_REBASED_EXTRA, true).await;
-  let remote = QueueRemote::new(&repair.outside);
-  let tip = main_tip(&repair.work).await;
-
-  let refused = land_in(&repair.ctx, &RuntimeHooks::new(), &repair.home, &repair.options, &remote)
-    .await
-    .expect_err("a head with another run's commit is refused");
-  let message = format!("{refused:#}");
-  assert!(message.contains("fix rounds are used up"), "{message}");
-  assert_eq!(main_tip(&repair.work).await, tip, "nothing is pushed");
+    .expect("the moved head past the last fix round lands as usual");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_eq!(waiting.fix_rounds, MAX_FIX_ROUNDS, "{waiting:?}");
 }
 
 /// A review run that resolves a rebase conflict writes a head whose tree the clean merge does not give. The head is
@@ -2812,18 +2742,23 @@ async fn a_landing_of_an_approved_changes_clean_rebase_goes_on_after_its_failed_
   assert_eq!(waiting.approved_sha.as_deref(), Some(chain.approved.as_str()), "{waiting:?}");
 }
 
-/// A head with one line that no review read is a new change: the chain refuses it at its second fix round, and at
-/// fewer rounds it is recorded for a new review that keeps the approved change.
+/// A head with one line that no review read is a new change: while a fix round is left it is recorded for a new review
+/// that keeps the approved change; past the last round it lands as usual, since the limit bounds the reviews a chain
+/// queues, not the head the last review leaves.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_head_with_one_unread_line_is_refused_at_two_fix_rounds_and_reviewed_at_fewer() {
+async fn a_head_with_one_unread_line_lands_past_the_last_fix_round_and_is_reviewed_at_fewer() {
   let spent_root = tempfile::tempdir().expect("temporary directory is available");
   let spent = approved_then_rebased_by_queue(spent_root.path(), SESSION_UNREAD_LINE, 2).await;
   amend_task(&spent.task.work, "amended\nunread\n");
+  let moved = head(&spent.task.work);
   let options = LandOptions { review: review_guard(&spent.task.first), ..LandOptions::default() };
-  let refused = land_in(&spent.task.ctx, &RuntimeHooks::new(), &spent.task.home, &options, &spent.task.remote).await;
-  let message = format!("{:#}", refused.expect_err("a change past the last fix round is refused"));
-  assert!(message.contains("fix rounds are used up"), "{message}");
+  let waiting = land_in(&spent.task.ctx, &RuntimeHooks::new(), &spent.task.home, &options, &spent.task.remote)
+    .await
+    .expect("a moved head past the last fix round lands as usual");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  assert_eq!(waiting.sha, moved, "the landing arms the moved head: {waiting:?}");
+  assert_eq!(waiting.fix_rounds, MAX_FIX_ROUNDS, "{waiting:?}");
 
   let fewer_root = tempfile::tempdir().expect("temporary directory is available");
   let fewer = approved_then_rebased_by_queue(fewer_root.path(), SESSION_UNREAD_LINE_FEWER, 1).await;
@@ -4221,10 +4156,8 @@ async fn a_repeat_land_call_after_a_landing_returns_the_landed_record() {
   assert_eq!((repeated.state.as_str(), repeated.sha.as_str()), (STATE_LANDED_NO_CI, landed.sha.as_str()));
   // A repo review run without a review start repeats the call: the landed record returns before its refusal is checked.
   let review = review_run_without_start(SESSION_LANDED_REPEAT, &repo);
-  let by_review = LandOptions {
-    review: crate::landing_caller::ReviewGuard::of_run(home, Some(&review)).expect("the review guard reads"),
-    ..LandOptions::default()
-  };
+  let by_review =
+    LandOptions { review: crate::landing_caller::ReviewGuard::of_run(Some(&review)), ..LandOptions::default() };
   let repeated_by_review =
     land_in(&ctx, &registry, home, &by_review, &remote).await.expect("the review run's repeat call returns");
   assert_eq!(
@@ -6407,10 +6340,7 @@ const SESSION_CONFLICT_DIRECT: &str = "00000000-0000-4000-8000-000000000055";
 const SESSION_CONFLICT_QUEUED: &str = "00000000-0000-4000-8000-000000000056";
 const SESSION_CONFLICT_LIMIT: &str = "00000000-0000-4000-8000-000000000057";
 const SESSION_CONFLICT_BASE: &str = "00000000-0000-4000-8000-000000000058";
-const SESSION_FINAL_STEP: &str = "00000000-0000-4000-8000-000000000069";
-const SESSION_FINAL_STEP_REPEAT: &str = "00000000-0000-4000-8000-000000000074";
-const SESSION_FINAL_STEP_EXTRA: &str = "00000000-0000-4000-8000-000000000075";
-const SESSION_FINAL_APPROVED: &str = "00000000-0000-4000-8000-000000000078";
+const SESSION_RETIRED_REVIEW: &str = "00000000-0000-4000-8000-000000000074";
 
 /// A queued task whose one commit also rewrites `tracked.txt`, the file that `move_origin_main` moves on origin, so the
 /// task and main conflict on it once main moves.
@@ -6499,11 +6429,11 @@ async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lan
   assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
 }
 
-/// A rebase conflict with no fix round left takes the chain's final step: the record is `rebase-conflict` at the last
-/// round with the flag set, names its file, and pushes nothing.
+/// A rebase conflict at the chain's last fix round ends `landing-error`: the fix rounds are used up, the record names
+/// its file, and nothing is pushed.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_rebase_conflict_past_the_last_fix_round_takes_the_final_step_and_names_its_file() {
+async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_file() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_LIMIT).await;
   let ctx =
@@ -6519,168 +6449,33 @@ async fn a_rebase_conflict_past_the_last_fix_round_takes_the_final_step_and_name
   let outside = task_clone(root.path(), "outside");
   let remote = QueueRemote::new(&outside);
 
-  let stepped = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
+  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default(), &remote)
     .await
-    .expect("the final step is recorded");
-  assert_eq!(stepped.state, STATE_REBASE_CONFLICT, "{stepped:?}");
-  assert!(stepped.final_step_taken, "{stepped:?}");
-  assert_eq!(stepped.fix_rounds, MAX_FIX_ROUNDS, "{stepped:?}");
-  let cause = stepped.error.clone().expect("the record names the cause");
-  assert!(cause.contains("tracked.txt") && cause.contains("final step"), "{cause}");
+    .expect("the blocked landing is recorded");
+  assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
+  assert_eq!(blocked.fix_rounds, MAX_FIX_ROUNDS, "{blocked:?}");
+  let cause = blocked.error.clone().expect("the record names the cause");
+  assert!(cause.contains("tracked.txt") && cause.contains("used up"), "{cause}");
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
 }
 
-/// The chain's final step on a rebase conflict: the run that resolves the named path gets one final review of the
-/// resolved head, and that review lands it.
+/// A landing record of a state this release retired still reads, and its chain's count stands: a rebase conflict at
+/// the last fix round ends `landing-error`, and nothing is pushed.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_rebase_conflict_with_no_fix_round_left_takes_one_final_review_and_lands() {
+async fn a_rebase_conflict_after_a_retired_review_record_ends_blocked_and_pushes_nothing() {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP).await;
-  let ctx = TaskLanding::load(&home, SESSION_FINAL_STEP, &test_config(&home)).await.expect("the task session loads");
-  let spent = LandingRecord {
-    state: STATE_REVIEW_NEEDED.to_string(),
-    fix_rounds: MAX_FIX_ROUNDS,
-    approved_sha: Some(sha.clone()),
-    ..queue_record(703, &sha)
-  };
-  write_landing_record(&ctx.session_dir, &spent).expect("the record is written");
-  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
-  let base = main_tip(&work).await;
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
-  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
-
-  let stepped =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the final step is recorded");
-  assert_eq!(stepped.state, STATE_REBASE_CONFLICT, "{stepped:?}");
-  assert!(stepped.final_step_taken, "{stepped:?}");
-  assert_eq!(main_tip(&work).await, base, "nothing is pushed");
-
-  let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
-  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
-  let review = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the review is recorded");
-  assert_eq!(review.state, STATE_FINAL_REVIEW_NEEDED, "{review:?}");
-  assert_eq!(review.fix_rounds, MAX_FIX_ROUNDS, "{review:?}");
-  assert!(review.final_step_taken, "{review:?}");
-  assert_eq!(review.sha, fix, "the final review reads the resolved head");
-  assert_eq!(main_tip(&work).await, base, "the resolution alone moves nothing on main");
-
-  // The final review's landing writes the waiting record for the head it reviewed, and the queued command lands it. The
-  // record is written as `fix_round_record` writes a fix round's, since a gated landing's draft PR lookup needs a GitHub.
-  let waiting = LandingRecord { final_step_taken: review.final_step_taken, ..fix_round_record(&review, &fix) };
-  write_landing_record(&ctx.session_dir, &waiting).expect("the waiting record is written");
-  remote.script(&fix, vec![synthetic_runs(&[])]);
-  let landed = land_scripted(&home, &ctx, &fix, &remote).await;
-  assert_eq!(landed.state, STATE_LANDED, "the final review lands the resolved head: {landed:?}");
-  assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
-}
-
-/// The chain of landing 4203389a once its review resolves the conflict. The first attempt's review
-/// started at `first`, the approved head is one commit above it, and main moved past the base the
-/// conflict was on, then moved again. The resolution rebases the approved head onto the newer main
-/// and changes only the conflicting path, so the head takes the chain's final review. The review's
-/// start is the first attempt's sha, so the check reads the approved head's change.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_resolution_of_an_approved_head_reviewed_from_its_first_attempt_takes_the_final_review() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  // `task_clone` already commits `task.txt`, the first attempt's start; the approved head adds `tracked.txt` on top.
-  let (home, work, approved) = queued_task_changed(root.path(), SESSION_FINAL_APPROVED, |work| {
-    commit(work, "tracked.txt", "task side\n");
-  })
-  .await;
-  let first = git_async(&work, &["rev-parse", "HEAD~1"]).await.expect("the first attempt's head reads");
+  let (home, work, sha) = conflicting_task(root.path(), SESSION_RETIRED_REVIEW).await;
   let ctx =
-    TaskLanding::load(&home, SESSION_FINAL_APPROVED, &test_config(&home)).await.expect("the task session loads");
-  let spent = LandingRecord {
-    state: STATE_REVIEW_NEEDED.to_string(),
+    TaskLanding::load(&home, SESSION_RETIRED_REVIEW, &test_config(&home)).await.expect("the task session loads");
+  // The state a release before this one wrote for the chain's third review round.
+  let retired = LandingRecord {
+    state: concat!("final-", "review", "-needed").to_string(),
     fix_rounds: MAX_FIX_ROUNDS,
-    approved_sha: Some(approved.clone()),
-    ..queue_record(706, &approved)
-  };
-  write_landing_record(&ctx.session_dir, &spent).expect("the record is written");
-  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
-  move_origin_main(root.path(), "mover-again", "other.txt", "other\n");
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
-  let options = LandOptions { review: review_guard(&first), ..squash_options() };
-
-  let stepped =
-    land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the final step is recorded");
-  assert_eq!(stepped.state, STATE_REBASE_CONFLICT, "{stepped:?}");
-  assert!(stepped.final_step_taken, "{stepped:?}");
-  let base = main_tip(&work).await;
-
-  let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
-  git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
-  let review = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote).await.expect("the review is recorded");
-  assert_eq!(review.state, STATE_FINAL_REVIEW_NEEDED, "{review:?}");
-  assert_eq!(review.sha, fix, "the final review reads the resolved head");
-  assert_eq!(review.fix_rounds, MAX_FIX_ROUNDS, "{review:?}");
-  assert!(review.final_step_taken, "{review:?}");
-  assert_eq!(main_tip(&work).await, base, "the resolution alone moves nothing on main");
-
-  let waiting = LandingRecord { final_step_taken: review.final_step_taken, ..fix_round_record(&review, &fix) };
-  write_landing_record(&ctx.session_dir, &waiting).expect("the waiting record is written");
-  remote.script(&fix, vec![synthetic_runs(&[])]);
-  let landed = land_scripted(&home, &ctx, &fix, &remote).await;
-  assert_eq!(landed.state, STATE_LANDED, "the final review lands the resolved head: {landed:?}");
-  assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
-}
-
-/// A resolution that changes a path beyond the conflicting one is not the final review's head: the review is refused, and
-/// nothing is pushed.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_resolution_that_changes_another_path_is_refused_by_the_final_review() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP_EXTRA).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_FINAL_STEP_EXTRA, &test_config(&home)).await.expect("the task session loads");
-  let stepped = LandingRecord {
-    state: STATE_REBASE_CONFLICT.to_string(),
-    fix_rounds: MAX_FIX_ROUNDS,
-    final_step_taken: true,
-    approved_sha: Some(sha.clone()),
-    ..queue_record(705, &sha)
-  };
-  write_landing_record(&ctx.session_dir, &stepped).expect("the record is written");
-  move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
-  let tip = main_tip(&work).await;
-  let outside = task_clone(root.path(), "outside");
-  let remote = QueueRemote::new(&outside);
-  let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
-
-  resolve_conflict(&work, "tracked.txt", "resolved\n");
-  fs::write(work.join("extra.txt"), "extra\n").expect("the extra file is written");
-  git_ok(&work, &["add", "extra.txt"]);
-  git_ok(&work, &["commit", "-q", "--amend", "--no-edit"]);
-  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
-
-  let refused = land_in(&ctx, &RuntimeHooks::new(), &home, &options, &remote)
-    .await
-    .expect_err("the review of a head that changes another path is refused");
-  assert!(refused.to_string().contains("used up"), "{refused:#}");
-  assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
-}
-
-/// A rebase conflict after the chain's final review ends `landing-error`: the chain has no second final step.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_rebase_conflict_after_the_final_review_ends_blocked_and_pushes_nothing() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, work, sha) = conflicting_task(root.path(), SESSION_FINAL_STEP_REPEAT).await;
-  let ctx =
-    TaskLanding::load(&home, SESSION_FINAL_STEP_REPEAT, &test_config(&home)).await.expect("the task session loads");
-  let final_review = LandingRecord {
-    state: STATE_FINAL_REVIEW_NEEDED.to_string(),
-    fix_rounds: MAX_FIX_ROUNDS,
-    final_step_taken: true,
     approved_sha: Some(sha.clone()),
     ..queue_record(704, &sha)
   };
-  write_landing_record(&ctx.session_dir, &final_review).expect("the record is written");
+  write_landing_record(&ctx.session_dir, &retired).expect("the record is written");
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let tip = main_tip(&work).await;
   let outside = task_clone(root.path(), "outside");

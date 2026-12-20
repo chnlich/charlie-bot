@@ -16,7 +16,7 @@ use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, write_trigg
 use serde_json::json;
 
 use super::UtcDateTime;
-use crate::land::{LandingRecord, STATE_FINAL_REVIEW_NEEDED, STATE_REVIEW_NEEDED, write_landing_record};
+use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, write_landing_record};
 use crate::later_run::EndSource;
 use crate::prompts::PromptSnapshot;
 use crate::test_fixtures;
@@ -186,7 +186,6 @@ impl Fixture {
   /// Writes the landing record of the task, in state `state` on head `sha`.
   fn write_landing(&self, state: &str, sha: &str) {
     let record = LandingRecord {
-      final_step_taken: false,
       approved_sha: None,
       state: state.to_string(),
       repo: "synthetic/synthetic".to_string(),
@@ -393,20 +392,6 @@ async fn a_moved_head_with_a_selectable_reviewer_queues_one_review_that_starts_a
   assert_eq!(queued.len(), 1, "one review reads the moved head");
   assert_eq!(queued[0].id, fixture.review_id(2), "the review takes the next attempt number");
   assert_eq!(queued[0].backend.as_deref(), Some("fable"), "the selected reviewer is recorded");
-}
-
-#[tokio::test]
-async fn a_final_review_record_queues_the_final_review_of_its_head() {
-  let fixture = fixture("final-review-spawn").await;
-  fixture.write_landing(STATE_FINAL_REVIEW_NEEDED, &moved_head());
-  let run = first_review(&fixture, "reviewer-a").await;
-  let started = fixture
-    .adapter()
-    .spawn_moved_head_review(&fixture.meta.id, &fixture.work, &run, EndSource::Observed)
-    .await
-    .unwrap();
-  assert!(started, "the final review is queued and the follow-up ends here");
-  assert_eq!(fixture.reviews_reading(&moved_head()).len(), 1, "one final review reads the moved head");
 }
 
 #[tokio::test]

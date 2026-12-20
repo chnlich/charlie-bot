@@ -7,8 +7,7 @@
 //! run lands an implement task after its clean verdict. A blocked landing's recovery is a new implement
 //! delegation (skills/charliebot/SKILL.md, "Merge-back failover"). One JSON line goes to
 //! stdout with the record `landing.json` also holds, and each state carries its own exit code
-//! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` and
-//! `final-review-needed` exit 10).
+//! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` exit 10).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,10 +26,9 @@ use super::land_ended_run::refuse_ended_run;
 const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
      clean verdict; the work run that wrote the commit is refused. \
      A review run lands the head its first review recorded, or a clean rebase of that change, which this call \
-     makes itself; any other moved head records review-needed (exit 10), and the server queues its new review \
-     of that head. When the fix rounds are used up and the moved head holds only the review's own repair, or \
-     only the resolution of a rebase conflict at the last round, it records final-review-needed (exit 10) and \
-     the server queues one final review of that head, which makes no commit. Where the CI gate applies (the default \
+     makes itself; any other moved head records review-needed (exit 10) while a fix round is left, and the server \
+     queues its new review of that head. A moved head past the last fix round lands as usual, since the limit \
+     bounds the reviews a chain queues, not the commit the last review leaves. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow and the head holds dev/required-checks.txt), push the task \
      branch, keep one draft PR, and queue the \
      write of the commit to the base. The queued command first waits, \

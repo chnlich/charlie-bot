@@ -195,7 +195,6 @@ async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() 
   let venue = Venue::new("fake-branch-delivery-value-0006");
   let head = git(&venue.repo, &["rev-parse", "HEAD"]);
   let mut record = LandingRecord {
-    final_step_taken: false,
     approved_sha: None,
     state: land::STATE_WAITING.to_string(),
     repo: "synthetic/synthetic".to_string(),
@@ -330,7 +329,7 @@ async fn a_head_that_moved_after_the_review_started_is_recorded_for_review_befor
   let venue = Venue::new("fake-branch-delivery-value-0012");
   let reviewed = git(&venue.repo, &["rev-parse", "HEAD"]);
   let moved = commit(&venue.repo, "late.txt", "late\n");
-  let start = ReviewStart { run_id: "review-run".to_string(), sha: reviewed.clone(), started_at: None };
+  let start = ReviewStart { run_id: "review-run".to_string(), sha: reviewed.clone() };
 
   let record = publish(&venue.ctx(), &venue.home, Some(&start)).await.expect("the moved head is recorded for review");
 

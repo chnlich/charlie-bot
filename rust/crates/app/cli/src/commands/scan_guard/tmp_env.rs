@@ -9,7 +9,7 @@
 
 use std::ops::ControlFlow;
 
-use charliebot_core::paths::{VENV_DIR_NAME, XDG_CACHE_HOME_ENV};
+use charliebot_core::paths::{UV_PROJECT_ENVIRONMENT_ENV, VENV_DIR_NAME, VIRTUAL_ENV_ENV, XDG_CACHE_HOME_ENV};
 use charliebot_core::ssh::SSH_PROGRAM;
 
 #[cfg(test)]
@@ -25,8 +25,8 @@ const TMPFS_ROOTS: &[&str] = &["/tmp", "/dev/shm", "/run/shm"];
 /// The variables whose value names an environment or cache directory. `TMPDIR` is not one: it is temporary space.
 const CACHE_ENV_NAMES: &[&str] = &[
   "UV_CACHE_DIR",
-  "UV_PROJECT_ENVIRONMENT",
-  "VIRTUAL_ENV",
+  UV_PROJECT_ENVIRONMENT_ENV,
+  VIRTUAL_ENV_ENV,
   "PIP_CACHE_DIR",
   XDG_CACHE_HOME_ENV,
   "PYTHONPYCACHEPREFIX",

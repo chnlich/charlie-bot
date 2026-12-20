@@ -2282,6 +2282,17 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            through that const.",
   },
   OwnerRow {
+    name: "VIRTUAL_ENV",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::VIRTUAL_ENV_ENV`; the agent environment and the scan guard read the variable \
+           through that const.",
+  },
+  OwnerRow {
+    name: "UV_PROJECT_ENVIRONMENT",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::UV_PROJECT_ENVIRONMENT_ENV`; the scan guard reads the variable through that const.",
+  },
+  OwnerRow {
     name: "https://api.github.com/",
     owner: "infra/core",
     hint: "Use `charliebot_core::github_rest::API_BASE`, and append the request path to it.",

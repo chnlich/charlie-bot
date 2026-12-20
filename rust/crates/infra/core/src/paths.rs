@@ -37,6 +37,14 @@ pub const XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME";
 /// process it starts, and the scan guard refuses a cache directory under a tmpfs root that it names.
 pub const XDG_CACHE_HOME_ENV: &str = "XDG_CACHE_HOME";
 
+/// The environment variable that names a process's active Python virtual environment. The agent environment removes it
+/// from each agent process, and the scan guard reads it to find the venv a command puts in a shared checkout.
+pub const VIRTUAL_ENV_ENV: &str = "VIRTUAL_ENV";
+
+/// The environment variable that names the virtual environment of a project that `uv run` and `uv sync` use. The scan
+/// guard reads it to find the venv a command puts in a shared checkout.
+pub const UV_PROJECT_ENVIRONMENT_ENV: &str = "UV_PROJECT_ENVIRONMENT";
+
 /// The `HOME` variable as a path, or `None` when it is unset. Each caller decides what a missing `HOME` means.
 pub fn process_home() -> Option<OsString> {
   std::env::var_os(HOME_ENV)

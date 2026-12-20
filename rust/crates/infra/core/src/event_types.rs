@@ -25,6 +25,9 @@ pub const PARENT_TOOL_USE_ID: &str = "parent_tool_use_id";
 /// The field a `tool_result` block or a `result` event sets when what it reports failed. A reader treats an absent
 /// field as no error, so a writer states only the failure.
 pub const IS_ERROR: &str = "is_error";
+/// The field a Claude Code assistant event sets to true when its message is a synthetic API error, such as a failed
+/// login. A reader treats an absent field as no API error.
+pub const IS_API_ERROR_MESSAGE: &str = "is_api_error_message";
 /// The `input` key of a file tool call: the path a `Read`, `Edit` or `Write` tool names.
 pub const TOOL_INPUT_FILE_PATH: &str = "file_path";
 /// The `input` key of a `NotebookEdit` call: the path of the notebook it edits, where a file tool names `file_path`.

@@ -55,6 +55,7 @@ use crate::waiting_kind::Judgement;
 mod click_marks;
 mod confirmation;
 mod derived_waiting;
+pub(super) mod goal_sweep;
 mod isolation;
 pub(super) mod seed;
 mod stored;
@@ -141,7 +142,7 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   refuse_server_fields(&fields)?;
   let mut problems = Vec::new();
   // The fields validate in declaration order, each with its nested errors, then the object's extra keys.
-  let goal = fields.get(GOAL_FIELD).map(|value| nullable_text(value, GOAL_FIELD, &mut problems));
+  let goal = fields.get(GOAL_FIELD).map(|value| nullable_goal(value, &mut problems));
   let now = fields.get(NOW_FIELD).map(|value| nullable_text(value, NOW_FIELD, &mut problems));
   let waiting = fields.get(WAITING_FIELD).map(|value| waiting_items(value, &mut problems));
   let remaining = fields.get(REMAINING_FIELD).map(|value| remaining_items(value, &mut problems));
@@ -646,11 +647,22 @@ fn text_value(value: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<S
   }
 }
 
-/// `Text | None` for a present `goal` or `now`: `None` for a null, else the text.
+/// `Text | None` for a present `now`: `None` for a null, else the text.
 fn nullable_text(value: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<String> {
   match value {
     Value::Null => None,
     _ => text_value(value, loc, problems),
+  }
+}
+
+/// `Text | None` for a present Goal. A blank string passes parsing so the shared Goal-form check can name that
+/// failure alongside the other Goal conditions; a null still reaches the existing refusal that a manager's Goal
+/// cannot be cleared.
+fn nullable_goal(value: &Value, problems: &mut Vec<Problem>) -> Option<String> {
+  match value {
+    Value::Null => None,
+    Value::String(text) => Some(text.clone()),
+    _ => text_value(value, GOAL_FIELD, problems),
   }
 }
 
@@ -798,6 +810,11 @@ pub async fn set_status(
       StatusCode::UNPROCESSABLE_ENTITY,
       "A manager's Goal cannot be cleared: give goal a text value",
     ));
+  }
+  if let Some(Some(goal)) = &patch.goal
+    && let Some(error) = charliebot_store::task_goal::goal_form_error(goal)
+  {
+    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error));
   }
   // The read, merge, validation and write run under the store's control lock, so no set merges onto a stale status.
   let guard = features.store.control_lock().await;

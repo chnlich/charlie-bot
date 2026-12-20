@@ -280,12 +280,17 @@ function taskContextProseHtml(text) {
   return `<div class="prose-msg break-words" data-raw="${raw}">${renderProseMarkdown(text)}</div>`;
 }
 
-// The upper half: the session's Goal, with a visible empty state.
+// The upper half: the session's Goal, with a visible empty state. A manager that stores no Goal reads the muted
+// not-written label in the reader's language; every other empty Goal keeps the plain empty state.
 function taskContextTaskHtml(session) {
   const goal = String((session.web_status || {}).goal || '').trim();
+  const goalHtml = goal ? taskContextProseHtml(goal)
+    : session.profile === 'manager'
+      ? `<span class="${TASK_CONTEXT_MUTED}">${escapeHtml(goalNotWrittenLabel())}</span>`
+      : TASK_CONTEXT_NONE;
   return `<div class="space-y-3">
     <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Task</div>
-    ${taskContextField('Goal', goal ? taskContextProseHtml(goal) : TASK_CONTEXT_NONE)}
+    ${taskContextField('Goal', goalHtml)}
   </div>`;
 }
 

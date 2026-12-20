@@ -24,7 +24,7 @@ use charliebot_tasks::spawner_prompt::read_text;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::{audit, pending_wake, reply, status, status_record};
+use crate::{audit, goal_check, pending_wake, reply, status, status_record};
 
 /// The web-reply turn contribution.
 pub struct WebReplyTurnContribution;
@@ -112,6 +112,7 @@ impl TurnContribution for WebReplyTurnContribution {
     &[
       audit::WEB_REPLY_ENTRY,
       audit::WEB_STATUS_ENTRY,
+      goal_check::GOAL_ENTRY,
       audit::STATUS_REREAD_ENTRY,
       pending_wake::PENDING_WAKE_ENTRY,
     ]
@@ -127,6 +128,7 @@ impl TurnContribution for WebReplyTurnContribution {
       match name {
         audit::WEB_REPLY_ENTRY => audit::check_web_reply(features, input).await,
         audit::WEB_STATUS_ENTRY => Ok(audit::check_web_status(input, UtcDateTime::now())),
+        goal_check::GOAL_ENTRY => Ok(goal_check::check_goal(input)),
         audit::STATUS_REREAD_ENTRY => Ok(audit::check_status_reread(input, UtcDateTime::now())),
         pending_wake::PENDING_WAKE_ENTRY => pending_wake::check_pending_wake(features, input).await,
         other => anyhow::bail!("the web contribution answers no turn-end check named {other}"),

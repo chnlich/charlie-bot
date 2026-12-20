@@ -124,7 +124,8 @@ struct CreateArgs {
   /// Task profile (v2 task create)
   #[arg(long, value_parser = PossibleValuesParser::new(TaskProfile::NAMES))]
   profile: Option<String>,
-  /// Path to the task object JSON (v2 task create)
+  /// Path to the task object JSON (v2 task create); a manager an agent creates needs the task text's Goal — one line
+  /// of at most 200 characters with no Markdown heading
   #[arg(long)]
   task_file: Option<String>,
   /// Request id binding the stable node id (defaults to a fresh UUID)

@@ -524,9 +524,12 @@ async fn a_child_task_create_from_a_started_run_is_admitted() {
   let features = Arc::clone(&handles.features);
   let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
   let token = launched_agent_token(&home, &features, &manager.id, "manager-run");
-  let (mut headers, body) = json_request(
-    json!({"request_id": "colleague-child", "task_parent_id": manager.id, "profile": "manager"}),
-  );
+  let (mut headers, body) = json_request(json!({
+    "request_id": "colleague-child",
+    "task_parent_id": manager.id,
+    "profile": "manager",
+    "task": {"goal": "## Goal\nShip the colleague's page."},
+  }));
   headers.insert(
     AUTHORIZATION,
     HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"),
@@ -537,6 +540,85 @@ async fn a_child_task_create_from_a_started_run_is_admitted() {
   assert_eq!(status, StatusCode::OK, "{detail}");
   let child_id = detail["id"].as_str().expect("the create answers the child's id");
   assert!(features.store.get_session(child_id).await.expect("read").is_some());
+}
+
+/// A run token's manager create needs a Goal in its task text that passes the Goal form: no Goal, several lines, a
+/// Markdown heading or more than 200 characters is refused and leaves no session. A one-line Goal of 200 characters
+/// creates the child, a worker create asks for no Goal, and the operator's create keeps working without one.
+#[tokio::test]
+async fn an_agent_manager_create_needs_a_goal_in_its_task_text() {
+  let (home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
+  let token = launched_agent_token(&home, &features, &manager.id, "manager-run");
+  let session_count =
+    || features.store.list_session_rows(None, None, None).expect("session rows").len();
+  let agent_create = |request_id: &str, profile: &str, task: Option<Value>| {
+    let mut body = json!({
+      "request_id": request_id,
+      "task_parent_id": manager.id.clone(),
+      "profile": profile,
+    });
+    if let Some(task) = task {
+      body["task"] = task;
+    }
+    let (mut headers, body) = json_request(body);
+    headers.insert(
+      AUTHORIZATION,
+      HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"),
+    );
+    (headers, body)
+  };
+  let refused_goals: [(&str, Option<Value>); 5] = [
+    ("no-task", None),
+    ("blank-task", Some(json!({"goal": "  \n"}))),
+    ("multi-line", Some(json!({"goal": "## Goal\nShip it.\nKeep it."}))),
+    ("heading", Some(json!({"goal": "## Goal\n# Ship it"}))),
+    ("long", Some(json!({"goal": format!("## Goal\n{}", "x".repeat(201))}))),
+  ];
+  for (request_id, task) in refused_goals {
+    let before = session_count();
+    let (headers, body) = agent_create(request_id, "manager", task);
+    let (status, detail) =
+      answer(create_session(State(features.clone()), headers, body).await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{request_id}: {detail}");
+    assert!(detail["detail"].as_str().is_some_and(|text| text.contains("Goal")), "{detail}");
+    assert_eq!(session_count(), before, "{request_id} left a session");
+  }
+
+  let goal_line = format!("{}{}", "Ship the release with its notes. ", "x".repeat(200 - 33));
+  assert_eq!(goal_line.chars().count(), 200);
+  let task_text = format!("## Goal\n{goal_line}");
+  let (headers, body) = agent_create("valid-goal", "manager", Some(json!({"goal": task_text})));
+  let (status, detail) = answer(create_session(State(features.clone()), headers, body).await).await;
+  assert_eq!(status, StatusCode::OK, "{detail}");
+  let child_id = detail["id"].as_str().expect("the create answers the child's id");
+  let stored = features
+    .store
+    .read_metadata_fresh(child_id)
+    .expect("created task reads")
+    .expect("created task exists")
+    .task
+    .expect("created task record")
+    .goal;
+  assert_eq!(stored, task_text, "the task text keeps its Goal section");
+
+  let (headers, body) =
+    agent_create("worker-child", "worker", Some(json!({"goal": "fix the flake\nrun the suite"})));
+  let (status, detail) = answer(create_session(State(features.clone()), headers, body).await).await;
+  assert_eq!(status, StatusCode::OK, "a worker create asks for no Goal form: {detail}");
+
+  let (headers, body) = json_request(json!({
+    "request_id": "operator-manager",
+    "task_parent_id": manager.id,
+    "profile": "manager",
+  }));
+  let (status, detail) = answer(create_session(State(features.clone()), headers, body).await).await;
+  assert_eq!(
+    status,
+    StatusCode::OK,
+    "the operator's create keeps working without a Goal: {detail}"
+  );
 }
 
 /// A run token resolves through `resolve_caller` to the agent path. A move inside the caller's subtree lands with

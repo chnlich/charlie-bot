@@ -56,7 +56,7 @@ function buildHarness(routes, {beforeModals = () => {}} = {}) {
   };
   context.__proseCalls = proseCalls;
   context.globalThis = context;
-  createVmContext(context, ['sidebar/namespace.js']);
+  createVmContext(context, ['utils.js', 'sidebar/namespace.js']);
   beforeModals(context);
   loadScripts(context, ['sidebar/modals.js']);
   return {context, overlay, title, body, calls};
@@ -137,9 +137,26 @@ test('empty task fields show a visible empty state; an overlay error is named', 
 
   await h.context.openTaskContextModal('s1');
 
-  assert.equal((h.body.innerHTML.match(/\(none\)/g) || []).length, 1, 'the goal');
+  assert.match(h.body.innerHTML, /Goal not written yet/, 'a manager with no Goal reads the not-written label');
+  assert.equal((h.body.innerHTML.match(/\(none\)/g) || []).length, 0, 'no plain empty state for the Goal');
   assert.match(h.body.innerHTML, /manager_turn · 0 chars/);
   assert.match(h.body.innerHTML, /Launch overlay unavailable: FileNotFoundError/);
+});
+
+// The Goal field's not-written label follows the browser language: a Chinese browser reads 目标待写.
+test('a manager with no stored Goal reads the not-written label in the browser language', async () => {
+  for (const [language, label] of [['en-US', 'Goal not written yet'], ['zh-CN', '目标待写'], ['zh-TW', '目标待写']]) {
+    const h = buildHarness({
+      '/api/sessions/s1': jsonResponse(200, {...DETAIL, web_status: null}),
+      '/api/sessions/s1/effective-prompt': jsonResponse(200, PREVIEW),
+    });
+    h.context.navigator = {language};
+
+    await h.context.openTaskContextModal('s1');
+
+    assert.match(h.body.innerHTML, new RegExp(label), `${language} reads ${label}`);
+    assert.doesNotMatch(h.body.innerHTML, /\(none\)/, 'the Goal field holds no plain empty state');
+  }
 });
 
 test('a session without a profile shows its task record and a not-a-node note, with no preview request', async () => {

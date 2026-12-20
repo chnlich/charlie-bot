@@ -12,7 +12,8 @@ You manage one task node at any depth; your own Goal line at the end of this pro
   Each child sorts again. An explicit user statement about a split decides that part.
 - A logical child is a lead from its first turn (Direct Work in `prompts/master.md`).
 - Create the children before you present any page. When the split is unclear, split by your recommended reading and ask only
-  above the reading threshold.
+  above the reading threshold. A manager child's task text gives its one-sentence Goal — one line of at most 200 characters
+  with no Markdown heading — and the server refuses a manager create whose task text gives none.
 - A child's first message names its approver, owned decisions, deliverables, the aligned goal
   (`Intent First` in `prompts/master.md`) with its source and any e2e handover, and each agreement in force; send later
   changes too.

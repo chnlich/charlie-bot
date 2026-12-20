@@ -1,5 +1,6 @@
 //! The provisional Goal seed: a manager session that stores no Goal gets one written into `web_status.goal` before its
-//! first instruction snapshot assembles — the Goal section of its task text, or the text of the earliest input event.
+//! first instruction snapshot assembles when its task text gives a Goal that passes the Goal form. Input messages are
+//! never copied, and a Goal that fails the form leaves the status unset.
 
 use charliebot_store::metadata::{TaskProfile, TaskSpec};
 use charliebot_store::{CreateTask, TaskCaller};
@@ -39,17 +40,17 @@ async fn stored_goal(home: &Home, session_id: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn a_manager_without_task_text_seeds_its_first_input_message() {
+async fn a_manager_without_task_text_keeps_its_goal_unset() {
   let home = Home::new();
   let sid = home.manager("seed-input", None).await;
   home.append(&sid, json!({"type": "scheduled_trigger", "content": "Run the nightly sweep"})).await;
   home.append(&sid, json!({"type": "user", "content": "A later message"})).await;
 
   let meta = home.meta(&sid).await;
-  seed_goal(&home.features, &meta).await.expect("the seed writes");
+  seed_goal(&home.features, &meta).await.expect("the seed runs");
 
-  assert_eq!(stored_goal(&home, &sid).await.as_deref(), Some("Run the nightly sweep"));
-  assert_eq!(status_events(&home, &sid).len(), 1);
+  assert_eq!(stored(&home, &sid).await, Value::Null, "no input message becomes the Goal");
+  assert!(status_events(&home, &sid).is_empty());
 }
 
 #[tokio::test]
@@ -66,6 +67,21 @@ async fn a_manager_with_task_text_seeds_the_goal_section() {
   seed_goal(&home.features, &meta).await.expect("the seed writes");
 
   assert_eq!(stored_goal(&home, &sid).await.as_deref(), Some("Ship the panel."));
+}
+
+#[tokio::test]
+async fn a_manager_whose_task_goal_fails_the_form_keeps_its_goal_unset() {
+  let home = Home::new();
+  let multi = manager_with_task(&home, "seed-multi", "## Goal\n\nShip it.\nKeep it.").await;
+  let long =
+    manager_with_task(&home, "seed-long", &format!("## Goal\n\n{}", "x".repeat(201))).await;
+
+  for sid in [multi, long] {
+    let meta = home.meta(&sid).await;
+    seed_goal(&home.features, &meta).await.expect("the seed runs");
+    assert_eq!(stored(&home, &sid).await, Value::Null, "a Goal that fails the form is not seeded");
+    assert!(status_events(&home, &sid).is_empty());
+  }
 }
 
 #[tokio::test]

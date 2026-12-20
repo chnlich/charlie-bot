@@ -1177,9 +1177,29 @@ test('a session with no status names what the Status view reports, with the chil
   rig.page.descendants = descendantRows(1);
   await openSession(rig, {web_status: null});
   selectStatus(rig);
-  assert.deepEqual(viewKinds(rig.panel), ['none', 'children']);
+  assert.deepEqual(viewKinds(rig.panel), ['goal', 'none', 'children']);
   assert.equal(viewRow(rig.panel, 'none').querySelectorAll('[data-status-none-note]').length, 1,
     'the empty row states what the view reports and what fills it');
+});
+
+// The Goal row of a manager that stores no Goal reads the muted not-written label, with a status or without one,
+// in the browser's language.
+test('a manager with no stored Goal shows the not-written label in the Goal row', async () => {
+  for (const [language, label] of [['en-US', 'Goal not written yet'], ['zh-CN', '目标待写']]) {
+    const rig = panelRig();
+    rig.context.navigator.language = language;
+    await openSession(rig, {web_status: {...STATUS, goal: null}});
+    selectStatus(rig);
+    const withStatus = viewRow(rig.panel, 'goal');
+    assert.equal(withStatus.querySelector('[data-goal-not-written]').textContent, label, `${language} with a status`);
+
+    const bare = panelRig();
+    bare.context.navigator.language = language;
+    await openSession(bare, {web_status: null});
+    selectStatus(bare);
+    const noStatus = viewRow(bare.panel, 'goal');
+    assert.equal(noStatus.querySelector('[data-goal-not-written]').textContent, label, `${language} with no status`);
+  }
 });
 
 test('waiting ages show for own items and for descendant items in the Status view', async () => {

@@ -9,6 +9,7 @@
 //! task, an archived session, a session in another group, and a session that already has a parent keep their place.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
@@ -236,7 +237,7 @@ fn is_builtin_task(features: &FeatureContext, task: &ScheduledTaskConfig) -> any
   let repo_cron_prompts = match std::fs::canonicalize(features.services.repo_root.served_path(&prompt_doc_path("cron")))
   {
     Ok(path) => path,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => return Err(error.into()),
   };
   for prompt_path in prompt_paths {

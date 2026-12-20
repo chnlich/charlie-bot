@@ -2291,6 +2291,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            through that const and resolve the home with `codex_home_dir`.",
   },
   OwnerRow {
+    name: "thread.started",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::usage::CODEX_THREAD_STARTED`; the Codex translator, the usage capture and the \
+           review reads all match the codex thread-start event through that const.",
+  },
+  OwnerRow {
     name: "XDG_CACHE_HOME",
     owner: "infra/core",
     hint: "Use `charliebot_core::paths::XDG_CACHE_HOME_ENV`; the OpenCode backend sets it and the scan guard reads it \

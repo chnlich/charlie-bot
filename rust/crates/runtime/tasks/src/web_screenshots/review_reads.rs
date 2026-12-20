@@ -18,11 +18,10 @@ use charliebot_core::home::{CODEX_HOME_ENV, CODEX_SESSIONS_DIR_NAME, codex_home_
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::ReviewImageReads;
+use charliebot_services::usage::CODEX_THREAD_STARTED;
 use charliebot_store::run_records::{RunRecord, read_run_record_file};
 use serde_json::Value;
 
-/// The thread-start event of a Codex record, whose `thread_id` names the run's rollout file.
-const THREAD_STARTED: &str = "thread.started";
 /// The event of a Codex rollout that carries one completed item, and the item type that records an image view.
 const EVENT_MSG: &str = "event_msg";
 const ITEM_COMPLETED: &str = "item_completed";
@@ -71,7 +70,7 @@ fn record_thread_id(record: &Path) -> anyhow::Result<String> {
   for line in text.lines().filter(|line| !line.trim().is_empty()) {
     let event: Value = serde_json::from_str(line)
       .with_context(|| format!("a line of the review record {} is not JSON", record.display()))?;
-    if event.get("type").and_then(Value::as_str) == Some(THREAD_STARTED) {
+    if event.get("type").and_then(Value::as_str) == Some(CODEX_THREAD_STARTED) {
       return event
         .get("thread_id")
         .and_then(Value::as_str)
@@ -264,7 +263,7 @@ mod tests {
 
   fn codex_record_with_thread(evidence: &Path, thread: &str) -> PathBuf {
     let record = evidence.join("agent.raw.ndjson");
-    let event = serde_json::json!({"type": THREAD_STARTED, "thread_id": thread});
+    let event = serde_json::json!({"type": CODEX_THREAD_STARTED, "thread_id": thread});
     fs::write(&record, format!("{event}\n")).expect("the record is written");
     record
   }

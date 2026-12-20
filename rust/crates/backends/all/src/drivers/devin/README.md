@@ -28,8 +28,8 @@ named `main` beside an option on the host login: each login's label names its qu
 The turn runs `devin --config=<per-launch config> acp --process-model=in-process --model=… [extra flags]` with its
 stdin a named pipe the run keeps open. With `data_home` set, the process also gets `XDG_DATA_HOME=<data_home>`.
 
-1. `command` writes the per-launch config (the user's Devin config plus the foreground cap's hook) beside the run's
-   log directory; an ACP turn writes no prompt file.
+1. `command` writes the per-launch config (the user's Devin config plus the scan guard, the kill guard and the
+   foreground cap's hooks) beside the run's log directory; an ACP turn writes no prompt file.
 2. `write_stdin_prompt` runs the ACP handshake on the pipe: `initialize`, then `session/new` — or `session/load` of
    the held session id on a resume — then `session/set_config_option` with `configId: "mode"`, `value: "bypass"`.
    The live `session/load` answer names no session id (it carries `modes` and `configOptions` only), so the held id

@@ -18,6 +18,9 @@ pub const HOOK_COMMAND: &str = "charliebot foreground-cap";
 /// The `PreToolUse` hook command that refuses an unbounded scan, a new home entry or a guarded write.
 pub const SCAN_GUARD_COMMAND: &str = "charliebot scan-guard";
 
+/// The `PreToolUse` hook command that refuses a process kill by name or pattern without a scope.
+pub const KILL_GUARD_COMMAND: &str = "charliebot kill-guard";
+
 /// The agy tool that runs a shell command.
 const AGY_RUN_COMMAND: &str = "run_command";
 

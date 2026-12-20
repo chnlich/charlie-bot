@@ -264,6 +264,21 @@ mod tests {
   }
 
   #[test]
+  fn hook_refuses_a_devin_exec_pkill_and_passes_a_scoped_match() {
+    let (result, output) = run_input(
+      r#"{"hook_event_name":"PreToolUse","tool_name":"exec","tool_input":{"command":"pkill -f \"charliebot-server\""}}"#,
+    );
+    result.unwrap();
+    let actual: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(actual["hookSpecificOutput"]["permissionDecision"], json!("deny"));
+    assert_eq!(actual["hookSpecificOutput"]["hookEventName"], json!("PreToolUse"));
+
+    let (result, output) = run_input(r#"{"tool_name":"exec","tool_input":{"command":"pkill -P $$ -f example"}}"#);
+    result.unwrap();
+    assert!(output.is_empty());
+  }
+
+  #[test]
   fn hook_passes_a_scoped_match_and_other_tools() {
     let (result, output) = run_input(r#"{"tool_name":"Bash","tool_input":{"command":"pkill -P $$ -f x"}}"#);
     result.unwrap();

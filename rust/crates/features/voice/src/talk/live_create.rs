@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::Settings;
 use charliebot_compat::ws_client::{self, CloseFrame, Message};
+use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use serde_json::Value;
 use tokio::time::timeout;
 
@@ -24,10 +25,10 @@ pub(super) async fn create_on_socket(
   body: &Value,
   answer_timeout: Duration,
 ) -> Result<String, String> {
-  let bearer = format!("Bearer {key}");
+  let bearer = bearer_value(key);
   let (sender, mut receiver) = ws_client::connect_with_headers(
     url,
-    &[("Authorization", bearer.as_str())],
+    &[(AUTHORIZATION, bearer.as_str())],
     &LIVE_OPTIONS,
     &Settings::from_env(),
   )

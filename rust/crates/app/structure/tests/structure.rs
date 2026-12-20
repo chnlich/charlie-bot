@@ -1858,6 +1858,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
            `Vary`, and the transport gzip appends it.",
   },
   OwnerRow {
+    name: "Authorization",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::headers::AUTHORIZATION`; a request names its bearer credential in it, and \
+           `charliebot_core::headers::bearer_value` builds the value that it carries.",
+  },
+  OwnerRow {
     name: "x-goog-api-key",
     owner: "infra/core",
     hint: "Use `charliebot_core::headers::X_GOOG_API_KEY`; the Gemini live session and the Google search request state \

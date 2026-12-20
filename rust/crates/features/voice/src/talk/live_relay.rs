@@ -16,6 +16,7 @@ use charliebot_compat::ws_client::{
   self, CloseFrame as LiveClose, Message as LiveMessage, Options, Receiver, Sender,
   WEBSOCKETS_16_DEFAULTS,
 };
+use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_services::{FeatureContext, WebSocketRequest};
 use futures_util::future::BoxFuture;
@@ -155,10 +156,10 @@ pub(crate) async fn bridge(
     _ = &mut replaced => return close_phone(&mut out, &Close::new(CLOSE_NORMAL, REPLACED)).await,
     turn = slot.turn.lock() => turn,
   };
-  let bearer = format!("Bearer {key}");
+  let bearer = bearer_value(key);
   let live = ws_client::connect_with_headers(
     url,
-    &[("Authorization", bearer.as_str())],
+    &[(AUTHORIZATION, bearer.as_str())],
     &LIVE_OPTIONS,
     &Settings::from_env(),
   )

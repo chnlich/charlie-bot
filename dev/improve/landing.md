@@ -189,6 +189,10 @@ driver makes every request and process read through that trial's server.
 The driver writes each screenshot into the round's evidence directory (Step 5). Its other raw output goes to
 `IMPROVE_SIDE_OUTPUT`, and the side record stays in the round's evidence directory.
 
+Before a served-byte comparison, both captured byte sets pass through `dev/improve/served-bytes-mask.sh`. The filter
+masks only the values that name the side's build or run tree and changes no other byte. Every other byte difference
+stops the round, unless the lead has approved a narrower field-specific mask with its proof.
+
 ### A side past one tool call
 
 A side can outlast one foreground tool call, which ends at 15 minutes. Start the side through the round-job entry, keep

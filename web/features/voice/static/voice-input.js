@@ -67,13 +67,25 @@ const VOICE_RUN_PHASE = {
   DECODING: 'decoding',
   RETRY: 'retry',
 };
-// The states the voice button shows: amber while the engine arms, red once
-// sound arrives, and slate for the idle button between runs.
+// The states the voice button shows: amber from the click until real sound
+// holds the ready gate, red after, and slate for the idle button between runs.
 const VOICE_BUTTON_STATE = {
   STARTING: 'starting',
   RECORDING: 'recording',
   IDLE: 'idle',
 };
+
+// The speak cue's gate, counted in samples at VOICE_SAMPLE_RATE. Measured on
+// 513 saved recordings, some microphones open with a placeholder instead of
+// real sound: about 50 ms of digital zero, then about 600 ms in which one
+// 8 ms fragment repeats and fades, then 60-180 ms of digital zero, and only
+// then the real sound. A first-non-zero rule lit the button red about
+// 650 ms before real sound in all 160 such recordings, and the words spoken
+// in that span never reached the recording. Red therefore waits for 800 ms of
+// samples counted from the first non-zero sample, on a chunk whose last
+// 10 ms still hold sound: a zero gap inside the count keeps the button amber.
+const VOICE_READY_SOUND_SAMPLES = (VOICE_SAMPLE_RATE * 800) / 1000;
+const VOICE_READY_TAIL_SAMPLES = (VOICE_SAMPLE_RATE * 10) / 1000;
 
 const VOICE_HINT_LISTENING = 'Speak now';
 const VOICE_HINT_WAITING = 'Preparing microphone…';
@@ -209,6 +221,9 @@ function newVoiceRun(sessionId, backend, startRequest) {
     recording: false,
     stopping: false,
     signalReady: false,
+    // The captured-stream index of the run's first non-zero sample, null until
+    // one arrives: the ready count starts at that sample, not at a chunk's start.
+    firstSoundIndex: null,
     quietWarmupChunks: 0,
     quietChunks: 0,
     lastPartial: '',
@@ -251,9 +266,9 @@ async function startRecording(startRequest) {
   run.audioContext = startRequest.audioContext;
   run.startup.micOpenMs = startRequest.micOpenMs;
   run.startup.micPermission = startRequest.micPermission;
-  // Amber from the click on: the mic is not delivering sound yet, so the
-  // user must not speak. Red is the speak cue and lights at the first
-  // chunk with a non-zero sample.
+  // Amber from the click on: the mic is not delivering real sound yet, so the
+  // user must not speak. Red is the speak cue and lights once the ready gate
+  // in handleVoiceWorkletMessage holds.
   setVoiceButtonState(VOICE_BUTTON_STATE.STARTING);
   updateVoiceCaret();
   if (run.backend.livePartials) openVoiceRelay(run);
@@ -320,8 +335,8 @@ async function startRecording(startRequest) {
     run.startup.reached = 'no_frames';
     updateVoiceLeaveGuard();
     // Connected is not yet sounding: a just-opened device can deliver
-    // seconds of digital zero, so the button stays amber and the hint waits
-    // for the first non-zero sample.
+    // seconds of digital zero or a repeating placeholder fragment before real
+    // sound, so the button stays amber and the hint waits for the ready gate.
     showVoiceHint(run, VOICE_HINT_WAITING);
     updateVoiceIndicator(run);
   } catch (err) {
@@ -535,6 +550,16 @@ function onVoicePageHide() {
   if (activeVoiceRun) sendVoiceStartup(activeVoiceRun, 'page_closed');
 }
 
+// Whether the chunk's last VOICE_READY_TAIL_SAMPLES hold a non-zero sample:
+// sound still arrives at the chunk's end, so the zero gap a placeholder
+// carries inside the ready count cannot pass for real sound.
+function voiceChunkEndsInSound(samples) {
+  for (let i = Math.max(0, samples.length - VOICE_READY_TAIL_SAMPLES); i < samples.length; i++) {
+    if (samples[i] !== 0) return true;
+  }
+  return false;
+}
+
 function handleVoiceWorkletMessage(run, event) {
   if (activeVoiceRun !== run) return;
   const data = event.data || {};
@@ -564,19 +589,31 @@ function handleVoiceWorkletMessage(run, event) {
   updateVoiceIndicator(run);
   sendVoiceRelayAudio(run, data.buffer);
   if (run.recording) {
-    // The ready signal: sound is arriving, so the button may go red — the
-    // speak cue. One non-zero sample is enough. A level threshold would keep
-    // a quiet room amber forever. The flag ends the inspection for the rest
-    // of the run.
-    if (!run.signalReady) {
-      for (let i = 0; i < samples.length; i++) {
-        if (samples[i] === 0) continue;
+    // The ready signal: real sound is arriving, so the button may go red — the
+    // speak cue. Two conditions hold on this chunk: the run holds
+    // VOICE_READY_SOUND_SAMPLES counted from its first non-zero sample, and
+    // the chunk's last VOICE_READY_TAIL_SAMPLES hold a non-zero sample, so a
+    // zero gap inside the count keeps the button amber. A level threshold
+    // would keep a quiet room amber forever. The flag ends the inspection for
+    // the rest of the run.
+    if (!run.signalReady && levels.nonZero) {
+      if (run.firstSoundIndex === null) {
+        const chunkStart = run.totalSamples - samples.length;
+        for (let i = 0; i < samples.length; i++) {
+          if (samples[i] !== 0) {
+            run.firstSoundIndex = chunkStart + i;
+            run.startup.firstSoundMs = voiceStartupElapsed(run);
+            break;
+          }
+        }
+      }
+      if (run.firstSoundIndex !== null &&
+          run.totalSamples - run.firstSoundIndex >= VOICE_READY_SOUND_SAMPLES &&
+          voiceChunkEndsInSound(samples)) {
         run.signalReady = true;
-        run.startup.firstSoundMs = voiceStartupElapsed(run);
         run.startup.reached = 'ready';
         setVoiceButtonState(VOICE_BUTTON_STATE.RECORDING);
         showVoiceHint(run, voiceReadyHint(run));
-        break;
       }
     }
     if (wasReady) {

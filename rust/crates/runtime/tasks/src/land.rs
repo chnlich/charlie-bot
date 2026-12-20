@@ -16,8 +16,7 @@
 //! rules; a repository that never declared the scanner keeps the credential stage alone.
 //!
 //! Before the write, the base's declared pre-land check runs on the head (`pre_land`): a failing static check, format
-//! check or structure test refuses the landing and names the check. A queued write runs it on the rebased head while it
-//! holds the turn.
+//! check or structure test refuses the landing and names the check.
 //!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
 //! approved demo, a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens
@@ -41,7 +40,7 @@
 //! verdict of the first later main commit whose run of it was not replaced, once that run concludes. A head that passes
 //! a check that the newest concluded main commit fails goes to the front of the queue.
 //! The entry then takes the turn, rebases
-//! onto the base, pushes the task branch, and writes `<sha>:<base>` in one atomic push that also releases the turn and
+//! onto the base, and writes `<sha>:<base>` in one atomic push that also releases the turn and
 //! the entry. The rebase does not wait for the head's checks again. The command then writes the commit to main and
 //! records `landed`, or `landed-no-ci` when the gate does not hold it, at once: main's own CI is `scripts/release.sh`'s
 //! gate, not the landing's, so no check of the written commit is read here. A failure of a replaced check's verdict
@@ -142,7 +141,7 @@ use ci_gate::{ObservedRun, PagedRead, RunsRead};
 use failure_key::JobFailures;
 pub use head_gate::PrHeadGate;
 use main_verdict::Watch;
-use queue_round::{Lane, Round, keep_turn_alive, stopped_record};
+use queue_round::{Lane, Round, stopped_record};
 pub use record::{
   LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd, STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED,
   STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED, STATE_LANDED_NO_CI, STATE_LANDING_ERROR,
@@ -160,8 +159,8 @@ use shared::{
   resolve_pr_text,
 };
 pub(crate) use shared::{TaskLanding, fetch_base, head_sha};
+use task_branch::origin_tip;
 pub(crate) use task_branch::push_task_branch;
-use task_branch::{origin_tip, push_task_branch_in_turn};
 use write_credential::StatusRoute;
 
 /// Rebase rounds one landing call allows before it refuses to keep racing main.
@@ -1017,7 +1016,7 @@ pub async fn pr_head_gate(
 }
 
 /// The command `charliebot land queue run --sha` runs: enters the queue, takes the turn when it is the earliest entry,
-/// rebases, pushes the task branch, and writes `main` in one atomic push that also releases the turn and the entry.
+/// rebases, and writes `main` in one atomic push that also releases the turn and the entry.
 /// It then records the written commit as landed at once. The caller check runs first.
 pub async fn run_queued(
   registry: &RuntimeHooks,
@@ -1170,7 +1169,7 @@ async fn queued_landing_in<R: LandRemote>(
   hold_and_publish(&lane, remote, claim, &mut round, &mut held.sha).await
 }
 
-/// The rounds of a turn holder: rebase onto main, push the task branch, and write `main` in one push that also releases
+/// The rounds of a turn holder: rebase onto main and write `main` in one push that also releases
 /// the turn and the entry. A refused write that moved main starts another round.
 async fn hold_and_publish<R: LandRemote>(
   lane: &Lane<'_>,
@@ -1224,9 +1223,6 @@ async fn hold_and_publish<R: LandRemote>(
     squash::squash_queued(ctx, &tested_base, lane.prev.pr_url.as_deref(), remote).await?;
     let head = head_sha(&ctx.worktree).await?;
     if head != round.sha {
-      if let Some(end) = push_task_branch_in_turn(lane, claim, &head, &ctx.branch_name).await? {
-        return Ok(end);
-      }
       round.sha = head;
       round.head_pushed_at = Some(now_rfc3339());
       if let Renewal::Removed(err) = claim.renew_on(&round.sha).await? {
@@ -1244,65 +1240,19 @@ async fn hold_and_publish<R: LandRemote>(
     if let Some(end) = rebase_gate::stop_if_changed(lane, claim, round, &published).await? {
       return Ok(end);
     }
-    backend_literal_check(lane.registry, lane.home, &ctx.worktree, &tested_base).await?;
-    if let Some(end) = pre_land::check_holding_turn(&ctx.worktree, &tested_base, lane.cadence.beat, async || {
-      keep_turn_alive(lane, claim, &round.sha).await
-    })
-    .await?
-    {
-      return Ok(end);
-    }
-    outbound_checks(lane.home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &tested_base, None).await?;
-    let checked = github_retry::retry_in_turn(
-      "the pre-write check",
-      async || expectation::check_before_write(ctx, &round.sha, lane.gated).await,
-      async || keep_turn_alive(lane, claim, &round.sha).await,
-    )
-    .await;
-    match checked {
-      Ok(Ok(())) => {}
-      Ok(Err(end)) => return Ok(end),
-      Err(error) => {
-        claim.release().await?;
-        let record = record::errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
-        if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {
-          return Ok(QueueEnd::Superseded);
-        }
-        return Ok(QueueEnd::Record(Box::new(record)));
-      }
-    }
-    if let Some(end) = keep_turn_alive(lane, claim, &round.sha).await? {
-      return Ok(end);
-    }
-    review_gate::recheck_queued(
-      ctx,
-      lane.prev.screenshot_check.as_ref(),
-      &tested_base,
-      &round.sha,
-      lane.registry,
-      lane.home,
-    )
-    .await?;
-    match write_credential::status_route(
+    // The status route is read before the write, so a route that cannot be read refuses the landing while main still
+    // holds its base. Only the status write itself waits for the push (`post_written_status`).
+    let route = write_credential::status_route(
       ctx.origin_on_github,
       ctx.charliebot_repo.as_deref(),
       &ctx.repo,
       lane.registry,
       lane.home,
-    )? {
-      StatusRoute::Write(commands) => {
-        if let Some(end) = push_task_branch_in_turn(lane, claim, &round.sha, &ctx.branch_name).await? {
-          return Ok(end);
-        }
-        if let Some(end) = github_retry::commit_status(lane, claim, &commands, round).await? {
-          return Ok(end);
-        }
-      }
-      StatusRoute::Unset => eprintln!("{}", status_post::unset_line(&round.sha)),
-      StatusRoute::NoReader => eprintln!("{}", status_post::no_reader_line(&round.sha, &ctx.repo)),
-      StatusRoute::NoGithub => {}
-    }
-    if lane.gated {
+    )?;
+    // GitHub marks the task's PR merged only when the commit the write lands is the head its branch holds: the queued
+    // head, which the branch keeps while no round rewrote it. A rewritten head's PR keeps the queued sha, which main
+    // never holds, so the write leaves it for `close_task_prs` to close instead of marking it ready.
+    if lane.gated && round.sha == lane.queued {
       let pr_url = lane.prev.pr_url.as_deref().context("gated landing has no pull request")?;
       if let Some(end) = github_retry::ready_pr(lane, claim, remote, round, pr_url).await? {
         return Ok(end);
@@ -1315,7 +1265,7 @@ async fn hold_and_publish<R: LandRemote>(
     match pushed {
       Pushed::Done => {
         claim.landed();
-        return settle_written(lane, remote, round, &tested_base, record_sha).await;
+        return settle_written(lane, remote, round, &tested_base, record_sha, &route).await;
       }
       Pushed::Refused(err) => {
         if push_rejection_kind(&err) == PushRejection::RepositoryRules {
@@ -1354,6 +1304,7 @@ async fn settle_written<R: LandRemote>(
   round: &Round,
   tested_base: &str,
   record_sha: &mut String,
+  route: &StatusRoute,
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
@@ -1373,10 +1324,32 @@ async fn settle_written<R: LandRemote>(
     );
   }
   *record_sha = record.sha.clone();
+  post_written_status(lane, route, &record.sha).await;
   remote.close_task_prs(ctx, &published, &record.sha).await.map_err(|error| {
     anyhow::anyhow!("{published} holds {} and landing.json reads {}, but {error:#}", record.sha, record.state)
   })?;
   Ok(QueueEnd::Record(Box::new(record)))
+}
+
+/// Posts the `charliebot/screenshots` status of the commit that `main` now holds, on the route read before the write.
+/// The write already landed, so a status that fails only warns: the record still reads landed and the task's PRs still
+/// close.
+async fn post_written_status(lane: &Lane<'_>, route: &StatusRoute, sha: &str) {
+  let ctx = lane.ctx;
+  match route {
+    StatusRoute::Write(commands) => {
+      let posted = github_retry::retry_transient("the commit status", async || {
+        status_post::write_success(&ctx.status_api, commands, &ctx.repo, sha).await
+      })
+      .await;
+      if let Err(error) = posted {
+        tracing::warn!(target: "charliebot_tasks", error = %error, "land_status_post_failed");
+      }
+    }
+    StatusRoute::Unset => eprintln!("{}", status_post::unset_line(sha)),
+    StatusRoute::NoReader => eprintln!("{}", status_post::no_reader_line(sha, &ctx.repo)),
+    StatusRoute::NoGithub => {}
+  }
 }
 
 /// The PR body a landing is judged on: the explicit body, else the body of the branch's single commit. A branch of
@@ -1577,11 +1550,9 @@ struct OpenPr {
 
 /// Leave no open PR of the task branch once the base branch holds *sha*.
 ///
-/// GitHub marks a PR merged when its head sha reaches the base branch. The gated path pushes the
-/// task branch at *sha* before the base push, so its PR merges on GitHub's side, and the call waits
-/// `PR_MERGE_WAIT` for that mark. The ungated path never pushes the task branch, so a PR opened on
-/// it keeps an older head; after a rebase that head holds a patch-equivalent copy of the landed
-/// commits under another sha, and GitHub never marks the PR merged. Each PR still open is closed
+/// GitHub marks a PR merged when its head sha reaches the base branch. The task branch holds the queued sha, so its
+/// PR merges on GitHub's side only when the write needed no rebase; the call waits `PR_MERGE_WAIT` for that mark.
+/// Every PR still open — a rebased head's, whose sha the base never holds — is closed
 /// with a comment naming the landed sha. GitHub's own merge mark can overtake a close and refuse
 /// it, so the read-back after the closes is the verdict. A task branch absent from origin has no
 /// open PR, because GitHub closes a PR whose head branch is deleted, so that landing calls no `gh`.

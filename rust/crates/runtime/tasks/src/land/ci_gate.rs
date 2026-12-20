@@ -3,7 +3,7 @@
 //!
 //! A check run is one job of one workflow run. The check-runs list names each job and its check suite; the Actions
 //! runs list of the same commit names each workflow run's event (`push` or `pull_request`) and its check suite. The
-//! join is by check suite, so no URL is parsed. The head gate and the queued push judge a commit by these rows.
+//! join is by check suite, so no URL is parsed. The head gate and the queued landing judge a commit by these rows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;

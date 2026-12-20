@@ -1,6 +1,6 @@
-//! The `charliebot/screenshots` commit status that a landing writes on the head commit once its screenshot check passes.
-//! Only a landing on the CharlieBot repository writes it, the one repository whose status the gh gate reads
-//! (`write_credential::status_route`).
+//! The `charliebot/screenshots` commit status that a landing writes on the commit it wrote to main once its screenshot
+//! check passes. Only a landing on the CharlieBot repository writes it, the one repository whose status the gh gate
+//! reads (`write_credential::status_route`).
 //!
 //! The write is one REST call with the token that `write_credential::write_token` chooses for the repository: the App's
 //! where the App is installed, the host identity's where it is not. It does not run through `gh`: the agent's gh

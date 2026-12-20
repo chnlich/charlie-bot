@@ -6,9 +6,8 @@
 //! uncommitted changes to tracked files refuses: the script would test those changes instead. A failing script refuses
 //! the landing and quotes the last lines of its output, which name each failed test.
 //!
-//! `check` runs in the session's worktree at a `land` call, before any push. `check_holding_turn` runs it on the
-//! rebased head of a queued write while the command holds the landing turn. Its beats renew the turn for the length
-//! of the run, and a renewal that ends the turn ends the run with that end.
+//! `check` runs in the session's worktree at a `land` call, before any push. The queued write runs no check again: the
+//! patch it writes is the one the first call checked.
 
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -17,7 +16,6 @@ use std::time::Duration;
 use anyhow::Context as _;
 use tokio::process::{Child, Command};
 
-use super::record::QueueEnd;
 use super::shared::GIT_READ_TIMEOUT;
 use crate::git;
 
@@ -42,42 +40,6 @@ pub(crate) async fn check(worktree: &Path, base: &str) -> anyhow::Result<()> {
     .map_err(|_| timed_out())?
     .with_context(|| format!("waiting for {PRE_LAND_CHECK} in {}", worktree.display()))?;
   judge(output)
-}
-
-/// Runs the check of `base` on the head of `worktree` while the landing holds its turn. `renew` runs at each `beat`,
-/// the turn's renewal interval, until the check ends. An end that `renew` returns stops the check and is the landing's
-/// end. Returns `None` when the check passed or does not apply.
-pub(crate) async fn check_holding_turn<F>(
-  worktree: &Path,
-  base: &str,
-  beat: Duration,
-  mut renew: F,
-) -> anyhow::Result<Option<QueueEnd>>
-where
-  F: AsyncFnMut() -> anyhow::Result<Option<QueueEnd>>,
-{
-  let Some(script) = declared_check(worktree, base).await? else {
-    return Ok(None);
-  };
-  let run = start(worktree, &script)?.wait_with_output();
-  tokio::pin!(run);
-  let mut beats = tokio::time::interval(beat);
-  let deadline = tokio::time::sleep(PRE_LAND_TIMEOUT);
-  tokio::pin!(deadline);
-  loop {
-    tokio::select! {
-      output = &mut run => {
-        let output = output.with_context(|| format!("waiting for {PRE_LAND_CHECK} in {}", worktree.display()))?;
-        return judge(output).map(|()| None);
-      }
-      _ = beats.tick() => {
-        if let Some(end) = renew().await? {
-          return Ok(Some(end));
-        }
-      }
-      _ = &mut deadline => return Err(timed_out()),
-    }
-  }
 }
 
 /// The script that `base` declares for the check, or None when the base declares none. The worktree must show no change
@@ -147,7 +109,6 @@ mod tests {
   use std::fs;
   use std::path::PathBuf;
   use std::process::Command as StdCommand;
-  use std::time::Instant;
 
   use charliebot_shell_harness::write_executable;
 
@@ -234,17 +195,5 @@ mod tests {
     let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
     fs::write(repo.join("notes.txt"), "scratch\n").expect("the untracked file is written");
     check(&repo, "HEAD~1").await.expect("the committed head is what the check tests");
-  }
-
-  #[tokio::test]
-  async fn a_renewal_that_ends_the_turn_stops_a_check_that_has_not_ended() {
-    let root = tempfile::tempdir().expect("temporary directory is available");
-    let repo = repo_with_checks(root.path(), &[Some("exec sleep 120"), Some("exit 0")]);
-    let started = Instant::now();
-    let ended = check_holding_turn(&repo, "HEAD~1", Duration::from_millis(10), async || Ok(Some(QueueEnd::Superseded)))
-      .await
-      .expect("the renewal ends the wait");
-    assert!(matches!(ended, Some(QueueEnd::Superseded)), "the renewal's end is the landing's end");
-    assert!(started.elapsed() < Duration::from_secs(60), "the check was not waited for: {:?}", started.elapsed());
   }
 }

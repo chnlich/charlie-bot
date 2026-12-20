@@ -10,10 +10,7 @@ use std::future::Future;
 use charliebot_core::git::{REMOTE_NAME, heads_ref};
 
 use super::github_retry;
-use super::queue_round::{Lane, keep_turn_alive};
-use super::record::QueueEnd;
 use super::shared::{GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, TaskLanding, head_sha};
-use crate::land_queue::Claim;
 use crate::{git, land_push};
 
 /// The work a try repeats, as the retry names it in its messages.
@@ -22,25 +19,6 @@ const WHAT: &str = "the task branch push";
 /// Pushes the head to `branch` on origin, tried again through a timeout or a dropped connection.
 pub(crate) async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()> {
   retry_attempts(|retried| push_once(ctx, branch, retried)).await
-}
-
-/// `push_task_branch` made while the landing holds the turn. The turn is kept alive during each pause. A turn that is
-/// lost ends the landing with its end, which the caller returns.
-pub(super) async fn push_task_branch_in_turn(
-  lane: &Lane<'_>,
-  claim: &mut Claim,
-  sha: &str,
-  branch: &str,
-) -> anyhow::Result<Option<QueueEnd>> {
-  let ctx = lane.ctx;
-  let tries = Cell::new(0);
-  let outcome = github_retry::retry_in_turn(
-    WHAT,
-    || push_once(ctx, branch, next_try(&tries)),
-    async || keep_turn_alive(lane, claim, sha).await,
-  )
-  .await;
-  Ok(named_tries(outcome, tries.get())?.err())
 }
 
 /// The sha origin's `branch` holds, or None when origin has no such branch.

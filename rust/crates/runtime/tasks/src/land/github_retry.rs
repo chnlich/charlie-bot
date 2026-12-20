@@ -2,7 +2,7 @@
 //! executing your query", a dropped connection, or a timeout. A refusal (401, 404, 422, a merge conflict, every
 //! `http 403`, every rate-limit answer) ends the call at once. A write is tried again only after its
 //! attempt reads whether the failed try took effect: the attempt is written so that it reads first and writes only what
-//! is still missing. The commit status is the one write without a read-back (see `commit_status`).
+//! is still missing.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -19,8 +19,6 @@ use super::queue_round::{Lane, Round, keep_turn_alive};
 use super::record::{LANDING_FILE_NAME, QueueEnd};
 use super::review_gate;
 use super::shared::{LandRemote, remote_main_tip};
-use super::status_post;
-use super::write_credential::TokenCommands;
 use crate::github_api::EtagCache;
 use crate::land_push::{PushRejection, push_rejection_kind};
 use crate::land_queue::{Claim, Pushed};
@@ -193,21 +191,6 @@ pub(super) async fn failing_tests(
 /// `junit::github_failed_steps`, tried again through a server error.
 pub(super) async fn failed_steps(workdir: &Path, repo: &str, run: &ObservedRun) -> anyhow::Result<Vec<String>> {
   retry_transient("the failed steps", async || junit::github_failed_steps(workdir, repo, run).await).await
-}
-
-/// The commit status of the landing's head, tried again through a server error while the turn is held. The write has no
-/// read-back: each try posts the same success status for the same context, and a repeat of a status with the same state
-/// changes nothing, since GitHub reports the newest status per context and that stays `success`.
-pub(super) async fn commit_status(
-  lane: &Lane<'_>,
-  claim: &mut Claim,
-  commands: &TokenCommands,
-  round: &Round,
-) -> anyhow::Result<Option<QueueEnd>> {
-  write_in_turn("the commit status", lane, claim, &round.sha, async || {
-    status_post::write_success(&lane.ctx.status_api, commands, &lane.ctx.repo, &round.sha).await
-  })
-  .await
 }
 
 /// Marks the gated pull request ready, tried again through a server error while the turn is held. The write reads the

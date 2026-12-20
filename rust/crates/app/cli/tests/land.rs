@@ -417,8 +417,8 @@ impl Venue {
   }
 
   /// Starts a stand-in live server that knows `sessions`, and points the home's config and credential at it, so the
-  /// landing's session check reads that server. A landing makes one session check per `/?session=` View line at its first
-  /// call and one more at the queued push, which judges the landing again.
+  /// landing's session check reads that server. A landing makes one session check per `/?session=` View line at its
+  /// first call.
   fn live_server_knows(&self, sessions: &[&str]) {
     let routes: Vec<String> = sessions.iter().map(|session| format!("/api/sessions/{session}")).collect();
     let (port, _server) =
@@ -1469,13 +1469,13 @@ fn a_landing_on_a_non_github_origin_lands_and_calls_no_gh() {
   assert_eq!(venue.gh_calls(), "", "a non-GitHub origin has no PR cleanup, so no gh runs");
 }
 
-/// Under the gate, main moves between the task-branch push and the base push. The landing rebases, pushes the task
-/// branch again, and lands that head, so GitHub marks the PR merged and the landing closes nothing.
+/// Under the gate, main moves between the task-branch push and the base push. The landing rebases onto the moved
+/// main and never pushes the task branch again, so GitHub cannot mark the PR merged: the landing closes it.
 #[test]
 #[ignore = "integration"]
-fn a_gated_landing_that_main_overtakes_ends_with_its_pr_merged() {
+fn a_gated_landing_that_main_overtakes_ends_with_its_pr_closed() {
   let venue = Venue::new(true);
-  venue.open_worker_pr();
+  let pr_head = venue.open_worker_pr();
   let moved_main = commit(&venue.repo, "moved-main.txt");
   git(&venue.repo, &["push", "-q", "origin", "main:refs/heads/moved-main"]);
   fs::write(venue.gh_state.join("advance-main"), &moved_main).expect("the main move is staged");
@@ -1487,9 +1487,14 @@ fn a_gated_landing_that_main_overtakes_ends_with_its_pr_merged() {
   assert_eq!(record["rebase_retries"], 1, "main moved once between the branch push and the base push");
   let landed = record["sha"].as_str().expect("the record names the landed sha").to_string();
   assert_eq!(venue.origin_tip("main"), landed);
-  assert_eq!(venue.origin_tip(TASK_BRANCH), landed);
-  assert_eq!(venue.pr_state(), "MERGED");
-  assert!(!venue.gh_calls().contains("pr close"), "a PR GitHub merges is not closed:\n{}", venue.gh_calls());
+  assert_eq!(
+    venue.origin_tip(TASK_BRANCH),
+    pr_head,
+    "the rebased write leaves the task branch where the first push left it"
+  );
+  assert_eq!(venue.pr_state(), "CLOSED");
+  let comment = fs::read_to_string(venue.gh_state.join("prs/1/comment")).expect("the close leaves a comment");
+  assert!(comment.contains(&landed), "the closing comment names the landed sha: {comment}");
 }
 
 /// A local pre-push hook that refuses pushes to the base branch — the worktree shares the main

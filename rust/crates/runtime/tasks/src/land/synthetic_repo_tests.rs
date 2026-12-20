@@ -13,6 +13,7 @@ use crate::land_queue::wake_cgroup::test_config;
 
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
 use super::failure_key::{JobFailures, TestId};
+use super::queue_round::keep_turn_alive;
 use super::record::{MAX_FIX_ROUNDS, STATE_LANDING_ERROR, read_landing_record};
 use super::*;
 
@@ -1359,6 +1360,10 @@ struct QueueRemote {
   /// Each `close_task_prs` call as `(sha, reads of sha)`: the close follows the write to main with no check read
   /// between them, so the reads count is the reads the landing made before the write.
   closed_prs: Mutex<Vec<(String, usize)>>,
+  /// Each `ready_pr` call's PR url: the write marks the PR ready only while the head it writes is the queued one.
+  ready_prs: Mutex<Vec<String>>,
+  /// The refusal each `ready_pr` call fails with once set: a non-transient error ends the write before main moves.
+  ready_error: Mutex<Option<String>>,
 }
 
 /// The runs of a commit whose checks are all still running: every synthetic run with no conclusion.
@@ -1385,6 +1390,8 @@ impl QueueRemote {
       ci_pending: false,
       reruns: Mutex::new(Vec::new()),
       closed_prs: Mutex::new(Vec::new()),
+      ready_prs: Mutex::new(Vec::new()),
+      ready_error: Mutex::new(None),
     }
   }
 
@@ -1419,6 +1426,16 @@ impl QueueRemote {
   /// Each `close_task_prs` call as `(sha, reads of sha)`, in order.
   fn closed_prs(&self) -> Vec<(String, usize)> {
     self.closed_prs.lock().expect("the closed lock").clone()
+  }
+
+  /// Each `ready_pr` call's PR url, in order.
+  fn ready_prs(&self) -> Vec<String> {
+    self.ready_prs.lock().expect("the ready lock").clone()
+  }
+
+  /// Makes each `ready_pr` call fail with `error`, a refusal the retry does not try again.
+  fn fail_ready_pr(&self, error: &str) {
+    *self.ready_error.lock().expect("the ready error lock") = Some(error.to_string());
   }
 }
 
@@ -1468,7 +1485,11 @@ impl LandRemote for QueueRemote {
     Ok(())
   }
 
-  async fn ready_pr(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<()> {
+  async fn ready_pr(&self, _ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<()> {
+    self.ready_prs.lock().expect("the ready lock").push(pr_url.to_string());
+    if let Some(error) = self.ready_error.lock().expect("the ready error lock").clone() {
+      anyhow::bail!("{error}");
+    }
     Ok(())
   }
 
@@ -2177,10 +2198,15 @@ async fn queued_task_in(
 
 /// A queued landing takes its turn and publishes its commit rebased onto the main that moved while it waited,
 /// although `change` alters the session's worktree first. The holder keeps the turn until the change and the move
-/// are made.
+/// are made. The rebased write pushes no task branch and runs no pre-land check again: the first call ran that
+/// check on the same patch, and a rewritten head's PR is left for `close_task_prs`, never marked ready.
 async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &str, change: impl FnOnce(&Path)) {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, work, sha) = queued_task(root.path(), session_id).await;
+  let repo = gated_repo(root.path(), "main");
+  let pre_land_runs = root.path().join("pre-land-runs");
+  pre_land_script(&repo, &format!("echo run >> {}\nexit 0", pre_land_runs.display()));
+  git_ok(&repo, &["push", "-q", "origin", "main"]);
+  let (home, work, sha) = queued_task_in(repo, root.path(), session_id, |_| {}).await;
   let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
   let holder_work = task_clone(root.path(), "holder");
   let outside = task_clone(root.path(), "outside");
@@ -2220,9 +2246,19 @@ async fn queued_landing_publishes_past_a_session_worktree_change(session_id: &st
   let branch = git_async(&work, &["ls-remote", "origin", "refs/heads/task"]).await.expect("the branch reads");
   assert_eq!(
     branch.split_whitespace().next(),
-    Some(record.sha.as_str()),
-    "origin's task branch holds the landed commit"
+    Some(sha.as_str()),
+    "origin's task branch keeps the queued head; the write never pushes the rebased one"
   );
+  assert!(remote.ready_prs().is_empty(), "a rewritten head's PR is never marked ready: {:?}", remote.ready_prs());
+  let check_runs = fs::read_to_string(&pre_land_runs).unwrap_or_default();
+  assert!(check_runs.is_empty(), "the queued write ran the pre-land check again: {check_runs:?}");
+  let reads_at_write = remote
+    .closed_prs()
+    .into_iter()
+    .find(|(closed, _)| closed == &record.sha)
+    .map(|(_, reads)| reads)
+    .expect("the write closes the task's PRs for the written commit");
+  assert_eq!(remote.reads_of(&record.sha), reads_at_write, "the write reads no check of the written commit");
   let view = site.read().await.expect("the queue reads");
   assert!(view.turn.is_none() && view.entries.is_empty(), "the publish removed the turn and the entry");
   assert_eq!(head(&work), session_head, "the session's worktree keeps its head");
@@ -2708,59 +2744,19 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
   assert!(scratch_worktrees(&home2).is_empty(), "no scratch worktree is made");
 }
 
-const SESSION_PRE_LAND_CHECK: &str = "00000000-0000-4000-8000-000000000029";
 const SESSION_PRE_LAND_PASS: &str = "00000000-0000-4000-8000-000000000030";
 
-/// The queued write of a head whose pre-land check fails is refused on the rebased head before the write: nothing
-/// reaches main, and the record is `landing-error` naming the failed test.
+/// The queued write runs no pre-land check: the first call ran it on the same patch, so a check that records each
+/// run stays silent while the head lands. The written head keeps its queued sha, so its PR is marked ready.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_write_refuses_a_head_whose_pre_land_check_fails_before_it_reaches_main() {
+async fn a_queued_write_runs_no_pre_land_check() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = gated_repo(root.path(), "main");
   let origin_url = format!("file://{}", root.path().join("origin.git").display());
   git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
-  pre_land_script(&repo, PRE_LAND_MARKER);
-  git_ok(&repo, &["push", "-q", "origin", "main"]);
-  let work = task_clone(root.path(), "task");
-  commit(&work, "probe.txt", "a module cycle\n");
-  git_ok(&work, &["push", "-q", "--force", "origin", "task"]);
-  git_ok(&repo, &["fetch", "-q", "origin", "task"]);
-  let home = root.path().join("home");
-  fs::create_dir_all(&home).expect("the home is created");
-  write_task_session(&home, SESSION_PRE_LAND_CHECK, &repo, &work, "task");
-  let ctx =
-    TaskLanding::load(&home, SESSION_PRE_LAND_CHECK, &test_config(&home)).await.expect("the task session loads");
-  let sha = head(&work);
-  write_landing_record(&ctx.session_dir, &queue_record(702, &sha)).expect("the landing record is written");
-  let outside = task_clone(root.path(), "outside");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  let mut remote = QueueRemote::new(&outside);
-  remote.pr_text = Some(("Pre-land check".to_string(), "Evidence.".to_string()));
-  let error = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE)
-    .await
-    .err()
-    .expect("the failing check refuses the queued write");
-  let text = format!("{error:#}");
-  assert!(text.contains("no_crate_has_a_module_cycle"), "{text}");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main_after, main_before, "main is untouched");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored.state, STATE_LANDING_ERROR, "the record names the refusal");
-  assert!(stored.error.as_deref().unwrap_or_default().contains("no_crate_has_a_module_cycle"), "{:?}", stored.error);
-  assert_eq!(stored.pushed_at, None, "nothing reached main");
-}
-
-/// The queued write of a head whose pre-land check passes is not refused: the check runs under the turn, and the write
-/// goes on to land the head on main.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_queued_write_of_a_head_whose_pre_land_check_passes_lands_it() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let repo = gated_repo(root.path(), "main");
-  let origin_url = format!("file://{}", root.path().join("origin.git").display());
-  git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
-  pre_land_script(&repo, "exit 0");
+  let check_runs = root.path().join("pre-land-runs");
+  pre_land_script(&repo, &format!("echo run >> {}\nexit 0", check_runs.display()));
   git_ok(&repo, &["push", "-q", "origin", "main"]);
   let work = task_clone(root.path(), "task");
   git_ok(&repo, &["fetch", "-q", "origin", "task"]);
@@ -2775,8 +2771,13 @@ async fn a_queued_write_of_a_head_whose_pre_land_check_passes_lands_it() {
   remote.pr_text = Some(("Pre-land check".to_string(), "Evidence.".to_string()));
   remote.script(&sha, vec![synthetic_runs(&[])]);
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
-  assert_eq!(record.state, STATE_LANDED, "the passing check lets the head land: {record:?}");
+  assert_eq!(record.state, STATE_LANDED, "the head lands: {record:?}");
   assert_eq!(main_tip(&work).await, sha, "the head is main's tip");
+  assert!(
+    fs::read_to_string(&check_runs).unwrap_or_default().is_empty(),
+    "the queued write ran the pre-land check again"
+  );
+  assert_eq!(remote.ready_prs().len(), 1, "the unchanged head's PR is marked ready: {:?}", remote.ready_prs());
   let reads_at_write = remote
     .closed_prs()
     .into_iter()
@@ -2990,32 +2991,13 @@ async fn an_inherited_web_commit_triggers_the_screenshot_gate() {
   assert!(format!("{error:#}").contains("carries no token"), "{error:#}");
 }
 
-/// The queued landing of a head that `change` makes unreadable for the required checks: nothing reaches main, the
-/// record is `landing-error` with its cause, and no check run is read. Returns that record.
-async fn refused_before_its_write(root: &Path, session_id: &str, change: impl FnOnce(&Path)) -> LandingRecord {
-  let (home, _work, sha) = queued_task_changed(root, session_id, change).await;
-  let ctx = TaskLanding::load(&home, session_id, &test_config(&home)).await.expect("the task session loads");
-  let outside = task_clone(root, "outside");
-  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  let remote = QueueRemote::new(&outside);
-  let end = queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await;
-  let record = landed_record(end, "the queued landing");
-  assert_eq!(record.state, STATE_LANDING_ERROR, "the refusal is a landing error");
-  assert_eq!(record.pushed_at, None, "nothing reached main");
-  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
-  assert_eq!(main_after, main_before, "main is untouched");
-  assert_eq!(remote.reads_of(&sha), 0, "no check run is read");
-  let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(stored.state, STATE_LANDING_ERROR, "the stored record is not waiting");
-  assert!(scratch_worktrees(&home).is_empty(), "the scratch worktree is removed: {:?}", scratch_worktrees(&home));
-  record
-}
-
+/// A head whose workflow does not parse is refused by the first call before any push: the queued write trusts the
+/// record the first call wrote, so the parse check lives there.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_head_whose_workflow_does_not_parse_is_refused_before_its_write_to_main() {
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let record = refused_before_its_write(root.path(), SESSION_BAD_WORKFLOW, |work| {
+  let (home, _work, _sha) = queued_task_changed(root.path(), SESSION_BAD_WORKFLOW, |work| {
     fs::write(work.join(".github/workflows/ci.yml"), "jobs: [\n").expect("the workflow is written");
     git_ok(work, &["add", "."]);
     git_ok(
@@ -3024,8 +3006,17 @@ async fn a_head_whose_workflow_does_not_parse_is_refused_before_its_write_to_mai
     );
   })
   .await;
-  let cause = record.error.unwrap_or_default();
-  assert!(cause.contains("is not valid YAML"), "the record names the unparseable workflow: {cause}");
+  let ctx = TaskLanding::load(&home, SESSION_BAD_WORKFLOW, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+
+  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+    .await
+    .expect_err("the unparseable workflow refuses the first call");
+  let text = format!("{error:#}");
+  assert!(text.contains("is not valid YAML"), "the refusal names the unparseable workflow: {text}");
+  let main_after = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main_after, main_before, "main is untouched");
 }
 
 /// Amends a task's one commit with the workflow `file` and the required list `required`.
@@ -3331,40 +3322,36 @@ async fn a_queued_command_ended_by_an_error_before_its_write_records_the_cause()
 }
 
 /// A queued command that fails after it takes its turn releases its own queue entry and its turn, and its record
-/// ends in `landing-error` with the cause. The head carries a credential value that the outbound check refuses, so
-/// the failure comes after the turn is taken and before anything reaches main.
+/// ends in `landing-error` with the cause. The ready call is refused, so the failure comes after the turn is taken
+/// and before anything reaches main.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_queued_command_that_fails_after_its_turn_removes_its_entry_and_names_the_cause() {
-  const SECRET: &str = "fake-queued-error-value-0001";
   let root = tempfile::tempdir().expect("temporary directory is available");
-  let (home, _work, sha) = queued_task_changed(root.path(), SESSION_ERROR_EXIT, |work| {
-    commit(work, "leak.txt", &format!("the key is {SECRET}\n"));
-  })
-  .await;
-  fs::write(home.join("credentials.yaml"), format!("planted:\n  api_key: {SECRET}\n"))
-    .expect("the credentials file is written");
+  let (home, _work, sha) = queued_task(root.path(), SESSION_ERROR_EXIT).await;
   let ctx = TaskLanding::load(&home, SESSION_ERROR_EXIT, &test_config(&home)).await.expect("the task session loads");
+  let failure = "the pull request is gone";
   let outside = task_clone(root.path(), "outside");
   let site = land_queue::Site::new(outside.clone());
   let owner_key = land_queue::owner_token(SESSION_ERROR_EXIT).expect("the session id names a token");
   let main_before = git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
   let mut remote = QueueRemote::new(&outside);
-  remote.pr_text = Some(("Credential check".to_string(), "The head carries a planted value.".to_string()));
+  remote.pr_text = Some(("Ready check".to_string(), "The PR is marked ready.".to_string()));
+  remote.fail_ready_pr(failure);
 
   let error = match queued_landing(&ctx, &RuntimeHooks::new(), &home, &sha, &remote, CADENCE).await {
     Err(error) => error,
-    Ok(_) => panic!("the head's credential value is refused"),
+    Ok(_) => panic!("the refused ready call fails the queued write"),
   };
   let text = format!("{error:#}");
-  assert!(text.contains("credentials.yaml leaf planted.api_key"), "the cause is kept: {text}");
-  assert!(!text.contains(SECRET), "the value never appears: {text}");
+  assert!(text.contains(failure), "the cause is kept: {text}");
+  assert_eq!(remote.ready_prs().len(), 1, "the write tried the ready call once: {:?}", remote.ready_prs());
 
   let stored = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
   assert_eq!(stored.state, STATE_LANDING_ERROR, "the record ends in a landing error");
   assert_eq!(stored.queue_ref, None, "the record names no queue entry");
   let recorded = stored.error.unwrap_or_default();
-  assert!(recorded.contains("credentials.yaml leaf planted.api_key"), "the record names the cause: {recorded}");
+  assert!(recorded.contains(failure), "the record names the cause: {recorded}");
   assert_eq!(stored.pushed_at, None, "nothing reached main");
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(701, &owner_key).is_none(), "the failed command removed its queue entry");
@@ -3453,27 +3440,31 @@ async fn queued_landing_child() {
 }
 
 /// Runs the queued landing of `sha` in a child process whose origin is GitHub, under `home`. `checkout` is the CharlieBot
-/// checkout that the child's status route names through `CHARLIEBOT_REPO_ROOT`, and `status_api` is the GitHub API base
-/// that its status write posts to. Returns how the landing ended and what the child printed on stderr.
+/// checkout that the child's status route names through `CHARLIEBOT_REPO_ROOT`, or None for a host that names none, and
+/// `status_api` is the GitHub API base that its status write posts to. Returns how the landing ended and what the child
+/// printed on stderr.
 fn github_landing_child(
   home: &Path,
   sha: &str,
   remote: &Path,
   result: &Path,
-  checkout: &Path,
+  checkout: Option<&Path>,
   status_api: &str,
 ) -> (String, String) {
-  let output = Command::new(std::env::current_exe().expect("the test binary path reads"))
+  let mut command = Command::new(std::env::current_exe().expect("the test binary path reads"));
+  command
     .args(["land::synthetic_repo_tests::queued_landing_child", "--exact", "--ignored", "--nocapture"])
     .env(CHILD_HOME_ENV, home)
     .env(CHILD_SHA_ENV, sha)
     .env(CHILD_REMOTE_ENV, remote)
     .env(CHILD_RESULT_ENV, result)
     .env(CHILD_ORIGIN_GITHUB_ENV, "1")
-    .env(CHILD_STATUS_API_ENV, status_api)
-    .env(REPO_ROOT_ENV, checkout)
-    .output()
-    .expect("the child starts");
+    .env(CHILD_STATUS_API_ENV, status_api);
+  match checkout {
+    Some(checkout) => command.env(REPO_ROOT_ENV, checkout),
+    None => command.env_remove(REPO_ROOT_ENV),
+  };
+  let output = command.output().expect("the child starts");
   assert!(output.status.success(), "the child exits: {}", String::from_utf8_lossy(&output.stderr));
   let outcome = fs::read_to_string(result).expect("the child wrote its outcome");
   (outcome, String::from_utf8_lossy(&output.stderr).into_owned())
@@ -3503,8 +3494,10 @@ fn write_app_token_config(home: &Path, root: &Path) {
 }
 
 /// A stand-in GitHub API that answers every request with 403 and counts the requests it reads, the way GitHub refuses a
-/// commit status that the App may not write. The listener thread serves for the rest of the test process.
-fn refusing_status_endpoint() -> (String, Arc<AtomicUsize>) {
+/// commit status that the App may not write. Each request also records whether origin's main already held the sha it
+/// named, which shows the status write follows the write to main. The listener thread serves for the rest of the test
+/// process.
+fn refusing_status_endpoint(remote: &Path) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<bool>>>) {
   use std::io::Write;
   let body = r#"{"message":"Resource not accessible by integration"}"#;
   let answer = format!(
@@ -3514,21 +3507,40 @@ fn refusing_status_endpoint() -> (String, Arc<AtomicUsize>) {
   let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port is free");
   let base = format!("http://{}/", listener.local_addr().expect("the listener has an address"));
   let requests = Arc::new(AtomicUsize::new(0));
+  let held = Arc::new(Mutex::new(Vec::new()));
   let counted = requests.clone();
+  let held_reads = held.clone();
+  let remote = remote.to_path_buf();
   std::thread::spawn(move || {
     for stream in listener.incoming() {
       let mut stream = stream.expect("the connection arrives");
-      read_request(&mut stream);
+      let head = read_request(&mut stream);
       counted.fetch_add(1, Ordering::SeqCst);
+      let sha = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|target| target.rsplit('/').next())
+        .unwrap_or_default()
+        .to_string();
+      let tip = Command::new("git")
+        .arg("-C")
+        .arg(&remote)
+        .args(["ls-remote", "origin", "refs/heads/main"])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|out| out.split_whitespace().next().map(str::to_string));
+      held_reads.lock().expect("the held lock").push(tip.as_deref() == Some(sha.as_str()));
       stream.write_all(answer.as_bytes()).expect("the answer writes");
     }
   });
-  (base, requests)
+  (base, requests, held)
 }
 
 /// Reads one request's head and the body that its `Content-Length` declares, so the connection closes with nothing
-/// unread. A request that declares no length has no body.
-fn read_request(stream: &mut std::net::TcpStream) {
+/// unread, and returns the head. A request that declares no length has no body.
+fn read_request(stream: &mut std::net::TcpStream) -> String {
   use std::io::Read;
   let mut buf = Vec::new();
   let head_end = loop {
@@ -3540,7 +3552,8 @@ fn read_request(stream: &mut std::net::TcpStream) {
     assert!(read > 0, "the request ends inside its head");
     buf.extend_from_slice(&chunk[..read]);
   };
-  let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+  let raw = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+  let head = raw.to_ascii_lowercase();
   let length = head
     .lines()
     .find_map(|line| line.strip_prefix("content-length:"))
@@ -3551,6 +3564,7 @@ fn read_request(stream: &mut std::net::TcpStream) {
     assert!(read > 0, "the request ends inside its body");
     buf.extend_from_slice(&chunk[..read]);
   }
+  raw
 }
 
 /// A landing on a repository that the gh gate does not read writes no status, even though the host sets the App token
@@ -3563,11 +3577,11 @@ async fn a_landing_on_a_repository_no_gate_reads_writes_no_status() {
   write_app_token_config(&home, root.path());
   let remote = task_clone(root.path(), "outside");
   let checkout = checkout_with_origin(root.path(), "https://github.com/synthetic-owner/charlie-bot.git");
-  let (status_api, status_requests) = refusing_status_endpoint();
+  let (status_api, status_requests, _) = refusing_status_endpoint(&remote);
   let main_before = origin_main(&remote);
 
   let (outcome, stderr) =
-    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), &checkout, &status_api);
+    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), Some(&checkout), &status_api);
 
   assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
   assert_eq!(status_requests.load(Ordering::SeqCst), 0, "the landing wrote a status to a repository no gate reads");
@@ -3575,31 +3589,40 @@ async fn a_landing_on_a_repository_no_gate_reads_writes_no_status() {
   assert!(stderr.lines().any(|line| line.contains(&sha)), "the landing prints the one line that says so: {stderr}");
 }
 
-/// A landing on the repository that the gh gate reads writes the status with the App token command, and a refusal
-/// there still stops the landing: it records landing-error and leaves main where it was.
+/// A landing on the repository that the gh gate reads writes the status after the write to main, with the App token
+/// command, so the status names a commit main already holds. A refusal there only warns: the landing still records
+/// `landed` and main keeps the commit.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_landing_on_the_status_reader_stops_when_the_status_is_refused() {
+async fn a_landing_on_the_status_reader_lands_when_the_status_is_refused() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
   write_app_token_config(&home, root.path());
   let remote = task_clone(root.path(), "outside");
+  // Main moves before the queued write, so the write lands a rebased sha that only the write puts on origin.
+  push_main_commit(&remote).await.expect("main moves before the landing");
   let checkout = checkout_with_origin(root.path(), &synthetic_origin_url(root.path()));
-  let (status_api, status_requests) = refusing_status_endpoint();
+  let (status_api, status_requests, main_held) = refusing_status_endpoint(&remote);
   let main_before = origin_main(&remote);
 
-  let (_, stderr) = github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), &checkout, &status_api);
+  let (outcome, stderr) =
+    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), Some(&checkout), &status_api);
 
+  assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
   assert_eq!(status_requests.load(Ordering::SeqCst), 1, "the landing posts its status once: {stderr}");
+  assert_eq!(*main_held.lock().expect("the held lock"), vec![true], "the status named the commit main already held");
   let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
   let record = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
-  assert_eq!(record.state, STATE_LANDING_ERROR);
-  assert_eq!(origin_main(&remote), main_before, "a refused status leaves main where it was");
+  assert_eq!(record.state, STATE_LANDED);
+  assert_ne!(record.sha, sha, "main moved, so the write landed a rebased head");
+  let tip = origin_main(&remote);
+  assert_eq!(tip, record.sha, "the refused status does not strand the written commit");
+  assert_ne!(tip, main_before, "main holds the rebased commit");
 }
 
 /// The landing on the status reader's repository prints the status line when the host sets no App token command. When
-/// the host sets one, the route takes the write instead: a command that does not exist fails that write here, and the
-/// line is absent.
+/// the host sets one, the route takes the write instead: a command that does not exist fails that write here, which
+/// only warns since main already holds the commit, and the line is absent.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_github_landing_prints_the_status_line_only_without_the_app_token_command() {
@@ -3614,7 +3637,7 @@ async fn a_github_landing_prints_the_status_line_only_without_the_app_token_comm
     &unset_sha,
     &unset_remote,
     &unset_root.path().join("result.txt"),
-    &unset_checkout,
+    Some(&unset_checkout),
     unreached_api,
   );
   assert!(unset_outcome.starts_with("record "), "the unset landing ends with a record: {unset_outcome}");
@@ -3627,20 +3650,48 @@ async fn a_github_landing_prints_the_status_line_only_without_the_app_token_comm
   fs::write(set_home.join("config.yaml"), format!("github:\n  app_token_command: {}\n", missing_command.display()))
     .expect("the config is written");
   let set_remote = task_clone(set_root.path(), "outside");
+  let set_main_before = origin_main(&set_remote);
   let set_checkout = checkout_with_origin(set_root.path(), &synthetic_origin_url(set_root.path()));
   let (set_outcome, set_stderr) = github_landing_child(
     &set_home,
     &set_sha,
     &set_remote,
     &set_root.path().join("result.txt"),
-    &set_checkout,
+    Some(&set_checkout),
     unreached_api,
   );
-  assert!(
-    set_outcome.starts_with("error:") && set_outcome.contains(&missing_command.display().to_string()),
-    "the set landing takes the write, which the missing command fails: {set_outcome}"
+  assert_eq!(
+    set_outcome,
+    format!("record {STATE_LANDED}"),
+    "the set landing takes the write, whose failure only warns after main holds the commit: {set_outcome}"
   );
+  assert_ne!(origin_main(&set_remote), set_main_before, "the written commit stays on main");
   assert!(!set_stderr.contains("was not written"), "the set landing prints no status line: {set_stderr}");
+}
+
+/// A GitHub landing on a host that names no CharlieBot checkout cannot read its status route, so it is refused before
+/// its write: main keeps its commit, and the record ends in a landing error that names the variable.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_whose_status_route_cannot_be_read_is_refused_before_its_write() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  let remote = task_clone(root.path(), "outside");
+  let main_before = origin_main(&remote);
+
+  // No write reaches this endpoint: the route fails before the write, so no status is posted.
+  let (outcome, stderr) =
+    github_landing_child(&home, &sha, &remote, &root.path().join("result.txt"), None, "http://127.0.0.1:1/");
+
+  assert!(
+    outcome.starts_with("error:") && outcome.contains(REPO_ROOT_ENV),
+    "the refusal names the variable: {outcome}; stderr: {stderr}"
+  );
+  assert_eq!(origin_main(&remote), main_before, "main keeps its commit when the route cannot be read");
+  let ctx = TaskLanding::load(&home, SESSION_SIGNAL, &test_config(&home)).await.expect("the task session loads");
+  let record = read_landing_record(&ctx.session_dir).expect("the record reads").expect("the record is written");
+  assert_eq!(record.state, STATE_LANDING_ERROR, "the record ends in a landing error");
+  assert_eq!(record.pushed_at, None, "nothing reached main");
 }
 
 #[tokio::test]

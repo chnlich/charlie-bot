@@ -13,7 +13,10 @@ use futures_util::future::BoxFuture;
 /// Every DM the synthetic owner sender carries, in order.
 static DMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn record_owner_dm<'a>(_features: &'a FeatureContext, text: &'a str) -> BoxFuture<'a, anyhow::Result<String>> {
+fn record_owner_dm<'a>(
+  _features: &'a FeatureContext,
+  text: &'a str,
+) -> BoxFuture<'a, anyhow::Result<String>> {
   Box::pin(async move {
     DMS.lock().expect("the synthetic DM record is never poisoned").push(text.to_string());
     Ok("synthetic-ts".to_string())
@@ -23,7 +26,9 @@ fn record_owner_dm<'a>(_features: &'a FeatureContext, text: &'a str) -> BoxFutur
 /// A feature context over `home` holding the backup package and a synthetic owner-DM sender.
 fn features_over(home: &Path) -> Arc<FeatureContext> {
   let mut hooks = RuntimeHooks::new();
-  hooks.install_package("features.backup", charliebot_cron::backup::register).expect("the backup package registers");
+  hooks
+    .install_package("features.backup", charliebot_cron::backup::register)
+    .expect("the backup package registers");
   hooks
     .install_package("features.synthetic", |hooks| hooks.owner_dm(record_owner_dm))
     .expect("the synthetic owner DM registers");
@@ -45,7 +50,8 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
   // A run without backup.repository fails with its reason before restic is called, and DMs that reason.
   write_backup_config(&home, "  password_file: $CHARLIEBOT_HOME/secrets/backup-restic.key");
   let features = features_over(&home);
-  let handler = features.hooks.scheduled_handler_named("backup").expect("the backup handler registers");
+  let handler =
+    features.hooks.scheduled_handler_named("backup").expect("the backup handler registers");
   let error = tokio::runtime::Runtime::new()
     .unwrap()
     .block_on(handler(Arc::clone(&features), serde_json::Map::new()))
@@ -59,16 +65,33 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
   DMS.lock().expect("the synthetic DM record is never poisoned").clear();
   let key = root.path().join("key");
   fs::write(&key, "synthetic-backup-password\n").unwrap();
-  let settings = ResticSettings { repository: root.path().join("repo").display().to_string(), password_file: key };
+  let settings = ResticSettings {
+    repository: root.path().join("repo").display().to_string(),
+    password_file: key,
+  };
   let mut init = std::process::Command::new(charliebot_cron::backup::restic_program().unwrap());
-  init.arg("--repo").arg(&settings.repository).arg("--password-file").arg(&settings.password_file).arg("init");
+  init
+    .arg("--repo")
+    .arg(&settings.repository)
+    .arg("--password-file")
+    .arg(&settings.password_file)
+    .arg("init");
   assert!(init.status().unwrap().success(), "the local repository initializes");
   write_backup_config(
     &home,
-    &format!("  repository: {}\n  password_file: {}", settings.repository, settings.password_file.display()),
+    &format!(
+      "  repository: {}\n  password_file: {}",
+      settings.repository,
+      settings.password_file.display()
+    ),
   );
   let features = features_over(&home);
-  let result = tokio::runtime::Runtime::new().unwrap().block_on(handler(Arc::clone(&features), serde_json::Map::new()));
+  let result = tokio::runtime::Runtime::new()
+    .unwrap()
+    .block_on(handler(Arc::clone(&features), serde_json::Map::new()));
   assert!(result.is_ok(), "{result:?}");
-  assert!(DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(), "a successful run sends no DM");
+  assert!(
+    DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(),
+    "a successful run sends no DM"
+  );
 }

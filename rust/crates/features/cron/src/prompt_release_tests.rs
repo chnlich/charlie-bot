@@ -11,7 +11,8 @@ const PROMPT: &str = "prompts/cron/synthetic/prompt.md";
 
 fn write_repo_file(root: &Path, repo_path: &str, text: &str) {
   let path = root.join(repo_path);
-  std::fs::create_dir_all(path.parent().expect("a repository file has a directory")).expect("the file's directory");
+  std::fs::create_dir_all(path.parent().expect("a repository file has a directory"))
+    .expect("the file's directory");
   std::fs::write(path, text).expect("the repository file");
 }
 
@@ -19,8 +20,11 @@ fn write_repo_file(root: &Path, repo_path: &str, text: &str) {
 /// stepped task that names both.
 fn write_cron_tasks(cron: &Path) {
   std::fs::create_dir_all(cron).expect("the cron directory");
-  std::fs::write(cron.join("direction.yaml"), format!("cron: 0 8 * * *\nprompt_file: {DIRECTION}\n"))
-    .expect("the direction task");
+  std::fs::write(
+    cron.join("direction.yaml"),
+    format!("cron: 0 8 * * *\nprompt_file: {DIRECTION}\n"),
+  )
+  .expect("the direction task");
   std::fs::write(cron.join("prompt.yaml"), format!("cron: 0 9 * * *\nprompt_file: {PROMPT}\n"))
     .expect("the prompt task");
   let stepped = format!(
@@ -37,7 +41,12 @@ fn write_both_prompts(root: &Path, direction: &str, prompt: &str) {
 
 fn assert_loads_clean(snapshot: &CronSnapshot) {
   assert!(snapshot.errors.is_empty(), "{:?}", snapshot.errors);
-  assert_eq!(snapshot.tasks.len(), 3, "{:?}", snapshot.tasks.iter().map(|task| &task.name).collect::<Vec<_>>());
+  assert_eq!(
+    snapshot.tasks.len(),
+    3,
+    "{:?}",
+    snapshot.tasks.iter().map(|task| &task.name).collect::<Vec<_>>()
+  );
 }
 
 /// The loaded prompt text of the task `name`, and of each of its steps in order.
@@ -76,10 +85,14 @@ fn a_checkout_copy_changed_after_the_load_leaves_the_release_text_loaded() {
   let first = load_snapshot_for_paths(cron.path(), &repo, &[]).expect("the first snapshot");
   assert_eq!(prompts_of(&first, "prompt"), ["release prompt\n"]);
 
-  write_both_prompts(checkout.path(), "checkout direction, changed\n", "checkout prompt, changed\n");
+  write_both_prompts(
+    checkout.path(),
+    "checkout direction, changed\n",
+    "checkout prompt, changed\n",
+  );
   // A login-host list that differs from the first load's is a cache miss, so this load reads the files again.
-  let second =
-    load_snapshot_for_paths(cron.path(), &repo, &["fresh-load-host".to_string()]).expect("the second snapshot");
+  let second = load_snapshot_for_paths(cron.path(), &repo, &["fresh-load-host".to_string()])
+    .expect("the second snapshot");
 
   assert_loads_clean(&second);
   assert_eq!(prompts_of(&second, "direction"), ["release direction\n"]);
@@ -132,9 +145,14 @@ fn a_prompt_file_that_the_served_root_lacks_fails_naming_the_release_path_it_rea
 
   let snapshot = load_snapshot_for_paths(cron.path(), &repo, &[]).expect("the snapshot");
 
-  let error = snapshot.errors.iter().find(|error| error.name == "prompt").expect("the prompt task's error");
+  let error =
+    snapshot.errors.iter().find(|error| error.name == "prompt").expect("the prompt task's error");
   assert!(error.error.contains("prompt_file unreadable"), "{}", error.error);
-  assert!(error.error.contains(&release.path().join(PROMPT).display().to_string()), "{}", error.error);
+  assert!(
+    error.error.contains(&release.path().join(PROMPT).display().to_string()),
+    "{}",
+    error.error
+  );
   // The stepped task's first step names the same missing file under `prompts/`.
   assert!(snapshot.errors.iter().any(|error| error.name == "stepped"), "{:?}", snapshot.errors);
   let loaded: Vec<&str> = snapshot.tasks.iter().map(|task| task.name.as_str()).collect();

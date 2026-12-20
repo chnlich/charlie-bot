@@ -14,10 +14,16 @@ fn parse(yaml: &str) -> BackupConfig {
 #[test]
 fn a_missing_repository_or_password_file_fails_with_its_key() {
   let home = Path::new("/synthetic/home");
-  assert_eq!(BackupConfig::default().settings(home).unwrap_err().to_string(), "backup.repository is not set");
+  assert_eq!(
+    BackupConfig::default().settings(home).unwrap_err().to_string(),
+    "backup.repository is not set"
+  );
 
   let no_password = BackupConfig { repository: Some("dir:/repo".to_string()), password_file: None };
-  assert_eq!(no_password.settings(home).unwrap_err().to_string(), "backup.password_file is not set");
+  assert_eq!(
+    no_password.settings(home).unwrap_err().to_string(),
+    "backup.password_file is not set"
+  );
 
   let no_repository = BackupConfig { repository: None, password_file: Some("/key".to_string()) };
   assert_eq!(no_repository.settings(home).unwrap_err().to_string(), "backup.repository is not set");

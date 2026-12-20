@@ -17,11 +17,17 @@ pub(crate) fn parse_timezone(name: &str) -> anyhow::Result<chrono_tz::Tz> {
 }
 
 /// The next cron occurrence in the configured time zone. Every error names the value it rejected.
-pub(crate) fn next_fire_iso(expression: &str, timezone: &str, now_utc: UtcDateTime) -> anyhow::Result<String> {
+pub(crate) fn next_fire_iso(
+  expression: &str,
+  timezone: &str,
+  now_utc: UtcDateTime,
+) -> anyhow::Result<String> {
   let zone = parse_timezone(timezone)?;
   let inner = now_utc.into_inner();
   let now = DateTime::<Utc>::from_timestamp(inner.unix_timestamp(), inner.nanosecond())
-    .ok_or_else(|| anyhow::anyhow!("UTC timestamp {} is outside the supported range", inner.unix_timestamp()))?;
+    .ok_or_else(|| {
+      anyhow::anyhow!("UTC timestamp {} is outside the supported range", inner.unix_timestamp())
+    })?;
   let next = CronExpression::parse(expression)?.next_after(now.with_timezone(&zone))?;
   isoformat_text(&next).map_err(|error| {
     anyhow::anyhow!(
@@ -42,8 +48,8 @@ where
   Tz: TimeZone,
   Tz::Offset: Offset,
 {
-  let instant =
-    OffsetDateTime::from_unix_timestamp(moment.timestamp())?.replace_microsecond(moment.timestamp_subsec_micros())?;
+  let instant = OffsetDateTime::from_unix_timestamp(moment.timestamp())?
+    .replace_microsecond(moment.timestamp_subsec_micros())?;
   let offset = UtcOffset::from_whole_seconds(moment.offset().fix().local_minus_utc())?;
   Ok(charliebot_core::timefmt::isoformat(instant.to_offset(offset)))
 }
@@ -89,7 +95,10 @@ impl CronExpression {
     })
   }
 
-  pub(crate) fn next_after<Tz: TimeZone + Clone>(&self, base: DateTime<Tz>) -> anyhow::Result<DateTime<Tz>> {
+  pub(crate) fn next_after<Tz: TimeZone + Clone>(
+    &self,
+    base: DateTime<Tz>,
+  ) -> anyhow::Result<DateTime<Tz>> {
     // The next fire is the earliest matching local time on the UTC minute grid. The scan stops at the eight-year
     // horizon (`NEXT_FIRE_HORIZON_DAYS`); an expression with no fire inside it is an error.
     self.next_after_with_work(base).0
@@ -108,8 +117,9 @@ impl CronExpression {
       .expect("a bounded Unix minute is representable")
       .with_timezone(&timezone)
       .date_naive();
-    let start_local =
-      DateTime::from_timestamp(start, 0).expect("a bounded Unix minute is representable").with_timezone(&timezone);
+    let start_local = DateTime::from_timestamp(start, 0)
+      .expect("a bounded Unix minute is representable")
+      .with_timezone(&timezone);
     let mut work = CronSearchWork::default();
     let mut best: Option<DateTime<Tz>> = None;
 
@@ -117,8 +127,12 @@ impl CronExpression {
       let date = first_date + Duration::days(day_offset);
       work.calendar_days += 1;
       // IANA offsets stay within 24 hours, giving a conservative UTC floor for local candidates on this date.
-      let date_floor =
-        date.and_hms_opt(0, 0, 0).expect("midnight is a valid naive datetime").and_utc().timestamp() - 24 * 60 * 60;
+      let date_floor = date
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight is a valid naive datetime")
+        .and_utc()
+        .timestamp()
+        - 24 * 60 * 60;
       if date_floor >= end {
         break;
       }
@@ -130,9 +144,13 @@ impl CronExpression {
       if !self.date_matches(date) {
         continue;
       }
-      if date == start_local.date_naive() && self.minute.values.len() == 60 && self.hour.values.len() == 24 {
-        let first =
-          DateTime::from_timestamp(start, 0).expect("a bounded Unix minute is representable").with_timezone(&timezone);
+      if date == start_local.date_naive()
+        && self.minute.values.len() == 60
+        && self.hour.values.len() == 24
+      {
+        let first = DateTime::from_timestamp(start, 0)
+          .expect("a bounded Unix minute is representable")
+          .with_timezone(&timezone);
         return (Ok(first), work);
       }
       for hour in &self.hour.ordered {
@@ -144,7 +162,9 @@ impl CronExpression {
             if timestamp >= start
               && timestamp < end
               && timestamp.rem_euclid(60) == 0
-              && best.as_ref().is_none_or(|current| timestamp < current.with_timezone(&Utc).timestamp())
+              && best
+                .as_ref()
+                .is_none_or(|current| timestamp < current.with_timezone(&Utc).timestamp())
             {
               best = Some(candidate);
             }
@@ -160,14 +180,17 @@ impl CronExpression {
         }
       }
     }
-    let next = best.ok_or_else(|| anyhow::anyhow!("cron expression {:?} has no fire within eight years", self.source));
+    let next = best.ok_or_else(|| {
+      anyhow::anyhow!("cron expression {:?} has no fire within eight years", self.source)
+    });
     (next, work)
   }
 
   fn date_matches(&self, date: NaiveDate) -> bool {
     let day_match = self.day.values.contains(&date.day());
     let weekday = date.weekday().num_days_from_sunday();
-    let weekday_match = self.weekday.values.contains(&weekday) || (weekday == 0 && self.weekday.values.contains(&7));
+    let weekday_match =
+      self.weekday.values.contains(&weekday) || (weekday == 0 && self.weekday.values.contains(&7));
     let date_matches = match (self.day.wildcard, self.weekday.wildcard) {
       (true, true) => true,
       (true, false) => weekday_match,
@@ -195,13 +218,20 @@ const MONTH_NAMES: [(&str, u32); 12] = [
 const WEEKDAY_NAMES: [(&str, u32); 7] =
   [("sun", 0), ("mon", 1), ("tue", 2), ("wed", 3), ("thu", 4), ("fri", 5), ("sat", 6)];
 
-fn parse_field(field: &str, min: u32, max: u32, names: &[(&str, u32)]) -> anyhow::Result<CronField> {
+fn parse_field(
+  field: &str,
+  min: u32,
+  max: u32,
+  names: &[(&str, u32)],
+) -> anyhow::Result<CronField> {
   let wildcard = field == "*" || field == "?";
   let mut values = HashSet::new();
   for member in field.split(',') {
     let (range, step) = match member.split_once('/') {
       Some((range, step)) => {
-        let step = step.parse::<u32>().map_err(|error| anyhow::anyhow!("invalid cron step in {field:?}: {error}"))?;
+        let step = step
+          .parse::<u32>()
+          .map_err(|error| anyhow::anyhow!("invalid cron step in {field:?}: {error}"))?;
         (range, step)
       }
       None => (member, 1),

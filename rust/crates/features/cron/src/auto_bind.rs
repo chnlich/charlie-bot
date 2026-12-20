@@ -33,7 +33,8 @@ pub(crate) fn auto_bind_node_id_for_parent(parent_id: Option<&str>, name: &str) 
 pub(crate) fn old_sessions_by_task(
   features: &FeatureContext,
 ) -> anyhow::Result<HashMap<String, Vec<Arc<SessionMetadata>>>> {
-  let old_sessions = features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
+  let old_sessions =
+    features.store.list_sessions(Some(SessionStatus::Active), None, Some(true))?.rows;
   let mut old_by_task: HashMap<String, Vec<Arc<SessionMetadata>>> = HashMap::new();
   for session in old_sessions {
     if let Some(name) = session.extra.get(SCHEDULED_TASK).and_then(Value::as_str) {
@@ -70,25 +71,30 @@ pub(crate) async fn auto_bind(
     )
     .await?;
   if node.status == SessionStatus::Archived {
-    node = features
-      .store
-      .unarchive_session(&node.id)
-      .await?
-      .ok_or_else(|| anyhow::anyhow!("scheduled task '{}' node {} vanished during unarchive", task.name, node.id))?;
+    node = features.store.unarchive_session(&node.id).await?.ok_or_else(|| {
+      anyhow::anyhow!("scheduled task '{}' node {} vanished during unarchive", task.name, node.id)
+    })?;
   }
   if features.store.task_state(&node.id)? != "open" {
     let request_id = format!("{AUTO_BIND_PREFIX}{}:restore", task.name);
     let restored = tasks.completion.restore_chain(&node.id, &request_id, "cron auto-bind").await?;
     if restored.is_empty() {
-      anyhow::bail!("scheduled task '{}' node {} stayed archived during auto-bind", task.name, node.id);
+      anyhow::bail!(
+        "scheduled task '{}' node {} stayed archived during auto-bind",
+        task.name,
+        node.id
+      );
     }
-    node = features
-      .store
-      .load_meta(&node.id)
-      .await?
-      .ok_or_else(|| anyhow::anyhow!("scheduled task '{}' node {} vanished after restore", task.name, node.id))?;
+    node = features.store.load_meta(&node.id).await?.ok_or_else(|| {
+      anyhow::anyhow!("scheduled task '{}' node {} vanished after restore", task.name, node.id)
+    })?;
   }
-  loader::write_task_key(&cfg.charliebot_home, &task.name, "session_id", Value::String(node.id.clone()))?;
+  loader::write_task_key(
+    &cfg.charliebot_home,
+    &task.name,
+    "session_id",
+    Value::String(node.id.clone()),
+  )?;
   task.session_id = Some(node.id.clone());
   archive_legacy(features, &task.name, old_by_task).await?;
   tracing::info!(task = %task.name, session = %node.id, "scheduled_task_auto_bound");

@@ -21,7 +21,10 @@ impl Fixture {
     let root = tempfile::tempdir().unwrap();
     let key = root.path().join("key");
     fs::write(&key, "synthetic-backup-password\n").unwrap();
-    let settings = ResticSettings { repository: root.path().join("repo").display().to_string(), password_file: key };
+    let settings = ResticSettings {
+      repository: root.path().join("repo").display().to_string(),
+      password_file: key,
+    };
     let status = restic_command(&settings).arg("init").status().unwrap();
     assert!(status.success(), "the local repository initializes");
     Fixture { root, settings }
@@ -35,7 +38,11 @@ impl Fixture {
 /// A restic command against the fixture's repository.
 fn restic_command(settings: &ResticSettings) -> Command {
   let mut command = Command::new(restic_program().expect("restic is on PATH"));
-  command.arg("--repo").arg(&settings.repository).arg("--password-file").arg(&settings.password_file);
+  command
+    .arg("--repo")
+    .arg(&settings.repository)
+    .arg("--password-file")
+    .arg(&settings.password_file);
   command
 }
 
@@ -81,7 +88,10 @@ fn backup_and_restore_round_trip() {
   assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
   assert_eq!(fs::read_to_string(target.join("sessions/s1/metadata.json")).unwrap(), "{}\n");
   assert!(!target.join("credentials.yaml").exists(), "the secrets file must not be in a snapshot");
-  assert!(!target.join("sessions/s1/threads").exists(), "a session's threads must not be in a snapshot");
+  assert!(
+    !target.join("sessions/s1/threads").exists(),
+    "a session's threads must not be in a snapshot"
+  );
 }
 
 #[test]
@@ -93,8 +103,10 @@ fn an_unreachable_repository_fails_with_the_reason_and_writes_nothing() {
   fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
   let key = root.path().join("key");
   fs::write(&key, "synthetic-backup-password\n").unwrap();
-  let settings =
-    ResticSettings { repository: root.path().join("absent/repo").display().to_string(), password_file: key };
+  let settings = ResticSettings {
+    repository: root.path().join("absent/repo").display().to_string(),
+    password_file: key,
+  };
 
   let before = tree(root.path());
   let error = settings.backup(&home).expect_err("the repository does not exist");
@@ -102,7 +114,10 @@ fn an_unreachable_repository_fails_with_the_reason_and_writes_nothing() {
   assert!(error.to_string().contains("restic exit 10"), "{error:#}");
   assert!(error.to_string().contains("repository does not exist"), "{error:#}");
   assert_eq!(tree(root.path()), before, "a failed preflight must write nothing");
-  assert!(!root.path().join("home_backup").exists(), "the local archive destination must not come back");
+  assert!(
+    !root.path().join("home_backup").exists(),
+    "the local archive destination must not come back"
+  );
 }
 
 #[test]
@@ -132,7 +147,15 @@ fn retention_keeps_the_last_three_days_and_one_snapshot_of_each_recent_week() {
   let home = fixture.home();
   fs::create_dir(&home).unwrap();
   fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
-  for day in ["2026-10-25", "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06"] {
+  for day in [
+    "2026-10-25",
+    "2026-11-01",
+    "2026-11-02",
+    "2026-11-03",
+    "2026-11-04",
+    "2026-11-05",
+    "2026-11-06",
+  ] {
     let status = restic_command(&fixture.settings)
       .arg("backup")
       .arg(&home)

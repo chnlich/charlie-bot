@@ -9,11 +9,13 @@ use charliebot_services::hooks::FeatureContext;
 /// the text instead.
 pub(crate) fn chain_text(features: &FeatureContext, error: &anyhow::Error) -> String {
   match features.credentials.get() {
-    Ok(credentials) => {
-      credentials.text_values().fold(format!("{error:#}"), |text, secret| text.replace(secret, REDACTED))
-    }
+    Ok(credentials) => credentials
+      .text_values()
+      .fold(format!("{error:#}"), |text, secret| text.replace(secret, REDACTED)),
     Err(read_error) => {
-      format!("the error chain is withheld, since the credentials cannot be read to redact it: {read_error}")
+      format!(
+        "the error chain is withheld, since the credentials cannot be read to redact it: {read_error}"
+      )
     }
   }
 }

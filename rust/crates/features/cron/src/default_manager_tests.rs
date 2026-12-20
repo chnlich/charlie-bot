@@ -10,12 +10,15 @@ use charliebot_store::{CreateTask, StoreResult, StructuralBlockers, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use serde_json::{Map, Value, json};
 
-use crate::default_manager::{self, DEFAULT_GROUP, DEFAULT_MANAGER_NAME, default_manager_session_id};
+use crate::default_manager::{
+  self, DEFAULT_GROUP, DEFAULT_MANAGER_NAME, default_manager_session_id,
+};
 use crate::fire_runs::FireRuns;
 use crate::loader;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  archive_task, checkout_at, feature_context, feature_context_without_backends, repo_root, write_task,
+  archive_task, checkout_at, feature_context, feature_context_without_backends, repo_root,
+  write_task,
 };
 use crate::turn::CronTurnContribution;
 
@@ -27,9 +30,13 @@ fn scheduler_over(tasks: &Arc<TaskRuntime>) -> CronScheduler {
 }
 
 /// Writes a task with an unregistered handler, so its name or prompt must make it built-in.
-fn write_task_with_unregistered_handler(home: &Path, name: &str, enabled: bool, session_id: Option<&str>) -> PathBuf {
-  let mut body =
-    json!({"cron": "30 4 * * *", "handler": "user_written_handler", "enabled": enabled, "timezone": "UTC"});
+fn write_task_with_unregistered_handler(
+  home: &Path,
+  name: &str,
+  enabled: bool,
+  session_id: Option<&str>,
+) -> PathBuf {
+  let mut body = json!({"cron": "30 4 * * *", "handler": "user_written_handler", "enabled": enabled, "timezone": "UTC"});
   if let Some(session_id) = session_id {
     body["session_id"] = json!(session_id);
   }
@@ -85,7 +92,11 @@ fn legacy_chat_session(features: &FeatureContext, id: &str) -> SessionMetadata {
   let session = SessionMetadata::new(id, "legacy conversation", TaskProfile::Manager);
   let path = features.store.metadata_path(id);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(path, serde_json::to_vec(&features.store.session_metadata_value(&session)).unwrap()).unwrap();
+  std::fs::write(
+    path,
+    serde_json::to_vec(&features.store.session_metadata_value(&session)).unwrap(),
+  )
+  .unwrap();
   session
 }
 
@@ -166,7 +177,8 @@ async fn a_disabled_builtin_with_an_open_root_binding_moves_under_the_manager() 
 
   scheduler.reconcile_default_manager().await.unwrap();
 
-  let manager_meta = features.store.get_session(&default_manager_session_id()).await.unwrap().unwrap();
+  let manager_meta =
+    features.store.get_session(&default_manager_session_id()).await.unwrap().unwrap();
   assert_eq!(manager_meta.group.as_deref(), Some(DEFAULT_GROUP));
   assert_eq!(parent_of(&features, &pre_bound.id).await.as_deref(), Some(manager_meta.id.as_str()));
 }
@@ -193,13 +205,21 @@ async fn a_builtin_bound_to_a_legacy_chat_session_keeps_it_in_place_without_reco
 
   scheduler.reconcile_default_manager().await.unwrap();
   assert_eq!(parent_of(&features, &legacy.id).await, None);
-  assert_eq!(std::fs::read(&metadata_path).unwrap(), before, "the legacy chat metadata stays unchanged");
+  assert_eq!(
+    std::fs::read(&metadata_path).unwrap(),
+    before,
+    "the legacy chat metadata stays unchanged"
+  );
   assert_eq!(bound_session(&path).as_deref(), Some(legacy.id.as_str()));
   assert!(!needs_reconcile(&tasks).await, "a non-task chat session cannot be adopted");
 
   scheduler.tick_at(chrono::Utc::now()).await.unwrap();
 
-  assert_eq!(std::fs::read(&metadata_path).unwrap(), before, "a settled tick makes no session write");
+  assert_eq!(
+    std::fs::read(&metadata_path).unwrap(),
+    before,
+    "a settled tick makes no session write"
+  );
   assert!(!needs_reconcile(&tasks).await, "a settled tick does not retry the impossible move");
 }
 
@@ -214,15 +234,21 @@ async fn a_default_task_admitted_after_startup_binds_under_the_manager_on_the_ne
   scheduler.reconcile_default_manager().await.unwrap();
 
   let child = bound_session(&path).expect("the admitted default task binds");
-  assert_eq!(parent_of(&features, &child).await.as_deref(), Some(default_manager_session_id().as_str()));
+  assert_eq!(
+    parent_of(&features, &child).await.as_deref(),
+    Some(default_manager_session_id().as_str())
+  );
 }
 
 #[tokio::test]
 async fn registered_backup_and_disk_sweep_handlers_bind_under_the_manager() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
-  let backup =
-    write_task(home.path(), "backup-task", &json!({"cron": "0 8 * * *", "handler": "backup", "timezone": "UTC"}));
+  let backup = write_task(
+    home.path(),
+    "backup-task",
+    &json!({"cron": "0 8 * * *", "handler": "backup", "timezone": "UTC"}),
+  );
   let disk_sweep = write_task(
     home.path(),
     "disk-sweep-task",
@@ -246,7 +272,8 @@ async fn repo_prompts_bind_under_the_manager_and_profile_prompts_stay_roots() {
   let prompt = "prompts/cron/proactive_agent/prompt.md";
   let served_prompt = features.services.repo_root.served_path(prompt);
   let absolute_prompt = served_prompt.display().to_string();
-  let canonical_absolute_prompt = std::fs::canonicalize(served_prompt).unwrap().display().to_string();
+  let canonical_absolute_prompt =
+    std::fs::canonicalize(served_prompt).unwrap().display().to_string();
   let relative = write_task(
     home.path(),
     "repo-prompt-relative",
@@ -306,21 +333,35 @@ async fn repo_prompts_bind_under_the_manager_and_profile_prompts_stay_roots() {
 }
 
 #[tokio::test]
-async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preserves_user_sessions() {
+async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preserves_user_sessions()
+{
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let scheduler = scheduler_over(&tasks);
   scheduler.reconcile_default_manager().await.unwrap();
   let manager_id = default_manager_session_id();
   let ungrouped = session_in(&features, "ungrouped-root", None, None).await;
-  let in_default_group = session_in(&features, "default-group-root", None, Some(DEFAULT_GROUP)).await;
+  let in_default_group =
+    session_in(&features, "default-group-root", None, Some(DEFAULT_GROUP)).await;
   let in_custom_group = session_in(&features, "custom-group-root", None, Some("Work")).await;
   let other_manager = session_in(&features, "other-manager", None, None).await;
-  let under_other = session_in(&features, "under-other-manager", Some(&other_manager.id), None).await;
+  let under_other =
+    session_in(&features, "under-other-manager", Some(&other_manager.id), None).await;
   let disabled = session_in(&features, "disabled-root", None, None).await;
-  let storage = write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&ungrouped.id));
-  let curator = write_task_with_unregistered_handler(home.path(), MEMORY_CURATOR, false, Some(&in_default_group.id));
-  write_task_with_unregistered_handler(home.path(), "host-auth-login-check", true, Some(&in_custom_group.id));
+  let storage =
+    write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&ungrouped.id));
+  let curator = write_task_with_unregistered_handler(
+    home.path(),
+    MEMORY_CURATOR,
+    false,
+    Some(&in_default_group.id),
+  );
+  write_task_with_unregistered_handler(
+    home.path(),
+    "host-auth-login-check",
+    true,
+    Some(&in_custom_group.id),
+  );
   write_task(
     home.path(),
     "run-log-compaction",
@@ -355,13 +396,31 @@ async fn an_upgrade_adopts_enabled_and_disabled_builtin_root_sessions_and_preser
   scheduler.reconcile_default_manager().await.unwrap();
 
   assert_eq!(parent_of(&features, &ungrouped.id).await.as_deref(), Some(manager_id.as_str()));
-  assert_eq!(parent_of(&features, &in_default_group.id).await.as_deref(), Some(manager_id.as_str()));
+  assert_eq!(
+    parent_of(&features, &in_default_group.id).await.as_deref(),
+    Some(manager_id.as_str())
+  );
   assert_eq!(parent_of(&features, &in_custom_group.id).await, None);
-  assert_eq!(parent_of(&features, &under_other.id).await.as_deref(), Some(other_manager.id.as_str()));
+  assert_eq!(
+    parent_of(&features, &under_other.id).await.as_deref(),
+    Some(other_manager.id.as_str())
+  );
   assert_eq!(parent_of(&features, &disabled.id).await, None);
-  assert_eq!(parent_of(&features, &shared.id).await, None, "a user task keeps a shared session in place");
-  assert_eq!(std::fs::read_to_string(&storage).unwrap(), storage_before, "the task file is not rewritten");
-  assert_eq!(std::fs::read_to_string(&curator).unwrap(), curator_before, "the task file is not rewritten");
+  assert_eq!(
+    parent_of(&features, &shared.id).await,
+    None,
+    "a user task keeps a shared session in place"
+  );
+  assert_eq!(
+    std::fs::read_to_string(&storage).unwrap(),
+    storage_before,
+    "the task file is not rewritten"
+  );
+  assert_eq!(
+    std::fs::read_to_string(&curator).unwrap(),
+    curator_before,
+    "the task file is not rewritten"
+  );
   assert!(!needs_reconcile(&tasks).await, "a reconciled host needs no further reconcile");
 }
 
@@ -448,10 +507,16 @@ async fn a_busy_adoption_is_refused_and_a_later_idle_reconcile_adopts_it() {
   write_task_with_unregistered_handler(home.path(), STORAGE_COOL, true, Some(&root.id));
   let manager_id = default_manager_session_id();
   let cfg = features.config.get().unwrap();
-  let task =
-    loader::load_snapshot(&features, &cfg).unwrap().tasks.into_iter().find(|task| task.name == STORAGE_COOL).unwrap();
+  let task = loader::load_snapshot(&features, &cfg)
+    .unwrap()
+    .tasks
+    .into_iter()
+    .find(|task| task.name == STORAGE_COOL)
+    .unwrap();
 
-  default_manager::adopt(&features, &manager_id, &task, &Default::default(), &BusyNodes).await.unwrap();
+  default_manager::adopt(&features, &manager_id, &task, &Default::default(), &BusyNodes)
+    .await
+    .unwrap();
   assert_eq!(parent_of(&features, &root.id).await, None, "a busy session does not move");
 
   scheduler.reconcile_default_manager().await.unwrap();
@@ -467,20 +532,31 @@ async fn the_manager_instructions_reach_only_the_manager_turn() {
   let manager_meta = SessionMetadata::new(default_manager_session_id(), "", TaskProfile::Manager);
   let child_meta = SessionMetadata::new("some-cron-child", "", TaskProfile::Manager);
 
-  let segments = contribution.instruction_segments(&manager_meta, RunKind::ManagerTurn.as_str(), &cfg, &repo).unwrap();
+  let segments = contribution
+    .instruction_segments(&manager_meta, RunKind::ManagerTurn.as_str(), &cfg, &repo)
+    .unwrap();
   assert_eq!(segments.len(), 1);
   assert!(segments[0].text.contains("CharlieBot Manager"));
   assert_eq!(segments[0].delivery, DELIVERY_FULL);
   assert_eq!(segments[0].sources[0].scope, SCOPE_NODE);
   assert_eq!(segments[0].sources[0].source_ref, "prompts/cron/charliebot_manager.md");
-  assert_eq!(segments[0].sources[0].source_session_id.as_deref(), Some(default_manager_session_id().as_str()));
+  assert_eq!(
+    segments[0].sources[0].source_session_id.as_deref(),
+    Some(default_manager_session_id().as_str())
+  );
 
   assert!(
-    contribution.instruction_segments(&child_meta, RunKind::ManagerTurn.as_str(), &cfg, &repo).unwrap().is_empty(),
+    contribution
+      .instruction_segments(&child_meta, RunKind::ManagerTurn.as_str(), &cfg, &repo)
+      .unwrap()
+      .is_empty(),
     "another manager's turn gets none"
   );
   assert!(
-    contribution.instruction_segments(&manager_meta, RunKind::Work.as_str(), &cfg, &repo).unwrap().is_empty(),
+    contribution
+      .instruction_segments(&manager_meta, RunKind::Work.as_str(), &cfg, &repo)
+      .unwrap()
+      .is_empty(),
     "a non-manager turn of the manager gets none"
   );
 }

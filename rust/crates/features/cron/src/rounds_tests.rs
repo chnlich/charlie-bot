@@ -9,7 +9,8 @@ use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
 use charliebot_store::metadata::{
-  FORCE_PUSH_BRANCH_FIELD, LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile,
+  FORCE_PUSH_BRANCH_FIELD, LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata,
+  TASK_SCHEDULE_SLOTS, TaskProfile,
 };
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
@@ -23,10 +24,11 @@ use crate::firing::round_request_id;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, KEYED_BACKEND_ID, NON_KEYED_BACKEND_ID, archive_task, auto_session,
-  bound_delegate, bound_round_leaf, feature_context, feature_context_with_auto_login_hosts,
-  feature_context_with_login_hosts, feature_context_with_repo_root, install_execution, keyed_manager, manager,
-  post_bound_delegation, repo_root, set_host_login, write_prompted_task, write_task,
+  GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, KEYED_BACKEND_ID, NON_KEYED_BACKEND_ID, archive_task,
+  auto_session, bound_delegate, bound_round_leaf, feature_context,
+  feature_context_with_auto_login_hosts, feature_context_with_login_hosts,
+  feature_context_with_repo_root, install_execution, keyed_manager, manager, post_bound_delegation,
+  repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -44,7 +46,9 @@ fn scheduled_steps_require_and_validate_explicit_outputs() {
   assert_eq!(scheduled_step_prompt(explicit, None).unwrap(), explicit);
   let relative = "Run it.\n\n## Expected Outputs\n- artifacts/result.txt\n";
   assert!(scheduled_step_prompt(relative, None).is_err());
-  assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err());
+  assert!(
+    scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err()
+  );
 }
 
 #[test]
@@ -52,7 +56,8 @@ fn repo_owned_default_scheduled_prompts_declare_their_outputs() {
   let text = std::fs::read_to_string(repo_root().join("configs/cron.default.yaml")).unwrap();
   let defaults: Value = serde_yaml::from_str(&text).unwrap();
   for task in defaults[crate::seed::SCHEDULED_TASKS_KEY].as_array().unwrap() {
-    let mut paths: Vec<&str> = task.get("prompt_file").and_then(Value::as_str).into_iter().collect();
+    let mut paths: Vec<&str> =
+      task.get("prompt_file").and_then(Value::as_str).into_iter().collect();
     let steps = task.get("steps").and_then(Value::as_array).into_iter().flatten();
     for step in steps {
       paths.extend(step.get("prompt_file").and_then(Value::as_str));
@@ -89,7 +94,9 @@ fn repo_owned_bound_round_prompts_pass_the_server_validator() {
       round_task_spec(&repo_less_task, None),
     ];
     for spec in specs {
-      if let Err(error) = charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref()) {
+      if let Err(error) =
+        charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref())
+      {
         panic!("{path} refuses as a bound round: {error:#}");
       }
     }
@@ -143,8 +150,10 @@ fn markdown_files(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// A scheduled task whose `prompt` holds the text the loader reads from `prompt_file`, with `repo` if given.
 fn scheduled_task_with_prompt(prompt: &str, repo: Option<&str>) -> ScheduledTaskConfig {
-  serde_json::from_value(json!({"name": "synthetic-round", "cron": "* * * * *", "prompt": prompt, "repo": repo}))
-    .unwrap()
+  serde_json::from_value(
+    json!({"name": "synthetic-round", "cron": "* * * * *", "prompt": prompt, "repo": repo}),
+  )
+  .unwrap()
 }
 
 /// Tick the scheduler two minutes past the start, so a task that runs every minute is due once.
@@ -183,8 +192,14 @@ fn text_of(event: &CompactValue, key: &str) -> String {
 }
 
 /// A prompt task of the bound session `node_id` that runs every minute, from the task file.
-fn prompt_task(features: &FeatureContext, name: &str, node_id: &str, repo: Option<&str>) -> ScheduledTaskConfig {
-  let mut body = json!({"cron": "* * * * *", "enabled": true, "timezone": "UTC", "session_id": node_id});
+fn prompt_task(
+  features: &FeatureContext,
+  name: &str,
+  node_id: &str,
+  repo: Option<&str>,
+) -> ScheduledTaskConfig {
+  let mut body =
+    json!({"cron": "* * * * *", "enabled": true, "timezone": "UTC", "session_id": node_id});
   if let Some(repo) = repo {
     body["repo"] = Value::String(repo.to_string());
   }
@@ -192,7 +207,12 @@ fn prompt_task(features: &FeatureContext, name: &str, node_id: &str, repo: Optio
 }
 
 /// A prompt task of the bound session `node_id` that runs every minute and names `host` as its `improve_host`.
-fn keyed_prompt_task(features: &FeatureContext, name: &str, node_id: &str, host: &str) -> ScheduledTaskConfig {
+fn keyed_prompt_task(
+  features: &FeatureContext,
+  name: &str,
+  node_id: &str,
+  host: &str,
+) -> ScheduledTaskConfig {
   let body = json!({
     "cron": "* * * * *", "enabled": true, "timezone": "UTC", "session_id": node_id,
     "improve_host": host,
@@ -229,7 +249,11 @@ fn keyed_host_answers_ok(features: &FeatureContext) {
 
 /// A round of `task` that is queued in `node`: a worker leaf named by the round's request id, with a registered run
 /// that has not launched. The run is live, so the round is in flight.
-async fn queued_round(tasks: &Arc<TaskRuntime>, task: &ScheduledTaskConfig, node: &SessionMetadata) -> String {
+async fn queued_round(
+  tasks: &Arc<TaskRuntime>,
+  task: &ScheduledTaskConfig,
+  node: &SessionMetadata,
+) -> String {
   let features = Arc::clone(&tasks.features);
   let leaf = features
     .store
@@ -289,7 +313,8 @@ async fn queued_round(tasks: &Arc<TaskRuntime>, task: &ScheduledTaskConfig, node
 }
 
 #[tokio::test]
-async fn a_prompt_task_with_a_repo_fires_its_trigger_into_the_bound_session_with_the_round_template() {
+async fn a_prompt_task_with_a_repo_fires_its_trigger_into_the_bound_session_with_the_round_template()
+ {
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
@@ -302,7 +327,8 @@ async fn a_prompt_task_with_a_repo_fires_its_trigger_into_the_bound_session_with
   assert_eq!(inputs.len(), 1, "one trigger input");
   assert!(text_of(&inputs[0], "id").starts_with("cron:synthetic-routing-repo:"));
   let content = text_of(&inputs[0], "content");
-  let template = std::fs::read_to_string(repo_root().join("prompts/cron/session/round.md")).unwrap();
+  let template =
+    std::fs::read_to_string(repo_root().join("prompts/cron/session/round.md")).unwrap();
   assert_eq!(content, format!("task: synthetic-routing-repo\n{template}"));
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "the fire starts no worker");
 }
@@ -319,8 +345,12 @@ async fn a_prompt_task_without_a_repo_gets_the_repo_less_template() {
 
   let inputs = pending_inputs(&tasks, &node.id);
   assert_eq!(inputs.len(), 1);
-  let template = std::fs::read_to_string(repo_root().join("prompts/cron/session/repo_less.md")).unwrap();
-  assert_eq!(text_of(&inputs[0], "content"), format!("task: synthetic-routing-repo-less\n{template}"));
+  let template =
+    std::fs::read_to_string(repo_root().join("prompts/cron/session/repo_less.md")).unwrap();
+  assert_eq!(
+    text_of(&inputs[0], "content"),
+    format!("task: synthetic-routing-repo-less\n{template}")
+  );
 }
 
 #[tokio::test]
@@ -357,16 +387,25 @@ async fn an_unreadable_template_posts_an_error_records_a_skip_and_starts_no_work
   let template = checkout.path().join("prompts/cron/session/round.md");
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
   assert_eq!(errors.len(), 1, "one error event in the bound session");
-  assert!(text_of(&errors[0], "content").contains(&format!("prompt template unreadable: {}", template.display())));
+  assert!(
+    text_of(&errors[0], "content")
+      .contains(&format!("prompt template unreadable: {}", template.display()))
+  );
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1);
-  assert_eq!(text_of(&skips[0], "reason"), format!("prompt template unreadable: {}", template.display()));
+  assert_eq!(
+    text_of(&skips[0], "reason"),
+    format!("prompt template unreadable: {}", template.display())
+  );
   assert!(pending_inputs(&tasks, &node.id).is_empty(), "no trigger input is queued");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
   let node = features.store.get_session(&node.id).await.unwrap().unwrap();
   let slot = &node.extra[TASK_SCHEDULE_SLOTS][&task.name];
   assert_eq!(slot[LAST_RUN_STATUS], "skipped");
-  assert!(slot[LAST_SCHEDULED_RUN].is_string(), "the skipped fire advances the scheduled slot: {slot}");
+  assert!(
+    slot[LAST_SCHEDULED_RUN].is_string(),
+    "the skipped fire advances the scheduled slot: {slot}"
+  );
 }
 
 #[ignore = "integration"]
@@ -377,7 +416,8 @@ async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_it
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
   let node = manager(&features, "synthetic-skip-then-deliver-node").await.unwrap();
-  let task = prompt_task(&features, "synthetic-skip-then-deliver", &node.id, Some("/synthetic/repo"));
+  let task =
+    prompt_task(&features, "synthetic-skip-then-deliver", &node.id, Some("/synthetic/repo"));
   let template = checkout.path().join("prompts/cron/session/round.md");
 
   // The template is missing, so the first due fire is skipped.
@@ -395,8 +435,9 @@ async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_it
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
   let delivered = session.extra[TASK_SCHEDULE_SLOTS][&task.name].clone();
   assert_eq!(delivered[LAST_RUN_STATUS], "delivered", "{delivered}");
-  let fired_at =
-    |slot: &Value| chrono::DateTime::parse_from_rfc3339(slot[LAST_SCHEDULED_RUN].as_str().unwrap()).unwrap();
+  let fired_at = |slot: &Value| {
+    chrono::DateTime::parse_from_rfc3339(slot[LAST_SCHEDULED_RUN].as_str().unwrap()).unwrap()
+  };
   assert!(fired_at(&delivered) > fired_at(&skipped), "{delivered} is not later than {skipped}");
 }
 
@@ -414,13 +455,17 @@ async fn a_queued_trigger_input_of_the_task_skips_the_due_fire_and_another_tasks
   tick_minutes_after_start(&tasks, 3).await;
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1);
-  assert!(text_of(&skips[0], "reason").starts_with("previous round still running (input "), "{skips:?}");
+  assert!(
+    text_of(&skips[0], "reason").starts_with("previous round still running (input "),
+    "{skips:?}"
+  );
   assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the skipped fire queues no input");
 
   // Another task of the same session is not blocked by the first task's input.
   let _second = prompt_task(&features, "synthetic-t1-second", &node.id, Some("/synthetic/repo"));
   tick(&tasks).await;
-  let names: Vec<String> = pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
+  let names: Vec<String> =
+    pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
   assert!(names.iter().any(|name| name.starts_with("cron:synthetic-t1-second:")), "{names:?}");
 }
 
@@ -442,15 +487,23 @@ async fn an_open_round_of_the_task_skips_its_due_fire_and_another_tasks_open_rou
   assert_eq!(skips.len(), 1, "only the task with an open round skips: {skips:?}");
   assert_eq!(text_of(&skips[0], "task"), "synthetic-t1-busy");
   assert_eq!(text_of(&skips[0], "reason"), format!("previous round still running ({busy_leaf})"));
-  let inputs: Vec<String> = pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
+  let inputs: Vec<String> =
+    pending_inputs(&tasks, &node.id).iter().map(|event| text_of(event, "id")).collect();
   assert_eq!(inputs.len(), 1, "{inputs:?}");
   assert!(inputs[0].starts_with(&format!("cron:{}:", idle.name)), "{inputs:?}");
   // The server log carries the same skip with the fire's task, due time and reason, one line for the one skipped fire.
   let text = log.text();
-  let lines: Vec<&str> = text.lines().filter(|line| line.contains("scheduled_fire_skipped")).collect();
+  let lines: Vec<&str> =
+    text.lines().filter(|line| line.contains("scheduled_fire_skipped")).collect();
   assert_eq!(lines.len(), 1, "{text}");
-  assert!(lines[0].contains("task=\"synthetic-t1-busy\"") && lines[0].contains(" due=\""), "{text}");
-  assert!(lines[0].contains(&format!("reason=\"previous round still running ({busy_leaf})\"")), "{text}");
+  assert!(
+    lines[0].contains("task=\"synthetic-t1-busy\"") && lines[0].contains(" due=\""),
+    "{text}"
+  );
+  assert!(
+    lines[0].contains(&format!("reason=\"previous round still running ({busy_leaf})\"")),
+    "{text}"
+  );
 }
 
 #[tokio::test]
@@ -467,8 +520,14 @@ async fn an_archived_binding_skips_each_due_fire_and_advances_the_slot() {
   let skips = events_of(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1, "one skip for the due fire");
   assert_eq!(text_of(&skips[0], "reason"), "binding unavailable: archived");
-  assert!(pending_inputs(&tasks, &node.id).is_empty(), "no trigger input is queued into the archived session");
-  assert!(events_of(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty(), "no error per tick");
+  assert!(
+    pending_inputs(&tasks, &node.id).is_empty(),
+    "no trigger input is queued into the archived session"
+  );
+  assert!(
+    events_of(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty(),
+    "no error per tick"
+  );
 }
 
 #[tokio::test]
@@ -576,7 +635,10 @@ async fn a_bound_delegation_stores_the_force_push_grant_and_a_repo_less_round_re
   assert_eq!(status, StatusCode::OK, "{body}");
   let leaf_id = body["session_id"].as_str().unwrap().to_string();
   let leaf = features.store.get_session(&leaf_id).await.unwrap().unwrap();
-  assert_eq!(leaf.task.as_ref().and_then(|spec| spec.force_push_branch.as_deref()), Some("sync/example-main"));
+  assert_eq!(
+    leaf.task.as_ref().and_then(|spec| spec.force_push_branch.as_deref()),
+    Some("sync/example-main")
+  );
   let fired = scheduled_task_with_prompt("Run the scheduled sync.", Some("/synthetic/repo"));
   assert_eq!(round_task_spec(&fired, None).force_push_branch, None);
 
@@ -600,11 +662,16 @@ async fn a_bound_delegation_stores_the_force_push_grant_and_a_repo_less_round_re
   let (status, body) = post_bound_delegation(&tasks, repo_less).await;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
   assert!(body["detail"].as_str().unwrap().contains("--force-push-branch"), "{body}");
-  assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 1, "the refused round creates no worker");
+  assert_eq!(
+    features.store.child_ids(&node.id).unwrap().len(),
+    1,
+    "the refused round creates no worker"
+  );
 }
 
 #[tokio::test]
-async fn a_bound_delegation_refuses_a_master_steps_or_handler_task_and_a_note_on_a_repo_less_task() {
+async fn a_bound_delegation_refuses_a_master_steps_or_handler_task_and_a_note_on_a_repo_less_task()
+{
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-kind-node").await.unwrap();
@@ -640,11 +707,15 @@ async fn a_bound_delegation_refuses_a_master_steps_or_handler_task_and_a_note_on
   }
   let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-kind-repo-less", "a note").await;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-  assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "a refused delegation writes no child session");
+  assert!(
+    features.store.child_ids(&node.id).unwrap().is_empty(),
+    "a refused delegation writes no child session"
+  );
 }
 
 #[tokio::test]
-async fn a_bound_delegation_is_refused_while_a_round_is_in_flight_and_while_the_host_awaits_approval() {
+async fn a_bound_delegation_is_refused_while_a_round_is_in_flight_and_while_the_host_awaits_approval()
+ {
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-inflight-node").await.unwrap();
@@ -654,7 +725,11 @@ async fn a_bound_delegation_is_refused_while_a_round_is_in_flight_and_while_the_
   let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-inflight", "").await;
   assert_eq!(status, StatusCode::CONFLICT);
   assert!(body["detail"].as_str().unwrap().contains(&leaf), "{body}");
-  assert_eq!(features.store.child_ids(&node.id).unwrap(), vec![leaf], "the refusal starts no second worker");
+  assert_eq!(
+    features.store.child_ids(&node.id).unwrap(),
+    vec![leaf],
+    "the refusal starts no second worker"
+  );
 
   let (_gated_home, gated_tasks) = feature_context_with_login_hosts(&[GATED_ALIAS]);
   let gated_features = Arc::clone(&gated_tasks.features);
@@ -713,12 +788,17 @@ async fn a_bound_delegation_starts_a_round_whose_worker_is_named_by_its_round_re
   let created = features.store.load_all_facts(&leaf.id).unwrap();
   let request_id = created
     .iter()
-    .find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED))
+    .find(|event| {
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED)
+    })
     .and_then(|event| event.get("request_id"))
     .and_then(CompactValue::as_str)
     .unwrap()
     .to_string();
-  assert!(request_id.starts_with("cron:synthetic-bound-round:") && request_id.ends_with(":leaf"), "{request_id}");
+  assert!(
+    request_id.starts_with("cron:synthetic-bound-round:") && request_id.ends_with(":leaf"),
+    "{request_id}"
+  );
 }
 
 #[tokio::test]
@@ -739,14 +819,20 @@ async fn two_concurrent_bound_delegations_of_one_task_start_one_worker_and_refus
   );
   let mut statuses = [first.0, second.0];
   statuses.sort();
-  assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "one starts the round, the other is refused");
+  assert_eq!(
+    statuses,
+    [StatusCode::OK, StatusCode::CONFLICT],
+    "one starts the round, the other is refused"
+  );
   let accepted = if first.0 == StatusCode::OK { &first.1 } else { &second.1 };
   let child = accepted["session_id"].as_str().expect("the accepted delegation names its worker");
 
   // The held prompt keeps the run live; track its process so the test ends even on a later failure.
   let pid = tokio::time::timeout(std::time::Duration::from_secs(15), async {
     loop {
-      if let Some(pid) = features.store.list_run_records_sync(child).unwrap().first().and_then(|run| run.pid) {
+      if let Some(pid) =
+        features.store.list_run_records_sync(child).unwrap().first().and_then(|run| run.pid)
+      {
         return pid;
       }
       tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -755,7 +841,11 @@ async fn two_concurrent_bound_delegations_of_one_task_start_one_worker_and_refus
   .await
   .expect("the accepted round launches its process");
   processes.track(pid);
-  assert_eq!(features.store.child_ids(&node.id).unwrap(), vec![child.to_string()], "exactly one worker exists");
+  assert_eq!(
+    features.store.child_ids(&node.id).unwrap(),
+    vec![child.to_string()],
+    "exactly one worker exists"
+  );
 }
 
 #[tokio::test]
@@ -859,11 +949,15 @@ async fn a_due_steps_fire_whose_step_declares_no_outputs_is_refused_and_starts_n
   let expected = "scheduled task 'undeclared-steps' did not run: step 'select': task spec requires ## Expected Outputs";
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
   assert!(errors.iter().any(|error| text_of(error, "content").contains(expected)), "{errors:?}");
-  assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "the refused fire started no step");
+  assert!(
+    features.store.child_ids(&node.id).unwrap().is_empty(),
+    "the refused fire started no step"
+  );
 }
 
 #[tokio::test]
-async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_rounds_and_runs_handler_fires() {
+async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_rounds_and_runs_handler_fires()
+ {
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
@@ -886,7 +980,11 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
   tick(&tasks).await;
 
   let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
-  assert_eq!(errors.len(), 3, "one error per prompt, master and steps fire, none for the handler: {errors:?}");
+  assert_eq!(
+    errors.len(),
+    3,
+    "one error per prompt, master and steps fire, none for the handler: {errors:?}"
+  );
   assert!(errors.iter().all(|error| text_of(error, "content").contains("'gone-id'")), "{errors:?}");
   assert!(pending_inputs(&tasks, &node.id).is_empty(), "no input is queued");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
@@ -898,12 +996,19 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
   }
   let handler_slot = &session.extra[TASK_SCHEDULE_SLOTS]["synthetic-stale-handler"];
   assert!(handler_slot[LAST_SCHEDULED_RUN].is_string(), "the handler fires: {handler_slot}");
-  assert_ne!(handler_slot[LAST_RUN_STATUS], "failed", "a handler fire runs whatever the backend names");
+  assert_ne!(
+    handler_slot[LAST_RUN_STATUS], "failed",
+    "a handler fire runs whatever the backend names"
+  );
 
   let (status, body) = bound_delegate(&tasks, &node.id, &prompt.name, "").await;
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
   assert!(body.to_string().contains("'gone-id'"), "{body}");
-  assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 0, "the refused delegation builds no worker");
+  assert_eq!(
+    features.store.child_ids(&node.id).unwrap().len(),
+    0,
+    "the refused delegation builds no worker"
+  );
 
   features.store.switch_backend(&node.id, "pool").await.unwrap();
   tick_minutes_after_start(&tasks, 4).await;
@@ -914,7 +1019,8 @@ async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_round
   );
 
   features.store.switch_backend(&node.id, "synthetic").await.unwrap();
-  let current = prompt_task(&features, "synthetic-stale-current", &node.id, Some("/synthetic/repo"));
+  let current =
+    prompt_task(&features, "synthetic-stale-current", &node.id, Some("/synthetic/repo"));
   tick_minutes_after_start(&tasks, 6).await;
   let inputs = pending_inputs(&tasks, &node.id);
   assert!(
@@ -933,7 +1039,11 @@ async fn a_keyed_round_refuses_a_member_kind_the_launcher_refuses() {
   let _task = keyed_prompt_task(&features, "synthetic-keyed-kind", &node.id, KEYED_HOST);
 
   tick(&tasks).await;
-  assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "a session on a member kind takes the fire");
+  assert_eq!(
+    pending_inputs(&tasks, &node.id).len(),
+    1,
+    "a session on a member kind takes the fire"
+  );
 
   features.store.switch_backend(&node.id, NON_KEYED_BACKEND_ID).await.unwrap();
   tick_minutes_after_start(&tasks, 4).await;
@@ -943,7 +1053,10 @@ async fn a_keyed_round_refuses_a_member_kind_the_launcher_refuses() {
   assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the refused fire queues no input");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no worker starts");
   let session = features.store.get_session(&node.id).await.unwrap().unwrap();
-  assert_eq!(session.backend, NON_KEYED_BACKEND_ID, "the refusal leaves the session's backend unchanged");
+  assert_eq!(
+    session.backend, NON_KEYED_BACKEND_ID,
+    "the refusal leaves the session's backend unchanged"
+  );
   assert_eq!(session.extra[TASK_SCHEDULE_SLOTS]["synthetic-keyed-kind"][LAST_RUN_STATUS], "failed");
 
   assert!(
@@ -975,8 +1088,11 @@ fn keyed_member_kind_rules_admit_a_pool_with_an_accepted_member() {
     ),
   )
   .unwrap();
-  let schema =
-    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["cc-claude", "gemini", "devin"] };
+  let schema = ConfigSchema {
+    sections: Vec::new(),
+    legacy_keys: Vec::new(),
+    backend_types: vec!["cc-claude", "gemini", "devin"],
+  };
   let mut cfg = load_config(home.path(), &schema).unwrap();
 
   for backend in ["claude", "mixed"] {
@@ -991,7 +1107,8 @@ fn keyed_member_kind_rules_admit_a_pool_with_an_accepted_member() {
     .expect("a pool with no accepted member refuses");
   assert!(refusal.contains("(type 'gemini')") && refusal.contains("(type 'devin')"), "{refusal}");
 
-  cfg.backends.calls = [(CallClass::ImproveReview, CallTarget::Backend("bare".to_string()))].into_iter().collect();
+  cfg.backends.calls =
+    [(CallClass::ImproveReview, CallTarget::Backend("bare".to_string()))].into_iter().collect();
   let refusal = crate::rounds::session_backend_refusal(&cfg, "claude", true)
     .unwrap()
     .expect("an improve_review target with no accepted member refuses");
@@ -1017,8 +1134,11 @@ fn an_improve_review_member_without_a_launcher_kind_refuses_an_improve_host_roun
     ),
   )
   .unwrap();
-  let schema =
-    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["cc-claude", "gemini"] };
+  let schema = ConfigSchema {
+    sections: Vec::new(),
+    legacy_keys: Vec::new(),
+    backend_types: vec!["cc-claude", "gemini"],
+  };
   let cfg = load_config(home.path(), &schema).unwrap();
 
   assert_eq!(
@@ -1027,7 +1147,8 @@ fn an_improve_review_member_without_a_launcher_kind_refuses_an_improve_host_roun
     "an unkeyed task is not checked"
   );
   for backend in ["claude", "gem"] {
-    let refusal = crate::rounds::session_backend_refusal(&cfg, backend, true).unwrap().expect("refused");
+    let refusal =
+      crate::rounds::session_backend_refusal(&cfg, backend, true).unwrap().expect("refused");
     assert!(refusal.contains("backend 'gem' (type 'gemini')"), "{backend}: {refusal}");
   }
 }
@@ -1046,10 +1167,17 @@ async fn a_keyed_round_on_a_pool_with_an_unsupported_member_runs_on_the_supporte
 
   tick(&tasks).await;
   assert_eq!(pending_inputs(&tasks, &node.id).len(), 1, "the mixed pool admits the fire");
-  assert!(events_of(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty(), "no refusal is posted");
+  assert!(
+    events_of(&features, &node.id, event_types::ASSISTANT_ERROR).is_empty(),
+    "no refusal is posted"
+  );
 
   let (_leaf, run) = bound_round_leaf(&tasks, &task, "").await;
-  assert_eq!(run.backend.as_deref(), Some(KEYED_BACKEND_ID), "the round runs on the accepted member");
+  assert_eq!(
+    run.backend.as_deref(),
+    Some(KEYED_BACKEND_ID),
+    "the round runs on the accepted member"
+  );
 }
 
 /// A keyed round whose session backend pool holds no member the launcher accepts is refused before launch, naming

@@ -15,8 +15,8 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::{CREDENTIALS_FILENAME, SESSIONS_DIR_NAME};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::home::{
-  CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME, PUBLISH_DIR_NAME, RELEASE_LOCK_FILE_NAME, RELEASE_LOGS_DIR_NAME,
-  REMOTE_RUNS_DIR_NAME, RUN_STATE_DIR_NAME,
+  CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME, PUBLISH_DIR_NAME, RELEASE_LOCK_FILE_NAME,
+  RELEASE_LOGS_DIR_NAME, REMOTE_RUNS_DIR_NAME, RUN_STATE_DIR_NAME,
 };
 use charliebot_services::FeatureContext;
 use charliebot_store::run_records::THREADS_DIR_NAME;
@@ -25,7 +25,8 @@ use crate::backup::config::{BackupConfig, ResticSettings};
 
 /// The retention policy every run applies after its snapshot: three daily snapshots plus the last snapshot of each
 /// week within 15 days, relative to the newest snapshot.
-pub const RETENTION_ARGS: &[&str] = &["--keep-daily", "3", "--keep-within-weekly", "15d", "--prune"];
+pub const RETENTION_ARGS: &[&str] =
+  &["--keep-daily", "3", "--keep-within-weekly", "15d", "--prune"];
 
 /// The snapshot's exclusions, as restic patterns. A pattern without a slash matches that name at any depth, so the
 /// secrets file, `.git`, `.claude`, bytecode and caches are left out wherever they sit.
@@ -54,9 +55,10 @@ pub fn exclude_patterns(home: &Path) -> Vec<String> {
 
 /// The restic executable on PATH.
 pub fn restic_program() -> anyhow::Result<PathBuf> {
-  let path =
-    charliebot_core::paths::process_path().ok_or_else(|| anyhow!("PATH is unset, so restic cannot be found"))?;
-  charliebot_core::paths::executable_on_path("restic", &path).ok_or_else(|| anyhow!("restic is not on PATH"))
+  let path = charliebot_core::paths::process_path()
+    .ok_or_else(|| anyhow!("PATH is unset, so restic cannot be found"))?;
+  charliebot_core::paths::executable_on_path("restic", &path)
+    .ok_or_else(|| anyhow!("restic is not on PATH"))
 }
 
 impl ResticSettings {
@@ -84,7 +86,10 @@ impl ResticSettings {
     for pattern in exclude_patterns(home) {
       command.arg("--exclude").arg(pattern);
     }
-    checked(command.output().with_context(|| format!("running {}", program.display()))?, "restic backup")?;
+    checked(
+      command.output().with_context(|| format!("running {}", program.display()))?,
+      "restic backup",
+    )?;
     tracing::info!(repository = %self.repository, "backup_snapshot_created");
     self.forget()
   }
@@ -94,7 +99,10 @@ impl ResticSettings {
     let program = restic_program()?;
     let mut command = self.command(&program);
     command.arg("forget").args(RETENTION_ARGS);
-    checked(command.output().with_context(|| format!("running {}", program.display()))?, "restic forget")?;
+    checked(
+      command.output().with_context(|| format!("running {}", program.display()))?,
+      "restic forget",
+    )?;
     tracing::info!(repository = %self.repository, "backup_retention_applied");
     Ok(())
   }
@@ -106,8 +114,8 @@ impl ResticSettings {
     if !target.is_dir() {
       bail!("the restore target {} is not a directory", target.display());
     }
-    let mut entries =
-      fs::read_dir(target).with_context(|| format!("reading the restore target {}", target.display()))?;
+    let mut entries = fs::read_dir(target)
+      .with_context(|| format!("reading the restore target {}", target.display()))?;
     if entries.next().is_some() {
       bail!("the restore target {} is not empty", target.display());
     }
@@ -136,7 +144,11 @@ pub(crate) fn run_snapshot(features: &FeatureContext) -> anyhow::Result<String> 
   let cfg = features.config.get()?;
   let settings = cfg.section::<BackupConfig>(config::NAME).settings(&cfg.charliebot_home)?;
   settings.backup(&cfg.charliebot_home)?;
-  Ok(format!("restic backup of {} to {} completed", cfg.charliebot_home.display(), settings.repository))
+  Ok(format!(
+    "restic backup of {} to {} completed",
+    cfg.charliebot_home.display(),
+    settings.repository
+  ))
 }
 
 /// The output of a restic call, or the reason restic gave for failing.

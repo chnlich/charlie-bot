@@ -11,7 +11,9 @@ pub(crate) fn validate_cron_fields(values: &mut Map<String, Value>) -> Option<St
   }
   match values.get(TASK_SCHEDULE_SLOTS) {
     None | Some(Value::Null) => None,
-    Some(Value::Object(entries)) => entries.iter().find_map(|(task, entry)| validate_task_entry(task, entry)),
+    Some(Value::Object(entries)) => {
+      entries.iter().find_map(|(task, entry)| validate_task_entry(task, entry))
+    }
     Some(_) => Some(format!("{TASK_SCHEDULE_SLOTS} must be an object keyed by task name, or null")),
   }
 }
@@ -27,7 +29,8 @@ fn validate_task_entry(task: &str, entry: &Value) -> Option<String> {
     }
   }
   if entry.get(LAST_RUN_STATUS).is_some_and(|value| {
-    !value.is_null() && !matches!(value.as_str(), Some("running" | "success" | "failed" | "skipped" | "delivered"))
+    !value.is_null()
+      && !matches!(value.as_str(), Some("running" | "success" | "failed" | "skipped" | "delivered"))
   }) {
     return Some(format!("{LAST_RUN_STATUS} of task {task:?} must be a LastRunStatus or null"));
   }

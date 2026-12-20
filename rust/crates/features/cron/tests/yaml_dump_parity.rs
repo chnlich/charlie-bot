@@ -29,7 +29,20 @@ fn corpus() -> Vec<Value> {
     "multiline": "line one\n\nline three",
     "items": ["simple", 1, true, null, {"nested": "value"}],
   })];
-  for value in ["1_000", "0x1F", "0b101", "12:30", "2026-10-20 08:00:00", "=", "<<", "1e3", "inf", "017", "+1", "y"] {
+  for value in [
+    "1_000",
+    "0x1F",
+    "0b101",
+    "12:30",
+    "2026-10-20 08:00:00",
+    "=",
+    "<<",
+    "1e3",
+    "inf",
+    "017",
+    "+1",
+    "y",
+  ] {
     corpus.push(json!({"k": value}));
   }
   for value in ["-foo", "?foo", ":foo", "- foo", "? foo", "-"] {
@@ -82,6 +95,10 @@ fn cron_yaml_writer_matches_pyyaml_safe_c_dumper_for_the_corpus() {
       case["expected"]["pyyaml"].as_str().expect("PyYAML's dump is a string"),
       "PyYAML bytes differ for {value}"
     );
-    assert_eq!(case["expected"]["reads_back"], json!(true), "yaml.safe_load of the Rust dump is not {value}");
+    assert_eq!(
+      case["expected"]["reads_back"],
+      json!(true),
+      "yaml.safe_load of the Rust dump is not {value}"
+    );
   }
 }

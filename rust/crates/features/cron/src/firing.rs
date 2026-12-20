@@ -54,7 +54,10 @@ mod tests {
   fn a_firing_reference_parses_back_to_its_task_and_firing() {
     let reference = firing_ref(&task("nightly"), "2026-11-06T03:00:00-08:00");
     assert_eq!(reference, "cron:nightly:2026-11-06T03:00:00-08:00");
-    assert_eq!(parse_firing_ref(&reference), Some(("nightly".to_string(), "2026-11-06T03:00:00-08:00".to_string())));
+    assert_eq!(
+      parse_firing_ref(&reference),
+      Some(("nightly".to_string(), "2026-11-06T03:00:00-08:00".to_string()))
+    );
     assert_eq!(parse_firing_ref("nightly"), None);
     assert_eq!(parse_firing_ref("cron:nightly:"), None);
   }

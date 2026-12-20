@@ -70,7 +70,10 @@ pub struct Report {
 impl Report {
   /// The handler's one-line result.
   pub fn summary(&self) -> String {
-    format!("compacted {} run log files; {} runs were already compacted", self.compacted, self.already_compacted)
+    format!(
+      "compacted {} run log files; {} runs were already compacted",
+      self.compacted, self.already_compacted
+    )
   }
 }
 
@@ -141,7 +144,8 @@ fn plain_log_files(run_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     }
   }
   for (name, path) in directory_entries(run_dir)? {
-    let Some(index) = name.strip_prefix(RAW_LOG_NAME).and_then(|rest| rest.strip_prefix('.')) else {
+    let Some(index) = name.strip_prefix(RAW_LOG_NAME).and_then(|rest| rest.strip_prefix('.'))
+    else {
       continue;
     };
     if !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()) && path.is_file() {
@@ -204,12 +208,14 @@ fn verify_or_remove(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
 /// The compressed write of every byte of `plain`, synced to disk.
 fn write_compressed(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
   let mut input = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
-  let output = File::create(compressed).with_context(|| format!("creating {}", compressed.display()))?;
+  let output =
+    File::create(compressed).with_context(|| format!("creating {}", compressed.display()))?;
   let mut encoder = Encoder::new(BufWriter::new(output), COMPRESSION_LEVEL)
     .with_context(|| format!("starting the zstd frame for {}", compressed.display()))?;
   io::copy(&mut input, &mut encoder)
     .with_context(|| format!("compressing {} into {}", plain.display(), compressed.display()))?;
-  let mut writer = encoder.finish().with_context(|| format!("finishing {}", compressed.display()))?;
+  let mut writer =
+    encoder.finish().with_context(|| format!("finishing {}", compressed.display()))?;
   writer.flush().with_context(|| format!("flushing {}", compressed.display()))?;
   writer.get_ref().sync_all().with_context(|| format!("syncing {}", compressed.display()))?;
   Ok(())
@@ -218,18 +224,23 @@ fn write_compressed(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
 /// The compressed file's decompressed bytes equal the plain file's bytes.
 fn verify_equal(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
   let mut expected = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
-  let decoder = File::open(compressed).with_context(|| format!("opening {}", compressed.display()))?;
+  let decoder =
+    File::open(compressed).with_context(|| format!("opening {}", compressed.display()))?;
   let mut actual = Decoder::new(BufReader::new(decoder))
     .with_context(|| format!("reading the zstd frame of {}", compressed.display()))?;
   let mut expected_bytes = vec![0u8; VERIFY_CHUNK_BYTES];
   let mut actual_bytes = vec![0u8; VERIFY_CHUNK_BYTES];
   loop {
-    let expected_len =
-      fill(&mut expected, &mut expected_bytes).with_context(|| format!("reading {}", plain.display()))?;
-    let actual_len =
-      fill(&mut actual, &mut actual_bytes).with_context(|| format!("decompressing {}", compressed.display()))?;
+    let expected_len = fill(&mut expected, &mut expected_bytes)
+      .with_context(|| format!("reading {}", plain.display()))?;
+    let actual_len = fill(&mut actual, &mut actual_bytes)
+      .with_context(|| format!("decompressing {}", compressed.display()))?;
     if expected_len != actual_len || expected_bytes[..expected_len] != actual_bytes[..actual_len] {
-      bail!("the decompressed content of {} does not match {}", compressed.display(), plain.display());
+      bail!(
+        "the decompressed content of {} does not match {}",
+        compressed.display(),
+        plain.display()
+      );
     }
     if expected_len == 0 {
       return Ok(());
@@ -254,7 +265,9 @@ fn remove_partial(path: &Path) {
   match fs::remove_file(path) {
     Ok(()) => {}
     Err(error) if error.kind() == ErrorKind::NotFound => {}
-    Err(error) => tracing::warn!(path = %path.display(), error = %error, "run_log_compaction_partial_cleanup_failed"),
+    Err(error) => {
+      tracing::warn!(path = %path.display(), error = %error, "run_log_compaction_partial_cleanup_failed")
+    }
   }
 }
 
@@ -268,7 +281,11 @@ fn subdirectories(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
   let mut directories = Vec::new();
   for entry in entries {
     let entry = entry.with_context(|| format!("listing {}", path.display()))?;
-    if entry.file_type().with_context(|| format!("reading an entry of {}", path.display()))?.is_dir() {
+    if entry
+      .file_type()
+      .with_context(|| format!("reading an entry of {}", path.display()))?
+      .is_dir()
+    {
       directories.push(entry.path());
     }
   }
@@ -295,7 +312,8 @@ mod tests {
   use super::*;
 
   fn now() -> OffsetDateTime {
-    OffsetDateTime::parse("2026-11-06T12:00:00Z", &time::format_description::well_known::Rfc3339).unwrap()
+    OffsetDateTime::parse("2026-11-06T12:00:00Z", &time::format_description::well_known::Rfc3339)
+      .unwrap()
   }
 
   /// The three plain log files of the fixture run, with the bytes each holds: the event log, the raw log and a rotated
@@ -399,7 +417,10 @@ mod tests {
 
     let error = compact_finished_runs(dir.path(), now()).expect_err("a failed file fails the pass");
     let message = error.to_string();
-    assert!(message.contains(&format!("{RAW_LOG_NAME}.1")) && message.contains("creating"), "{message}");
+    assert!(
+      message.contains(&format!("{RAW_LOG_NAME}.1")) && message.contains("creating"),
+      "{message}"
+    );
     assert!(message.contains("1 run log files failed"), "{message}");
   }
 
@@ -409,9 +430,14 @@ mod tests {
     let plain = dir.path().join(RUN_EVENTS_NAME);
     fs::write(&plain, b"{\"type\": \"result\"}\n").unwrap();
     let compressed = run_logs::compressed_path(&plain);
-    fs::write(&compressed, zstd::stream::encode_all(b"something else\n".as_slice(), 3).unwrap()).unwrap();
-    let error = verify_or_remove(&plain, &compressed).expect_err("different content fails the check");
-    assert!(error.to_string().contains(RUN_EVENTS_NAME), "the failure names the compressed path: {error}");
+    fs::write(&compressed, zstd::stream::encode_all(b"something else\n".as_slice(), 3).unwrap())
+      .unwrap();
+    let error =
+      verify_or_remove(&plain, &compressed).expect_err("different content fails the check");
+    assert!(
+      error.to_string().contains(RUN_EVENTS_NAME),
+      "the failure names the compressed path: {error}"
+    );
     assert!(plain.is_file(), "the plain log stays");
     assert!(!compressed.exists(), "the mismatched compressed file is removed");
   }
@@ -438,9 +464,14 @@ mod tests {
     )
     .unwrap();
     let compressed = run_logs::compressed_path(&plain);
-    fs::write(&compressed, zstd::stream::encode_all(b"{\"type\":\"assistant\"}\n".as_slice(), 3).unwrap()).unwrap();
+    fs::write(
+      &compressed,
+      zstd::stream::encode_all(b"{\"type\":\"assistant\"}\n".as_slice(), 3).unwrap(),
+    )
+    .unwrap();
 
-    verify_or_remove(&plain, &compressed).expect_err("the stored file lacks a line of the plain file");
+    verify_or_remove(&plain, &compressed)
+      .expect_err("the stored file lacks a line of the plain file");
 
     assert!(plain.is_file(), "the plain log stays");
     assert!(!compressed.exists(), "the mismatched compressed file is removed");

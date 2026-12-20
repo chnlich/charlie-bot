@@ -44,8 +44,9 @@ impl ResticSettings {
   /// A check that the password file is readable: the file is opened and closed, and the error names its path when the
   /// open fails.
   pub fn check_password_file(&self) -> anyhow::Result<()> {
-    let file = File::open(&self.password_file)
-      .with_context(|| format!("backup.password_file {} is not readable", self.password_file.display()))?;
+    let file = File::open(&self.password_file).with_context(|| {
+      format!("backup.password_file {} is not readable", self.password_file.display())
+    })?;
     drop(file);
     Ok(())
   }

@@ -26,7 +26,9 @@ fn register_handler(registry: &mut RuntimeHooks) -> Result<(), charliebot_servic
   registry.scheduled_handler("synthetic", handler)
 }
 
-fn register_duplicate_handler(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_duplicate_handler(
+  registry: &mut RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
   registry.scheduled_handler("synthetic", handler)
 }
 

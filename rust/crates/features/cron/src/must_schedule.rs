@@ -31,8 +31,10 @@ pub fn check(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), Stri
   let directory = cron_dir(cfg);
   let named = named_handlers(&directory).map_err(|error| format!("{error:#}"))?;
   let recorded = recorded_handlers(cfg).map_err(|error| format!("{error:#}"))?;
-  let missing: Vec<&str> =
-    registry.must_scheduled_handler_names().filter(|name| recorded.contains(*name) && !named.contains(*name)).collect();
+  let missing: Vec<&str> = registry
+    .must_scheduled_handler_names()
+    .filter(|name| recorded.contains(*name) && !named.contains(*name))
+    .collect();
   if missing.is_empty() {
     return Ok(());
   }
@@ -75,7 +77,12 @@ pub(crate) async fn report_at_start(scheduler: &CronScheduler, features: &Featur
 fn record_named(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
   let named = named_handlers(&cron_dir(cfg)).map_err(|error| format!("{error:#}"))?;
   let mut recorded = recorded_handlers(cfg).map_err(|error| format!("{error:#}"))?;
-  recorded.extend(registry.must_scheduled_handler_names().filter(|name| named.contains(*name)).map(str::to_string));
+  recorded.extend(
+    registry
+      .must_scheduled_handler_names()
+      .filter(|name| named.contains(*name))
+      .map(str::to_string),
+  );
   let path = cron_handlers_seen_path(&cfg.charliebot_home);
   let text = serde_json::to_string_pretty(&recorded).map_err(|error| format!("{error:#}"))?;
   std::fs::create_dir_all(state_dir(&cfg.charliebot_home))
@@ -130,7 +137,9 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("test.must_schedule", |registry| {
-        registry.scheduled_handler("synthetic_handler", |_features, _args| Box::pin(async { Ok("ok".to_string()) }))?;
+        registry.scheduled_handler("synthetic_handler", |_features, _args| {
+          Box::pin(async { Ok("ok".to_string()) })
+        })?;
         registry.must_be_scheduled("synthetic_handler")
       })
       .unwrap();
@@ -142,7 +151,8 @@ mod tests {
     let (home, tasks) = feature_context();
     let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
-    check(&declaring_registry(), &cfg).expect("an instance that never had the task is not told of it");
+    check(&declaring_registry(), &cfg)
+      .expect("an instance that never had the task is not told of it");
     assert!(!cron_handlers_seen_path(home.path()).exists(), "the check writes no record");
   }
 
@@ -151,10 +161,15 @@ mod tests {
     let (home, tasks) = feature_context();
     let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
-    let file = write_task(home.path(), "gone", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));
+    let file = write_task(
+      home.path(),
+      "gone",
+      &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}),
+    );
     record_named(&declaring_registry(), &cfg).expect("the start records the named handler");
     std::fs::remove_file(&file).unwrap();
-    let error = check(&declaring_registry(), &cfg).expect_err("the recorded handler has no cron file now");
+    let error =
+      check(&declaring_registry(), &cfg).expect_err("the recorded handler has no cron file now");
     assert!(error.contains("`synthetic_handler`"), "{error}");
     assert!(error.contains("handler: <name>"), "{error}");
     assert!(error.contains(&home.path().display().to_string()), "the directory is named: {error}");
@@ -178,7 +193,11 @@ mod tests {
   fn an_enabled_cron_file_names_the_handler() {
     let (home, tasks) = feature_context();
     let features = Arc::clone(&tasks.features);
-    write_task(home.path(), "enabled", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));
+    write_task(
+      home.path(),
+      "enabled",
+      &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}),
+    );
     let cfg = features.config.get().unwrap();
     record_named(&declaring_registry(), &cfg).expect("the start records the named handler");
     check(&declaring_registry(), &cfg).expect("a scheduled task names its handler");
@@ -192,7 +211,9 @@ mod tests {
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("test.plain", |registry| {
-        registry.scheduled_handler("synthetic_handler", |_features, _args| Box::pin(async { Ok("ok".to_string()) }))
+        registry.scheduled_handler("synthetic_handler", |_features, _args| {
+          Box::pin(async { Ok("ok".to_string()) })
+        })
       })
       .unwrap();
     write_task(home.path(), "gone", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));

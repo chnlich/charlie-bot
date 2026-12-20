@@ -43,8 +43,13 @@ impl TurnContribution for CronTurnContribution {
       return Ok(Vec::new());
     }
     let source_ref = prompt_doc_path(DEFAULT_MANAGER_PROMPT_REL);
-    let text = read_prompt_text(repo, &source_ref).map_err(|error| anyhow::anyhow!("read {source_ref}: {error:?}"))?;
-    let source = PromptSource { scope: SCOPE_NODE.to_string(), source_ref, source_session_id: Some(meta.id.clone()) };
+    let text = read_prompt_text(repo, &source_ref)
+      .map_err(|error| anyhow::anyhow!("read {source_ref}: {error:?}"))?;
+    let source = PromptSource {
+      scope: SCOPE_NODE.to_string(),
+      source_ref,
+      source_session_id: Some(meta.id.clone()),
+    };
     Ok(vec![RuleSegment { text, sources: vec![source], delivery: DELIVERY_FULL.to_string() }])
   }
 }

@@ -158,7 +158,9 @@ pub fn validate_task(task: &ScheduledTaskConfig) -> Result<(), String> {
     + usize::from(task.steps.as_ref().is_some_and(|value| !value.is_empty()))
     + usize::from(task.handler.as_ref().is_some_and(|value| !value.is_empty()));
   if source_count != 1 {
-    return Err("task must have exactly one of 'prompt', 'prompt_file', 'steps', or 'handler'".to_string());
+    return Err(
+      "task must have exactly one of 'prompt', 'prompt_file', 'steps', or 'handler'".to_string(),
+    );
   }
   if task.handler_args.is_some() && task.handler.as_deref().is_none_or(str::is_empty) {
     return Err("handler_args needs a task with 'handler'".to_string());
@@ -168,7 +170,9 @@ pub fn validate_task(task: &ScheduledTaskConfig) -> Result<(), String> {
       return Err("mode 'master' requires a prompt source ('prompt' or 'prompt_file')".to_string());
     }
     if task.steps.is_some() || task.handler.as_ref().is_some_and(|value| !value.is_empty()) {
-      return Err("mode 'master' forbids 'steps' and 'handler'; the manager wake is a prompt".to_string());
+      return Err(
+        "mode 'master' forbids 'steps' and 'handler'; the manager wake is a prompt".to_string(),
+      );
     }
   }
   if task.steps.as_ref().is_some_and(Vec::is_empty) {
@@ -204,7 +208,10 @@ pub fn validate_task(task: &ScheduledTaskConfig) -> Result<(), String> {
         ));
       }
       if step.backend.as_deref().is_none_or(str::is_empty) {
-        return Err(format!("step '{}' declares distinct_backend_from, so it must name its own backend", step.name));
+        return Err(format!(
+          "step '{}' declares distinct_backend_from, so it must name its own backend",
+          step.name
+        ));
       }
       if steps[source_position].backend.as_deref().is_none_or(str::is_empty) {
         return Err(format!(
@@ -232,13 +239,23 @@ pub fn browser_login_hosts(cfg: &CharlieBotConfig) -> Vec<String> {
 
 /// The load-time check of a task's `improve_host`: the value names a host in `login_hosts`, and the key sits only on a
 /// task with a prompt that is not `mode: master`, steps or a handler. Those tasks start no round the launcher carries.
-pub fn validate_improve_host(task: &ScheduledTaskConfig, login_hosts: &[String]) -> Result<(), String> {
+pub fn validate_improve_host(
+  task: &ScheduledTaskConfig,
+  login_hosts: &[String],
+) -> Result<(), String> {
   let Some(host) = task.improve_host.as_deref() else {
     return Ok(());
   };
   let has_prompt = task.prompt.as_deref().is_some_and(|prompt| !prompt.is_empty());
-  if !has_prompt || task.mode == Some(TaskMode::Master) || task.steps.is_some() || task.handler.is_some() {
-    return Err("improve_host needs a task with a 'prompt' that is not mode 'master', steps or a handler".to_string());
+  if !has_prompt
+    || task.mode == Some(TaskMode::Master)
+    || task.steps.is_some()
+    || task.handler.is_some()
+  {
+    return Err(
+      "improve_host needs a task with a 'prompt' that is not mode 'master', steps or a handler"
+        .to_string(),
+    );
   }
   if !login_hosts.iter().any(|login_host| login_host == host) {
     return Err(format!("improve_host '{host}' names no host in host_auth.browser_logins"));
@@ -294,10 +311,12 @@ pub struct UpdateBody {
 
 /// The task file model for one resolved mapping, named by the file stem and checked by [`validate_task`].
 pub fn task_from_value(name: &str, value: Value) -> Result<ScheduledTaskConfig, String> {
-  let mut object = value.as_object().cloned().ok_or_else(|| "cron config must be a mapping".to_string())?;
+  let mut object =
+    value.as_object().cloned().ok_or_else(|| "cron config must be a mapping".to_string())?;
   object.insert("name".to_string(), Value::String(name.to_string()));
   let body = Value::Object(object);
-  let parsed = serde_json::from_value::<ScheduledTaskConfig>(body).map_err(|error| error.to_string())?;
+  let parsed =
+    serde_json::from_value::<ScheduledTaskConfig>(body).map_err(|error| error.to_string())?;
   validate_task(&parsed)?;
   Ok(parsed)
 }
@@ -307,7 +326,8 @@ mod tests {
   #[test]
   fn a_login_requirement_holds_only_while_the_instance_configures_no_login() {
     let (_home, without) = crate::test_support::feature_context();
-    let (_logins, with) = crate::test_support::feature_context_with_login_hosts(&["synthetic-host"]);
+    let (_logins, with) =
+      crate::test_support::feature_context_with_login_hosts(&["synthetic-host"]);
     let without = without.features.config.get().expect("the config loads");
     let with = with.features.config.get().expect("the config loads");
     assert!(!RequiredConfig::BrowserLogins.is_configured(&without));

@@ -53,7 +53,12 @@ pub(super) struct FireRuns(Arc<Mutex<State>>);
 
 impl FireRuns {
   pub(super) fn is_running(&self, kind: FireRunKind, name: &str) -> bool {
-    self.0.lock().expect("scheduled fire runs mutex is not poisoned").running.contains_key(&(kind, name.to_string()))
+    self
+      .0
+      .lock()
+      .expect("scheduled fire runs mutex is not poisoned")
+      .running
+      .contains_key(&(kind, name.to_string()))
   }
 
   /// Starts `run` as a run of `kind` under `name`, serving `firing`, unless a stop began or that run already runs. A run
@@ -93,7 +98,12 @@ impl FireRuns {
   /// Starts a task's tick work, unless its previous tick work still runs or a stop began. The tick serves the fires it
   /// decides at its `wake` time. A tick run has no undo: an aborted tick leaves its occurrence as the store records it,
   /// and the next tick decides it.
-  pub(super) fn start_tick(&self, name: String, wake: String, run: impl Future<Output = ()> + Send + 'static) -> bool {
+  pub(super) fn start_tick(
+    &self,
+    name: String,
+    wake: String,
+    run: impl Future<Output = ()> + Send + 'static,
+  ) -> bool {
     self.start(FireRunKind::Tick, name, wake, run, async { Ok(()) }).is_ok()
   }
 
@@ -169,7 +179,8 @@ impl FireRuns {
     let finished = {
       let mut state = self.0.lock().expect("scheduled fire runs mutex is not poisoned");
       let tasks = std::mem::take(&mut state.tasks);
-      let (finished, pending): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|run| run.handle.is_finished());
+      let (finished, pending): (Vec<_>, Vec<_>) =
+        tasks.into_iter().partition(|run| run.handle.is_finished());
       state.tasks = pending;
       finished
     };
@@ -229,7 +240,14 @@ impl FireRuns {
   #[cfg(test)]
   pub(super) async fn wait_for_idle(&self, kind: FireRunKind) {
     tokio::time::timeout(Duration::from_secs(5), async {
-      while self.0.lock().expect("scheduled fire runs mutex is not poisoned").running.keys().any(|(k, _)| *k == kind) {
+      while self
+        .0
+        .lock()
+        .expect("scheduled fire runs mutex is not poisoned")
+        .running
+        .keys()
+        .any(|(k, _)| *k == kind)
+      {
         tokio::task::yield_now().await;
       }
     })
@@ -241,7 +259,13 @@ impl FireRuns {
   /// Whether every tracked run's task has finished, so a test reaps a run that has ended without reaping it itself.
   #[cfg(test)]
   pub(super) fn all_finished(&self) -> bool {
-    self.0.lock().expect("scheduled fire runs mutex is not poisoned").tasks.iter().all(|run| run.handle.is_finished())
+    self
+      .0
+      .lock()
+      .expect("scheduled fire runs mutex is not poisoned")
+      .tasks
+      .iter()
+      .all(|run| run.handle.is_finished())
   }
 }
 
@@ -252,7 +276,12 @@ struct InFlight {
 
 impl Drop for InFlight {
   fn drop(&mut self) {
-    self.active.lock().expect("scheduled fire runs mutex is not poisoned").running.remove(&self.key);
+    self
+      .active
+      .lock()
+      .expect("scheduled fire runs mutex is not poisoned")
+      .running
+      .remove(&self.key);
   }
 }
 
@@ -295,7 +324,11 @@ mod tests {
 
     assert!(dropped.load(Ordering::SeqCst), "the aborted run's future is dropped");
     assert!(
-      runs.start(FireRunKind::Handler, "next".to_string(), "firing".to_string(), async {}, async { Ok(()) }).is_err(),
+      runs
+        .start(FireRunKind::Handler, "next".to_string(), "firing".to_string(), async {}, async {
+          Ok(())
+        })
+        .is_err(),
       "no run starts once the stop began"
     );
   }
@@ -328,7 +361,10 @@ mod tests {
         .is_ok()
     );
 
-    runs.stop(Duration::from_secs(1)).await.expect("only the aborted run's undo runs, and it succeeds");
+    runs
+      .stop(Duration::from_secs(1))
+      .await
+      .expect("only the aborted run's undo runs, and it succeeds");
 
     assert!(undone.load(Ordering::SeqCst), "the aborted run's undo ran");
   }
@@ -347,9 +383,15 @@ mod tests {
       !runs.start_tick("a".to_string(), "wake".to_string(), async {}),
       "the task's next tick waits for its previous tick"
     );
-    assert!(runs.start_tick("b".to_string(), "wake".to_string(), async {}), "another task's tick starts at once");
+    assert!(
+      runs.start_tick("b".to_string(), "wake".to_string(), async {}),
+      "another task's tick starts at once"
+    );
     assert!(runs.is_running(FireRunKind::Tick, "a"), "the held tick is tracked under its kind");
-    assert!(!runs.is_running(FireRunKind::Handler, "a"), "a tick does not count as the task's handler run");
+    assert!(
+      !runs.is_running(FireRunKind::Handler, "a"),
+      "a tick does not count as the task's handler run"
+    );
 
     release.send(()).expect("the held tick is still waiting");
     runs.wait_for_idle(FireRunKind::Tick).await;
@@ -364,13 +406,19 @@ mod tests {
   #[tokio::test]
   async fn a_panicked_tick_is_reaped_without_failing_and_frees_its_task() {
     let runs = FireRuns::default();
-    assert!(runs.start_tick("a".to_string(), "wake".to_string(), async { panic!("the tick work panics") }));
+    assert!(
+      runs
+        .start_tick("a".to_string(), "wake".to_string(), async { panic!("the tick work panics") })
+    );
     while !runs.all_finished() {
       tokio::task::yield_now().await;
     }
 
     runs.reap_finished().await;
 
-    assert!(runs.start_tick("a".to_string(), "wake".to_string(), async {}), "the panicked task's next tick starts");
+    assert!(
+      runs.start_tick("a".to_string(), "wake".to_string(), async {}),
+      "the panicked task's next tick starts"
+    );
   }
 }

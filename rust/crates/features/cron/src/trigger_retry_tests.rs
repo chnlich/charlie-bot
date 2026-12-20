@@ -9,7 +9,8 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::lost_turn::LostTurn;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
+  LAST_RUN_STATUS, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec,
+  UtcDateTime,
 };
 use charliebot_store::{CreateTask, TaskCaller};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -18,7 +19,9 @@ use serde_json::{Map, Value, json};
 use crate::fire_runs::FireRuns;
 use crate::firing::parse_firing_ref;
 use crate::scheduler::CronScheduler;
-use crate::test_support::{auto_manager, feature_context_with_auto, install_execution, write_prompted_task};
+use crate::test_support::{
+  auto_manager, feature_context_with_auto, install_execution, write_prompted_task,
+};
 use crate::trigger_retry;
 use charliebot_tasks::task_runtime::TaskRuntime;
 
@@ -30,7 +33,11 @@ fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValu
 }
 
 /// The persisted events of `session_id` whose type is `event_type`.
-fn events_of_type(features: &FeatureContext, session_id: &str, event_type: &str) -> Vec<CompactValue> {
+fn events_of_type(
+  features: &FeatureContext,
+  session_id: &str,
+  event_type: &str,
+) -> Vec<CompactValue> {
   features
     .store
     .load_all_facts(session_id)
@@ -44,7 +51,9 @@ fn events_of_type(features: &FeatureContext, session_id: &str, event_type: &str)
 fn retry_inputs(features: &FeatureContext, session_id: &str) -> Vec<CompactValue> {
   events_of_type(features, session_id, event_types::SCHEDULED_TRIGGER)
     .into_iter()
-    .filter(|event| event.get("id").and_then(CompactValue::as_str).is_some_and(|id| id.ends_with(":retry")))
+    .filter(|event| {
+      event.get("id").and_then(CompactValue::as_str).is_some_and(|id| id.ends_with(":retry"))
+    })
     .collect()
 }
 
@@ -75,7 +84,8 @@ fn utc_whole_second(moment: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 #[tokio::test]
-async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_the_second_failure() {
+async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_the_second_failure()
+{
   let log = LogCapture::default();
   let _log_guard = log.install();
   let (_home, tasks) = feature_context_with_auto(&["member-a"]);
@@ -83,7 +93,8 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
   install_turn_execution(&tasks);
   // The fire's turn runs through the task execution adapter, so an exhausted pool ends the turn as it does in a server.
   let reset = utc_whole_second(Utc::now() + Duration::hours(2));
-  let reset_utc = UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
+  let reset_utc =
+    UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
   let cfg = features.config.get().unwrap();
   tasks
     .pool
@@ -103,7 +114,9 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
   let original = events_of_type(&features, &node.id, event_types::SCHEDULED_TRIGGER);
   assert_eq!(original.len(), 1, "one trigger input: {original:?}");
   assert!(pending_inputs(&tasks, &node.id).is_empty(), "the failed turn claimed the trigger input");
-  let pending = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().expect("the lost fire has a retry");
+  let pending = trigger_retry::pending_retry(&features, TASK, &node.id)
+    .unwrap()
+    .expect("the lost fire has a retry");
   assert_eq!(pending.resume_at, reset_utc, "the retry resumes at the reset the pool names");
   assert!(retry_inputs(&features, &node.id).is_empty(), "nothing is re-admitted before the reset");
 
@@ -121,25 +134,39 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
   let text = log.text();
   let lines: Vec<&str> = text
     .lines()
-    .filter(|line| line.contains("scheduled_fire_delivered") && line.contains(&format!("due=\"{due}\"")))
+    .filter(|line| {
+      line.contains("scheduled_fire_delivered") && line.contains(&format!("due=\"{due}\""))
+    })
     .collect();
   assert_eq!(lines.len(), 1, "{text}");
   assert!(lines[0].contains(&format!("task=\"{TASK}\"")), "{text}");
   // The retry carries the fire's input, and the sentence that gives its delay and cause, since it reached the session
   // more than a minute after its due time.
   let retry_content = retries[0].get("content").and_then(CompactValue::as_str).unwrap_or_default();
-  let original_content = original[0].get("content").and_then(CompactValue::as_str).unwrap_or_default();
-  assert!(retry_content.starts_with(original_content), "the retry carries the fire's input: {retry_content}");
+  let original_content =
+    original[0].get("content").and_then(CompactValue::as_str).unwrap_or_default();
   assert!(
-    retry_content.contains("after its due time; its largest cause was a retry held by a quota error ("),
+    retry_content.starts_with(original_content),
+    "the retry carries the fire's input: {retry_content}"
+  );
+  assert!(
+    retry_content
+      .contains("after its due time; its largest cause was a retry held by a quota error ("),
     "the retry names its delay and cause: {retry_content}"
   );
   // The retry's line marks it as a retry, and its decided_at is in the task's timezone, not UTC.
   assert!(lines[0].contains("retry=true"), "{text}");
   assert!(lines[0].contains("cause=\"a retry held by a quota error\""), "{text}");
-  let decided_at = lines[0].split("decided_at=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+  let decided_at = lines[0]
+    .split("decided_at=\"")
+    .nth(1)
+    .and_then(|rest| rest.split('"').next())
+    .unwrap_or_default();
   let offset = DateTime::parse_from_rfc3339(decided_at).unwrap().offset().local_minus_utc();
-  assert!(offset == -8 * 3600 || offset == -7 * 3600, "decided_at is in America/Los_Angeles: {decided_at}");
+  assert!(
+    offset == -8 * 3600 || offset == -7 * 3600,
+    "decided_at is in America/Los_Angeles: {decided_at}"
+  );
   assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none());
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("failed")));
@@ -169,7 +196,8 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
   let node = bound_task(&tasks, "UTC").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
-  let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
+  let trigger =
+    pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
 
   // The turn starts the fire's bound round, then ends on the quota error.
   let round = features
@@ -209,15 +237,25 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
   };
   trigger_retry::on_lost_turn(&features, lost).await.unwrap();
 
-  assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none(), "no retry is recorded");
+  assert!(
+    trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none(),
+    "no retry is recorded"
+  );
   assert!(retry_inputs(&features, &node.id).is_empty(), "no retry is admitted");
   let skips = events_of_type(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
   assert_eq!(skips.len(), 1, "the skip reason is recorded: {skips:?}");
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
-  assert!(reason.contains("already started after the fire") && reason.contains(&round.id), "{reason}");
+  assert!(
+    reason.contains("already started after the fire") && reason.contains(&round.id),
+    "{reason}"
+  );
   // The fire was never retried, so its server-log line is not a retry's.
-  let skip_lines: Vec<String> =
-    log.text().lines().filter(|line| line.contains("scheduled_fire_skipped")).map(str::to_string).collect();
+  let skip_lines: Vec<String> = log
+    .text()
+    .lines()
+    .filter(|line| line.contains("scheduled_fire_skipped"))
+    .map(str::to_string)
+    .collect();
   assert_eq!(skip_lines.len(), 1, "{skip_lines:?}");
   assert!(
     skip_lines[0].contains("retry=false"),
@@ -238,7 +276,8 @@ async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_
   let node = bound_task(&tasks, "UTC").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
-  let trigger = pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
+  let trigger =
+    pending_inputs(&tasks, &node.id).into_iter().next().expect("the fire's input is queued");
 
   let lost = LostTurn {
     session_id: node.id.clone(),
@@ -248,7 +287,9 @@ async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_
     reason: "API Error: 401 Unauthorized".to_string(),
   };
   trigger_retry::on_lost_turn(&features, lost).await.unwrap();
-  let pending = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().expect("the lost fire has a retry");
+  let pending = trigger_retry::pending_retry(&features, TASK, &node.id)
+    .unwrap()
+    .expect("the lost fire has a retry");
   assert!(pending.input_id.ends_with(":retry"), "{pending:?}");
   assert!(pending.resume_at > UtcDateTime::now(), "the retry resumes in the future: {pending:?}");
 
@@ -274,7 +315,11 @@ async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_
     "the failed retry carries the 401: {errors:?}"
   );
   let pending_now = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap();
-  assert_eq!(pending_now.map(|retry| retry.input_id), Some(pending.input_id), "no second retry is scheduled");
+  assert_eq!(
+    pending_now.map(|retry| retry.input_id),
+    Some(pending.input_id),
+    "no second retry is scheduled"
+  );
 }
 
 /// The credentials a fire's turn reads. The production task execution adapter stays installed, so the turn runs as it

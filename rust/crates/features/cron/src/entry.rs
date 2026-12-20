@@ -30,7 +30,10 @@ pub fn register(hooks: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(
       owner: "cron",
       on: MetadataFile::Session,
       after: Some("backend"),
-      fields: CRON_SLOT_FIELDS.into_iter().map(|name| SlotField { name, default: Value::Null }).collect(),
+      fields: CRON_SLOT_FIELDS
+        .into_iter()
+        .map(|name| SlotField { name, default: Value::Null })
+        .collect(),
     },
     validate_cron_fields,
   )?;

@@ -135,8 +135,8 @@ impl std::error::Error for TaskFileReadError {
 
 /// One cron task file, read as YAML and required to be a mapping.
 pub fn read_task_file(path: &Path) -> Result<TaskFile, TaskFileReadError> {
-  let raw =
-    std::fs::read_to_string(path).map_err(|error| TaskFileReadError::Read { path: path.to_path_buf(), error })?;
+  let raw = std::fs::read_to_string(path)
+    .map_err(|error| TaskFileReadError::Read { path: path.to_path_buf(), error })?;
   let yaml = serde_yaml::from_str::<serde_yaml::Value>(&raw).map_err(TaskFileReadError::Decode)?;
   match serde_json::to_value(yaml).map_err(TaskFileReadError::Convert)? {
     Value::Object(mapping) => Ok(mapping),
@@ -189,7 +189,9 @@ pub enum TaskFileKeyError {
 impl Display for TaskFileKeyError {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match self {
-      Self::Read { path, error } => write!(formatter, "{}: {}", path.display(), error.message_without_path()),
+      Self::Read { path, error } => {
+        write!(formatter, "{}: {}", path.display(), error.message_without_path())
+      }
       Self::Write { path, error } => write!(formatter, "{}: {error}", path.display()),
     }
   }
@@ -206,14 +208,20 @@ impl std::error::Error for TaskFileKeyError {
 
 /// Set one top-level key in a cron task's YAML file on disk while keeping all other keys.
 pub fn write_task_key_at(path: &Path, key: &str, value: Value) -> Result<(), TaskFileKeyError> {
-  let mut data = read_task_file(path).map_err(|error| TaskFileKeyError::Read { path: path.to_path_buf(), error })?;
+  let mut data = read_task_file(path)
+    .map_err(|error| TaskFileKeyError::Read { path: path.to_path_buf(), error })?;
   data.insert(key.to_string(), value);
   write_task_file(path, &Value::Object(data))
     .map_err(|error| TaskFileKeyError::Write { path: path.to_path_buf(), error })
 }
 
 /// Set one top-level key in the named cron task's YAML file under `home` while keeping all other keys.
-pub fn write_task_key(home: &Path, name: &str, key: &str, value: Value) -> Result<(), TaskFileKeyError> {
+pub fn write_task_key(
+  home: &Path,
+  name: &str,
+  key: &str,
+  value: Value,
+) -> Result<(), TaskFileKeyError> {
   write_task_key_at(&cron_path_for_home(home, name), key, value)
 }
 
@@ -225,12 +233,18 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// The YAML and prompt snapshot, unchanged until one of its file mtimes moves.
-pub fn load_snapshot(features: &Arc<FeatureContext>, cfg: &CharlieBotConfig) -> anyhow::Result<CronSnapshot> {
+pub fn load_snapshot(
+  features: &Arc<FeatureContext>,
+  cfg: &CharlieBotConfig,
+) -> anyhow::Result<CronSnapshot> {
   read_snapshot(features, cfg)
 }
 
 /// The snapshot of the cron files for the features' repository.
-pub(crate) fn read_snapshot(features: &FeatureContext, cfg: &CharlieBotConfig) -> anyhow::Result<CronSnapshot> {
+pub(crate) fn read_snapshot(
+  features: &FeatureContext,
+  cfg: &CharlieBotConfig,
+) -> anyhow::Result<CronSnapshot> {
   let repo = repo_root(features);
   load_snapshot_for_paths(&cron_dir(cfg), &repo, &crate::config::browser_login_hosts(cfg))
 }
@@ -242,7 +256,11 @@ pub(crate) fn load_snapshot_for_paths(
   repo: &RepoRoot,
   login_hosts: &[String],
 ) -> anyhow::Result<CronSnapshot> {
-  let key = SnapshotKey { directory: directory.to_path_buf(), repo: repo.clone(), login_hosts: login_hosts.to_vec() };
+  let key = SnapshotKey {
+    directory: directory.to_path_buf(),
+    repo: repo.clone(),
+    login_hosts: login_hosts.to_vec(),
+  };
   let snapshots = SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()));
   let mut snapshots = snapshots.lock().expect("cron snapshot mutex is not poisoned");
   if let Some(cached) = snapshots.get(&key) {
@@ -270,7 +288,8 @@ fn reload_snapshot(
     }
     Err(error) => return Err(error.into()),
   };
-  let mut paths = entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>()?;
+  let mut paths =
+    entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>()?;
   paths.sort();
   let mut snapshot = CronSnapshot::default();
   let mut prompt_paths = Vec::new();
@@ -320,7 +339,9 @@ pub fn load_file(
   repo: &RepoRoot,
   login_hosts: &[String],
 ) -> Result<ScheduledTaskConfig, String> {
-  load_file_with_prompts(path, name, repo, login_hosts).map(|(task, _)| task).map_err(|(error, _)| error)
+  load_file_with_prompts(path, name, repo, login_hosts)
+    .map(|(task, _)| task)
+    .map_err(|(error, _)| error)
 }
 
 fn load_file_with_prompts(
@@ -341,11 +362,14 @@ fn load_file_with_prompts(
   let body = read_task_file(path).map_err(|error| (error.to_string(), Vec::new()))?;
   let body = Value::Object(body);
   let prompts = prompt_paths(&body, repo);
-  validate_body(name, body, repo, login_hosts).map(|task| (task, prompts.clone())).map_err(|error| (error, prompts))
+  validate_body(name, body, repo, login_hosts)
+    .map(|task| (task, prompts.clone()))
+    .map_err(|error| (error, prompts))
 }
 
 fn prompt_paths(body: &Value, repo: &RepoRoot) -> Vec<PathBuf> {
-  let entries = std::iter::once(body).chain(body.get("steps").and_then(Value::as_array).into_iter().flatten());
+  let entries =
+    std::iter::once(body).chain(body.get("steps").and_then(Value::as_array).into_iter().flatten());
   entries
     .filter_map(|entry| entry.get("prompt_file").and_then(Value::as_str))
     .filter(|pointer| !pointer.is_empty())
@@ -359,7 +383,10 @@ fn prompt_paths(body: &Value, repo: &RepoRoot) -> Vec<PathBuf> {
     .collect()
 }
 
-fn snapshot_fingerprint(directory: &Path, prompt_paths: &[PathBuf]) -> anyhow::Result<SnapshotFingerprint> {
+fn snapshot_fingerprint(
+  directory: &Path,
+  prompt_paths: &[PathBuf],
+) -> anyhow::Result<SnapshotFingerprint> {
   let mut cron_files = Vec::new();
   match std::fs::read_dir(directory) {
     Ok(entries) => {
@@ -370,7 +397,9 @@ fn snapshot_fingerprint(directory: &Path, prompt_paths: &[PathBuf]) -> anyhow::R
           continue;
         }
         let (modified, len) = match path.metadata() {
-          Ok(metadata) => (modified_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.len()),
+          Ok(metadata) => {
+            (modified_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.len())
+          }
           Err(error) => {
             tracing::warn!(path = %path.display(), error = %error, "cron_file_metadata_unreadable");
             (0.0, 0)
@@ -392,7 +421,11 @@ fn snapshot_fingerprint(directory: &Path, prompt_paths: &[PathBuf]) -> anyhow::R
         return Ok(SnapshotFingerprint { cron_files, prompt_files: None });
       }
     };
-    prompt_files.push((path.clone(), modified_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.len()));
+    prompt_files.push((
+      path.clone(),
+      modified_seconds(metadata.mtime(), metadata.mtime_nsec()),
+      metadata.len(),
+    ));
   }
   prompt_files.sort_by(|left, right| left.0.cmp(&right.0));
   Ok(SnapshotFingerprint { cron_files, prompt_files: Some(prompt_files) })
@@ -454,7 +487,8 @@ pub fn validate_body(
     }
   }
   if body.get("timezone").and_then(Value::as_str) == Some("local") {
-    let zone = detect_local_timezone().map_err(|error| format!("timezone \"local\" does not resolve: {error}"))?;
+    let zone = detect_local_timezone()
+      .map_err(|error| format!("timezone \"local\" does not resolve: {error}"))?;
     body["timezone"] = Value::String(zone);
   }
   if let Some(repo) = body.get("repo").and_then(Value::as_str) {
@@ -465,7 +499,12 @@ pub fn validate_body(
   Ok(task)
 }
 
-fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &RepoRoot, name: &str) -> Result<(), String> {
+fn resolve_pointer(
+  entry: &mut Map<String, Value>,
+  key: &str,
+  repo: &RepoRoot,
+  name: &str,
+) -> Result<(), String> {
   let Some(pointer) = entry.get(key) else { return Ok(()) };
   let Some(pointer) = pointer.as_str() else { return Ok(()) };
   if pointer.is_empty() {
@@ -481,15 +520,19 @@ fn resolve_pointer(entry: &mut Map<String, Value>, key: &str, repo: &RepoRoot, n
       .entry(path.clone())
       .or_default() += 1;
   }
-  let prompt = std::fs::read_to_string(&path)
-    .map_err(|error| format!("cron entry {name:?} prompt_file unreadable: {} ({error})", path.display()))?;
+  let prompt = std::fs::read_to_string(&path).map_err(|error| {
+    format!("cron entry {name:?} prompt_file unreadable: {} ({error})", path.display())
+  })?;
   entry.insert("prompt".to_string(), Value::String(prompt));
   Ok(())
 }
 
 /// The files of the task's prompt pointers: its `prompt_file` and each step's, resolved against the served tree of
 /// `repo`.
-pub(crate) fn task_prompt_paths(task: &ScheduledTaskConfig, repo: &RepoRoot) -> anyhow::Result<Vec<PathBuf>> {
+pub(crate) fn task_prompt_paths(
+  task: &ScheduledTaskConfig,
+  repo: &RepoRoot,
+) -> anyhow::Result<Vec<PathBuf>> {
   task
     .prompt_file
     .iter()
@@ -511,7 +554,8 @@ pub(crate) fn resolve_path(pointer: &str, repo: &RepoRoot) -> Result<PathBuf, St
 
 fn expand_home(path: &str) -> Result<String, String> {
   if path == "~" || path.starts_with("~/") {
-    let home = paths::process_home().ok_or_else(|| "HOME is not set while expanding a cron path".to_string())?;
+    let home = paths::process_home()
+      .ok_or_else(|| "HOME is not set while expanding a cron path".to_string())?;
     let suffix = path.strip_prefix('~').expect("the path starts with a tilde");
     return Ok(PathBuf::from(home).join(suffix.trim_start_matches('/')).display().to_string());
   }
@@ -520,7 +564,8 @@ fn expand_home(path: &str) -> Result<String, String> {
 
 /// The timezone the `local` alias names: the zone the host's `/etc/localtime` link points at, as core resolves it.
 fn detect_local_timezone() -> Result<String, String> {
-  charliebot_core::instance_zone::resolve(charliebot_core::instance_zone::LOCAL_ZONE).map_err(|error| error.to_string())
+  charliebot_core::instance_zone::resolve(charliebot_core::instance_zone::LOCAL_ZONE)
+    .map_err(|error| error.to_string())
 }
 
 fn read_enabled(path: &Path) -> Option<bool> {
@@ -547,15 +592,16 @@ fn repo_root(features: &FeatureContext) -> Arc<RepoRoot> {
 /// valid task's step backend must name a backends.options id or a backends.pools id. A distinct-step conflict is
 /// checked when the firing reaches that step, so one task cannot prevent the server from starting.
 pub fn backend_refs_check(_registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
-  let repo =
-    RepoRoot::new(std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV)).map_err(|error| error.to_string())?;
+  let repo = RepoRoot::new(std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV))
+    .map_err(|error| error.to_string())?;
   cron_files_problems(cfg, &repo)
 }
 
 /// The problems of the cron files under `cfg`'s home, read for the repository at `repo`; `Ok` when there are none.
 fn cron_files_problems(cfg: &CharlieBotConfig, repo: &RepoRoot) -> Result<(), String> {
   let login_hosts = crate::config::browser_login_hosts(cfg);
-  let snapshot = load_snapshot_for_paths(&cron_dir(cfg), repo, &login_hosts).map_err(|error| format!("{error:#}"))?;
+  let snapshot = load_snapshot_for_paths(&cron_dir(cfg), repo, &login_hosts)
+    .map_err(|error| format!("{error:#}"))?;
   let mut problems: Vec<String> =
     snapshot.errors.iter().map(|error| format!("{}: {}", error.path, error.error)).collect();
   for task in &snapshot.tasks {
@@ -564,7 +610,11 @@ fn cron_files_problems(cfg: &CharlieBotConfig, repo: &RepoRoot) -> Result<(), St
       if let Some(backend) = step.backend.as_deref().filter(|backend| !backend.is_empty())
         && let Err(error) = cfg.backends.check_backend_id(backend)
       {
-        problems.push(format!("{}: steps '{}' backend: {error}", cron_path(cfg, &task.name).display(), step.name));
+        problems.push(format!(
+          "{}: steps '{}' backend: {error}",
+          cron_path(cfg, &task.name).display(),
+          step.name
+        ));
       }
     }
   }
@@ -587,15 +637,16 @@ mod tests {
   use serde_json::{Value, json};
 
   use super::{
-    TaskFileKeyError, TaskFileReadError, TaskFileWriteError, cron_files_problems, load_snapshot, read_task_file,
-    validate_body, write_task_file, write_task_key, write_task_key_at,
+    TaskFileKeyError, TaskFileReadError, TaskFileWriteError, cron_files_problems, load_snapshot,
+    read_task_file, validate_body, write_task_file, write_task_key, write_task_key_at,
   };
   use crate::test_support::{checkout_at, feature_context, feature_context_with_login_hosts};
 
   fn write_task(cfg: &CharlieBotConfig, name: &str, body: &Value) {
     let directory = cfg.config_d_dir().join("cron.d");
     std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join(format!("{name}.yaml")), crate::yaml::dump(body).unwrap()).unwrap();
+    std::fs::write(directory.join(format!("{name}.yaml")), crate::yaml::dump(body).unwrap())
+      .unwrap();
   }
 
   fn write_prompt(directory: &Path, name: &str, body: &str) -> std::path::PathBuf {
@@ -606,7 +657,8 @@ mod tests {
   }
 
   #[test]
-  fn task_file_read_reports_an_unreadable_file_a_decode_failure_a_conversion_failure_and_a_non_mapping() {
+  fn task_file_read_reports_an_unreadable_file_a_decode_failure_a_conversion_failure_and_a_non_mapping()
+   {
     let dir = tempfile::tempdir().unwrap();
 
     let missing = dir.path().join("missing.yaml");
@@ -636,7 +688,8 @@ mod tests {
     std::fs::write(&null_key, "cron: 0 8 * * *\nnull: null key\n").unwrap();
     let error = read_task_file(&null_key).unwrap_err();
     assert!(matches!(error, TaskFileReadError::Convert(_)));
-    let yaml = serde_yaml::from_str::<serde_yaml::Value>("cron: 0 8 * * *\nnull: null key\n").unwrap();
+    let yaml =
+      serde_yaml::from_str::<serde_yaml::Value>("cron: 0 8 * * *\nnull: null key\n").unwrap();
     let json = serde_json::to_value(yaml).unwrap_err();
     assert_eq!(error.to_string(), json.to_string());
     assert_eq!(error.message_without_path(), json.to_string());
@@ -658,8 +711,9 @@ mod tests {
     // The API, the seed, and the task-key writer fold the path into a failed write.
     assert_eq!(format!("{}: {error}", absent.display()), format!("{}: {io}", absent.display()));
 
-    let encode =
-      TaskFileWriteError::Encode(serde_yaml::from_str::<serde_yaml::Value>("cron: [unclosed\n").unwrap_err());
+    let encode = TaskFileWriteError::Encode(
+      serde_yaml::from_str::<serde_yaml::Value>("cron: [unclosed\n").unwrap_err(),
+    );
     let yaml = serde_yaml::from_str::<serde_yaml::Value>("cron: [unclosed\n").unwrap_err();
     assert_eq!(encode.to_string(), yaml.to_string());
   }
@@ -675,7 +729,10 @@ mod tests {
     write_task_key(dir.path(), "synthetic", "enabled", json!(false)).unwrap();
     write_task_key(dir.path(), "synthetic", "session_id", json!("s-1")).unwrap();
     let updated = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(updated, "cron: 0 8 * * *\nhandler: synthetic_handler\nenabled: false\nsession_id: s-1\n");
+    assert_eq!(
+      updated,
+      "cron: 0 8 * * *\nhandler: synthetic_handler\nenabled: false\nsession_id: s-1\n"
+    );
 
     let missing = cron_dir.join("missing.yaml");
     let read_err = write_task_key_at(&missing, "enabled", json!(false)).unwrap_err();
@@ -686,7 +743,10 @@ mod tests {
     std::fs::write(&invalid, "cron: [unclosed\n").unwrap();
     let decode_err = write_task_key_at(&invalid, "enabled", json!(false)).unwrap_err();
     assert!(matches!(decode_err, TaskFileKeyError::Read { .. }));
-    assert!(decode_err.to_string().starts_with(&format!("{}: ", invalid.display())), "{decode_err}");
+    assert!(
+      decode_err.to_string().starts_with(&format!("{}: ", invalid.display())),
+      "{decode_err}"
+    );
   }
 
   #[test]
@@ -709,21 +769,41 @@ mod tests {
       snapshot.errors.iter().map(|error| error.name.as_str()).collect::<Vec<_>>(),
       ["bad-mode", "inline", "missing"]
     );
-    let error_of =
-      |name: &str| snapshot.errors.iter().find(|error| error.name == name).expect("the task's error").error.as_str();
+    let error_of = |name: &str| {
+      snapshot
+        .errors
+        .iter()
+        .find(|error| error.name == name)
+        .expect("the task's error")
+        .error
+        .as_str()
+    };
     assert!(error_of("inline").contains("inline 'prompt'"));
     assert!(error_of("missing").contains("prompt_file"));
-    assert!(error_of("bad-mode").contains("boss"), "the unknown mode is refused: {}", error_of("bad-mode"));
+    assert!(
+      error_of("bad-mode").contains("boss"),
+      "the unknown mode is refused: {}",
+      error_of("bad-mode")
+    );
   }
 
   #[test]
-  fn improve_host_is_checked_per_file_against_the_login_hosts_and_refused_off_a_prompted_worker_task() {
+  fn improve_host_is_checked_per_file_against_the_login_hosts_and_refused_off_a_prompted_worker_task()
+   {
     let (home, tasks) = feature_context_with_login_hosts(&["remote-test-host"]);
     let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Synthetic body\n");
-    write_task(&cfg, "keyed", &json!({"cron":"0 8 * * *", "prompt_file":prompt, "improve_host":"remote-test-host"}));
-    write_task(&cfg, "other-host", &json!({"cron":"0 8 * * *", "prompt_file":prompt, "improve_host":"host9"}));
+    write_task(
+      &cfg,
+      "keyed",
+      &json!({"cron":"0 8 * * *", "prompt_file":prompt, "improve_host":"remote-test-host"}),
+    );
+    write_task(
+      &cfg,
+      "other-host",
+      &json!({"cron":"0 8 * * *", "prompt_file":prompt, "improve_host":"host9"}),
+    );
     write_task(
       &cfg,
       "master",
@@ -750,15 +830,29 @@ mod tests {
       .expect("host_auth parses as HostAuthConfig")
       .browser_logins;
     assert_eq!(logins[0].host.as_deref(), Some("remote-test-host"));
-    assert_eq!(logins[0].input_prompt.as_deref(), Some("synthetic-code"), "the Phase 1 input_prompt survives the load");
+    assert_eq!(
+      logins[0].input_prompt.as_deref(),
+      Some("synthetic-code"),
+      "the Phase 1 input_prompt survives the load"
+    );
     assert_eq!(logins[0].lifetime_sec, Some(86400), "the Phase 1 lifetime_sec survives the load");
     assert_eq!(
       snapshot.errors.iter().map(|error| error.name.as_str()).collect::<Vec<_>>(),
       ["handler", "master", "other-host", "steps"]
     );
-    let error_of =
-      |name: &str| snapshot.errors.iter().find(|error| error.name == name).expect("the task's error").error.as_str();
-    assert!(error_of("other-host").contains("improve_host 'host9' names no host in host_auth.browser_logins"));
+    let error_of = |name: &str| {
+      snapshot
+        .errors
+        .iter()
+        .find(|error| error.name == name)
+        .expect("the task's error")
+        .error
+        .as_str()
+    };
+    assert!(
+      error_of("other-host")
+        .contains("improve_host 'host9' names no host in host_auth.browser_logins")
+    );
     assert!(error_of("master").contains("not mode 'master'"), "{}", error_of("master"));
     assert!(error_of("handler").contains("not mode 'master'"), "{}", error_of("handler"));
     assert!(error_of("steps").contains("not mode 'master'"), "{}", error_of("steps"));
@@ -781,7 +875,11 @@ mod tests {
     assert_eq!(super::cron_file_read_count(&directory), reads_after_first);
     assert_eq!(super::prompt_file_read_count(&prompt), prompt_reads_after_first);
 
-    write_task(&cfg, "synthetic-task", &json!({"cron":"0 8 * * *", "prompt_file":prompt, "enabled":false}));
+    write_task(
+      &cfg,
+      "synthetic-task",
+      &json!({"cron":"0 8 * * *", "prompt_file":prompt, "enabled":false}),
+    );
     let changed = load_snapshot(&features, &cfg).unwrap();
     assert_ne!(changed.fingerprint, first.fingerprint);
     assert_eq!(super::cron_file_read_count(&directory), reads_after_first + 1);
@@ -797,7 +895,11 @@ mod tests {
     let prompt = write_prompt(home.path(), "prompt.md", "Synthetic body\n");
     write_task(&cfg, "valid", &json!({"cron":"0 8 * * *", "prompt_file":prompt}));
     write_task(&cfg, "bad-cron", &json!({"cron":"99 * * * *", "prompt_file":prompt}));
-    write_task(&cfg, "bad-zone", &json!({"cron":"0 8 * * *", "timezone":"Mars/Olympus", "prompt_file":prompt}));
+    write_task(
+      &cfg,
+      "bad-zone",
+      &json!({"cron":"0 8 * * *", "timezone":"Mars/Olympus", "prompt_file":prompt}),
+    );
     write_task(&cfg, "unreachable", &json!({"cron":"0 0 30 2 *", "prompt_file":prompt}));
 
     let snapshot = load_snapshot(&features, &cfg).unwrap();
@@ -832,7 +934,11 @@ mod tests {
     let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     let prompt = write_prompt(home.path(), "prompt.md", "Prompt");
-    write_task(&cfg, "keyed", &json!({"cron":"0 3 * * *", "prompt_file":prompt, "backend":"synthetic"}));
+    write_task(
+      &cfg,
+      "keyed",
+      &json!({"cron":"0 3 * * *", "prompt_file":prompt, "backend":"synthetic"}),
+    );
     let error = cron_files_problems(&cfg, &checkout_at(home.path())).unwrap_err();
     assert!(error.contains("keyed.yaml"), "{error}");
     assert!(error.contains("unknown field `backend`"), "{error}");
@@ -866,9 +972,17 @@ mod tests {
         .contains("duplicate step name 'selector'")
     );
     let empty = task(json!([]));
-    assert!(validate_body("chained", empty, &checkout_at(home.path()), &[]).unwrap_err().contains("exactly one of"));
+    assert!(
+      validate_body("chained", empty, &checkout_at(home.path()), &[])
+        .unwrap_err()
+        .contains("exactly one of")
+    );
     let inline = task(json!([{"name":"selector","prompt":"inline"}]));
-    assert!(validate_body("chained", inline, &checkout_at(home.path()), &[]).unwrap_err().contains("inline 'prompt'"));
+    assert!(
+      validate_body("chained", inline, &checkout_at(home.path()), &[])
+        .unwrap_err()
+        .contains("inline 'prompt'")
+    );
     let missing = task(json!([{"name":"selector"}]));
     assert!(
       validate_body("chained", missing, &checkout_at(home.path()), &[])
@@ -881,7 +995,10 @@ mod tests {
       {"name":"reviewer","prompt_file":second,"backend":"synthetic-b","distinct_backend_from":"selector"}
     ]));
     let loaded = validate_body("chained", distinct, &checkout_at(home.path()), &[]).unwrap();
-    assert_eq!(loaded.steps.as_ref().unwrap()[1].distinct_backend_from.as_deref(), Some("selector"));
+    assert_eq!(
+      loaded.steps.as_ref().unwrap()[1].distinct_backend_from.as_deref(),
+      Some("selector")
+    );
     // Both steps of a pair name their own backend: a file that leaves either out fails to load.
     let source_unset = task(json!([
       {"name":"selector","prompt_file":first},

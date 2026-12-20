@@ -82,7 +82,10 @@ pub(crate) async fn reconcile(tasks: &TaskRuntime) -> anyhow::Result<()> {
     }
     match task.session_id.clone().filter(|id| !id.is_empty()) {
       None => auto_bind::auto_bind(tasks, &mut task, Some(&manager_id), &cfg, &old_by_task).await?,
-      Some(_) => adopt(&tasks.features, &manager_id, &task, &non_builtin_sessions, tasks.dispatch.as_ref()).await?,
+      Some(_) => {
+        adopt(&tasks.features, &manager_id, &task, &non_builtin_sessions, tasks.dispatch.as_ref())
+          .await?
+      }
     }
   }
   Ok(())
@@ -124,7 +127,10 @@ pub(crate) async fn tick_needs_reconcile(
 /// The id of the open default manager. The manager is created when the host has a backend for it. The result is `None`
 /// when the manager is archived, which the operator decided, or when the host has no backend for a missing manager; each
 /// case is logged, and startup goes on.
-async fn open_manager(features: &FeatureContext, cfg: &CharlieBotConfig) -> anyhow::Result<Option<String>> {
+async fn open_manager(
+  features: &FeatureContext,
+  cfg: &CharlieBotConfig,
+) -> anyhow::Result<Option<String>> {
   let manager_id = default_manager_session_id();
   let backend = cfg.backends.new_session_backend();
   features.store.refresh_new_session_backend(backend.clone());
@@ -181,7 +187,8 @@ pub(crate) async fn adopt(
   let Some(session) = adoptable_session(features, manager_id, session_id).await? else {
     return Ok(());
   };
-  let patch = PatchTask { task_parent_id: Some(Some(manager_id.to_string())), ..PatchTask::default() };
+  let patch =
+    PatchTask { task_parent_id: Some(Some(manager_id.to_string())), ..PatchTask::default() };
   match features.store.patch_task(&session.id, patch, TaskCaller::System, guards).await {
     Ok(_) => {
       tracing::info!(task = %task.name, session = %session.id, "cron_default_task_adopted");
@@ -227,15 +234,20 @@ fn is_builtin_task(features: &FeatureContext, task: &ScheduledTaskConfig) -> any
   if default_task_names(features)?.contains(&task.name) {
     return Ok(true);
   }
-  if task.handler.as_deref().is_some_and(|handler| features.hooks.scheduled_handler_named(handler).is_some()) {
+  if task
+    .handler
+    .as_deref()
+    .is_some_and(|handler| features.hooks.scheduled_handler_named(handler).is_some())
+  {
     return Ok(true);
   }
   let prompt_paths = loader::task_prompt_paths(task, &features.services.repo_root)?;
   if prompt_paths.is_empty() {
     return Ok(false);
   }
-  let repo_cron_prompts = match std::fs::canonicalize(features.services.repo_root.served_path(&prompt_doc_path("cron")))
-  {
+  let repo_cron_prompts = match std::fs::canonicalize(
+    features.services.repo_root.served_path(&prompt_doc_path("cron")),
+  ) {
     Ok(path) => path,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => return Err(error.into()),

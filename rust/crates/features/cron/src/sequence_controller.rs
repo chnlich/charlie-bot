@@ -11,13 +11,16 @@ use charliebot_core::home;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::Late;
 use charliebot_services::sequence::{
-  ListingContribution, QuotaFailure, SequenceBinding, SequenceController, SequenceExecutor, SequenceTree,
+  ListingContribution, QuotaFailure, SequenceBinding, SequenceController, SequenceExecutor,
+  SequenceTree,
 };
 use charliebot_store::metadata::{
-  SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TASK, SCHEDULE_TIMEZONE,
-  SCHEDULED_TASK, SessionMetadata, UtcDateTime,
+  SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TASK,
+  SCHEDULE_TIMEZONE, SCHEDULED_TASK, SessionMetadata, UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, SequenceRef, stop_requested_in_events};
+use charliebot_store::run_records::{
+  self, RunKind, RunOutcomeKind, RunRecord, SequenceRef, stop_requested_in_events,
+};
 use charliebot_store::{StoreError, StoreResult};
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
 use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
@@ -33,8 +36,8 @@ use crate::config::{ScheduledTaskConfig, StepConfig};
 use crate::firing::{firing_ref, parse_firing_ref};
 use crate::loader::CronSnapshot;
 use crate::steps::{
-  SEQUENCE_KIND, StepMember, distinct_backend_conflict, distinct_exclusion, option_model, select_step_member,
-  step_backend_id,
+  SEQUENCE_KIND, StepMember, distinct_backend_conflict, distinct_exclusion, option_model,
+  select_step_member, step_backend_id,
 };
 use crate::{loader, rounds, schedule};
 
@@ -52,7 +55,11 @@ impl SequenceBinding for CronBinding {
     &self.name
   }
 
-  fn backend_refusal(&self, cfg: &CharlieBotConfig, backend: &str) -> anyhow::Result<Option<String>> {
+  fn backend_refusal(
+    &self,
+    cfg: &CharlieBotConfig,
+    backend: &str,
+  ) -> anyhow::Result<Option<String>> {
     if !self.keyed {
       return Ok(None);
     }
@@ -71,8 +78,11 @@ impl SequenceBinding for CronBinding {
       if let (Some(_), Some(started_at)) = (cc_session_id.as_ref(), meta.cc_session_started_at) {
         let now = UtcDateTime::now();
         let instant = now.into_inner();
-        let now_chrono = DateTime::<Utc>::from_timestamp(instant.unix_timestamp(), instant.nanosecond())
-          .ok_or_else(|| anyhow::anyhow!("the current time is outside chrono's supported range"))?;
+        let now_chrono =
+          DateTime::<Utc>::from_timestamp(instant.unix_timestamp(), instant.nanosecond())
+            .ok_or_else(|| {
+              anyhow::anyhow!("the current time is outside chrono's supported range")
+            })?;
         let cutoff = last_saturday_1am_utc(now_chrono)?;
         if started_at < cutoff && cutoff < now {
           tracing::info!(session = %meta.id, started_at = %started_at, "scheduled_cc_session_expired");
@@ -88,8 +98,9 @@ impl SequenceBinding for CronBinding {
           }
         }
       }
-      let woken_by_report =
-        input_events.iter().any(|event| event.get("type").and_then(Value::as_str) == Some(event_types::CHILD_REPORT));
+      let woken_by_report = input_events
+        .iter()
+        .any(|event| event.get("type").and_then(Value::as_str) == Some(event_types::CHILD_REPORT));
       if woken_by_report && cc_session_id.is_none() {
         return Ok(Some(format!(
           "[Auto-triggered scheduled task result for '{}']\nReview the worker/reviewer results below. Check: was the branch merged? Are there errors? Summarize the outcome.\n\n",
@@ -159,7 +170,8 @@ impl CronSequenceController {
   fn listing_snapshot(&self) -> Arc<CronSnapshot> {
     let started = Instant::now();
     {
-      let held = self.listing_snapshot.lock().expect("the cron listing snapshot mutex is not poisoned");
+      let held =
+        self.listing_snapshot.lock().expect("the cron listing snapshot mutex is not poisoned");
       if let Some(entry) = held.as_ref()
         && entry.read_at.elapsed() < LISTING_SNAPSHOT_TTL
       {
@@ -167,7 +179,8 @@ impl CronSequenceController {
       }
     }
     let snapshot = Arc::new(self.read_snapshot_for_listing());
-    let mut held = self.listing_snapshot.lock().expect("the cron listing snapshot mutex is not poisoned");
+    let mut held =
+      self.listing_snapshot.lock().expect("the cron listing snapshot mutex is not poisoned");
     // Two reads that both missed raced: the one that started later holds the fresher tree, and installs itself first.
     // Replacing it here would serve the tree the other read already replaced for another window.
     if let Some(entry) = held.as_ref()
@@ -198,17 +211,26 @@ impl CronSequenceController {
   }
 
   /// The binding of `session_id` among `tasks`, whether the caller read that list fresh or from the listing window.
-  fn cron_binding(&self, tasks: &[ScheduledTaskConfig], session_id: &str) -> Option<Arc<dyn SequenceBinding>> {
+  fn cron_binding(
+    &self,
+    tasks: &[ScheduledTaskConfig],
+    session_id: &str,
+  ) -> Option<Arc<dyn SequenceBinding>> {
     let names = names_for_binding(tasks, session_id);
     let name = names.first()?.clone();
-    let keyed = tasks.iter().any(|task| task.session_id.as_deref() == Some(session_id) && task.improve_host.is_some());
+    let keyed = tasks
+      .iter()
+      .any(|task| task.session_id.as_deref() == Some(session_id) && task.improve_host.is_some());
     Some(Arc::new(CronBinding { name, names, keyed, tasks: self.tasks.get() }))
   }
 }
 
 /// The task a session's sidebar row shows: its enabled task with the earliest next fire, or, when every task is disabled,
 /// its first task, which the row shows as disabled.
-fn shown_task<'a>(candidates: &[&'a ScheduledTaskConfig], now: UtcDateTime) -> Option<&'a ScheduledTaskConfig> {
+fn shown_task<'a>(
+  candidates: &[&'a ScheduledTaskConfig],
+  now: UtcDateTime,
+) -> Option<&'a ScheduledTaskConfig> {
   candidates
     .iter()
     .copied()
@@ -285,12 +307,15 @@ fn row_schedule_fields(
         earliest_next_fire = Some(earliest_next_fire.map_or_else(
           || UtcDateTime::parse(&next).expect("the cron next-fire value is an ISO datetime"),
           |earliest: UtcDateTime| {
-            earliest.min(UtcDateTime::parse(&next).expect("the cron next-fire value is an ISO datetime"))
+            earliest
+              .min(UtcDateTime::parse(&next).expect("the cron next-fire value is an ISO datetime"))
           },
         ));
         fields.insert(SCHEDULE_NEXT_RUN.to_string(), Value::String(next));
       }
-      Err(error) => tracing::error!(task = %task.name, error = %error, "cron_listing_next_run_failed"),
+      Err(error) => {
+        tracing::error!(task = %task.name, error = %error, "cron_listing_next_run_failed")
+      }
     }
     fields_by_session.insert(session_id.clone(), fields);
   }
@@ -310,7 +335,11 @@ impl SequenceController for CronSequenceController {
     SEQUENCE_KIND
   }
 
-  fn redrive<'a>(&'a self, session_id: &'a str, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn redrive<'a>(
+    &'a self,
+    session_id: &'a str,
+    tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move { redrive_firing(&self.tasks.get(), session_id, tree).await.map(|_| ()) })
   }
 
@@ -338,11 +367,14 @@ impl SequenceController for CronSequenceController {
         .map(|sequence| sequence.owner_ref.clone());
       let result = match quota {
         Some(quota) => {
-          let switched = match steps_task_of(run, tree, &self.tasks.get().features.services.repo_root) {
-            Ok(Some(task)) => switch_failed_step(&self.tasks.get(), session_id, run, quota, tree, &task).await,
-            Ok(None) => Ok(None),
-            Err(error) => Err(error),
-          };
+          let switched =
+            match steps_task_of(run, tree, &self.tasks.get().features.services.repo_root) {
+              Ok(Some(task)) => {
+                switch_failed_step(&self.tasks.get(), session_id, run, quota, tree, &task).await
+              }
+              Ok(None) => Ok(None),
+              Err(error) => Err(error),
+            };
           match switched {
             Ok(Some(state)) => Ok(state),
             Ok(None) => redrive_firing(&self.tasks.get(), session_id, tree).await,
@@ -378,7 +410,10 @@ impl SequenceController for CronSequenceController {
     })
   }
 
-  fn reconcile_interrupted<'a>(&'a self, _tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async { Ok(()) })
   }
 
@@ -402,7 +437,11 @@ impl SequenceController for CronSequenceController {
     request_id.and_then(crate::firing::round_request_task).is_none()
   }
 
-  fn listing_fields(&self, session_ids: &[String], now: UtcDateTime) -> HashMap<String, Map<String, Value>> {
+  fn listing_fields(
+    &self,
+    session_ids: &[String],
+    now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
     let tasks = self.listing_snapshot();
     let mut memo = self.row_schedule_memo.lock().expect("cron row schedule memo is not poisoned");
     row_schedule_fields(&mut memo, &tasks.tasks, tasks.fingerprint, session_ids, now)
@@ -413,17 +452,26 @@ impl SequenceController for CronSequenceController {
     Some(tasks.tasks.iter().filter_map(|task| task.session_id.clone()).collect())
   }
 
-  fn listing_bound_and_fields(&self, _rows: &[Arc<SessionMetadata>], now: UtcDateTime) -> ListingContribution {
+  fn listing_bound_and_fields(
+    &self,
+    _rows: &[Arc<SessionMetadata>],
+    now: UtcDateTime,
+  ) -> ListingContribution {
     // The bound ids and the rows' schedule fields both come from one loader snapshot, and the snapshot's
     // fingerprint check is what a listing pays to see the current config. A listing reads it once.
     let tasks = self.listing_snapshot();
-    let bound: Vec<String> = tasks.tasks.iter().filter_map(|task| task.session_id.clone()).collect();
+    let bound: Vec<String> =
+      tasks.tasks.iter().filter_map(|task| task.session_id.clone()).collect();
     let mut memo = self.row_schedule_memo.lock().expect("cron row schedule memo is not poisoned");
     let fields = row_schedule_fields(&mut memo, &tasks.tasks, tasks.fingerprint, &bound, now);
     (Some(bound), fields)
   }
 
-  fn move_bindings<'a>(&'a self, source: &'a str, new: &'a str) -> BoxFuture<'a, anyhow::Result<bool>> {
+  fn move_bindings<'a>(
+    &'a self,
+    source: &'a str,
+    new: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
       let home = cron_home();
       let snapshot = self.read_snapshot_for_listing();
@@ -459,10 +507,9 @@ fn last_saturday_1am_utc(now: DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
   if saturday_1am > now_pt.naive_local() {
     saturday_1am -= chrono::Duration::days(7);
   }
-  let saturday_1am = timezone
-    .from_local_datetime(&saturday_1am)
-    .single()
-    .ok_or_else(|| anyhow::anyhow!("Saturday 01:00 is ambiguous or nonexistent in the instance zone"))?;
+  let saturday_1am = timezone.from_local_datetime(&saturday_1am).single().ok_or_else(|| {
+    anyhow::anyhow!("Saturday 01:00 is ambiguous or nonexistent in the instance zone")
+  })?;
   UtcDateTime::parse(&saturday_1am.with_timezone(&Utc).to_rfc3339()).map_err(Into::into)
 }
 
@@ -475,15 +522,18 @@ fn current_step_runs(
   firing: &str,
 ) -> anyhow::Result<BTreeMap<usize, RunRecord>> {
   let records = tree.list_run_records_sync(leaf_id)?;
-  let superseded = records.iter().filter_map(|run| run.retry_of_run_id.clone()).collect::<HashSet<_>>();
+  let superseded =
+    records.iter().filter_map(|run| run.retry_of_run_id.clone()).collect::<HashSet<_>>();
   let owner_ref = firing_ref(task, firing);
   let mut by_position = BTreeMap::new();
   for run in records {
     if superseded.contains(&run.id) {
       continue;
     }
-    if let Some(sequence) =
-      run.sequence_ref.as_ref().filter(|sequence| sequence.kind == SEQUENCE_KIND && sequence.owner_ref == owner_ref)
+    if let Some(sequence) = run
+      .sequence_ref
+      .as_ref()
+      .filter(|sequence| sequence.kind == SEQUENCE_KIND && sequence.owner_ref == owner_ref)
     {
       by_position.insert(sequence.position as usize, run);
     }
@@ -524,21 +574,20 @@ async fn switch_failed_step(
     .load_meta(leaf_id)
     .await?
     .ok_or_else(|| anyhow::anyhow!("cron step leaf {leaf_id} vanished during its quota switch"))?;
-  let parent_id =
-    leaf.task_parent_id.as_deref().ok_or_else(|| anyhow::anyhow!("cron step leaf {leaf_id} names no bound session"))?;
-  let parent = tree
-    .load_meta(parent_id)
-    .await?
-    .ok_or_else(|| anyhow::anyhow!("cron step leaf {leaf_id} names no bound session {parent_id}"))?;
+  let parent_id = leaf
+    .task_parent_id
+    .as_deref()
+    .ok_or_else(|| anyhow::anyhow!("cron step leaf {leaf_id} names no bound session"))?;
+  let parent = tree.load_meta(parent_id).await?.ok_or_else(|| {
+    anyhow::anyhow!("cron step leaf {leaf_id} names no bound session {parent_id}")
+  })?;
   let pool_id = step_backend_id(steps[position].backend.as_deref(), &parent.backend);
   if tree.config().backends.pool(&pool_id).is_none() {
     return Ok(None);
   }
-  let from = run
-    .backend
-    .as_deref()
-    .filter(|backend| !backend.is_empty())
-    .ok_or_else(|| anyhow::anyhow!("step run {} records no backend; refusing to substitute one", run.id))?;
+  let from = run.backend.as_deref().filter(|backend| !backend.is_empty()).ok_or_else(|| {
+    anyhow::anyhow!("step run {} records no backend; refusing to substitute one", run.id)
+  })?;
   match auto_switch::switch_member(
     &tasks.features,
     &tasks.pool,
@@ -580,15 +629,21 @@ async fn switch_failed_step(
   }
 }
 
-async fn redrive_firing(tasks: &TaskRuntime, leaf_id: &str, tree: &dyn SequenceTree) -> anyhow::Result<BoundaryState> {
+async fn redrive_firing(
+  tasks: &TaskRuntime,
+  leaf_id: &str,
+  tree: &dyn SequenceTree,
+) -> anyhow::Result<BoundaryState> {
   // A leaf that is not open has no firing left to drive, so its run records are not read and its task file is not
   // looked up.
   if tree.task_state(leaf_id)? != "open" {
     return Ok(BoundaryState::Finished);
   }
   let records = tree.list_run_records_sync(leaf_id)?;
-  let Some(sequence) =
-    records.iter().filter_map(|run| run.sequence_ref.as_ref()).find(|sequence| sequence.kind == SEQUENCE_KIND)
+  let Some(sequence) = records
+    .iter()
+    .filter_map(|run| run.sequence_ref.as_ref())
+    .find(|sequence| sequence.kind == SEQUENCE_KIND)
   else {
     return Ok(BoundaryState::Finished);
   };
@@ -596,12 +651,15 @@ async fn redrive_firing(tasks: &TaskRuntime, leaf_id: &str, tree: &dyn SequenceT
     tracing::warn!(leaf = leaf_id, owner_ref = %sequence.owner_ref, "cron_firing_ref_unparsable");
     return Ok(BoundaryState::Finished);
   };
-  let Some(task) = load_bound_task(&task_name, tree.config(), &tasks.features.services.repo_root)? else {
+  let Some(task) = load_bound_task(&task_name, tree.config(), &tasks.features.services.repo_root)?
+  else {
     tracing::warn!(leaf = leaf_id, task = task_name, "cron_firing_task_missing");
     return Ok(BoundaryState::Finished);
   };
   let Some(leaf_meta) = tree.load_meta(leaf_id).await? else { return Ok(BoundaryState::Finished) };
-  let Some(parent_id) = leaf_meta.task_parent_id.as_deref() else { return Ok(BoundaryState::Finished) };
+  let Some(parent_id) = leaf_meta.task_parent_id.as_deref() else {
+    return Ok(BoundaryState::Finished);
+  };
   let Some(parent) = tree.load_meta(parent_id).await? else { return Ok(BoundaryState::Finished) };
   reconcile_bound_firing(tasks, &task, &parent, tree, &firing, leaf_id).await
 }
@@ -647,9 +705,17 @@ async fn reconcile_bound_firing(
         "Scheduled task '{}' stopped before relaunching step '{}': {conflict}.",
         task.name, steps[position].name
       );
-      return deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, Failed, &summary)
-        .await
-        .map(|()| BoundaryState::Finished);
+      return deliver_boundary_report(
+        tree,
+        leaf_id,
+        parent.id.as_str(),
+        task,
+        firing,
+        Failed,
+        &summary,
+      )
+      .await
+      .map(|()| BoundaryState::Finished);
     }
     let prompt = step_prompt(steps, position, &by_position, tree, task.repo.as_deref())?;
     schedule_settle(tree.executor(), leaf_id.to_string(), run.id.clone(), prompt);
@@ -668,9 +734,17 @@ async fn reconcile_bound_firing(
         task.name,
         steps[last_position + 1].name
       );
-      return deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, Failed, &summary)
-        .await
-        .map(|()| BoundaryState::Finished);
+      return deliver_boundary_report(
+        tree,
+        leaf_id,
+        parent.id.as_str(),
+        task,
+        firing,
+        Failed,
+        &summary,
+      )
+      .await
+      .map(|()| BoundaryState::Finished);
     }
     let position = last_position + 1;
     let backend = step_backend_id(steps[position].backend.as_deref(), &parent.backend);
@@ -678,11 +752,21 @@ async fn reconcile_bound_firing(
     let option = match select_step_member(&tasks.pool, tree.config(), &backend, &exclude, false)? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => {
-        let summary =
-          format!("Scheduled task '{}' stopped before launching step '{}': {message}", task.name, steps[position].name);
-        return deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, Failed, &summary)
-          .await
-          .map(|()| BoundaryState::Finished);
+        let summary = format!(
+          "Scheduled task '{}' stopped before launching step '{}': {message}",
+          task.name, steps[position].name
+        );
+        return deliver_boundary_report(
+          tree,
+          leaf_id,
+          parent.id.as_str(),
+          task,
+          firing,
+          Failed,
+          &summary,
+        )
+        .await
+        .map(|()| BoundaryState::Finished);
       }
     };
     let next = register_step_run(
@@ -701,10 +785,20 @@ async fn reconcile_bound_firing(
     schedule_settle(tree.executor(), leaf_id.to_string(), next.id, prompt);
     return Ok(BoundaryState::Running);
   }
-  if last_outcome.as_deref() == Some(RunOutcomeKind::Success.as_str()) && last_position + 1 == steps.len() {
-    return finish_successful_chain(tree, leaf_id, parent.id.as_str(), task, firing, steps, &by_position)
-      .await
-      .map(|()| BoundaryState::Finished);
+  if last_outcome.as_deref() == Some(RunOutcomeKind::Success.as_str())
+    && last_position + 1 == steps.len()
+  {
+    return finish_successful_chain(
+      tree,
+      leaf_id,
+      parent.id.as_str(),
+      task,
+      firing,
+      steps,
+      &by_position,
+    )
+    .await
+    .map(|()| BoundaryState::Finished);
   }
   let mut blocks = Vec::new();
   for position in &executed {
@@ -751,14 +845,26 @@ async fn finish_successful_chain(
     ));
     result_refs.push(format!("run:{}", run.id));
   }
-  let summary =
-    format!("Scheduled task '{}' completed all {} step(s).\n\n{}", task.name, result_refs.len(), blocks.join("\n\n"));
-  let last_run =
-    by_position.values().next_back().ok_or_else(|| anyhow::anyhow!("cron step sequence has no final run"))?;
+  let summary = format!(
+    "Scheduled task '{}' completed all {} step(s).\n\n{}",
+    task.name,
+    result_refs.len(),
+    blocks.join("\n\n")
+  );
+  let last_run = by_position
+    .values()
+    .next_back()
+    .ok_or_else(|| anyhow::anyhow!("cron step sequence has no final run"))?;
   let request_id = format!("auto:{}", firing_ref(task, firing));
   match tree
     .completion()
-    .evaluate_automatic_completion(leaf_id, &last_run.id, Some(&summary), Some(&result_refs), Some(&request_id))
+    .evaluate_automatic_completion(
+      leaf_id,
+      &last_run.id,
+      Some(&summary),
+      Some(&result_refs),
+      Some(&request_id),
+    )
     .await
   {
     Ok(_) => Ok(()),
@@ -815,7 +921,12 @@ async fn deliver_boundary_report(
   Ok(())
 }
 
-fn schedule_settle(executor: Option<Arc<dyn SequenceExecutor>>, leaf_id: String, run_id: String, prompt: String) {
+fn schedule_settle(
+  executor: Option<Arc<dyn SequenceExecutor>>,
+  leaf_id: String,
+  run_id: String,
+  prompt: String,
+) {
   let Some(executor) = executor else {
     tracing::error!(leaf = %leaf_id, run = %run_id, "cron_sequence_executor_missing");
     return;
@@ -847,7 +958,8 @@ async fn register_step_run(
   if let Some(run) = tree.get_run(leaf_id, &run_id).await? {
     return Ok(run);
   }
-  let task_spec_text = task.steps.as_ref().expect("a scheduled-step run has step configuration")[position]
+  let task_spec_text = task.steps.as_ref().expect("a scheduled-step run has step configuration")
+    [position]
     .prompt
     .as_deref()
     .expect("validated scheduled steps have prompt text");
@@ -895,7 +1007,10 @@ async fn register_step_run(
   let run = tree.register_run_locked(&guard, leaf_id, run, Some(&task_spec_text)).await?;
   // A pool step records the member its run launches on, as every pool-id child does.
   let step_backend = step_backend_id(
-    task.steps.as_ref().and_then(|steps| steps.get(position).and_then(|step| step.backend.as_deref())),
+    task
+      .steps
+      .as_ref()
+      .and_then(|steps| steps.get(position).and_then(|step| step.backend.as_deref())),
     session_backend,
   );
   if tree.config().backends.pool(&step_backend).is_some() {
@@ -921,35 +1036,59 @@ fn step_prompt(
   tree: &dyn SequenceTree,
   repo: Option<&str>,
 ) -> anyhow::Result<String> {
-  let prompt = rounds::scheduled_step_prompt(steps[position].prompt.as_deref().unwrap_or_default(), repo)?;
+  let prompt =
+    rounds::scheduled_step_prompt(steps[position].prompt.as_deref().unwrap_or_default(), repo)?;
   if position == 0 {
     return Ok(prompt);
   }
   let previous = by_position.get(&(position - 1));
-  let result = previous.map(|run| run_result_text(tree, &run.session_id, &run.id)).transpose()?.unwrap_or_default();
-  Ok(format!("{}\n\n## Result of the previous step ({})\n{}", prompt.trim_end(), steps[position - 1].name, result))
+  let result = previous
+    .map(|run| run_result_text(tree, &run.session_id, &run.id))
+    .transpose()?
+    .unwrap_or_default();
+  Ok(format!(
+    "{}\n\n## Result of the previous step ({})\n{}",
+    prompt.trim_end(),
+    steps[position - 1].name,
+    result
+  ))
 }
 
-fn run_result_text(tree: &dyn SequenceTree, session_id: &str, run_id: &str) -> anyhow::Result<String> {
+fn run_result_text(
+  tree: &dyn SequenceTree,
+  session_id: &str,
+  run_id: &str,
+) -> anyhow::Result<String> {
   let path = tree.run_dir(session_id, run_id).join(run_records::RUN_EVENTS_NAME);
   Ok(charliebot_store::run_conclusion::read_worker_summary_file(&path)?.unwrap_or_default())
 }
 
 /// The bound task file under the cron directory, read for the checkout the server serves.
-fn load_bound_task(name: &str, cfg: &CharlieBotConfig, repo: &RepoRoot) -> anyhow::Result<Option<ScheduledTaskConfig>> {
+fn load_bound_task(
+  name: &str,
+  cfg: &CharlieBotConfig,
+  repo: &RepoRoot,
+) -> anyhow::Result<Option<ScheduledTaskConfig>> {
   let path = loader::cron_path(cfg, name);
   if !path.is_file() {
     return Ok(None);
   }
-  loader::load_file(&path, name, repo, &crate::config::browser_login_hosts(cfg)).map(Some).map_err(anyhow::Error::msg)
+  loader::load_file(&path, name, repo, &crate::config::browser_login_hosts(cfg))
+    .map(Some)
+    .map_err(anyhow::Error::msg)
 }
 
 fn cron_home() -> PathBuf {
-  home::charliebot_home_dir().expect("the server validated the profile home before registering cron")
+  home::charliebot_home_dir()
+    .expect("the server validated the profile home before registering cron")
 }
 
 fn names_for_binding(tasks: &[ScheduledTaskConfig], session_id: &str) -> Vec<String> {
-  tasks.iter().filter(|task| task.session_id.as_deref() == Some(session_id)).map(|task| task.name.clone()).collect()
+  tasks
+    .iter()
+    .filter(|task| task.session_id.as_deref() == Some(session_id))
+    .map(|task| task.name.clone())
+    .collect()
 }
 
 #[cfg(test)]
@@ -961,9 +1100,13 @@ mod tests {
   use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
   use charliebot_core::event_types;
   use charliebot_core::test_support::RecordedEvents;
-  use charliebot_services::sequence::{QuotaFailure, SequenceBinding, SequenceController, SequenceTree};
+  use charliebot_services::sequence::{
+    QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+  };
   use charliebot_store::control_events::{ACTOR_USER, archived_close_event};
-  use charliebot_store::metadata::{SCHEDULE_TASK, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
+  use charliebot_store::metadata::{
+    SCHEDULE_TASK, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
+  };
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::Map;
   use serde_json::{Value, json};
@@ -972,12 +1115,14 @@ mod tests {
   use charliebot_tasks::task_runtime::TaskRuntime;
 
   use super::{
-    CronBinding, CronSequenceController, last_saturday_1am_utc, redrive_firing, register_step_run, row_schedule_fields,
-    switch_failed_step,
+    CronBinding, CronSequenceController, last_saturday_1am_utc, redrive_firing, register_step_run,
+    row_schedule_fields, switch_failed_step,
   };
   use crate::boundary::BoundaryState;
   use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
-  use crate::test_support::{AUTO_POOL_ID, auto_manager, feature_context, feature_context_with_auto, manager};
+  use crate::test_support::{
+    AUTO_POOL_ID, auto_manager, feature_context, feature_context_with_auto, manager,
+  };
   use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 
   #[tokio::test]
@@ -1018,7 +1163,10 @@ mod tests {
     let controller = CronSequenceController::new(late_tasks(&tasks));
     let first = controller.listing_snapshot();
     let second = controller.listing_snapshot();
-    assert!(Arc::ptr_eq(&first, &second), "a listing read in the window keeps the snapshot the previous read took");
+    assert!(
+      Arc::ptr_eq(&first, &second),
+      "a listing read in the window keeps the snapshot the previous read took"
+    );
   }
 
   #[test]
@@ -1044,7 +1192,8 @@ mod tests {
 
   #[test]
   fn sidebar_schedule_rows_reuse_the_id_and_fingerprint_memo_until_next_fire() {
-    let session_ids = (0..4_317).map(|index| format!("synthetic-session-{index:04}")).collect::<Vec<_>>();
+    let session_ids =
+      (0..4_317).map(|index| format!("synthetic-session-{index:04}")).collect::<Vec<_>>();
     let tasks = (0..13)
       .map(|index| {
         serde_json::from_value::<ScheduledTaskConfig>(json!({
@@ -1079,16 +1228,24 @@ mod tests {
   fn the_last_saturday_boundary_is_always_in_the_past() {
     charliebot_core::instance_zone::install("America/Los_Angeles");
     // Saturday 00:14 PT: this week's 01:00 boundary is still ahead, so the last one is a week back.
-    let before_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T07:14:00Z").expect("the stamp parses").to_utc();
+    let before_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T07:14:00Z")
+      .expect("the stamp parses")
+      .to_utc();
     assert_eq!(
       last_saturday_1am_utc(before_one).expect("the boundary builds").into_inner().unix_timestamp(),
-      chrono::DateTime::parse_from_rfc3339("2026-10-24T08:00:00Z").expect("the stamp parses").timestamp()
+      chrono::DateTime::parse_from_rfc3339("2026-10-24T08:00:00Z")
+        .expect("the stamp parses")
+        .timestamp()
     );
     // Saturday 02:14 PT: this week's boundary has passed and is the last one.
-    let after_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T09:14:00Z").expect("the stamp parses").to_utc();
+    let after_one = chrono::DateTime::parse_from_rfc3339("2026-10-31T09:14:00Z")
+      .expect("the stamp parses")
+      .to_utc();
     assert_eq!(
       last_saturday_1am_utc(after_one).expect("the boundary builds").into_inner().unix_timestamp(),
-      chrono::DateTime::parse_from_rfc3339("2026-10-31T08:00:00Z").expect("the stamp parses").timestamp()
+      chrono::DateTime::parse_from_rfc3339("2026-10-31T08:00:00Z")
+        .expect("the stamp parses")
+        .timestamp()
     );
   }
 
@@ -1103,12 +1260,17 @@ mod tests {
 
   #[test]
   fn a_keyed_binding_refuses_a_session_backend_the_launcher_refuses() {
-    let (_home, tasks) = crate::test_support::feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let (_home, tasks) =
+      crate::test_support::feature_context_with_login_hosts(&["synthetic-login-host"]);
     let features = Arc::clone(&tasks.features);
     let mut cfg = features.config.get().unwrap().as_ref().clone();
     let base = binding(&tasks, &["synthetic-keyed"]);
-    let unkeyed =
-      CronBinding { keyed: false, name: base.name.clone(), names: base.names.clone(), tasks: Arc::clone(&base.tasks) };
+    let unkeyed = CronBinding {
+      keyed: false,
+      name: base.name.clone(),
+      names: base.names.clone(),
+      tasks: Arc::clone(&base.tasks),
+    };
     let keyed = CronBinding { keyed: true, ..base };
     assert_eq!(keyed.backend_refusal(&cfg, crate::test_support::KEYED_BACKEND_ID).unwrap(), None);
     let refusal = keyed
@@ -1116,14 +1278,19 @@ mod tests {
       .unwrap()
       .expect("a gemini option is refused for a keyed binding");
     assert!(refusal.contains("(type 'gemini')"), "{refusal}");
-    assert_eq!(unkeyed.backend_refusal(&cfg, crate::test_support::NON_KEYED_BACKEND_ID).unwrap(), None);
+    assert_eq!(
+      unkeyed.backend_refusal(&cfg, crate::test_support::NON_KEYED_BACKEND_ID).unwrap(),
+      None
+    );
 
     // A cc-openai-compatible member is refused at save with its proxy route named. A pool that also holds an accepted
     // member admits the binding: the round's own selection leaves the proxy member out. A pool with no accepted member
     // is refused through each of its members. An unkeyed binding takes both.
     let proxy = crate::test_support::PROXY_BACKEND_ID;
-    let refusal =
-      keyed.backend_refusal(&cfg, proxy).unwrap().expect("a proxy-route option is refused for a keyed binding");
+    let refusal = keyed
+      .backend_refusal(&cfg, proxy)
+      .unwrap()
+      .expect("a proxy-route option is refused for a keyed binding");
     assert!(refusal.contains("'proxy' (type 'cc-openai-compatible')"), "{refusal}");
     assert!(refusal.contains("proxy route"), "{refusal}");
     cfg.backends.pools.push(PoolConfig {
@@ -1151,8 +1318,10 @@ mod tests {
       None,
       "a pool with an accepted member admits the binding"
     );
-    let refusal =
-      keyed.backend_refusal(&cfg, "proxy-and-gem").unwrap().expect("a pool with no accepted member is refused");
+    let refusal = keyed
+      .backend_refusal(&cfg, "proxy-and-gem")
+      .unwrap()
+      .expect("a pool with no accepted member is refused");
     assert!(refusal.contains("'proxy' (type 'cc-openai-compatible')"), "{refusal}");
     assert!(refusal.contains("(type 'gemini')"), "{refusal}");
     assert_eq!(unkeyed.backend_refusal(&cfg, proxy).unwrap(), None);
@@ -1175,10 +1344,19 @@ mod tests {
     let daily = task_at("daily", "0 12 * * *", true);
     let early = task_at("early", "0 11 * * *", true);
     let stopped = task_at("stopped", "5 10 * * *", false);
-    let shown = |tasks: &[&ScheduledTaskConfig]| super::shown_task(tasks, now).map(|task| task.name.clone());
+    let shown =
+      |tasks: &[&ScheduledTaskConfig]| super::shown_task(tasks, now).map(|task| task.name.clone());
     assert_eq!(shown(&[&daily, &early, &stopped]).as_deref(), Some("early"));
-    assert_eq!(shown(&[&stopped, &daily]).as_deref(), Some("daily"), "a disabled task shows only when none is enabled");
-    assert_eq!(shown(&[&stopped]).as_deref(), Some("stopped"), "a row of disabled tasks shows its first one");
+    assert_eq!(
+      shown(&[&stopped, &daily]).as_deref(),
+      Some("daily"),
+      "a disabled task shows only when none is enabled"
+    );
+    assert_eq!(
+      shown(&[&stopped]).as_deref(),
+      Some("stopped"),
+      "a row of disabled tasks shows its first one"
+    );
   }
 
   fn write_cron(home: &std::path::Path, name: &str, value: Value) {
@@ -1204,8 +1382,10 @@ mod tests {
     let events_path = features.store.chat_events_path(&node.id);
     std::fs::create_dir_all(events_path.parent().unwrap()).unwrap();
     let old_event = json!({"id":"synthetic-old-event","timestamp":"2020-01-01T00:00:00+00:00"});
-    std::fs::write(&events_path, format!("{}\n", serde_json::to_string(&old_event).unwrap())).unwrap();
-    let thread_file = features.store.session_dir(&node.id).join("threads/legacy-round/sentinel.txt");
+    std::fs::write(&events_path, format!("{}\n", serde_json::to_string(&old_event).unwrap()))
+      .unwrap();
+    let thread_file =
+      features.store.session_dir(&node.id).join("threads/legacy-round/sentinel.txt");
     std::fs::create_dir_all(thread_file.parent().unwrap()).unwrap();
     std::fs::write(&thread_file, "retained").unwrap();
     let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
@@ -1228,7 +1408,10 @@ mod tests {
     assert_eq!(std::fs::read_to_string(thread_file).unwrap(), "retained");
     let archive_dir = home.path().join("sessions").join(&node.id).join("data/archives");
     let archive = std::fs::read_dir(archive_dir).unwrap().next().unwrap().unwrap().path();
-    assert_eq!(std::fs::read_to_string(archive).unwrap(), format!("{}\n", serde_json::to_string(&old_event).unwrap()));
+    assert_eq!(
+      std::fs::read_to_string(archive).unwrap(),
+      format!("{}\n", serde_json::to_string(&old_event).unwrap())
+    );
   }
 
   #[tokio::test]
@@ -1236,15 +1419,23 @@ mod tests {
     let (_home, tasks) = feature_context();
     let features = Arc::clone(&tasks.features);
     let node = manager(&features, "synthetic-live-anchor-node").await.unwrap();
-    features.store.persist_cc_session_id(&node.id, "synthetic-live-native", Some("synthetic")).await.unwrap();
+    features
+      .store
+      .persist_cc_session_id(&node.id, "synthetic-live-native", Some("synthetic"))
+      .await
+      .unwrap();
     let events_path = features.store.chat_events_path(&node.id);
     std::fs::create_dir_all(events_path.parent().unwrap()).unwrap();
-    let old_event = json!({"id":"synthetic-unrecycled-event","timestamp":"2020-01-01T00:00:00+00:00"});
-    std::fs::write(&events_path, format!("{}\n", serde_json::to_string(&old_event).unwrap())).unwrap();
+    let old_event =
+      json!({"id":"synthetic-unrecycled-event","timestamp":"2020-01-01T00:00:00+00:00"});
+    std::fs::write(&events_path, format!("{}\n", serde_json::to_string(&old_event).unwrap()))
+      .unwrap();
     let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
 
-    let prefix =
-      binding(&tasks, &["synthetic-cron"]).on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})]).await.unwrap();
+    let prefix = binding(&tasks, &["synthetic-cron"])
+      .on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})])
+      .await
+      .unwrap();
 
     assert_eq!(prefix, None);
     let fresh = features.store.get_session(&node.id).await.unwrap().unwrap();
@@ -1319,10 +1510,19 @@ mod tests {
     let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
     let firing = "2026-10-21T03:00:00-07:00";
-    let failed =
-      register_step_run(&tree, &leaf.id, &task, firing, 0, AUTO_POOL_ID, "member-a", Some("member-a-model"), None)
-        .await
-        .unwrap();
+    let failed = register_step_run(
+      &tree,
+      &leaf.id,
+      &task,
+      firing,
+      0,
+      AUTO_POOL_ID,
+      "member-a",
+      Some("member-a-model"),
+      None,
+    )
+    .await
+    .unwrap();
     let quota = QuotaFailure {
       resets_at: None,
       message: "API Error: 402 Insufficient Balance".to_string(),
@@ -1334,12 +1534,18 @@ mod tests {
     assert_eq!(state, Some(BoundaryState::Running), "the chain waits on the rerun");
 
     let runs = features.store.list_run_records_sync(&leaf.id).unwrap();
-    let retries =
-      runs.iter().filter(|run| run.retry_of_run_id.as_deref() == Some(failed.id.as_str())).collect::<Vec<_>>();
+    let retries = runs
+      .iter()
+      .filter(|run| run.retry_of_run_id.as_deref() == Some(failed.id.as_str()))
+      .collect::<Vec<_>>();
     assert_eq!(retries.len(), 1, "one retry run: {runs:?}");
     let retry = retries[0];
     assert_eq!(retry.backend.as_deref(), Some("member-b"), "the next Auto member runs the retry");
-    assert_eq!(retry.sequence_ref.as_ref().map(|sequence| sequence.position as usize), Some(0), "the same step reruns");
+    assert_eq!(
+      retry.sequence_ref.as_ref().map(|sequence| sequence.position as usize),
+      Some(0),
+      "the same step reruns"
+    );
     let retry_id = retry.id.clone();
 
     let switches = features
@@ -1357,12 +1563,19 @@ mod tests {
     let cfg = features.config.get().unwrap();
     let pool = Arc::clone(&tasks.pool);
     assert!(
-      pool.selector(&cfg).cooling_until("member-a", &SelectionContext::new(UtcDateTime::now())).unwrap().is_some(),
+      pool
+        .selector(&cfg)
+        .cooling_until("member-a", &SelectionContext::new(UtcDateTime::now()))
+        .unwrap()
+        .is_some(),
       "the spent member is recorded out"
     );
     let leaf_meta = features.store.get_session(&leaf.id).await.unwrap().unwrap();
     assert_eq!(leaf_meta.backend, AUTO_POOL_ID, "the step child keeps the pool id");
-    assert_eq!(leaf_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!("member-b")));
+    assert_eq!(
+      leaf_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+      Some(&json!("member-b"))
+    );
     let parent_meta = features.store.get_session(&parent.id).await.unwrap().unwrap();
     assert_eq!(
       parent_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
@@ -1371,7 +1584,15 @@ mod tests {
     );
     // A later step of the chain selects from its pool, which the switch left on the next member.
     let cfg = features.config.get().unwrap();
-    let later_step = match crate::steps::select_step_member(&tasks.pool, &cfg, AUTO_POOL_ID, &[], false).unwrap() {
+    let later_step = match crate::steps::select_step_member(
+      &tasks.pool,
+      &cfg,
+      AUTO_POOL_ID,
+      &[],
+      false,
+    )
+    .unwrap()
+    {
       crate::steps::StepMember::Selected(option) => option.id,
       crate::steps::StepMember::Exhausted(message) => panic!("{message}"),
     };
@@ -1458,7 +1679,9 @@ mod tests {
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
 
     let numbered_prompts =
-      [task_spec_markdown("Select candidates."), task_spec_markdown("Review the diff.")].into_iter().enumerate();
+      [task_spec_markdown("Select candidates."), task_spec_markdown("Review the diff.")]
+        .into_iter()
+        .enumerate();
     for (position, prompt) in numbered_prompts {
       let run = register_step_run(
         &tree,
@@ -1501,8 +1724,10 @@ mod tests {
     std::fs::create_dir_all(&events_path).unwrap();
     let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
 
-    let prefix =
-      binding(&tasks, &["synthetic-cron"]).on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})]).await.unwrap();
+    let prefix = binding(&tasks, &["synthetic-cron"])
+      .on_wake(&meta, &[json!({"type": event_types::CHILD_REPORT})])
+      .await
+      .unwrap();
 
     assert!(prefix.is_some());
     let fresh = features.store.get_session(&node.id).await.unwrap().unwrap();
@@ -1533,7 +1758,8 @@ mod tests {
 
     for name in ["synthetic-nightly", "synthetic-weekly"] {
       let path = home.path().join("config.d/cron.d").join(format!("{name}.yaml"));
-      let task: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+      let task: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
       assert_eq!(task["enabled"].as_bool(), Some(false));
       assert_eq!(task["session_id"].as_str(), Some(node.id.as_str()));
       assert_eq!(task["project"].as_str(), Some("synthetic-project"));
@@ -1636,7 +1862,11 @@ mod tests {
       features.store.invalidate_tree_index();
     }
     let expected = if closed { "archived" } else { "open" };
-    assert_eq!(tree.task_state(&leaf.id).unwrap(), expected, "the leaf's task state before the redrive");
+    assert_eq!(
+      tree.task_state(&leaf.id).unwrap(),
+      expected,
+      "the leaf's task state before the redrive"
+    );
 
     let recorded = RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(recorded.clone()));
@@ -1653,24 +1883,34 @@ mod tests {
 
   #[tokio::test]
   async fn a_closed_step_leaf_whose_task_file_is_gone_finishes_without_a_warning() {
-    let (state, events) = redrive_step_leaf_with_missing_task("synthetic-closed-step-leaf", true).await;
+    let (state, events) =
+      redrive_step_leaf_with_missing_task("synthetic-closed-step-leaf", true).await;
     assert_eq!(state, BoundaryState::Finished);
-    assert!(missing_task_warnings(&events).is_empty(), "a closed leaf logs no missing-task warning: {events:?}");
+    assert!(
+      missing_task_warnings(&events).is_empty(),
+      "a closed leaf logs no missing-task warning: {events:?}"
+    );
   }
 
   #[tokio::test]
   async fn an_open_step_leaf_whose_task_file_is_gone_warns_and_finishes() {
-    let (state, events) = redrive_step_leaf_with_missing_task("synthetic-open-step-leaf", false).await;
+    let (state, events) =
+      redrive_step_leaf_with_missing_task("synthetic-open-step-leaf", false).await;
     assert_eq!(state, BoundaryState::Finished);
     let warnings = missing_task_warnings(&events);
     assert_eq!(warnings.len(), 1, "an open leaf logs one missing-task warning: {events:?}");
-    assert!(warnings[0]["task"].contains(MISSING_TASK), "the warning names the missing task: {events:?}");
+    assert!(
+      warnings[0]["task"].contains(MISSING_TASK),
+      "the warning names the missing task: {events:?}"
+    );
   }
 
   #[test]
   fn a_round_worker_does_not_resume_on_reopen_and_other_workers_do() {
     let controller = CronSequenceController::new(Late::default());
-    assert!(!controller.resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00:leaf")));
+    assert!(
+      !controller.resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00:leaf"))
+    );
     assert!(controller.resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00")));
     assert!(controller.resumes_reopened_worker(None));
   }

@@ -39,8 +39,18 @@ pub(crate) struct TickTiming {
 impl TickTiming {
   /// The timing of a tick that woke at `woke_at`, due to wake at `wake_target`. `started_at` is the scheduler's start,
   /// when a loop runs; a tick run without a loop has none.
-  pub(crate) fn new(wake_target: DateTime<Utc>, woke_at: DateTime<Utc>, started_at: Option<DateTime<Utc>>) -> Self {
-    Self { wake_target, woke_at, woke_instant: Instant::now(), started_at, host_gate: Duration::zero() }
+  pub(crate) fn new(
+    wake_target: DateTime<Utc>,
+    woke_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+  ) -> Self {
+    Self {
+      wake_target,
+      woke_at,
+      woke_instant: Instant::now(),
+      started_at,
+      host_gate: Duration::zero(),
+    }
   }
 
   /// The timing of a tick that wakes now, on time, and has no scheduler start.
@@ -60,13 +70,15 @@ impl TickTiming {
 
   /// Adds the time a host check held the tick.
   pub(crate) fn add_host_gate(&mut self, elapsed: std::time::Duration) {
-    self.host_gate += Duration::from_std(elapsed).expect("a host check's wait fits the clock's range");
+    self.host_gate +=
+      Duration::from_std(elapsed).expect("a host check's wait fits the clock's range");
   }
 
   /// The moment this decision is written: the tick's clock plus the time since the tick woke. The host checks run
   /// inside the tick, so the time since the wake is at least their total.
   fn written_at(&self) -> DateTime<Utc> {
-    let elapsed = Duration::from_std(self.woke_instant.elapsed()).expect("a tick's run fits the clock's range");
+    let elapsed =
+      Duration::from_std(self.woke_instant.elapsed()).expect("a tick's run fits the clock's range");
     self.woke_at + elapsed.max(self.host_gate)
   }
 }
@@ -83,7 +95,8 @@ pub(crate) fn next_wake(previous: Option<DateTime<Utc>>, now: DateTime<Utc>) -> 
   }
   let secs = now.timestamp();
   let minute = secs - secs.rem_euclid(TICK_SECONDS) + TICK_SECONDS;
-  DateTime::from_timestamp(minute + WAKE_OFFSET_SECS, 0).expect("a minute of the current clock fits the clock's range")
+  DateTime::from_timestamp(minute + WAKE_OFFSET_SECS, 0)
+    .expect("a minute of the current clock fits the clock's range")
 }
 
 /// Sleeps until `target`. A target already past returns at once.
@@ -110,7 +123,11 @@ pub(crate) struct FireDelay {
 impl FireDelay {
   /// The delay of a fire due at `due`, decided now by the tick `timing` describes. `held_until` is the moment a retry
   /// may resume, and `None` for a fire that was due.
-  pub(crate) fn decided(due: DateTime<Utc>, held_until: Option<DateTime<Utc>>, timing: &TickTiming) -> Self {
+  pub(crate) fn decided(
+    due: DateTime<Utc>,
+    held_until: Option<DateTime<Utc>>,
+    timing: &TickTiming,
+  ) -> Self {
     let hold_end = held_until.map_or(due, |resume| resume.max(due));
     let boot_end = timing.started_at.map_or(hold_end, |started| started.max(hold_end));
     let cadence_end = timing.wake_target.max(boot_end);
@@ -170,7 +187,8 @@ pub(crate) fn with_sentence(message: String, sentence: Option<&str>) -> String {
 
 /// The instant of a due time or a hold's end, written as an RFC 3339 text.
 pub(crate) fn parse_instant(text: &str) -> anyhow::Result<DateTime<Utc>> {
-  let instant = DateTime::parse_from_rfc3339(text).with_context(|| format!("{text} is not an RFC 3339 time"))?;
+  let instant = DateTime::parse_from_rfc3339(text)
+    .with_context(|| format!("{text} is not an RFC 3339 time"))?;
   Ok(instant.with_timezone(&Utc))
 }
 
@@ -227,7 +245,9 @@ mod tests {
     assert_eq!(delay.runtime_lag_ms, 75_000);
     assert_eq!(
       delay.late_sentence().as_deref(),
-      Some("This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s).")
+      Some(
+        "This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."
+      )
     );
   }
 

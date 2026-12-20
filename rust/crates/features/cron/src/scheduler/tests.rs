@@ -3,10 +3,12 @@ use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
-  TASK_SCHEDULE_SLOTS, TaskProfile, UtcDateTime,
+  LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata,
+  SessionStatus, TASK_SCHEDULE_SLOTS, TaskProfile, UtcDateTime,
 };
-use charliebot_store::run_records::{HostBoot, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{
+  HostBoot, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
+};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::git::git_worktree_dir_name;
 use chrono::{TimeZone, Utc};
@@ -20,10 +22,11 @@ use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
 use crate::fire_runs::FireRuns;
 use crate::fire_timing::TickTiming;
 use crate::test_support::{
-  AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, LOW_DISK_FLOOR_GIB, auto_manager, bound_round_leaf, feature_context,
-  feature_context_on_home, feature_context_with_auto, feature_context_with_disk_floor,
-  feature_context_with_login_hosts, host_probe_count, install_execution, keyed_child_manager, keyed_manager, manager,
-  release_blocking_handler, repo_root, set_host_login, write_prompted_task, write_task,
+  AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, LOW_DISK_FLOOR_GIB, auto_manager, bound_round_leaf,
+  feature_context, feature_context_on_home, feature_context_with_auto,
+  feature_context_with_disk_floor, feature_context_with_login_hosts, host_probe_count,
+  install_execution, keyed_child_manager, keyed_manager, manager, release_blocking_handler,
+  repo_root, set_host_login, write_prompted_task, write_task,
 };
 use charliebot_services::hooks::HostLogin;
 use charliebot_tasks::recovery;
@@ -43,14 +46,27 @@ fn reported_path(path: &Path) -> String {
 }
 
 /// Seed one task's entry in a session's schedule slots, through the write the scheduler itself makes.
-async fn seed_task_slot(features: &FeatureContext, session_id: &str, task_name: &str, values: Value) {
+async fn seed_task_slot(
+  features: &FeatureContext,
+  session_id: &str,
+  task_name: &str,
+  values: Value,
+) {
   let values = values.as_object().cloned().expect("a seeded task slot is an object");
-  features.store.update_slot_entry_fields(session_id, "cron", TASK_SCHEDULE_SLOTS, task_name, values).await.unwrap();
+  features
+    .store
+    .update_slot_entry_fields(session_id, "cron", TASK_SCHEDULE_SLOTS, task_name, values)
+    .await
+    .unwrap();
 }
 
 /// Write session-level keys that the store does not register into a session's metadata file. The scheduler must
 /// ignore them, so the tests seed them this way.
-fn write_legacy_session_slots(features: &FeatureContext, session_id: &str, legacy: &[(&str, Value)]) {
+fn write_legacy_session_slots(
+  features: &FeatureContext,
+  session_id: &str,
+  legacy: &[(&str, Value)],
+) {
   let path = features.store.metadata_path(session_id);
   let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   for (key, value) in legacy {
@@ -76,20 +92,23 @@ async fn tick_binds_disabled_tasks_without_projects_once_and_reuses_the_stable_n
   );
 
   scheduler.tick().await.unwrap();
-  let first: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let first: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let first_id = first["session_id"].as_str().unwrap().to_string();
   let first_node = features.store.get_session(&first_id).await.unwrap().unwrap();
   assert_eq!(first_node.extra.get(SCHEDULED_TASK), Some(&Value::Null));
   assert_eq!(first_node.group, None);
   assert_eq!(features.store.task_state(&first_id).unwrap(), "open");
-  let enabled: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&enabled_path).unwrap()).unwrap();
+  let enabled: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&enabled_path).unwrap()).unwrap();
   let enabled_id = enabled["session_id"].as_str().unwrap();
   let enabled_node = features.store.get_session(enabled_id).await.unwrap().unwrap();
   assert_eq!(enabled_node.name, "synthetic-enabled-task");
   assert_eq!(enabled_node.group, None);
 
   scheduler.tick().await.unwrap();
-  let bound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let bound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   assert_eq!(bound["session_id"].as_str(), Some(first_id.as_str()));
   let scheduled = features.store.list_sessions(None, None, Some(true)).unwrap();
   assert!(scheduled.rows.is_empty());
@@ -101,7 +120,8 @@ async fn tick_binds_disabled_tasks_without_projects_once_and_reuses_the_stable_n
     &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}),
   );
   scheduler.tick().await.unwrap();
-  let rebound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(recreated).unwrap()).unwrap();
+  let rebound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(recreated).unwrap()).unwrap();
   assert_eq!(rebound["session_id"].as_str(), Some(first_id.as_str()));
 }
 
@@ -112,14 +132,20 @@ async fn tick_binds_disabled_tasks_without_projects_once_and_reuses_the_stable_n
 async fn tick_binds_task_with_mode_and_no_session_id_after_one_tick() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
-  let path = write_prompted_task(home.path(), "proactive-agent", &json!({"cron":"0 7 * * *","mode":"master"}));
+  let path = write_prompted_task(
+    home.path(),
+    "proactive-agent",
+    &json!({"cron":"0 7 * * *","mode":"master"}),
+  );
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick().await.unwrap();
 
-  let bound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let bound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let session_id = bound["session_id"].as_str().expect("the task has a session_id after one tick");
   assert!(!session_id.is_empty());
-  let node = features.store.get_session(session_id).await.unwrap().expect("the bound session exists");
+  let node =
+    features.store.get_session(session_id).await.unwrap().expect("the bound session exists");
   assert_eq!(node.profile, TaskProfile::Manager);
   let expected_backend = features.config.get().unwrap().backends.new_session_backend().unwrap();
   assert_eq!(node.backend, expected_backend);
@@ -128,7 +154,8 @@ async fn tick_binds_task_with_mode_and_no_session_id_after_one_tick() {
 
   // A second tick reuses the written binding instead of creating another node.
   scheduler.tick().await.unwrap();
-  let rebound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let rebound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   assert_eq!(rebound["session_id"].as_str(), Some(session_id));
 }
 
@@ -139,22 +166,28 @@ async fn tick_binds_task_with_mode_and_no_session_id_after_one_tick() {
 async fn tick_binds_task_with_empty_session_id_after_one_tick() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
-  let path =
-    write_prompted_task(home.path(), "proactive-agent", &json!({"cron":"0 7 * * *","mode":"master","session_id":""}));
+  let path = write_prompted_task(
+    home.path(),
+    "proactive-agent",
+    &json!({"cron":"0 7 * * *","mode":"master","session_id":""}),
+  );
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick().await.unwrap();
 
-  let bound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let bound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let session_id = bound["session_id"].as_str().expect("the task has a session_id after one tick");
   assert!(!session_id.is_empty());
-  let node = features.store.get_session(session_id).await.unwrap().expect("the bound session exists");
+  let node =
+    features.store.get_session(session_id).await.unwrap().expect("the bound session exists");
   assert_eq!(node.profile, TaskProfile::Manager);
   assert_eq!(node.group.as_deref(), None);
   assert_eq!(features.store.task_state(session_id).unwrap(), "open");
 
   // A second tick reuses the written binding instead of creating another node.
   scheduler.tick().await.unwrap();
-  let rebound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let rebound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   assert_eq!(rebound["session_id"].as_str(), Some(session_id));
 }
 
@@ -177,8 +210,13 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
   binding["enabled"] = json!(true);
   std::fs::write(&path, crate::yaml::dump(&binding).unwrap()).unwrap();
   let session_id = binding["session_id"].as_str().unwrap();
-  seed_task_slot(&features, session_id, "synthetic-handler", json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}))
-    .await;
+  seed_task_slot(
+    &features,
+    session_id,
+    "synthetic-handler",
+    json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}),
+  )
+  .await;
 
   scheduler.tick_at(clock).await.unwrap();
   scheduler.wait_for_handlers().await;
@@ -187,7 +225,11 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
   assert_eq!(task_slot(&meta, "synthetic-handler", LAST_RUN_STATUS), Some(json!("success")));
   assert!(task_slot(&meta, "synthetic-handler", LAST_SCHEDULED_RUN).is_some());
   let events = features.store.load_chat_events_sync(session_id).unwrap();
-  assert!(events.iter().any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT)));
+  assert!(
+    events
+      .iter()
+      .any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
+  );
   let projection = features.store.get_message_projection(session_id).unwrap().unwrap();
   assert_eq!(projection.history().len(), 1);
   assert!(features.store.child_ids(session_id).unwrap().is_empty());
@@ -208,11 +250,15 @@ fn due_clock() -> chrono::DateTime<Utc> {
 
 /// Writes a master-mode task that sends `prompt` at 08:00 and binds it with one tick, then enables it and seeds its last
 /// scheduled run to 2026-01-01T03:00Z, so the next tick at the due minute is the 08:00 fire. Returns the bound session's id.
-async fn bind_prompt_task(home: &Path, tasks: &Arc<TaskRuntime>, name: &str, prompt: &Path) -> String {
+async fn bind_prompt_task(
+  home: &Path,
+  tasks: &Arc<TaskRuntime>,
+  name: &str,
+  prompt: &Path,
+) -> String {
   let features = Arc::clone(&tasks.features);
   install_execution(tasks).await;
-  let body =
-    json!({"cron": "0 8 * * *", "mode": "master", "prompt_file": prompt.display().to_string(), "enabled": false});
+  let body = json!({"cron": "0 8 * * *", "mode": "master", "prompt_file": prompt.display().to_string(), "enabled": false});
   let path = write_task(home, name, &body);
   let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
   scheduler.tick_at(due_clock()).await.unwrap();
@@ -220,13 +266,24 @@ async fn bind_prompt_task(home: &Path, tasks: &Arc<TaskRuntime>, name: &str, pro
   binding["enabled"] = json!(true);
   std::fs::write(&path, crate::yaml::dump(&binding).unwrap()).unwrap();
   let session_id = binding["session_id"].as_str().unwrap().to_string();
-  seed_task_slot(&features, &session_id, name, json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"})).await;
+  seed_task_slot(
+    &features,
+    &session_id,
+    name,
+    json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}),
+  )
+  .await;
   session_id
 }
 
 /// Writes a master-mode task that sends `prompt` at 08:00, binds it with one tick, then ticks at its due minute with
 /// the task enabled. Returns the bound session's id.
-async fn fire_prompt_task_at_due_minute(home: &Path, tasks: &Arc<TaskRuntime>, name: &str, prompt: &Path) -> String {
+async fn fire_prompt_task_at_due_minute(
+  home: &Path,
+  tasks: &Arc<TaskRuntime>,
+  name: &str,
+  prompt: &Path,
+) -> String {
   let session_id = bind_prompt_task(home, tasks, name, prompt).await;
   CronScheduler::new(Arc::clone(tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
   session_id
@@ -259,7 +316,10 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_records_the_fire_del
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "restart-task", LAST_RUN_STATUS), Some(json!("delivered")));
   let events = features.store.load_chat_events_sync(&session_id).unwrap();
-  let triggers = events.iter().filter(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)).count();
+  let triggers = events
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+    .count();
   assert_eq!(triggers, 1, "the occurrence is admitted once");
 }
 
@@ -268,7 +328,8 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_records_the_fire_del
 /// with no skip event behind its own running round.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn_and_live_round_records_delivered() {
+async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn_and_live_round_records_delivered()
+ {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
@@ -281,8 +342,13 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
       "timezone": charliebot_core::instance_zone::current(), "session_id": node.id,
     }),
   );
-  seed_task_slot(&features, &node.id, "restart-worker-task", json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}))
-    .await;
+  seed_task_slot(
+    &features,
+    &node.id,
+    "restart-worker-task",
+    json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}),
+  )
+  .await;
 
   CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(due_clock()).await.unwrap();
   let input_id = "cron:restart-worker-task:2026-01-01T08:00:00-08:00";
@@ -325,8 +391,13 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
     let guard = features.store.control_lock().await;
     features.store.register_run_locked(&guard, &node.id, turn, None).await.unwrap();
   }
-  tasks.dispatch.finish_run(&node.id, &turn_id, RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
-  let (status, body) = crate::test_support::bound_delegate(&tasks, &node.id, "restart-worker-task", "").await;
+  tasks
+    .dispatch
+    .finish_run(&node.id, &turn_id, RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
+  let (status, body) =
+    crate::test_support::bound_delegate(&tasks, &node.id, "restart-worker-task", "").await;
   assert_eq!(status, axum::http::StatusCode::OK, "{body}");
 
   seed_task_slot(
@@ -366,7 +437,8 @@ async fn a_due_fire_whose_prompt_file_holds_a_backend_literal_is_refused_and_que
   let prompt = home.path().join("literal-prompt.md");
   std::fs::write(&prompt, "Review the diff on claude-opus-5-5.\n").unwrap();
 
-  let session_id = fire_prompt_task_at_due_minute(home.path(), &tasks, "literal-task", &prompt).await;
+  let session_id =
+    fire_prompt_task_at_due_minute(home.path(), &tasks, "literal-task", &prompt).await;
 
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "literal-task", LAST_RUN_STATUS), Some(json!("failed")));
@@ -374,7 +446,9 @@ async fn a_due_fire_whose_prompt_file_holds_a_backend_literal_is_refused_and_que
   let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&prompt));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
   let events = features.store.load_chat_events_sync(&session_id).unwrap();
-  assert!(!events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)));
+  assert!(
+    !events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+  );
 }
 
 /// A due fire whose prompt file is clean runs: its trigger input is queued to the bound session and nothing is refused.
@@ -389,14 +463,17 @@ async fn a_due_fire_whose_prompt_file_is_clean_queues_its_trigger() {
 
   assert!(posted_errors(&features, &session_id).iter().all(|error| !error.contains("hardcoded")));
   let events = features.store.load_chat_events_sync(&session_id).unwrap();
-  assert!(events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)));
+  assert!(
+    events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+  );
 }
 
 /// A prompt fire decided over a minute after its due time names its delay and cause in the trigger input the session
 /// receives, and in the server log line that writes its outcome. The harness has no dispatch executor, so the input is
 /// admitted and its line is deferred.
 #[tokio::test]
-async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_the_session_and_the_log() {
+async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_the_session_and_the_log()
+ {
   let log = LogCapture::default();
   let _log_guard = log.install();
   let (home, tasks) = feature_context();
@@ -415,7 +492,8 @@ async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_
     json!({LAST_SCHEDULED_RUN: (due - chrono::Duration::minutes(1)).to_rfc3339()}),
   )
   .await;
-  let timing = TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
+  let timing =
+    TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick_timed(timing).await.unwrap();
   scheduler.wait_for_ticks().await;
@@ -433,7 +511,9 @@ async fn a_prompt_fire_admitted_over_a_minute_late_names_its_delay_and_cause_in_
     .and_then(|event| event["content"].as_str())
     .unwrap_or_default();
   assert!(
-    trigger.ends_with("This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."),
+    trigger.ends_with(
+      "This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."
+    ),
     "the session message names the delay and cause: {trigger}"
   );
 }
@@ -453,7 +533,8 @@ async fn a_blocked_handler_fire_does_not_hold_up_a_prompt_fire_due_in_the_same_t
   );
   let prompt_session = bind_prompt_task(home.path(), &tasks, "b-prompt", &prompt).await;
 
-  let mut handler_binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&handler_path).unwrap()).unwrap();
+  let mut handler_binding: Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&handler_path).unwrap()).unwrap();
   handler_binding["enabled"] = json!(true);
   std::fs::write(&handler_path, crate::yaml::dump(&handler_binding).unwrap()).unwrap();
   let handler_session = handler_binding["session_id"].as_str().unwrap().to_string();
@@ -476,12 +557,17 @@ async fn a_blocked_handler_fire_does_not_hold_up_a_prompt_fire_due_in_the_same_t
   let prompt_meta = features.store.get_session(&prompt_session).await.unwrap().unwrap();
   assert_eq!(task_slot(&prompt_meta, "b-prompt", LAST_RUN_STATUS), Some(json!("delivered")));
   let events = features.store.load_chat_events_sync(&prompt_session).unwrap();
-  assert!(events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER)));
+  assert!(
+    events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+  );
 
   release_blocking_handler();
   scheduler.wait_for_handlers().await;
   let handler_meta = features.store.get_session(&handler_session).await.unwrap().unwrap();
-  assert_eq!(task_slot(&handler_meta, "a-blocked-handler", LAST_RUN_STATUS), Some(json!("success")));
+  assert_eq!(
+    task_slot(&handler_meta, "a-blocked-handler", LAST_RUN_STATUS),
+    Some(json!("success"))
+  );
 }
 
 /// A task's tick work that panics does not stop the next tick: that tick reaps the panic, and another task's due fire is
@@ -495,11 +581,9 @@ async fn a_panicked_tick_work_does_not_stop_the_next_tick_from_delivering_a_due_
   let prompt_session = bind_prompt_task(home.path(), &tasks, "b-prompt", &prompt).await;
 
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-  assert!(
-    scheduler
-      .fire_runs
-      .start_tick("a-panics".to_string(), "wake".to_string(), async { panic!("the tick work panics") })
-  );
+  assert!(scheduler.fire_runs.start_tick("a-panics".to_string(), "wake".to_string(), async {
+    panic!("the tick work panics")
+  }));
   while !scheduler.fire_runs.all_finished() {
     tokio::task::yield_now().await;
   }
@@ -513,7 +597,8 @@ async fn a_panicked_tick_work_does_not_stop_the_next_tick_from_delivering_a_due_
 /// A handler fire decided over a minute after its due time writes its delivered line with the delay and its cause, and
 /// its result row names them after the handler's summary.
 #[tokio::test]
-async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_in_the_row_and_the_log() {
+async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_in_the_row_and_the_log()
+ {
   let log = LogCapture::default();
   let _log_guard = log.install();
   let (home, tasks) = feature_context();
@@ -528,12 +613,18 @@ async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_i
   scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 7, 0, 0).unwrap()).await.unwrap();
   let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&task_path).unwrap()).unwrap();
   let session_id = binding["session_id"].as_str().unwrap().to_string();
-  seed_task_slot(&features, &session_id, "late-handler", json!({LAST_SCHEDULED_RUN: "2026-01-05T07:00:00+00:00"}))
-    .await;
+  seed_task_slot(
+    &features,
+    &session_id,
+    "late-handler",
+    json!({LAST_SCHEDULED_RUN: "2026-01-05T07:00:00+00:00"}),
+  )
+  .await;
 
   // The 08:00 fire's tick was due to wake at 08:00:01 and woke at 08:01:16: 75 s of runtime lag.
   let due = Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 0).unwrap();
-  let timing = TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
+  let timing =
+    TickTiming::new(due + chrono::Duration::seconds(1), due + chrono::Duration::seconds(76), None);
   scheduler.tick_timed(timing).await.unwrap();
   scheduler.wait_for_ticks().await;
   scheduler.wait_for_handlers().await;
@@ -541,7 +632,9 @@ async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_i
   let text = log.text();
   let line = text
     .lines()
-    .find(|line| line.contains("scheduled_fire_delivered") && line.contains("task=\"late-handler\""))
+    .find(|line| {
+      line.contains("scheduled_fire_delivered") && line.contains("task=\"late-handler\"")
+    })
     .unwrap_or_default();
   assert!(line.contains("cause=\"runtime lag\""), "{text}");
   assert!(line.contains("runtime_lag_ms=75000"), "{text}");
@@ -552,7 +645,9 @@ async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_i
     .and_then(|event| event["message"].as_str())
     .unwrap_or_default();
   assert!(
-    row.ends_with("This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."),
+    row.ends_with(
+      "This fire was delivered 76 s after its due time; its largest cause was runtime lag (75 s)."
+    ),
     "the result row names the delay and cause: {row}"
   );
 }
@@ -563,16 +658,19 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_the_profile_machinery() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   std::fs::create_dir_all(home.path().join("scripts")).unwrap();
-  std::fs::write(home.path().join("scripts/run.sh"), "echo start\nmodel=claude-opus-5-5\n").unwrap();
+  std::fs::write(home.path().join("scripts/run.sh"), "echo start\nmodel=claude-opus-5-5\n")
+    .unwrap();
   let prompt = home.path().join("clean-prompt.md");
   std::fs::write(&prompt, "Review the diff.\n").unwrap();
 
-  let session_id = fire_prompt_task_at_due_minute(home.path(), &tasks, "machinery-task", &prompt).await;
+  let session_id =
+    fire_prompt_task_at_due_minute(home.path(), &tasks, "machinery-task", &prompt).await;
 
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "machinery-task", LAST_RUN_STATUS), Some(json!("failed")));
   let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:2 model-id claude-opus-5-5", reported_path(&home.path().join("scripts/run.sh")));
+  let expected =
+    format!("{}:2 model-id claude-opus-5-5", reported_path(&home.path().join("scripts/run.sh")));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
 }
 
@@ -587,7 +685,8 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_a_memory_entry() {
   let prompt = home.path().join("clean-prompt.md");
   std::fs::write(&prompt, "Review the diff.\n").unwrap();
 
-  let session_id = fire_prompt_task_at_due_minute(home.path(), &tasks, "memory-task", &prompt).await;
+  let session_id =
+    fire_prompt_task_at_due_minute(home.path(), &tasks, "memory-task", &prompt).await;
 
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "memory-task", LAST_RUN_STATUS), Some(json!("failed")));
@@ -602,13 +701,18 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_a_memory_entry() {
 async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_session() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
-  write_task(home.path(), "startup-task", &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}));
+  write_task(
+    home.path(),
+    "startup-task",
+    &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}),
+  );
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick_at(due_clock()).await.unwrap();
   let session_id = {
-    let binding: Value =
-      serde_yaml::from_str(&std::fs::read_to_string(home.path().join("config.d/cron.d/startup-task.yaml")).unwrap())
-        .unwrap();
+    let binding: Value = serde_yaml::from_str(
+      &std::fs::read_to_string(home.path().join("config.d/cron.d/startup-task.yaml")).unwrap(),
+    )
+    .unwrap();
     binding["session_id"].as_str().unwrap().to_string()
   };
 
@@ -616,10 +720,12 @@ async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_sess
   assert!(posted_errors(&features, &session_id).is_empty(), "a clean machinery posts nothing");
 
   std::fs::create_dir_all(home.path().join("skills")).unwrap();
-  std::fs::write(home.path().join("skills/guide.md"), "Use claude-opus-5-5 for the review.\n").unwrap();
+  std::fs::write(home.path().join("skills/guide.md"), "Use claude-opus-5-5 for the review.\n")
+    .unwrap();
   scheduler.report_machinery_literals().await;
   let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&home.path().join("skills/guide.md")));
+  let expected =
+    format!("{}:1 model-id claude-opus-5-5", reported_path(&home.path().join("skills/guide.md")));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
 }
 
@@ -631,7 +737,8 @@ fn handler_result_tasks(features: &FeatureContext, session_id: &str) -> Vec<Stri
     .unwrap()
     .iter()
     .filter(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(charliebot_core::event_types::HANDLER_RESULT)
+      event.get("type").and_then(CompactValue::as_str)
+        == Some(charliebot_core::event_types::HANDLER_RESULT)
     })
     .filter_map(|event| event.get("task").and_then(CompactValue::as_str).map(str::to_string))
     .collect()
@@ -680,11 +787,17 @@ async fn two_tasks_bound_to_one_session_each_fire_at_their_own_due_minutes() {
 
   assert_eq!(
     fires,
-    vec![("synthetic-morning".to_string(), day(8, 0, 30)), ("synthetic-afternoon".to_string(), day(9, 30, 30))]
+    vec![
+      ("synthetic-morning".to_string(), day(8, 0, 30)),
+      ("synthetic-afternoon".to_string(), day(9, 30, 30))
+    ]
   );
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, "synthetic-morning", LAST_SCHEDULED_CRON), Some(json!("0 8 * * *")));
-  assert_eq!(task_slot(&meta, "synthetic-afternoon", LAST_SCHEDULED_CRON), Some(json!("30 9 * * *")));
+  assert_eq!(
+    task_slot(&meta, "synthetic-afternoon", LAST_SCHEDULED_CRON),
+    Some(json!("30 9 * * *"))
+  );
 }
 
 /// A session that holds only session-level slot keys gives its task no entry of its own. The task's first tick
@@ -758,7 +871,11 @@ async fn tick_archives_the_old_active_cron_session_when_it_binds_a_new_node() {
     .await
     .unwrap();
   assert_eq!(legacy.status, SessionStatus::Active);
-  write_legacy_session_slots(&features, &legacy.id, &[(LAST_SCHEDULED_RUN, json!("2026-10-01T08:00:00-07:00"))]);
+  write_legacy_session_slots(
+    &features,
+    &legacy.id,
+    &[(LAST_SCHEDULED_RUN, json!("2026-10-01T08:00:00-07:00"))],
+  );
   assert_eq!(legacy.extra.get(SCHEDULED_TASK).and_then(Value::as_str), Some("legacy-task"));
   assert!(
     features
@@ -769,19 +886,27 @@ async fn tick_archives_the_old_active_cron_session_when_it_binds_a_new_node() {
       .iter()
       .any(|session| session.id == legacy.id)
   );
-  let path =
-    write_task(home.path(), "legacy-task", &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}));
+  let path = write_task(
+    home.path(),
+    "legacy-task",
+    &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}),
+  );
 
   CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
-  let task: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+  let task: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
   let bound_id = task["session_id"].as_str().unwrap();
   assert_ne!(bound_id, legacy.id);
   let archived_legacy = features.store.get_session(&legacy.id).await.unwrap().unwrap();
   assert_eq!(archived_legacy.status, SessionStatus::Archived);
   let bound = features.store.get_session(bound_id).await.unwrap().unwrap();
   assert_eq!(bound.extra.get(SCHEDULED_TASK), Some(&Value::Null));
-  assert_eq!(task_slot(&bound, "legacy-task", LAST_SCHEDULED_RUN), None, "the bound node adopts no old slot");
+  assert_eq!(
+    task_slot(&bound, "legacy-task", LAST_SCHEDULED_RUN),
+    None,
+    "the bound node adopts no old slot"
+  );
 }
 
 #[tokio::test]
@@ -822,17 +947,25 @@ async fn scheduled_step_run_pins_its_configured_prompt() {
     requires: None,
   };
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-  let (leaf, run, prompt) =
-    scheduler.register_steps_work(&task, &parent, "2026-10-21T03:00:00-07:00", None, "synthetic", None).await.unwrap();
+  let (leaf, run, prompt) = scheduler
+    .register_steps_work(&task, &parent, "2026-10-21T03:00:00-07:00", None, "synthetic", None)
+    .await
+    .unwrap();
 
   assert_eq!(run.kind, RunKind::ScheduledStep);
   let expected_prompt = task_spec_markdown("Select candidates.");
   assert_eq!(prompt, expected_prompt);
   assert!(leaf.task.as_ref().unwrap().goal.ends_with("\n\n## Expected Outputs\n- (none)"));
-  assert_eq!(std::fs::read_to_string(run.task_spec_ref.as_deref().unwrap()).unwrap(), expected_prompt);
+  assert_eq!(
+    std::fs::read_to_string(run.task_spec_ref.as_deref().unwrap()).unwrap(),
+    expected_prompt
+  );
   let expected_hash = charliebot_core::text_repr::sha256_hex(&expected_prompt);
   assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
-  assert_eq!(features.store.read_run_sync(&leaf.id, &run.id).unwrap().unwrap().task_spec_ref, run.task_spec_ref);
+  assert_eq!(
+    features.store.read_run_sync(&leaf.id, &run.id).unwrap().unwrap().task_spec_ref,
+    run.task_spec_ref
+  );
 }
 
 /// A fire without `mode`, `handler` or `steps` is a work run on a type-less worker leaf, and no reviewer run follows
@@ -864,7 +997,11 @@ async fn auto_bind_replays_each_durable_migration_boundary_to_one_node_and_bindi
       )
       .await
       .unwrap();
-    write_legacy_session_slots(&features, &legacy.id, &[(LAST_SCHEDULED_RUN, json!("2026-10-19T09:00:00+00:00"))]);
+    write_legacy_session_slots(
+      &features,
+      &legacy.id,
+      &[(LAST_SCHEDULED_RUN, json!("2026-10-19T09:00:00+00:00"))],
+    );
     let path = write_task(
       home.path(),
       &task_name,
@@ -889,20 +1026,29 @@ async fn auto_bind_replays_each_durable_migration_boundary_to_one_node_and_bindi
       .await
       .unwrap();
     if fail_after == "write" {
-      let mut body = serde_yaml::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+      let mut body =
+        serde_yaml::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
       body.as_object_mut().unwrap().insert("session_id".to_string(), json!(node.id));
       std::fs::write(&path, crate::yaml::dump(&body).unwrap()).unwrap();
     }
 
     CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
-    let replayed: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let replayed: serde_yaml::Value =
+      serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(replayed["session_id"].as_str(), Some(node.id.as_str()), "after {fail_after}");
     let stored_node = features.store.get_session(&node.id).await.unwrap().unwrap();
     assert_eq!(task_slot(&stored_node, &task_name, LAST_SCHEDULED_RUN), None, "after {fail_after}");
-    assert_eq!(features.store.get_session(&legacy.id).await.unwrap().unwrap().status, SessionStatus::Archived);
+    assert_eq!(
+      features.store.get_session(&legacy.id).await.unwrap().unwrap().status,
+      SessionStatus::Archived
+    );
     let active = features.store.list_sessions(Some(SessionStatus::Active), None, None).unwrap();
-    assert_eq!(active.rows.iter().filter(|session| session.name == task_name).count(), 1, "after {fail_after}");
+    assert_eq!(
+      active.rows.iter().filter(|session| session.name == task_name).count(),
+      1,
+      "after {fail_after}"
+    );
   }
 }
 
@@ -941,9 +1087,15 @@ async fn scheduler_sweep_archives_a_busy_legacy_cron_session() {
 
   CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick().await.unwrap();
 
-  assert_eq!(features.store.get_session(&legacy.id).await.unwrap().unwrap().status, SessionStatus::Archived);
+  assert_eq!(
+    features.store.get_session(&legacy.id).await.unwrap().unwrap().status,
+    SessionStatus::Archived
+  );
   assert!(features.store.busy_since(&legacy.id).is_some());
-  assert_eq!(features.store.get_session(&node.id).await.unwrap().unwrap().status, SessionStatus::Active);
+  assert_eq!(
+    features.store.get_session(&node.id).await.unwrap().unwrap().status,
+    SessionStatus::Active
+  );
 }
 
 #[tokio::test]
@@ -985,13 +1137,18 @@ async fn auto_bind_restores_a_status_archived_node_without_a_task_reopened_fact(
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let task_name = "synthetic-legacy-restore";
-  let path =
-    write_task(home.path(), task_name, &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}));
+  let path = write_task(
+    home.path(),
+    task_name,
+    &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}),
+  );
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.tick().await.unwrap();
-  let first: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let first: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let node_id = first["session_id"].as_str().unwrap().to_string();
-  let mut unbound = serde_yaml::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let mut unbound =
+    serde_yaml::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   unbound.as_object_mut().unwrap().remove("session_id");
   std::fs::write(&path, crate::yaml::dump(&unbound).unwrap()).unwrap();
   features.store.archive_session(&node_id).await.unwrap();
@@ -1010,7 +1167,8 @@ async fn auto_bind_restores_a_status_archived_node_without_a_task_reopened_fact(
       .iter()
       .any(|event| event["type"].as_str() == Some(charliebot_core::event_types::TASK_REOPENED))
   );
-  let rebound: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+  let rebound: serde_yaml::Value =
+    serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
   assert_eq!(rebound["session_id"].as_str(), Some(node_id.as_str()));
 }
 
@@ -1049,10 +1207,22 @@ async fn fire_until(
     let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
     let cfg = (*features.config.get().unwrap()).clone();
     scheduler
-      .execute_task(task, Some("2026-10-21T03:00:00-07:00".to_string()), scheduled, cfg, TickTiming::at(Utc::now()))
+      .execute_task(
+        task,
+        Some("2026-10-21T03:00:00-07:00".to_string()),
+        scheduled,
+        cfg,
+        TickTiming::at(Utc::now()),
+      )
       .await
       .unwrap();
-    features.store.child_ids(&node_id).unwrap().first().cloned().expect("the fire created a worker leaf")
+    features
+      .store
+      .child_ids(&node_id)
+      .unwrap()
+      .first()
+      .cloned()
+      .expect("the fire created a worker leaf")
   } else {
     bound_round_leaf(tasks, &task, "").await.0.id
   };
@@ -1078,7 +1248,11 @@ async fn fire_until(
 }
 
 /// One task fired, returned with its worker leaf and the run once the run reaches a terminal fact.
-async fn fire_and_settle(tasks: &Arc<TaskRuntime>, task: ScheduledTaskConfig, scheduled: bool) -> (String, RunRecord) {
+async fn fire_and_settle(
+  tasks: &Arc<TaskRuntime>,
+  task: ScheduledTaskConfig,
+  scheduled: bool,
+) -> (String, RunRecord) {
   let _features = Arc::clone(&tasks.features);
   fire_until(tasks, task, scheduled, |features, leaf_id, run| {
     let facts = features.store.load_all_facts(leaf_id).unwrap();
@@ -1089,17 +1263,28 @@ async fn fire_and_settle(tasks: &Arc<TaskRuntime>, task: ScheduledTaskConfig, sc
 
 /// One task fired, returned with its worker leaf and the run once the launch text is written.
 /// The run keeps going after this returns, so a caller asserts only what the launch records.
-async fn fire_and_launch(tasks: &Arc<TaskRuntime>, task: ScheduledTaskConfig, scheduled: bool) -> (String, RunRecord) {
+async fn fire_and_launch(
+  tasks: &Arc<TaskRuntime>,
+  task: ScheduledTaskConfig,
+  scheduled: bool,
+) -> (String, RunRecord) {
   let _features = Arc::clone(&tasks.features);
   fire_until(tasks, task, scheduled, |features, leaf_id, run| {
-    features.store.run_dir(leaf_id, &run.id).join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME).is_file()
+    features
+      .store
+      .run_dir(leaf_id, &run.id)
+      .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME)
+      .is_file()
   })
   .await
 }
 
 fn launch_text(features: &FeatureContext, session_id: &str, run: &RunRecord) -> String {
   std::fs::read_to_string(
-    features.store.run_dir(session_id, &run.id).join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME),
+    features
+      .store
+      .run_dir(session_id, &run.id)
+      .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME),
   )
   .unwrap()
 }
@@ -1119,7 +1304,8 @@ async fn assert_repo_fire_prepares_a_worktree() {
   let (leaf_id, run) = fire_and_settle(&tasks, task, false).await;
 
   assert_eq!(run.kind, RunKind::Work);
-  let worktree_path = run.worktree_path.clone().expect("a repo-backed work run records its worktree");
+  let worktree_path =
+    run.worktree_path.clone().expect("a repo-backed work run records its worktree");
   let configured_worktree_dir = features.config.get().unwrap().paths.worktree_dir.clone();
   let worktree_dir = std::fs::canonicalize(&configured_worktree_dir).unwrap();
   assert!(Path::new(&worktree_path).starts_with(&worktree_dir), "{worktree_path}");
@@ -1128,7 +1314,8 @@ async fn assert_repo_fire_prepares_a_worktree() {
   let launch = launch_text(&features, &leaf_id, &run);
   assert!(launch.contains(&worktree_path), "{launch}");
   assert!(launch.contains("Synthetic scheduled work"), "{launch}");
-  let requested_worktree = Path::new(&configured_worktree_dir).join(git_worktree_dir_name(branch_name));
+  let requested_worktree =
+    Path::new(&configured_worktree_dir).join(git_worktree_dir_name(branch_name));
   let launch_calls = [
     "-c protocol.version=0 ls-remote --symref origin".to_string(),
     "rev-parse --verify --quiet refs/remotes/origin/main".to_string(),
@@ -1176,10 +1363,17 @@ async fn a_pool_fire_runs_on_the_member_the_pool_selects() {
 
   let (leaf_id, run) = fire_and_launch(&tasks, task, false).await;
 
-  assert_eq!(run.backend.as_deref(), Some("member-a"), "the priority pool picks its first selectable member");
+  assert_eq!(
+    run.backend.as_deref(),
+    Some("member-a"),
+    "the priority pool picks its first selectable member"
+  );
   let leaf = features.store.get_session(&leaf_id).await.unwrap().unwrap();
   assert_eq!(leaf.backend, AUTO_POOL_ID, "the child keeps the pool id");
-  assert_eq!(leaf.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!("member-a")));
+  assert_eq!(
+    leaf.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("member-a"))
+  );
 }
 
 /// Test ②: a cron child on an Auto member that runs out of quota retries on the next member as one retry run. The
@@ -1212,7 +1406,11 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
     requires: None,
   };
   let (leaf, run) = bound_round_leaf(&tasks, &task, "").await;
-  assert_eq!(run.backend.as_deref(), Some("member-a"), "the round runs on the member the pool selects");
+  assert_eq!(
+    run.backend.as_deref(),
+    Some("member-a"),
+    "the round runs on the member the pool selects"
+  );
   // The child's run read a file before its quota error, so its events log holds the four summary parts.
   let events = [
     json!({"type":"assistant","message":{"content":[
@@ -1227,7 +1425,11 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
   let failed_dir = features.store.run_dir(&leaf.id, &run.id);
   std::fs::create_dir_all(&failed_dir).unwrap();
   let lines = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
-  std::fs::write(failed_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME), format!("{lines}\n")).unwrap();
+  std::fs::write(
+    failed_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME),
+    format!("{lines}\n"),
+  )
+  .unwrap();
   let failed = RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) };
   tasks.dispatch.finish_run(&leaf.id, &run.id, failed).await.unwrap();
   let adapter = Arc::clone(&tasks.adapter);
@@ -1235,8 +1437,10 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
   adapter.after_worker_run_for_test(&leaf.id, &run.id, "failed").await.unwrap();
 
   let runs = features.store.list_run_records_sync(&leaf.id).unwrap();
-  let retries =
-    runs.iter().filter(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str())).collect::<Vec<_>>();
+  let retries = runs
+    .iter()
+    .filter(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()))
+    .collect::<Vec<_>>();
   assert_eq!(retries.len(), 1, "one retry run: {runs:?}");
   let retry = retries[0];
   assert_eq!(retry.backend.as_deref(), Some("member-b"), "the next Auto member runs the retry");
@@ -1257,7 +1461,10 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
   assert_eq!(switches[0]["summary"], charliebot_tasks::handoff::SUMMARY_OK);
   let leaf_meta = features.store.get_session(&leaf.id).await.unwrap().unwrap();
   assert_eq!(leaf_meta.backend, AUTO_POOL_ID, "the child keeps the pool id");
-  assert_eq!(leaf_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!("member-b")));
+  assert_eq!(
+    leaf_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
+    Some(&json!("member-b"))
+  );
   let node_meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(
     node_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD),
@@ -1275,7 +1482,10 @@ async fn a_cron_child_quota_end_retries_on_the_next_auto_member() {
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
   }
   let prompt = std::fs::read_to_string(
-    features.store.run_dir(&leaf.id, &retry_id).join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME),
+    features
+      .store
+      .run_dir(&leaf.id, &retry_id)
+      .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME),
   )
   .unwrap();
   assert!(prompt.contains(&failed_dir.display().to_string()), "{prompt}");
@@ -1299,7 +1509,8 @@ async fn a_steps_task_launches_its_first_step_prompt_in_either_launch_path() {
   for scheduled in [true, false] {
     let log = LogCapture::default();
     let _log_guard = log.install();
-    let node = manager(&features, &format!("synthetic-step-launch-node-{scheduled}")).await.unwrap();
+    let node =
+      manager(&features, &format!("synthetic-step-launch-node-{scheduled}")).await.unwrap();
     let mut task = worker_task("synthetic-step-launch-task", &node.id, None);
     task.prompt = None;
     task.steps = Some(vec![
@@ -1328,7 +1539,8 @@ async fn a_steps_task_launches_its_first_step_prompt_in_either_launch_path() {
     assert!(launch.contains("Select candidates."), "{launch}");
     assert!(!launch.contains("Review the diff."), "{launch}");
     // Only a scheduled fire writes its started outcome to the server log.
-    let delivered = log.text().lines().filter(|line| line.contains("scheduled_fire_delivered")).count();
+    let delivered =
+      log.text().lines().filter(|line| line.contains("scheduled_fire_delivered")).count();
     assert_eq!(delivered, usize::from(scheduled), "scheduled = {scheduled}");
   }
 }
@@ -1405,7 +1617,10 @@ async fn a_repo_round_with_an_improve_host_prepares_no_worktree_and_names_none()
 }
 
 /// A handler task bound to a fresh manager node, its yaml rewritten with the binding.
-async fn bound_handler_task(tasks: &Arc<TaskRuntime>, name: &str) -> (std::path::PathBuf, SessionMetadata) {
+async fn bound_handler_task(
+  tasks: &Arc<TaskRuntime>,
+  name: &str,
+) -> (std::path::PathBuf, SessionMetadata) {
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, &format!("{name}-node")).await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
@@ -1423,7 +1638,10 @@ fn utc_at(minute: u32, second: u32) -> chrono::DateTime<Utc> {
 
 /// A prompt task bound to a fresh manager node, ticking every minute. Its round starts through the bound delegation,
 /// and that round's process stays open.
-async fn held_worker_task(tasks: &Arc<TaskRuntime>, name: &str) -> (ScheduledTaskConfig, SessionMetadata) {
+async fn held_worker_task(
+  tasks: &Arc<TaskRuntime>,
+  name: &str,
+) -> (ScheduledTaskConfig, SessionMetadata) {
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, &format!("{name}-node")).await.unwrap();
   let home = features.config.get().unwrap().charliebot_home.clone();
@@ -1467,7 +1685,10 @@ async fn wait_for_running_round(
       for leaf_id in features.store.child_ids(node_id).unwrap() {
         for run in features.store.list_run_records_sync(&leaf_id).unwrap() {
           let node = features.store.node_state(&leaf_id).unwrap();
-          if matches!(node.display_state(&run, &mut HostBoot::default()).unwrap(), RunDisplayState::Running) {
+          if matches!(
+            node.display_state(&run, &mut HostBoot::default()).unwrap(),
+            RunDisplayState::Running
+          ) {
             processes.track(run.pid.expect("a running run has a process"));
             return (leaf_id, run);
           }
@@ -1501,7 +1722,8 @@ fn round_states(tasks: &Arc<TaskRuntime>, node_id: &str) -> String {
 async fn end_round(tasks: &Arc<TaskRuntime>, leaf_id: &str, run: &RunRecord) {
   let features = Arc::clone(&tasks.features);
   let pid = run.pid.expect("a running round has a process");
-  nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL).unwrap();
+  nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL)
+    .unwrap();
   tokio::time::timeout(std::time::Duration::from_secs(15), async {
     loop {
       let facts = features.store.load_all_facts(leaf_id).unwrap();
@@ -1522,7 +1744,8 @@ fn skipped_events(features: &FeatureContext, session_id: &str) -> Vec<CompactVal
     .unwrap()
     .into_iter()
     .filter(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(charliebot_core::event_types::SCHEDULED_RUN_SKIPPED)
+      event.get("type").and_then(CompactValue::as_str)
+        == Some(charliebot_core::event_types::SCHEDULED_RUN_SKIPPED)
     })
     .collect()
 }
@@ -1534,14 +1757,16 @@ fn handler_results(features: &FeatureContext, session_id: &str) -> usize {
     .unwrap()
     .iter()
     .filter(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(charliebot_core::event_types::HANDLER_RESULT)
+      event.get("type").and_then(CompactValue::as_str)
+        == Some(charliebot_core::event_types::HANDLER_RESULT)
     })
     .count()
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_due_tick_skips_while_the_previous_round_is_in_flight_and_consumes_the_delayed_occurrences() {
+async fn a_due_tick_skips_while_the_previous_round_is_in_flight_and_consumes_the_delayed_occurrences()
+ {
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
@@ -1560,9 +1785,16 @@ async fn a_due_tick_skips_while_the_previous_round_is_in_flight_and_consumes_the
   assert_eq!(skips[0].get("task").and_then(CompactValue::as_str), Some("code-health"));
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
   assert!(reason.starts_with("previous round still running"), "{reason}");
-  assert_eq!(round_count(&features, &node.id), 1, "the running round was never joined by a second one");
+  assert_eq!(
+    round_count(&features, &node.id),
+    1,
+    "the running round was never joined by a second one"
+  );
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
-  assert_eq!(task_slot(&meta, "code-health", LAST_RUN_STATUS).as_ref().and_then(Value::as_str), Some("skipped"));
+  assert_eq!(
+    task_slot(&meta, "code-health", LAST_RUN_STATUS).as_ref().and_then(Value::as_str),
+    Some("skipped")
+  );
   assert_eq!(
     task_slot(&meta, "code-health", LAST_SCHEDULED_RUN).as_ref().and_then(Value::as_str),
     Some("2026-06-01T00:04:00+00:00")
@@ -1584,7 +1816,10 @@ async fn a_due_tick_skips_while_the_previous_round_is_in_flight_and_consumes_the
   let triggers: Vec<CompactValue> = pending_inputs(&tasks, &node.id)
     .into_iter()
     .filter(|event| {
-      event.get("id").and_then(CompactValue::as_str).is_some_and(|id| id.starts_with("cron:code-health:"))
+      event
+        .get("id")
+        .and_then(CompactValue::as_str)
+        .is_some_and(|id| id.starts_with("cron:code-health:"))
     })
     .collect();
   assert_eq!(triggers.len(), 1, "the fire queues one trigger input");
@@ -1611,7 +1846,11 @@ async fn a_round_in_flight_in_persisted_state_skips_a_due_tick_on_a_fresh_schedu
   restarted.tick_at(utc_at(4, 0)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   assert_eq!(skips.len(), 1, "{skips:?}");
-  assert_eq!(round_count(&features, &node.id), 1, "the restarted scheduler started no second round");
+  assert_eq!(
+    round_count(&features, &node.id),
+    1,
+    "the restarted scheduler started no second round"
+  );
   end_round(&tasks, &round, &run).await;
 }
 
@@ -1640,10 +1879,13 @@ async fn a_steps_round_refuses_a_manual_fire_and_starts_no_run() {
     .find(|task| task.name == "code-health")
     .expect("the written task loads");
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-  let (round, _, _) =
-    scheduler.register_steps_work(&task, &node, "2026-06-01T00:00:00+00:00", None, "synthetic", None).await.unwrap();
+  let (round, _, _) = scheduler
+    .register_steps_work(&task, &node, "2026-06-01T00:00:00+00:00", None, "synthetic", None)
+    .await
+    .unwrap();
 
-  let Err(super::RunError::RoundInFlight { task: task_name, round: refused }) = scheduler.run_now("code-health").await
+  let Err(super::RunError::RoundInFlight { task: task_name, round: refused }) =
+    scheduler.run_now("code-health").await
   else {
     panic!("a manual fire with a steps round in flight is refused");
   };
@@ -1669,7 +1911,10 @@ async fn a_manual_fire_queues_its_trigger_input_and_keeps_the_due_tick_from_star
   let inputs = pending_inputs(&tasks, &node.id);
   assert_eq!(inputs.len(), 1, "a manual prompt fire queues its trigger input: {inputs:?}");
   assert!(
-    inputs[0].get("id").and_then(CompactValue::as_str).is_some_and(|id| id.starts_with("cron:code-health:")),
+    inputs[0]
+      .get("id")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|id| id.starts_with("cron:code-health:")),
     "{inputs:?}"
   );
 
@@ -1679,7 +1924,11 @@ async fn a_manual_fire_queues_its_trigger_input_and_keeps_the_due_tick_from_star
   assert_eq!(skips.len(), 1, "{skips:?}");
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
   assert!(reason.starts_with("previous round still running (input "), "{reason}");
-  assert_eq!(round_count(&features, &node.id), 0, "neither the manual fire nor the due tick started a worker");
+  assert_eq!(
+    round_count(&features, &node.id),
+    0,
+    "neither the manual fire nor the due tick started a worker"
+  );
 }
 
 #[tokio::test]
@@ -1715,8 +1964,12 @@ async fn a_steps_round_stays_in_flight_until_its_chain_settles() {
   // Step 0 is registered and not yet launched: a queued run keeps the round in flight.
   let node = manager(&features, "synthetic-steps-passed-node").await.unwrap();
   let task = steps_task(&node.id);
-  let (leaf, step0, _) = scheduler.register_steps_work(&task, &node, firing, None, "synthetic", None).await.unwrap();
-  assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), Some(leaf.id.clone()));
+  let (leaf, step0, _) =
+    scheduler.register_steps_work(&task, &node, firing, None, "synthetic", None).await.unwrap();
+  assert_eq!(
+    crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(),
+    Some(leaf.id.clone())
+  );
 
   // Step 0 passed with exit 0 and step 1 is not registered yet: the chain awaits its next step. The round is
   // still in flight in the gap between the two steps.
@@ -1724,18 +1977,30 @@ async fn a_steps_round_stays_in_flight_until_its_chain_settles() {
   let passed = RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) };
   features.store.record_finish_locked(&guard, &leaf.id, &step0.id, passed).await.unwrap();
   drop(guard);
-  assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), Some(leaf.id.clone()));
+  assert_eq!(
+    crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(),
+    Some(leaf.id.clone())
+  );
 
   // A failed step 0 settles the chain with a report, so its round is no longer in flight.
   let failed_node = manager(&features, "synthetic-steps-failed-node").await.unwrap();
   let failed_task = steps_task(&failed_node.id);
-  let (failed_leaf, failed_step0, _) =
-    scheduler.register_steps_work(&failed_task, &failed_node, firing, None, "synthetic", None).await.unwrap();
+  let (failed_leaf, failed_step0, _) = scheduler
+    .register_steps_work(&failed_task, &failed_node, firing, None, "synthetic", None)
+    .await
+    .unwrap();
   let guard = features.store.control_lock().await;
   let failed = RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) };
-  features.store.record_finish_locked(&guard, &failed_leaf.id, &failed_step0.id, failed).await.unwrap();
+  features
+    .store
+    .record_finish_locked(&guard, &failed_leaf.id, &failed_step0.id, failed)
+    .await
+    .unwrap();
   drop(guard);
-  assert_eq!(crate::rounds::round_in_flight(&features, &failed_task, &failed_node.id, &cfg).unwrap(), None);
+  assert_eq!(
+    crate::rounds::round_in_flight(&features, &failed_task, &failed_node.id, &cfg).unwrap(),
+    None
+  );
 }
 
 /// The round leaf under `node_id`: each steps fire registers one leaf there.
@@ -1792,7 +2057,10 @@ async fn a_held_first_step_keeps_its_round_busy_and_both_steps_run_in_order_when
   let (node, task, leaf_id, step0) = held_steps_round(&tasks, "synthetic-steps-held").await;
 
   let held = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
-  assert!(held.pid.is_none() && held.held_since.is_some(), "a held step has no process and a first hold time");
+  assert!(
+    held.pid.is_none() && held.held_since.is_some(),
+    "a held step has no process and a first hold time"
+  );
   assert_eq!(features.store.run_display_state(&leaf_id, &step0).unwrap(), RunDisplayState::Queued);
   assert_eq!(
     crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(),
@@ -1809,7 +2077,11 @@ async fn a_held_first_step_keeps_its_round_busy_and_both_steps_run_in_order_when
       .is_some_and(|reason| reason.starts_with("previous round still running"))
   });
   assert!(busy, "a fire while step 0 is held is skipped as busy: {skips:?}");
-  assert_eq!(features.store.list_run_records_sync(&leaf_id).unwrap().len(), 1, "no second step starts");
+  assert_eq!(
+    features.store.list_run_records_sync(&leaf_id).unwrap().len(),
+    1,
+    "no second step starts"
+  );
 
   floor.set(&tasks, 0).unwrap();
   tasks.adapter.start_held_runs(UtcDateTime::now()).await.unwrap();
@@ -1859,19 +2131,26 @@ async fn a_stop_of_a_held_first_step_ends_the_round_without_a_second_step() {
   // The stop's launch records the withhold on the leaf, as a stopped queued step's launch does.
   settle_until(|| {
     let facts = features.store.load_all_facts(&leaf_id).unwrap();
-    let withheld = facts
-      .iter()
-      .any(|fact| fact.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD));
+    let withheld = facts.iter().any(|fact| {
+      fact.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD)
+    });
     Ok(withheld)
   })
   .await
   .unwrap();
-  assert!(!tasks.adapter.held_runs().contains(&(leaf_id.clone(), step0.clone())), "the stopped step leaves the hold");
+  assert!(
+    !tasks.adapter.held_runs().contains(&(leaf_id.clone(), step0.clone())),
+    "the stopped step leaves the hold"
+  );
 
   let run = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
   assert!(run.pid.is_none(), "a stopped step never launches");
   assert_eq!(features.store.run_display_state(&leaf_id, &step0).unwrap(), RunDisplayState::Stopped);
-  assert_eq!(features.store.list_run_records_sync(&leaf_id).unwrap().len(), 1, "no second step is registered");
+  assert_eq!(
+    features.store.list_run_records_sync(&leaf_id).unwrap().len(),
+    1,
+    "no second step is registered"
+  );
   assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), None);
 }
 
@@ -1881,7 +2160,8 @@ async fn a_stop_of_a_held_first_step_ends_the_round_without_a_second_step() {
 #[ignore = "integration"]
 async fn a_stop_of_a_held_first_step_survives_a_restart_and_ends_the_round() {
   let (home, tasks, floor) = feature_context_with_disk_floor(LOW_DISK_FLOOR_GIB);
-  let (node, task, leaf_id, step0) = held_steps_round(&tasks, "synthetic-steps-stopped-restart").await;
+  let (node, task, leaf_id, step0) =
+    held_steps_round(&tasks, "synthetic-steps-stopped-restart").await;
   tasks.features.store.request_stop(&leaf_id, &step0, "manager stopped the step").await.unwrap();
   drop(tasks);
 
@@ -1896,9 +2176,9 @@ async fn a_stop_of_a_held_first_step_survives_a_restart_and_ends_the_round() {
   tasks.adapter.start_held_runs(UtcDateTime::now()).await.unwrap();
   settle_until(|| {
     let facts = features.store.load_all_facts(&leaf_id)?;
-    let withheld = facts
-      .iter()
-      .any(|fact| fact.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD));
+    let withheld = facts.iter().any(|fact| {
+      fact.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD)
+    });
     Ok(withheld)
   })
   .await
@@ -1907,12 +2187,20 @@ async fn a_stop_of_a_held_first_step_survives_a_restart_and_ends_the_round() {
 
   let run = features.store.read_run_sync(&leaf_id, &step0).unwrap().expect("step 0 is recorded");
   assert!(run.pid.is_none(), "a stopped step never launches after the restart");
-  assert_eq!(features.store.list_run_records_sync(&leaf_id).unwrap().len(), 1, "no second step is registered");
+  assert_eq!(
+    features.store.list_run_records_sync(&leaf_id).unwrap().len(),
+    1,
+    "no second step is registered"
+  );
   assert_eq!(crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(), None);
 }
 
 /// A two-step worker task on disk, bound to `node` and due every minute in UTC, loaded as the scheduler loads it.
-fn write_steps_task(tasks: &Arc<TaskRuntime>, name: &str, node: &SessionMetadata) -> ScheduledTaskConfig {
+fn write_steps_task(
+  tasks: &Arc<TaskRuntime>,
+  name: &str,
+  node: &SessionMetadata,
+) -> ScheduledTaskConfig {
   let features = Arc::clone(&tasks.features);
   let home = features.config.get().unwrap().charliebot_home.clone();
   let select = home.join(format!("{name}-select.md"));
@@ -1952,15 +2240,23 @@ async fn a_rebuilt_scheduler_fails_the_unlaunched_step_zero_it_registered_for_th
   let task = write_steps_task(&tasks, "synthetic-steps-rebuilt", &node);
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let firing = "2026-06-01T00:01:00+00:00";
-  let (leaf, step0, _) = scheduler.register_steps_work(&task, &node, firing, None, "synthetic", None).await.unwrap();
+  let (leaf, step0, _) =
+    scheduler.register_steps_work(&task, &node, firing, None, "synthetic", None).await.unwrap();
 
   CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
   let skips = skipped_events(&features, &node.id);
   assert!(skips.is_empty(), "{skips:?}");
-  assert_eq!(features.store.list_run_records_sync(&leaf.id).unwrap().len(), 1, "no second step 0 is registered");
+  assert_eq!(
+    features.store.list_run_records_sync(&leaf.id).unwrap().len(),
+    1,
+    "no second step 0 is registered"
+  );
 
   let run = features.store.read_run_sync(&leaf.id, &step0.id).unwrap().expect("step 0 is listed");
-  assert!(run.pid.is_none(), "step 0 must not launch from the registration of a restarted fire: {run:?}");
+  assert!(
+    run.pid.is_none(),
+    "step 0 must not launch from the registration of a restarted fire: {run:?}"
+  );
   let facts = features.store.load_all_facts(&leaf.id).unwrap();
   let outcome = charliebot_store::run_records::terminal_outcome(&facts, &step0.id).unwrap();
   assert_eq!(outcome, Some(RunOutcomeKind::Failed), "{run:?}");
@@ -1983,7 +2279,9 @@ async fn a_rebuilt_scheduler_fails_the_unlaunched_step_zero_it_registered_for_th
       let runs = features.store.list_run_records_sync(&next_leaf).unwrap();
       let facts = features.store.load_all_facts(&next_leaf).unwrap();
       if !runs.is_empty()
-        && runs.iter().all(|run| charliebot_store::run_records::terminal_outcome(&facts, &run.id).unwrap().is_some())
+        && runs.iter().all(|run| {
+          charliebot_store::run_records::terminal_outcome(&facts, &run.id).unwrap().is_some()
+        })
       {
         break;
       }
@@ -2025,7 +2323,11 @@ async fn the_due_fire_ignores_stuck_disk_state_and_a_manual_run_starts_with_no_r
   .await;
   scheduler.tick_at(utc_at(1, 0)).await.unwrap();
   scheduler.wait_for_handlers().await;
-  assert_eq!(handler_results(&features, &node.id), 2, "the due fire proceeds past the running disk state");
+  assert_eq!(
+    handler_results(&features, &node.id),
+    2,
+    "the due fire proceeds past the running disk state"
+  );
 
   // A manual run with no round in flight starts and records its handler result.
   match scheduler.run_now("code-health").await {
@@ -2057,7 +2359,8 @@ fn gated_context() -> (tempfile::TempDir, Arc<TaskRuntime>) {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_fire_after_approval_runs() {
+async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_fire_after_approval_runs()
+ {
   let (_home, tasks) = gated_context();
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
@@ -2083,13 +2386,24 @@ async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_
   assert_eq!(skips.len(), 1, "{skips:?}");
   let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
   assert_eq!(reason, format!("host {GATED_ALIAS} is needs-interactive-auth: {GATED_DETAIL}"));
-  let gate_lines: Vec<String> =
-    log.text().lines().filter(|line| line.contains("scheduled_fire_host_gated")).map(str::to_string).collect();
+  let gate_lines: Vec<String> = log
+    .text()
+    .lines()
+    .filter(|line| line.contains("scheduled_fire_host_gated"))
+    .map(str::to_string)
+    .collect();
   assert_eq!(gate_lines.len(), 1, "one host-check line for the held fire: {gate_lines:?}");
-  assert!(gate_lines[0].contains("task=\"gated\"") && gate_lines[0].contains("held=true"), "{gate_lines:?}");
+  assert!(
+    gate_lines[0].contains("task=\"gated\"") && gate_lines[0].contains("held=true"),
+    "{gate_lines:?}"
+  );
   assert_eq!(round_count(&features, &node.id), 0, "a held fire starts no worker");
   assert_eq!(host_probe_count(&home, GATED_ALIAS), 1);
-  assert_eq!(features.store.load_all_facts(&root.id).unwrap().len(), root_facts, "the holder is not woken");
+  assert_eq!(
+    features.store.load_all_facts(&root.id).unwrap().len(),
+    root_facts,
+    "the holder is not woken"
+  );
 
   // The next due minute is held again: one more skip, still no worker.
   scheduler.tick_at(utc_at(1, 30)).await.unwrap();
@@ -2099,9 +2413,14 @@ async fn a_host_awaiting_approval_holds_each_due_fire_as_one_skip_and_the_first_
   // Approval lands: the next due minute probes ok, reaches the bound session and records no skip.
   set_host_login(&home, gate_verdict("ok", "2026-06-01T00:02:10+00:00"));
   scheduler.tick_at(utc_at(2, 30)).await.unwrap();
-  assert_eq!(skipped_events(&features, &node.id).len(), 2, "the fire that approval unblocks records no skip");
+  assert_eq!(
+    skipped_events(&features, &node.id).len(),
+    2,
+    "the fire that approval unblocks records no skip"
+  );
   let text = log.text();
-  let last_gate_line = text.lines().rfind(|line| line.contains("scheduled_fire_host_gated")).unwrap_or_default();
+  let last_gate_line =
+    text.lines().rfind(|line| line.contains("scheduled_fire_host_gated")).unwrap_or_default();
   assert!(last_gate_line.contains("held=false"), "{last_gate_line}");
   assert_eq!(round_count(&features, &node.id), 0, "a prompt fire starts no worker");
   let inputs = pending_inputs(&tasks, &node.id);
@@ -2178,8 +2497,16 @@ async fn a_task_without_an_improve_host_and_a_handler_task_probe_no_host() {
   scheduler.wait_for_handlers().await;
   assert_eq!(host_probe_count(&home, GATED_ALIAS), 0, "no task of these names the host");
   assert!(skipped_events(&features, &handled.id).is_empty());
-  assert_eq!(handler_results(&features, &handled.id), 1, "the handler runs despite the host's wait");
-  assert_eq!(pending_inputs(&tasks, &plain.id).len(), 1, "the plain fire reaches its bound session");
+  assert_eq!(
+    handler_results(&features, &handled.id),
+    1,
+    "the handler runs despite the host's wait"
+  );
+  assert_eq!(
+    pending_inputs(&tasks, &plain.id).len(),
+    1,
+    "the plain fire reaches its bound session"
+  );
 }
 
 /// A manual fire refuses a prompt checkout behind its origin, with both SHAs named, and runs one whose HEAD is origin's

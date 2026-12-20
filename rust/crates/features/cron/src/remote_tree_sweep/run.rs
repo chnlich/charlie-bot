@@ -47,13 +47,16 @@ pub(crate) async fn run_sweep(
     .process_group(0)
     .spawn()
     .with_context(|| format!("cannot start {RUNNER} --sweep"))?;
-  let group = Pid::from_raw(i32::try_from(child.id().context("the started run.sh has no process id")?)?);
+  let group =
+    Pid::from_raw(i32::try_from(child.id().context("the started run.sh has no process id")?)?);
   let stdout = child.stdout.take().context("the run.sh stdout is not piped")?;
   let stderr = child.stderr.take().context("the run.sh stderr is not piped")?;
 
   let mut guard = GroupGuard(Some(group));
-  let finished =
-    tokio::time::timeout(cap, async { tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) }).await;
+  let finished = tokio::time::timeout(cap, async {
+    tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr))
+  })
+  .await;
   let (status, stdout, stderr) = match finished {
     Ok(results) => {
       guard.disarm();
@@ -136,7 +139,8 @@ mod tests {
   fn checkout_with_runner(script: &str) -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("a temporary checkout");
     let runner = root.path().join(RUNNER);
-    fs::create_dir_all(runner.parent().expect("the runner has a directory")).expect("the runner directory");
+    fs::create_dir_all(runner.parent().expect("the runner has a directory"))
+      .expect("the runner directory");
     charliebot_shell_harness::write_executable(&runner, script);
     root
   }
@@ -154,10 +158,13 @@ mod tests {
       .expect("the sweep succeeds");
 
     assert!(
-      summary.starts_with("sweep: removed 1 trees, kept 2 trees, not reached 0 trees, room: none, cut short: no in "),
+      summary.starts_with(
+        "sweep: removed 1 trees, kept 2 trees, not reached 0 trees, room: none, cut short: no in "
+      ),
       "{summary}"
     );
-    let recorded = fs::read_to_string(root.path().join("home.txt")).expect("the stub recorded its home");
+    let recorded =
+      fs::read_to_string(root.path().join("home.txt")).expect("the stub recorded its home");
     assert_eq!(recorded, home.display().to_string());
   }
 
@@ -172,7 +179,8 @@ mod tests {
       .await
       .expect("the sweep succeeds");
 
-    let recorded = fs::read_to_string(root.path().join("budget.txt")).expect("the stub recorded its budget");
+    let recorded =
+      fs::read_to_string(root.path().join("budget.txt")).expect("the stub recorded its budget");
     assert_eq!(recorded, "570");
   }
 
@@ -182,9 +190,10 @@ mod tests {
       "#!/usr/bin/env bash\necho 'remote-run: The connectivity check to build-host failed (exit 7).' >&2\nexit 87\n",
     );
 
-    let error = run_sweep(root.path(), root.path(), Duration::from_secs(60), Duration::from_secs(30))
-      .await
-      .expect_err("a failed sweep is an error");
+    let error =
+      run_sweep(root.path(), root.path(), Duration::from_secs(60), Duration::from_secs(30))
+        .await
+        .expect_err("a failed sweep is an error");
 
     let message = error.to_string();
     assert!(message.contains("failed with exit status 87"), "{message}");
@@ -196,14 +205,19 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_sweep_past_its_cap_is_stopped_with_its_whole_process_group() {
-    let root = checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
+    let root =
+      checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
     let started = Instant::now();
 
     let error = run_sweep(root.path(), root.path(), Duration::from_secs(2), Duration::from_secs(1))
       .await
       .expect_err("the cap stops the sweep");
 
-    assert!(started.elapsed() < Duration::from_secs(20), "the cap did not stop the sweep: {:?}", started.elapsed());
+    assert!(
+      started.elapsed() < Duration::from_secs(20),
+      "the cap did not stop the sweep: {:?}",
+      started.elapsed()
+    );
     assert_eq!(error.to_string(), "exceeded 2 seconds, stopped run.sh");
     let runner_pid: i32 = fs::read_to_string(root.path().join("runner.pid"))
       .expect("the stub recorded its process id")
@@ -217,12 +231,12 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn an_aborted_sweep_kills_its_process_group() {
-    let root = checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
+    let root =
+      checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
     let checkout = root.path().to_path_buf();
-    let sweep =
-      tokio::spawn(
-        async move { run_sweep(&checkout, &checkout, Duration::from_secs(60), Duration::from_secs(30)).await },
-      );
+    let sweep = tokio::spawn(async move {
+      run_sweep(&checkout, &checkout, Duration::from_secs(60), Duration::from_secs(30)).await
+    });
     let pid_file = root.path().join("runner.pid");
     while !pid_file.exists() {
       tokio::time::sleep(Duration::from_millis(20)).await;

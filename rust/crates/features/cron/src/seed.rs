@@ -101,14 +101,19 @@ pub fn seed_default_cron_tasks(
     }
     // Persist the pointer unchanged: the pointed file owns the prompt body,
     // and this host file carries only its path.
-    loader::write_task_file(&path, &body).map_err(|error| format!("{}: {error}", path.display()))?;
+    loader::write_task_file(&path, &body)
+      .map_err(|error| format!("{}: {error}", path.display()))?;
     report.push(SeedReport { name, status: home_init::SEED_CREATED });
   }
   Ok(report)
 }
 
 /// The setup action: seed the default cron tasks, then list the effective scheduled tasks.
-pub fn setup_step(cfg: &CharlieBotConfig, repo_root: &RepoRoot, dry_run: bool) -> Result<(), String> {
+pub fn setup_step(
+  cfg: &CharlieBotConfig,
+  repo_root: &RepoRoot,
+  dry_run: bool,
+) -> Result<(), String> {
   println!("==> Seeding default cron tasks");
   // Per-task created/exists for repo-default cron entries, keyed on whether the
   // per-job host file config.d/cron.d/<name>.yaml exists. The dry-run runs the
@@ -122,9 +127,12 @@ pub fn setup_step(cfg: &CharlieBotConfig, repo_root: &RepoRoot, dry_run: bool) -
   // Effective scheduled task list: name / cron / resolved timezone. A task's backend belongs to its bound session,
   // which setup may not have yet.
   println!("  effective scheduled tasks:");
-  let snapshot =
-    loader::load_snapshot_for_paths(&loader::cron_dir(cfg), repo_root, &crate::config::browser_login_hosts(cfg))
-      .map_err(|error| error.to_string())?;
+  let snapshot = loader::load_snapshot_for_paths(
+    &loader::cron_dir(cfg),
+    repo_root,
+    &crate::config::browser_login_hosts(cfg),
+  )
+  .map_err(|error| error.to_string())?;
   if snapshot.tasks.is_empty() {
     println!("    (none)");
   }
@@ -138,11 +146,16 @@ pub fn setup_step(cfg: &CharlieBotConfig, repo_root: &RepoRoot, dry_run: bool) -
 /// `enabled: false` on each task file of the home's cron directory, seeded and copied files alike. A release trial runs
 /// it before its server starts, so the trial's home fires no scheduled task. Returns the disabled task names in file
 /// order.
-pub fn disable_cron_tasks(cfg: &CharlieBotConfig, repo_root: &RepoRoot) -> Result<Vec<String>, String> {
+pub fn disable_cron_tasks(
+  cfg: &CharlieBotConfig,
+  repo_root: &RepoRoot,
+) -> Result<Vec<String>, String> {
   seed_default_cron_tasks(cfg, repo_root, false)?;
   let directory = loader::cron_dir(cfg);
   let mut paths = std::fs::read_dir(&directory)
-    .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>())
+    .and_then(|entries| {
+      entries.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>()
+    })
     .map_err(|error| format!("{}: {error}", directory.display()))?;
   paths.sort();
   let mut names = Vec::new();
@@ -151,7 +164,8 @@ pub fn disable_cron_tasks(cfg: &CharlieBotConfig, repo_root: &RepoRoot) -> Resul
     if !path.is_file() || !file_name.ends_with(".yaml") || file_name.starts_with('.') {
       continue;
     }
-    loader::write_task_key_at(&path, "enabled", Value::Bool(false)).map_err(|error| error.to_string())?;
+    loader::write_task_key_at(&path, "enabled", Value::Bool(false))
+      .map_err(|error| error.to_string())?;
     names.push(path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string());
   }
   Ok(names)
@@ -159,7 +173,10 @@ pub fn disable_cron_tasks(cfg: &CharlieBotConfig, repo_root: &RepoRoot) -> Resul
 
 /// The names of the repo's seeded cron tasks, which are one criterion for a task to be built-in.
 pub(crate) fn default_task_names(repo_root: &RepoRoot) -> Result<BTreeSet<String>, String> {
-  default_task_entries(repo_root)?.iter().map(|entry| split_entry(entry).map(|(name, _)| name)).collect()
+  default_task_entries(repo_root)?
+    .iter()
+    .map(|entry| split_entry(entry).map(|(name, _)| name))
+    .collect()
 }
 
 /// The entries of the repo's default cron task list, in document order; a document without the list holds none.
@@ -170,7 +187,11 @@ fn default_task_entries(repo_root: &RepoRoot) -> Result<Vec<Value>, String> {
 
 /// The `requires` list of a default entry that the host config leaves empty, or `None` when the entry needs none or the
 /// list is set.
-fn unmet_requirement(cfg: &CharlieBotConfig, name: &str, body: &Value) -> Result<Option<RequiredConfig>, String> {
+fn unmet_requirement(
+  cfg: &CharlieBotConfig,
+  name: &str,
+  body: &Value,
+) -> Result<Option<RequiredConfig>, String> {
   let Some(value) = body.get("requires") else {
     return Ok(None);
   };
@@ -213,7 +234,8 @@ fn split_entry(entry: &Value) -> Result<(String, Value), String> {
 /// reads as `Null`.
 fn read_defaults(repo_root: &Path) -> Result<Value, String> {
   let path: PathBuf = repo_root.join(CONFIGS_DIR_NAME).join("cron.default.yaml");
-  let text = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+  let text =
+    std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
   serde_yaml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -236,7 +258,8 @@ mod tests {
   fn repo_with_defaults() -> tempfile::TempDir {
     let repo = tempfile::tempdir().expect("a temp repo");
     let checkout = checkout_root();
-    let defaults = fs::read_to_string(checkout.join("configs/cron.default.yaml")).expect("the committed defaults");
+    let defaults = fs::read_to_string(checkout.join("configs/cron.default.yaml"))
+      .expect("the committed defaults");
     fs::create_dir_all(repo.path().join("configs")).expect("create the configs directory");
     fs::write(repo.path().join("configs/cron.default.yaml"), defaults).expect("write the defaults");
     for prompt in [
@@ -246,14 +269,16 @@ mod tests {
       "prompts/cron/host_auth_login_check.md",
     ] {
       let path = repo.path().join(prompt);
-      fs::create_dir_all(path.parent().expect("the prompt directory")).expect("create the prompt directory");
+      fs::create_dir_all(path.parent().expect("the prompt directory"))
+        .expect("create the prompt directory");
       fs::write(path, "Synthetic prompt\n").expect("write the prompt");
     }
     repo
   }
 
   fn cfg(home: &Path) -> CharlieBotConfig {
-    let mut cfg = charliebot_core::config::load_config(home, &Default::default()).expect("the empty config loads");
+    let mut cfg = charliebot_core::config::load_config(home, &Default::default())
+      .expect("the empty config loads");
     for id in ["claude-opus", "claude-fable"] {
       cfg.backends.options.push(BackendOption {
         id: id.to_string(),
@@ -335,34 +360,50 @@ mod tests {
       .map(|entry| entry.expect("a directory entry").file_name().to_string_lossy().into_owned())
       .collect();
     names.sort();
-    let mut wanted: Vec<String> = owner_files.iter().map(|(name, _)| format!("{name}.yaml")).collect();
+    let mut wanted: Vec<String> =
+      owner_files.iter().map(|(name, _)| format!("{name}.yaml")).collect();
     wanted.sort();
     assert_eq!(names, wanted, "the seed adds no file");
     for (name, text) in &owner_files {
-      assert_eq!(fs::read_to_string(loader::cron_path(&cfg, name)).expect("the owner's host file"), *text);
+      assert_eq!(
+        fs::read_to_string(loader::cron_path(&cfg, name)).expect("the owner's host file"),
+        *text
+      );
     }
   }
 
   #[test]
   fn a_real_run_writes_one_host_file_per_default_entry_and_the_rerun_reports_exists() {
     let repo = repo_with_defaults();
-    let (_home, tasks) = crate::test_support::feature_context_with_extra_backends(&["claude-opus", "claude-fable"]);
+    let (_home, tasks) =
+      crate::test_support::feature_context_with_extra_backends(&["claude-opus", "claude-fable"]);
     let features = &tasks.features;
     let cfg = features.config.get().expect("the test config loads");
 
-    let report = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the first seed");
+    let report =
+      seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the first seed");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [("memory-curator", "created"), ("storage-cool", "created"), ("host-auth-login-check", home_init::SEED_SKIPPED),]
+      [
+        ("memory-curator", "created"),
+        ("storage-cool", "created"),
+        ("host-auth-login-check", home_init::SEED_SKIPPED),
+      ]
     );
     let curator = loader::cron_path(&cfg, "memory-curator");
     let body = fs::read_to_string(&curator).expect("the seeded host file");
     assert!(body.contains("cron: 27 6 * * *"), "{body}");
-    assert!(!body.lines().any(|line| line.starts_with("name:")), "the host file carries no name key: {body}");
+    assert!(
+      !body.lines().any(|line| line.starts_with("name:")),
+      "the host file carries no name key: {body}"
+    );
     assert!(body.contains("prompt_file: prompts/cron/memory_curator/memory_selector.md"), "{body}");
     let curator_value: Value = serde_yaml::from_str(&body).expect("the seeded host file is YAML");
     assert!(curator_value.get("project").is_none(), "the task file carries no project: {body}");
-    assert!(curator_value.get("backend").is_none(), "the task file carries no task backend: {body}");
+    assert!(
+      curator_value.get("backend").is_none(),
+      "the task file carries no task backend: {body}"
+    );
     assert_eq!(curator_value["steps"][0]["backend"], "claude-opus");
     assert_eq!(curator_value["steps"][1]["backend"], "claude-fable");
     for name in ["memory-curator", "storage-cool"] {
@@ -373,10 +414,15 @@ mod tests {
       assert!(value.get("backend").is_none(), "the seeded {name} carries no task backend: {body}");
     }
 
-    let report = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the second seed");
+    let report =
+      seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the second seed");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
-      [("memory-curator", "exists"), ("storage-cool", "exists"), ("host-auth-login-check", home_init::SEED_SKIPPED),]
+      [
+        ("memory-curator", "exists"),
+        ("storage-cool", "exists"),
+        ("host-auth-login-check", home_init::SEED_SKIPPED),
+      ]
     );
   }
 
@@ -388,12 +434,18 @@ mod tests {
 
     let report = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the seed");
     assert!(
-      report.iter().any(|item| item.name == "host-auth-login-check" && item.status == home_init::SEED_CREATED),
+      report
+        .iter()
+        .any(|item| item.name == "host-auth-login-check" && item.status == home_init::SEED_CREATED),
       "{report:?}"
     );
-    let body = fs::read_to_string(loader::cron_path(&cfg, "host-auth-login-check")).expect("the seeded host file");
+    let body = fs::read_to_string(loader::cron_path(&cfg, "host-auth-login-check"))
+      .expect("the seeded host file");
     let seeded: Value = serde_yaml::from_str(&body).expect("the seeded host file is YAML");
-    assert_eq!(seeded["requires"], "browser_logins", "the fire check reads the requirement: {body}");
+    assert_eq!(
+      seeded["requires"], "browser_logins",
+      "the fire check reads the requirement: {body}"
+    );
   }
 
   #[test]
@@ -409,7 +461,8 @@ mod tests {
   }
 
   #[test]
-  fn a_default_entry_whose_backend_is_missing_is_skipped_with_one_warning_and_a_later_start_seeds_it() {
+  fn a_default_entry_whose_backend_is_missing_is_skipped_with_one_warning_and_a_later_start_seeds_it()
+   {
     let repo = repo_with_defaults();
     for (present, missing) in [("claude-fable", "claude-opus"), ("claude-opus", "claude-fable")] {
       let (_home, tasks) = crate::test_support::feature_context_with_extra_backends(&[present]);
@@ -418,7 +471,8 @@ mod tests {
       let capture = charliebot_core::test_support::LogCapture::default();
       let guard = capture.install();
 
-      let report = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the seed succeeds");
+      let report =
+        seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), false).expect("the seed succeeds");
 
       assert_eq!(
         report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
@@ -429,8 +483,14 @@ mod tests {
         ],
         "the entry naming {missing} is skipped; the other entries are seeded"
       );
-      assert!(!loader::cron_path(&cfg, "memory-curator").exists(), "the seed writes no memory-curator");
-      assert!(!loader::cron_path(&cfg, "host-auth-login-check").exists(), "no login, no login check");
+      assert!(
+        !loader::cron_path(&cfg, "memory-curator").exists(),
+        "the seed writes no memory-curator"
+      );
+      assert!(
+        !loader::cron_path(&cfg, "host-auth-login-check").exists(),
+        "no login, no login check"
+      );
       let warnings: Vec<String> = capture
         .text()
         .lines()
@@ -438,13 +498,18 @@ mod tests {
         .map(str::to_string)
         .collect();
       assert_eq!(warnings.len(), 1, "{warnings:?}");
-      assert!(warnings[0].contains("memory-curator") && warnings[0].contains(missing), "{}", warnings[0]);
+      assert!(
+        warnings[0].contains("memory-curator") && warnings[0].contains(missing),
+        "{}",
+        warnings[0]
+      );
       for entry in default_entries(repo.path()) {
         let (name, body) = split_entry(&entry).expect("a default entry");
         if name == "memory-curator" || name == "host-auth-login-check" {
           continue;
         }
-        let text = fs::read_to_string(loader::cron_path(&cfg, &name)).expect("the seeded host file");
+        let text =
+          fs::read_to_string(loader::cron_path(&cfg, &name)).expect("the seeded host file");
         let seeded: Value = serde_yaml::from_str(&text).expect("the seeded host file is YAML");
         assert_eq!(seeded, body, "{name} is seeded unchanged");
       }
@@ -454,7 +519,11 @@ mod tests {
         &crate::config::browser_login_hosts(&cfg),
       )
       .expect("the next start's snapshot");
-      assert!(snapshot.errors.is_empty(), "the next start loads no bad file: {:?}", snapshot.errors);
+      assert!(
+        snapshot.errors.is_empty(),
+        "the next start loads no bad file: {:?}",
+        snapshot.errors
+      );
 
       let mut configured = (*cfg).clone();
       configured.backends.options.push(charliebot_core::config::BackendOption {
@@ -467,7 +536,8 @@ mod tests {
         type_fields: Default::default(),
         visible: true,
       });
-      let report = seed_default_cron_tasks(&configured, &checkout_at(repo.path()), false).expect("the later seed");
+      let report = seed_default_cron_tasks(&configured, &checkout_at(repo.path()), false)
+        .expect("the later seed");
       assert_eq!(
         report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
         [
@@ -488,7 +558,8 @@ mod tests {
     let home = tempfile::tempdir().expect("a temp home");
     let cfg = cfg(home.path());
 
-    let report = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), true).expect("the dry run");
+    let report =
+      seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), true).expect("the dry run");
     assert_eq!(
       report.iter().map(|item| (item.name.as_str(), item.status)).collect::<Vec<_>>(),
       [
@@ -509,7 +580,8 @@ mod tests {
     let home = tempfile::tempdir().expect("a temp home");
     let cfg = cfg(home.path());
 
-    let error = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), true).expect_err("the dry run fails loudly");
+    let error = seed_default_cron_tasks(&cfg, &checkout_at(repo.path()), true)
+      .expect_err("the dry run fails loudly");
     assert!(error.contains("prompt_file"), "{error}");
     assert!(error.contains("memory-curator"), "the seed error names the failed entry: {error}");
     assert!(

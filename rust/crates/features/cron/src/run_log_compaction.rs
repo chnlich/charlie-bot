@@ -17,7 +17,10 @@ pub(crate) fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.must_be_scheduled("run_log_compaction")
 }
 
-fn run_handler(context: Arc<FeatureContext>, _args: Map<String, Value>) -> BoxFuture<'static, anyhow::Result<String>> {
+fn run_handler(
+  context: Arc<FeatureContext>,
+  _args: Map<String, Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
     let sessions_dir = context.config.get()?.sessions_dir();
     compaction::run(sessions_dir).await

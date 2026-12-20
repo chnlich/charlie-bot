@@ -35,8 +35,13 @@ impl CronScheduler {
     match session_input::trigger_text(&repo_root, task) {
       Ok(text) => {
         // A scheduled fire's delay is named in the trigger input when it reaches the session late.
-        let delay = if scheduled { Some(FireDelay::decided(parse_instant(firing)?, None, &timing)) } else { None };
-        let text = with_sentence(text, delay.as_ref().and_then(FireDelay::late_sentence).as_deref());
+        let delay = if scheduled {
+          Some(FireDelay::decided(parse_instant(firing)?, None, &timing))
+        } else {
+          None
+        };
+        let text =
+          with_sentence(text, delay.as_ref().and_then(FireDelay::late_sentence).as_deref());
         let dispatcher = &self.tasks.dispatch;
         dispatcher
           .admit_input(
@@ -98,10 +103,16 @@ impl CronScheduler {
       AdmittedOccurrence::StepZeroUnlaunched { leaf_id, run_id } => {
         fire_log::refused(&task.name, due, &decided_at, UNLAUNCHED_STEP_ZERO_ERROR);
         tracing::warn!(task = %task.name, run = %run_id, "scheduled_step_zero_unlaunched_after_restart");
-        let outcome =
-          RunOutcome { error: Some(UNLAUNCHED_STEP_ZERO_ERROR.to_string()), ..RunOutcome::new(RunOutcomeKind::Failed) };
+        let outcome = RunOutcome {
+          error: Some(UNLAUNCHED_STEP_ZERO_ERROR.to_string()),
+          ..RunOutcome::new(RunOutcomeKind::Failed)
+        };
         self.tasks.dispatch.finish_run(&leaf_id, &run_id, outcome).await?;
-        self.tasks.completion.archive_unsuccessful_worker(&leaf_id, &run_id, RunOutcomeKind::Failed.as_str()).await?;
+        self
+          .tasks
+          .completion
+          .archive_unsuccessful_worker(&leaf_id, &run_id, RunOutcomeKind::Failed.as_str())
+          .await?;
         self.record_bound_fire(session, task, now, Some("failed")).await?;
       }
     }

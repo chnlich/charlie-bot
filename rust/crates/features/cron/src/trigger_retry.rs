@@ -51,17 +51,23 @@ pub(crate) struct PendingRetry {
 
 /// The owner of the trigger inputs that a turn lost on a quota error: it records each fire's retry, or closes a retry
 /// that failed as well.
-pub(crate) fn on_lost_turn<'a>(features: &'a FeatureContext, lost: LostTurn) -> BoxFuture<'a, anyhow::Result<()>> {
+pub(crate) fn on_lost_turn<'a>(
+  features: &'a FeatureContext,
+  lost: LostTurn,
+) -> BoxFuture<'a, anyhow::Result<()>> {
   Box::pin(async move {
     for trigger in &lost.triggers {
       let Some(input_id) = trigger.get("id").and_then(CompactValue::as_str) else { continue };
       let Some((task, firing)) = parse_firing_ref(input_id) else { continue };
       if firing.ends_with(RETRY_SUFFIX) {
         record_failure(features, &lost.session_id, &task, &lost.reason).await?;
-      } else if let Some(round) = round_started_since(features, &lost.session_id, &task, fired_at(trigger)?)? {
+      } else if let Some(round) =
+        round_started_since(features, &lost.session_id, &task, fired_at(trigger)?)?
+      {
         let skipped_at = task_clock(features, &task)?;
         let reason = duplicate_reason(&round);
-        record_skip(features, &lost.session_id, &task, &firing, &skipped_at, false, &reason).await?;
+        record_skip(features, &lost.session_id, &task, &firing, &skipped_at, false, &reason)
+          .await?;
       } else {
         schedule(features, &lost, &task, input_id, trigger).await?;
       }
@@ -93,7 +99,8 @@ pub(crate) async fn admit_due(
     let reason = duplicate_reason(&round);
     record_skip(features, session_id, &task.name, &due, &decided_at, true, &reason).await?;
   } else if features.store.task_state(session_id)? != "open" {
-    record_skip(features, session_id, &task.name, &due, &decided_at, true, ARCHIVED_BINDING_SKIP).await?;
+    record_skip(features, session_id, &task.name, &due, &decided_at, true, ARCHIVED_BINDING_SKIP)
+      .await?;
   } else {
     let delay = FireDelay::decided(parse_instant(&due)?, Some(resume_at), timing);
     let content = with_sentence(pending.content.clone(), delay.late_sentence().as_deref());
@@ -118,10 +125,9 @@ pub(crate) fn pending_retry(
   task_name: &str,
   session_id: &str,
 ) -> anyhow::Result<Option<PendingRetry>> {
-  let session = features
-    .store
-    .get_session_cached_or_read_sync(session_id)?
-    .ok_or_else(|| anyhow::anyhow!("scheduled task '{task_name}' bound session {session_id} does not exist"))?;
+  let session = features.store.get_session_cached_or_read_sync(session_id)?.ok_or_else(|| {
+    anyhow::anyhow!("scheduled task '{task_name}' bound session {session_id} does not exist")
+  })?;
   session
     .extra
     .get(TASK_SCHEDULE_SLOTS)
@@ -178,7 +184,8 @@ fn round_started_since(
       .store
       .get_session_cached_or_read_sync(&leaf_id)?
       .ok_or_else(|| anyhow::anyhow!("worker {leaf_id} of session {session_id} does not exist"))?;
-    if leaf.created_at >= since && round_task_of(features, &leaf_id)?.as_deref() == Some(task_name) {
+    if leaf.created_at >= since && round_task_of(features, &leaf_id)?.as_deref() == Some(task_name)
+    {
       return Ok(Some(leaf_id));
     }
   }
@@ -187,8 +194,8 @@ fn round_started_since(
 
 /// The due time of a retry's fire: the firing that its input id names, without the retry suffix.
 fn retry_due(input_id: &str) -> anyhow::Result<String> {
-  let (_, firing) =
-    parse_firing_ref(input_id).ok_or_else(|| anyhow::anyhow!("the retry input {input_id} names no fire"))?;
+  let (_, firing) = parse_firing_ref(input_id)
+    .ok_or_else(|| anyhow::anyhow!("the retry input {input_id} names no fire"))?;
   Ok(firing.strip_suffix(RETRY_SUFFIX).unwrap_or(&firing).to_string())
 }
 

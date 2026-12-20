@@ -44,7 +44,8 @@ pub(super) struct BoundaryNotice {
 }
 
 type BoundaryKey = (String, String);
-static BOUNDARY_WAITERS: OnceLock<Mutex<HashMap<BoundaryKey, Sender<BoundaryNotice>>>> = OnceLock::new();
+static BOUNDARY_WAITERS: OnceLock<Mutex<HashMap<BoundaryKey, Sender<BoundaryNotice>>>> =
+  OnceLock::new();
 
 pub(super) fn subscribe_boundary(leaf_id: &str, owner_ref: &str) -> Receiver<BoundaryNotice> {
   let waiters = BOUNDARY_WAITERS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -60,7 +61,10 @@ pub(super) fn notify_boundary(leaf_id: &str, owner_ref: &str, state: BoundarySta
   let waiters = waiters.lock().expect("cron boundary waiter mutex is not poisoned");
   let Some(sender) = waiters.get(&(leaf_id.to_string(), owner_ref.to_string())) else { return };
   let previous = *sender.borrow();
-  sender.send_replace(BoundaryNotice { generation: previous.generation + 1, state: previous.state.merged(state) });
+  sender.send_replace(BoundaryNotice {
+    generation: previous.generation + 1,
+    state: previous.state.merged(state),
+  });
 }
 
 pub(super) fn remove_boundary(leaf_id: &str, owner_ref: &str) {

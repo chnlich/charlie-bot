@@ -71,7 +71,14 @@ pub(crate) fn skipped(task: &str, due: &str, decided_at: &str, retry: bool, reas
 
 /// The host check of a due fire whose task names `host`: how long the check took, and whether it held the fire.
 pub(crate) fn host_gated(task: &str, due: &str, host: &str, elapsed: Duration, held: bool) {
-  tracing::info!(task, due, host, elapsed_ms = elapsed.as_millis(), held, "scheduled_fire_host_gated");
+  tracing::info!(
+    task,
+    due,
+    host,
+    elapsed_ms = elapsed.as_millis(),
+    held,
+    "scheduled_fire_host_gated"
+  );
 }
 
 /// A due fire that the bound session refused: its backend cannot take it, or its occurrence failed.
@@ -81,7 +88,14 @@ pub(crate) fn refused(task: &str, due: &str, decided_at: &str, reason: &str) {
 
 /// A due fire whose input the bound session took while a run of the session holds its inputs. The input stays queued
 /// and launches when that run ends. `delay` names how late the fire was decided, and the cause of that delay.
-pub(crate) fn deferred(task: &str, due: &str, decided_at: &str, retry: bool, reason: &str, delay: &FireDelay) {
+pub(crate) fn deferred(
+  task: &str,
+  due: &str,
+  decided_at: &str,
+  retry: bool,
+  reason: &str,
+  delay: &FireDelay,
+) {
   tracing::info!(
     task,
     due,
@@ -133,10 +147,9 @@ pub(crate) fn dispatched(
     delivered(task, due, decided_at, retry, delay);
     return Ok(());
   }
-  let reason = decision
-    .get("reason")
-    .and_then(Value::as_str)
-    .ok_or_else(|| anyhow::anyhow!("the dispatch decision of task {task} holds the input and names no reason"))?;
+  let reason = decision.get("reason").and_then(Value::as_str).ok_or_else(|| {
+    anyhow::anyhow!("the dispatch decision of task {task} holds the input and names no reason")
+  })?;
   deferred(task, due, decided_at, retry, reason, delay);
   Ok(())
 }
@@ -171,7 +184,8 @@ mod tests {
     );
 
     let text = log.text();
-    let line = text.lines().find(|line| line.contains("scheduled_fire_host_gated")).unwrap_or_default();
+    let line =
+      text.lines().find(|line| line.contains("scheduled_fire_host_gated")).unwrap_or_default();
     assert!(line.contains("task=\"synthetic-fire-task\""), "{text}");
     assert!(line.contains("due=\"2026-12-17T14:07:00-08:00\""), "{text}");
     assert!(line.contains("host=\"synthetic-host\""), "{text}");
@@ -195,7 +209,8 @@ mod tests {
     .unwrap();
 
     let text = log.text();
-    let line = text.lines().find(|line| line.contains("scheduled_fire_deferred")).unwrap_or_default();
+    let line =
+      text.lines().find(|line| line.contains("scheduled_fire_deferred")).unwrap_or_default();
     assert!(line.contains("task=\"synthetic-fire-task\""), "{text}");
     assert!(line.contains("due=\"2026-12-17T14:07:00-08:00\""), "{text}");
     assert!(line.contains("reason=\"run r1 already consumes this node's inputs\""), "{text}");
@@ -203,8 +218,15 @@ mod tests {
 
   #[test]
   fn a_dispatch_decision_that_names_no_launch_is_an_error() {
-    let error =
-      dispatched("synthetic-fire-task", "due", "decided", false, &json!({"pending": 1}), &on_time_delay()).unwrap_err();
+    let error = dispatched(
+      "synthetic-fire-task",
+      "due",
+      "decided",
+      false,
+      &json!({"pending": 1}),
+      &on_time_delay(),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("names no launch"), "{error:#}");
   }
 }

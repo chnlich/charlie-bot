@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use charliebot_core::git::{GIT_DIR_ENV, GIT_DIR_NAME, GIT_PROGRAM, GIT_WORK_TREE_ENV, REMOTE_NAME};
+use charliebot_core::git::{
+  GIT_DIR_ENV, GIT_DIR_NAME, GIT_PROGRAM, GIT_WORK_TREE_ENV, REMOTE_NAME,
+};
 use charliebot_core::repo_root::RepoRoot;
 
 use crate::config::ScheduledTaskConfig;
@@ -18,7 +20,10 @@ const DEFAULT_BRANCHES: [&str; 2] = ["main", "dev"];
 /// The reason a fire of `task` is refused because a checkout that holds one of its prompt files is stale, or `None`.
 /// A check that cannot run, such as a fetch that fails, refuses the fire too, with its error named, so the fire is
 /// recorded once rather than retried on every tick. The check fetches origin, so it runs on the blocking pool.
-pub(crate) async fn stale_refusal(task: &ScheduledTaskConfig, repo: &RepoRoot) -> anyhow::Result<Option<String>> {
+pub(crate) async fn stale_refusal(
+  task: &ScheduledTaskConfig,
+  repo: &RepoRoot,
+) -> anyhow::Result<Option<String>> {
   let name = task.name.clone();
   let prompts = loader::task_prompt_paths(task, repo)?;
   tokio::task::spawn_blocking(move || {
@@ -121,7 +126,14 @@ pub(crate) mod tests {
     let output = Command::new("git")
       .arg("-C")
       .arg(dir)
-      .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"])
+      .args([
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "core.hooksPath=/dev/null",
+      ])
       .args(args)
       .output()
       .expect("git runs");
@@ -135,13 +147,22 @@ pub(crate) mod tests {
     let origin = dir.path().join("origin.git");
     let seed = dir.path().join("seed");
     let checkout = dir.path().join("checkout");
-    Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(&origin).output().expect("git runs");
+    Command::new("git")
+      .args(["init", "-q", "--bare", "-b", "main"])
+      .arg(&origin)
+      .output()
+      .expect("git runs");
     fs::create_dir(&seed).expect("the seed dir");
     run(&seed, &["init", "-q", "-b", "main"]);
     run(&seed, &["commit", "-q", "--allow-empty", "-m", "first"]);
     run(&seed, &["remote", "add", "origin", origin.to_str().expect("utf-8 path")]);
     run(&seed, &["push", "-q", "origin", "main"]);
-    let clone = Command::new("git").args(["clone", "-q"]).arg(&origin).arg(&checkout).output().expect("git runs");
+    let clone = Command::new("git")
+      .args(["clone", "-q"])
+      .arg(&origin)
+      .arg(&checkout)
+      .output()
+      .expect("git runs");
     assert!(clone.status.success(), "{}", String::from_utf8_lossy(&clone.stderr));
     (dir, origin, checkout)
   }
@@ -158,7 +179,13 @@ pub(crate) mod tests {
     run(&other, &["commit", "-q", "--allow-empty", "-m", "second"]);
     run(&other, &["push", "-q", "origin", "main"]);
     String::from_utf8_lossy(
-      &Command::new("git").arg("-C").arg(&other).args(["rev-parse", "HEAD"]).output().expect("git runs").stdout,
+      &Command::new("git")
+        .arg("-C")
+        .arg(&other)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("git runs")
+        .stdout,
     )
     .trim()
     .to_string()
@@ -182,7 +209,8 @@ pub(crate) mod tests {
     let prompt = checkout.join("nightly.md");
     fs::write(&prompt, "Run the nightly check.\n").expect("the prompt");
     let tip = advance_origin(dir.path(), &origin);
-    let reason = stale_reason("nightly", &prompt).expect("the check runs").expect("the fire is refused");
+    let reason =
+      stale_reason("nightly", &prompt).expect("the check runs").expect("the fire is refused");
     assert!(reason.contains(&head) && reason.contains(&tip), "{reason}");
     assert!(reason.contains("origin/main") && reason.contains("cron task nightly"), "{reason}");
   }

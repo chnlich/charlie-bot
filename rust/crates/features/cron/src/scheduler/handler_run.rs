@@ -23,18 +23,21 @@ impl CronScheduler {
     let firing = UtcDateTime::now().to_isoformat_text();
     let fire_firing = firing.clone();
     let scheduler = self.clone();
-    let fire =
-      async move { scheduler.execute_task(task, Some(fire_firing), false, cfg, TickTiming::at(Utc::now())).await };
+    let fire = async move {
+      scheduler.execute_task(task, Some(fire_firing), false, cfg, TickTiming::at(Utc::now())).await
+    };
     match self
       .fire_runs
       .run_marked(&self.features.services.startup_stop, FireRunKind::Handler, name, firing, fire)
       .await
     {
       Ok(result) => result.map_err(|error| RunError::Failed(format!("{error:#}"))),
-      Err(Refused::InFlight { firing }) => Err(RunError::HandlerInFlight { task: name.to_string(), firing }),
-      Err(Refused::Stopping) => {
-        Err(RunError::Failed("the server is stopping, so the handler run did not start".to_string()))
+      Err(Refused::InFlight { firing }) => {
+        Err(RunError::HandlerInFlight { task: name.to_string(), firing })
       }
+      Err(Refused::Stopping) => Err(RunError::Failed(
+        "the server is stopping, so the handler run did not start".to_string(),
+      )),
     }
   }
 }

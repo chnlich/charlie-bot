@@ -38,13 +38,17 @@ impl FromRef<CronRouteState> for Arc<FeatureContext> {
 pub fn routes(scheduler: &Arc<CronScheduler>) -> Router {
   Router::new()
     .route(TASKS_PATH, refuse_other_methods(get(list_tasks).post(create_task), "GET"))
-    .route("/api/cron/tasks/{name}", refuse_other_methods(put(update_task).delete(delete_task), "PUT"))
+    .route(
+      "/api/cron/tasks/{name}",
+      refuse_other_methods(put(update_task).delete(delete_task), "PUT"),
+    )
     .route("/api/cron/tasks/{name}/run", post_only(run_task))
     .with_state(CronRouteState(Arc::clone(scheduler)))
 }
 
 /// The route patterns `routes` mounts. The registry's trailing-slash redirect matches a path against them.
-pub const ROUTE_PATTERNS: &[&str] = &[TASKS_PATH, "/api/cron/tasks/{name}", "/api/cron/tasks/{name}/run"];
+pub const ROUTE_PATTERNS: &[&str] =
+  &[TASKS_PATH, "/api/cron/tasks/{name}", "/api/cron/tasks/{name}/run"];
 
 async fn list_tasks(State(features): State<Arc<FeatureContext>>) -> Response {
   let cfg = match features.config.get() {
@@ -98,7 +102,8 @@ async fn create_task(
   };
   let requested_session = create.session_id.as_deref().filter(|value| !value.is_empty());
   if let CallerIdentity::Agent { claims } = &caller
-    && let Err(response) = agent_binding::authorize_create(&features, &claims.session_id, requested_session).await
+    && let Err(response) =
+      agent_binding::authorize_create(&features, &claims.session_id, requested_session).await
   {
     return response;
   }
@@ -116,22 +121,30 @@ async fn create_task(
   }
   let path = loader::cron_path(&cfg, &name);
   if path.exists() {
-    return responses::http_exception_with_detail(StatusCode::CONFLICT, &format!("Task \"{name}\" already exists"));
+    return responses::http_exception_with_detail(
+      StatusCode::CONFLICT,
+      &format!("Task \"{name}\" already exists"),
+    );
   }
   let mut body = create_file_body(&create);
   let repo = Arc::clone(&features.services.repo_root);
-  let task =
-    match loader::validate_body(&name, Value::Object(body.clone()), &repo, &crate::config::browser_login_hosts(&cfg)) {
-      Ok(task) => task,
-      Err(error) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error),
-    };
+  let task = match loader::validate_body(
+    &name,
+    Value::Object(body.clone()),
+    &repo,
+    &crate::config::browser_login_hosts(&cfg),
+  ) {
+    Ok(task) => task,
+    Err(error) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error),
+  };
   if let CallerIdentity::Agent { claims } = &caller
     && requested_session.is_none()
   {
-    let session = match agent_binding::create_bound_session(&features, &claims.session_id, &task).await {
-      Ok(session) => session,
-      Err(response) => return response,
-    };
+    let session =
+      match agent_binding::create_bound_session(&features, &claims.session_id, &task).await {
+        Ok(session) => session,
+        Err(response) => return response,
+      };
     body.insert("session_id".to_string(), Value::String(session.id));
   }
   if let Err(error) = loader::ensure_cron_dir(&cfg) {
@@ -171,10 +184,15 @@ async fn update_task(
   };
   let path = loader::cron_path(&cfg, &name);
   if !path.exists() {
-    return responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("Task \"{name}\" not found"));
+    return responses::http_exception_with_detail(
+      StatusCode::NOT_FOUND,
+      &format!("Task \"{name}\" not found"),
+    );
   }
   let repo = Arc::clone(&features.services.repo_root);
-  if let Err(error) = loader::load_file(&path, &name, &repo, &crate::config::browser_login_hosts(&cfg)) {
+  if let Err(error) =
+    loader::load_file(&path, &name, &repo, &crate::config::browser_login_hosts(&cfg))
+  {
     return responses::http_exception_with_detail(StatusCode::CONFLICT, &error);
   }
   let original = match read_yaml_mapping(&path) {
@@ -182,11 +200,13 @@ async fn update_task(
     Err(error) => return responses::http_exception_with_detail(StatusCode::CONFLICT, &error),
   };
   let stored = original.get("session_id").and_then(Value::as_str).filter(|value| !value.is_empty());
-  let requested = update.session_id.as_ref().and_then(|value| value.as_deref()).filter(|value| !value.is_empty());
+  let requested =
+    update.session_id.as_ref().and_then(|value| value.as_deref()).filter(|value| !value.is_empty());
   if let CallerIdentity::Agent { claims } = &caller
     && update.session_id.is_some()
     && stored != requested
-    && let Err(response) = agent_binding::authorize_rebind(&features, &claims.session_id, stored, requested).await
+    && let Err(response) =
+      agent_binding::authorize_rebind(&features, &claims.session_id, stored, requested).await
   {
     return response;
   }
@@ -205,8 +225,12 @@ async fn update_task(
   {
     let request_id = format!("cron-enable:{}", uuid::Uuid::new_v4());
     let sender = caller.claims().map(|claims| claims.session_id.as_str());
-    if let Err(error) =
-      route.0.tasks.dispatch.restore_chain_for_caller(session_id, &request_id, sender, "cron enable").await
+    if let Err(error) = route
+      .0
+      .tasks
+      .dispatch
+      .restore_chain_for_caller(session_id, &request_id, sender, "cron enable")
+      .await
     {
       return restore_error(error);
     }
@@ -217,7 +241,10 @@ async fn update_task(
   responses::fast_json(StatusCode::OK, &Value::Object(candidate))
 }
 
-async fn delete_task(State(features): State<Arc<FeatureContext>>, Path(name): Path<String>) -> Response {
+async fn delete_task(
+  State(features): State<Arc<FeatureContext>>,
+  Path(name): Path<String>,
+) -> Response {
   if let Err(error) = validate_name(&name) {
     return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error);
   }
@@ -227,7 +254,10 @@ async fn delete_task(State(features): State<Arc<FeatureContext>>, Path(name): Pa
   };
   let path = loader::cron_path(&cfg, &name);
   if !path.exists() {
-    return responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("Task \"{name}\" not found"));
+    return responses::http_exception_with_detail(
+      StatusCode::NOT_FOUND,
+      &format!("Task \"{name}\" not found"),
+    );
   }
   match std::fs::remove_file(path) {
     Ok(()) => responses::fast_json(StatusCode::OK, &json!({"ok": true})),
@@ -242,7 +272,8 @@ async fn run_task(
   Path(name): Path<String>,
 ) -> Response {
   if let CallerIdentity::Agent { claims } = &caller
-    && let Err(response) = agent_binding::authorize_run_now(&features, &claims.session_id, &name).await
+    && let Err(response) =
+      agent_binding::authorize_run_now(&features, &claims.session_id, &name).await
   {
     return response;
   }
@@ -252,17 +283,22 @@ async fn run_task(
       &json!({"type":event_types::TASK_TRIGGERED, "task":name, "session_id":result.session_id,
         "thread_id":result.thread_id}),
     ),
-    Err(scheduler::RunError::Missing(name)) => {
-      responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("No scheduled task named '{name}'"))
+    Err(scheduler::RunError::Missing(name)) => responses::http_exception_with_detail(
+      StatusCode::NOT_FOUND,
+      &format!("No scheduled task named '{name}'"),
+    ),
+    Err(scheduler::RunError::RoundInFlight { task, round }) => {
+      responses::http_exception_with_detail(
+        StatusCode::CONFLICT,
+        &format!("scheduled task '{task}' has a round still running in session '{round}'"),
+      )
     }
-    Err(scheduler::RunError::RoundInFlight { task, round }) => responses::http_exception_with_detail(
-      StatusCode::CONFLICT,
-      &format!("scheduled task '{task}' has a round still running in session '{round}'"),
-    ),
-    Err(scheduler::RunError::HandlerInFlight { task, firing }) => responses::http_exception_with_detail(
-      StatusCode::CONFLICT,
-      &format!("scheduled task '{task}' has a handler run for {firing} still running"),
-    ),
+    Err(scheduler::RunError::HandlerInFlight { task, firing }) => {
+      responses::http_exception_with_detail(
+        StatusCode::CONFLICT,
+        &format!("scheduled task '{task}' has a handler run for {firing} still running"),
+      )
+    }
     Err(scheduler::RunError::Failed(error)) => responses::internal_error("RuntimeError", error),
   }
 }
@@ -278,7 +314,8 @@ fn restore_error(error: StoreError) -> Response {
 
 /// The task file a create writes: the body's keys, with the defaults a create fills in.
 fn create_file_body(create: &config::CreateBody) -> Map<String, Value> {
-  let Value::Object(mut body) = serde_json::to_value(create).expect("a create body serializes") else {
+  let Value::Object(mut body) = serde_json::to_value(create).expect("a create body serializes")
+  else {
     unreachable!("a struct serializes to a JSON object")
   };
   body.retain(|_, value| !value.is_null());
@@ -306,7 +343,10 @@ fn apply_update(mut task: Map<String, Value>, request: &config::UpdateBody) -> M
     }
   }
   if let Some(repo) = &request.repo {
-    task.insert("repo".to_string(), if repo.is_empty() { Value::Null } else { Value::from(repo.as_str()) });
+    task.insert(
+      "repo".to_string(),
+      if repo.is_empty() { Value::Null } else { Value::from(repo.as_str()) },
+    );
   }
   if let Some(session_id) = &request.session_id {
     match session_id.as_deref().filter(|value| !value.is_empty()) {

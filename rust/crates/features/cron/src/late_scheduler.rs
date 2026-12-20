@@ -23,6 +23,10 @@ impl LateScheduler {
 
   /// The shared scheduler. The first call builds it over the task objects.
   pub fn get(&self) -> Arc<CronScheduler> {
-    Arc::clone(self.built.get_or_init(|| Arc::new(CronScheduler::new(self.tasks.get(), FireRuns::default()))))
+    Arc::clone(
+      self
+        .built
+        .get_or_init(|| Arc::new(CronScheduler::new(self.tasks.get(), FireRuns::default()))),
+    )
   }
 }

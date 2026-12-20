@@ -10,7 +10,8 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::hooks::{
-  BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart, ScheduledRoundStarter,
+  BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart,
+  ScheduledRoundStarter,
 };
 use charliebot_services::improve_members;
 use charliebot_services::{FeatureContext, Late};
@@ -58,7 +59,10 @@ impl ScheduledRoundStarter for RoundStarter {
 
 /// The reason an improve round refuses the member `member` of backend type `backend_type`.
 fn member_refusal(member: &str, backend_type: &str) -> String {
-  format!("backend '{member}' (type '{backend_type}') {}", improve_members::member_kind_reason(backend_type))
+  format!(
+    "backend '{member}' (type '{backend_type}') {}",
+    improve_members::member_kind_reason(backend_type)
+  )
 }
 
 /// Why a session on `backend` cannot take a fire or a round of a task: the id names no current option or pool id, or,
@@ -89,16 +93,20 @@ pub(crate) fn session_backend_refusal(
 /// The refusal for `backend` when no member it names has a member kind the improve launcher accepts: every member of
 /// its pool, or the option itself. A pool that also holds an accepted member passes: the keyed selection leaves the
 /// other members out, and they stay for the calls that share the pool.
-fn keyed_members_refusal(cfg: &CharlieBotConfig, kinds: &[&str], backend: &str) -> anyhow::Result<Option<String>> {
+fn keyed_members_refusal(
+  cfg: &CharlieBotConfig,
+  kinds: &[&str],
+  backend: &str,
+) -> anyhow::Result<Option<String>> {
   let members: Vec<&str> = match cfg.backends.pool(backend) {
     Some(pool) => pool.members.iter().map(|member| member.backend.as_str()).collect(),
     None => vec![backend],
   };
   let mut unsupported = Vec::new();
   for member in members.iter().copied() {
-    let option = cfg
-      .get_backend_option(member)
-      .ok_or_else(|| anyhow::anyhow!("backend '{member}' is not a configured backends.options id"))?;
+    let option = cfg.get_backend_option(member).ok_or_else(|| {
+      anyhow::anyhow!("backend '{member}' is not a configured backends.options id")
+    })?;
     if !improve_members::member_kind_accepted(&option.backend_type, kinds) {
       unsupported.push(member_refusal(member, &option.backend_type));
     }
@@ -129,7 +137,9 @@ pub(crate) fn input_in_flight(
   session_id: &str,
   is_input: impl Fn(&str) -> bool,
 ) -> anyhow::Result<Option<String>> {
-  if let Some(event) = dispatcher.pending_inputs(session_id)?.iter().find(|event| is_input(event_id(event))) {
+  if let Some(event) =
+    dispatcher.pending_inputs(session_id)?.iter().find(|event| is_input(event_id(event)))
+  {
     return Ok(Some(format!("input {}", event_id(event))));
   }
   let runs = features.store.list_run_records_sync(session_id)?;
@@ -144,7 +154,9 @@ pub(crate) fn input_in_flight(
   }
   for run in claiming {
     for input_id in &run.input_event_ids {
-      if is_input(input_id.as_str()) && features.store.contains_event_id_sync(session_id, input_id)? {
+      if is_input(input_id.as_str())
+        && features.store.contains_event_id_sync(session_id, input_id)?
+      {
         return Ok(Some(format!("run {}", run.id)));
       }
     }
@@ -160,10 +172,9 @@ pub(crate) fn round_in_flight(
   session_id: &str,
   cfg: &CharlieBotConfig,
 ) -> anyhow::Result<Option<String>> {
-  let session = features
-    .store
-    .get_session_cached_or_read_sync(session_id)?
-    .ok_or_else(|| anyhow::anyhow!("scheduled task '{}' bound session {session_id} does not exist", task.name))?;
+  let session = features.store.get_session_cached_or_read_sync(session_id)?.ok_or_else(|| {
+    anyhow::anyhow!("scheduled task '{}' bound session {session_id} does not exist", task.name)
+  })?;
   for leaf_id in features.store.child_ids(session_id)? {
     if leaf_has_live_run(features, &leaf_id, task, cfg, &session.backend)?
       && round_task_of(features, &leaf_id)?.as_deref() == Some(&task.name)
@@ -253,10 +264,14 @@ fn leaf_has_live_run(
 }
 
 /// The task a worker session was created for, read from its creation fact. `None` for a session no round created.
-pub(crate) fn round_task_of(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<String>> {
+pub(crate) fn round_task_of(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Option<String>> {
   let events = features.store.load_all_facts(session_id)?;
-  let created =
-    events.iter().find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED));
+  let created = events.iter().find(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED)
+  });
   Ok(
     created
       .and_then(|event| event.get(event_types::REQUEST_ID))
@@ -285,8 +300,17 @@ fn binding_reader<'a>(
     let snapshot = loader::read_snapshot(features, &cfg)?;
     let Some(task) = find_task(&snapshot, name) else { return Ok(None) };
     let kind = scheduled_kind(task);
-    let host_hold = if kind == ScheduledKind::Prompt { host_gate::hold_reason(features, task).await? } else { None };
-    Ok(Some(ScheduledBinding { session_id: task.session_id.clone(), kind, has_repo: task.repo.is_some(), host_hold }))
+    let host_hold = if kind == ScheduledKind::Prompt {
+      host_gate::hold_reason(features, task).await?
+    } else {
+      None
+    };
+    Ok(Some(ScheduledBinding {
+      session_id: task.session_id.clone(),
+      kind,
+      has_repo: task.repo.is_some(),
+      host_hold,
+    }))
   })
 }
 
@@ -299,20 +323,26 @@ fn round_reader<'a>(
   Box::pin(async move {
     let cfg = features.config.get()?;
     let snapshot = loader::read_snapshot(features, &cfg)?;
-    let task =
-      find_task(&snapshot, name).ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
-    let session_id =
-      task.session_id.as_deref().ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' has no session binding"))?;
-    let session = features
-      .store
-      .load_meta(session_id)
-      .await?
-      .ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' bound session {session_id} does not exist"))?;
+    let task = find_task(&snapshot, name)
+      .ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
+    let session_id = task
+      .session_id
+      .as_deref()
+      .ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' has no session binding"))?;
+    let session = features.store.load_meta(session_id).await?.ok_or_else(|| {
+      anyhow::anyhow!("scheduled task '{name}' bound session {session_id} does not exist")
+    })?;
     let configured = session.backend;
     if let Some(reason) = session_backend_refusal(&cfg, &configured, task.improve_host.is_some())? {
       return Ok(ScheduledRoundStart::Refused(reason));
     }
-    let option = match steps::select_step_member(&pool, &cfg, &configured, &[], task.improve_host.is_some())? {
+    let option = match steps::select_step_member(
+      &pool,
+      &cfg,
+      &configured,
+      &[],
+      task.improve_host.is_some(),
+    )? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => return Ok(ScheduledRoundStart::Refused(message)),
     };
@@ -327,10 +357,14 @@ fn round_reader<'a>(
   })
 }
 
-fn round_in_flight_reader(features: &FeatureContext, name: &str, session_id: &str) -> anyhow::Result<Option<String>> {
+fn round_in_flight_reader(
+  features: &FeatureContext,
+  name: &str,
+  session_id: &str,
+) -> anyhow::Result<Option<String>> {
   let cfg = features.config.get()?;
   let snapshot = loader::read_snapshot(features, &cfg)?;
-  let task =
-    find_task(&snapshot, name).ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
+  let task = find_task(&snapshot, name)
+    .ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
   round_in_flight(features, task, session_id, &cfg)
 }

@@ -102,11 +102,16 @@ fn write_scalar(output: &mut String, value: &Value, indent: usize) {
     Value::Null => output.push_str("null"),
     Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
     Value::Number(value) if value.is_f64() => {
-      write_float(output, value.as_f64().expect("a serde_json floating-point number has an f64 value"));
+      write_float(
+        output,
+        value.as_f64().expect("a serde_json floating-point number has an f64 value"),
+      );
     }
     Value::Number(value) => output.push_str(&value.to_string()),
     Value::String(value) => write_string(output, value, ScalarRole::Value, indent),
-    Value::Array(_) | Value::Object(_) => unreachable!("write_item and write_pair write containers"),
+    Value::Array(_) | Value::Object(_) => {
+      unreachable!("write_item and write_pair write containers")
+    }
   }
 }
 
@@ -186,7 +191,9 @@ fn write_double_quoted(output: &mut String, text: &str, indent: usize, role: Sca
 /// Whether the double-quoted writer escapes the character with its replacement or a hexadecimal escape.
 fn requires_double_quoted_escape(ch: char) -> bool {
   matches!(ch, '"' | '\\' | '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{feff}')
-    || !((' '..='~').contains(&ch) || ('\u{a0}'..='\u{d7ff}').contains(&ch) || ('\u{e000}'..='\u{fffd}').contains(&ch))
+    || !((' '..='~').contains(&ch)
+      || ('\u{a0}'..='\u{d7ff}').contains(&ch)
+      || ('\u{e000}'..='\u{fffd}').contains(&ch))
 }
 
 /// The escape for a character that cannot appear directly in a double-quoted scalar.
@@ -245,7 +252,12 @@ fn write_single_quoted(output: &mut String, text: &str, indent: usize, role: Sca
     let ch = chars.get(end).copied();
     if spaces {
       if ch != Some(' ') {
-        if start + 1 == end && line.column > BEST_WIDTH && role.folds() && start != 0 && end != chars.len() {
+        if start + 1 == end
+          && line.column > BEST_WIDTH
+          && role.folds()
+          && start != 0
+          && end != chars.len()
+        {
           line.fold();
         } else {
           line.push(&chars[start..end]);
@@ -288,7 +300,8 @@ struct ScalarAnalysis {
 /// The scalar style flags used by the block-context emitter.
 fn analyze_scalar(value: &str) -> ScalarAnalysis {
   let chars: Vec<char> = value.chars().collect();
-  let is_yaml_whitespace = |ch| matches!(ch, '\0' | ' ' | '\t' | '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
+  let is_yaml_whitespace =
+    |ch| matches!(ch, '\0' | ' ' | '\t' | '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
   let mut block_indicators = value.starts_with("---") || value.starts_with("...");
   let mut line_breaks = false;
   let mut special_characters = false;
@@ -306,7 +319,25 @@ fn analyze_scalar(value: &str) -> ScalarAnalysis {
   for (index, &ch) in indexed_chars {
     let followed_by_whitespace = chars.get(index + 1).is_none_or(|&next| is_yaml_whitespace(next));
     if index == 0 {
-      if matches!(ch, '#' | ',' | '[' | ']' | '{' | '}' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`') {
+      if matches!(
+        ch,
+        '#'
+          | ','
+          | '['
+          | ']'
+          | '{'
+          | '}'
+          | '&'
+          | '*'
+          | '!'
+          | '|'
+          | '>'
+          | '\''
+          | '"'
+          | '%'
+          | '@'
+          | '`'
+      ) {
         block_indicators = true;
       }
       if matches!(ch, '?' | ':') && followed_by_whitespace {
@@ -328,8 +359,8 @@ fn analyze_scalar(value: &str) -> ScalarAnalysis {
       line_breaks = true;
     }
     if ch != '\n' && !(' '..='~').contains(&ch) {
-      let allowed_unicode =
-        matches!(ch, '\u{85}' | '\u{a0}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}') && ch != '\u{feff}';
+      let allowed_unicode = matches!(ch, '\u{85}' | '\u{a0}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}')
+        && ch != '\u{feff}';
       if !allowed_unicode || ch == '\u{85}' {
         special_characters = true;
       }
@@ -379,7 +410,8 @@ fn implicit_tag(value: &str) -> Option<&'static str> {
   implicit_resolvers()
     .iter()
     .find(|resolver| {
-      value.chars().next().is_none_or(|first| resolver.first.contains(first)) && resolver.pattern.is_match(value)
+      value.chars().next().is_none_or(|first| resolver.first.contains(first))
+        && resolver.pattern.is_match(value)
     })
     .map(|resolver| resolver.tag)
 }
@@ -492,7 +524,8 @@ impl<'a> Line<'a> {
 /// The output's current line padded to `indent`, so that a mapping entry or a sequence item starts at that column.
 /// The line is empty, or it ends with a `- ` marker that already reaches `indent`.
 fn pad_to(output: &mut String, indent: usize) {
-  let pad = indent.checked_sub(current_column(output)).expect("an entry never starts past its indent");
+  let pad =
+    indent.checked_sub(current_column(output)).expect("an entry never starts past its indent");
   output.push_str(&" ".repeat(pad));
 }
 
@@ -524,10 +557,14 @@ mod tests {
 
   #[test]
   fn dump_formats_json_floats_and_non_finite_float_values_like_pyyaml() {
-    let finite = serde_json::Value::Number(serde_json::Number::from_f64(0.5).expect("0.5 is a finite JSON number"));
+    let finite = serde_json::Value::Number(
+      serde_json::Number::from_f64(0.5).expect("0.5 is a finite JSON number"),
+    );
     assert_eq!(dump(&finite).unwrap(), "0.5\n");
 
-    for (value, expected) in [(f64::INFINITY, ".inf"), (f64::NEG_INFINITY, "-.inf"), (f64::NAN, ".nan")] {
+    for (value, expected) in
+      [(f64::INFINITY, ".inf"), (f64::NEG_INFINITY, "-.inf"), (f64::NAN, ".nan")]
+    {
       assert!(serde_json::Number::from_f64(value).is_none());
       let mut output = String::new();
       write_float(&mut output, value);

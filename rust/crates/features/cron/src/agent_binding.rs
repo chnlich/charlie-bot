@@ -24,7 +24,8 @@ use crate::config::ScheduledTaskConfig;
 use crate::{auto_bind, default_manager, loader};
 
 /// The refusal for an agent whose session is not a manager: manager sessions create and rebind cron tasks.
-pub(crate) const MANAGER_REFUSAL: &str = "an agent may create or rebind a cron task only as a manager session";
+pub(crate) const MANAGER_REFUSAL: &str =
+  "an agent may create or rebind a cron task only as a manager session";
 /// The refusal for an agent that binds a cron task outside its own subtree, and for a request that clears a binding.
 pub(crate) const BINDING_SCOPE_REFUSAL: &str =
   "an agent may bind a cron task only to its own session or a session below it";
@@ -99,14 +100,15 @@ pub(crate) async fn authorize_run_now(
   caller_session: &str,
   task_name: &str,
 ) -> Result<(), Response> {
-  let cfg = features.config.get().map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
-  let snapshot =
-    loader::load_snapshot(features, &cfg).map_err(|error| responses::internal_error("OSError", error.to_string()))?;
-  let Some(task) = snapshot
-    .tasks
-    .iter()
-    .find(|task| task.name == task_name && task.session_id.as_deref().filter(|id| !id.is_empty()).is_none())
-  else {
+  let cfg = features
+    .config
+    .get()
+    .map_err(|error| responses::internal_error("RuntimeError", error.to_string()))?;
+  let snapshot = loader::load_snapshot(features, &cfg)
+    .map_err(|error| responses::internal_error("OSError", error.to_string()))?;
+  let Some(task) = snapshot.tasks.iter().find(|task| {
+    task.name == task_name && task.session_id.as_deref().filter(|id| !id.is_empty()).is_none()
+  }) else {
     return Ok(());
   };
   let parent = default_manager::parent_for_task(features, &cfg, task)

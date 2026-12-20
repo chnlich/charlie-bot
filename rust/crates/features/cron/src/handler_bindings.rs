@@ -25,7 +25,9 @@ pub fn bindings(features: &FeatureContext, handler: &str) -> anyhow::Result<Vec<
       .tasks
       .into_iter()
       .filter(|task| task.enabled && task.handler.as_deref() == Some(handler))
-      .filter_map(|task| task.session_id.map(|session_id| HandlerBinding { task: task.name, session_id }))
+      .filter_map(|task| {
+        task.session_id.map(|session_id| HandlerBinding { task: task.name, session_id })
+      })
       .collect(),
   )
 }

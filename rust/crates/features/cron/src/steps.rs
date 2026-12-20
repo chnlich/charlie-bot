@@ -46,18 +46,27 @@ pub(crate) fn select_step_member(
 ) -> anyhow::Result<StepMember> {
   let selector = pool.selector(cfg);
   let now = UtcDateTime::now();
-  let selection = selector
-    .select(backend, &SelectionContext::new(now).excluding(exclude).with_keyed(keyed).with_member_kind(keyed))?;
+  let selection = selector.select(
+    backend,
+    &SelectionContext::new(now).excluding(exclude).with_keyed(keyed).with_member_kind(keyed),
+  )?;
   match selection.choice {
     Some(choice) => {
       if cfg.backends.pool(backend).is_some() {
-        log_switch(None, &choice.slot, SwitchMode::Handoff, FIRST_ASSIGNMENT_REASON, &selection.skipped);
+        log_switch(
+          None,
+          &choice.slot,
+          SwitchMode::Handoff,
+          FIRST_ASSIGNMENT_REASON,
+          &selection.skipped,
+        );
       }
       Ok(StepMember::Selected(choice.option))
     }
-    None => Ok(StepMember::Exhausted(
-      selector.exhausted_message(backend, &SelectionContext::new(now).with_keyed(keyed).with_member_kind(keyed))?,
-    )),
+    None => Ok(StepMember::Exhausted(selector.exhausted_message(
+      backend,
+      &SelectionContext::new(now).with_keyed(keyed).with_member_kind(keyed),
+    )?)),
   }
 }
 
@@ -69,7 +78,9 @@ pub(crate) fn distinct_exclusion(
   runs: &BTreeMap<usize, RunRecord>,
 ) -> Vec<String> {
   let Some(source) = steps[position].distinct_backend_from.as_deref() else { return Vec::new() };
-  let Some(source_position) = steps.iter().position(|step| step.name == source) else { return Vec::new() };
+  let Some(source_position) = steps.iter().position(|step| step.name == source) else {
+    return Vec::new();
+  };
   runs.get(&source_position).and_then(|run| run.backend.clone()).into_iter().collect()
 }
 
@@ -79,7 +90,9 @@ pub(crate) fn option_model(option: &BackendOption) -> Option<String> {
 }
 
 fn option_of<'a>(cfg: &'a CharlieBotConfig, backend: &str) -> anyhow::Result<&'a BackendOption> {
-  cfg.get_backend_option(backend).ok_or_else(|| anyhow::anyhow!("scheduled task backend '{backend}' is not configured"))
+  cfg
+    .get_backend_option(backend)
+    .ok_or_else(|| anyhow::anyhow!("scheduled task backend '{backend}' is not configured"))
 }
 
 /// The first step whose `distinct_backend_from` pair resolves to the same concrete backend and model, as a report.
@@ -91,13 +104,16 @@ pub(crate) fn distinct_backend_conflict(
 ) -> anyhow::Result<Option<String>> {
   let Some(steps) = task.steps.as_ref() else { return Ok(None) };
   // A duplicated step name resolves to its last position, from this one-pass index.
-  let positions = steps.iter().enumerate().map(|(index, step)| (step.name.as_str(), index)).collect::<HashMap<_, _>>();
+  let positions = steps
+    .iter()
+    .enumerate()
+    .map(|(index, step)| (step.name.as_str(), index))
+    .collect::<HashMap<_, _>>();
   for step in steps {
     let Some(prior_name) = step.distinct_backend_from.as_deref() else { continue };
-    let prior_position = positions
-      .get(prior_name)
-      .copied()
-      .ok_or_else(|| anyhow::anyhow!("step '{}' names missing distinct backend source '{prior_name}'", step.name))?;
+    let prior_position = positions.get(prior_name).copied().ok_or_else(|| {
+      anyhow::anyhow!("step '{}' names missing distinct backend source '{prior_name}'", step.name)
+    })?;
     let prior = &steps[prior_position];
     let backend = step_backend_id(step.backend.as_deref(), session_backend);
     let prior_backend = step_backend_id(prior.backend.as_deref(), session_backend);
@@ -139,7 +155,9 @@ pub(crate) fn steps_chain_awaits_next_step(
   let Some(steps) = task.steps.as_ref().filter(|steps| !steps.is_empty()) else { return Ok(false) };
   let mut by_position = BTreeMap::new();
   for run in runs {
-    if let Some(sequence) = run.sequence_ref.as_ref().filter(|sequence| sequence.kind == SEQUENCE_KIND) {
+    if let Some(sequence) =
+      run.sequence_ref.as_ref().filter(|sequence| sequence.kind == SEQUENCE_KIND)
+    {
       by_position.insert(sequence.position as usize, run);
     }
   }
@@ -147,9 +165,13 @@ pub(crate) fn steps_chain_awaits_next_step(
   if by_position.values().any(|run| !facts.has_terminal_fact(&run.id)) {
     return Ok(false);
   }
-  let passed =
-    matches!(facts.terminal_outcome(&last_run.id)?, Some(RunOutcomeKind::Success)) && last_run.exit_code == Some(0);
-  Ok(passed && last_position + 1 < steps.len() && distinct_backend_conflict(task, cfg, session_backend)?.is_none())
+  let passed = matches!(facts.terminal_outcome(&last_run.id)?, Some(RunOutcomeKind::Success))
+    && last_run.exit_code == Some(0);
+  Ok(
+    passed
+      && last_position + 1 < steps.len()
+      && distinct_backend_conflict(task, cfg, session_backend)?.is_none(),
+  )
 }
 
 #[cfg(test)]

@@ -34,7 +34,10 @@ impl TemplateUnreadable {
 
 /// The trigger input text of a fire of `task`, read from the served tree of `repo_root`. A template that cannot be
 /// read is an error.
-pub(crate) fn trigger_text(repo_root: &RepoRoot, task: &ScheduledTaskConfig) -> Result<String, TemplateUnreadable> {
+pub(crate) fn trigger_text(
+  repo_root: &RepoRoot,
+  task: &ScheduledTaskConfig,
+) -> Result<String, TemplateUnreadable> {
   if task.mode == Some(TaskMode::Master) {
     return Ok(task.prompt.clone().unwrap_or_default());
   }

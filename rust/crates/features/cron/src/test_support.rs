@@ -4,16 +4,16 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use charliebot_core::config::{
-  BackendOption, CONFIG_FILENAME, ConfigSection, HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig,
-  PoolMember, PoolRule, SectionValue,
+  BackendOption, CONFIG_FILENAME, ConfigSection, HOST_AUTH_SECTION_KEY, HostAuthConfig,
+  PoolBilling, PoolConfig, PoolMember, PoolRule, SectionValue,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::Late;
 use charliebot_services::backend::{
-  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle, Translate,
-  TransportKind,
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
+  ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
@@ -72,7 +72,9 @@ pub fn feature_context_without_backends() -> (tempfile::TempDir, Arc<TaskRuntime
   feature_context_with_entries(&[], None, &[])
 }
 
-pub fn feature_context_with_extra_backends(extra_backend_ids: &[&str]) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_with_extra_backends(
+  extra_backend_ids: &[&str],
+) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let entries: Vec<(&str, &str, Mapping)> = std::iter::once("synthetic")
     .chain(extra_backend_ids.iter().copied())
     .map(|id| (id, "synthetic", Mapping::new()))
@@ -108,12 +110,16 @@ pub fn feature_context_with_auto_login_hosts(
   members: &[&str],
   hosts: &[&str],
 ) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  let entries: Vec<(&str, &str, Mapping)> = members.iter().map(|id| (*id, "synthetic", Mapping::new())).collect();
+  let entries: Vec<(&str, &str, Mapping)> =
+    members.iter().map(|id| (*id, "synthetic", Mapping::new())).collect();
   feature_context_with_entries(&entries, Some(auto_pool(members)), hosts)
 }
 
 /// A manager session on `auto` that records no member yet, the shape of a bound session before its first turn start.
-pub async fn auto_session(features: &FeatureContext, request_id: &str) -> anyhow::Result<SessionMetadata> {
+pub async fn auto_session(
+  features: &FeatureContext,
+  request_id: &str,
+) -> anyhow::Result<SessionMetadata> {
   let session = features
     .store
     .create_task(
@@ -214,15 +220,28 @@ pub const LOW_DISK_FLOOR_GIB: i64 = 1_000_000_000;
 
 /// The synthetic feature context over `home` serving the disk floor `floor`. A restart builds the next server's context
 /// this way, over the home of the earlier one.
-pub fn feature_context_on_home(home: tempfile::TempDir, floor: &DiskFloor) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+pub fn feature_context_on_home(
+  home: tempfile::TempDir,
+  floor: &DiskFloor,
+) -> (tempfile::TempDir, Arc<TaskRuntime>) {
   let checkout = served_repo_checkout(&home);
-  feature_context_at(home, &[("synthetic", "synthetic", Mapping::new())], None, &[], checkout, floor)
+  feature_context_at(
+    home,
+    &[("synthetic", "synthetic", Mapping::new())],
+    None,
+    &[],
+    checkout,
+    floor,
+  )
 }
 
 /// A synthetic feature context whose disk floor is `min_free_disk_gib`, with the handle that changes the floor.
-pub fn feature_context_with_disk_floor(min_free_disk_gib: i64) -> (tempfile::TempDir, Arc<TaskRuntime>, DiskFloor) {
+pub fn feature_context_with_disk_floor(
+  min_free_disk_gib: i64,
+) -> (tempfile::TempDir, Arc<TaskRuntime>, DiskFloor) {
   let floor = DiskFloor::new(min_free_disk_gib);
-  let (home, tasks) = feature_context_on_home(tempfile::tempdir().expect("temporary cron home"), &floor);
+  let (home, tasks) =
+    feature_context_on_home(tempfile::tempdir().expect("temporary cron home"), &floor);
   (home, tasks, floor)
 }
 
@@ -244,19 +263,31 @@ fn feature_context_at(
   std::fs::create_dir_all(home.path().join("config.d/cron.d")).expect("cron directory provisions");
   std::fs::create_dir_all(home.path().join("state")).expect("state directory provisions");
   if !login_hosts.is_empty() {
-    std::fs::write(home.path().join(CONFIG_FILENAME), host_auth_config(login_hosts)).expect("config file writes");
+    std::fs::write(home.path().join(CONFIG_FILENAME), host_auth_config(login_hosts))
+      .expect("config file writes");
   }
   let late_tasks = Late::default();
   let mut registry = RuntimeHooks::new();
-  registry.install_package("features.cron", |hooks| crate::register(hooks, &late_tasks)).expect("cron registration");
-  registry.install_package("test.cron_handlers", register_test_handler).expect("handler registration");
-  registry.install_package("test.cron_backend", register_test_backend).expect("backend registration");
-  registry.install_package("test.host_auth", register_host_auth_stub).expect("host auth registration");
+  registry
+    .install_package("features.cron", |hooks| crate::register(hooks, &late_tasks))
+    .expect("cron registration");
+  registry
+    .install_package("test.cron_handlers", register_test_handler)
+    .expect("handler registration");
+  registry
+    .install_package("test.cron_backend", register_test_backend)
+    .expect("backend registration");
+  registry
+    .install_package("test.host_auth", register_host_auth_stub)
+    .expect("host auth registration");
   registry
     .install_package("features.model_pool", charliebot_agents::model_pool::register)
     .expect("auto backend registration");
   registry
-    .install_package(charliebot_agents::backend_pool::PACKAGE, charliebot_agents::backend_pool::register)
+    .install_package(
+      charliebot_agents::backend_pool::PACKAGE,
+      charliebot_agents::backend_pool::register,
+    )
     .expect("backend pool registration");
   let registry = Arc::new(registry);
   let mut cfg = registry.load_config(home.path()).expect("default config loads");
@@ -308,7 +339,11 @@ fn feature_context_at(
 }
 
 pub fn repo_root() -> PathBuf {
-  Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("crate is nested under rust/crates").to_path_buf()
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+    .ancestors()
+    .nth(4)
+    .expect("crate is nested under rust/crates")
+    .to_path_buf()
 }
 
 /// The checkout at `path` as the server's repo root. The test binary's directory holds no served directory, so the
@@ -392,8 +427,11 @@ fn gated_synthetic_handler(
   _features: Arc<FeatureContext>,
   args: serde_json::Map<String, serde_json::Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
-  let gate_name =
-    args.get("gate").and_then(Value::as_str).expect("a gated task names its gate in handler_args").to_string();
+  let gate_name = args
+    .get("gate")
+    .and_then(Value::as_str)
+    .expect("a gated task names its gate in handler_args")
+    .to_string();
   Box::pin(async move {
     let gate = handler_gate(&gate_name);
     gate.started.notify_one();
@@ -618,7 +656,8 @@ fn register_host_auth_stub(registry: &mut RuntimeHooks) -> Result<(), HookError>
 fn host_rows_stub(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {
   let cfg = features.config.get()?;
   let Some(value) = cfg.section_value(HOST_AUTH_SECTION_KEY) else { return Ok(Vec::new()) };
-  let settings = value.downcast_ref::<HostAuthConfig>().expect("host_auth is parsed as HostAuthConfig");
+  let settings =
+    value.downcast_ref::<HostAuthConfig>().expect("host_auth is parsed as HostAuthConfig");
   Ok(
     settings
       .browser_logins
@@ -644,12 +683,15 @@ fn host_row_check_stub<'a>(
 
 /// The `host_auth` section as the cron loader reads it: its browser logins name the hosts a task may use.
 fn parse_host_auth(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
-  let settings: HostAuthConfig = serde_yaml::from_value(raw.clone()).map_err(|error| format!("host_auth: {error}"))?;
+  let settings: HostAuthConfig =
+    serde_yaml::from_value(raw.clone()).map_err(|error| format!("host_auth: {error}"))?;
   Ok(Arc::new(settings))
 }
 
 fn dump_host_auth(value: &SectionValue) -> Result<Value, String> {
-  let settings = value.downcast_ref::<HostAuthConfig>().ok_or("the host_auth section holds an unexpected value")?;
+  let settings = value
+    .downcast_ref::<HostAuthConfig>()
+    .ok_or("the host_auth section holds an unexpected value")?;
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
@@ -661,10 +703,16 @@ fn host_logins_stub(features: &FeatureContext) -> anyhow::Result<Vec<HostLogin>>
 
 /// The stub's probe answers with the verdict set for the alias. An alias with no verdict is an error, as an alias the
 /// ssh config does not name is for the real probe.
-fn host_probe_stub<'a>(features: &'a FeatureContext, alias: &'a str) -> BoxFuture<'a, anyhow::Result<HostLogin>> {
+fn host_probe_stub<'a>(
+  features: &'a FeatureContext,
+  alias: &'a str,
+) -> BoxFuture<'a, anyhow::Result<HostLogin>> {
   Box::pin(async move {
     let home = features.config.get()?.charliebot_home.clone();
-    HOST_PROBES.lock().expect("the probe log is not poisoned").push((home.clone(), alias.to_string()));
+    HOST_PROBES
+      .lock()
+      .expect("the probe log is not poisoned")
+      .push((home.clone(), alias.to_string()));
     let verdicts = HOST_VERDICTS.lock().expect("the verdict list is not poisoned");
     verdicts
       .iter()
@@ -708,7 +756,8 @@ impl FakeGit {
 
   /// The argv of each intercepted call, space-joined, in call order.
   pub fn calls(&self) -> Vec<String> {
-    let log = std::fs::read_to_string(self.dir.path().join("calls")).expect("fake git call log is readable");
+    let log = std::fs::read_to_string(self.dir.path().join("calls"))
+      .expect("fake git call log is readable");
     log.lines().map(str::to_string).collect()
   }
 }
@@ -746,13 +795,19 @@ esac
   )
 }
 
-pub async fn manager(features: &FeatureContext, request_id: &str) -> anyhow::Result<SessionMetadata> {
+pub async fn manager(
+  features: &FeatureContext,
+  request_id: &str,
+) -> anyhow::Result<SessionMetadata> {
   task_manager(features, None, request_id, "synthetic").await
 }
 
 /// A manager session on the keyed backend, the shape a session of a task with `improve_host` holds in a login-host
 /// fixture.
-pub async fn keyed_manager(features: &FeatureContext, request_id: &str) -> anyhow::Result<SessionMetadata> {
+pub async fn keyed_manager(
+  features: &FeatureContext,
+  request_id: &str,
+) -> anyhow::Result<SessionMetadata> {
   task_manager(features, None, request_id, KEYED_BACKEND_ID).await
 }
 
@@ -788,7 +843,11 @@ pub async fn archive_task(features: &FeatureContext, session_id: &str) {
     &[],
     &[],
   );
-  features.store.append_control_fact(&guard, session_id, event).await.expect("the archive fact appends");
+  features
+    .store
+    .append_control_fact(&guard, session_id, event)
+    .await
+    .expect("the archive fact appends");
   drop(guard);
   features.store.invalidate_tree_index();
 }
@@ -895,7 +954,10 @@ pub async fn bound_delegate(
 }
 
 /// Post a bound delegation body to the tasks route, as `bound_delegate` does, for a test that adds fields to it.
-pub async fn post_bound_delegation(tasks: &Arc<TaskRuntime>, body: Value) -> (axum::http::StatusCode, Value) {
+pub async fn post_bound_delegation(
+  tasks: &Arc<TaskRuntime>,
+  body: Value,
+) -> (axum::http::StatusCode, Value) {
   use axum::body::Body;
   use axum::http::{Method, Request, header};
   use tower::ServiceExt;
@@ -929,7 +991,13 @@ pub async fn bound_round_leaf(
   assert_eq!(status, axum::http::StatusCode::OK, "{body}");
   let leaf_id = body["session_id"].as_str().expect("the response names the worker").to_string();
   let leaf = features.store.get_session(&leaf_id).await.unwrap().expect("the worker exists");
-  let run = features.store.list_run_records_sync(&leaf_id).unwrap().into_iter().next().expect("the worker has a run");
+  let run = features
+    .store
+    .list_run_records_sync(&leaf_id)
+    .unwrap()
+    .into_iter()
+    .next()
+    .expect("the worker has a run");
   (leaf, run)
 }
 

@@ -34,11 +34,17 @@ pub(crate) async fn hold_reason(
   };
   let probe = features.hooks.host_probe_reader()?;
   let login = probe(features, alias).await?;
-  Ok(login.awaits_approval.then(|| format!("host {} is {}: {}", login.alias, login.status, login.detail)))
+  Ok(
+    login
+      .awaits_approval
+      .then(|| format!("host {} is {}: {}", login.alias, login.status, login.detail)),
+  )
 }
 
 /// The derived Waiting on you items (`registry.derived_waiting_items`).
-pub(crate) fn derived_waiting_rows(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
+pub(crate) fn derived_waiting_rows(
+  features: &FeatureContext,
+) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
   Box::pin(derived_rows(features))
 }
 
@@ -83,7 +89,9 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     if status_state(features, bound).await? != "open" {
       continue;
     }
-    let Some(login) = logins.iter().find(|login| login.alias == alias).filter(|login| login.awaits_approval) else {
+    let Some(login) =
+      logins.iter().find(|login| login.alias == alias).filter(|login| login.awaits_approval)
+    else {
       continue;
     };
     let holder_id = holder_of(features, bound).await?;
@@ -97,12 +105,19 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
 /// The session that holds a bound task's waits: the bound session's parent while that parent is open, else the bound
 /// session itself. A session that cron auto-binds has no parent.
 async fn holder_of(features: &FeatureContext, bound: &str) -> anyhow::Result<String> {
-  let meta = features.store.load_meta(bound).await?.with_context(|| format!("bound session {bound} does not exist"))?;
+  let meta = features
+    .store
+    .load_meta(bound)
+    .await?
+    .with_context(|| format!("bound session {bound} does not exist"))?;
   if let Some(parent_id) = meta.task_parent_id.as_deref()
     && status_state(features, parent_id).await? == "open"
   {
-    let parent =
-      features.store.load_meta(parent_id).await?.with_context(|| format!("task parent {parent_id} does not exist"))?;
+    let parent = features
+      .store
+      .load_meta(parent_id)
+      .await?
+      .with_context(|| format!("task parent {parent_id} does not exist"))?;
     return Ok(parent.id);
   }
   Ok(meta.id)
@@ -142,7 +157,8 @@ mod tests {
   use super::{derived_waiting_rows, hold_reason};
   use crate::loader;
   use crate::test_support::{
-    archive_task, child_manager, feature_context_with_login_hosts, manager, set_host_login, write_prompted_task,
+    archive_task, child_manager, feature_context_with_login_hosts, manager, set_host_login,
+    write_prompted_task,
   };
 
   const SINCE: &str = "2026-11-01T21:43:00-07:00";
@@ -154,7 +170,10 @@ mod tests {
       status: status.to_string(),
       detail: DETAIL.to_string(),
       last_change_at: since.to_string(),
-      awaits_approval: matches!(status, "needs-interactive-auth" | "needs-okta" | "router-rejected"),
+      awaits_approval: matches!(
+        status,
+        "needs-interactive-auth" | "needs-okta" | "router-rejected"
+      ),
     }
   }
 
@@ -167,7 +186,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_host_wait_derives_one_item_per_holder_and_host_and_clears_when_the_host_answers_ok() {
-    let (_home, tasks) = feature_context_with_login_hosts(&["synthetic-login-host", "synthetic-other-host"]);
+    let (_home, tasks) =
+      feature_context_with_login_hosts(&["synthetic-login-host", "synthetic-other-host"]);
     let features = Arc::clone(&tasks.features);
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "derive-root").await.unwrap();
@@ -180,7 +200,11 @@ mod tests {
     assert!(derived_waiting_rows(&features).await.unwrap().is_empty(), "no host has answered");
     set_host_login(&home, verdict("synthetic-login-host", "needs-interactive-auth", SINCE));
     let rows = derived_waiting_rows(&features).await.unwrap();
-    assert_eq!(rows.len(), 1, "two enabled tasks on one host under one parent share one item: {rows:?}");
+    assert_eq!(
+      rows.len(),
+      1,
+      "two enabled tasks on one host under one parent share one item: {rows:?}"
+    );
     let row = &rows[0];
     assert_eq!(row.session_id, root.id);
     assert_eq!(row.text, "Approve the ssh login to synthetic-login-host on /host-auth");
@@ -200,7 +224,10 @@ mod tests {
     assert_eq!(rows[0].text, "Approve the ssh login to synthetic-other-host on /host-auth");
 
     write_prompted_task(&home, "task-c", &task(&node_b.id, "synthetic-other-host", false));
-    assert!(derived_waiting_rows(&features).await.unwrap().is_empty(), "a disabled task holds no item");
+    assert!(
+      derived_waiting_rows(&features).await.unwrap().is_empty(),
+      "a disabled task holds no item"
+    );
   }
 
   #[tokio::test]
@@ -214,11 +241,18 @@ mod tests {
     set_host_login(&home, verdict("synthetic-login-host", "needs-interactive-auth", SINCE));
 
     let rows = derived_waiting_rows(&features).await.unwrap();
-    assert_eq!(rows.iter().map(|row| row.session_id.as_str()).collect::<Vec<_>>(), [root.id.as_str()]);
+    assert_eq!(
+      rows.iter().map(|row| row.session_id.as_str()).collect::<Vec<_>>(),
+      [root.id.as_str()]
+    );
 
     archive_task(&features, &root.id).await;
     let rows = derived_waiting_rows(&features).await.unwrap();
-    assert_eq!(rows.iter().map(|row| row.session_id.as_str()).collect::<Vec<_>>(), [node.id.as_str()], "{rows:?}");
+    assert_eq!(
+      rows.iter().map(|row| row.session_id.as_str()).collect::<Vec<_>>(),
+      [node.id.as_str()],
+      "{rows:?}"
+    );
   }
 
   #[tokio::test]
@@ -228,14 +262,22 @@ mod tests {
     let home = features.config.get().unwrap().charliebot_home.clone();
     let root = manager(&features, "missing-parent-record-root").await.unwrap();
     let node = child_manager(&features, &root.id, "missing-parent-record-node").await.unwrap();
-    write_prompted_task(&home, "missing-parent-record", &task(&node.id, "synthetic-login-host", true));
+    write_prompted_task(
+      &home,
+      "missing-parent-record",
+      &task(&node.id, "synthetic-login-host", true),
+    );
     set_host_login(&home, verdict("synthetic-login-host", "needs-interactive-auth", SINCE));
 
-    std::fs::remove_file(features.store.metadata_path(&root.id)).expect("the parent session record is removed");
+    std::fs::remove_file(features.store.metadata_path(&root.id))
+      .expect("the parent session record is removed");
     features.store.invalidate_cache(&root.id);
 
     let error = derived_waiting_rows(&features).await.unwrap_err();
-    assert!(format!("{error:#}").contains(&format!("task parent {} does not exist", root.id)), "{error:#}");
+    assert!(
+      format!("{error:#}").contains(&format!("task parent {} does not exist", root.id)),
+      "{error:#}"
+    );
   }
 
   #[tokio::test]
@@ -255,11 +297,20 @@ mod tests {
       .expect("the prompted task names the host");
 
     set_host_login(&home, verdict("synthetic-login-host", "router-rejected", SINCE));
-    assert!(hold_reason(&features, scheduled).await.unwrap().is_some(), "a router rejection holds the fire");
-    assert!(hold_reason(&features, scheduled).await.unwrap().is_some(), "and so does each later fire");
+    assert!(
+      hold_reason(&features, scheduled).await.unwrap().is_some(),
+      "a router rejection holds the fire"
+    );
+    assert!(
+      hold_reason(&features, scheduled).await.unwrap().is_some(),
+      "and so does each later fire"
+    );
 
     set_host_login(&home, verdict("synthetic-login-host", "ok", "2026-11-19T10:00:00+00:00"));
-    assert!(hold_reason(&features, scheduled).await.unwrap().is_none(), "an ok host releases the fire");
+    assert!(
+      hold_reason(&features, scheduled).await.unwrap().is_none(),
+      "an ok host releases the fire"
+    );
   }
 
   #[tokio::test]
@@ -271,11 +322,19 @@ mod tests {
     let node = child_manager(&features, &root.id, "archived-node").await.unwrap();
     for turn in 0..50 {
       let content = format!("{turn:03} archived turn");
-      features.store.append_chat_event(&node.id, json!({"type": "user", "content": content})).await.unwrap();
+      features
+        .store
+        .append_chat_event(&node.id, json!({"type": "user", "content": content}))
+        .await
+        .unwrap();
     }
     let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
     features.store.archive_events_before(&node.id, far_future).await.unwrap().unwrap();
-    features.store.append_chat_event(&node.id, json!({"type": "user", "content": "live turn"})).await.unwrap();
+    features
+      .store
+      .append_chat_event(&node.id, json!({"type": "user", "content": "live turn"}))
+      .await
+      .unwrap();
     features.store.invalidate_cache(&node.id);
     features.store.clear_chat_events_cache(&node.id);
     write_prompted_task(&home, "archived-task", &task(&node.id, "synthetic-login-host", true));

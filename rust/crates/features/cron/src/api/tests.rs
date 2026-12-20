@@ -10,7 +10,8 @@ use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::metadata::{
-  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskProfile, TaskSpec,
+  LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, TASK_SCHEDULE_SLOTS,
+  TaskProfile, TaskSpec,
 };
 use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
 use chrono::{TimeZone, Utc};
@@ -42,8 +43,9 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
 use crate::fire_runs::FireRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  child_manager, feature_context, feature_context_with_login_hosts, gated_handler_started, held_handler_started,
-  manager, release_gated_handler, release_held_handler, write_prompted_task, write_task,
+  child_manager, feature_context, feature_context_with_login_hosts, gated_handler_started,
+  held_handler_started, manager, release_gated_handler, release_held_handler, write_prompted_task,
+  write_task,
 };
 use charliebot_store::StoreError;
 use charliebot_tasks::completion::ArchiveAuthority;
@@ -62,12 +64,16 @@ async fn send_as(
   body: Value,
   bearer: Option<&str>,
 ) -> (StatusCode, Value) {
-  let mut request = Request::builder().method(method).uri(path).header(header::CONTENT_TYPE, "application/json");
+  let mut request =
+    Request::builder().method(method).uri(path).header(header::CONTENT_TYPE, "application/json");
   if let Some(bearer) = bearer {
     request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
   }
-  let response =
-    router.clone().oneshot(request.body(Body::from(serde_json::to_vec(&body).unwrap())).unwrap()).await.unwrap();
+  let response = router
+    .clone()
+    .oneshot(request.body(Body::from(serde_json::to_vec(&body).unwrap())).unwrap())
+    .await
+    .unwrap();
   let status = response.status();
   let failure = response
     .extensions()
@@ -125,12 +131,14 @@ async fn create_update_list_and_delete_use_cron_yaml_files() {
   assert!(updated.get("project").is_none());
   assert_eq!(updated["enabled"], false);
   let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
-  let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let persisted =
+    serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   assert!(persisted.get("backend").is_none());
   assert!(persisted.get("project").is_none());
   assert_eq!(persisted.get("enabled").and_then(serde_yaml::Value::as_bool), Some(false));
 
-  let (status, deleted) = send(&router, "DELETE", "/api/cron/tasks/synthetic-task", json!(null)).await;
+  let (status, deleted) =
+    send(&router, "DELETE", "/api/cron/tasks/synthetic-task", json!(null)).await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(deleted["ok"], true);
   assert!(!path.exists());
@@ -140,8 +148,11 @@ async fn create_update_list_and_delete_use_cron_yaml_files() {
 async fn list_shows_the_file_host_and_update_preserves_it() {
   let (home, tasks) = feature_context_with_login_hosts(&["remote-test-host"]);
   let _features = Arc::clone(&tasks.features);
-  let path =
-    write_prompted_task(home.path(), "hosted-task", &json!({"cron":"0 8 * * *", "improve_host":"remote-test-host"}));
+  let path = write_prompted_task(
+    home.path(),
+    "hosted-task",
+    &json!({"cron":"0 8 * * *", "improve_host":"remote-test-host"}),
+  );
   let router = routes(&scheduler_over(&tasks));
 
   let (status, listed) = send(&router, "GET", "/api/cron/tasks", json!(null)).await;
@@ -149,12 +160,18 @@ async fn list_shows_the_file_host_and_update_preserves_it() {
   assert_eq!(listed[0]["name"], "hosted-task");
   assert_eq!(listed[0]["improve_host"], "remote-test-host");
 
-  let (status, updated) =
-    send(&router, "PUT", "/api/cron/tasks/hosted-task", json!({"enabled": false, "improve_host": "host9"})).await;
+  let (status, updated) = send(
+    &router,
+    "PUT",
+    "/api/cron/tasks/hosted-task",
+    json!({"enabled": false, "improve_host": "host9"}),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(updated["enabled"], false);
   assert_eq!(updated["improve_host"], "remote-test-host");
-  let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+  let persisted =
+    serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
   assert_eq!(persisted["improve_host"].as_str(), Some("remote-test-host"));
 }
 
@@ -163,7 +180,11 @@ async fn delete_unlinks_the_yaml_and_keeps_the_bound_node_history() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let node = manager(&features, "synthetic-cron-node").await.unwrap();
-  features.store.persist_and_broadcast(&node.id, json!({"type": "synthetic_history", "text": "kept"})).await.unwrap();
+  features
+    .store
+    .persist_and_broadcast(&node.id, json!({"type": "synthetic_history", "text": "kept"}))
+    .await
+    .unwrap();
   let prompt = home.path().join("synthetic-prompt.md");
   std::fs::write(&prompt, "Synthetic prompt\n").unwrap();
   let path = home.path().join("config.d/cron.d/synthetic-task.yaml");
@@ -180,7 +201,8 @@ async fn delete_unlinks_the_yaml_and_keeps_the_bound_node_history() {
   .unwrap();
 
   let (status, _) =
-    send(&routes(&scheduler_over(&tasks)), "DELETE", "/api/cron/tasks/synthetic-task", json!(null)).await;
+    send(&routes(&scheduler_over(&tasks)), "DELETE", "/api/cron/tasks/synthetic-task", json!(null))
+      .await;
 
   assert_eq!(status, StatusCode::OK);
   assert!(features.store.get_session(&node.id).await.unwrap().is_some());
@@ -200,16 +222,25 @@ async fn manual_handler_run_auto_binds_once_and_records_the_result() {
   let features = Arc::clone(&tasks.features);
   let path = home.path().join("config.d/cron.d/synthetic-handler.yaml");
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(&path, crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "synthetic_handler"})).unwrap())
-    .unwrap();
+  std::fs::write(
+    &path,
+    crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "synthetic_handler"})).unwrap(),
+  )
+  .unwrap();
 
-  let (status, result) =
-    send(&routes(&scheduler_over(&tasks)), "POST", "/api/cron/tasks/synthetic-handler/run", json!(null)).await;
+  let (status, result) = send(
+    &routes(&scheduler_over(&tasks)),
+    "POST",
+    "/api/cron/tasks/synthetic-handler/run",
+    json!(null),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::ACCEPTED);
   assert_eq!(result["type"], event_types::TASK_TRIGGERED);
   assert_eq!(result["thread_id"], Value::Null);
-  let bound = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let bound =
+    serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let session_id = bound.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
   let meta = features.store.get_session(session_id).await.unwrap().unwrap();
   assert_eq!(meta.profile, charliebot_store::metadata::TaskProfile::Manager);
@@ -218,7 +249,11 @@ async fn manual_handler_run_auto_binds_once_and_records_the_result() {
   assert!(entry[LAST_SCHEDULED_RUN].as_str().is_some());
   assert_eq!(entry[LAST_RUN_STATUS].as_str(), Some("success"));
   let events = features.store.load_chat_events_sync(session_id).unwrap();
-  assert!(events.iter().any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT)));
+  assert!(
+    events
+      .iter()
+      .any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
+  );
   let projection = features.store.get_message_projection(session_id).unwrap();
   assert!(projection.is_some());
 }
@@ -231,19 +266,27 @@ async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
   let features = Arc::clone(&tasks.features);
   let path = home.path().join("config.d/cron.d/held-handler.yaml");
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(&path, crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "held_synthetic_handler"})).unwrap())
-    .unwrap();
+  std::fs::write(
+    &path,
+    crate::yaml::dump(&json!({"cron": "0 8 * * *", "handler": "held_synthetic_handler"})).unwrap(),
+  )
+  .unwrap();
   let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), FireRuns::default()));
   let router = routes(&scheduler);
   let caller = tokio::spawn({
     let router = router.clone();
     async move {
-      let request =
-        Request::builder().method("POST").uri("/api/cron/tasks/held-handler/run").body(Body::empty()).unwrap();
+      let request = Request::builder()
+        .method("POST")
+        .uri("/api/cron/tasks/held-handler/run")
+        .body(Body::empty())
+        .unwrap();
       router.oneshot(request).await
     }
   });
-  tokio::time::timeout(Duration::from_secs(5), held_handler_started()).await.expect("the handler starts");
+  tokio::time::timeout(Duration::from_secs(5), held_handler_started())
+    .await
+    .expect("the handler starts");
 
   caller.abort();
   assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
@@ -254,10 +297,14 @@ async fn a_manual_handler_run_goes_on_after_its_caller_disconnects() {
 
   release_held_handler();
   stopping.await.unwrap().unwrap();
-  let binding = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let binding =
+    serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let session_id = binding.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
   let meta = features.store.get_session(session_id).await.unwrap().unwrap();
-  assert_eq!(meta.extra[TASK_SCHEDULE_SLOTS]["held-handler"][LAST_RUN_STATUS].as_str(), Some("success"));
+  assert_eq!(
+    meta.extra[TASK_SCHEDULE_SLOTS]["held-handler"][LAST_RUN_STATUS].as_str(),
+    Some("success")
+  );
   let events = features.store.load_chat_events_sync(session_id).unwrap();
   let result = events
     .iter()
@@ -290,8 +337,11 @@ async fn a_run_now_is_refused_while_a_scheduled_fire_of_its_handler_runs() {
     .await
     .expect("the scheduled fire starts its handler");
 
-  let request =
-    Request::builder().method("POST").uri("/api/cron/tasks/gated-scheduled/run").body(Body::empty()).unwrap();
+  let request = Request::builder()
+    .method("POST")
+    .uri("/api/cron/tasks/gated-scheduled/run")
+    .body(Body::empty())
+    .unwrap();
   let response = tokio::time::timeout(Duration::from_secs(5), routes(&scheduler).oneshot(request))
     .await
     .expect("a refused run-now answers at once instead of waiting for the running handler")
@@ -299,12 +349,14 @@ async fn a_run_now_is_refused_while_a_scheduled_fire_of_its_handler_runs() {
 
   assert_eq!(response.status(), StatusCode::CONFLICT);
   let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-  let detail = serde_json::from_slice::<Value>(&bytes).unwrap()["detail"].as_str().unwrap().to_string();
+  let detail =
+    serde_json::from_slice::<Value>(&bytes).unwrap()["detail"].as_str().unwrap().to_string();
   assert!(detail.contains("gated-scheduled") && detail.contains("2026-01-05T08:00:00"), "{detail}");
 
   release_gated_handler("run-now-refused");
   scheduler.wait_for_handlers().await;
-  let binding = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let binding =
+    serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   let session_id = binding.get("session_id").and_then(serde_yaml::Value::as_str).unwrap();
   let results = features
     .store
@@ -313,7 +365,10 @@ async fn a_run_now_is_refused_while_a_scheduled_fire_of_its_handler_runs() {
     .iter()
     .filter(|event| event["type"].as_str() == Some(event_types::HANDLER_RESULT))
     .count();
-  assert_eq!(results, 1, "the refused run-now records nothing; the scheduled fire's result is the only one");
+  assert_eq!(
+    results, 1,
+    "the refused run-now records nothing; the scheduled fire's result is the only one"
+  );
 }
 
 #[tokio::test]
@@ -325,7 +380,12 @@ async fn enabling_a_bound_archived_node_restores_it_with_the_cron_enable_reason(
   let node = manager(&features, "synthetic-restore-bound-node").await.unwrap();
   let completion = Arc::clone(&tasks.completion);
   completion
-    .cancel_task(&node.id, "synthetic-archive", "synthetic archive", &CallerIdentity::Operator { session_id: None })
+    .cancel_task(
+      &node.id,
+      "synthetic-archive",
+      "synthetic archive",
+      &CallerIdentity::Operator { session_id: None },
+    )
     .await
     .unwrap();
   features.store.archive_session(&node.id).await.unwrap();
@@ -342,8 +402,13 @@ async fn enabling_a_bound_archived_node_restores_it_with_the_cron_enable_reason(
   )
   .unwrap();
 
-  let (status, enabled) =
-    send(&routes(&scheduler_over(&tasks)), "PUT", "/api/cron/tasks/synthetic-task", json!({"enabled": true})).await;
+  let (status, enabled) = send(
+    &routes(&scheduler_over(&tasks)),
+    "PUT",
+    "/api/cron/tasks/synthetic-task",
+    json!({"enabled": true}),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(enabled["enabled"], true);
@@ -376,7 +441,8 @@ async fn task_listing_keeps_the_binding_and_mode_fields_used_by_clients() {
   )
   .unwrap();
 
-  let (status, listed) = send(&routes(&scheduler_over(&tasks)), "GET", "/api/cron/tasks", json!(null)).await;
+  let (status, listed) =
+    send(&routes(&scheduler_over(&tasks)), "GET", "/api/cron/tasks", json!(null)).await;
 
   assert_eq!(status, StatusCode::OK);
   assert_eq!(listed[0]["session_id"], "synthetic-bound-node");
@@ -388,8 +454,15 @@ async fn task_listing_keeps_the_binding_and_mode_fields_used_by_clients() {
 const ACCESS_KEY: &str = "synthetic-access-key";
 
 /// The task objects over a home whose credentials hold `ACCESS_KEY`, the key that signs the run tokens the tests send.
-fn keyed(home: tempfile::TempDir, tasks: Arc<TaskRuntime>) -> (tempfile::TempDir, Arc<TaskRuntime>) {
-  std::fs::write(home.path().join(CREDENTIALS_FILENAME), format!("charliebot:\n  access_key: {ACCESS_KEY}\n")).unwrap();
+fn keyed(
+  home: tempfile::TempDir,
+  tasks: Arc<TaskRuntime>,
+) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  std::fs::write(
+    home.path().join(CREDENTIALS_FILENAME),
+    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
+  )
+  .unwrap();
   (home, tasks)
 }
 
@@ -441,10 +514,18 @@ async fn agent_token(features: &FeatureContext, session_id: &str) -> String {
     held_since: None,
   };
   let guard = features.store.control_lock().await;
-  features.store.register_run_locked(&guard, session_id, record, Some("synthetic cron run")).await.unwrap();
+  features
+    .store
+    .register_run_locked(&guard, session_id, record, Some("synthetic cron run"))
+    .await
+    .unwrap();
   drop(guard);
   features.store.record_launch(session_id, &run_id, 424242, "12345").await.unwrap();
-  let claims = RunTokenClaims { session_id: session_id.to_string(), run_id, agent: "synthetic-agent".to_string() };
+  let claims = RunTokenClaims {
+    session_id: session_id.to_string(),
+    run_id,
+    agent: "synthetic-agent".to_string(),
+  };
   run_token::sign_run_token(&claims, ACCESS_KEY).unwrap()
 }
 
@@ -505,7 +586,8 @@ async fn an_agent_manager_creates_a_task_whose_bound_session_is_its_child() {
   let expected_backend = features.config.get().unwrap().backends.new_session_backend().unwrap();
   assert_eq!(node.backend, expected_backend);
   assert_eq!(node.group.as_deref(), None);
-  let persisted = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  let persisted =
+    serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
   assert_eq!(persisted.get("session_id").and_then(serde_yaml::Value::as_str), Some(session_id));
 }
 
@@ -525,9 +607,17 @@ async fn an_agent_binds_a_new_task_only_to_its_own_session_or_below() {
   let router = routes(&scheduler_over(&tasks));
 
   let refused = [
-    (create_body("refused-outside", &prompt, Some(outside.id.as_str())), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    (
+      create_body("refused-outside", &prompt, Some(outside.id.as_str())),
+      caller_token.as_str(),
+      BINDING_SCOPE_REFUSAL,
+    ),
     (create_body("refused-worker-unbound", &prompt, None), worker_token.as_str(), MANAGER_REFUSAL),
-    (create_body("refused-worker-bound", &prompt, Some(child.id.as_str())), worker_token.as_str(), MANAGER_REFUSAL),
+    (
+      create_body("refused-worker-bound", &prompt, Some(child.id.as_str())),
+      worker_token.as_str(),
+      MANAGER_REFUSAL,
+    ),
   ];
   for (body, token, rule) in refused {
     let path = home.path().join(format!("config.d/cron.d/{}.yaml", body["name"].as_str().unwrap()));
@@ -539,7 +629,8 @@ async fn an_agent_binds_a_new_task_only_to_its_own_session_or_below() {
 
   for (name, session_id) in [("bound-child-task", &child.id), ("bound-self-task", &caller.id)] {
     let body = create_body(name, &prompt, Some(session_id.as_str()));
-    let (status, created) = send_as(&router, "POST", "/api/cron/tasks", body, Some(&caller_token)).await;
+    let (status, created) =
+      send_as(&router, "POST", "/api/cron/tasks", body, Some(&caller_token)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["session_id"], json!(session_id));
   }
@@ -556,41 +647,78 @@ async fn an_agent_rebinds_a_task_only_within_its_subtree() {
   let caller_token = agent_token(&features, &caller.id).await;
   let worker_token = agent_token(&features, &worker.id).await;
   let router = routes(&scheduler_over(&tasks));
-  write_prompted_task(home.path(), "inside-task", &json!({"cron": "0 8 * * *", "session_id": child.id}));
-  write_prompted_task(home.path(), "outside-task", &json!({"cron": "0 8 * * *", "session_id": outside.id}));
+  write_prompted_task(
+    home.path(),
+    "inside-task",
+    &json!({"cron": "0 8 * * *", "session_id": child.id}),
+  );
+  write_prompted_task(
+    home.path(),
+    "outside-task",
+    &json!({"cron": "0 8 * * *", "session_id": outside.id}),
+  );
 
   let refused = [
-    ("inside-task", json!({"session_id": outside.id}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    (
+      "inside-task",
+      json!({"session_id": outside.id}),
+      caller_token.as_str(),
+      BINDING_SCOPE_REFUSAL,
+    ),
     ("inside-task", json!({"session_id": null}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
-    ("inside-task", json!({"session_id": "ghost-session"}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
+    (
+      "inside-task",
+      json!({"session_id": "ghost-session"}),
+      caller_token.as_str(),
+      BINDING_SCOPE_REFUSAL,
+    ),
     ("inside-task", json!({"session_id": caller.id}), worker_token.as_str(), MANAGER_REFUSAL),
     ("outside-task", json!({"session_id": child.id}), caller_token.as_str(), BINDING_SCOPE_REFUSAL),
   ];
   for (name, body, token, rule) in refused {
     let path = home.path().join(format!("config.d/cron.d/{name}.yaml"));
     let before = std::fs::read_to_string(&path).unwrap();
-    let (status, response) = send_as(&router, "PUT", &format!("/api/cron/tasks/{name}"), body, Some(token)).await;
+    let (status, response) =
+      send_as(&router, "PUT", &format!("/api/cron/tasks/{name}"), body, Some(token)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(response["detail"], rule);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
   }
 
   // A schedule-only update by a worker agent changes the schedule and keeps the binding.
-  let (status, updated) =
-    send_as(&router, "PUT", "/api/cron/tasks/inside-task", json!({"cron": "0 9 * * *"}), Some(&worker_token)).await;
+  let (status, updated) = send_as(
+    &router,
+    "PUT",
+    "/api/cron/tasks/inside-task",
+    json!({"cron": "0 9 * * *"}),
+    Some(&worker_token),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(updated["cron"], "0 9 * * *");
   assert_eq!(updated["session_id"], json!(child.id));
 
   // The caller moves the binding to its own session, which is within its subtree.
-  let (status, moved) =
-    send_as(&router, "PUT", "/api/cron/tasks/inside-task", json!({"session_id": caller.id}), Some(&caller_token)).await;
+  let (status, moved) = send_as(
+    &router,
+    "PUT",
+    "/api/cron/tasks/inside-task",
+    json!({"session_id": caller.id}),
+    Some(&caller_token),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(moved["session_id"], json!(caller.id));
 
   // A request that repeats the stored binding changes nothing about it, for a worker agent too.
-  let (status, repeated) =
-    send_as(&router, "PUT", "/api/cron/tasks/inside-task", json!({"session_id": caller.id}), Some(&worker_token)).await;
+  let (status, repeated) = send_as(
+    &router,
+    "PUT",
+    "/api/cron/tasks/inside-task",
+    json!({"session_id": caller.id}),
+    Some(&worker_token),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(repeated["session_id"], json!(caller.id));
 }
@@ -606,7 +734,8 @@ async fn operator_calls_on_the_cron_routes_keep_their_behavior() {
 
   // A create without a session binds none: the scheduler auto-binds a root session later.
   let (status, created) =
-    send(&router, "POST", "/api/cron/tasks", create_body("operator-root-task", &prompt, None)).await;
+    send(&router, "POST", "/api/cron/tasks", create_body("operator-root-task", &prompt, None))
+      .await;
   assert_eq!(status, StatusCode::OK);
   assert!(created.get("session_id").is_none());
   assert!(created.get("next_run").is_none());
@@ -622,9 +751,14 @@ async fn operator_calls_on_the_cron_routes_keep_their_behavior() {
   .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(created["session_id"], json!(outside.id));
-  let (status, updated) =
-    send_as(&router, "PUT", "/api/cron/tasks/operator-root-task", json!({"session_id": outside.id}), Some(ACCESS_KEY))
-      .await;
+  let (status, updated) = send_as(
+    &router,
+    "PUT",
+    "/api/cron/tasks/operator-root-task",
+    json!({"session_id": outside.id}),
+    Some(ACCESS_KEY),
+  )
+  .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(updated["session_id"], json!(outside.id));
   let (status, cleared) =
@@ -636,7 +770,9 @@ async fn operator_calls_on_the_cron_routes_keep_their_behavior() {
 /// The names of the task files in the home's cron directory, sorted.
 fn cron_file_names(home: &Path) -> Vec<String> {
   let mut names = match std::fs::read_dir(home.join("config.d/cron.d")) {
-    Ok(entries) => entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect(),
+    Ok(entries) => {
+      entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    }
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
     Err(error) => panic!("reading the cron directory failed: {error}"),
   };
@@ -666,9 +802,15 @@ async fn a_create_with_an_invalid_schedule_is_refused_with_400_and_writes_nothin
     let (status, response) = send(&router, "POST", "/api/cron/tasks", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "cron {cron:?} timezone {timezone:?}: {response}");
     let detail = response["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains(rejected), "cron {cron:?} timezone {timezone:?} must name {rejected}: {response}");
+    assert!(
+      detail.contains(rejected),
+      "cron {cron:?} timezone {timezone:?} must name {rejected}: {response}"
+    );
   }
-  assert!(cron_file_names(home.path()).is_empty(), "a refused create leaves the cron directory empty");
+  assert!(
+    cron_file_names(home.path()).is_empty(),
+    "a refused create leaves the cron directory empty"
+  );
 }
 
 #[tokio::test]
@@ -717,7 +859,8 @@ async fn a_schedule_only_put_keeps_every_other_key_of_a_prompt_steps_or_handler_
   let (home, tasks) = feature_context();
   let _features = Arc::clone(&tasks.features);
   let router = routes(&scheduler_over(&tasks));
-  let prompt_path = write_prompted_task(home.path(), "prompted", &json!({"cron": "0 8 * * *", "mode": "worker"}));
+  let prompt_path =
+    write_prompted_task(home.path(), "prompted", &json!({"cron": "0 8 * * *", "mode": "worker"}));
   let first = home.path().join("selector.md");
   let second = home.path().join("reviewer.md");
   std::fs::write(&first, "Select\n").unwrap();
@@ -740,11 +883,16 @@ async fn a_schedule_only_put_keeps_every_other_key_of_a_prompt_steps_or_handler_
   let handler_path = home.path().join("config.d/cron.d/handled.yaml");
   std::fs::write(
     &handler_path,
-    crate::yaml::dump(&json!({"cron": "30 4 * * *", "handler": "synthetic_handler", "allow_failure": true})).unwrap(),
+    crate::yaml::dump(
+      &json!({"cron": "30 4 * * *", "handler": "synthetic_handler", "allow_failure": true}),
+    )
+    .unwrap(),
   )
   .unwrap();
 
-  for (name, path) in [("prompted", &prompt_path), ("steps", &steps_path), ("handled", &handler_path)] {
+  for (name, path) in
+    [("prompted", &prompt_path), ("steps", &steps_path), ("handled", &handler_path)]
+  {
     let before = super::read_yaml_mapping(path).unwrap();
     let body = json!({"cron": "35 * * * *", "timezone": "America/New_York", "enabled": false});
     let (status, updated) = send(&router, "PUT", &format!("/api/cron/tasks/{name}"), body).await;
@@ -756,7 +904,8 @@ async fn a_schedule_only_put_keeps_every_other_key_of_a_prompt_steps_or_handler_
     assert_eq!(after["cron"], "35 * * * *");
     assert_eq!(after["timezone"], "America/New_York");
     assert_eq!(after["enabled"], false);
-    let kept_keys = before.keys().filter(|key| !["cron", "timezone", "enabled"].contains(&key.as_str()));
+    let kept_keys =
+      before.keys().filter(|key| !["cron", "timezone", "enabled"].contains(&key.as_str()));
     for key in kept_keys {
       assert_eq!(after[key], before[key], "{name}: {key} is kept");
     }
@@ -820,7 +969,8 @@ async fn an_agent_enable_refuses_a_bound_child_the_user_archived_and_changes_not
   .await;
 
   assert_eq!(status, StatusCode::CONFLICT);
-  let send_path_text = check_session_reopen(&features.store, &caller.id, &child.id, false).await.unwrap_err();
+  let send_path_text =
+    check_session_reopen(&features.store, &caller.id, &child.id, false).await.unwrap_err();
   assert_eq!(refused["detail"], send_path_text.to_string());
   assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
   assert_eq!(features.store.task_state(&child.id).unwrap(), "archived");
@@ -828,14 +978,16 @@ async fn an_agent_enable_refuses_a_bound_child_the_user_archived_and_changes_not
 }
 
 #[tokio::test]
-async fn an_agent_enable_refuses_a_bound_archived_session_outside_its_subtree_and_changes_nothing() {
+async fn an_agent_enable_refuses_a_bound_archived_session_outside_its_subtree_and_changes_nothing()
+{
   let (home, tasks) = keyed_context();
   let features = Arc::clone(&tasks.features);
   let caller = manager(&features, "cron-enable-caller-outside").await.unwrap();
   let owner = manager(&features, "cron-enable-owner").await.unwrap();
   let outside = child_manager(&features, &owner.id, "cron-enable-outside").await.unwrap();
   // Its own manager archived it, so only the subtree rule refuses the caller.
-  archive_for(&tasks, &outside.id, &ArchiveAuthority::Agent { caller_task_id: owner.id.clone() }).await;
+  archive_for(&tasks, &outside.id, &ArchiveAuthority::Agent { caller_task_id: owner.id.clone() })
+    .await;
   let token = agent_token(&features, &caller.id).await;
   let path = write_task(
     home.path(),
@@ -866,7 +1018,8 @@ async fn an_agent_enable_restores_a_bound_child_its_manager_archived_as_the_agen
   let features = Arc::clone(&tasks.features);
   let caller = manager(&features, "cron-enable-reopen-caller").await.unwrap();
   let child = child_manager(&features, &caller.id, "cron-enable-reopen-child").await.unwrap();
-  archive_for(&tasks, &child.id, &ArchiveAuthority::Agent { caller_task_id: caller.id.clone() }).await;
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Agent { caller_task_id: caller.id.clone() })
+    .await;
   let token = agent_token(&features, &caller.id).await;
   write_task(
     home.path(),
@@ -895,7 +1048,8 @@ async fn a_worker_agent_enable_refuses_a_bound_archived_session_the_send_path_wo
   let features = Arc::clone(&tasks.features);
   let caller = manager(&features, "cron-enable-worker-caller").await.unwrap();
   let child = child_manager(&features, &caller.id, "cron-enable-worker-child").await.unwrap();
-  archive_for(&tasks, &child.id, &ArchiveAuthority::Agent { caller_task_id: caller.id.clone() }).await;
+  archive_for(&tasks, &child.id, &ArchiveAuthority::Agent { caller_task_id: caller.id.clone() })
+    .await;
   let worker = worker(&features, &caller.id, "cron-enable-worker").await;
   let token = agent_token(&features, &worker.id).await;
   let path = write_task(
@@ -1031,16 +1185,30 @@ async fn an_agent_run_now_of_an_unbound_builtin_task_checks_its_manager_auto_bin
     )
     .await
     .unwrap();
-  assert_eq!(node.id, crate::auto_bind::auto_bind_node_id_for_parent(Some(&manager_id), "unbound-task"));
+  assert_eq!(
+    node.id,
+    crate::auto_bind::auto_bind_node_id_for_parent(Some(&manager_id), "unbound-task")
+  );
   archive_for(&tasks, &node.id, &ArchiveAuthority::Operator).await;
-  let path = write_task(home.path(), "unbound-task", &json!({"cron": "0 8 * * *", "handler": "synthetic_handler"}));
+  let path = write_task(
+    home.path(),
+    "unbound-task",
+    &json!({"cron": "0 8 * * *", "handler": "synthetic_handler"}),
+  );
   let before = std::fs::read_to_string(&path).unwrap();
 
-  let (status, refused) =
-    send_as(&routes(&scheduler), "POST", "/api/cron/tasks/unbound-task/run", json!(null), Some(&token)).await;
+  let (status, refused) = send_as(
+    &routes(&scheduler),
+    "POST",
+    "/api/cron/tasks/unbound-task/run",
+    json!(null),
+    Some(&token),
+  )
+  .await;
 
   assert_eq!(status, StatusCode::CONFLICT);
-  let send_path_text = check_session_reopen(&features.store, &caller.id, &node.id, false).await.unwrap_err();
+  let send_path_text =
+    check_session_reopen(&features.store, &caller.id, &node.id, false).await.unwrap_err();
   assert_eq!(refused["detail"], send_path_text.to_string());
   assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
   assert_eq!(features.store.task_state(&node.id).unwrap(), "archived");

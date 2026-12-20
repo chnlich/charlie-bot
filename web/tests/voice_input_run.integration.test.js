@@ -493,6 +493,38 @@ function parseWavHeader(buffer) {
   };
 }
 
+// The opening a measured placeholder microphone delivers, as 16 kHz samples:
+// `leadMs` of digital zero, 600 ms where one 128-sample (8 ms) fragment repeats
+// and fades, `gapMs` of digital zero, then `soundMs` of a steady square wave.
+// Chunked at 2048 samples it lands mid-chunk the way the recordings did.
+function placeholderSoundStream({leadMs = 50, gapMs = 160, soundMs = 512} = {}) {
+  const FRAGMENT = 128;
+  const REPEATS = 75; // 600 ms of 8 ms repeats
+  const stream = new Int16Array((leadMs + 600 + gapMs + soundMs) * 16);
+  const fragmentStart = leadMs * 16;
+  const fragmentEnd = fragmentStart + FRAGMENT * REPEATS;
+  for (let rep = 0; rep < REPEATS; rep++) {
+    const level = Math.round(6000 * (1 - rep / REPEATS));
+    for (let i = 0; i < FRAGMENT; i++) {
+      stream[fragmentStart + rep * FRAGMENT + i] = (i % 2 === 0 ? 1 : -1) * level;
+    }
+  }
+  const soundStart = fragmentEnd + gapMs * 16;
+  for (let i = soundStart; i < stream.length; i++) {
+    stream[i] = i % 2 === 0 ? 8000 : -8000;
+  }
+  return stream;
+}
+
+// The stream as the worklet delivers it: 2048-sample chunks, the last one short.
+function chunksOf(stream, size = 2048) {
+  const chunks = [];
+  for (let offset = 0; offset < stream.length; offset += size) {
+    chunks.push(stream.subarray(offset, Math.min(offset + size, stream.length)));
+  }
+  return chunks;
+}
+
 // The capture worklet's resampler runs as its own script inside the module.
 // These tests run that script for real, in a context that stands in for the
 // worklet thread's globals.
@@ -620,7 +652,7 @@ test('mic silence skips startup chunks, resets on all-zero PCM, then stops after
   const {state} = buildHarness();
   const {worklet, socket} = await armLive(state);
   socket.openSocket();
-  worklet.emitPcmCount(2048, 8000); // ready
+  for (let index = 0; index < 7; index += 1) worklet.emitPcmCount(2048, 8000); // the ready count
   socket.receiveMessage({type: 'partial', text: '\u4f60\u597d', samples: 2048});
   worklet.emitPcmCount(2048, 1); // two post-ready chunks are warmup
   worklet.emitPcmCount(2048, 1);
@@ -648,20 +680,59 @@ test('mic silence skips startup chunks, resets on all-zero PCM, then stops after
   assert.ok(report.body.text_ms !== null);
 });
 
-test('the first chunk with a non-zero sample lights the recording state and the listening hint', async () => {
+test('real sound from the first sample lights the recording state at the chunk that completes 800 ms', async () => {
   const {state} = buildHarness();
   const worklet = await state.arm();
-  worklet.emitPcmCount(RATE, 0); // digital silence: still starting
 
-  const oneSample = new Int16Array(RATE);
-  oneSample[123] = -7; // a single non-zero sample readies the run
-  worklet.emitPcm(oneSample);
+  for (let index = 0; index < 6; index += 1) worklet.emitPcmCount(2048, 8000);
+  assert.deepEqual([...state.buttonClasses].sort(), ['bg-amber-600', 'border-amber-500']); // 768 ms: still counting
+  assert.equal(state.voiceUi().hint.textContent, 'Preparing microphone…');
 
+  worklet.emitPcmCount(2048, 8000); // 896 ms of sound: the ready gate holds
   assert.deepEqual([...state.buttonClasses].sort(), ['bg-red-600', 'border-red-500']);
   assert.equal(state.voiceUi().hint.textContent, 'Speak now');
 
   worklet.emitPcmCount(RATE, 0); // later silence leaves the state alone
   assert.deepEqual([...state.buttonClasses].sort(), ['bg-red-600', 'border-red-500']);
+});
+
+test('the measured microphone placeholder holds the button amber until real sound streams past the ready count', async () => {
+  const {state} = buildHarness();
+  const worklet = await state.arm();
+  const chunks = chunksOf(placeholderSoundStream());
+
+  // Chunks 0-5 cover the 50 ms lead-in, the fading fragment and the zero
+  // gap's start; the button stays amber through all of them.
+  for (let index = 0; index < 6; index += 1) {
+    worklet.emitPcm(chunks[index]);
+    assert.deepEqual([...state.buttonClasses].sort(), ['bg-amber-600', 'border-amber-500'], `chunk ${index}`);
+    assert.equal(state.voiceUi().hint.textContent, 'Preparing microphone…');
+  }
+
+  // Chunk 6 holds the gap's end and the first real sound: the count from the
+  // first non-zero sample passes 800 ms and the chunk ends in sound, so red.
+  worklet.emitPcm(chunks[6]);
+  assert.deepEqual([...state.buttonClasses].sort(), ['bg-red-600', 'border-red-500']);
+  assert.equal(state.voiceUi().hint.textContent, 'Speak now');
+});
+
+test('a placeholder whose zero gap runs at the ready count stays amber until a chunk ends in sound', async () => {
+  const {state} = buildHarness();
+  const worklet = await state.arm();
+  // The gap runs to 10400 + 400 ms of samples, past the 800 ms count point
+  // (first non-zero at 800 + 12800 = 13600): chunks 6 and 7 satisfy the count
+  // but end inside the gap, so the button stays amber.
+  const chunks = chunksOf(placeholderSoundStream({gapMs: 400}));
+
+  for (let index = 0; index < 8; index += 1) {
+    worklet.emitPcm(chunks[index]);
+    assert.deepEqual([...state.buttonClasses].sort(), ['bg-amber-600', 'border-amber-500'], `chunk ${index}`);
+    assert.equal(state.voiceUi().hint.textContent, 'Preparing microphone…');
+  }
+
+  worklet.emitPcm(chunks[8]); // the first chunk that ends in sound
+  assert.deepEqual([...state.buttonClasses].sort(), ['bg-red-600', 'border-red-500']);
+  assert.equal(state.voiceUi().hint.textContent, 'Speak now');
 });
 
 test('the recording keeps the chunks that arrived before the ready signal', async () => {
@@ -984,6 +1055,47 @@ test('live partials render in the scrolling grey region and preserve the ready c
   assert.equal(report.body.partial_shown_ms.length, 1);
   assert.deepEqual(report.body.partial_samples, [16000]);
   assert.equal(report.body.chunk_sent_ms.length, 1);
+});
+
+test('chunks captured before the red light ride the WAV and the relay, and first_sound_ms keeps the first non-zero chunk', async () => {
+  const {context, state} = buildHarness();
+  const {worklet, socket} = await armLive(state);
+  socket.openSocket();
+
+  state.advance(10);
+  worklet.emitPcmCount(2048, 0); // digital zero: the first frame, no sound yet
+  state.advance(20);
+  const stream = placeholderSoundStream();
+  const chunks = chunksOf(stream);
+  for (const chunk of chunks) worklet.emitPcm(chunk); // placeholder, gap, then sound through red
+  assert.equal(state.voiceUi().hint.textContent, 'Speak now');
+
+  const emittedSamples = 2048 + stream.length;
+  const binaryFrames = socket.sentFrames.filter((frame) => typeof frame !== 'string');
+  assert.equal(binaryFrames.length, 1 + chunks.length); // every chunk reached the relay
+  assert.equal(binaryFrames.reduce((total, frame) => total + frame.byteLength, 0), emittedSamples * 2);
+
+  await state.stopLive();
+  const budgetMs = 2000 + (20 * emittedSamples) / RATE;
+  state.timerByMs(budgetMs).fn(); // the budget expires into the stop state
+  await tick();
+  await tick();
+  context.toggleVoice(); // the stop state's click starts the upload
+  await tick();
+  await tick();
+
+  const upload = state.xhrs[state.xhrs.length - 1];
+  const header = parseWavHeader(await sentWavBytes(upload));
+  assert.equal(header.dataBytes, emittedSamples * 2); // the pre-red chunks ride the WAV
+
+  upload.respond(200, {text: 'done'});
+  await tick();
+  await tick();
+
+  const [report] = state.startupReports();
+  assert.equal(report.body.reached, 'ready');
+  assert.equal(report.body.first_frame_ms, 10);
+  assert.equal(report.body.first_sound_ms, 30); // the first non-zero chunk's time
 });
 
 test('preview merge restores only preview-only spans and lets final rewrites win', () => {
@@ -1435,7 +1547,8 @@ test('a normal recording reports ready and stop once with every step time filled
   state.advance(10);
   worklet.emitPcmCount(2048, 0);
   state.advance(20);
-  worklet.emitPcmCount(2048, 8000);
+  worklet.emitPcmCount(2048, 8000); // first sound: first_sound_ms, still amber
+  for (let index = 0; index < 6; index += 1) worklet.emitPcmCount(2048, 8000); // the ready count
   state.advance(40);
   const upload = await state.stopWithFlush();
   assert.equal(state.startupReports().length, 0); // the report follows insertion into the input
@@ -1465,8 +1578,8 @@ test('a normal recording reports ready and stop once with every step time filled
   assert.deepEqual(body.chunk_sent_ms, []);
   assert.deepEqual(body.partial_shown_ms, []);
   assert.deepEqual(body.partial_samples, []);
-  assert.equal(body.frames, 2);
-  assert.equal(body.samples, 4096);
+  assert.equal(body.frames, 8);
+  assert.equal(body.samples, 8 * 2048);
   assert.equal(body.audio_context_state, 'running');
   assert.equal(body.audio_context_rate, 48000);
   assert.equal(body.audio_context_settled_state, 'running');

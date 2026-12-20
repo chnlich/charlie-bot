@@ -79,7 +79,7 @@ use anyhow::Context as _;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backend_check::added_lines::{AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines};
 use charliebot_backend_check::{Vocabulary, gate};
-use charliebot_core::git::remote_ref;
+use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
 use charliebot_services::RuntimeHooks;
@@ -430,7 +430,7 @@ async fn check_hooks_path(repo_path: &Path) -> anyhow::Result<()> {
       repo_path.display()
     );
   }
-  for hook in ["pre-commit", "commit-msg", "pre-push"] {
+  for hook in [PRE_COMMIT_HOOK, COMMIT_MSG_HOOK, PRE_PUSH_HOOK] {
     let executable = std::fs::metadata(dir.join(hook))
       .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
       .unwrap_or(false);

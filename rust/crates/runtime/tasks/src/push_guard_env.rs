@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::fsutil;
+use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK};
 use charliebot_core::paths;
 use charliebot_services::backend::Env;
 use charliebot_store::run_records::{RunKind, RunRecord};
@@ -29,17 +30,15 @@ pub const CONFIG_KEY_PREFIX: &str = "GIT_CONFIG_KEY_";
 pub const CONFIG_VALUE_PREFIX: &str = "GIT_CONFIG_VALUE_";
 /// The Git key that names the hook directory.
 pub const HOOKS_PATH_KEY: &str = "core.hooksPath";
-/// The hook Git runs before it sends a push.
-pub const HOOK_NAME: &str = "pre-push";
 /// The environment variable that marks a push the landing queue makes on its own refs. `Site::push` sets it, to
 /// `LAND_QUEUE_PUSH_SET`, on the git process of a push whose refs are all queue refs, and on no other push.
 pub const LAND_QUEUE_PUSH_ENV: &str = "CHARLIEBOT_LAND_QUEUE_PUSH";
 /// The value of `LAND_QUEUE_PUSH_ENV` that marks a landing queue push.
 pub const LAND_QUEUE_PUSH_SET: &str = "1";
 /// The commit hooks `push-guard --hook` forwards to the repository's own hooks: they carry no push decision.
-pub const FORWARD_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
+pub const FORWARD_HOOKS: [&str; 2] = [PRE_COMMIT_HOOK, COMMIT_MSG_HOOK];
 /// Every hook the wrapper directory holds: the push guard's `pre-push` and each forwarded commit hook.
-const WRAPPER_HOOKS: [&str; 3] = [HOOK_NAME, FORWARD_HOOKS[0], FORWARD_HOOKS[1]];
+const WRAPPER_HOOKS: [&str; 3] = [PRE_PUSH_HOOK, PRE_COMMIT_HOOK, COMMIT_MSG_HOOK];
 
 /// Add the wrapper's `core.hooksPath` entry to `env` when `run` is a repository work run. `inherited_count` is the
 /// number of `GIT_CONFIG_*` entries the child environment already carries, so the new entry extends them.
@@ -94,7 +93,7 @@ pub fn write_hooks(hooks_dir: &Path, cli: &Path) -> anyhow::Result<()> {
 /// decision; a commit hook names itself so `push-guard` forwards every argument to the repository's own hook.
 fn hook_text(hook: &str, cli: &Path) -> String {
   let cli = shell_quote(cli);
-  if hook == HOOK_NAME {
+  if hook == PRE_PUSH_HOOK {
     format!(
       "#!/bin/sh\n\
        # The CharlieBot pre-push wrapper of a repository work run: `charliebot push-guard` decides every ref.\n\
@@ -152,7 +151,7 @@ mod tests {
       let text = fs::read_to_string(&path).unwrap();
       assert!(text.contains("charliebot"), "{hook}: {text}");
       assert!(text.contains("\"$@\""), "{hook}: {text}");
-      if hook == HOOK_NAME {
+      if hook == PRE_PUSH_HOOK {
         assert!(text.contains("push-guard \"$@\""), "{hook}: {text}");
         assert!(!text.contains("--hook"), "{hook}: {text}");
       } else {

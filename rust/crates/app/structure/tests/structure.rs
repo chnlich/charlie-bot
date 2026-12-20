@@ -1100,6 +1100,21 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
   OwnerRow {
+    name: "pre-commit",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::PRE_COMMIT_HOOK`.",
+  },
+  OwnerRow {
+    name: "commit-msg",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::COMMIT_MSG_HOOK`.",
+  },
+  OwnerRow {
+    name: "pre-push",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::PRE_PUSH_HOOK`.",
+  },
+  OwnerRow {
     name: ".venv",
     owner: "infra/core",
     hint: "Use `charliebot_core::paths::VENV_DIR_NAME`.",

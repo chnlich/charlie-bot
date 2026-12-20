@@ -16,14 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
 use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::git::PRE_PUSH_HOOK;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, MEMORY_DIR_NAME, explicit_charliebot_home};
 use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_tasks::caller_identity::{self, CallerIdentity};
 use charliebot_tasks::push_guard;
 use charliebot_tasks::push_guard_env::{
-  CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOK_NAME, HOOKS_DIR, HOOKS_PATH_KEY,
-  LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET,
+  CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOKS_DIR, HOOKS_PATH_KEY, LAND_QUEUE_PUSH_ENV,
+  LAND_QUEUE_PUSH_SET,
 };
 
 /// Run one hook invocation and exit with the code Git reads.
@@ -102,7 +103,7 @@ fn charliebot_home() -> anyhow::Result<PathBuf> {
 
 /// Run the repository's own `pre-push` hook, or pass when it has none, and return the hook's exit code.
 fn forward(home: &Path, remote_name: &str, remote_url: &str, input: &[u8]) -> anyhow::Result<i32> {
-  let Some(hook) = forward_target(home, HOOK_NAME)? else {
+  let Some(hook) = forward_target(home, PRE_PUSH_HOOK)? else {
     return Ok(0);
   };
   let mut stdin = tempfile::tempfile().map_err(|error| anyhow::anyhow!("opening the hook input buffer: {error}"))?;

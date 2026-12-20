@@ -6716,6 +6716,37 @@ async fn a_worker_run_stopped_from_outside_continues_once_in_its_task() -> anyho
   Ok(())
 }
 
+/// A first work run claims no input events — its input is the launch prompt — so its
+/// outside-stop continuation composes no batch; it still resumes the conversation and continues.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_first_work_run_stopped_from_outside_continues_in_its_conversation() -> anyhow::Result<()> {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let scripts = Scripts::new(vec![format!("printf '%s\\n' '{init}'; {}", holding_script()), result_script("resumed")]);
+  let stack = scripted_stack(&scripts).await?;
+  let guard = StackProcessGuard::new(&stack);
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("ship it", Some(TaskType::QuickEdit)))).await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
+
+  stack.adapter.launch(&worker.id, "run-work")?;
+  let pid = launched_pid(&stack, &worker.id, "run-work").await?;
+  guard.track_run(&worker.id, "run-work").await?;
+  native_session_in_raw_log(&stack, &worker.id, "run-work", "native-1").await?;
+  sigterm_from_outside(pid);
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(continuation_of(&stack, &worker.id, "run-work")?.is_some())).await?;
+  let continued = continuation_of(&stack, &worker.id, "run-work")?.expect("the stopped run has a continuation");
+  let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", error_text(&stack, &worker.id, &continued.id)?);
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "one continuation, no more");
+  let builds = scripts.builds();
+  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-1"], "the continuation resumes the conversation");
+  Ok(())
+}
+
 /// A continuation that an outside SIGTERM stops again is not continued: its parent gets the
 /// failure, which names the signal and says a continuation was tried.
 #[tokio::test]

@@ -17,6 +17,10 @@ use std::sync::Arc;
 pub(crate) const CONTINUATION_NOTE: &str = "This run was stopped from outside CharlieBot by \
   SIGTERM before it finished; it continues in the same task, worktree and conversation.";
 
+/// The input a continued run gets when its stopped run claimed no chat events: the resumed
+/// conversation already holds the stopped run's launch prompt, so the input only says to continue.
+pub(crate) const CONTINUATION_INPUT: &str = "Continue the work this run was doing when it was stopped.";
+
 /// The summary a parent's failure report carries when a continued run is stopped from outside
 /// again.
 pub(crate) const SECOND_STOP_SUMMARY: &str = "stopped from outside CharlieBot by SIGTERM; one \

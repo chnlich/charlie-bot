@@ -24,7 +24,7 @@ use charliebot_store::metadata::{TaskSpec, TaskType};
 use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::run_records::RunRecord;
 
-use crate::caller_identity;
+use crate::caller_identity::{self, CallerIdentity};
 
 /// The review start a verified repo-review caller recorded on its run: the task-branch head that the review run read.
 /// The landing entries compare the branch head against `sha`. A head that moved after the review started lands only
@@ -44,7 +44,7 @@ fn verify_token(
   home: &Path,
   caller_run_token: Option<&str>,
   call_session: Option<&str>,
-) -> anyhow::Result<Option<caller_identity::CallerIdentity>> {
+) -> anyhow::Result<Option<CallerIdentity>> {
   let Some(token) = caller_run_token else {
     return Ok(None);
   };
@@ -65,7 +65,7 @@ pub fn verify_caller(
   home: &Path,
   caller_run_token: Option<&str>,
   call_session: Option<&str>,
-) -> anyhow::Result<Option<caller_identity::CallerIdentity>> {
+) -> anyhow::Result<Option<CallerIdentity>> {
   let Some(caller) = verify_token(home, caller_run_token, call_session)? else {
     return Ok(None);
   };
@@ -81,7 +81,7 @@ pub fn verify_land_caller(
   home: &Path,
   caller_run_token: Option<&str>,
   call_session: Option<&str>,
-) -> anyhow::Result<Option<caller_identity::CallerIdentity>> {
+) -> anyhow::Result<Option<CallerIdentity>> {
   let Some(caller) = verify_token(home, caller_run_token, call_session)? else {
     return Ok(None);
   };
@@ -122,7 +122,7 @@ pub fn refuse_land_caller(
 }
 
 /// Raise the refusal of the caller's review record, and return the review start it holds.
-fn refuse_on_record(home: &Path, caller: &caller_identity::CallerIdentity) -> anyhow::Result<Option<ReviewStart>> {
+fn refuse_on_record(home: &Path, caller: &CallerIdentity) -> anyhow::Result<Option<ReviewStart>> {
   let guard = ReviewGuard::of_run(Some(&caller.run));
   guard.refuse_landing(&sessions_dir_in(home).join(&caller.claims.session_id))?;
   Ok(guard.start)

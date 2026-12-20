@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::github_rest;
-use reqwest::header;
+use reqwest::{Client, header};
 use serde_json::json;
 
 use super::write_credential::{TokenCommands, write_token};
@@ -53,7 +53,7 @@ pub fn no_reader_line(sha: &str, repo: &str) -> String {
 /// The POST of the success status. A per-call client, since a landing writes one status.
 async fn post_success(api_base: &str, token: &str, repo: &str, sha: &str) -> anyhow::Result<()> {
   charliebot_core::tls::ensure_crypto_provider();
-  let http = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().context("cannot build the HTTP client")?;
+  let http = Client::builder().timeout(REQUEST_TIMEOUT).build().context("cannot build the HTTP client")?;
   let payload = json!({
     "state": "success",
     "context": SCREENSHOTS_CONTEXT,

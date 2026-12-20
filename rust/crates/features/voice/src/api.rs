@@ -10,6 +10,7 @@
 //! it as the run's `startup` part. Every route carries the run's id, validated as eight lowercase hex characters
 //! before it reaches a path.
 
+use std::fmt::{Display, Formatter};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ use serde_json::{Map, Value, json};
 use crate::audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
-use crate::recording::{self, RecordingBackendFactory};
+use crate::recording::{self, OnlineBackendFactory, RecordingBackendFactory, RecordingError};
 use crate::recordings;
 use crate::talk;
 use crate::upload_limit;
@@ -151,7 +152,7 @@ async fn upload_voice_recording(
     Ok(credentials) => credentials,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let factory = recording::OnlineBackendFactory;
+  let factory = OnlineBackendFactory;
   upload_recording(cfg, credentials, session_id, upload, &factory).await
 }
 
@@ -436,8 +437,8 @@ fn cut_startup_text(text: &str) -> &str {
 /// An optional log value: the value as itself, or `null` when it is absent, the spelling the diag route logs.
 struct Nullable<T>(Option<T>);
 
-impl<T: std::fmt::Display> std::fmt::Display for Nullable<T> {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<T: Display> Display for Nullable<T> {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     match &self.0 {
       Some(value) => value.fmt(formatter),
       None => formatter.write_str("null"),
@@ -505,10 +506,10 @@ async fn upload_recording(
   .await
   {
     Ok(transcript) => transcript,
-    Err(recording::RecordingError::BackendSelection(message)) => {
+    Err(RecordingError::BackendSelection(message)) => {
       return error_response(VoiceRequestError::bad_request(message));
     }
-    Err(recording::RecordingError::TranscriptionFailed(message)) => {
+    Err(RecordingError::TranscriptionFailed(message)) => {
       tracing::error!(
         target: VOICE_LOG_TARGET,
         session_id,

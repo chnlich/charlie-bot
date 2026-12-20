@@ -11,13 +11,12 @@ use std::path::Path;
 use super::checkouts::{self, Roots, absolute, utf8};
 use super::command::uv_run_options;
 use super::tmp_env::{VENV_ARG_OPTIONS, operands, tool_call};
-use charliebot_core::paths::VENV_DIR_NAME;
+use charliebot_core::paths::{VENV_DIR_NAME, VIRTUAL_ENV_ENV};
 
 #[cfg(test)]
 mod tests;
 
 const UV_PROJECT_ENVIRONMENT: &str = "UV_PROJECT_ENVIRONMENT";
-const VIRTUAL_ENV: &str = "VIRTUAL_ENV";
 
 /// The `uv` options that name the project directory: `--directory` changes to it, and `--project` names it.
 const UV_PROJECT_OPTIONS: &[&str] = &["--directory", "--project"];
@@ -41,7 +40,8 @@ fn check(
   for run in checkouts::runs(command, cwd, process_env)? {
     for (name, value) in &run.env {
       let names_venv = name == UV_PROJECT_ENVIRONMENT
-        || (name == VIRTUAL_ENV && tool_call(&run.argv).is_some_and(|(tool, _)| matches!(tool, "uv" | "pip" | "pip3")));
+        || (name == VIRTUAL_ENV_ENV
+          && tool_call(&run.argv).is_some_and(|(tool, _)| matches!(tool, "uv" | "pip" | "pip3")));
       if names_venv && let Some(path) = absolute(value, &run.dir) {
         paths.push(path);
       }
@@ -92,7 +92,7 @@ fn uv_project_venv(
     return Ok(absolute(&venv, dir));
   }
   if options.iter().any(|option| option == "--active")
-    && let Some(venv) = effective(env, VIRTUAL_ENV, process_env)?
+    && let Some(venv) = effective(env, VIRTUAL_ENV_ENV, process_env)?
   {
     return Ok(absolute(&venv, dir));
   }

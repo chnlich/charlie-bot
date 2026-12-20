@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use charliebot_core::config::ServerConfig;
+use charliebot_core::paths::VIRTUAL_ENV_ENV;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_services::FeatureContext;
 use charliebot_services::StartupStop;
@@ -18,7 +19,7 @@ use futures_util::future::BoxFuture;
 use crate::transport::cgroup;
 use crate::{gh_wrapper, ssh_guard};
 
-const ACTIVATION_VARIABLES: [&str; 2] = ["VIRTUAL_ENV", "UV_RUN_RECURSION_DEPTH"];
+const ACTIVATION_VARIABLES: [&str; 2] = [VIRTUAL_ENV_ENV, "UV_RUN_RECURSION_DEPTH"];
 /// GitHub credentials and the token command the server process may carry. The wrapper owns the App token when the
 /// live host config (`spawn_base_environment`) names a command. With no command it uses the host's stored gh login.
 /// Neither an inherited `GH_TOKEN` nor a stale command reaches an agent. The server's own environment and its

@@ -9,7 +9,6 @@ use charliebot_store::compact::CompactValue;
 use serde_json::Value;
 
 /// The event field names the drafts package owns.
-pub const DRAFT_ID: &str = "draft_id";
 pub const TARGET_LABEL: &str = "target_label";
 pub const SHA256: &str = "sha256";
 pub const CREATED_AT: &str = "created_at";
@@ -19,6 +18,7 @@ pub const SENT_AT: &str = "sent_at";
 pub const ERROR: &str = "error";
 pub const OUTCOME: &str = "outcome";
 
+pub const DRAFT_ID: &str = charliebot_cli_common::draft::DRAFT_ID;
 pub const PLATFORM: &str = charliebot_cli_common::draft::PLATFORM;
 pub const TARGET: &str = charliebot_cli_common::draft::TARGET;
 pub const BODY: &str = charliebot_cli_common::draft::BODY;

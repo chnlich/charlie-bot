@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, bail};
+use charliebot_cli_common::draft::{DRAFT_ID, REPLY_TO};
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
 use serde_json::Value;
@@ -168,13 +169,13 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
   for event in events {
     match event_type(event) {
       event_types::DRAFT_REGISTERED => {
-        let Some(reply_to) = event.get("reply_to").filter(|value| !value.is_null()) else {
+        let Some(reply_to) = event.get(REPLY_TO).filter(|value| !value.is_null()) else {
           continue;
         };
         let reply_to: ReplyTo =
           from_stored(reply_to).context("a draft_registered event carries a malformed reply_to")?;
         let key = MessageKey { channel: reply_to.channel.clone(), ts: reply_to.ts.clone() };
-        let draft_id = text_field(event, "draft_id")?.to_string();
+        let draft_id = text_field(event, DRAFT_ID)?.to_string();
         let body = text_field(event, "body")?.to_string();
         let thread = draft_thread(event)?;
         current.insert(key, Current::Draft { reply_to, draft_id, body, thread });
@@ -193,7 +194,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
         current.insert(key, Current::Skipped { reason, asker, text, place, covered });
       }
       event_types::DRAFT_SENT => {
-        sent.insert(text_field(event, "draft_id")?.to_string());
+        sent.insert(text_field(event, DRAFT_ID)?.to_string());
       }
       event_types::AUTO_REPLY_SEEN => {
         seen.insert(MessageKey {

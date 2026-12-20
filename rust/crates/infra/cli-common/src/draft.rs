@@ -23,6 +23,8 @@ pub const BODY: &str = "body";
 pub const REPLACES: &str = "replaces";
 /// The optional Slack message an AI reply answers. The `charliebot-drafts` package validates its shape.
 pub const REPLY_TO: &str = "reply_to";
+/// The draft's id: the registration returns it, and the send route and the draft events name it.
+pub const DRAFT_ID: &str = "draft_id";
 
 /// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///
@@ -69,7 +71,7 @@ fn register_draft(
     return Ok(registered);
   }
 
-  let draft_id = registered["draft_id"].as_str().expect("draft registration returns a draft_id");
+  let draft_id = registered[DRAFT_ID].as_str().expect("draft registration returns a draft_id");
   let card = registered["card"].as_str().expect("draft registration returns a card link");
   let send_path = route::fill(SEND_PATH, &[session_id, draft_id]);
   let send_body = match answers {
@@ -80,7 +82,7 @@ fn register_draft(
     Ok(sent) => sent,
     Err(mut error) => {
       let failure = error.body.as_object_mut().expect("CLI failures carry an object body");
-      failure.insert("draft_id".to_string(), json!(draft_id));
+      failure.insert(DRAFT_ID.to_string(), json!(draft_id));
       failure.insert("card".to_string(), json!(card));
       // The registration already changed the session, and this command cannot tell whether the platform took the
       // message. The failure reports its effect as unknown and names the card to check before a click.
@@ -91,7 +93,7 @@ fn register_draft(
   if sent["outcome"] == "held" {
     let reason = sent["reason"].as_str().expect("a held send response returns a reason");
     return Ok(json!({
-      "draft_id": draft_id,
+      (DRAFT_ID): draft_id,
       "card": card,
       "outcome": "held",
       "sent": false,
@@ -102,7 +104,7 @@ fn register_draft(
   let sender = sent["sender"].as_str().expect("draft send response returns a sender");
   let url = sent["url"].as_str().expect("draft send response returns a message link");
   Ok(json!({
-    "draft_id": draft_id,
+    (DRAFT_ID): draft_id,
     "card": card,
     "outcome": "sent",
     "sender": sender,

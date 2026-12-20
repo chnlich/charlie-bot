@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
+use charliebot_cli_common::draft::{DRAFT_ID, REPLY_TO};
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
 use charliebot_services::FeatureContext;
@@ -99,7 +100,7 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
   for event in history.iter() {
     match event.get("type").and_then(CompactValue::as_str) {
       Some(event_types::DRAFT_REGISTERED) => {
-        let Some(reply) = event.get("reply_to").map(CompactValue::to_value) else {
+        let Some(reply) = event.get(REPLY_TO).map(CompactValue::to_value) else {
           continue;
         };
         if reply.is_null() {
@@ -112,14 +113,14 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
           place: reply.place,
           covered: covered_of(&Value::from(reply.covered))?,
           outcome: Outcome::Draft {
-            draft_id: required(event, "draft_id")?.to_string(),
+            draft_id: required(event, DRAFT_ID)?.to_string(),
             needs_operator: reply.kind == Kind::NeedsOperator,
           },
         };
         log.records.push(record);
       }
       Some(event_types::DRAFT_SENT) => {
-        log.sent.insert(required(event, "draft_id")?.to_string());
+        log.sent.insert(required(event, DRAFT_ID)?.to_string());
       }
       Some(event_types::AUTO_REPLY_SKIPPED) => {
         let record = Record {

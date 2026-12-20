@@ -7,7 +7,7 @@
 //! answer.
 
 use std::collections::BTreeSet;
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -59,8 +59,8 @@ impl ViewLine {
   }
 }
 
-impl fmt::Display for ViewLine {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for ViewLine {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     let prefix = if self.not_found { NOT_FOUND_VIEW_PREFIX } else { VIEW_PREFIX };
     write!(f, "{prefix} {}", self.value)
   }

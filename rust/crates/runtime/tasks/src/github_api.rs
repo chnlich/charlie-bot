@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use charliebot_core::gh::GH_PROGRAM;
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::process::Command;
@@ -44,7 +45,7 @@ pub enum RestOutcome {
 
 /// Runs `gh` with `args` in `workdir`. A process that outlives `GH_TIMEOUT` is killed and reported as an error.
 pub async fn run_gh(workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput> {
-  let mut command = Command::new("gh");
+  let mut command = Command::new(GH_PROGRAM);
   command.args(args).current_dir(workdir).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
   let output = match tokio::time::timeout(GH_TIMEOUT, command.output()).await {
     Ok(output) => output.with_context(|| format!("gh {} failed to start", args.join(" ")))?,

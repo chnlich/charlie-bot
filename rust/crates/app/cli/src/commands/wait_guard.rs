@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::improve_round::{self, Environment, ProcessEnvironment};
+use charliebot_core::gh::GH_PROGRAM;
 use fancy_regex::{Captures, Regex};
 
 use super::hook_io::run_bash_guard;
@@ -65,7 +66,7 @@ fn refusal_reason(command: &str, in_round: bool) -> Result<Option<&'static str>,
 /// The refusal for a GitHub watch in `command` whose poll interval is below the minimum. A command that names `gh` and
 /// that the reader cannot parse is refused too, since the guard cannot check its watches.
 fn watch_refusal(command: &str) -> Option<&'static str> {
-  if !command.contains("gh") {
+  if !command.contains(GH_PROGRAM) {
     return None;
   }
   match watch_calls(command) {
@@ -78,11 +79,11 @@ fn watch_refusal(command: &str) -> Option<&'static str> {
 /// The GitHub watch commands that `command` runs, each as its words. Each session trigger's `--cmd` text is a command
 /// that the trigger runs, so its watches count too.
 fn watch_calls(command: &str) -> Result<Vec<Vec<String>>, String> {
-  if !command.contains("gh") {
+  if !command.contains(GH_PROGRAM) {
     return Ok(Vec::new());
   }
   let mut watches = Vec::new();
-  for invocation in invocations(command, Bodies::Data, &["gh"])? {
+  for invocation in invocations(command, Bodies::Data, &[GH_PROGRAM])? {
     let Invocation::Call { words, .. } = invocation else {
       continue;
     };
@@ -120,7 +121,7 @@ fn is_watch(words: &[String]) -> bool {
   let Some(program) = words.first() else {
     return false;
   };
-  if base_name(program) != "gh" {
+  if base_name(program) != GH_PROGRAM {
     return false;
   }
 

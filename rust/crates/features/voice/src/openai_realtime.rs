@@ -21,6 +21,7 @@ use base64::Engine;
 use charliebot_compat::ws_client::{
   self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS,
 };
+use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 use tokio::time::Instant;
@@ -90,8 +91,8 @@ pub(crate) async fn transcribe(
     .as_deref()
     .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&backend.credential)))?;
   let url = format!("{}?model={}", backend.endpoint, backend.model);
-  let authorization = format!("Bearer {token}");
-  let headers = [("Authorization", authorization.as_str())];
+  let authorization = bearer_value(token);
+  let headers = [(AUTHORIZATION, authorization.as_str())];
   let options = Options {
     open_timeout: Some(OPEN_TIMEOUT),
     close_timeout: Some(WS_CLIENT_CLOSE_TIMEOUT),

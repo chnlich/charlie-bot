@@ -84,7 +84,7 @@ fn headless_disallowed_tools(
     RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration | RunKind::ScheduledStep => {
       tools.push("ReportFindings".to_string())
     }
-    // A conditions check changes no file: the file-editing tools stay out of its run.
+    // A conditions check's rules say it changes no file. This driver denies its file-editing tools; other drivers do not.
     RunKind::ConditionsCheck => {
       tools.push("ReportFindings".to_string());
       tools.extend(CONDITIONS_CHECK_WRITE_TOOLS.iter().map(|tool| tool.to_string()));

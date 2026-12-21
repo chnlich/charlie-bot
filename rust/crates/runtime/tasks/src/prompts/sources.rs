@@ -23,18 +23,20 @@ use crate::spawner_prompt::{self, TextReadError};
 use crate::{cold_read, review_text, session_archive};
 
 /// The base sections of a manager contract (`prompts/task_base.md`). A manager edits no repository and has no worktree,
-/// so it carries the shared rules, the profile home and the schema rule, and no coding principles, worker guards or
-/// screenshot procedure.
-const MANAGER_BASE_SECTIONS: [&str; 3] =
-  [spawner_prompt::SHARED_RULES_SECTION, spawner_prompt::PROFILE_HOME_SECTION, spawner_prompt::MINIMAL_SCHEMA_SECTION];
+/// so it carries the shared rules, the browser-login watch, the profile home and the schema rule, and no coding
+/// principles or worker guards.
+const MANAGER_BASE_SECTIONS: [&str; 4] = [
+  spawner_prompt::SHARED_RULES_SECTION,
+  spawner_prompt::MANAGER_LOGIN_WATCH_SECTION,
+  spawner_prompt::PROFILE_HOME_SECTION,
+  spawner_prompt::MINIMAL_SCHEMA_SECTION,
+];
 
-/// The base sections of a worker and a review contract: the coding principles, the schema rule, the screenshot
-/// procedure, the shared rules, the worker's runtime guards, the profile home, the remote scratch rule and the
-/// text-writing pointer.
-const WORKER_BASE_SECTIONS: [&str; 8] = [
+/// The base sections of a worker and a review contract: the coding principles, the schema rule, the shared rules, the
+/// worker's runtime guards, the profile home, the remote scratch rule and the text-writing pointer.
+const WORKER_BASE_SECTIONS: [&str; 7] = [
   spawner_prompt::CODING_PRINCIPLES_SECTION,
   spawner_prompt::MINIMAL_SCHEMA_SECTION,
-  spawner_prompt::WEB_UI_SCREENSHOTS_SECTION,
   spawner_prompt::SHARED_RULES_SECTION,
   spawner_prompt::WORKER_RUNTIME_GUARDS_SECTION,
   spawner_prompt::PROFILE_HOME_SECTION,

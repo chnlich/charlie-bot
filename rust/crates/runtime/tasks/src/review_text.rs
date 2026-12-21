@@ -20,7 +20,8 @@ You are reviewing another worker's code changes.\n\
 - The repository guide sets the rules for the repository's code, environment and tests.\n\
 - These instructions set the rules for the task lifecycle, git operations and delegation.\n\
 - Follow `~/.claude/skills/writing-style/genres/commits-and-prs.md` for commit messages and gated PR title/body.\n\
-- When the repository guide conflicts with these instructions, follow these instructions.";
+- A difference between them follows the guide on the repository's code, environment and tests, and these \
+instructions on the task lifecycle, git operations and delegation.";
 
 const CHECKLIST_INTRO: &str = "IMPORTANT: Approve the worker's diff when it satisfies `## Goal` and \
 required behavior; passing checks alone do not make it clean while `## Goal` remains unmet. \

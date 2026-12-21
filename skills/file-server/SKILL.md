@@ -58,8 +58,8 @@ checkpoints), and directories the user may want to browse.
    path as a dead link. Wrap only a file-server URL in `[descriptive text](url)`.
 5. An artifact shared beyond the operator (a Slack post, a group report) ships comment-disabled. The comment tray belongs
    to the operator's own review flow.
-6. A delegated spec that changes the CharlieBot Web UI's appearance follows the Web UI Screenshots section of
-   `prompts/task_base.md`.
+6. A delegated spec that changes the CharlieBot Web UI's appearance follows the Web UI Changes section of
+   `AGENTS.md`.
 
 ## HTML Artifacts
 

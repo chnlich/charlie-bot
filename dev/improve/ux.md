@@ -36,8 +36,8 @@ The round edits a template only after the claim check passes for that template's
 
 ## Topics
 
-Choose a defect at a required window size on the shared mock home. Use the widths in the Web UI Screenshots
-rule in `prompts/task_base.md`, and apply the screen-space rule in `AGENTS.md` to each chosen defect.
+Choose a defect at a required window size on the shared mock home. Use the widths in `dev/window-sizes.json`,
+and apply the screen-space rule in `AGENTS.md` to each chosen defect.
 
 A defect is one of four kinds:
 

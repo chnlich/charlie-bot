@@ -8,6 +8,7 @@
   `cargo clippy --workspace --all-targets -- -D warnings` from `rust/`. Run the clippy gate through
   `dev/remote-run/cargo-slot.sh` when `remote_run.hosts` is set.
 - `scripts/` holds the scripts a CharlieBot operator runs on their own host (install, server launch, skill sync, backend preflight); repo maintenance tools (leak checks, git hooks, browser and live harnesses, builds, eval runners) and the improve cron prompts (the landing protocol, the five direction prompts and `inflight-files.sh`) live in `dev/`.
+- Keep key files small (`dev/check-key-file-growth.sh`).
 
 ### Web UI
 
@@ -19,6 +20,21 @@ The screen space then goes to content and controls.
 - Keep features behind clean module boundaries, including features used only by other installs.
 - Simplify shared modules by removing import cycles and backend-specific branches.
 - Estimate deletion cost from references outside a feature's module; source-file line counts understate that cost.
+- Serve every backend, tool, field and session origin through one mechanism. A call takes its backend from the
+  `backends` config; code and instruction text name no model, option, pool or gateway (`charliebot backend check`).
+  The execution role decides a session's capabilities; its origin attaches only the channel or schedule binding
+  (`dev/check-session-origin.sh`).
+
+## Web UI Changes
+
+A change to what a page shows or serves goes through `implement` and lands with `charliebot land` or
+`dev/improve/github-post.sh pr-merge`; `charliebot land --help` gives the evidence format and the exemptions. A
+quick-edit that would alter a page stops and reports that.
+- Before you commit, capture each changed state (open trays, menus and dialogs too) at every size in
+  `dev/window-sizes.json`, filled with the longest real content the page shows in use, the whole screen with every
+  related change applied. Keep the files out of the commit.
+- As reviewer, compare each screenshot with the approved demo (in an improve round, with the round's before screenshot).
+  Refuse the landing on overlap, clipping, a missing control or a missing screenshot.
 
 ## Test and Verification
 

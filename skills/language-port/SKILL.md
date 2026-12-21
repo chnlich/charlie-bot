@@ -56,12 +56,11 @@ A hand-written replacement passes parity and can run far slower than a tuned lib
 
 ## Task size and specs
 
-- Size each port task so it lands in one pass, and list the old tests that the task ports.
-- In each port spec, list the private interfaces and modules that the ported code calls.
-  A small task with a complete list lands in one pass; a missing case or interface costs a second dispatch.
-- In a merge spec, state the resolution of each two-sided change.
-- Put into the spec each decision that the review can raise.
-  A blocked review takes no answer, so an open decision costs a new dispatch.
+- Size each port task so it lands in one pass, and list the old tests that the task ports; in each port spec, list the
+  private interfaces and modules that the ported code calls — a complete list lands in one pass, a missing case or
+  interface costs a second dispatch.
+- In a merge spec, state the resolution of each two-sided change, and put into the spec each decision the review can
+  raise: a blocked review takes no answer, so an open decision costs a new dispatch.
 
 ## Tests and acceptance commands
 

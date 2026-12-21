@@ -5,18 +5,15 @@ implementing; master includes them as constraints in task specs.
 
 ## Diagnosis and Planning
 
-- State the identified issue clearly before making any code change.
-- When you diagnose a bug, state the analysis and the fix approach before the fix.
-- Research and understand the system first, write one plan, then implement it.
-  If an edit turns out wrong, stop and discuss instead of silently reverting and trying a different approach in a loop.
-- Search for existing prior-art frameworks before inventing a new structure
-  for a refactor; learn how they organize their abstractions.
+- State the issue, and for a bug the analysis and fix approach, before any code change. Research the system first,
+  write one plan, then implement; if an edit turns out wrong, stop and report it instead of silently reverting into a
+  different approach. Search for prior-art frameworks before inventing a new refactor structure; learn how they
+  organize their abstractions.
 
 ## Implementation Philosophy
 
-- Take the minimal clean diff that solves the problem. Skip speculative
-  abstractions, dead code, and layers for "might need later." Less code is
-  better; readability over cleverness.
+- Take the minimal clean diff that solves the problem: no speculative abstractions, dead code, or layers for "might
+  need later"; less code is better, readability over cleverness.
 - Keep each piece of logic, rule, or config in exactly one place. When
   writing convention checks, point the checker at the authoritative
   definition rather than restating the rule and maintaining a second copy.
@@ -58,7 +55,3 @@ implementing; master includes them as constraints in task specs.
   from any line; a comment that narrates a change duplicates them and goes stale at the next one.
 - Examples in code name a shape, never a run: job numbers, ticket codenames, and hostnames date the comment
   and mean nothing to the next reader.
-
-## Error Handling
-
-- Surface failures explicitly; catch and report, skip and discard.

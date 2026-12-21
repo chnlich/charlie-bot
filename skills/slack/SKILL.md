@@ -32,9 +32,8 @@ Read messages, search conversations, and look up users in the configured Slack w
 - Channels: `conversations.list?types=public_channel,private_channel&limit=200`.
 - Direct messages: `conversations.list?types=im&limit=200` with `slack.user_token` lists the operator's DM channels; each channel's `user` field holds the peer's user id from the operator's view.
 - Read: `conversations.history?channel=CHANNEL_ID&limit=50`, and `conversations.replies?channel=CHANNEL_ID&ts=THREAD_TS` for a thread. Use `oldest` and `latest` (Unix timestamps) for a date range and `cursor` to paginate. A `conversations.replies` response gives each message a `role` (`operator`, `colleague` or `other`), taken from the sender's listing in the server's Slack config.
-- Search: `search.messages?query=QUERY`. Modifiers include `from:username`, `in:#channel`, `before:2026-01-01`, `after:2026-01-01`, and `has:link`. A page holds at most 100 messages: `count` defaults to 20 and takes up to 100. To read a whole window, send the same `query` with `count=100`, and raise `page` from 1 until it reaches `pagination.page_count`.
-  Source: https://docs.slack.dev/reference/methods/search.messages.
-- Files: a message's `files[]` entry carries `url_private` or `url_private_download`. Pass that URL to `charliebot slack download '<url>' --output <path>`. The command admits only Slack's file host and uses `slack.user_token`, which carries `files:read`. When a token lacks `files:read` or cannot see the file, Slack answers with a sign-in page or a redirect. The command then exits 1, writes no file, and names the missing scope.
+- Search: `search.messages?query=QUERY` (modifiers: `from:username`, `in:#channel`, `before:`/`after:` dates, `has:link`; docs: https://docs.slack.dev/reference/methods/search.messages). A page holds at most 100 messages: `count` defaults to 20 and takes up to 100; to read a whole window, send the same `query` with `count=100` and raise `page` from 1 until it reaches `pagination.page_count`.
+- Files: a message's `files[]` entry carries `url_private` or `url_private_download`; pass that URL to `charliebot slack download '<url>' --output <path>`. The command admits only Slack's file host and uses `slack.user_token`, which carries `files:read`; when a token lacks the scope or cannot see the file, Slack answers with a sign-in page or a redirect, the command exits 1, writes no file, and names the missing scope.
 
 ## Important Workarounds
 
@@ -43,5 +42,4 @@ Read messages, search conversations, and look up users in the configured Slack w
 - A DM to another person that the operator must follow opens a group DM with that person and the operator: bot-token `conversations.open` with both user ids. The Slack app needs the scope `mpim:write`. This group shape differs from the one-person bot DM.
 - Resolve a private channel by its ID, because channel listings can omit it while its history stays readable.
 - The bot-token listing shows which private channels allow posting; a channel member runs `/invite @<bot>` to let the bot post in one. Public channels accept posts without bot membership.
-- A mention notifies only the conversation's members.
-- When a post asks a colleague to act, mention them as `<@USERID>` so Slack notifies them. Correct a sent post in place with `chat.update`.
+- A mention notifies only the conversation's members: when a post asks a colleague to act, mention them as `<@USERID>` so Slack notifies them. Correct a sent post in place with `chat.update`.

@@ -17,19 +17,15 @@ change, so take the deployment's declared modality over memory.
 
 ## 2. Online transcription
 
-Run this command to transcribe one file:
+Run this command to transcribe one file; the transcript comes from the same backend that the voice upload uses:
 
     charliebot voice transcribe <file>
 
-Purpose: the transcript comes from the same backend that the voice upload uses.
-
-The command reads these inputs:
+The command reads these inputs; a model converts a file first when its container is not on this list:
 
 - WAV, MP3, and MP4 with AAC;
 - Ogg with Vorbis or Opus, and WebM with Opus;
 - raw 16 kHz mono s16 PCM (`.pcm`, `.s16`).
-
-Purpose: a model converts a file first when its container is not on this list.
 
 The command sends the whole clip through the online transcription backend. It uses
 `voice.default_backend` from the profile's config. The backend's key comes from

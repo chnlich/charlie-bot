@@ -67,6 +67,7 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
 
 - A full document with doctype, html, and body tags.
 - Self-contained: inline CSS and JS. External resources come only from `cdn.jsdelivr.net` or `unpkg.com`.
+- Paths stay in workspace form and people are named by role.
 - Self-explanatory: a reader with no prior conversation or project background understands the page on the first read. The
   page's language follows the user's artifact-language preference; the templates stay English.
 - Every statement sentence carries one label, in the page's language: a fact is its own source link
@@ -119,54 +120,26 @@ place. Version numbers are reserved for legs compared side by side.
 
 ### Cold-Read Gate
 
-Pages of every genre pass the cold-read gate: `plan`, `understanding`, `sitrep`, `debug`, `explain`, and `waiting` (a waiting
-page is the `prompts/web_reply.md` Form page). The gate has two parts: the genre's mechanical assertions, and one cold read
-of the final page. The PII scan keeps paths in workspace form and names people by role.
+Every page (`plan`, `understanding`, `sitrep`, `debug`, `explain`, `waiting`) reaches the user after its genre's
+assertions pass and one cold read of the final bytes has answered. `charliebot artifact check` runs both; page
+sharing, plan registration and `web status set` enforce the assertions. The cold read answers the eight questions of
+`prompts/cold_read.md`.
 
-- A page reaches the user only after its genre's assertions pass: page sharing, plan registration and the status set run them
-  (the status set also runs the fork assertions); where the assertion names a line, a failed assertion is reported with that
-  line, and the page is revised and checked again.
-- The final page passes the cold-read gate once: after its assertions pass, on bytes that no later change touches, with
-  `--trigger` set to the chat message that started the page. The cold read of `charliebot web status set` reads the item
-  with its page and counts as that page's cold read, so start no second cold read for it. Each Waiting on you item takes
-  one cold read.
-- The cold read is one model pass without context. It reads only the page and answers the eight questions in
-  `prompts/cold_read.md`. Its trigger is the chat message that started the page. For a plan, use the understanding page's
-  goal sentence verbatim; without an understanding page, use the originating request.
-- Run a plan version's cold read after the Improve round, in the same turn as verify. For every other genre, including
-  understanding, start the cold read before sharing, in the same turn as its Source Check when that check applies, and
-  fold the findings of both into one revision. A later `charliebot plan amend` that changes a plan version's bytes starts
-  that version's gate again (its assertions, then one cold read), unless the amend only answers cold-read findings.
-- A manager's cold read runs in a child session; after the child returns, end the turn, and its report wakes the manager.
-  A worker's cold read runs in the foreground and prints its report. The report names the page path, the SHA-256 of the page
-  bytes read, each failed model attempt, the answering model, and the eight answers verbatim.
-- Page height follows Page Opening, Height and Folding above.
-- Revise the page in place when a cold-read signal appears:
-  - answers 1, 2, or 3 differ from intent; answer 2 also signals when its epistemic state conflicts with the page labels;
-  - answer 4 names a section other than the first content section, or answer 6 answers no to any part of the trigger;
-  - answer 7 lists a term, or answer 8 says `NOT STATED` for any part of a page that reports a run;
-  - on a plan or understanding page, answer 3 omits a decision that the reader is asked for;
-  - answer 3 contains `FOLDED`, `NO DEMO` or `SETTLED` for an open decision, or omits an option shown on a visible
-    option line; a choice that the page settled is named in the settled block or in Other Details;
-  - answer 5 names a re-read point that is a `div.fork` decision fork in section 1, a jump between a fork and another section,
-    a run, its variables, or a difference between compared legs.
-  Revise each genuine clarity gap, and skip false positives on established project or domain terms; a shorthand that answer 7 lists is a genuine gap. For a plan, register the revision with `charliebot plan amend`. When
-  verify runs, combine the cold-read revisions and the verify findings in one amend. A revision that answers cold-read
-  findings closes with `--assertions-only` and starts no second cold read, unless answer 7 listed a term.
-- Answer 5 is `none`, or a list whose points begin with `-`; a heading line that opens the list is not a point. Answer 5
-  lists only the points the reader could not follow without going back. Until a calibrated threshold separates readable
-  pages from unreadable ones, the count of its points is advisory: the check prints the count with its points, exits 0
-  for any count, and no count fails the page or starts another cold read. Each point is read as a signal under the rules
-  above.
-- A reader-format fault is not a page failure. The gate cannot read an answer whose question 5 is neither `none` nor a list,
-  whose `none` sits beside a list, or that the parser refuses: a question with no reading, or a `none` beside a finding of
-  the same question. The foreground check reads again, up to three reads in all,
-  then exits with an error that starts `cold-read reader fault`: the page got no verdict, so run the check again. A child's
-  cold read takes its next backend, and its report names each fault as a failed attempt.
-- Register or share a page only after its cold read shows an answer: the report's `backend` line and its `re-read points`
-  line. A report of every model failed is no answer.
-- When a cold read fails, say so in the reply. When the page changes after the read starts, check every answer against the
-  current page.
+- `--trigger` is the chat message that started the page; for a plan, the understanding page's goal sentence verbatim,
+  or the originating request when there is no understanding page. A check that runs the cold read requires it.
+- Start the cold read in the same turn as the Source Check or verify, and fold all findings into one revision. A
+  waiting page's cold read runs at `web status set`, one per Waiting on you item; start no second read for it.
+- Revise the page in place for each real gap: an answer that differs from your intent or the page's labels, a problem
+  that becomes clear only after the first content section, a trigger part left unanswered, a listed term,
+  `NOT STATED`, or `FOLDED`, `NO DEMO` or `SETTLED` on an open decision. Skip false positives on established project or
+  domain terms; a shorthand that the term question lists is a genuine gap. Re-read points are advisory signals under
+  the same rule.
+- A revision that answers cold-read findings closes with `--assertions-only` and starts no second cold read, unless
+  the term question listed a term. A later `charliebot plan amend` that changes a version's bytes starts that
+  version's gate again, unless the amend only answers cold-read findings. When the page changed after the read
+  started, check every answer against the current page.
+- `cold-read reader fault` or a report of every model failed is no verdict: run the check again, and say so in the
+  reply when it still fails.
 
 ### Source Check
 
@@ -186,20 +159,12 @@ the facts.
 
 ### Taste Check
 
-Every page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) or a line in its settled block
-(`details#settled`) passes a read-only taste-match check before it reaches the user.
+A page with an open decision (a `div.fork` without `p.resolved` or class `resolved`) or a line in its settled block
+(`details#settled`) reaches the user after its taste-match check has run; `taste_check_spec.md` in this directory is
+the worker contract. On a check that is not assertions-only, a manager's `artifact check` dispatches the taste-match
+check with the cold read — alone on a waiting page, whose cold read runs at `web status set`; a page whose cold read
+runs separately gets the same contract through a read-only verify delegation before delivery.
 
-- `taste_check_spec.md` in this skill's directory defines the worker contract (`Scope: taste-match`) for every page genre.
-- A page with an open decision or a settled line reaches the user after its taste-match check has run; on a
-  non-assertions-only check, the page checker dispatches that check with the cold read.
-  A waiting page's check dispatches the taste-match worker alone, because its cold read runs at `web status set`. A page
-  whose cold read runs separately dispatches the same contract through read-only verify delegation before delivery.
-- A taste-match check lists only the open decisions and settled lines that have no usable verdict in the page's lineage,
-  or whose verdict the page has changed since and still holds back. A pure merge revision that adds no open decision
-  lists none of its items unless a verdict it holds still holds back the edited page. An open decision that the check does
-  not list keeps its lineage verdict, and the parser does not judge a verdict line that names no listed item.
-- The harness enforces two deterministic contracts. Page assertions verify every cited choice-precedent identifier against
-  the taste store (`taste-cited`). The pre-delivery gate checks pages only. It refuses a page, a status update, or a publish
-  of a page, whose open decisions or settled lines lack a completed taste-match verdict, whose reported omission or settled
-  precedent is unaddressed, or whose settled line the check did not judge `settled-by-taste`. Chat replies and reports are not
-  checked by the gate; the rule text in `prompts/master.md` governs them.
+- The gate refuses a page, a status update, or a publish whose open decisions or settled lines lack a completed
+  verdict or leave a reported omission, settled precedent or settled line unaddressed; its message names the item.
+  Chat replies and reports are not gated; the rule text in `prompts/master.md` governs them.

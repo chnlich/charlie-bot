@@ -10,9 +10,8 @@ Style for commit messages and pull request descriptions.
 
 ## Why
 
-- Open with the problem that the change removes, stated as its cost to the reviewer.
-- Keep the summary line on the effect. Put the mechanism in the body.
-- Say what the reviewer loses by skipping the change.
+- Open with the problem that the change removes, stated as its cost to the reviewer; keep the summary line on the
+  effect and the mechanism in the body. Say what the reviewer loses by skipping the change.
 
 ## How it works
 
@@ -21,14 +20,13 @@ Style for commit messages and pull request descriptions.
 
 ## Evidence
 
-- Quantify the problem and the improvement.
-- For each number, name its source, so that the reviewer can rerun it.
+- Quantify the problem and the improvement; name each number's source so the reviewer can rerun it.
 - When a failing case exists, give it in full:
   - the input that triggers it
   - the observed cost
   - how often it occurs
-- Name the past pattern that the change closes, so that the reviewer can recognize the next instance.
-- Mark each unverified claim, and name the gate that settles it.
+- Name the past pattern that the change closes, so the reviewer recognizes the next instance; mark each unverified
+  claim and name the gate that settles it.
 
 ## How the diff reads
 
@@ -56,6 +54,5 @@ generator-trailer form unless the delegation pins that backend and the required 
 Without that pin, the spec either names no trailer requirement or requires only the writer's own
 backend-required form.
 
-Their presence, absence, or wording is not a review defect by itself. No commit or fix round rewrites a message
-only to change them. The run record is the evidence for a run's backend and model. Already landed history stays
-unchanged.
+Their presence, absence, or wording is not a review defect; no commit or fix round rewrites a message only to change
+them, and already landed history stays unchanged. The run record is the evidence for a run's backend and model.

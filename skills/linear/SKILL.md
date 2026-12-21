@@ -12,7 +12,7 @@ Read, create, update, and search issues in Linear using the Linear GraphQL API.
 
 - API endpoint: `https://api.linear.app/graphql`
 - Key: a Personal API Key, which the operator stores in the profile home's `credentials.yaml` under `linear.api_key`.
-- Send every Linear request through `charliebot linear request`, including a request that a script builds: the script runs that command and does not call the GraphQL endpoint with its own HTTP client. The command is the one reader of the key, so the key stays out of session commands, output and run records.
+- Send every Linear request through `charliebot linear request`, including one a script builds: the script runs that command and does not call the GraphQL endpoint with its own HTTP client. The command is the one reader of the key, so the key stays out of session commands, output and run records.
 
 ## API Reference
 
@@ -59,14 +59,10 @@ Linear returns 50 items when `first` is omitted, and it documents no upper bound
 
 ### Two-path recall
 
-The two paths answer different questions, so run both and deduplicate before
-presenting. The semantic path `searchIssues(term:)`
-returns hits for unrelated terms, so it answers "does anything look like this"
-but cannot prove that no matching issue exists. The structured path
-`issues(filter:{or:[{title:{containsIgnoreCase:K}},{description:{containsIgnoreCase:K}}]})`
-answers "does an issue containing K exist"; an empty result is a usable negative.
-A conclusion of "no matching issue" requires the structured path; present the
-deduplicated union of both paths.
+The two paths answer different questions, so run both and deduplicate before presenting. The semantic path
+`searchIssues(term:)` answers "does anything look like this" but cannot prove that no matching issue exists; only an
+empty structured-path result is a usable negative, so a conclusion of "no matching issue" requires the structured
+path.
 
 ### Archived issues
 
@@ -82,20 +78,18 @@ unarchive (`issueUnarchive`), make the write, then archive it again
 - **Write language:** When the instance's host config sets the Linear write language, the Linear text you write follows it. `charliebot linear request` enforces that setting, and a subtree rule's `Linear-Language` directive overrides it inside that subtree.
 - **Default assignee:** Use the host-configured default assignee if one is set (host-specific skill / MEMORY); otherwise leave unassigned and ask the user.
 - **Issue writes:** Issue creation, updates, and comment posts proceed directly and are reported with the issue
-  identifier and link; issue and comment deletion follows the deletion rule in External System Writes. The canonical
-  rule is External System Writes in `~/workspace/charlie-bot/prompts/master.md`.
+  identifier and link; the write and deletion rules are External System Writes in
+  `~/workspace/charlie-bot/prompts/master.md`.
 - **Deleted duplicate comments:** After deleting an agent's own Linear comment that another comment on the issue keeps,
   report the deleted comment's id and the issue's comment list read back after the deletion.
-- **Feishu for documentation:** Create a Feishu document for a Linear issue when the user asks for one or when the issue's detail is meant for colleagues to read; otherwise the detail stays in the issue's session artifacts rather than in Linear comments or long descriptions. When a doc exists, each Linear issue maps to **one** Feishu document, subsequent updates append to the same Feishu doc never a new one, the Feishu doc title matches the Linear issue title, and the Feishu doc URL is linked in the Linear issue description.
+- **Feishu for documentation:** Create a Feishu document for a Linear issue when the user asks for one or when the issue's detail is meant for colleagues to read; otherwise the detail stays in the issue's session artifacts, not Linear comments or long descriptions. A doc maps one-to-one with its issue: updates append to the same doc, the doc title matches the issue title, and the doc URL is linked in the issue description.
 - **Default Feishu doc sharing:** When creating the Feishu doc associated with a Linear issue, set its public permission following the policy in the Feishu skill (skills/feishu/SKILL.md). Any Feishu permission change for that doc, including the default `tenant_readable` setup, needs explicit user approval before the permission write is sent.
 
 ## Content conventions
 
 - Issue body: goal and deliverables only. No status updates, no implementation
-  detail, no results. When no Feishu doc exists, progress and technical content
-  live in the issue's session artifacts; when one exists, they live in the linked
-  Feishu doc.
+  detail, no results. Progress and technical content live in the issue's session
+  artifacts, or in the linked Feishu doc when one exists.
 - Externally shared Feishu result docs are written in the report language that the instance's own rules name,
-  structured as:
-  what was done, which optimizations, final results, experiment environment,
-  reproducible scripts. No process narrative.
+  structured as: what was done, which optimizations, final results, experiment environment, reproducible scripts.
+  No process narrative.

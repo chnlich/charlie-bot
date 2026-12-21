@@ -5,12 +5,9 @@ rule and the pointers. The page length and folding rules live in `skills/file-se
 
 ## Vocabulary
 
-Model reads that check agent-work terms receive the full agent-work list, and unexplained-word checks use the terms
-the reader knows. `reader_vocabulary` loads both lists from this section's nested names and fails when a list is
-missing. The host config's `ui.known_terms` joins the host's project, colleague and usual names to the known terms at
-load time; an agent-work term stays an agent-work term even when the host lists it. The code-side reply refusal reads
-neither list. It refuses the fixed rule terms in `RULE_DEFINED_TERMS` (`user_text_checks`), which leave out ordinary
-English words of the agent-work list, such as node, line and divergence, and the known concept `起飞`.
+The host config's `ui.known_terms` joins the host's project, colleague and usual names to the known terms; an
+agent-work term stays an agent-work term even when the host lists it. The reply refusal covers only the fixed rule
+terms: ordinary English words of the agent-work list (node, line, divergence) and `起飞` are not refused.
 
 - Prefer commas, colons, parentheses, or restructuring over dashes in prose (code excepted), and the full form over
   contractions.
@@ -66,37 +63,33 @@ The reader wants the reason first and the mechanism second, at every scale: the
 goal of the subsystem, the reason a rule exists, the reason a line reads the way
 it does.
 
-- Give each claim its reason in the same breath, so no rule reads as arbitrary.
-- Carry the reason down to the smallest level. A constant, a fallback branch, and
-  a comment each have a motive worth one clause.
+- Give each claim its reason in the same breath, so no rule reads as arbitrary; carry the reason down to the smallest
+  level — a constant, a fallback branch, and a comment each have a motive worth one clause.
 - Start from a problem the reader already feels, then derive the requirement.
 
 ## Order
 
-- Order sections by cause, so each reason arrives before the thing it explains.
-- Restructure when the keystone turns up late, so it lands where it is first
-  needed.
+- Order sections by cause, so each reason arrives before the thing it explains; restructure when the keystone turns
+  up late, so it lands where it is first needed.
 - Let each step name what it takes from the step before.
-- Open each section with its conclusion before the mechanism, so a reader can stop once the answer
-  is clear.
+- Open each section with its conclusion before the mechanism, so a reader can stop once the answer is clear.
 
 ## Evidence Detail
 
 - Anchor on measured values, derive the rest from them, label the derived ones, and recompute anything a figure shows.
 - Mark inference as inference, and keep verified, refuted, and open visible. A reply's marks follow the Form section of
-  `prompts/web_reply.md`, and its labels follow the reply's language. Treat a repeated question as a missing answer, and
-  read the source for it. Correct a superseded claim in place, in one sentence.
+  `prompts/web_reply.md`, and its labels follow the reply's language. Treat a repeated question as a missing answer,
+  and read the source for it. Correct a superseded claim in place, in one sentence.
 - Use real data or N/A for each value, keep column names stable, and state whether each measured result is good or bad.
 - Name the branch and revision for version-specific code, and the branch and commit in a merge or push report.
 - Name the clickable link of each delivered artifact in the reply, with its key content.
-
-- Compute the failing case and show the numbers.
-- Give each key mechanism one real data example small enough to check by hand.
+- Compute the failing case and show the numbers; give each key mechanism one real data example small enough to check
+  by hand.
 - A deliverable reshaping an enumerated list shows the full item-to-product mapping.
 - A negative or exhaustive claim names the known positive its probe matched first.
 - Read code at one revision: choose it from the question's subject before reading (the line of the project that the
-  session group names, the revision a run executed, or the branch work lands on), and name the branch and revision when
-  the answer is about version-specific code.
+  session group names, the revision a run executed, or the branch work lands on), and name the branch and revision
+  when the answer is about version-specific code.
 - In a review handoff, include a CharlieBot diff-viewer link for the exact range beside the PR link.
 
 ## Naming Detail

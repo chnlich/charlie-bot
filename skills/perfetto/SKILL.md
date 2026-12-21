@@ -47,15 +47,6 @@ Optional params:
 Pass one or more `trace=` params, each naming a trace file the way the `file-server` skill writes a
 file link.
 
-## Examples
-
-| Scenario | URL |
-|---|---|
-| Cross-rank merge for one step | `<base_url>/perfetto?dir=/path/to/traces/step100` |
-| Scope `?dir=` to one time window | `<base_url>/perfetto?dir=/path/to/traces&pattern=trace_rank*_step100.json` |
-| Only rank 0 | `<base_url>/perfetto?trace=/absolute_filepath/path/to/traces/trace_rank000_step100.json` |
-| Two time windows of rank 0 | generate **two separate links**, one per window, rather than one combined `?dir=` |
-
 ## Rules
 
 - Only JSON traces can be merged; a protobuf trace shows only the first file.

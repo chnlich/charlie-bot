@@ -20,6 +20,9 @@ pub(crate) struct TalkSettings {
   /// Whether the page's socket goes through the server's relay, which holds the key: the `voice.talk.use_relay` key.
   /// Off, the page connects to the live service with a token the server minted.
   pub(crate) use_relay: bool,
+  /// The default main session the talk page opens and sends to: the `voice.talk.session` key. Unset, the talk
+  /// entries and tab stay hidden.
+  pub(crate) session: Option<String>,
 }
 
 /// The block as the file writes it. [`TalkSettings::try_from`] checks it into [`TalkSettings`].
@@ -35,6 +38,10 @@ pub(crate) struct RawTalkSettings {
   /// The `voice.talk.use_relay` key. Absent, the page connects with a token.
   #[serde(default)]
   use_relay: bool,
+  /// The `voice.talk.session` key. Absent, the block has no default session and the talk entries stay hidden;
+  /// present, it must be a non-empty session id.
+  #[serde(default, deserialize_with = "session_id")]
+  session: Option<String>,
 }
 
 impl TryFrom<RawTalkSettings> for TalkSettings {
@@ -56,7 +63,22 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
         text_repr::str_repr(&credential)
       )
     })?;
-    Ok(Self { model, endpoint, credential, use_relay: raw.use_relay })
+    Ok(Self { model, endpoint, credential, use_relay: raw.use_relay, session: raw.session })
+  }
+}
+
+/// `voice.talk.session` as the file writes it: absent is `None`, which leaves the talk entries hidden; a present
+/// value must be a non-empty session id, so an empty one fails the parse with the field named.
+fn session_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  match serde_yaml::Value::deserialize(deserializer)? {
+    serde_yaml::Value::String(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_string())),
+    serde_yaml::Value::Null | serde_yaml::Value::String(_) => {
+      Err(<D::Error as serde::de::Error>::custom("voice.talk.session is empty in config.yaml"))
+    }
+    _ => Err(<D::Error as serde::de::Error>::custom("voice.talk.session must be a session id")),
   }
 }
 

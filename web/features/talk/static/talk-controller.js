@@ -513,6 +513,26 @@ function createTalkController(deps) {
     }
   }
 
+  // The baselines of the sessions open at the start, read beside it rather than inside it: the first poll, due at
+  // once, walks the same tree for every session not yet named, so the start waits on neither. A reply that arrives
+  // in between is still new, anchored at startedAtMs.
+  async function warmBaselines() {
+    if (polling) return;
+    const rows = await talkOpenSessions(deps.fetchFn);
+    for (const row of rows) {
+      if (names.has(row.id)) continue;
+      try {
+        // A reply that arrives while the baselines are read is new, as it is for a session first seen later.
+        const baseline = await talkBaselineAt(deps.fetchFn, row.id, startedAtMs);
+        names.set(row.id, row.name);
+        book.setBaseline(row.id, baseline);
+      } catch (error) {
+        // The session takes its baseline at the next poll, as a session first seen after the start does.
+        failSession(row.id, row.name, error);
+      }
+    }
+  }
+
   // Starts listening for the chief `chiefId`. A stored message that the server has not taken is put to the person
   // first: the next yes sends it, under its own request id.
   async function startListening(chiefId) {
@@ -531,21 +551,10 @@ function createTalkController(deps) {
       showState('offline', {reason: text.reason.unknown});
       return false;
     }
-    const rows = await talkOpenSessions(deps.fetchFn);
-    for (const row of rows) {
-      try {
-        // A reply that arrives while the baselines are read is new, as it is for a session first seen later.
-        const baseline = await talkBaselineAt(deps.fetchFn, row.id, startedAtMs);
-        names.set(row.id, row.name);
-        book.setBaseline(row.id, baseline);
-      } catch (error) {
-        // The session takes its baseline at the next poll, as a session first seen after the start does.
-        failSession(row.id, row.name, error);
-      }
-    }
     nextPollAt = 0;
     showState('listening');
     openFor(null);
+    warmBaselines().catch(reportError);
     return true;
   }
 

@@ -22,6 +22,26 @@ test('start opens one live session with no press, and the microphone runs', asyn
   assert.equal(h.wakeLock.acquired, 1);
 });
 
+test('start does not wait for the session list: a tree read that never answers still lets the talk start', async () => {
+  const h = build();
+  h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];
+  h.server.events.set(CHIEF, [{event_index: 0, role: 'user', content: 'start'}]);
+  let answerTree = () => {};
+  h.server.treeHold = new Promise((resolve) => { answerTree = resolve; });
+  const outcome = await Promise.race([
+    h.controller.start(CHIEF).then(() => 'started'),
+    new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
+  ]);
+  answerTree();
+  assert.equal(outcome, 'started');
+  await settle();
+  assert.equal(h.mic.started, 1);
+  assert.equal(h.server.liveCreated.length, 1);
+  assert.equal(h.ui.states.at(-1), 'listening');
+  await settle();
+  assert.deepEqual(h.reports, []);
+});
+
 test('the live socket sends binary messages, and the page reads them: the connected frame arrives as an ArrayBuffer', async () => {
   const h = build();
   h.server.rows = [{id: CHIEF, name: 'Chief', task_state: 'open', has_unread: false, parent: null}];

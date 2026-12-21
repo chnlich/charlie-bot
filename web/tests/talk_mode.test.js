@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
-// The Talk tab on the session page: the registration shape, the `talk=1` mode flag, the stored-chief cold entry,
-// the entry gestures and the automatic start, the hide/show pause composition, and the start screen's chief row.
-// The page part's inline script is checked for the boot rewrite, the loader list and the configuration gate; the
-// adapter runs against a recording controller, since talk_page.test.js owns the controller's own contract.
+// The Talk tab on the session page: the registration shape, the `talk=1` mode flag, the configured default session's
+// cold entry, the entry gestures and the automatic start, the hide/show pause composition, and the start screen's
+// chief row. The page part's inline script is checked for the boot rewrite, the loader list and the configuration
+// gate; the adapter runs against a recording controller, since talk_page.test.js owns the controller's own contract.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -54,9 +54,10 @@ for (const part of TALK_PARTS) {
   });
 }
 
-test('the page sets window.TALK_TABLE once and loads no pending-send copy', () => {
+test('the page sets window.TALK_TABLE and window.TALK_SESSION once and loads no pending-send copy', () => {
   const scripts = readPackageStatic('features', 'talk', 'page_scripts.html');
   assert.equal(scripts.match(/window\.TALK_TABLE\s*=/g).length, 1);
+  assert.equal(scripts.match(/window\.TALK_SESSION\s*=/g).length, 1);
   assert.doesNotMatch(scripts, /pending-send/);
   // The session page already carries pending-send.js; a second copy would redeclare its consts.
   const chatScripts = fs.readFileSync(path.join(WEB, 'templates', 'partials', 'chat_scripts.html'), 'utf8');
@@ -67,14 +68,15 @@ test('the page sets window.TALK_TABLE once and loads no pending-send copy', () =
 // The inline boot/entry script of page_scripts.html.
 // ---------------------------------------------------------------------------
 
-// The script body with its Jinja resolved: the gate is asserted above, the table literal is a fixture here.
+// The script body with its Jinja resolved: the gate is asserted above, the table and session literals are fixtures.
 function pageScriptSource() {
   const html = readPackageStatic('features', 'talk', 'page_scripts.html');
   const body = html.match(/<script>([\s\S]*)<\/script>/)[1];
   return body
       .replace(/\{%-?\s*if talk_enabled\(\)\s*-?%\}/, '')
       .replace(/\{%-?\s*endif\s*-?%\}/, '')
-      .replace(/\{\{\s*talk_table\(\)\s*\|\s*tojson\s*\}\}/, JSON.stringify({code: 'en'}));
+      .replace(/\{\{\s*talk_table\(\)\s*\|\s*tojson\s*\}\}/, JSON.stringify({code: 'en'}))
+      .replace(/\{\{\s*talk_session\(\)\s*\|\s*tojson\s*\}\}/, JSON.stringify(CHIEF));
 }
 
 function fakeElement(id) {
@@ -203,7 +205,7 @@ async function fireBoot(page) {
 }
 
 // ---------------------------------------------------------------------------
-// The inline script: boot, entries, the stored chief and the loader.
+// The inline script: boot, entries and the configured default session.
 // ---------------------------------------------------------------------------
 
 test('talk=1 opens the tab at boot with its from source and loads the modules once', async () => {
@@ -270,27 +272,32 @@ test('the welcome view without the panel loads scripts but switches nowhere', as
   assert.equal(page.entries.length, 0);
 });
 
-test('a shell boot with talk=1 fills the empty session from the stored chief', () => {
+test('a shell boot with talk=1 fills the empty session from the configured default, not browser storage', () => {
   const page = loadPageScript({
     url: '/?session=&talk=1&from=home',
-    stored: {'charliebot-talk-chief': CHIEF},
+    stored: {'charliebot-talk-chief': 'session-stored-chief'},
   });
   const rewritten = new URL(page.historyCalls[0], 'https://app.test');
   assert.equal(rewritten.searchParams.get('session'), CHIEF);
   assert.equal(rewritten.searchParams.get('talk'), '1');
   assert.equal(rewritten.searchParams.get('from'), 'home');
+  // The stored value is never read as a target: it stays untouched in storage.
+  assert.equal(page.localStorage.getItem('charliebot-talk-chief'), 'session-stored-chief');
 });
 
-test('a shell boot with no stored chief leaves the session empty', () => {
+test('a shell boot with talk=1 fills the empty session even with nothing stored', () => {
   const page = loadPageScript({url: '/?session=&talk=1'});
+  const rewritten = new URL(page.historyCalls[0], 'https://app.test');
+  assert.equal(rewritten.searchParams.get('session'), CHIEF);
+});
+
+test('a named session is never rewritten', () => {
+  const page = loadPageScript({url: '/?session=other&talk=1'});
   assert.equal(page.historyCalls.length, 0);
 });
 
-test('a named session is never rewritten by the stored chief', () => {
-  const page = loadPageScript({
-    url: '/?session=other&talk=1',
-    stored: {'charliebot-talk-chief': CHIEF},
-  });
+test('a shell boot without talk=1 leaves the session empty', () => {
+  const page = loadPageScript({url: '/?session='});
   assert.equal(page.historyCalls.length, 0);
 });
 
@@ -327,15 +334,17 @@ function fakeController() {
   return controller;
 }
 
-// Loads the modules the adapter's load-time and entry paths touch: the screen text, the request helpers the session
-// walk uses, the session walk itself and the adapter, with the page's own globals stubbed.
+// Loads the modules the adapter's load-time and entry paths touch: the screen text, the session walk the controller
+// keeps for reply polling, and the adapter, with the page's own globals stubbed. `talkSession` is the server's
+// configured default; `displayed` is what composerTargetSession reports as the session on screen.
 function loadAdapter({
   sessionId = CHIEF,
+  sessionName = 'Chief session',
   url = '/?session=' + CHIEF,
   stored = {},
   visibility = 'visible',
   micState = 'granted',
-  treeRows = [{id: CHIEF, name: 'Chief session', task_state: 'open', has_unread: false, child_count: 0}],
+  talkSession = CHIEF,
 } = {}) {
   const {document, elements} = pageDom();
   document.visibilityState = visibility;
@@ -355,7 +364,28 @@ function loadAdapter({
   const controllers = [];
   const controllerDeps = [];
   const intervals = [];
-  const fetches = [];
+  const switches = [];
+  const switchesPending = [];
+  const opens = [];
+  const opensPending = [];
+  const displayed = {id: sessionId, name: sessionName};
+  // An open of `id` that settles when the test lands it or fails it (the page stays on the session it had). A landing
+  // and a failure fire the events session-open.js fires for them.
+  const settledOpen = (id, started, pending) => new Promise((resolve) => {
+    started.push(id);
+    pending.push({
+      land: () => {
+        context.SESSION_ID = id;
+        document._fire('charliebot:active-session-changed');
+        document._fire('charliebot:session-switched');
+        resolve();
+      },
+      fail: () => {
+        document._fire('charliebot:session-open-failed', {detail: {sessionId: id}});
+        resolve();
+      },
+    });
+  });
   const context = {
     console,
     URL,
@@ -390,12 +420,21 @@ function loadAdapter({
     TALK_OUT_RATE: 24000,
     ACCESS_KEY_NAME: 'charliebot_access_key',
     SESSION_ID: sessionId,
+    TALK_SESSION: talkSession,
+    // The page's switch takes the welcome view's route when no session is open: as session-open.js does, it navigates
+    // to the session's URL and opens nothing in place, so the talk mode in the address is lost.
+    switchSession: (id) => {
+      if (!context.SESSION_ID) {
+        location.href = '/?session=' + id;
+        return undefined;
+      }
+      return settledOpen(id, switches, switchesPending);
+    },
+    // The open the shell's boot and a talk entry use when no session is open: it lands in place.
+    openSession: (id) => settledOpen(id, opens, opensPending),
+    composerTargetSession: () => displayed,
     registerTab: (tab) => tabs.push(tab),
     fetch: async (path) => {
-      fetches.push(path);
-      if (String(path).startsWith('/api/sessions/tree')) {
-        return json({items: treeRows, next_cursor: null});
-      }
       throw new Error(`unexpected fetch ${path}`);
     },
     createTalkController: (deps) => {
@@ -415,7 +454,10 @@ function loadAdapter({
   for (const name of ['talk-text.js', 'talk-api.js', 'talk-sessions.js', 'talk-page.js']) {
     vm.runInContext(readPackageStatic('features', 'talk', name), context, {filename: name});
   }
-  return {context, document, elements, localStorage, location, historyCalls, tabs, controllers, controllerDeps, intervals, fetches};
+  return {
+    context, document, elements, localStorage, location, historyCalls, tabs, controllers, controllerDeps,
+    intervals, switches, switchesPending, opens, opensPending, displayed,
+  };
 }
 
 function tabOf(adapter) {
@@ -442,16 +484,23 @@ test('the adapter registers the talk tab that keeps the session and hides the ch
   assert.equal(typeof tab.onHide, 'function');
 });
 
-test('the start screen names the open session and fills the parked memory', async () => {
+test('the start screen names the configured session and fills the parked memory', async () => {
   const adapter = loadAdapter({stored: {'charliebot-talk-parked-confirmed': '1'}});
   tabOf(adapter).onShow();
   await drain();
   const el = adapter.elements;
   assert.equal(el.get('talk-title').textContent, 'Talk to the chief');
-  assert.equal(el.get('talk-chief-name').textContent, CHIEF);
+  assert.equal(el.get('talk-chief-name').textContent, 'Chief session');
   assert.equal(el.get('talk-parked').checked, true);
   assert.equal(el.get('talk-toggle').textContent, 'Start talking');
   assert.equal(el.get('talk-toggle').disabled, false);
+});
+
+test('the chief row falls back to the configured id while its name is not on screen', async () => {
+  const adapter = loadAdapter({sessionName: null});
+  tabOf(adapter).onShow();
+  await drain();
+  assert.equal(adapter.elements.get('talk-chief-name').textContent, CHIEF);
 });
 
 test('the setup cards fill their states: microphone permission, parked test and chief', async () => {
@@ -464,8 +513,8 @@ test('the setup cards fill their states: microphone permission, parked test and 
   assert.equal(el.get('talk-mic-status').textContent, 'Allowed');
   assert.equal(el.get('talk-parked-title').textContent, 'Parked test');
   assert.equal(el.get('talk-parked-status').textContent, 'Required');
-  assert.equal(el.get('talk-chief-text').textContent, 'Inherited from the session you are already in.');
-  assert.equal(el.get('talk-chief-status').textContent, 'Current session');
+  assert.equal(el.get('talk-chief-text').textContent, 'The server\'s default session.');
+  assert.equal(el.get('talk-chief-status').textContent, 'Default session');
   assert.equal(el.get('talk-pending-rule').textContent, 'Say yes to send. Anything else keeps it unsent.');
 
   // Checking the parked test flips its pill to the confirmed state.
@@ -482,13 +531,12 @@ test('the microphone card reports the permission state honestly', async () => {
   }
 });
 
-test('with no session open the chief row asks for one and start is unavailable', () => {
-  const adapter = loadAdapter({sessionId: null, url: '/?session='});
+test('with no session open the chief row still names the configured session', () => {
+  const adapter = loadAdapter({sessionId: null, sessionName: null, url: '/?session='});
   const el = adapter.elements;
-  assert.equal(el.get('talk-chief-name').textContent, 'Choose the chief session');
-  assert.equal(el.get('talk-chief-status').textContent, 'No session');
-  assert.equal(el.get('talk-chief-text').textContent, 'Open a session in the sidebar, then come back here.');
-  assert.equal(el.get('talk-toggle').disabled, true);
+  assert.equal(el.get('talk-chief-name').textContent, CHIEF);
+  assert.equal(el.get('talk-chief-status').textContent, 'Default session');
+  assert.equal(el.get('talk-toggle').disabled, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -538,17 +586,16 @@ async function startViaToggle(adapter) {
   await drain();
 }
 
-test('a start sends to the session open at that moment and holds it while the page browses on', async () => {
-  const adapter = loadAdapter();
+test('a start sends to the configured session and holds it while the page browses on', async () => {
+  const adapter = loadAdapter({sessionId: 'session-other', sessionName: 'Other', url: '/?session=session-other'});
   await startViaToggle(adapter);
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
-  assert.equal(adapter.context.SESSION_ID, CHIEF);
   // The open session moves on; the running talk keeps its chief.
-  adapter.context.SESSION_ID = 'session-other';
+  adapter.context.SESSION_ID = 'session-third';
   assert.equal(adapter.controllers[0].calls.filter((c) => c[0] === 'start').length, 1);
 });
 
-test('a repeated entry while a talk runs builds no second controller', async () => {
+test('a repeated entry while a talk runs builds no second controller and opens nothing', async () => {
   const adapter = loadAdapter();
   const tab = tabOf(adapter);
   tab.onShow();
@@ -558,6 +605,174 @@ test('a repeated entry while a talk runs builds no second controller', async () 
   adapter.context.talkEnter('sidebar');
   await drain();
   assert.equal(adapter.controllers.length, 1);
+  assert.deepEqual(adapter.switches, []);
+});
+
+test('an entry from another session opens the configured session before the talk can start', async () => {
+  for (const source of ['home', 'sidebar', 'tab']) {
+    const adapter = loadAdapter({
+      sessionId: 'session-other',
+      sessionName: 'Other session',
+      url: '/?session=session-other',
+      stored: {'charliebot-talk-parked-confirmed': '1'},
+    });
+    tabOf(adapter).onShow();
+    adapter.context.talkEnter(source);
+    await drain();
+    // The entry opened the configured session through the page's own path; nothing started before it landed.
+    assert.deepEqual(adapter.switches, [CHIEF], source);
+    assert.equal(adapter.controllers.length, 0, source);
+    // The open lands: the session id is set, the switched event fires, and the switch settles.
+    adapter.displayed.id = CHIEF;
+    adapter.displayed.name = 'Chief session';
+    adapter.switchesPending[0].land();
+    await drain();
+    assert.equal(adapter.controllers.length, 1, source);
+    assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF], source);
+    assert.equal(adapter.elements.get('talk-chief-name').textContent, 'Chief session', source);
+  }
+});
+
+test('a repeated entry while the configured open is in flight stacks no second switch', async () => {
+  const adapter = loadAdapter({
+    sessionId: 'session-other',
+    url: '/?session=session-other',
+    stored: {'charliebot-talk-parked-confirmed': '1'},
+  });
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  adapter.context.talkEnter('sidebar');
+  await drain();
+  assert.deepEqual(adapter.switches, [CHIEF]);
+  adapter.switchesPending[0].land();
+  await drain();
+  assert.equal(adapter.controllers.length, 1);
+});
+
+test('an entry whose open fails starts no talk when the person opens the configured session later', async () => {
+  const adapter = loadAdapter({
+    sessionId: 'session-other',
+    sessionName: 'Other session',
+    url: '/?session=session-other',
+    stored: {'charliebot-talk-parked-confirmed': '1'},
+  });
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  // The open fails: the switch settles with the page still on the other session.
+  adapter.switchesPending[0].fail();
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+  // A later pick of the configured session is not an entry gesture: the start screen waits for the person.
+  adapter.displayed.id = CHIEF;
+  adapter.displayed.name = 'Chief session';
+  adapter.context.SESSION_ID = CHIEF;
+  adapter.document._fire('charliebot:session-switched');
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+});
+
+// Whether the start screen shows a notice line: the gate tests name the state, not the copy.
+function noticeShown(adapter) {
+  const notice = adapter.elements.get('talk-notice');
+  return !notice.hidden && notice.textContent !== '';
+}
+
+test('a failed open of the configured session refuses Start: no controller, the notice shows', async () => {
+  const adapter = loadAdapter({
+    sessionId: 'session-other',
+    sessionName: 'Other session',
+    url: '/?session=session-other',
+    stored: {'charliebot-talk-parked-confirmed': '1'},
+  });
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  adapter.switchesPending[0].fail();
+  await drain();
+  assert.equal(noticeShown(adapter), true);
+  // The person's own Start is refused rather than sent to the session whose open is known to have failed.
+  adapter.elements.get('talk-parked').checked = true;
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+});
+
+test('a configured session whose paint throws refuses the entry and Start; its later paint clears the refusal', async () => {
+  const adapter = loadAdapter({
+    sessionId: 'session-other',
+    sessionName: 'Other session',
+    url: '/?session=session-other',
+    stored: {'charliebot-talk-parked-confirmed': '1'},
+  });
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  // The page has the configured session open when its paint throws: the switch settles with SESSION_ID set, and the
+  // page reports the failed open.
+  adapter.context.SESSION_ID = CHIEF;
+  adapter.switchesPending[0].fail();
+  await drain();
+  assert.equal(adapter.controllers.length, 0, 'the entry starts no talk on a session whose paint failed');
+  assert.equal(noticeShown(adapter), true);
+  // The retry's paint lands the session: the refusal ends and Start sends to it.
+  adapter.document._fire('charliebot:session-rendered', {detail: {sessionId: CHIEF}});
+  await drain();
+  assert.equal(noticeShown(adapter), false);
+  adapter.elements.get('talk-parked').checked = true;
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
+});
+
+test('a configured session that opens after a failure clears the refusal and Start sends to it', async () => {
+  const adapter = loadAdapter({sessionId: 'session-other', sessionName: 'Other session', url: '/?session=session-other'});
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('tab');
+  await drain();
+  adapter.switchesPending[0].fail();
+  await drain();
+  adapter.context.talkEnter('tab');
+  await drain();
+  adapter.switchesPending[1].land();
+  await drain();
+  assert.equal(noticeShown(adapter), false);
+  adapter.elements.get('talk-parked').checked = true;
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
+});
+
+test('a failed open of another session leaves the configured session startable', async () => {
+  const adapter = loadAdapter();
+  tabOf(adapter).onShow();
+  await drain();
+  adapter.document._fire('charliebot:session-open-failed', {detail: {sessionId: 'session-other'}});
+  await drain();
+  assert.equal(noticeShown(adapter), false);
+  adapter.elements.get('talk-parked').checked = true;
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
+});
+
+test('an entry on the shell navigates to the configured session before any start', async () => {
+  const adapter = loadAdapter({
+    sessionId: null,
+    sessionName: null,
+    url: '/?session=',
+    stored: {'charliebot-talk-parked-confirmed': '1'},
+  });
+  tabOf(adapter).onShow();
+  adapter.context.talkEnter('sidebar');
+  await drain();
+  const target = new URL(adapter.location.href, 'https://app.test');
+  assert.equal(target.searchParams.get('session'), CHIEF);
+  assert.equal(target.searchParams.get('talk'), '1');
+  assert.equal(target.searchParams.get('from'), 'sidebar');
+  assert.equal(adapter.switches.length, 0);
+  assert.equal(adapter.opens.length, 0);
+  assert.equal(adapter.controllers.length, 0);
 });
 
 test('an entry gesture auto-starts only with the parked test and a granted microphone', async () => {
@@ -581,46 +796,67 @@ test('an entry gesture auto-starts only with the parked test and a granted micro
   }
 });
 
-test('an entry without a gesture does not auto-start', async () => {
-  const adapter = loadAdapter({stored: {'charliebot-talk-parked-confirmed': '1'}});
+test('an entry without a gesture opens the configured session but does not auto-start', async () => {
+  const adapter = loadAdapter({
+    sessionId: 'session-other',
+    url: '/?session=session-other',
+    stored: {'charliebot-talk-parked-confirmed': '1'},
+  });
   adapter.context.talkEnter(null);
   adapter.context.talkEnter('share');
   await drain();
+  assert.deepEqual(adapter.switches, [CHIEF]);
   assert.equal(adapter.controllers.length, 0);
 });
 
-test('an auto-start that arrives before the session its URL names opens waits for that open', async () => {
-  // The shell boot filled session= from the stored chief, and that open is still in flight.
+test('an auto-start on a shell whose URL names the configured session opens it, then starts', async () => {
+  // The shell boot filled session= from the configured default and its open is still in flight, so no session is open
+  // yet: the entry takes that open with openSession, which lands in place. The welcome view's switch would navigate
+  // away and drop the talk mode.
   const adapter = loadAdapter({
     sessionId: null,
+    sessionName: null,
     url: '/?session=' + CHIEF,
     stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
   adapter.context.talkEnter('home');
   await drain();
+  assert.deepEqual(adapter.opens, [CHIEF]);
+  assert.deepEqual(adapter.switches, []);
+  // No navigation: the talk mode flag the tab wrote is still in the address.
+  assert.equal(searchParams(adapter).get('talk'), '1');
   assert.equal(adapter.controllers.length, 0);
-  // The boot's open lands: the session id is set, then the rendered event fires.
-  adapter.context.SESSION_ID = CHIEF;
-  adapter.document._fire('charliebot:session-rendered');
+  // The open lands: the session id is set, then the switched event fires.
+  adapter.opensPending[0].land();
   await drain();
   assert.equal(adapter.controllers.length, 1);
   assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
 });
 
-test('an entry with no session named does not start when a session is picked later', async () => {
+test('a failed open on a shell leaves no wait: a later pick of the configured session starts no talk', async () => {
   const adapter = loadAdapter({
     sessionId: null,
-    url: '/?session=',
+    sessionName: null,
+    url: '/?session=' + CHIEF,
     stored: {'charliebot-talk-parked-confirmed': '1'},
   });
   tabOf(adapter).onShow();
-  adapter.context.talkEnter('sidebar');
+  adapter.context.talkEnter('home');
   await drain();
-  // The person picks a session in the sidebar: the open lands and both events fire. No gesture starts the talk.
+  adapter.opensPending[0].fail();
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+  assert.equal(noticeShown(adapter), true);
+  adapter.elements.get('talk-parked').checked = true;
+  adapter.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.equal(adapter.controllers.length, 0);
+  // The Talk tab stays shown through a session switch; the person opens the configured session later.
+  adapter.displayed.id = CHIEF;
+  adapter.displayed.name = 'Chief session';
   adapter.context.SESSION_ID = CHIEF;
   adapter.document._fire('charliebot:session-switched');
-  adapter.document._fire('charliebot:session-rendered');
   await drain();
   assert.equal(adapter.controllers.length, 0);
 });
@@ -649,12 +885,6 @@ test('a tab shown again during the auto-start wait still auto-starts the talk', 
 });
 
 test('the start gates show their notices on the start screen', async () => {
-  const noSession = loadAdapter({sessionId: null, url: '/?session='});
-  noSession.elements.get('talk-toggle')._fire('click');
-  await drain();
-  assert.equal(noSession.elements.get('talk-notice').hidden, false);
-  assert.match(noSession.elements.get('talk-notice').textContent, /chief session/);
-
   const noParked = loadAdapter();
   tabOf(noParked).onShow();
   await drain();
@@ -662,6 +892,14 @@ test('the start gates show their notices on the start screen', async () => {
   await drain();
   assert.match(noParked.elements.get('talk-notice').textContent, /parked test/);
   assert.equal(noParked.controllers.length, 0);
+
+  // With no session open the start still sends to the configured session: the gate is the parked test alone.
+  const noSession = loadAdapter({sessionId: null, sessionName: null, url: '/?session='});
+  tabOf(noSession).onShow();
+  noSession.elements.get('talk-parked').checked = true;
+  noSession.elements.get('talk-toggle')._fire('click');
+  await drain();
+  assert.deepEqual(noSession.controllers[0].calls[0], ['start', CHIEF]);
 });
 
 // ---------------------------------------------------------------------------
@@ -722,64 +960,16 @@ test('the pending card shows the waiting words and hides when the wait ends', as
   assert.equal(adapter.elements.get('talk-pending').hidden, true);
 });
 
-test('the stored chief is forgotten when the session tree no longer lists it', async () => {
-  const dead = loadAdapter({
-    stored: {'charliebot-talk-chief': 'session-dead'},
-    treeRows: [{id: CHIEF, name: 'Chief session', task_state: 'open', has_unread: false, child_count: 0}],
-  });
-  tabOf(dead).onShow();
-  await drain();
-  assert.equal(dead.localStorage.getItem('charliebot-talk-chief'), null);
-
-  const live = loadAdapter({
-    stored: {'charliebot-talk-chief': CHIEF},
-    treeRows: [{id: CHIEF, name: 'Chief session', task_state: 'open', has_unread: false, child_count: 0}],
-  });
-  tabOf(live).onShow();
-  await drain();
-  assert.equal(live.localStorage.getItem('charliebot-talk-chief'), CHIEF);
-});
-
-test('a session on screen that the tree does not list as open is no send target', async () => {
-  const adapter = loadAdapter({
-    sessionId: 'session-closed',
-    url: '/?session=session-closed',
-    stored: {'charliebot-talk-parked-confirmed': '1'},
-  });
+test('the chief row keeps the configured session while the page browses another', async () => {
+  const adapter = loadAdapter({sessionId: 'session-other', sessionName: 'Other session', url: '/?session=session-other'});
   tabOf(adapter).onShow();
   await drain();
-  assert.equal(adapter.elements.get('talk-chief-name').textContent, 'Choose the chief session');
-  assert.equal(adapter.elements.get('talk-toggle').disabled, true);
-
+  // The configured id shows while its name is not on screen; the send target never moved.
+  assert.equal(adapter.elements.get('talk-chief-name').textContent, CHIEF);
   adapter.elements.get('talk-parked').checked = true;
   adapter.elements.get('talk-toggle')._fire('click');
   await drain();
-  assert.equal(adapter.controllers.length, 0);
-  assert.match(adapter.elements.get('talk-notice').textContent, /chief session/);
-
-  adapter.context.talkEnter('tab');
-  await drain();
-  assert.equal(adapter.controllers.length, 0);
-  assert.equal(adapter.localStorage.getItem('charliebot-talk-chief'), null);
-});
-
-test('a session switch under the start screen moves the chief to the session now open', async () => {
-  const adapter = loadAdapter({
-    treeRows: [
-      {id: CHIEF, name: 'Chief session', task_state: 'open', has_unread: false, child_count: 0},
-      {id: 'session-two', name: 'Second', task_state: 'open', has_unread: false, child_count: 0},
-    ],
-  });
-  tabOf(adapter).onShow();
-  await drain();
-  adapter.context.SESSION_ID = 'session-two';
-  adapter.document._fire('charliebot:session-switched');
-  await drain();
-  assert.equal(adapter.elements.get('talk-chief-name').textContent, 'session-two');
-  adapter.elements.get('talk-parked').checked = true;
-  adapter.elements.get('talk-toggle')._fire('click');
-  await drain();
-  assert.deepEqual(adapter.controllers[0].calls[0], ['start', 'session-two']);
+  assert.deepEqual(adapter.controllers[0].calls[0], ['start', CHIEF]);
 });
 
 test('the welcome reset ends a running talk: the microphone stops with its surface', async () => {

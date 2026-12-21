@@ -124,8 +124,9 @@ let chrome = null;
 try {
   chrome = await launchChrome(profileDir, `${PHONE.width},${PHONE.height}`);
 
-  // The talk tab on the session page: `?talk=1` opens it on the first session; nothing is pressed, so no token is
-  // minted. Its session reads are the same tree walk the standalone page's picker did.
+  // The talk tab on the session page: `?talk=1` opens it on the configured default session (`voice.talk.session`),
+  // which this home must set; nothing is pressed, so no token is minted. Its session reads are the same tree walk the
+  // standalone page's picker did.
   const talk = await openPage(chrome, 'the talk tab', '/?talk=1', PHONE);
   const tabMs = await waitFor(talk.page, `document.getElementById('tab-talk')
     && !document.getElementById('tab-talk').classList.contains('hidden')

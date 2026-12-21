@@ -174,7 +174,8 @@
   accent-color: #2563eb;
   cursor: pointer;
 }
-/* A session's name can run long; the header shows the whole name and the card scrolls inside its row. */
+/* A session's name runs at most two lines on the card, so a long name cannot push the card's heading
+   into its number badge; the header shows the whole name. */
 #tab-talk .talk-chief-name {
   margin: 2px 0 4px;
   font-size: 24px;
@@ -183,8 +184,11 @@
   letter-spacing: -0.02em;
   color: #f1f5f9;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
-#tab-talk .talk-chief-name.talk-chief-none { color: #94a3b8; font-weight: 500; }
 
 /* ---------- live (driving) view ---------- */
 
@@ -499,13 +503,6 @@
   #tab-talk .talk-parked { margin-top: 10px; padding: 10px 12px; font-size: 14px; }
   #tab-talk .talk-mark { width: 78px; height: 78px; border-radius: 22px; }
   #tab-talk .talk-state-zone { min-height: 108px; }
-  /* A long session name keeps two lines on a compact start card; the header shows the whole name. */
-  #tab-talk .talk-chief-name {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
   /* The state word leads the line ("Reading a reply from ..."), so a long session name is cut after two lines here. */
   #tab-talk .talk-state {
     font-size: clamp(38px, 6vw, 56px);

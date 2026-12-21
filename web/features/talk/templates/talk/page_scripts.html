@@ -2,18 +2,16 @@
 <script>
   // The talk tab's screen text comes from the server's language table, once, as the standalone page set it.
   window.TALK_TABLE = {{ talk_table()|tojson }};
+  // The session the talk opens and sends to: the server's configured default, fixed for the page's run.
+  window.TALK_SESSION = {{ talk_session()|tojson }};
 
-  // A shell boot (`?session=` empty) with `talk=1` names no session: the stored chief fills the empty parameter
-  // before the page's own boot reads it, so the open that follows lands on the session the last talk used. An
-  // absent or closed stored target leaves the parameter empty and the person picks a session in the sidebar.
+  // A shell boot (`?session=` empty) with `talk=1` names no session: the configured default fills the empty
+  // parameter before the page's own boot reads it, so the open that follows lands on it.
   (function () {
     const params = new URLSearchParams(location.search);
     if (params.get('talk') === '1' && params.get('session') === '') {
-      const chief = localStorage.getItem('charliebot-talk-chief');
-      if (chief) {
-        params.set('session', chief);
-        history.replaceState(history.state, '', location.pathname + '?' + params.toString());
-      }
+      params.set('session', window.TALK_SESSION);
+      history.replaceState(history.state, '', location.pathname + '?' + params.toString());
     }
   })();
 

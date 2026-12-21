@@ -9,8 +9,9 @@ use crate::talk;
 use crate::turn::VoiceTurnContribution;
 use crate::{api, config, relay};
 
-/// The talk tab's link on the home page. The empty `session` opens the shell, whose stored-chief rule lands on the
-/// session the last talk used; `talk=1` opens the tab and `from=home` marks the tap entry.
+/// The talk tab's link on the home page. The empty `session` opens the shell, whose talk boot fills it from the
+/// configured default session before the app reads the URL; `talk=1` opens the tab and `from=home` marks the tap
+/// entry.
 const TALK_HOME_CARD_URL: &str = "/?session=&talk=1&from=home";
 
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
@@ -24,6 +25,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.startup_check("voice_talk", talk::check_talk_credential)?;
   registry.template_global("talk_table", talk::talk_table_global)?;
   registry.template_global_stable("talk_enabled", talk::talk_enabled_global)?;
+  registry.template_global_stable("talk_session", talk::talk_session_global)?;
   registry.home_card_gated(
     HomeCard {
       name: "Talk to the chief",
@@ -93,9 +95,16 @@ mod tests {
     };
 
     let configured = render(
-      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n",
+      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n",
     );
     assert!(configured.contains("href=\"/?session=&amp;talk=1&amp;from=sidebar\""), "{configured}");
+    let no_session = render(
+      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n",
+    );
+    assert!(
+      !no_session.contains("sidebar-talk"),
+      "a talk block without a default session shows no link: {no_session:?}"
+    );
     let plain = render("");
     assert!(
       !plain.contains("sidebar-talk"),

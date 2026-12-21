@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {configuredSessionId, renderedPage} from './talk-session.mjs';
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -88,31 +89,29 @@ const SELECTED_PILL = `(() => {
 const TAB_ROW_READY = `document.getElementById('sidebar-talk')
   && document.querySelectorAll('#sidebar-filter-pills button').length >= 3`;
 
-// The talk tab's entry URL: the shell's empty session lets the stored-chief rule pick the session, `talk=1` opens
-// the tab and `from=sidebar` marks the tap source that may start the talk by itself.
+// The talk tab's entry URL: the shell's empty session takes the configured default session (the page's TALK_SESSION
+// fills it at boot), `talk=1` opens the tab and `from=sidebar` marks the tap source that may start the talk by itself.
 const TALK_ENTRY_HREF = '/?session=&talk=1&from=sidebar';
 
-// The session the chat page opens at `/`: the server embeds it as the page's SESSION_ID, and the talk's stored-chief
-// rule accepts a start only for a session the fake tree lists as open, so the seed must carry it.
-async function bootSessionId() {
-  const response = await fetch(`${base}/`, {headers: {cookie: `charliebot_access_key=${ACCESS_KEY}`}});
-  if (!response.ok) throw new Error(`the chat page answered ${response.status}`);
-  const match = (await response.text()).match(/let SESSION_ID = "([^"]+)"/);
+// The session the chat page's HTML embeds as its open session.
+function bootSessionId(html) {
+  const match = html.match(/let SESSION_ID = "([^"]+)"/);
   if (!match) throw new Error('the chat page embeds no open session');
   return match[1];
 }
 
-// The talk surface's seed: the sessions its reads see, as browser-check.mjs sets them, plus the session the shell
-// opens. The fakes install on every http page; the voice socket's fake.invalid URL is the only socket they take, so
-// the chat page's own socket and fetches run for real.
-function talkSeed(bootSession) {
+// The talk surface's seed: the sessions its reads see, as browser-check.mjs sets them. The configured default session
+// is the one Talk opens and sends to; the session the shell opens joins it when they differ. The fakes install on every
+// http page; the voice socket's fake.invalid URL is the only socket they take, so the chat page's own socket and
+// fetches run for real.
+function talkSeed(configured, bootSession) {
   const sessions = [
-    {id: 'chief-1', name: 'Chief', unread: false,
+    {id: configured, name: 'Default session', unread: false,
       messages: [{event_index: 1, role: 'user', content: 'Morning.', timestamp: OLD}]},
     {id: 'bench-1', name: 'Benchmark', unread: false,
       messages: [{event_index: 1, role: 'web_reply', content: 'Earlier run finished.', timestamp: OLD}]},
-    {id: bootSession, name: 'Open session', unread: false, messages: []},
   ];
+  if (bootSession !== configured) sessions.push({id: bootSession, name: 'Open session', unread: false, messages: []});
   return `if (location.href.startsWith('http')) {
     ${FAKE}
     window.__fake.sessions = ${JSON.stringify(sessions)}; window.__fake.tokenFails = 0;
@@ -131,8 +130,9 @@ try {
   await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
   await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
-  const bootSession = await bootSessionId();
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: talkSeed(bootSession)});
+  const html = await renderedPage(base, ACCESS_KEY, '/');
+  await page.send('Page.addScriptToEvaluateOnNewDocument',
+    {source: talkSeed(configuredSessionId(html), bootSessionId(html))});
   // The page's fetch wrapper reads the key from localStorage (config.js); the cookie serves navigations only.
   await page.send('Page.navigate', {url: `${base}/`});
   await sleep(500);
@@ -252,8 +252,7 @@ try {
   // The real tap: the page's own entry opens the Talk tab, which starts by itself when the microphone is allowed
   // and the parked test is confirmed — no navigation, no second page.
   // A user who has started the talk before has its parked test stored; the tap then starts by itself.
-  await page.evaluate(`localStorage.setItem('charliebot-talk-parked-confirmed', '1');
-    localStorage.setItem('charliebot-talk-chief', 'chief-1'); true`);
+  await page.evaluate(`localStorage.setItem('charliebot-talk-parked-confirmed', '1'); true`);
   await page.send('Page.navigate', {url: `${base}/`});
   await waitFor(page, TAB_ROW_READY, 'the chat page again');
   if (DRAWER) {

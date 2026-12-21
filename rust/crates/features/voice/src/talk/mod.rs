@@ -16,4 +16,6 @@ mod settings;
 pub(crate) use live_relay::{RELAY_PATH, handler as relay_handler};
 pub(crate) use route::create_session;
 pub use settings::talk_configured;
-pub(crate) use settings::{check_talk_credential, talk_enabled_global, talk_table_global};
+pub(crate) use settings::{
+  check_talk_credential, talk_enabled_global, talk_session_global, talk_table_global,
+};

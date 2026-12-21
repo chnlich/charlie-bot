@@ -196,6 +196,7 @@ mod tests {
         field: "api_key".to_string(),
       },
       use_relay: false,
+      session: None,
     }
   }
 

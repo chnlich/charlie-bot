@@ -1,9 +1,11 @@
 // ---------------------------------------------------------------------------
 // The talk tab in a headless Chrome, at phone size, against a running CharlieBot server on a synthetic home.
 // The session page's own code runs; the voice endpoint, the live socket, the microphone and the sessions the page
-// reads are fakes injected before the page loads (fake-voice.js). The run opens the first real session with the
-// talk tab's `?talk=1` entry — no `from`, so the start screen waits for the press — takes each state the approved
-// plan's screens show, writes one screenshot per state, and asserts the sends and the reads the states imply.
+// reads are fakes injected before the page loads (fake-voice.js). The run opens a real open session other than the
+// configured default, with the talk tab's `?talk=1` entry — no `from`, so the start screen waits for the press. The
+// entry switches to the configured default session. The run takes each state the approved plan's screens show, writes
+// one screenshot per state, and asserts the sends and the reads the states imply: the sends and the pending store must
+// name the configured default session.
 //
 // Usage: CHARLIEBOT_TEST_CHROME_BIN=<chrome> TALK_ACCESS_KEY=<the server home's access key> \
 //   node dev/talk-page/browser-check.mjs <server-base-url> <out-dir>
@@ -15,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {configuredSessionId, renderedPage} from './talk-session.mjs';
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -37,9 +40,10 @@ const shots = [];
 const consoleErrors = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const OLD = '2026-12-16T08:00:00.000Z';
-// The session the check opens: the synthetic home's first open row, read through the server's own route. The talk
-// tab's chief is the open session, so the send assertions name this id.
+// The session the check opens (the synthetic home's first open row other than the default) and the configured default
+// session the Talk tab opens and sends to. Both come from the server: no check names a session of its own.
 let OPEN_SESSION = null;
+let CONFIGURED_SESSION = null;
 
 function check(name, ok, detail = '') {
   checks.push({name, ok: Boolean(ok), detail});
@@ -80,6 +84,7 @@ const stateKey = `document.getElementById('talk-state').dataset.key`;
 function sessions() {
   return [
     {id: OPEN_SESSION, name: 'Open session', unread: false, messages: []},
+    {id: CONFIGURED_SESSION, name: 'Default session', unread: false, messages: []},
     {id: 'bench-1', name: 'Benchmark', unread: false,
       messages: [{event_index: 1, role: 'web_reply', content: 'Earlier run finished.', timestamp: OLD}]},
   ];
@@ -95,15 +100,16 @@ const SILENCE_CHUNK = Buffer.alloc(4800).toString('base64');
 // Audible model audio: silence is not speech, so a reply is read to its end only on audible output.
 const SPEECH_CHUNK = Buffer.from(Int16Array.from({length: 480}, (_, i) => (i % 2 ? 3000 : -3000)).buffer).toString('base64');
 
-// The first open session of the synthetic home, through the server's own tree route with the login cookie.
+// The first open session of the synthetic home other than the configured default, through the server's own tree route
+// with the login cookie. The page opens it; the Talk tab's sends must still reach the configured default session.
 async function openSessionId() {
   if (!ACCESS_KEY) throw new Error('TALK_ACCESS_KEY must hold the access key of the server home');
   const response = await fetch(`${base}/api/sessions/tree?limit=200`,
     {headers: {cookie: `charliebot_access_key=${ACCESS_KEY}`}});
   if (!response.ok) throw new Error(`the session tree answered ${response.status}`);
   const body = await response.json();
-  const row = body.items.find((item) => item.task_state === 'open');
-  if (!row) throw new Error('the synthetic home lists no open session');
+  const row = body.items.find((item) => item.task_state === 'open' && item.id !== CONFIGURED_SESSION);
+  if (!row) throw new Error('the synthetic home lists no open session other than the configured default');
   return row.id;
 }
 
@@ -126,7 +132,7 @@ async function openTalk(chrome, tokenFails) {
   const seed = `if (location.href.startsWith('http')) {
     localStorage.setItem('charliebot_access_key', ${JSON.stringify(ACCESS_KEY)});
     window.__fake.sessions = ${JSON.stringify(sessions())}; window.__fake.tokenFails = ${tokenFails};
-    window.__fake.pageSession = ${JSON.stringify(OPEN_SESSION)};
+    window.__fake.pageSession = ${JSON.stringify(CONFIGURED_SESSION)};
   }`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE + seed});
   await page.send('Page.navigate',
@@ -198,7 +204,7 @@ async function runPageA(chrome) {
   await waitFor(page, `window.__fake.chat.length === 1`, 'the one chief message');
   const body = await page.evaluate(`window.__fake.chat[0]`);
   check('the yes sends one chief message holding the words and the voice sentence',
-    body.session === OPEN_SESSION && body.body.content.startsWith(said) && body.body.content.includes('This is a voice message.')
+    body.session === CONFIGURED_SESSION && body.body.content.startsWith(said) && body.body.content.includes('This is a voice message.')
       && body.body.input_mode === 'voice' && /^[0-9a-f]{16}$/.test(body.body.request_id), JSON.stringify(body.body.content));
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u3', source: 'user'})}); true`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u3', transcription_type: 'final', text: 'Yes.'})}); true`);
@@ -231,7 +237,7 @@ async function runPageA(chrome) {
   await page.evaluate(`window.__fake.chatDown = true; true`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.start', transcript_id: 'u5', source: 'user'})}); true`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.transcript.delta', transcript_id: 'u5', transcription_type: 'final', text: 'Yes.'})}); true`);
-  const storeOf = `readPendingSends(${JSON.stringify(OPEN_SESSION)})`;
+  const storeOf = `readPendingSends(${JSON.stringify(CONFIGURED_SESSION)})`;
   await waitFor(page, `${storeOf}.length === 1`, 'the stored send while the network is down');
   const storedId = await page.evaluate(`${storeOf}[0].request_id`);
   check('a yes the network cannot carry stays on the phone and reaches no one yet',
@@ -407,6 +413,7 @@ async function runNotSent(chrome) {
 const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-page-check-'));
 let chrome = null;
 try {
+  CONFIGURED_SESSION = configuredSessionId(await renderedPage(base, ACCESS_KEY, '/'));
   OPEN_SESSION = await openSessionId();
   chrome = await launchChrome(profileDir, `${VIEW.width},${VIEW.height}`);
   const errorListener = (message) => {

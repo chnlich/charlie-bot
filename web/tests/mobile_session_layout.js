@@ -602,8 +602,8 @@ const TALK_START_TEXT = `(() => {
   document.getElementById('talk-parked-status').classList.add('talk-card-status-warn');
   document.getElementById('talk-chief-label').textContent = 'Chief session';
   document.getElementById('talk-chief-name').textContent = ${JSON.stringify(SESSION_TITLE)};
-  document.getElementById('talk-chief-text').textContent = 'Inherited from the session you are already in.';
-  document.getElementById('talk-chief-status').textContent = 'Current session';
+  document.getElementById('talk-chief-text').textContent = "The server's default session.";
+  document.getElementById('talk-chief-status').textContent = 'Default session';
   document.getElementById('talk-toggle').textContent = 'Start talking';
   document.getElementById('talk-retry').textContent = 'Try again';
   document.getElementById('talk-pending-who').textContent = 'You';
@@ -705,6 +705,11 @@ const TALK_LAYOUT_STATE = `(() => {
     cards: cardEls.map((card) => rect(card)),
     // Content taller than its box scrolls inside the box; a card or the pending card must fit its own box.
     cardOverflow: cardEls.map((card) => card.scrollHeight - card.clientHeight),
+    // Each card's visible parts: its number badge, heading, session name, text, check row and status pill.
+    cardParts: cardEls.map((card) => [...card.querySelectorAll(
+      '.talk-card-num, .talk-card-title, .talk-chief-name, .talk-card-text, .talk-check, .talk-card-status')]
+      .filter((part) => visible(part) && part.getBoundingClientRect().height > 0)
+      .map((part) => ({part: part.className, ...rect(part)}))),
     stateZone: rect(document.querySelector('#tab-talk .talk-state-zone')),
     liveBox: rect(document.getElementById('talk-main')),
     contentBox: rect(document.querySelector('#tab-talk .talk-content')),
@@ -730,10 +735,33 @@ const TALK_LAYOUT_STATE = `(() => {
   };
 })()`;
 
+// A card's parts are separate boxes: each lies inside its card and none overlaps a sibling. The overflow check above
+// misses a heading that a centered body pushes up into the number badge, because that heading stays inside the card.
+function assertTalkCardParts(state, label) {
+  for (const [index, card] of state.cards.entries()) {
+    const parts = state.cardParts[index];
+    for (const part of parts) {
+      assert.ok(part.left >= card.left - 1 && part.right <= card.right + 1
+        && part.top >= card.top - 1 && part.bottom <= card.bottom + 1,
+      `${part.part} leaves setup card ${index + 1} at ${label}: ${JSON.stringify(part)}`);
+    }
+    for (let a = 0; a < parts.length; a += 1) {
+      for (let b = a + 1; b < parts.length; b += 1) {
+        const width = Math.min(parts[a].right, parts[b].right) - Math.max(parts[a].left, parts[b].left);
+        const height = Math.min(parts[a].bottom, parts[b].bottom) - Math.max(parts[a].top, parts[b].top);
+        assert.ok(width <= 1 || height <= 1,
+          `${parts[a].part} overlaps ${parts[b].part} in setup card ${index + 1} at ${label}: ` +
+          `${JSON.stringify(parts[a])} and ${JSON.stringify(parts[b])}`);
+      }
+    }
+  }
+}
+
 // The approved layout's contract: the start screen's three setup cards fill the space between the hero and the
 // actions with no dead band, and the driving view's pending card and log share the content area on every size.
 function assertTalkCards(state, label) {
   assert.equal(state.cards.length, 3, `the start screen does not show three setup cards at ${label}`);
+  assertTalkCardParts(state, label);
   const {setupBox, panelBox} = state;
   assert.ok(setupBox.height > 0, `the setup grid has no height at ${label}`);
   const wide = state.width >= 1100;
@@ -898,6 +926,7 @@ test('the Talk tab keeps the compact header, hides chat and fills its cards at e
         await page.evaluate(LONG_CHIEF_TEXT);
         await paint(page);
         const longStart = await page.evaluate(TALK_LAYOUT_STATE);
+        assertTalkCardParts(longStart, `${label} long start`);
         // The start screen scrolls inside its own box; the parked row must stay in that box, not spill above its top.
         assert.ok(longStart.check.top >= longStart.startBox.top && longStart.check.bottom <= longStart.startBox.bottom,
           `the parked check row is outside the start screen with a long session name at ${label}: ` +

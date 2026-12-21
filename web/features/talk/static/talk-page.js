@@ -1,10 +1,11 @@
 // The talk tab's adapter: binds the controller to the #tab-talk panel of the session page, the microphone, the
 // speaker, the browser's storage and the page's visibility. The tab keeps the standalone page's safety contract —
 // the parked test, the exact yes, the send once — through the same modules; this file owns only the screen, the
-// entries and the mode state. The send target is the session open when the talk starts and stays fixed while the
-// person browses other sessions.
-const TALK_CHIEF_KEY = 'charliebot-talk-chief';
+// entries and the mode state. The send target is the server's configured default session (window.TALK_SESSION),
+// fixed for the page's run: an entry opens that session first, and browsing other sessions never moves it.
 const TALK_PARKED_KEY = 'charliebot-talk-parked-confirmed';
+// The session the talk opens and sends to: the server's configured default.
+const TALK_SESSION = window.TALK_SESSION;
 // The URL parameter that marks the talk mode while the tab is the visible one.
 const TALK_TALK_PARAM = 'talk';
 // The entry gestures that may start the talk by themselves: the header tab, the sidebar link and the home card.
@@ -23,10 +24,8 @@ const TALK_CARD_COPY = {
   parkedTitle: 'Parked test',
   parkedRequired: 'Required',
   parkedConfirmed: 'Confirmed',
-  chiefText: 'Inherited from the session you are already in.',
-  chiefPickText: 'Open a session in the sidebar, then come back here.',
-  chiefCurrent: 'Current session',
-  chiefNoSession: 'No session',
+  chiefText: 'The server\'s default session.',
+  chiefDefault: 'Default session',
   pendingRule: 'Say yes to send. Anything else keeps it unsent.',
 };
 
@@ -69,35 +68,29 @@ const TALK_CARD_COPY = {
   let wakeSentinel = null;
   // Whether the talk tab is the shown one; the mode flag and the resume rule read it.
   let talkVisible = false;
-  // The send target: the session on screen, once the session tree has listed it as open. checkChief sets it and clears
-  // it before each read, so a session the tree does not list as open is never the target.
-  let listedChief = null;
-  let chiefSeq = 0;
+  // The switch that opens the configured session, while it runs: repeated entries share it, so no second switch starts.
+  let chiefOpen = null;
+  // Set when the configured session's open failed and no later open has landed it: Start then sends nothing.
+  let chiefOpenFailed = false;
 
-  // The session the talk sends to. It is read at Start and held by the controller for the talk.
-  function currentChief() {
-    return listedChief;
+  // The configured session's name as the page shows it, while the page displays that session; '' otherwise, so the
+  // row falls back to the id.
+  function chiefSessionName() {
+    if (typeof composerTargetSession !== 'function') return '';
+    const shown = composerTargetSession();
+    return shown.id === TALK_SESSION && typeof shown.name === 'string' ? shown.name : '';
   }
 
-  function chiefDisplayName() {
-    const el = document.getElementById('header-session-name');
-    return el ? el.textContent.trim() : '';
-  }
-
-  // The start screen's cards name the open session, the parked test and the microphone. The start button is
-  // unavailable until a session is open; a running talk's end button never is.
+  // The start screen's cards name the configured session, the parked test and the microphone. The send target is
+  // the configured session whatever is open, so the start button waits only on the parked test.
   function refreshStartRows() {
-    const chief = currentChief();
-    const name = chief ? chiefDisplayName() || chief : '';
-    screen.chiefName.textContent = name || text.start.chiefNone;
-    screen.chiefName.classList.toggle('talk-chief-none', !name);
-    screen.chiefText.textContent = name ? TALK_CARD_COPY.chiefText : TALK_CARD_COPY.chiefPickText;
-    setStatusPill(screen.chiefStatus, name ? TALK_CARD_COPY.chiefCurrent : TALK_CARD_COPY.chiefNoSession,
-      name ? 'ok' : 'warn');
+    const name = chiefSessionName() || TALK_SESSION;
+    screen.chiefName.textContent = name;
+    screen.chiefText.textContent = TALK_CARD_COPY.chiefText;
+    setStatusPill(screen.chiefStatus, TALK_CARD_COPY.chiefDefault, 'ok');
     const parkedOk = screen.parked.checked;
     setStatusPill(screen.parkedStatus,
       parkedOk ? TALK_CARD_COPY.parkedConfirmed : TALK_CARD_COPY.parkedRequired, parkedOk ? 'ok' : 'warn');
-    screen.toggle.disabled = !controller && !chief;
   }
 
   // The microphone card reports what the browser's permission API says, read-only: the query never prompts. Where the
@@ -142,29 +135,6 @@ const TALK_CARD_COPY = {
     screen.retry.textContent = text.button.retry;
     refreshStartRows();
     refreshMicStatus();
-  }
-
-  // Reads the session tree for the session on screen. A session the tree does not list as open is no send target, so
-  // the start button waits until a read lists it. A stored chief the tree does not list as open is forgotten, and the
-  // next entry falls back to the sidebar pick instead of opening a dead target.
-  function checkChief() {
-    const shown = SESSION_ID;
-    const seq = ++chiefSeq;
-    listedChief = null;
-    refreshStartRows();
-    return talkOpenSessions(fetch)
-      .then((rows) => {
-        if (seq !== chiefSeq) return;
-        const open = new Set(rows.map((row) => row.id));
-        const stored = localStorage.getItem(TALK_CHIEF_KEY);
-        if (stored && !open.has(stored)) localStorage.removeItem(TALK_CHIEF_KEY);
-        listedChief = shown && open.has(shown) ? shown : null;
-        refreshStartRows();
-      })
-      .catch((error) => {
-        reportError(error);
-        showNotice(error.message);
-      });
   }
 
   function showNotice(line) {
@@ -281,7 +251,7 @@ const TALK_CARD_COPY = {
     talkVisible = true;
     panel.classList.remove('hidden');
     writeTalkParam(true);
-    checkChief();
+    refreshStartRows();
     // A talk paused for the hidden tab resumes here only while the browser page itself is visible; the browser's
     // own visibility rule is unchanged and keeps its say through the visibilitychange handler below.
     if (document.visibilityState === 'visible' && controller) controller.resume().catch(reportError);
@@ -295,14 +265,13 @@ const TALK_CARD_COPY = {
     if (controller) controller.pause();
   }
 
-  // Starts the talk with the open session as chief. A missing session or an unconfirmed parked test is shown on the
-  // screen and stops the start; a running talk makes a repeated start a no-op.
+  // Starts the talk with the configured session as chief. An unconfirmed parked test is shown on the screen and
+  // stops the start, and so does a configured session whose open is known to have failed; a running talk makes a
+  // repeated start a no-op.
   async function start() {
     if (controller) return;
-    const chief = currentChief();
-    if (!chief) return showNotice(text.start.chiefNeeded);
     if (!screen.parked.checked) return showNotice(text.start.parkedNeeded);
-    localStorage.setItem(TALK_CHIEF_KEY, chief);
+    if (chiefOpenFailed) return showNotice(text.notice.chiefUnavailable);
     localStorage.setItem(TALK_PARKED_KEY, '1');
     controller = makeController();
     screen.start.hidden = true;
@@ -310,7 +279,7 @@ const TALK_CARD_COPY = {
     screen.toggle.textContent = text.button.end;
     screen.toggle.disabled = false;
     timer = setInterval(() => controller.tick(), TALK_TICK_MS);
-    await controller.start(chief);
+    await controller.start(TALK_SESSION);
     // A start that lands while the browser page is hidden pauses at once, as a visibilitychange would have.
     if (document.visibilityState === 'hidden') controller.pause();
   }
@@ -330,30 +299,48 @@ const TALK_CARD_COPY = {
     refreshStartRows();
   }
 
-  // Resolves when the open of the session that the entry named lands. A session the person picks later does not
-  // resolve it: only the entry's own open may start the talk, and a failed open leaves the start screen as the fallback.
-  function sessionOpened(sessionId) {
-    return new Promise((resolve) => {
-      const done = () => {
-        if (SESSION_ID !== sessionId) return;
-        document.removeEventListener('charliebot:session-rendered', done);
-        document.removeEventListener('charliebot:session-switched', done);
-        resolve();
-      };
-      document.addEventListener('charliebot:session-rendered', done);
-      document.addEventListener('charliebot:session-switched', done);
-    });
+  // Opens the configured session through the page's own open. With no session open, switchSession navigates to the
+  // session's URL and drops the talk mode, so that case takes openSession, which lands in place: the shell's boot uses
+  // it for the same URL. The promise settles when the open does: it landed, failed, or was superseded by a newer open.
+  // Entries that arrive meanwhile share it.
+  function openChief() {
+    if (!chiefOpen) {
+      const open = SESSION_ID === null ? openSession(TALK_SESSION, null, true) : switchSession(TALK_SESSION);
+      chiefOpen = Promise.resolve(open).catch(reportError)
+        .finally(() => { chiefOpen = null; });
+    }
+    return chiefOpen;
+  }
+
+  // A landed open of the configured session ends the refusal. The notice goes only when it is the refusal's own line.
+  function clearChiefOpenFailed() {
+    if (!chiefOpenFailed) return;
+    chiefOpenFailed = false;
+    if (screen.notice.textContent === text.notice.chiefUnavailable) hideNotice();
+  }
+
+  // The entry's route to the configured session. It resolves true when the configured session is the open one once the
+  // route settles, so the talk may proceed on this page. It resolves false when the page itself is navigating to the
+  // configured session's URL, which replays the entry there, and when the open did not land: a failed open keeps the
+  // session-open failure behavior and never falls back to a picker.
+  function routeToChiefSession(source) {
+    if (SESSION_ID === TALK_SESSION) return Promise.resolve(true);
+    // A shell whose URL names the configured session is still opening it at boot; the entry's own open takes that
+    // open over, so no wait outlives a failed open. Any other shell navigates to the configured session's URL.
+    if (SESSION_ID === null && new URL(location.href).searchParams.get('session') !== TALK_SESSION) {
+      location.href = '/?session=' + encodeURIComponent(TALK_SESSION) +
+        '&talk=1&from=' + encodeURIComponent(source || '');
+      return Promise.resolve(false);
+    }
+    return openChief().then(() => SESSION_ID === TALK_SESSION);
   }
 
   // An entry gesture — the header tab, the sidebar link or the home card — starts the talk by itself only when the
-  // parked test is confirmed and the microphone is already allowed; otherwise the start screen waits for the person.
+  // parked test is confirmed and the microphone is already allowed; otherwise the start screen waits for the
+  // person. The route lands the configured session first, so the start never waits on the session list.
   async function maybeAutoStart() {
     if (controller) return;
     if (localStorage.getItem(TALK_PARKED_KEY) !== '1') return;
-    // With no session open, the entry's start waits only for the session its URL names: the shell boot fills that
-    // from the stored chief. An entry that names none leaves the start screen, and a later pick does not start.
-    const opening = SESSION_ID ? null : new URL(location.href).searchParams.get('session');
-    if (!SESSION_ID && !opening) return;
     let status;
     try {
       status = await navigator.permissions.query({name: 'microphone'});
@@ -362,21 +349,22 @@ const TALK_CARD_COPY = {
       return;
     }
     if (status.state !== 'granted') return;
-    if (!SESSION_ID) await sessionOpened(opening);
-    await checkChief();
     // A Chat tap during the waits above hid the tab with no controller to pause: the microphone then stays off.
-    if (!talkVisible || !currentChief() || controller) return;
+    if (!talkVisible || controller) return;
     start().catch((error) => {
       reportError(error);
       showNotice(error.message);
     });
   }
 
-  // openTalkTab calls this after the switch lands: a known entry source is the gesture that may start the talk by
-  // itself, and a running talk makes a repeated entry a no-op.
+  // openTalkTab calls this after the switch lands: the entry first makes sure the configured session is the open
+  // one, then a known entry source is the gesture that may start the talk by itself, and a running talk makes a
+  // repeated entry a no-op.
   globalThis.talkEnter = function (source) {
-    if (!TALK_ENTRY_SOURCES.includes(source) || controller) return;
-    maybeAutoStart().catch(reportError);
+    if (controller) return;
+    routeToChiefSession(source).then((routed) => {
+      if (routed && TALK_ENTRY_SOURCES.includes(source)) maybeAutoStart().catch(reportError);
+    }).catch(reportError);
   };
 
   screen.toggle.addEventListener('click', () => {
@@ -396,9 +384,9 @@ const TALK_CARD_COPY = {
     // Resume on a visible page only while the talk tab is the shown one; a hidden tab's own onShow resumes it.
     else if (talkVisible) controller.resume().catch(reportError);
   });
-  // The open session can change under the start screen (a sidebar pick, a switch that keeps the tab, a create): the
-  // chief is read again, so the chief row and the start button follow it. A session switch also rewrites the address
-  // without the mode flag, so the flag is put back while the tab stays the visible one.
+  // The displayed session can change under the start screen (a sidebar pick, a switch that keeps the tab, a
+  // create): the chief row follows the name the page shows for the configured session. A session switch also
+  // rewrites the address without the mode flag, so the flag is put back while the tab stays the visible one.
   document.addEventListener('charliebot:active-session-changed', () => {
     // The welcome reset (no session) empties the page's main column, the talk tab with it. The surface is gone, so a
     // running talk ends here: the microphone does not run while the Talk surface is invisible.
@@ -407,14 +395,24 @@ const TALK_CARD_COPY = {
       if (controller) end();
       return;
     }
-    if (talkVisible) checkChief();
+    if (SESSION_ID === TALK_SESSION) clearChiefOpenFailed();
+    if (talkVisible) refreshStartRows();
   });
-  document.addEventListener('charliebot:session-rendered', () => {
-    if (talkVisible) checkChief();
+  // The page reports an open that failed for good (not one a newer open superseded). Only the configured session's
+  // failure refuses the start; a failure of another session leaves the start as it was.
+  document.addEventListener('charliebot:session-open-failed', (event) => {
+    if (event.detail.sessionId !== TALK_SESSION) return;
+    chiefOpenFailed = true;
+    showNotice(text.notice.chiefUnavailable);
+  });
+  document.addEventListener('charliebot:session-rendered', (event) => {
+    // A paint of the configured session that lands ends a refusal left by its failed paint: the retry shows it.
+    if (event.detail.sessionId === TALK_SESSION) clearChiefOpenFailed();
+    if (talkVisible) refreshStartRows();
   });
   document.addEventListener('charliebot:session-switched', () => {
     if (!talkVisible) return;
-    checkChief();
+    refreshStartRows();
     writeTalkParam(true);
   });
 

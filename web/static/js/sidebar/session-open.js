@@ -248,6 +248,7 @@ async function openSession(sessionId, fromSessionId, userStarted) {
       abandonHeldComposerActions(sessionId);
       switching = false;
       failSwitchPlaceholder(sessionId);
+      document.dispatchEvent(new CustomEvent('charliebot:session-open-failed', {detail: {sessionId}}));
       // The view is back on the session it started from: its standing subscription serves it again.
       resumeViewSubscription();
       return;
@@ -288,6 +289,8 @@ async function openSession(sessionId, fromSessionId, userStarted) {
         elapsed_ms: Date.now() - switchStartedAt,
       });
       switching = false;
+      // A paint that throws leaves the session unshown: the Talk tab refuses its start on it, as on a failed bootstrap.
+      document.dispatchEvent(new CustomEvent('charliebot:session-open-failed', {detail: {sessionId}}));
     },
     onRendered: () => landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen, userStarted),
   });

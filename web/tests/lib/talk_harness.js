@@ -80,6 +80,8 @@ function fakeServer() {
     readFailure: null,
     chatReply: async () => json({}),
     beforeRead: null,
+    // When set, the task tree answers only after this promise settles: a read that the start must not wait for.
+    treeHold: null,
     // When set, a session has no token and its socket is the server's relay, as on a host with `voice.talk.use_relay`.
     relayMode: false,
   };
@@ -111,7 +113,10 @@ function fakeServer() {
   server.fetchFn = async (path, init = {}) => {
     const url = new URL(path, 'http://talk.test');
     const method = init.method || 'GET';
-    if (url.pathname === '/api/sessions/tree') return json(treePage(url));
+    if (url.pathname === '/api/sessions/tree') {
+      if (server.treeHold) await server.treeHold;
+      return json(treePage(url));
+    }
     const events = url.pathname.match(/^\/api\/sessions\/([^/]+)\/events$/);
     // The route requires `before` on every events request, as the live server does (a 422 names the missing field).
     if (events && !url.searchParams.has('before')) {

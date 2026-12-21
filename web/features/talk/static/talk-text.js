@@ -21,8 +21,6 @@ const TALK_SCREEN = {
     parked: 'Use it only while parked until you have done the parked test.',
     parkedConfirm: 'I tested this page while parked and it works.',
     chief: 'Chief session',
-    chiefNone: 'Choose the chief session',
-    chiefNeeded: 'Choose the chief session before you start.',
     parkedNeeded: 'Confirm the parked test before you start.',
   },
   notice: {
@@ -38,6 +36,7 @@ const TALK_SCREEN = {
     sessionFailed: 'Could not read {name}: {reason}. Retrying.',
     listFailed: 'Could not list the sessions: {reason}. Retrying.',
     sendFailed: 'The chief did not take the message: {reason}.',
+    chiefUnavailable: 'The default session could not be opened, so the talk cannot start.',
   },
   log: {you: 'You', page: 'Talk', chief: 'Sent to the chief', reply: 'Reply from {name}'},
   reason: {offline: 'no network', unknown: 'unknown error'},

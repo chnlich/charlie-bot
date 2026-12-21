@@ -1,6 +1,7 @@
-//! The `voice.talk` block: the live voice model the talk page opens, the endpoint it is opened under, and the credential
-//! that names its key. A block that lacks a field, or names no https endpoint, fails the section's parse. A block whose
-//! credential is absent fails the startup check.
+//! The `voice.talk` block: the live voice model the talk page opens, the endpoint it is opened under, the credential
+//! that names its key, and the default main session the page opens and sends to. A block that lacks a field, or names
+//! no https endpoint, fails the section's parse, and so does an empty `session`. A block whose credential is absent
+//! fails the startup check.
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::load_credentials;
@@ -10,9 +11,14 @@ use minijinja::Value;
 use super::languages;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 
-/// Whether the config holds a `voice.talk` block. The talk page's home card shows only then.
+/// Whether the config gives the talk page its default session (`voice.talk.session`). The talk page's entries and
+/// tab show only then; a `voice.talk` block without it still serves `POST /api/voice/talk`.
 pub fn talk_configured(cfg: &CharlieBotConfig) -> bool {
-  cfg.section::<VoiceSettings>(VOICE_SECTION_KEY).talk.is_some()
+  cfg
+    .section::<VoiceSettings>(VOICE_SECTION_KEY)
+    .talk
+    .as_ref()
+    .is_some_and(|talk| talk.session.is_some())
 }
 
 /// The template global that shows the chat page's Talk link: the same gate as the talk home card, so the two cannot drift.
@@ -27,6 +33,14 @@ pub(crate) fn talk_table_global(features: &FeatureContext) -> Result<Value, Stri
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   let settings = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
   Ok(Value::from_serialize(languages::page_table(&settings.languages)))
+}
+
+/// The template global that carries the configured default session's id to the page: `voice.talk.session`. The talk
+/// entries show only when it is set, so inside their gate it is always the id.
+pub(crate) fn talk_session_global(features: &FeatureContext) -> Result<Value, String> {
+  let cfg = features.config.get().map_err(|error| error.to_string())?;
+  let settings = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
+  Ok(Value::from_serialize(settings.talk.as_ref().and_then(|talk| talk.session.as_deref())))
 }
 
 /// The startup check of the `voice.talk` credential: the named credential must be set in `credentials.yaml`, so a block
@@ -72,6 +86,17 @@ mod tests {
     assert_eq!(talk.endpoint, "https://synthetic.invalid/v1beta");
     assert_eq!(talk.credential.section, "gemini");
     assert_eq!(talk.credential.field, "api_key");
+    assert!(talk.session.is_none());
+  }
+
+  #[test]
+  fn a_session_value_parses_and_an_empty_one_fails_naming_the_field() {
+    let talk = parse(&format!("{WHOLE}session: session-1\n")).expect("a session id parses");
+    assert_eq!(talk.session.as_deref(), Some("session-1"));
+    for empty in ["session: \"\"\n", "session: \"   \"\n", "session:\n"] {
+      let error = parse(&format!("{WHOLE}{empty}")).expect_err("an empty session must fail");
+      assert!(error.contains("voice.talk.session"), "{error} for {empty:?}");
+    }
   }
 
   #[test]
@@ -131,7 +156,7 @@ mod tests {
     (home, hooks, cfg)
   }
 
-  const TALK_CONFIG: &str = "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n";
+  const TALK_CONFIG: &str = "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n";
 
   #[test]
   fn a_talk_block_whose_credential_is_absent_fails_the_startup_check_and_names_it() {
@@ -156,5 +181,14 @@ mod tests {
     let (_home, hooks, cfg) = loaded_home("voice:\n  languages: [en]\n", "");
     check_talk_credential(&hooks, &cfg).expect("no block needs no credential");
     assert!(!talk_configured(&cfg));
+  }
+
+  #[test]
+  fn the_talk_gate_is_off_without_a_default_session_and_on_with_one() {
+    let without_session = TALK_CONFIG.replace("    session: session-1\n", "");
+    let (_home, _hooks, cfg) = loaded_home(&without_session, "gemini:\n  api_key: synthetic-key\n");
+    assert!(!talk_configured(&cfg));
+    let (_home, _hooks, cfg) = loaded_home(TALK_CONFIG, "gemini:\n  api_key: synthetic-key\n");
+    assert!(talk_configured(&cfg));
   }
 }

@@ -15,7 +15,7 @@ A model reads these kinds of text:
 Write this text at the level of outcomes, boundaries, and contracts so the agent exercises judgment on the steps:
 
 - State three kinds of rule: the target outcome, the permission or safety boundary, and the system or
-  tool contracts that come from outside the code.
+  tool contracts that come from outside the code. State each as what to do.
 - Use the fewest words that keep each rule's behavior: leave execution steps, command pipelines, HTML slot
   layouts, and sentence phrasing to the agent's judgment; put deterministic checks in the harness (code and
   CLI assertions).

@@ -41,7 +41,7 @@ This crate owns the process transport below the agent backends and the launch ma
 - `slot_selector::{SlotSelector, SelectionContext, Selection, RotationPositions}`
 - `backend_pool::{backend_pool, pre_recovery_step, register}`
 - `backend_pool::METADATA_OWNER`
-- `pre_recovery_step`, `run_session_cgroup_startup`, `session_cgroup_step`, `register_runtime`
+- `pre_recovery_step`, `session_cgroup_step`, `register_runtime`
 - `agent_one_shot_text(built: BuiltBackend, base_env: &Env, prompt: &str, system_prompt: &str, timeout: Option<Duration>) -> anyhow::Result<String>`
 - `BuiltBackend` and its `backend` and `launch` fields; `backend_types::build_backend`, root `build_backend`, `build_translate_fallback`
 - `launch_loop::SESSION_ID_ENV`, `ProcessResult`, `RunProcess`, `run_launches`, `child_env`, and `has_round_notices`

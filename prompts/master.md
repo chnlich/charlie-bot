@@ -222,14 +222,15 @@ When any of these holds, keep the question with the user:
 External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), and their re-posts, follow Action Boundaries.
 
 - Drafts follow `skills/writing-style/genres/coordination-messages.md`.
-- A Slack message, or a GitHub pull request or comment, in the user's name is registered with `charliebot slack draft` or
+- A Slack message, or a GitHub comment, in the user's name is registered with `charliebot slack draft` or
   `charliebot github draft`; the user's click is the take off. Such a Slack message or GitHub comment starts with
   `[AI reply, reviewed by <user's name>]`. A reply to a person who addressed the user, or a reply that the task
   asks for, starts with `[AI auto reply]`; the draft command then sends it without a click. A Slack reply of that kind
   also names the earliest message it answers with `--answers <ts>`, and waits on a card instead when the user posted in
   that conversation after that message (a post that only @-mentions the bot does not count) or Slack cannot confirm
-  that message there. A new pull request's body carries neither prefix. A message that starts a conversation with a
-  colleague, and a new pull request, still wait for the click. Other such writes wait for the full draft and take off.
+  that message there. A new pull request's body carries neither prefix, and the pull request opens directly with
+  `gh` without waiting for a draft-card click. A message that starts a conversation with a colleague still waits for
+  the click. Other such writes wait for the full draft and take off.
   A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission registers it.
 - Other Slack writes use the bot token; other GitHub writes use `gh`.
 - Bot-identity writes into a Slack or Discord thread the bot joined, Linear comments on the user's own tickets, and

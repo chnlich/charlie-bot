@@ -1,5 +1,6 @@
 //! The precedent-delegation contract: its rule in `prompts/master.md` (Action Boundaries) and the two pointers to it in
-//! `skills/plan-approval/SKILL.md` and `prompts/web_reply.md`.
+//! `skills/plan-approval/SKILL.md` and `prompts/web_reply.md`. It also pins the `## External System Writes` draft gates:
+//! a new pull request opens directly with `gh`, while the other user-name writes keep the draft click.
 //!
 //! Each test checks the words that carry an invariant. Whitespace is collapsed first, so a re-wrapped line never fails
 //! a test, and no test pins a whole paragraph.
@@ -264,4 +265,27 @@ fn the_pointers_do_not_restate_the_contract() {
       );
     }
   }
+}
+
+/// A new pull request opens directly with `gh` and carries neither prefix; the draft click still gates a
+/// colleague-opening message and the other user-name writes.
+#[test]
+fn external_system_writes_opens_new_pull_requests_with_gh_and_keeps_the_click_gates() {
+  let section = squeeze(&section(&repo_file("prompts/master.md"), "## External System Writes"));
+  assert_carries(
+    &section,
+    &[
+      "A Slack message, or a GitHub comment, in the user's name",
+      "is registered with `charliebot slack draft` or `charliebot github draft`",
+      "A new pull request's body carries neither prefix",
+      "opens directly with `gh` without waiting for a draft-card click",
+      "A message that starts a conversation with a colleague still waits for the click",
+      "Other such writes wait for the full draft and take off",
+    ],
+    "External System Writes",
+  );
+  assert!(
+    !section.contains("and a new pull request, still wait for the click"),
+    "External System Writes still has a new pull request wait for the click"
+  );
 }

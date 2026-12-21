@@ -186,7 +186,7 @@ self_test() {
   restore
 
   # Contract 2 reverted: the page gate returns to the reading threshold and the trigger stops deciding existence.
-  sed -i 's/differ materially, or$/differ materially above the reading threshold, or/' "$master"
+  sed -i 's/differ materially, or/differ materially above the reading threshold, or/' "$master"
   sed -i -e "/trigger decides the page's existence/d" \
     -e '/the page is short and does not wait/d' "$workflows"
   sed -i -e '/page exists whenever the trigger/d' \
@@ -198,7 +198,8 @@ self_test() {
   restore
 
   # Contract 2 reverted: an explicit direction or an ambiguity may skip the page of understanding-row work.
-  sed -i 's/^A task that hits the understanding row gets its page whether or not its direction is explicit\. //' "$master"
+  sed -i -e 's/ A task that hits the understanding row$//' \
+    -e 's/^gets its page whether or not its direction is explicit\. //' "$master"
   expect 'understanding-row work under an explicit direction may skip its page and fail' "$self_test_dir" 1 \
     'whether or not its direction is explicit' || status=1
   restore

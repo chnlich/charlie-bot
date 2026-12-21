@@ -1,9 +1,9 @@
 Memory curation.
 
 Read `~/workspace/charlie-bot/skills/llm-context-guideline/SKILL.md` first.
-Read the Writing Style section of `~/workspace/charlie-bot/prompts/master.md` next, its "Text a
-model reads" subsection included. Before you write or edit entry prose, check every added or
-rewritten line against that section. Name each concept as the existing entries name it.
+Read `~/workspace/charlie-bot/skills/writing-style/genres/model-text.md` next — memory entry
+prose is text a model reads. Before you write or edit entry prose, check every added or
+rewritten line against it. Name each concept as the existing entries name it.
 
 Step 1: open the day's PR worktree.
 Run `charliebot memory proposal open` and read the worktree path from the `worktree` line of its

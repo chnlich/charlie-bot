@@ -91,14 +91,14 @@ fn action_boundaries_records_an_earlier_answer_and_keeps_a_parent_approved_user_
 
 #[test]
 fn session_history_answers_a_question_about_past_work_from_the_precedents_before_the_code() {
-  let history = squeeze(&section(&repo_file("prompts/master.md"), "## Session History"));
+  let history = squeeze(&section(&repo_file("prompts/master.md"), "## Session History and Memo"));
   assert_carries(
     &history,
     &[
-      "When the user asks how something was done before, answer first from the matching active taste rows and the earlier answers on the pages of this session and its parent sessions",
-      "Then read the code. Name each place where the code departs from them.",
+      "When the user asks how something was done before, answer first from the user's own choices (taste rows, earlier answers), then from the code",
+      "name where the code departs from them",
     ],
-    "the Session History section",
+    "the Session History and Memo section",
   );
 }
 

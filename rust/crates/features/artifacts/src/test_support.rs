@@ -61,6 +61,8 @@ pub(crate) fn plan_page(goal: &str) -> String {
     "Trade-offs",
     "Other Details",
   ];
+  let label =
+    r#"<span class="lb inf">Inference · basis: this test fixture states the planned shape</span>"#;
   let sections = titles
     .iter()
     .enumerate()
@@ -69,17 +71,19 @@ pub(crate) fn plan_page(goal: &str) -> String {
         "<section class=\"plan-section\"><h2><span class=\"n\">{}</span> {title}</h2>{body}</section>",
         index + 1,
         body = if index == 0 {
-          format!("<p>{goal}</p>")
+          format!("<p data-nolabel>{goal}</p>")
+        } else if index == 1 || index == 5 {
+          format!("<p>{title}{label}</p>")
         } else if index == 2 {
           format!(
-            "<p>{title}</p><p class=\"added-state\">Added state: none.</p><p class=\"non-goals\">Non-goals: none.</p>"
+            "<p data-nolabel>{title}</p><p class=\"added-state\" data-nolabel>Added state: none.</p><p class=\"non-goals\" data-nolabel>Non-goals: none.</p>"
           )
         } else if index == 3 {
           format!(
-            "<p>{title}</p><h3><span class=\"sn\">4.1</span> Schema</h3><p class=\"dropped\">Dropped features: none.</p>"
+            "<p data-nolabel>{title}</p><h3><span class=\"sn\">4.1</span> Schema</h3><p class=\"dropped\" data-nolabel>Dropped features: none.</p>"
           )
         } else {
-          format!("<p>{title}</p>")
+          format!("<h3>{title}</h3>")
         }
       )
     })

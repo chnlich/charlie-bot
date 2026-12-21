@@ -7,6 +7,7 @@ pub mod artifact_check;
 mod artifact_view;
 mod assertion_outcome;
 mod assertion_run;
+mod claim_labels;
 pub mod cli;
 mod entry;
 mod fork_ids;

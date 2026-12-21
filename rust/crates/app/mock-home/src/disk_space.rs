@@ -22,17 +22,19 @@ struct ShapeBytes {
   fixed: u64,
 }
 
-/// The allocated bytes of each shape (`ShapeBytes`). They were measured on host3 at data version 17, for 3 to 14,451
-/// sessions. Each per-session figure is the steepest slope between consecutive measured session counts, rounded up to a
-/// whole byte. Each fixed term is the largest intercept over the measured homes, rounded up to a whole MiB, so every
-/// measured home sits at or below its estimate.
+/// The allocated bytes of each shape (`ShapeBytes`). They were measured on an ext4 file system at data version 17, for
+/// 3 to 14,451 sessions, while the plan template labelled its intended-work sentences as inferences; the settled
+/// `data-nolabel` blocks only shrink the generated pages, so the figures stay upper bounds. Each per-session figure
+/// is the steepest slope between consecutive measured session counts, rounded up to a whole byte. Each fixed term is
+/// the largest intercept over the measured homes, rounded up to a whole MiB, so every measured home sits at or below
+/// its estimate.
 const fn shape_bytes(shape: Shape) -> ShapeBytes {
   match shape {
-    Shape::Default => ShapeBytes { per_session: 916_253, fixed: 143_654_912 },
-    Shape::View => ShapeBytes { per_session: 914_425, fixed: 143_654_912 },
-    Shape::Search => ShapeBytes { per_session: 914_509, fixed: 150_994_944 },
-    Shape::TaskTree => ShapeBytes { per_session: 942_515, fixed: 136_314_880 },
-    Shape::ServeTaskTree => ShapeBytes { per_session: 947_847, fixed: 110_100_480 },
+    Shape::Default => ShapeBytes { per_session: 924_093, fixed: 143_654_912 },
+    Shape::View => ShapeBytes { per_session: 922_278, fixed: 143_654_912 },
+    Shape::Search => ShapeBytes { per_session: 922_479, fixed: 150_994_944 },
+    Shape::TaskTree => ShapeBytes { per_session: 947_182, fixed: 136_314_880 },
+    Shape::ServeTaskTree => ShapeBytes { per_session: 952_565, fixed: 110_100_480 },
   }
 }
 

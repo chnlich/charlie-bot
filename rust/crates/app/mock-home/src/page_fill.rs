@@ -14,9 +14,9 @@ use crate::text;
 const KEPT_ELEMENTS: [&str; 7] = ["svg", "code", "pre", "h2", "th", "script", "style"];
 /// The classes whose text keeps its bytes: the numbers, labels and anchors that the checks read, and the requester's
 /// words that the requester check matches against their session.
-const KEPT_CLASSES: [&str; 19] = [
+const KEPT_CLASSES: [&str; 23] = [
   "f", "tag", "n", "nb", "sn", "fn", "slot", "status", "k", "src", "b", "ar", "asked", "inf",
-  "check", "dl", "dl-local", "kicker", "kv",
+  "check", "dl", "dl-local", "kicker", "kv", "lb", "fact", "guess", "unk",
 ];
 /// The elements that have no closing tag.
 const VOID_ELEMENTS: [&str; 14] = [
@@ -309,9 +309,26 @@ fn synthetic(deck: &mut PhraseDeck<'_>, chars: usize) -> String {
   out
 }
 
-/// Sentences of `chars` characters or a little more. The result carries no trailing punctuation: the run keeps its own.
+/// Sentences of `chars` characters or a little more, joined into one sentence so the run keeps the single label that
+/// follows it. The result carries no trailing punctuation: the run keeps its own.
 fn sentences(deck: &mut PhraseDeck<'_>, chars: usize) -> String {
-  synthetic(deck, chars).trim_end_matches(|c: char| !c.is_alphanumeric()).to_string()
+  let mut parts: Vec<String> = Vec::new();
+  let mut length = 0;
+  while length < chars {
+    let sentence = deck.next();
+    let body = sentence.trim_end_matches(['.', '。', '!', '！', '?', '？']).to_owned();
+    length += body.chars().count() + 2;
+    parts.push(body);
+  }
+  let mut out = String::new();
+  for (index, part) in parts.iter().enumerate() {
+    if index > 0 {
+      let previous = &parts[index - 1];
+      out.push_str(if previous.is_ascii() { ", " } else { "，" });
+    }
+    out.push_str(part);
+  }
+  out
 }
 
 /// A heading of `chars` characters: the synthetic text cut to that length, at a word boundary when the cut splits a
@@ -332,6 +349,18 @@ mod tests {
   use std::collections::HashSet;
 
   use super::*;
+
+  #[test]
+  fn a_filled_run_stays_one_sentence_so_its_label_covers_it() {
+    for language in [Language::English, Language::Mixed] {
+      let mut rng = Rng::new(11);
+      let mut deck = PhraseDeck::new(&mut rng, language);
+      let text = sentences(&mut deck, 400);
+      for marker in [". ", "! ", "? ", "。", "！", "？"] {
+        assert!(!text.contains(marker), "{language:?}: {text}");
+      }
+    }
+  }
 
   #[test]
   fn phrase_deck_draws_every_sentence_once_before_reshuffling() {

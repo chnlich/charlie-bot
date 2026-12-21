@@ -218,39 +218,15 @@ mod tests {
     T1737（11-20：点页面选项的回答发给你正在看页面的那个 session）、T1253（11-06：让 agent 把你的话转告另一条线）；\
     类比的 T1475（11-13：交给管那份配置的网关 session 去做）、T1257（11-06：交给慢网那条线去做）。";
 
-  /// The real page with its `<style>` block replaced by the template's. The real page predates one rule of the
-  /// template (`blockquote.asked`), so it fails `style-verbatim` on its own.
-  fn with_template_style(page: &str) -> String {
-    let template = include_str!("../../../../../prompts/plan_template.html");
-    let span = |source: &str| {
-      let start = source.find("<style>").expect("the page has a style block");
-      (
-        start,
-        source.find("</style>").expect("the page closes its style block") + "</style>".len()
-          - start,
-      )
-    };
-    let (page_start, page_len) = span(page);
-    let (template_start, template_len) = span(template);
-    format!(
-      "{}{}{}",
-      &page[..page_start],
-      &template[template_start..template_start + template_len],
-      &page[page_start + page_len..]
-    )
-  }
-
-  /// The real page as acceptance test 2 writes it (derived): `takeoff` on the rule-text question, `precedent` on the
-  /// routing question, and `routing` after the routing question's words, with the template's style.
+  /// The template with its trade-off question changed to a `precedent` question. The routing text follows the question
+  /// so the fixture passes the taste-row check as well as the page's other assertions.
   fn kinded_page(routing: &str) -> String {
-    with_template_style(REAL_PAGE)
-      .replacen("<div class=\"fork\">", "<div class=\"fork\" data-kind=\"takeoff\">", 1)
-      .replacen("<div class=\"fork\">", "<div class=\"fork\" data-kind=\"precedent\">", 1)
-      .replacen(
-        "合并页上的回答，发给谁？</p>",
-        &format!("合并页上的回答，发给谁？{routing}</p>"),
-        1,
+    include_str!("../../../../../prompts/plan_template.html")
+      .replace(
+        "Scope: list triggers for the current session only, or across all sessions?",
+        &format!("Which route should the session take?{routing}"),
       )
+      .replace("data-kind=\"user_action\"", "data-kind=\"precedent\"")
   }
 
   /// The page with its links to the author's session files pointed at the test session's artifacts directory (derived).
@@ -308,7 +284,7 @@ mod tests {
     assert!(!outcomes[0].passed);
     assert!(
       outcomes[0].detail.starts_with(
-        "fork #2 '合并页上的回答，发给谁？' has data-kind \"precedent\" but names no T<id>"
+        "fork #1 'Which route should the session take?' has data-kind \"precedent\" but names no T<id>"
       ),
       "{outcomes:#?}"
     );
@@ -419,7 +395,7 @@ mod tests {
       let lost = with_session_links(
         &features,
         "sess",
-        &kinded_page(&format!(" {ROUTING_ROWS}")).replacen(" data-kind=\"takeoff\"", "", 1),
+        &kinded_page(&format!(" {ROUTING_ROWS}")).replacen(" data-kind=\"precedent\"", "", 1),
       );
       write_plan_artifact(&features, "sess", "plan_02.html", &lost);
       let error =
@@ -427,7 +403,10 @@ mod tests {
           .await
           .unwrap_err();
       let VerbError::Refused(detail) = error else { panic!("the amendment is refused: {error:?}") };
-      assert!(detail.contains("fork-kind: fork #1 'take off 按钮点了算不算起飞？"), "{detail}");
+      assert!(
+        detail.contains("fork-kind: fork #1 'Which route should the session take?"),
+        "{detail}"
+      );
       assert!(detail.contains("has no data-kind;"), "{detail}");
     }
   }

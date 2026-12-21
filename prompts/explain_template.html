@@ -116,42 +116,35 @@
 
   <main>
 <!--
-      USAGE — build each explain page as artifacts/explain_<topic-slug>_v<n>.html in the session dir.
-      Copy this file, replace the example body, write artifacts/explain_<topic-slug>_v<n>.html.
-      Reuse this file's <head> and <style> verbatim; replace the <main> content following the
-      grammar below.
+      USAGE — read on from <body> for the grammar and a filled example. Write the page's body
+      content as a fragment and build the page with `charliebot artifact wrap <fragment>
+      --genre explain --output <path>`; wrap supplies this file's head, style and math rendering.
+      The genre and file name follow Artifact Genres (prompts/manager_workflows.md).
 
-      GRAMMAR: section semantics. Headings are content names: each states what its section does before the
-      body is read. Include a numbered section only when it has content, in the numbering order below; a page
-      carries any subset of the five, or none.
+      GRAMMAR — the section semantics of an explain page: the reader sees why the observed
+      behavior happens — where their model is right and where it stops, the missing mechanism, a
+      worked example they can check by hand, and what stays open. Headings are content names. A
+      page carries any subset of the five numbered sections that have content, or none, in this
+      order:
+      1 affirm — where the reader's model is right and the exact step where it stops, with evidence.
+      2 mechanism — the missing mechanism, why before what. A page with steps gives each step one
+        drawn figure and text; a page without steps needs no figure. In a section that holds
+        steps, every p sits inside a div.step apart from one opening p.
+      3 worked example — the question's real values and each variable needed to check the result
+        by hand; a page with steps carries one div.example.e2e and one div.example.contrast, each
+        with a span.src and a label on every statement; a page without steps needs none.
+      4 reconcile — recompute the reader's own number inside the corrected model.
+      5 boundaries — what stays open and where a new anomaly routes.
 
-      Page height and folding follow skills/file-server/SKILL.md (Page Opening, Height and Folding).
-
-      Opening: main starts with the requester's words and their restatement, as Page Opening, Height and Folding in that skill states.
-      Opening triad (unnumbered, after those words): a div.triad shows what the reader believes or asks and the
-      one-sentence answer.
-
-      1 affirm: where the reader's model is right and the exact step where it stops, with evidence.
-      2 mechanism: the missing mechanism, why before what. A page with steps gives each step one drawn figure and
-        text; a page without steps needs no figure. Put supporting steps and evidence in folded blocks under the
-        canonical Length contract.
-      3 worked example: use the question's real values and explain each variable needed to check the result by hand.
-        A page with steps carries two examples, end to end and contrasting, each carrying a span.src and a label on
-        every statement; a page
-        without steps needs none. Put the contrasting result and its supporting evidence in folded blocks.
-      4 reconcile: recompute the reader's own number inside the corrected model, so the answer holds on the
-        worked example's numbers.
-      5 boundaries: each statement sentence carries exactly one label: a fact is its own source link
-        (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker
-        (`<span class="lb fact dl-local">Fact · path</span>`); an inference reads `Inference · basis: ...`; a
-        guess reads `Guess · what would decide it`; an unchecked statement reads `Not checked`. A Chinese page
-        writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the requester's quoted words, a
-        fork's decision lines and the page foot carry no label; a block that states no claim, such as a
-        restatement or a source line, carries `data-nolabel`. The header's `p.sub` conclusion carries labels; the
-        `h1` and the `div.meta` chips are titles and metadata. This section carries what stays open and where a
-        new anomaly routes.
-
-      On an explain page, leave out the closing block.
+      Opening: main starts with the requester's words and their restatement, then an unnumbered
+      div.triad showing what the reader believes or asks and the one-sentence answer. On an explain
+      page, leave out the closing foot block. Labels follow the file-server skill's HTML Artifacts
+      rule (skills/file-server/SKILL.md); a block that states no claim, such as a restatement or a
+      source line, carries `data-nolabel`, and headings, the requester's quoted words, a fork's
+      question, options, recommendation and resolved answer carry no label. A Chinese page writes
+      事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Page height and folding follow the
+      same skill's Page Opening, Height and Folding; an open decision follows the fork grammar of
+      prompts/plan_template.html.
 -->
 
     <blockquote class="asked" data-kind="user">「Why did the tint ramp take 47 minutes to build when the farm

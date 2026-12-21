@@ -99,41 +99,41 @@
 
   <main>
 <!--
-      USAGE — build each debug page as artifacts/debug_<topic-slug>_v<n>.html in the session dir.
-      Reuse this file's <head> and <style> verbatim; replace the <main> content following the
-      grammar below.
+      USAGE — read on from <body> for the grammar and a filled example. Write the page's body
+      content as a fragment and build the page with `charliebot artifact wrap <fragment>
+      --genre debug --output <path>`; wrap supplies this file's head and style. The genre and
+      file name follow Artifact Genres (prompts/manager_workflows.md).
 
-      Page height and folding follow skills/file-server/SKILL.md (Page Opening, Height and Folding).
-      Opening: main starts with the requester's words and their restatement, as Page Opening, Height and Folding in that skill states.
+      The page lets the reader see what happened, why, and what it means, in five numbered
+      sections in this fixed order:
+      1 "What did they hit?" — the phenomenon in the reader's words, one checkable observation.
+      2 "How does this normally work?" — the core mechanism and one diagram; a spatial diagram
+        for spatial claims.
+      3 "Why did it happen?" — the causal chain end to end, one hand-checkable worked example.
+      4 "Evidence and boundaries" — the evidence for the causal claim and what stays open.
+      5 "What does it mean for us, and what happens next?" — impact and decisions as forks; when
+        the investigation stops at an open cause, the section states how the line continues it and
+        names the registered trigger or alert the line waits on.
 
-      Shared blocks: reuse plan_template.html's block kit where useful.
+      Opening: main starts with the requester's words and their restatement; the header's p.sub
+      carries the bottom line — the causal conclusion and its epistemic state in one or two
+      sentences — so the reader can stop after the header.
 
-      The header's p.sub carries the bottom line (the causal conclusion plus
-      its epistemic state, in one or two sentences), so the reader can stop after the header. Then
-      come five sections in a fixed order and numbering.
+      Labels follow the file-server skill's HTML Artifacts rule (skills/file-server/SKILL.md); a
+      block that states no claim, such as a restatement or a source line, carries `data-nolabel`,
+      and headings, the requester's quoted words, a fork's question, options, recommendation and
+      resolved answer carry no label. A Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 ·
+      ... and 没有核对. State the headline's epistemic state; each open cause names its
+      confidence and the deciding observation inside its inference label. Keep raw logs out of
+      the main reading path. When one program that reads a resource stalls, the evidence also
+      covers the other programs that read that resource on the same host in the same window, and
+      the same program on peer hosts, because programs that stall together put the cause in
+      their shared layer. A one-off judgment about an object takes its base rate from that
+      object's own history, including logs from before it joined, and from its peer batch.
 
-      1 "What did they hit?": the phenomenon in the reader's words, one checkable observation.
-      2 "How does this normally work?": the core mechanism and one diagram; use a spatial diagram for spatial claims.
-      3 "Why did it happen?": causal chain end to end, one hand-checkable worked example.
-      4 "Evidence and boundaries": each statement sentence carries exactly one label: a fact is its own source
-         link (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker
-         (`<span class="lb fact dl-local">Fact · path</span>`); an inference reads `Inference · basis: ...`; a
-         guess reads `Guess · what would decide it`; an unchecked statement reads `Not checked`. A Chinese page
-         writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the requester's quoted words, a
-         fork's decision lines and the page foot carry no label; a block that states no claim, such as a
-         restatement, carries `data-nolabel`. The header's `p.sub` carries the bottom line, one label per
-         sentence; the `h1` and the `div.meta` chips are titles and metadata. State the headline's epistemic
-         state. Each open cause names its confidence and the observation that would decide it inside its
-         inference label. Keep raw logs out of the main reading path. When one
-         program that reads a resource stalls, the evidence also covers the other programs that read that
-         resource on the same host in the same window, and the same program on peer hosts, because programs
-         that stall together put the cause in their shared layer. A one-off judgment about an object takes its
-         base rate from that object's own history, including logs from before it joined, and from its peer batch.
-      5 "What does it mean for us, and what happens next?": impact and decisions as forks. When the
-         investigation stops at an open cause, section 5 states how the line continues it, and names the registered
-         trigger or alert when the line waits for the cause to recur.
-         Fork grammar: plan_template.html's block kit, section 5.
-
+      Shared blocks: reuse plan_template.html's block kit where useful; an open decision follows
+      the block kit's fork grammar. Page height and folding follow the file-server skill's Page
+      Opening, Height and Folding.
 -->
 
     <blockquote class="asked" data-kind="user">「I re-exported frame 041 at 09:41, and the review wall still

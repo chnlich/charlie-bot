@@ -98,120 +98,103 @@
 
   <main>
     <!--
-      USAGE — build each plan as artifacts/plan_NN.html (next free NN in the session's
-      artifacts/). Reuse this file's <head> and <style> verbatim; replace the <main>
-      content following the grammar below.
+      USAGE — read on from <body> for the grammar and a filled example. Write the page's body content
+      as a fragment and build the page with `charliebot artifact wrap <fragment> --genre <genre>
+      --output <path>`; wrap supplies this file's head and style. The genre is the page's genre and
+      the file name's prefix: plan, understanding or waiting (Artifact Genres,
+      prompts/manager_workflows.md).
 
-      BLOCK KIT — canonical plan grammar and the only definition of its section semantics. A plan is a decision
-      surface, not a step list. It exposes the generalized contract and the choices that stay with the user;
-      implementation steps belong in the worker task spec. Facts the plan establishes — the contract it proposes, the
-      measurements it took — belong in the plan. Facts that already live in the repository belong to the source: cite
-      them by path, so the plan stays right when the code moves. Keep content in semantic blocks so inline comments can
-      anchor to useful units.
+      BLOCK KIT — the canonical grammar of the plan surface and the only definition of its section
+      semantics. A plan is a decision surface, not a step list: it shows the contract it proposes
+      and the choices that stay with the user, while implementation steps belong in the worker
+      spec. A fact the plan establishes belongs in the plan; a fact that lives in the repository is
+      cited by path. Keep content in semantic blocks so page comments anchor to useful units. Code
+      identifiers locate an explanation; the explanation itself stays in prose.
 
-      Code identifiers locate an explanation;
-      the explanation itself stays in prose.
-
-      LABELS — each statement sentence carries exactly one label: a fact is its own source link
-      (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker
-      (`<span class="lb fact dl-local">Fact · path or command</span>`); an inference reads
-      `Inference · basis: ...`; a guess reads `Guess · what would decide it`; an unchecked statement reads
-      `Not checked`. A Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. One label per
-      sentence. Headings, the requester's words, a fork's question, options, recommendation and resolved answer,
-      and the page foot carry no label. A block that only states what the plan intends — the goal, the proposed
-      solution, the schema to build, non-goals, design steps and chosen options — carries `data-nolabel`; a
-      sentence that claims something about the present system, a measured value or an expected effect carries a
-      label, and a block that mixes the two is split. `data-nolabel` marks one block, never a whole section; a
+      LABELS — each statement sentence carries one label, in the page's language; the form is the
+      file-server skill's HTML Artifacts rule (skills/file-server/SKILL.md). A Chinese page writes
+      事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the requester's words, a
+      fork's question, options, recommendation and resolved answer, and the page foot carry no
+      label; the header's p.sub carries labels, and the h1 and meta chips are titles. A block that
+      states only what the plan intends — the goal, the proposed solution, the schema to build,
+      non-goals, design steps and chosen options — carries `data-nolabel`; a sentence that claims
+      something about the present system, a measured value or an expected effect carries a label,
+      and a mixed block is split. `data-nolabel` marks one block, never a whole section; a
       source-only line carries it too.
 
-      Header: show the title, a one-line summary, and meta chips naming where the plan applies and what it builds on.
-      The summary states the current gap with its label; the title and the meta chips carry no label.
+      Header: the title, a one-line summary whose gap carries its label, and meta chips naming
+      where the plan applies and what it builds on.
 
-      Use these sections, in this order:
-      1. Problem / Goal — one or two sentences stating what the plan resolves. State the outcome in its own words.
-                    The plan's non-goals sit on the closing paragraph of section 3; explanation and support (the
-                    why, the how, the evidence) live in the sections built for them.
-      2. Context — establish the minimum complete mental model before the design: how the relevant system
-                    currently works, why the problem occurs, its impact, and the relationships among the
-                    components involved. Every current-reality claim carries its label; a fact label carries a checkable source.
-                    Supporting background and extended evidence follow the canonical Length contract.
-      3. High Level Solution: the overall mechanism, component relationships, data flow, state ownership,
-                    and the high-level observable contract the user judges. Include one drawn figure that shows the
-                    change, and one worked example the reader can check by hand.
-                    Supporting detail belongs in 4.2 and follows the canonical Length contract.
-                    Before p.non-goals, High Level Solution carries one p.added-state paragraph outside every fold.
-                    It names each piece of state the design adds (prompts/manager_workflows.md, Design) with the reason
-                    a stateless form is impractical, or states that the design adds none.
-                    High Level Solution ends with one p.non-goals paragraph outside every fold. It names each non-goal
-                    of the plan, or states that the plan has none. When the plan has an understanding page, the
-                    paragraph points to that page's non-goals block and names the non-goals that the block leaves out.
-                    Non-goals appear in this paragraph only (the one list).
+      Sections, in this order:
+      1. Problem / Goal — the outcome in its own words; the plan's non-goals sit on the closing
+                    paragraph of section 3.
+      2. Context — the minimum complete mental model: how the system works now, why the problem
+                    occurs, its impact, and the relations among the parts. Every current-reality
+                    claim is labeled.
+      3. High Level Solution — the mechanism, component relations, data flow, state ownership and
+                    the observable contract the user judges, with one drawn figure that shows the
+                    change and one worked example the reader can check by hand. Before p.non-goals it carries one
+                    p.added-state outside every fold, naming each piece of state the design adds with the reason a
+                    stateless form is impractical, or stating none (Design,
+                    prompts/manager_workflows.md). It ends with one p.non-goals paragraph outside
+                    every fold as the section's last element, naming each non-goal or stating none —
+                    the plan's one non-goal list; when an understanding page exists it links that
+                    page's non-goals and names what they leave out.
       4. Detailed Design — two read layers:
-         4.1 Schema: the persisted data structures (fields, types, meaning) and the request/response of
-                    externally consumed APIs and CLI commands. Keep the decision-level contract visible and put
-                    supporting schemas and data tables in folded blocks whose summaries name the thing defined.
-                    A plan with no persisted structures and no API change keeps 4.1 as a one-line declaration saying so.
-                    4.1 recommends its schema under Minimal schema (prompts/task_base.md, Coding Principles).
-                    4.1 closes with one p.dropped line outside every fold. The line names each dropped feature, its
-                    reason and the schema that would add it back, or states that the schema drops none.
-         4.2 Design Details: the internal mechanisms, algorithms, concurrency, compatibility, acceptance
-                    criteria, and verification approach, organized by subsystem or data flow.
-      5. Trade-offs — numbered choices that stay with the user, rendered as div.fork blocks. Each open Trade-off of a
-                    plan holds one question that Action Boundaries in prompts/master.md keep with the user, and names
-                    the item of that list that keeps it. An open item contains the question (p.q with span.fn number),
-                    recommendation (p.rec), and one-line tradeoff (p.trade). Each open Trade-off of a plan holds one
-                    question that Action Boundaries in prompts/master.md keep with the user, and names the item of that
-                    list that keeps it: its div.fork carries a data-kind attribute. The value is the Waiting on you kind
-                    of that item (takeoff, user_action or review; the Status Block in prompts/master.md), or
-                    precedent for the item of that list on matching active rows. A precedent fork names those rows as
-                    T<id> inside the fork. When a question asks the reader to choose, list each option as one li outside
-                    every details-layer.
-                    Open each option li with its name in 「」.
-                    Write the recommendation (p.rec) with one option name in 「」.
-                    One div.fork holds one question: its option lines sit in one list, and it carries one p.rec.
-                    A second question takes its own div.fork.
-                    When the options of a fork differ in what the reader sees, each option line carries, outside
-                    every details-layer, a div.demo that draws that option's result (span.who names the actor;
-                    span.st is a state chip, colored by class grn, amb or red) or a p.no-demo line that
-                    states the reason a still picture cannot show the difference.
-                    Every open item also carries a folded explainer, a details.details-layer block
-                    collapsed by default, so the reader can verify the recommendation from the block alone while
-                    the choice and each consequence stay visible: it retells the decision from scratch, glosses per the
-                    Vocabulary rule (skills/writing-style/genres/explaining.md), walks the causal chain through one
-                    worked example small enough to check by hand, and labels each fact with its source. When the approver
-                    answers a divergence,
-                    record the answer as a resolved item that carries the answer marker `data-approver-answer`, even when
-                    a precedent also applies. The approver is the user, or the parent node for a child page. Carry the
-                    marker onto each earlier resolved item when you revise the page. An earlier answer (an answer the user
-                    gave on an earlier page of the line) is recorded as a resolved item that carries `data-approver-answer`,
-                    and that item names the page. An answer may cite a precedent as background.
-                    When a precedent settles a question that the approver did not answer, write that question
-                    as one line of the settled block (`details#settled`) instead: the question, the chosen option in
-                    「」, and each `T<id>` with its gloss (Naming in `prompts/master.md`). Never record rejected
-                    alternatives. When nothing needs judging, keep one line stating there are no open trade-offs.
-                    A mechanism that outlives the task and that the request did not name enters the plan as an Other
-                    Details entry, with its reason. A mechanism that adds state outside
-                    the stateless form follows the Design section of `prompts/manager_workflows.md`.
-      6. Other Details — a collapsed list of the autonomous decisions, each with its reason. A reversible design choice
-      that the plan settles on its recommendation is one of these decisions.
+         4.1 Schema: the persisted structures and the contract of externally consumed APIs and CLI
+                    commands, the decision-level contract visible and supporting detail in folded
+                    details.details-layer blocks whose summaries name the thing defined; a plan with neither keeps a one-line declaration.
+                    4.1 recommends its schema under Minimal Schema (prompts/task_base.md) and closes
+                    with one p.dropped line outside every fold naming each dropped feature, its
+                    reason and the schema that would add it back, or stating none.
+         4.2 Design Details: internal mechanisms, compatibility, acceptance criteria and
+                    verification, by subsystem or data flow; it may be empty and omitted.
+      5. Trade-offs — the questions Action Boundaries (prompts/master.md) keep with the user, one
+                    numbered div.fork each; one line states when there are none.
+      6. Other Details — only when the plan holds autonomous decisions: a collapsed
+                    details.details-layer listing each with its reason; a reversible choice the
+                    plan settles on its recommendation is one of them.
 
-      Section use: keep the section order and numbering. Include section 6 Other Details only when the plan holds
-                    autonomous decisions; a plan has five or six sections. Section 4.2 Design Details may be empty
-                    and omitted.
-      Page height and folding follow prompts/master.md under "Explaining to the user" → "Length".
-      Understanding pages open main with the requester's words and their restatement, as the same Length rule states.
-      Foot: close each plan and understanding page with a div.foot whose one sentence gives the reply rule: reply
-                    by Trade-off number to pick an option for an open Trade-off, ask to stop the line at any time, and
-                    unmentioned items accept the recommendation.
-                    Any Other Details entry the user asks to control is promoted and then joins the approval object.
-                    Each line approves its own plan after its Improve round and verify.
-      Source anchors: a fact label carries a checkable source. Use path:line for code facts, a URL for external
-                    material, and a reproducible one-line command for runtime facts. Restate any conclusion imported
-                    from an earlier plan, run, comment, or review in the current plan and label it with stable,
-                    checkable evidence.
-      Shared blocks: p, ul/li, ol/li, blockquote, pre, table, and td are comment-friendly text blocks;
-      div.callout highlights a note (.warn for amber); figure.drawn holds a wide and a narrow SVG of one data flow;
-      div.meta > span.mtag gives small metadata chips near the top of a plan.
+      A div.fork holds one question: p.q with its span.fn number, the option lines in one list
+      outside every details-layer, each opening with its name in 「」, one p.rec naming one option
+      in 「」, one p.trade, and a data-kind — the Waiting on you kind that keeps it (the Status
+      Block in prompts/master.md: takeoff, user_action or review) or precedent, for a question that
+      matches active taste rows, which names those rows as T<id> inside the question. When options differ in what the reader sees, each option line carries a div.demo of
+      that option's result (span.who names the actor; span.st a state chip colored grn, amb or red)
+      or a p.no-demo reason a still picture cannot show, outside every details-layer. Every open
+      fork also carries one folded details.details-layer explainer, collapsed by default, that
+      retells the decision so the reader can check the recommendation from the block alone,
+      glosses per the Vocabulary rule (skills/writing-style/genres/explaining.md), walks one
+      hand-checkable worked example and labels each fact with its source. An answered question is a
+      resolved fork — class resolved or a direct p.resolved carrying data-approver-answer, even
+      when a precedent also applies — that keeps only p.q and that answer, with no options, demos,
+      recommendation, tradeoff or explainer; the approver is the user or the parent node, the
+      marker carries onto each earlier resolved item on revision, an earlier answer names its page,
+      and an answer may cite a precedent as background. A question a precedent settles that the
+      approver did not answer is one line of the page's closed
+      details#settled after the last section: the question, the chosen option in 「」, each T<id>
+      with its gloss (Naming in prompts/master.md); rejected alternatives are never recorded.
+
+      Section use: keep the section order and numbering; a plan has five or six numbered sections.
+      A mechanism that outlives the task and that the request did not name enters the plan as an
+      Other Details entry with its reason.
+      Page height and folding follow the file-server skill's Page Opening, Height and Folding
+      (skills/file-server/SKILL.md); an understanding page opens main with the requester's words
+      and their restatement, as that rule states.
+
+      Foot: close each plan and understanding page with a div.foot whose one sentence gives the
+      reply rule: reply by Trade-off number for an open Trade-off, ask to stop the line at any
+      time, and unmentioned items accept the recommendation. An Other Details entry the user asks
+      to control is promoted and then joins the approval object.
+
+      Source anchors: a fact label carries a checkable source — path:line for code, a URL for
+      external material, a reproducible one-line command for runtime facts; restate any conclusion
+      imported from an earlier plan, run, comment or review in the current plan and label it with
+      stable evidence.
+
+      Shared blocks: p, ul/li, ol/li, blockquote, pre, table and td are comment-friendly text
+      blocks; div.callout highlights a note (.warn for amber); figure.drawn holds a wide and a
+      narrow SVG of one data flow; div.meta > span.mtag gives small metadata chips.
     -->
 
     <section class="plan-section">

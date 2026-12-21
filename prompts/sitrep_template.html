@@ -118,14 +118,28 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
 </head>
 <body>
 <!--
-USAGE - reuse this file's head and style verbatim; the body is an example of a sitrep page to adapt.
+USAGE - read on from <body> for the grammar and a filled example. Write the page's body content
+(header.hero, main and footer) as a fragment and build the page with `charliebot artifact wrap
+<fragment> --genre sitrep --output <path>`; wrap supplies this file's head and style. The genre
+and file name follow Artifact Genres (prompts/manager_workflows.md).
 
-GRAMMAR — sitrep page contract:
-- Open with a plain conclusion: the title and first figure alone tell what changed; text before the figure has no commit, file name or test count.
-- one-topic-one-place: each topic is told fully in one place; anywhere else, at most one referencing sentence.
-- The first figure is a drawing, not prose boxes; keep decisions and blind spots in the body, and fold commits, files, test counts and logs.
-- Each statement sentence carries exactly one label: a fact is its own source link (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker (`<span class="lb fact dl-local">Fact · path or command</span>`); an inference reads `Inference · basis: ...`; a guess reads `Guess · what would decide it`; an unchecked statement reads `Not checked`. A Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. The header's `p.sub` conclusion carries labels; the `h1` and `p.kicker` are titles. A table takes one shared label under it, or one label at the end of each row; a figure's label sits in its caption. Headings, the requester's quoted words, a fork's question, options, recommendation and resolved answer, and the page foot carry no label. A block that states no claim, such as the restatement of the request or a planned step, carries `data-nolabel`.
-- Omit empty sections; a change too small to draw needs no sitrep page unless a rule requires it; the 2000 px height is a prune signal, keeping typography and spacing.
+GRAMMAR — the sitrep page contract: the title and first figure alone tell what changed, so the
+reader sees the change before any detail.
+- Open with a plain conclusion: text before the figure has no commit, file name or test count.
+- one-topic-one-place: each topic is told fully in one place; anywhere else, at most one
+  referencing sentence.
+- The first figure is a drawing, not prose boxes; decisions and blind spots stay in the body, and
+  commits, files, test counts and logs fold.
+- Omit empty sections; a change too small to draw needs no sitrep page unless a rule requires
+  one.
+
+Labels follow the file-server skill's HTML Artifacts rule (skills/file-server/SKILL.md). A
+Chinese page writes 事实 · 来源, 推断 · 依据：..., 猜测 · ... and 没有核对. Headings, the
+requester's quoted words, a fork's question, options, recommendation and resolved answer, and
+the page foot carry no label. A block that states no claim, such as the restatement of the
+request or a planned step, carries `data-nolabel`. An open decision on the page follows the fork
+grammar of prompts/plan_template.html. Page height and folding follow the same skill's Page
+Opening, Height and Folding.
 -->
 <header class="hero">
   <p class="kicker">Sitrep - example</p>

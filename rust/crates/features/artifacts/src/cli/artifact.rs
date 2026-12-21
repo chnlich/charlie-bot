@@ -769,7 +769,7 @@ mod tests {
       .find(|line| line.starts_with("FAIL tracker-id-nearby:"))
       .expect("the CLI prints the tracker-id failure");
     assert!(line.contains(r#"snippet "zz123""#), "{line}");
-    assert!(line.contains(r#"block "The internal id is zz123.""#), "{line}");
+    assert!(line.contains(r#"block "The internal id is zz123."#), "{line}");
     assert!(line.contains("or write the Linear id right next to it"), "{line}");
   }
 

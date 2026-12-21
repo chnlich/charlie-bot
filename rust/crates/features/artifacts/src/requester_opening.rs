@@ -228,7 +228,7 @@ pub(crate) mod fixtures {
       concat!(
         r#"<blockquote class="asked" data-kind="{kind}">「{words}」<span class="src"> "#,
         r#"<a href="https://charliebot.example/?session={session}">example · {short}</a></span></blockquote>"#,
-        r#"<p>The request in plain words.</p>"#,
+        r#"<p data-nolabel>The request in plain words.</p>"#,
       ),
       kind = kind,
       words = words,

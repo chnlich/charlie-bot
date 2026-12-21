@@ -24,6 +24,7 @@ use serde::Serialize;
 
 use crate::assertion_outcome::outcome;
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
+use crate::claim_labels;
 use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
 use crate::fork_resolved;
@@ -50,7 +51,6 @@ const FORK_OPTIONS: &str = "fork-options";
 const FORK_DEMOS: &str = "fork-demos";
 const FORK_EXPLAINER: &str = "fork-explainer";
 const FORK_COUNTS: &str = "fork-counts";
-const FACT_ANCHORED: &str = "fact-anchored";
 const RENDER_PATH: &str = "render-path";
 const GOAL_SECTION: &str = "goal-section";
 const PAGE_HEIGHT: &str = "page-height";
@@ -142,8 +142,6 @@ const ORDINAL_BLOCK_TAGS: &[&str] = &[
 const ORDINAL_SKIP_TAGS: &[&str] = &["style", "script", "pre"];
 const EXPLAINER_BODY_TAGS: &[&str] = &["li", "p", "table", "pre"];
 
-/// A fact label's block, which must also carry a `span.src`.
-const FACT_ANCESTOR_TAGS: &[&str] = &["p", "li", "td", "blockquote", "h3"];
 /// The math render path's resource names.
 const KATEX_CSS_HINT: &str = "katex.min.css";
 const KATEX_JS_HINT: &str = "katex.min.js";
@@ -199,6 +197,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      claim_labels::CLAIM_LABELS,
       SECTIONS_NUMBERED,
       SCHEMA_DROPPED,
       NON_GOALS_LINE,
@@ -223,6 +222,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      claim_labels::CLAIM_LABELS,
       REQUESTER_OPENING,
       SECTIONS_NUMBERED,
       FOOT_PRESENT,
@@ -244,6 +244,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      claim_labels::CLAIM_LABELS,
       SECTIONS_NUMBERED,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
@@ -251,10 +252,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_OPTIONS,
       FORK_DEMOS,
       FORK_EXPLAINER,
-      sitrep_check::NO_FACT_BADGE,
       sitrep_check::NO_RAW_URL,
-      sitrep_check::SOURCE_ANCHORED,
-      sitrep_check::INF_GROUNDED,
       sitrep_one_place::ONE_PLACE,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
@@ -267,6 +265,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      claim_labels::CLAIM_LABELS,
       REQUESTER_OPENING,
       SECTIONS_NUMBERED,
       FORK_COUNTS,
@@ -274,7 +273,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_RESOLVED_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
-      FACT_ANCHORED,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
       TRACKER_ID_NEARBY,
@@ -286,6 +284,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      claim_labels::CLAIM_LABELS,
       REQUESTER_OPENING,
       RENDER_PATH,
       SECTIONS_NUMBERED,
@@ -308,6 +307,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      claim_labels::CLAIM_LABELS,
       FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_RESOLVED_SHAPE,
@@ -484,15 +484,8 @@ pub(crate) fn run_assertions_sync_with_user_text(
       FORK_EXPLAINER => check_fork_explainer,
       FORK_KIND => check_fork_kind,
       FORK_COUNTS => check_fork_counts,
-      FACT_ANCHORED => check_fact_anchored,
-      sitrep_check::NO_FACT_BADGE => {
-        |context| Ok(sitrep_check::check_no_fact_badge(&context.nodes))
-      }
+      claim_labels::CLAIM_LABELS => |context| Ok(claim_labels::check(&context.nodes)),
       sitrep_check::NO_RAW_URL => |context| Ok(sitrep_check::check_no_raw_url(&context.nodes)),
-      sitrep_check::SOURCE_ANCHORED => {
-        |context| Ok(sitrep_check::check_source_anchored(&context.nodes))
-      }
-      sitrep_check::INF_GROUNDED => |context| Ok(sitrep_check::check_inf_grounded(&context.nodes)),
       sitrep_one_place::ONE_PLACE => {
         |context| Ok(sitrep_one_place::check_one_place(&context.nodes))
       }
@@ -1736,41 +1729,6 @@ fn check_explain_examples(context: &Context<'_>) -> anyhow::Result<Vec<Assertion
   if failures.is_empty() { Ok(vec![outcome(EXPLAIN_EXAMPLES, true, "")]) } else { Ok(failures) }
 }
 
-/// Every `span.tag.fact` label sits in a block that also carries a `span.src`.
-fn check_fact_anchored(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
-  let mut failures = Vec::new();
-  let indexed_facts = find(&context.nodes, 0, "span", &["tag", "fact"]).into_iter().enumerate();
-  for (index, fact) in indexed_facts {
-    let index = index + 1;
-    let mut block = context.nodes[fact].parent;
-    while let Some(current) = block {
-      if FACT_ANCESTOR_TAGS.contains(&context.nodes[current].tag.as_str()) {
-        break;
-      }
-      block = context.nodes[current].parent;
-    }
-    let heading = text_repr::str_repr(&section_heading(&context.nodes, fact));
-    match block {
-      None => failures.push(outcome(
-        FACT_ANCHORED,
-        false,
-        format!("fact label #{index} (section {heading}) has no p/li/td/blockquote/h3 ancestor"),
-      )),
-      Some(block) => {
-        if find(&context.nodes, block, "span", &["src"]).is_empty() {
-          let tag = &context.nodes[block].tag;
-          failures.push(outcome(
-            FACT_ANCHORED,
-            false,
-            format!("fact label #{index} (section {heading}) sits in a {tag} with no span.src"),
-          ));
-        }
-      }
-    }
-  }
-  if failures.is_empty() { Ok(vec![outcome(FACT_ANCHORED, true, "")]) } else { Ok(failures) }
-}
-
 /// Pre-rendered `class="katex"` markup, or the full KaTeX script injection.
 fn check_render_path(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
   let all = descendants(&context.nodes, 0);
@@ -2169,7 +2127,8 @@ mod tests {
     let without_slot = write_page(
       directory.path(),
       "without_state.html",
-      &plan_page("Ship the fix.").replace("<p class=\"added-state\">Added state: none.</p>", ""),
+      &plan_page("Ship the fix.")
+        .replace("<p class=\"added-state\" data-nolabel>Added state: none.</p>", ""),
     );
     let outcomes = run_plan(&without_slot, chrome_str);
     let failures: Vec<&str> = outcomes
@@ -2272,6 +2231,7 @@ mod tests {
             ADDED_STATE,
             HEAD_TEXT,
             STYLE_VERBATIM,
+            claim_labels::CLAIM_LABELS,
           ]
           .contains(&outcome.name.as_str())
         })
@@ -2340,7 +2300,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     let page = repo_root().join(PLAN_TEMPLATE_PATH);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(outcomes.len(), 20);
+    assert_eq!(outcomes.len(), 21);
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -2557,7 +2517,7 @@ mod tests {
   /// A plan page whose open fork holds `body` between its question and the end of the block.
   fn fork_page(goal: &str, body: &str) -> String {
     plan_page(goal).replacen(
-      "<p>Trade-offs</p>",
+      "<h3>Trade-offs</h3>",
       &format!(
         "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>{body}</div>"
       ),
@@ -2654,7 +2614,7 @@ mod tests {
       "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>{body}</div>"
     );
     plan_page("Ship the fix.").replacen(
-      "<p>Trade-offs</p>",
+      "<h3>Trade-offs</h3>",
       &format!("{details_start}{fork}</details>"),
       1,
     )
@@ -3051,6 +3011,7 @@ mod tests {
         BYTE_INTEGRITY,
         STYLE_VERBATIM,
         HEAD_TEXT,
+        claim_labels::CLAIM_LABELS,
         FORK_COUNTS,
         FORK_OPEN_SHAPE,
         FORK_OPTIONS,
@@ -3064,6 +3025,40 @@ mod tests {
       ]
     );
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
+  }
+
+  #[test]
+  fn each_genre_fails_the_three_label_payloads_on_one_fixture() {
+    let body = concat!(
+      r#"<section><h2>1 Results</h2>"#,
+      r#"<p>One job ran.<span class="lb fact">Fact · run log</span></p>"#,
+      r#"<p>Two jobs ran.<span class="lb inf">Inference · basis:</span></p>"#,
+      r#"<p>Three jobs ran.<span class="lb guess">Guess ·</span></p></section>"#,
+    );
+    for genre in Genre::ALL {
+      let doc = genre_doc(genre, body);
+      let outcomes = run_only(genre, &doc, &[claim_labels::CLAIM_LABELS]);
+      assert_eq!(outcomes.len(), 3, "{genre}: {outcomes:#?}");
+      assert!(outcomes.iter().all(|outcome| !outcome.passed), "{genre}: {outcomes:#?}");
+      assert!(outcomes[0].detail.contains("One job ran."), "{genre}: {}", outcomes[0].detail);
+      assert!(outcomes[1].detail.contains("Two jobs ran."), "{genre}: {}", outcomes[1].detail);
+      assert!(outcomes[2].detail.contains("Three jobs ran."), "{genre}: {}", outcomes[2].detail);
+    }
+  }
+
+  #[test]
+  fn each_genre_fails_a_main_statement_without_a_label() {
+    for genre in Genre::ALL {
+      let doc = genre_doc(genre, "<main><p>The job ran on time.</p></main>");
+      let outcomes = run_only(genre, &doc, &[claim_labels::CLAIM_LABELS]);
+      assert_eq!(outcomes.len(), 1, "{genre}: {outcomes:#?}");
+      assert!(!outcomes[0].passed);
+      assert!(
+        outcomes[0].detail.contains("The job ran on time."),
+        "{genre}: {}",
+        outcomes[0].detail
+      );
+    }
   }
 
   #[test]
@@ -3208,20 +3203,22 @@ mod tests {
     genre_doc(
       Genre::Sitrep,
       concat!(
-        r#"<main><section><h2><span class="n">1</span> What waits on you?</h2><p>Nothing.</p></section>"#,
-        r#"<section><h2><span class="n">2</span> What is this and why?</h2><p>Why.</p></section>"#,
+        r#"<main><section><h2><span class="n">1</span> What waits on you?</h2><p>Nothing.<span class="lb unk">Not checked</span></p></section>"#,
+        r#"<section><h2><span class="n">2</span> What is this and why?</h2><p>Why.<span class="lb inf">Inference · basis: the run record</span></p></section>"#,
         r#"<section><h2><span class="n">3</span> What was verified?</h2>"#,
-        r#"<p>Done. <a class="dl" href="https://example.com/run">Run record</a></p>"#,
-        r#"<ul><li><span class="inf">Inference</span> The reading holds. "#,
-        r#"<span class="check">Deciding check: the run log.</span></li></ul></section>"#,
-        r#"<section><h2><span class="n">4</span> What happens next?</h2><p>Next.</p></section></main>"#,
+        r#"<p>Done.<a class="lb fact" href="https://example.com/run">Fact · run record</a></p>"#,
+        r#"<ul><li>The reading holds.<span class="lb inf">Inference · basis: the run log</span></li></ul></section>"#,
+        r#"<section><h2><span class="n">4</span> What happens next?</h2><p>Next.<span class="lb unk">Not checked</span></p></section></main>"#,
       ),
     )
   }
 
   #[test]
   fn test_sitrep_with_a_decimal_table_and_no_changed_factor_block_passes_every_sitrep_assertion() {
-    let table = "<table><tr><td>10</td><td>0.002378</td></tr></table>";
+    let table = concat!(
+      r#"<table><tr><td>10</td><td>0.002378</td></tr></table>"#,
+      r#"<p><span class="lb fact dl-local">Fact · run record</span></p>"#,
+    );
     let doc = sitrep_ok_doc().replace("<p>Done.", &format!("{table}<p>Done."));
     let outcomes = run_only(Genre::Sitrep, &doc, assertion_set(Genre::Sitrep));
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
@@ -3330,17 +3327,17 @@ mod tests {
     [
       concat!(
         r#"<section class="plan-section"><div class="triad">"#,
-        r#"<div class="row"><span class="k">You know</span><div>Sixteen bins cap the variants.</div></div>"#,
-        r#"<div class="row"><span class="k">You observe</span><div>The ramp took 47 minutes.</div></div>"#,
-        r#"<div class="row"><span class="k">Missing link</span><div>The frame guard keys on raw values.</div></div>"#,
+        r#"<div class="row"><span class="k">You know</span><div>Sixteen bins cap the variants.<span class="lb fact dl-local">Fact · requester's message</span></div></div>"#,
+        r#"<div class="row"><span class="k">You observe</span><div>The ramp took 47 minutes.<span class="lb fact dl-local">Fact · ramp log</span></div></div>"#,
+        r#"<div class="row"><span class="k">Missing link</span><div>The frame guard keys on raw values.<span class="lb inf">Inference · basis: the guard source</span></div></div>"#,
         r#"</div></section>"#,
       )
       .to_owned(),
-      explain_section(1, "Where the model is right", "<p>Binning caps the shader cache.</p>"),
+      explain_section(1, "Where the model is right", r#"<p>Binning caps the shader cache.<span class="lb fact dl-local">Fact · shader cache source</span></p>"#),
       explain_section(2, "The mechanism", mechanism),
       explain_section(3, "Worked example", examples),
-      explain_section(4, "Reconciling the count", "<p>Recount.</p>"),
-      explain_section(5, "What stays open", "<p>Nothing.</p>"),
+      explain_section(4, "Reconciling the count", "<p data-nolabel>Recount.</p>"),
+      explain_section(5, "What stays open", r#"<p>Nothing stays open.<span class="lb inf">Inference · basis: the run record lists no open item</span></p>"#),
       r#"<div class="foot"><p>Closing.</p></div>"#.to_owned(),
     ]
     .concat()
@@ -3352,20 +3349,20 @@ mod tests {
     r#"<line x1="30" y1="15" x2="60" y2="15"/><text x="62" y="20">guard</text></svg>"#,
   );
   /// The one paragraph that may sit before the first step.
-  const OPENING: &str = "<p>The frame cache keys on raw values.</p>";
+  const OPENING: &str = r#"<p>The frame cache keys on raw values.<span class="lb fact dl-local">Fact · guard source</span></p>"#;
   const E2E: &str = concat!(
-    r#"<div class="example e2e"><h3>Frame 41 to 42</h3><p>Frame 42 recompiles.</p>"#,
-    r#"<p><span class="src">ramp log</span></p></div>"#,
+    r#"<div class="example e2e"><h3>Frame 41 to 42</h3><p>Frame 42 recompiles.<span class="lb fact dl-local">Fact · ramp log</span></p>"#,
+    r#"<p data-nolabel><span class="src">ramp log</span></p></div>"#,
   );
   const CONTRAST: &str = concat!(
-    r#"<div class="example contrast"><h3>Same bin, no recompile</h3><p>Frame 42 holds.</p>"#,
-    r#"<p><span class="src">ramp log</span></p></div>"#,
+    r#"<div class="example contrast"><h3>Same bin, no recompile</h3><p>Frame 42 holds.<span class="lb fact dl-local">Fact · ramp log</span></p>"#,
+    r#"<p data-nolabel><span class="src">ramp log</span></p></div>"#,
   );
 
   /// A `div.step` with an h3, `figure` and one paragraph.
   fn step(figure: &str) -> String {
     format!(
-      r#"<div class="step"><h3>The guard records a raw value</h3>{figure}<p>The next call re-checks it.</p></div>"#
+      r#"<div class="step"><h3>The guard records a raw value</h3>{figure}<p>The next call re-checks it.<span class="lb fact dl-local">Fact · guard source</span></p></div>"#
     )
   }
 
@@ -3385,11 +3382,28 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
+  fn test_shipped_sitrep_template_passes_its_sitrep_set() {
+    let template = repo_root().join("prompts/sitrep_template.html");
+    let outcomes = run_assertions_sync(Genre::Sitrep, &template, "", &repo_checkout()).unwrap();
+    assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn test_shipped_debug_template_passes_its_debug_set() {
+    let template = repo_root().join("prompts/debug_template.html");
+    let home = fixtures::home_with_opening_words(&fs::read_to_string(&template).unwrap());
+    let outcomes = run_assertions_in_home(Genre::Debug, &template, home.path()).unwrap();
+    assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
   fn test_shipped_explain_template_passes_its_explain_set() {
     let template = repo_root().join("prompts/explain_template.html");
     let home = fixtures::home_with_opening_words(&fs::read_to_string(&template).unwrap());
     let outcomes = run_assertions_in_home(Genre::Explain, &template, home.path()).unwrap();
-    assert_eq!(outcomes.len(), 18, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 19, "{outcomes:#?}");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -3429,7 +3443,7 @@ mod tests {
     let flow_only = concat!(
       r#"<div class="step"><h3>Flow only</h3>"#,
       r#"<div class="flow"><span class="b">packer</span><span class="ar">→</span><span class="b">frame</span></div>"#,
-      r#"<p>Text.</p></div>"#,
+      r#"<p>Text.<span class="lb fact dl-local">Fact · test fixture</span></p></div>"#,
     );
     let mechanism = format!("{OPENING}{flow_only}{}", step(FIGURE));
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
@@ -3447,8 +3461,9 @@ mod tests {
       r#"<svg viewBox="0 0 10 10"><rect x="0" y="0" width="5" height="5"/><text x="6" y="6">a</text></svg>"#,
     ];
     for svg in sparse_svgs {
-      let sparse_step =
-        format!(r#"<div class="step"><h3>Sparse</h3>{flow}{svg}<p>Text.</p></div>"#);
+      let sparse_step = format!(
+        r#"<div class="step"><h3>Sparse</h3>{flow}{svg}<p>Text.<span class="lb fact dl-local">Fact · test fixture</span></p></div>"#
+      );
       let mechanism = format!("{OPENING}{sparse_step}{}", step(FIGURE));
       let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
       let failures = failed(&outcomes, EXPLAIN_FIGURES);
@@ -3475,7 +3490,10 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn test_explain_figures_fails_a_paragraph_after_the_steps() {
-    let mechanism = format!("{OPENING}{}<p>A stray paragraph.</p>", step(FIGURE));
+    let mechanism = format!(
+      "{OPENING}{}<p>A stray paragraph.<span class=\"lb fact dl-local\">Fact · test fixture</span></p>",
+      step(FIGURE)
+    );
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
     let failures = failed(&outcomes, EXPLAIN_FIGURES);
     assert_eq!(failures.len(), 1, "{outcomes:#?}");
@@ -3488,7 +3506,10 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn test_explain_figures_fails_a_second_paragraph_before_the_first_step() {
-    let mechanism = format!("{OPENING}<p>A second opening.</p>{}", step(FIGURE));
+    let mechanism = format!(
+      "{OPENING}<p>A second opening.<span class=\"lb fact dl-local\">Fact · test fixture</span></p>{}",
+      step(FIGURE)
+    );
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{E2E}{CONTRAST}")));
     let failures = failed(&outcomes, EXPLAIN_FIGURES);
     assert_eq!(failures.len(), 1, "{outcomes:#?}");
@@ -3521,8 +3542,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn test_explain_examples_fails_an_example_without_a_source() {
-    let unsourced =
-      r#"<div class="example e2e"><h3>Frame 41 to 42</h3><p>Frame 42 recompiles.</p></div>"#;
+    let unsourced = r#"<div class="example e2e"><h3>Frame 41 to 42</h3><p>Frame 42 recompiles.<span class="lb fact dl-local">Fact · ramp log</span></p></div>"#;
     let mechanism = format!("{OPENING}{}", step(FIGURE));
     let outcomes = run_explain(&explain_body(&mechanism, &format!("{unsourced}{CONTRAST}")));
     let failures = failed(&outcomes, EXPLAIN_EXAMPLES);

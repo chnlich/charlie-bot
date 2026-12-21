@@ -133,6 +133,9 @@ const EXCEPTIONS = [
     ['<li>Which? → 「keep」.</li></ul></details>"#', FIXTURE_REASON],
     ['<li>Which store? → 「A」. T843 settles it.', FIXTURE_REASON],
   ]),
+  ...byFile('rust/crates/features/artifacts/src/claim_labels_tests.rs', [
+    ['<figure><svg><text>a</text></svg>', FIXTURE_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_check.rs', [
     ['let sentence = QUOTE.replace_all(sentence, "「…」").into_owned();', PROSE_REASON],
     ['r</span><span class="ar">→</span><span class="b">frame</span></div', FIXTURE_REASON],

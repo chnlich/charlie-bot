@@ -69,6 +69,15 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
 - Self-contained: inline CSS and JS. External resources come only from `cdn.jsdelivr.net` or `unpkg.com`.
 - Self-explanatory: a reader with no prior conversation or project background understands the page on the first read. The
   page's language follows the user's artifact-language preference; the templates stay English.
+- Every statement sentence carries one label, in the page's language: a fact is its own source link
+  (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker
+  (`<span class="lb fact dl-local">Fact · path or command</span>`); an inference reads `Inference · basis: ...`; a guess
+  reads `Guess · what would decide it`; an unchecked statement reads `Not checked`. A Chinese page writes 事实 · 来源,
+  推断 · 依据：..., 猜测 · ... and 没有核对. The page header's result sentences carry labels; its headline, kicker and
+  meta chips are titles. A table takes one shared source label under it, or one label at the end of each row; a figure's
+  label sits in its caption. A block that states no claim, such as the requester's restatement or a planned step, carries
+  `data-nolabel`. `charliebot artifact check` fails a statement without a label, a fact label without a source, an
+  inference without a basis, or a guess without its deciding text.
 - Sandboxing: chat embeds render through srcdoc with a sandbox attribute, which denies access to the parent window, cookies,
   and storage. The plan panel viewer runs same-origin without a sandbox, because its in-frame comment tray needs
   same-origin; plan artifact content is trusted master-authored output.
@@ -168,8 +177,9 @@ the facts.
 
 - A plan page takes the verify round of the plan-approval skill in place of this check.
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
-  separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or label it
-  Open. When a premise fails, drop or rewrite the option or criterion, and check the rewritten premises before sharing.
+  separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or give its
+  sentence the `没有核对` (`Not checked`) label. When a premise fails, drop or rewrite the option or criterion, and
+  check the rewritten premises before sharing.
 - Any other page starts its check in the same turn as its cold read, before sharing. The author corrects the page in
   place with the findings of both.
 - `source_check_spec.md` in this skill's directory is the task spec for the fact-check worker.

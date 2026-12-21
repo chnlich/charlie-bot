@@ -370,9 +370,7 @@ impl ClaudeCodeBackend {
     if let Some(model) = &self.model {
       command.extend(["--model".to_string(), model.clone()]);
     }
-    if let Some(effort) = &self.effort {
-      command.extend(["--effort".to_string(), effort.clone()]);
-    }
+    command.extend(self.effort_flags());
     let agent_tool = self.enable_subagents && receives_agent_tool(self.run_kind);
     let mut settings = match self.use_pre_tool_use_guards {
       true => claude_launch::headless_claude_settings(
@@ -415,12 +413,23 @@ impl ClaudeCodeBackend {
     Ok(env)
   }
 
-  /// The model-selection flags of this backend's one-shot: a cc-claude entry names its model with `--model`.
-  fn one_shot_model_args(&self) -> Vec<String> {
-    match self.model.as_deref().filter(|value| !value.is_empty()) {
-      Some(model) => vec!["--model".to_string(), model.to_string()],
+  /// The `--effort` flag of every command this backend builds: empty without an effort.
+  fn effort_flags(&self) -> Vec<String> {
+    match &self.effort {
+      Some(effort) => vec!["--effort".to_string(), effort.clone()],
       None => Vec::new(),
     }
+  }
+
+  /// The model-selection flags of this backend's one-shot: a cc-claude entry names its model with `--model` and its
+  /// effort with `--effort`.
+  fn one_shot_model_args(&self) -> Vec<String> {
+    let mut args = match self.model.as_deref().filter(|value| !value.is_empty()) {
+      Some(model) => vec!["--model".to_string(), model.to_string()],
+      None => Vec::new(),
+    };
+    args.extend(self.effort_flags());
+    args
   }
 
   fn one_shot_command(&self, system_file: &str) -> Vec<String> {
@@ -781,10 +790,7 @@ impl AnthropicEndpointBackend {
   /// No `--model` — the model variables select the model — and the entry's `effort` rides `--effort`. The built-in
   /// web search is disallowed in both commands, because the endpoint answers it with a refusal or no search.
   fn one_shot_model_args(&self) -> Vec<String> {
-    match self.backend.effort.as_deref() {
-      Some(effort) => vec!["--effort".to_string(), effort.to_string()],
-      None => Vec::new(),
-    }
+    self.backend.effort_flags()
   }
 
   fn one_shot_command(&self, system_file: &str) -> Vec<String> {

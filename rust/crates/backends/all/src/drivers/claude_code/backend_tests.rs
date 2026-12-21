@@ -562,6 +562,28 @@ fn cli_native_one_shot_uses_text_mode_and_no_session_persistence() {
   );
 }
 
+#[test]
+fn a_cc_claude_one_shot_runs_at_the_effort_its_option_states() {
+  let command = |effort: Option<&str>| {
+    ClaudeCodeBackend::from_launch(
+      Some("claude-sonnet-5-6".to_string()),
+      effort.map(str::to_string),
+      false,
+      false,
+      None,
+      LaunchArgs::default(),
+      zero_limits(),
+    )
+    .unwrap()
+    .one_shot_command("/synthetic/system.txt")
+  };
+  let flags = ["--model", "claude-sonnet-5-6", "--effort", "low"];
+  assert!(command(Some("low")).windows(4).any(|window| window == flags));
+  for effort in [None, Some("")] {
+    assert!(!command(effort).iter().any(|value| value == "--effort"), "{effort:?}");
+  }
+}
+
 /// A 200 KiB system prompt reaches claude through its file: the argv carries the path, and the file holds the text.
 #[test]
 fn a_200_kib_system_prompt_is_read_from_a_file_and_no_argv_element_carries_it() {

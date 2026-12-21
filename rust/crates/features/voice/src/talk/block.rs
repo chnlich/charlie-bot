@@ -3,7 +3,8 @@
 
 use charliebot_core::config::CREDENTIAL_KEY;
 use charliebot_core::text_repr;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_yaml::Value;
 
 use crate::transcription_session::CredentialRef;
 
@@ -71,11 +72,11 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
 /// value must be a non-empty session id, so an empty one fails the parse with the field named.
 fn session_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
-  D: serde::Deserializer<'de>,
+  D: Deserializer<'de>,
 {
-  match serde_yaml::Value::deserialize(deserializer)? {
-    serde_yaml::Value::String(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_string())),
-    serde_yaml::Value::Null | serde_yaml::Value::String(_) => {
+  match Value::deserialize(deserializer)? {
+    Value::String(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_string())),
+    Value::Null | Value::String(_) => {
       Err(<D::Error as serde::de::Error>::custom("voice.talk.session is empty in config.yaml"))
     }
     _ => Err(<D::Error as serde::de::Error>::custom("voice.talk.session must be a session id")),

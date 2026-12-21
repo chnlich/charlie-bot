@@ -101,8 +101,8 @@ pub fn review_task_context(
   .join("\n\n")
 }
 
-/// The conditions check's context: the spec, the work report's paths, and the log pointer. The check reads the work
-/// run's sandbox and changes nothing (`conditions_check_task_context`).
+/// The conditions check's context: the spec, the work report's paths, and the log pointer. Its rules say it changes no
+/// file, commits nothing, reruns no script and starts no other run; its run kind has no landing path or fix round.
 pub fn conditions_check_task_context(worker_log_path: &Path, spec_text: &str, work_report: Option<&str>) -> String {
   let report = work_report
     .filter(|report| !report.trim().is_empty())

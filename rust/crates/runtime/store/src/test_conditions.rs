@@ -57,6 +57,11 @@ pub fn parse(spec: &str) -> Result<Option<Vec<TestCondition<'_>>>, String> {
       continue;
     }
     if line == NONE_LINE {
+      if let Some(first_line) = none_line {
+        return Err(format!(
+          "## {TEST_CONDITIONS_HEADING} line {number} repeats `{NONE_LINE}` from line {first_line}; write it once alone. Accepted forms: {ACCEPTED_FORMS}"
+        ));
+      }
       none_line = Some(number);
       continue;
     }
@@ -170,6 +175,14 @@ mod tests {
   #[test]
   fn none_alone_parses_to_no_conditions() {
     assert_eq!(parse(&spec("- (none)")).unwrap(), Some(Vec::new()));
+  }
+
+  #[test]
+  fn a_second_none_line_is_refused_naming_its_line_and_the_forms() {
+    let error = parse(&spec("- (none)\n- (none)")).unwrap_err();
+    assert!(error.contains("line 8"), "{error}");
+    assert!(error.contains("repeats `- (none)`"), "{error}");
+    assert!(error.contains("Accepted forms"), "{error}");
   }
 
   #[test]

@@ -3705,11 +3705,13 @@ async fn a_condition_the_section_does_not_list_completes_the_script_run_as_unlis
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_check_without_a_first_line_completes_the_script_run_as_not_checked() -> anyhow::Result<()> {
-  let (reports, _check_id, _stack) = script_run_checked_against(LISTED_SPEC, "The scripts look right.").await?;
+  let (reports, check_id, _stack) = script_run_checked_against(LISTED_SPEC, "The scripts look right.").await?;
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: not checked"), "{summary}");
+  assert!(summary.contains("does not begin with one of the three CONDITIONS lines"), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
+  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
   Ok(())
 }
 

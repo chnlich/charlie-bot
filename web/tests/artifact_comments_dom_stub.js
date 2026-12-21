@@ -36,6 +36,8 @@ function makeElement() {
     display: 'block',
     offsetHeight: 40,
     offsetWidth: 300,
+    clientLeft: 0,
+    clientWidth: 0,
     get textContent() {
       if (this.childNodes.length === 0) return this._textContent;
       return this.childNodes.map((node) => node.textContent || '').join('');

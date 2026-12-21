@@ -130,6 +130,7 @@ test('batch tray labels and POST target use the hash session when it resolves', 
   const pathName = PATH_SESSION_PLAN_PATH;
   const {body} = loadArtifactCommentsScript(pathName, false, {
     hash: '#cbsession=view-session',
+    innerWidth: 1400,
     fetch: sessionFetchStub(calls, 'view-session', 'Viewing Session'),
   });
 
@@ -155,6 +156,7 @@ test('hash session name 404 falls back to the injected server session id', async
   const {body} = loadArtifactCommentsScript(pathName, false, {
     hash: '#cbsession=missing-session',
     serverSessionId: 'server-session',
+    innerWidth: 1400,
     console: {warn() {}, error() {}},
     fetch: async (url, options = {}) => {
       calls.push({url, method: options.method || 'GET'});
@@ -544,6 +546,7 @@ test('framed tray POSTs to the live parent session when it differs from the arti
   const {body} = loadArtifactCommentsScript(pathName, true, {
     hash: '#cbsession=path-session&cbpanel=1',
     parent: {planPanel: {currentSessionId: () => 'live-session'}},
+    innerWidth: 1400,
     fetch: sessionFetchStub(calls, 'live-session', 'Live Session'),
   });
 
@@ -559,6 +562,7 @@ test('framed tray falls back to the artifact session when window.parent.planPane
   const {body} = loadArtifactCommentsScript(pathName, true, {
     hash: '#cbsession=path-session&cbpanel=1',
     // No opts.parent → window.parent is the bare {} from the harness default.
+    innerWidth: 1400,
     fetch: sessionFetchStub(calls, 'path-session', 'Path Session'),
   });
 
@@ -572,6 +576,7 @@ test('framed tray falls back to the artifact session when currentSessionId throw
   const {body} = loadArtifactCommentsScript(pathName, true, {
     hash: '#cbsession=path-session&cbpanel=1',
     parent: {planPanel: {currentSessionId: () => { throw new Error('cross-window boom'); }}},
+    innerWidth: 1400,
     console: {warn() {}, error() {}, log() {}},
     fetch: sessionFetchStub(calls, 'path-session', 'Path Session'),
   });
@@ -586,6 +591,7 @@ test('framed tray falls back to the artifact session when currentSessionId retur
   const {body} = loadArtifactCommentsScript(pathName, true, {
     hash: '#cbsession=path-session&cbpanel=1',
     parent: {planPanel: {currentSessionId: () => null}},
+    innerWidth: 1400,
     fetch: sessionFetchStub(calls, 'path-session', 'Path Session'),
   });
 
@@ -878,7 +884,7 @@ test('fitColumn keeps the r7 regression input at least gap apart (no floor guard
 });
 
 // ---------------------------------------------------------------------------
-// comment-gutter: at >=900px the rail is a right-hand column, and its gutter holds the anchored cards
+// comment-gutter: at >=1360px the rail is a right-hand column, and its gutter holds the anchored cards
 // beside their blocks. Unanchored entries stay in the tray list in either mode.
 // ---------------------------------------------------------------------------
 
@@ -893,7 +899,7 @@ test('the rail is a right column in a wide window and the bottom strip in a narr
   block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
   const {window, body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     bodyChildren: [block],
-    innerWidth: 1024,
+    innerWidth: 1400,
     serverSessionId: 'session-270',
     fetch: FETCH_OK,
   });
@@ -901,17 +907,17 @@ test('the rail is a right column in a wide window and the bottom strip in a narr
   await flushPromises(3);
   const dock = dockOf(body);
   const gutter = findChildByClass(body, '__cbc-gutter');
-  assert.equal(dock.classList.contains('__cbc-dock-side'), true, 'a 1024 px window takes the side');
+  assert.equal(dock.classList.contains('__cbc-dock-side'), true, 'a 1400 px window takes the side');
   assert.equal(documentElement.style['--cbc-rail-w'], '320px', 'the side rail reserves its column');
   assert.equal(documentElement.style['--cbc-rail-h'], '0px', 'the side rail reserves no strip');
-  assert.equal(gutter.style.left, (1024 - 320 + 12) + 'px', 'the anchored column sits inside the rail');
+  assert.equal(gutter.style.left, (1400 - 320 + 12) + 'px', 'the anchored column sits inside the rail');
   assert.equal(gutter.style.width, '296px', 'the anchored column is the rail less its padding');
 
-  window.innerWidth = 800;
+  window.innerWidth = 1300;
   // A strip's layout height is fractional; the body must end exactly where the strip begins.
-  dock.getBoundingClientRect = () => ({left: 0, top: 500.5, right: 800, bottom: 754.7, width: 800, height: 254.2});
+  dock.getBoundingClientRect = () => ({left: 0, top: 500.5, right: 1300, bottom: 754.7, width: 1300, height: 254.2});
   fireResize(listeners);
-  assert.equal(dock.classList.contains('__cbc-dock-bottom'), true, 'an 800 px window takes the bottom strip');
+  assert.equal(dock.classList.contains('__cbc-dock-bottom'), true, 'a 1300 px window takes the bottom strip');
   assert.equal(documentElement.style['--cbc-rail-w'], '0px', 'the strip reserves no column');
   assert.equal(documentElement.style['--cbc-rail-h'], '254.2px', 'the strip reserves its exact layout height');
   assert.equal(gutter.style.display, 'none', 'the strip has no column');
@@ -922,19 +928,19 @@ test('the rail writes no inline style of the artifact: only its own nodes and th
   block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
   const {window, body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     bodyChildren: [block],
-    innerWidth: 1024,
+    innerWidth: 1400,
     serverSessionId: 'session-270',
     fetch: FETCH_OK,
   });
   addBlockComment(body, listeners, block, 'cmt');
   await flushPromises(3);
-  window.innerWidth = 800;
+  window.innerWidth = 1300;
   fireResize(listeners);
   assert.deepEqual(Object.keys(body.style), [], 'the body carries no inline style of the layer');
   assert.deepEqual(Object.keys(block.style), [], 'an artifact block carries no inline style of the layer');
   assert.deepEqual(Object.keys(documentElement.style).sort(),
-    ['--cbc-body-ml', '--cbc-body-mr', '--cbc-rail-h', '--cbc-rail-w'],
-    'the root carries only the rail properties and the two body margins');
+    ['--cbc-body-ml', '--cbc-body-mr', '--cbc-body-pr', '--cbc-rail-h', '--cbc-rail-w'],
+    'the root carries only the rail properties and the body box properties');
 });
 
 test('an ultra-wide window leaves a centred 860 px page where its own CSS puts it', async () => {
@@ -961,25 +967,25 @@ test('a narrow window moves the page left only by the part that the right strip 
   block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
   const {body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     bodyChildren: [block],
-    innerWidth: 1024,
+    innerWidth: 1400,
     serverSessionId: 'session-270',
     fetch: FETCH_OK,
   });
-  // A 1024 px window centres the 860 px column at left 82. The strip takes 360 px, so the column's right edge (942)
-  // runs 278 px past the strip's edge (664). The free margin beside it is 82 px, so the page moves left by those
-  // 82 px and no more: its left margin reaches 0, and the rest of the overlap is left to the body's width.
-  body.getBoundingClientRect = () => ({left: 82, top: 0, right: 942, bottom: 700, width: 860, height: 700});
-  body.marginLeftPx = '82px';
+  // A 1400 px window centres the 1160 px column at left 120. The strip takes 360 px, so the column's right edge (1280)
+  // runs 240 px past the strip's edge (1040). The free margin beside it is 120 px, so the page moves left by those
+  // 120 px and no more: its left margin reaches 0, and the rest of the overlap is left to the body's width.
+  body.getBoundingClientRect = () => ({left: 120, top: 0, right: 1280, bottom: 700, width: 1160, height: 700});
+  body.marginLeftPx = '120px';
   fireResize(listeners);
   await flushPromises(3);
   assert.equal(documentElement.style['--cbc-body-ml'], '0px',
-    'the page moves left by its free margin (82 px) and no further');
+    'the page moves left by its free margin (120 px) and no further');
   assert.equal(documentElement.style['--cbc-body-mr'], '360px', 'the strip keeps its full width');
 });
 
 // The strip holds the comment trigger, which appears only on hover. A touch device reserves none, so its page keeps
-// the full width; a device that hovers keeps the strip.
-test('a touch device gives the page its full width, and a hovering device keeps the trigger strip', async () => {
+// the full width; a device that hovers keeps the strip inside the body as right padding.
+test('a touch device gives the page its full width, and a hovering device keeps the trigger room inside it', async () => {
   const touchBlock = makeBlock('touch section');
   touchBlock.getBoundingClientRect = () => ({left: 0, top: 200, right: 375, bottom: 250, width: 375, height: 50});
   const touch = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
@@ -992,7 +998,8 @@ test('a touch device gives the page its full width, and a hovering device keeps 
   touch.body.getBoundingClientRect = () => ({left: 0, top: 0, right: 411, bottom: 700, width: 411, height: 700});
   fireResize(touch.listeners);
   await flushPromises(3);
-  assert.equal(touch.documentElement.style['--cbc-body-mr'], '0px', 'a touch device reserves no strip');
+  assert.equal(touch.documentElement.style['--cbc-body-mr'], '0px', 'a touch device reserves no margin');
+  assert.equal(touch.documentElement.style['--cbc-body-pr'], '0px', 'a touch device adds no padding');
   const touchMouseover = touch.listeners.find((l) => l.target === 'document' && l.type === 'mouseover').handler;
   touchMouseover({target: touchBlock});
   const touchTrigger = findChildByClass(touch.body, '__cbc-trigger');
@@ -1009,7 +1016,9 @@ test('a touch device gives the page its full width, and a hovering device keeps 
   hover.body.getBoundingClientRect = () => ({left: 0, top: 0, right: 411, bottom: 700, width: 411, height: 700});
   fireResize(hover.listeners);
   await flushPromises(3);
-  assert.equal(hover.documentElement.style['--cbc-body-mr'], '40px', 'a hovering device keeps the 40 px strip');
+  assert.equal(hover.documentElement.style['--cbc-body-mr'], '0px', 'the bottom strip reserves no margin');
+  assert.equal(hover.documentElement.style['--cbc-body-pr'], '40px',
+    'a hovering device keeps the 40 px trigger room as right padding');
 });
 
 test('the comment trigger sits in the strip beside the page, level with its block', () => {
@@ -1017,7 +1026,7 @@ test('the comment trigger sits in the strip beside the page, level with its bloc
   block.getBoundingClientRect = () => ({left: 40, top: 200, right: 640, bottom: 250, width: 600, height: 50});
   const {body, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     bodyChildren: [block],
-    innerWidth: 1024,
+    innerWidth: 1400,
     serverSessionId: 'session-270',
     fetch: FETCH_OK,
   });
@@ -1031,12 +1040,34 @@ test('the comment trigger sits in the strip beside the page, level with its bloc
   assert.equal(trigger.style.top, '204px', 'the trigger is level with the top of its block');
 });
 
+test('in the bottom strip the trigger sits inside the body\'s right padding, clear of text and scroll bar', () => {
+  const block = makeBlock('a commentable paragraph');
+  block.getBoundingClientRect = () => ({left: 40, top: 200, right: 640, bottom: 250, width: 600, height: 50});
+  const {body, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
+    bodyChildren: [block],
+    innerWidth: 964,
+    serverSessionId: 'session-270',
+    fetch: FETCH_OK,
+  });
+  // The body's border box reaches the window's right edge; a 15 px scroll bar leaves the scroll area at 949.
+  body.getBoundingClientRect = () => ({left: 0, top: 0, right: 964, bottom: 700, width: 964, height: 700});
+  body.clientWidth = 949;
+  const mouseover = listeners.find((l) => l.target === 'document' && l.type === 'mouseover').handler;
+  mouseover({target: block});
+  const trigger = findChildByClass(body, '__cbc-trigger');
+  const left = parseFloat(trigger.style.left);
+  assert.equal(trigger.style.display, 'flex', 'hovering a block shows the trigger');
+  assert.ok(left >= 909 && left + 34 <= 949,
+    'the trigger sits in the 40 px strip inside the body, left of the scroll bar');
+  assert.equal(trigger.style.top, '204px', 'the trigger is level with the top of its block');
+});
+
 test('the anchored column gives its card to the tray list when the rail has no band', async () => {
   const block = makeBlock('anchored section');
   block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
   const {body, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     bodyChildren: [block],
-    innerWidth: 1024,
+    innerWidth: 1400,
     serverSessionId: 'session-270',
     fetch: FETCH_OK,
   });
@@ -1064,6 +1095,63 @@ test('the anchored column gives its card to the tray list when the rail has no b
   assert.equal(trayList.children.length, 0, 'the tray list is empty again');
 });
 
+// The side rail needs 1360 px: it keeps the text 1000 px beside it. Below that the rail is the bottom strip, the
+// body reaches the window's right edge, and the trigger's room is the body's own right padding on a hovering
+// device. A resize across the threshold ends in the same layout as a fresh load and keeps the draft.
+test('the side rail starts at 1360 px; the bottom strip keeps the draft through resizes', async () => {
+  const block = makeBlock('anchored section');
+  block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
+  const {window, body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
+    bodyChildren: [block],
+    innerWidth: 964,
+    sessionStorage: createStorage(),
+    serverSessionId: 'session-270',
+    fetch: FETCH_OK,
+  });
+  body.getBoundingClientRect = () => ({left: 0, top: 0, right: 964, bottom: 700, width: 964, height: 700});
+  body.clientWidth = 949;
+  addBlockComment(body, listeners, block, 'cmt');
+  await flushPromises(3);
+  const dock = dockOf(body);
+  const gutter = findChildByClass(body, '__cbc-gutter');
+  const trayList = body.querySelector('.__cbc-tray-list');
+  const railMode = () => (dock.classList.contains('__cbc-dock-side') ? 'side' : 'bottom');
+  const draftCount = () => window.__cbcLoadDraft(SESSION_270_PLAN_PATH).length;
+
+  assert.equal(railMode(), 'bottom', 'a 964 px window takes the bottom strip');
+  assert.equal(documentElement.style['--cbc-body-mr'], '0px', 'the body reaches the window\'s right edge');
+  assert.equal(documentElement.style['--cbc-body-pr'], '40px', 'the trigger room is right padding inside the body');
+  assert.equal(gutter.children.length, 0, 'the strip has no column');
+  assert.equal(trayList.children.length, 1, 'the anchored card sits in the tray list');
+  assert.equal(draftCount(), 1, 'the comment is drafted');
+
+  window.innerWidth = 1359;
+  fireResize(listeners);
+  await flushPromises(2);
+  assert.equal(railMode(), 'bottom', '1359 px still takes the bottom strip');
+  assert.equal(draftCount(), 1, 'the draft survives the resize to 1359 px');
+
+  window.innerWidth = 1360;
+  fireResize(listeners);
+  await flushPromises(2);
+  assert.equal(railMode(), 'side', '1360 px takes the side rail');
+  assert.equal(documentElement.style['--cbc-rail-w'], '320px', 'the side rail reserves its column');
+  assert.equal(documentElement.style['--cbc-body-mr'], '360px', 'the side rail keeps rail plus trigger strip');
+  assert.equal(gutter.children.length, 1, 'the anchored card moves to the column');
+  assert.equal(trayList.children.length, 0, 'the tray list holds no anchored card');
+  assert.equal(draftCount(), 1, 'the draft survives the resize up');
+
+  window.innerWidth = 964;
+  fireResize(listeners);
+  await flushPromises(2);
+  assert.equal(railMode(), 'bottom', 'back under the threshold takes the strip again');
+  assert.equal(documentElement.style['--cbc-body-mr'], '0px');
+  assert.equal(documentElement.style['--cbc-body-pr'], '40px');
+  assert.equal(gutter.children.length, 0, 'the card returns to the tray list');
+  assert.equal(trayList.children.length, 1);
+  assert.equal(draftCount(), 1, 'the draft survives the resize down');
+});
+
 test('gutter cards are positioned by the stackCards pure function (render glue)', async () => {
   // Colliding anchors force stackCards to push cards apart; raw anchors would not match.
   const tops = [100, 110, 120];
@@ -1074,6 +1162,7 @@ test('gutter cards are positioned by the stackCards pure function (render glue)'
   });
   const {window, head, body, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     bodyChildren: blocks,
+    innerWidth: 1400,
     serverSessionId: 'session-270',
     fetch: FETCH_OK,
   });
@@ -1112,6 +1201,8 @@ function loadWithDrafts(drafts, children) {
   return loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
     sessionStorage: seedDraft(SESSION_270_PLAN_PATH, drafts),
     bodyChildren: children,
+    // These fixtures exercise the anchored column, which the rail shows only in its side layout.
+    innerWidth: 1400,
     fetch: FETCH_OK,
   });
 }

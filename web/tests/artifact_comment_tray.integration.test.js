@@ -11,7 +11,7 @@
 // Each of three pages (a fixed body margin, a centred column and the padded template) keeps its body's left edge where
 // its own CSS puts it, and its right edge clear of the rail, at each size, through resizes and the bottom strip's list.
 // The presses go through pointerClick (web/tests/lib/hit_test.js): a cover of the element refuses the press and names
-// the covering element. Below 900 px the tray is the bottom strip and its list folds, so the test opens the list first.
+// the covering element. Below 1360 px the tray is the bottom strip and its list folds, so the test opens the list first.
 // Two more checks run the same plan page under HOSTILE_PAGE_CSS, bare-element rules the layer must not follow:
 // - the trigger, the popover, a card, the tray and the shortcut buttons keep the boxes they have on the same page
 //   without those rules, and every shape of an icon is drawn with and without them;
@@ -40,7 +40,7 @@ const OWNER = 'owner-session';
 const PAGE_PATH = `/sessions/${OWNER}/artifacts/plan_tray_edit.html`;
 const PAGE_READY = 'typeof window.__cbcPageForks === "function" && !!document.querySelector(".__cbc-tray")';
 // The rail is the right-hand column at this width and up; below it the tray is the bottom strip.
-const RAIL_SIDE_MIN_WIDTH = 900;
+const RAIL_SIDE_MIN_WIDTH = 1360;
 // The roots of the comment UI's controls: the dock (the tray, the shortcuts and the composer sit in it), the card
 // column and the trigger. Every element under them is a candidate for the hit test.
 const COMMENT_UI = '.__cbc-ui';
@@ -516,7 +516,8 @@ for (const size of WINDOW_SIZES) {
   });
 }
 
-// The comment layer's rail: a right-hand column from 900 px up, and on a hovering device a 40 px trigger strip beside it.
+// The comment layer's rail: a right-hand column from 1360 px up, and on a hovering device a 40 px trigger strip —
+// beside the body in the side layout, inside it as right padding in the bottom strip.
 const RAIL_WIDTH = 320;
 const TRIGGER_STRIP = 40;
 
@@ -531,7 +532,9 @@ const BODY_EDGES = `(() => {
 // keeps its 24 px and the padded body keeps 0. A centred column sits in the middle and moves left only by the part the
 // strip covers, down to 0.
 function expectedBody(kind, {innerWidth, hovers}) {
-  const reserved = (innerWidth >= RAIL_SIDE_MIN_WIDTH ? RAIL_WIDTH : 0) + (hovers ? TRIGGER_STRIP : 0);
+  const reserved = innerWidth >= RAIL_SIDE_MIN_WIDTH
+    ? RAIL_WIDTH + (hovers ? TRIGGER_STRIP : 0)
+    : 0;
   const limit = innerWidth - reserved;
   if (kind === 'fixed') return {left: 24, limit};
   if (kind === 'padded') return {left: 0, limit};
@@ -558,7 +561,7 @@ async function waitForBodyPlaced(page, kind, what) {
 
 // Each page's body keeps the place its own CSS gives it at every window size, through a resize to each other size and
 // back and through the bottom strip's expand button. A queued comment shows the tray, which holds the expand button.
-// The rail is a column from 900 px up, so the resizes cross it.
+// The rail is a column from 1360 px up, so the resizes cross it.
 for (const spec of BODY_PAGES) {
   for (const size of WINDOW_SIZES) {
     const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
@@ -584,6 +587,71 @@ for (const spec of BODY_PAGES) {
     });
   }
 }
+
+// The side rail starts at 1360 px, where the text keeps 1000 px beside it. Below that the bottom strip takes over:
+// the body reaches the window's right edge and a hovering device keeps the trigger's room as the body's right
+// padding. A resize across the threshold ends in the fresh-load layout and keeps an unsent comment.
+test('at 964 px with hover the bottom strip fills the width, and the threshold holds at 1359 and 1360 px', async () => {
+  await withPlanPage({width: 964, height: 760, touch: false}, async (page) => {
+    const railState = `(() => {
+      const dock = document.querySelector('.__cbc-dock');
+      const rect = document.body.getBoundingClientRect();
+      return {
+        side: dock.classList.contains('__cbc-dock-side'),
+        bottom: dock.classList.contains('__cbc-dock-bottom'),
+        right: rect.right,
+        innerWidth: window.innerWidth,
+        padRight: parseFloat(getComputedStyle(document.body).paddingRight),
+      };
+    })()`;
+    const assertStrip = async (what) => {
+      const state = await page.evaluate(railState);
+      assert.equal(state.bottom, true, `${what}: the rail is the bottom strip`);
+      assert.equal(state.right, state.innerWidth,
+        `${what}: the body's right edge (${state.right}) is the window's right edge`);
+      assert.ok(state.padRight >= 40, `${what}: the trigger room is at least 40 px of right padding`);
+    };
+    const resize = async (width) => {
+      await page.send('Emulation.setDeviceMetricsOverride',
+        {width, height: 760, deviceScaleFactor: 1, mobile: false});
+    };
+
+    assert.equal(await page.evaluate('window.matchMedia("(hover: hover)").matches'), true,
+      'the page has a hovering pointer');
+    await waitFor(page, 'document.querySelector(".__cbc-dock").classList.contains("__cbc-dock-bottom")',
+      'the bottom strip at 964 px');
+    await assertStrip('964 px as opened');
+
+    assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
+    await addComment(page, 'A', FIRST, false);
+    await waitForPendingCount(page, 1);
+    await assertStrip('964 px with a comment in the tray');
+
+    await resize(1359);
+    await waitFor(page, 'document.querySelector(".__cbc-dock").classList.contains("__cbc-dock-bottom")',
+      'the bottom strip at 1359 px');
+    await assertStrip('1359 px');
+    assert.equal(await page.evaluate(`${DRAFT_ENTRIES}.length`), 1, 'the draft survives 1359 px');
+
+    await resize(1360);
+    await waitFor(page, 'document.querySelector(".__cbc-dock").classList.contains("__cbc-dock-side")',
+      'the side rail at 1360 px');
+    await waitFor(page, 'document.querySelectorAll(".__cbc-gutter .__cbc-tray-item").length === 1',
+      'the anchored card in the column at 1360 px');
+    const side = await page.evaluate(railState);
+    assert.equal(side.right, 1360 - RAIL_WIDTH - TRIGGER_STRIP,
+      'the side rail keeps its 360 px reservation at 1360 px');
+    assert.equal(await page.evaluate(`${DRAFT_ENTRIES}.length`), 1, 'the draft survives 1360 px');
+
+    await resize(964);
+    await waitFor(page, 'document.querySelector(".__cbc-dock").classList.contains("__cbc-dock-bottom")',
+      'the bottom strip again at 964 px');
+    await assertStrip('964 px after the resize down');
+    await waitFor(page, 'document.querySelectorAll(".__cbc-tray-list .__cbc-tray-item").length === 1',
+      'the card back in the tray list at 964 px');
+    assert.equal(await page.evaluate(`${DRAFT_ENTRIES}.length`), 1, 'the draft survives the resize down');
+  }, {hovers: true});
+});
 
 // Bare-element rules a page may carry, one per element the spec names, none !important. Each sizes, spaces and boxes
 // its elements. The svg rule is the one that grew the trigger's icon to 640 px.

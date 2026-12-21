@@ -175,15 +175,23 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return commentState.trigger;
     }
 
-    // The trigger is centred in the strip the body leaves at its right edge, level with the top of its block.
-    // The strip is outside the body's box, so the trigger covers no page content.
+    // The trigger is centred in the strip the body leaves for it, level with the top of its block. In the side
+    // layout the strip is the margin beside the body; in the bottom layout it is the rightmost TRIGGER_STRIP of
+    // the body's scroll area, which the body's right padding keeps clear of text and of the scroll bar.
     function positionTrigger(block) {
       // A device that does not hover has no strip for the trigger, so it shows none there.
       if (!deviceHovers()) return;
       var btn = ensureTrigger();
       var rect = block.getBoundingClientRect();
       var page = document.body.getBoundingClientRect();
-      var left = page.right + (TRIGGER_STRIP - TRIGGER_SIZE) / 2;
+      var stripLeft;
+      if (railIsSide()) {
+        stripLeft = page.right;
+      } else {
+        var body = document.body;
+        stripLeft = page.left + body.clientLeft + body.clientWidth - TRIGGER_STRIP;
+      }
+      var left = stripLeft + (TRIGGER_STRIP - TRIGGER_SIZE) / 2;
       var top = clamp(rect.top + 4, page.top + 8, page.bottom - TRIGGER_SIZE - 8);
       btn.style.left = left + 'px';
       btn.style.top = top + 'px';

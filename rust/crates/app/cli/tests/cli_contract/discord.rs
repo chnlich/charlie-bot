@@ -57,8 +57,10 @@ fn test_read_passes_before_and_limit_through() {
 #[ignore = "integration"]
 fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() {
   let sandbox = Sandbox::new();
-  let stub =
-    start_stub(&[json!({"status": 200, "body": {"posted": true, "text": "the answer", "chars": 10, "chunks": 1}})]);
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"read_required": false, "findings": [], "target": "discord:synthetic-thread"}}),
+    json!({"status": 200, "body": {"posted": true, "text": "the answer", "chars": 10, "chunks": 1}}),
+  ]);
   sandbox.configure(stub.port, "");
   sandbox.write("reply.md", "the answer");
   let reply = sandbox.root().join("reply.md");
@@ -75,8 +77,10 @@ fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
   assert_eq!(answer["posted"], true);
-  assert_eq!(stub.routes(), ["POST /api/internal/discord/reply"]);
+  assert_eq!(stub.routes(), ["POST /api/internal/discord/reply-check", "POST /api/internal/discord/reply"]);
   let sent = stub.sent();
   assert_eq!(sent[0].body["session_id"], "abc");
   assert_eq!(sent[0].body["text"], "the answer");
+  assert_eq!(sent[1].body["session_id"], "abc");
+  assert_eq!(sent[1].body["text"], "the answer");
 }

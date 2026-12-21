@@ -8,7 +8,7 @@
 //! not ended and is skipped. Log lines count only at the `error` level, and their own stamp places them in the window.
 //!
 //! A failed run's events come from the log its record names: `events_ref`, else `result_ref`. A record that names
-//! neither has no events, and a named log that is missing fails the scan.
+//! neither has no events. A named log that is missing leaves the run with no events, as `missing_log` describes.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
@@ -30,7 +30,6 @@ use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout::{chat_events_path, runs_dir};
 use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_event_scan::NewestFirstEvents;
-use charliebot_store::run_logs;
 use charliebot_store::run_records::{
   self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME,
   RunOutcomeKind, STDERR_LOG_NAME, stop_requested_in_events,
@@ -41,6 +40,7 @@ use jiff::civil::DateTime;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::missing_log;
 use crate::record_cause::{record_error_cause, record_named_cause};
 use crate::signature::{
   ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, redact, run_signature,
@@ -335,6 +335,7 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
         ExtractedCause::Cause { line, anchor } => (normalize(line), None, anchor.clone()),
         ExtractedCause::NoCause { shape, anchor } => (String::new(), Some(*shape), anchor.clone()),
       };
+      let anchor = missing_log::example_material(anchor, events.missing_log.as_deref());
       let group = groups
         .entry(signature.clone())
         .or_insert_with(|| Group::new(signature, Source::Run, record.kind, cause_line, no_cause));
@@ -397,17 +398,19 @@ struct RunEvents {
   result_error: Option<String>,
   /// The `terminal_reason` of the newest `result` event that carries one.
   terminal_reason: Option<String>,
+  /// The named event log that is missing, when the run has no events because of it (see `missing_log`).
+  missing_log: Option<PathBuf>,
 }
 
-/// The events of the log a run record names. A record that names no log has no events, and a named log that is missing
-/// is an error that names the file.
+/// The events of the log a run record names. A record that names no log has no events, and a named log that is
+/// missing leaves the run with none, keeping its path in `missing_log`; any other stat or read error fails the scan.
 fn read_named_events(log: Option<&Path>) -> Result<RunEvents> {
   let Some(path) = log else {
     return Ok(RunEvents::default());
   };
-  match run_logs::stored_metadata(path) {
-    Ok(Some(_)) => read_run_events(path),
-    Ok(None) => bail!("the run record names the event log {}, which is missing", path.display()),
+  match missing_log::named_log_is_stored(path) {
+    Ok(true) => read_run_events(path),
+    Ok(false) => Ok(RunEvents { missing_log: Some(path.to_path_buf()), ..RunEvents::default() }),
     Err(error) => Err(error).with_context(|| format!("stating {}", path.display())),
   }
 }
@@ -866,7 +869,7 @@ mod tests {
   }
 
   #[test]
-  fn a_named_event_log_that_is_missing_is_an_error_that_names_the_file() {
+  fn a_named_event_log_that_is_missing_is_collected_and_names_the_file() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let log_dir = root.path().join("logs");
@@ -883,8 +886,10 @@ mod tests {
       missing.display()
     );
     write_run(&home, "session", "run-a", &metadata, "", "", "");
-    let error = collect(&options(&home, &log_dir)).unwrap_err();
-    assert!(format!("{error:#}").contains(&missing.display().to_string()), "{error:#}");
+    let collected = collect(&options(&home, &log_dir)).unwrap();
+    assert_eq!(collected.len(), 1, "{collected:?}");
+    assert_eq!(collected[0].signature, "run:work:1:no-cause:synthetic");
+    assert!(collected[0].example_error.contains(&missing.display().to_string()), "{collected:?}");
   }
 
   #[test]

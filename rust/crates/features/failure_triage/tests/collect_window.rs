@@ -1,6 +1,7 @@
 //! A scan's window places each failed run by the run's `ended_at`, not by the time its record file was written.
 
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -253,4 +254,114 @@ fn a_round_end_exit_names_a_run_whose_error_mirrors_its_progress_lines() {
     signatures[0].signature, "run:work:5:improve launch: exited <n> during the round end",
     "{signatures:?}"
   );
+}
+
+/// Run 93ffef4a of the 12-21 window: a swe-pro manager turn the silence limit killed before its print-mode capture
+/// wrote `agent.raw.ndjson`. Its record names that log through `result_ref`, and the file is absent, so the run is
+/// collected with no events: the record's `error` names the cause and the material names the missing log.
+#[test]
+fn a_run_whose_named_event_log_is_missing_is_collected_with_its_record_error() {
+  let (_root, home, log_dir) = store_root();
+  write_store(
+    &home,
+    &[SyntheticRun {
+      id: "run-ok",
+      ended_at: Some("2026-12-20T10:00:00Z"),
+      file_modified: "2026-12-20T10:00:00Z",
+      result_error: "the normal run failed",
+    }],
+  );
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-missing");
+  fs::create_dir_all(&run_dir).unwrap();
+  let missing_log = run_dir.join("agent.raw.ndjson");
+  let record = serde_json::json!({
+    "id": "run-missing",
+    "kind": "manager_turn",
+    "backend": "swe-pro",
+    "exit_code": 1,
+    "ended_at": "2026-12-20T17:56:14Z",
+    "error": "agent turn ended at the silence limit: no progress for 3600 s; last progress at 2026-12-20T17:01:14Z",
+    "events_ref": null,
+    "result_ref": missing_log.to_string_lossy(),
+  });
+  let record_file = run_dir.join("metadata.json");
+  fs::write(&record_file, record.to_string()).unwrap();
+  let modified: SystemTime = "2026-12-20T17:56:14Z".parse::<Timestamp>().unwrap().into();
+  File::options().write(true).open(&record_file).unwrap().set_modified(modified).unwrap();
+  let signatures = scan(&home, &log_dir, "2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z");
+  assert_eq!(signatures.len(), 2, "{signatures:?}");
+  let missing = signatures
+    .iter()
+    .find(|group| group.examples.iter().any(|example| example == "run-missing"))
+    .expect("the missing-log run is collected");
+  assert!(
+    missing.signature.starts_with("run:manager_turn:1:agent turn ended at the silence limit"),
+    "{missing:?}"
+  );
+  assert!(!missing.signature.contains("missing"), "{missing:?}");
+  assert!(missing.example_error.contains("agent turn ended at the silence limit"), "{missing:?}");
+  assert!(missing.example_error.contains("which is missing"), "{missing:?}");
+  assert!(missing.example_error.contains("agent.raw.ndjson"), "{missing:?}");
+  let normal = signatures
+    .iter()
+    .find(|group| group.examples.iter().any(|example| example == "run-ok"))
+    .expect("the normal run is collected");
+  assert!(normal.signature.contains("the normal run failed"), "{normal:?}");
+}
+
+/// A named event log that exists but cannot be read is an error that names the file: only a missing log is collected.
+#[test]
+fn a_named_event_log_that_cannot_be_read_is_an_error() {
+  let (_root, home, log_dir) = store_root();
+  write_store(
+    &home,
+    &[SyntheticRun {
+      id: "run-a",
+      ended_at: Some("2026-12-20T10:00:00Z"),
+      file_modified: "2026-12-20T10:00:00Z",
+      result_error: "the run failed",
+    }],
+  );
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-a");
+  let events = run_dir.join("events.jsonl");
+  fs::set_permissions(&events, fs::Permissions::from_mode(0o000)).unwrap();
+  let options =
+    ScanOptions::new(home, log_dir, Some("2026-12-20T00:00:00Z"), Some("2026-12-21T00:00:00Z"))
+      .unwrap();
+  let error = collect(&options).unwrap_err();
+  assert!(format!("{error:#}").contains(&events.display().to_string()), "{error:#}");
+}
+
+/// A named event log under a directory that cannot be searched fails its stat with a permission error. That error
+/// stays an error and is not read as a missing log.
+#[test]
+fn a_named_event_log_whose_stat_fails_is_an_error_not_a_missing_log() {
+  let (root, home, log_dir) = store_root();
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-locked");
+  fs::create_dir_all(&run_dir).unwrap();
+  let locked = root.path().join("locked");
+  fs::create_dir_all(&locked).unwrap();
+  let unstattable = locked.join("events.jsonl");
+  fs::write(&unstattable, "{}").unwrap();
+  let record = serde_json::json!({
+    "id": "run-locked",
+    "kind": "work",
+    "backend": "synthetic",
+    "exit_code": 1,
+    "ended_at": "2026-12-20T17:56:14Z",
+    "events_ref": unstattable.to_string_lossy(),
+  });
+  let record_file = run_dir.join("metadata.json");
+  fs::write(&record_file, record.to_string()).unwrap();
+  let modified: SystemTime = "2026-12-20T17:56:14Z".parse::<Timestamp>().unwrap().into();
+  File::options().write(true).open(&record_file).unwrap().set_modified(modified).unwrap();
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  let options =
+    ScanOptions::new(home, log_dir, Some("2026-12-20T00:00:00Z"), Some("2026-12-21T00:00:00Z"))
+      .unwrap();
+  let result = collect(&options);
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+  let error = result.unwrap_err();
+  assert!(format!("{error:#}").contains("stating"), "{error:#}");
+  assert!(format!("{error:#}").contains(&unstattable.display().to_string()), "{error:#}");
 }

@@ -209,8 +209,10 @@ mod tests {
   }
 
   #[test]
-  fn a_prose_line_in_the_section_is_refused() {
-    assert!(parse(&spec("Costs are included.")).unwrap_err().contains("accepted forms"));
+  fn a_prose_line_in_the_section_is_refused_naming_its_line() {
+    let error = parse(&spec("Costs are included.")).unwrap_err();
+    assert!(error.contains("line 7"), "{error}");
+    assert!(error.contains("accepted forms"), "{error}");
   }
 
   #[test]
@@ -230,18 +232,21 @@ mod tests {
   #[test]
   fn a_requester_session_id_of_the_wrong_length_is_refused() {
     let error = parse(&spec("- fee | requester: 「扣费」 (session short, user)")).unwrap_err();
+    assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("36 characters"), "{error}");
   }
 
   #[test]
   fn an_unknown_requester_kind_is_refused() {
     let error = parse(&spec(&format!("- fee | requester: 「扣费」 (session {SESSION}, friend)"))).unwrap_err();
+    assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("requester kind"), "{error}");
   }
 
   #[test]
   fn a_current_source_that_is_neither_a_path_nor_a_branch_ref_is_refused() {
     let error = parse(&spec("- fee | current: just-a-name")).unwrap_err();
+    assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("current source"), "{error}");
   }
 

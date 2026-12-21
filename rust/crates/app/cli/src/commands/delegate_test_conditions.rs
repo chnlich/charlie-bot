@@ -213,7 +213,9 @@ mod tests {
     let home = tempfile::tempdir().expect("a temp home");
     let message =
       refusal(check_section(&spec("- fee of 2 bps"), StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
+    assert!(message.contains("line 7"), "{message}");
     assert!(message.contains("names no source"), "{message}");
+    assert!(message.contains("Accepted forms"), "{message}");
   }
 
   #[test]
@@ -260,6 +262,7 @@ mod tests {
       check_section(&spec("- universe | current: main:src/u.py"), StoreTaskType::ScriptRun, None, home.path())
         .unwrap_err(),
     );
+    assert!(message.contains("line 7"), "{message}");
     assert!(message.contains("without a repository"), "{message}");
   }
 }

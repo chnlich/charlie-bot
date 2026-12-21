@@ -1,12 +1,12 @@
 //! The tests of the long-watch wait limits and of watch renewal (`watch_renewal.rs`).
 
 use super::{
-  Arc, CompactValue, Duration, FeatureContext, LogCapture, MAX_TRIGGER_DELAY_SECONDS,
-  MAX_WATCH_WAIT_SECONDS, Method, Path, PendingTrigger, SESSION_ID, StatusCode, TRIGGER_ID_FIELD,
-  TriggerManager, TriggerStatus, UtcDateTime, Value, WaitReason, WatchTarget, add_session,
-  add_task_node, event_types, fake_argv, fake_probe_manager, feature_context, install_dispatcher,
-  manager_over, near_future, pending_trigger, probe_behavior, response_json, routes, send, sleep,
-  spawn_sleeper, wait_until_fired,
+  Arc, Duration, FeatureContext, LogCapture, MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS,
+  Method, Path, PendingTrigger, SESSION_ID, StatusCode, TRIGGER_ID_FIELD, TriggerManager,
+  TriggerStatus, UtcDateTime, Value, WaitReason, WatchTarget, add_session, add_task_node,
+  fake_argv, fake_probe_manager, feature_context, install_dispatcher, manager_over, near_future,
+  pending_trigger, probe_behavior, response_json, routes, scheduled_inputs, send, sleep,
+  spawn_sleeper, stop_waiters, wait_until_fired,
 };
 
 impl TriggerManager {
@@ -81,22 +81,6 @@ fn dark_remote_pid() -> WatchTarget {
   }
 }
 
-/// The content of every scheduled input the session holds.
-fn scheduled_inputs(features: &FeatureContext) -> Vec<String> {
-  features
-    .store
-    .load_all_facts(SESSION_ID)
-    .expect("read task events")
-    .iter()
-    .filter(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
-    })
-    .map(|event| {
-      event.get("content").and_then(CompactValue::as_str).expect("input content").to_string()
-    })
-    .collect()
-}
-
 /// The wait until one trigger's file holds at least `count` renewals.
 async fn wait_for_renewals(
   manager: &Arc<TriggerManager>,
@@ -112,13 +96,6 @@ async fn wait_for_renewals(
     sleep(Duration::from_millis(10)).await;
   }
   panic!("trigger {trigger_id} never reached {count} renewals");
-}
-
-/// The stop of every waiter a manager runs, as a server shutdown leaves them: the trigger files stay as they are.
-fn stop_waiters(manager: &TriggerManager) {
-  for (_, task) in manager.tasks.lock().expect("trigger task map is not poisoned").drain() {
-    task.abort();
-  }
 }
 
 /// A watch whose targets live past the check interval is renewed in its file, with no input admitted. A target

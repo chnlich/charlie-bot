@@ -2,7 +2,7 @@
 //! group shaped as the CLI launches one, a `--watch` sleeper, or a pid that another process has taken.
 
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use charliebot_core::proc_identity::read_pid_stat;
@@ -13,7 +13,8 @@ use super::{
   Map, PendingTrigger, SESSION_ID, StatusCode, TaskCaller, TaskProfile, TaskSpec, TriggerManager,
   TriggerStatus, Value, WatchTarget, add_session, add_task_node, fake_probe_manager,
   feature_context, install_dispatcher, json, manager_over, near_future, pending_trigger,
-  post_cancel, probe_behavior, response_json, routes, run_probe_shell, spawn_sleeper, wait_until,
+  post_cancel, probe_behavior, response_json, routes, run_probe_shell, scheduled_inputs, sleep,
+  spawn_sleeper, stop_waiters, wait_until, wait_until_fired,
 };
 use crate::triggers::launch_end::end_command_line;
 
@@ -67,6 +68,60 @@ impl Drop for CmdGroup {
   }
 }
 
+/// A `--cmd`-shaped wrapper whose inner command waits for a release file and then exits 0. The outer shell writes the
+/// exit file as the launcher writes it, so the watch can complete without a signal.
+struct ControlledCmd {
+  leader: Child,
+  release_file: PathBuf,
+}
+
+impl ControlledCmd {
+  async fn start(launch_dir: &Path) -> Self {
+    std::fs::create_dir_all(launch_dir).expect("the launch directory");
+    let release_file = launch_dir.join("release");
+    let exit_file = launch_dir.join("exit");
+    let inner = format!("while [ ! -f '{}' ]; do sleep 0.05; done", release_file.display());
+    let script = format!("({inner}\n) </dev/null; echo $? > '{}'", exit_file.display());
+    let leader = Command::new("bash")
+      .args(["-lc", &script])
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .process_group(0)
+      .spawn()
+      .expect("the controlled command starts");
+    wait_until(|| read_pid_stat(leader.id()).is_some(), "the controlled command has a stat").await;
+    Self { leader, release_file }
+  }
+
+  fn pid(&self) -> u32 {
+    self.leader.id()
+  }
+
+  fn start_tick(&self) -> String {
+    read_pid_stat(self.pid()).expect("the controlled command has a stat").pid_start
+  }
+
+  fn release(&self) {
+    std::fs::write(&self.release_file, "go\n").expect("write the release file");
+  }
+}
+
+impl Drop for ControlledCmd {
+  fn drop(&mut self) {
+    match self.leader.try_wait() {
+      Ok(None) => {
+        kill_group(self.pid());
+        if let Err(error) = self.leader.wait() {
+          eprintln!("reaping the controlled command {}: {error}", self.pid());
+        }
+      }
+      Ok(Some(_)) => {}
+      Err(error) => eprintln!("reading the controlled command {}: {error}", self.pid()),
+    }
+  }
+}
+
 /// Sends SIGKILL to the process group `pgid`. A group that has already ended is left as it is.
 fn kill_group(pgid: u32) {
   // SAFETY: `kill` takes two integers and touches no memory. A negative pid names the process group `pgid`; an ended
@@ -79,6 +134,25 @@ fn has_ended(pid: u32) -> bool {
   read_pid_stat(pid).is_none_or(|stat| stat.state == "Z")
 }
 
+/// Saves a pending `--cmd` trigger whose wrapper is `pid`, with the start tick the CLI records at launch.
+async fn save_timed_cmd_trigger(
+  manager: &TriggerManager,
+  id: &str,
+  pid: u32,
+  start_tick: String,
+  launch_dir: &Path,
+) -> PendingTrigger {
+  let target = WatchTarget::LocalPid {
+    pid: i64::from(pid),
+    exit_file: Some(launch_dir.join("exit").display().to_string()),
+    log: None,
+    pid_start: Some(start_tick),
+  };
+  let trigger = pending_trigger(id, SESSION_ID, near_future(3600), vec![target]);
+  manager.save_trigger(&trigger).await.expect("save the --cmd trigger");
+  trigger
+}
+
 /// Saves a pending `--cmd` trigger whose wrapper is `group`, with the start tick the CLI records at launch.
 async fn save_cmd_trigger(
   manager: &TriggerManager,
@@ -86,15 +160,7 @@ async fn save_cmd_trigger(
   group: &CmdGroup,
   launch_dir: &Path,
 ) -> PendingTrigger {
-  let target = WatchTarget::LocalPid {
-    pid: i64::from(group.pid()),
-    exit_file: Some(launch_dir.join("exit").display().to_string()),
-    log: None,
-    pid_start: Some(group.start_tick()),
-  };
-  let trigger = pending_trigger(id, SESSION_ID, near_future(3600), vec![target]);
-  manager.save_trigger(&trigger).await.expect("save the --cmd trigger");
-  trigger
+  save_timed_cmd_trigger(manager, id, group.pid(), group.start_tick(), launch_dir).await
 }
 
 /// Saves a pending `--cmd` trigger whose wrapper is `pid` with no start tick, the shape of a trigger registered before
@@ -197,6 +263,62 @@ async fn cancel_after_a_restart_ends_the_cmd_group_and_keeps_the_watch() {
   );
   sleeper.kill().expect("kill the sleeper");
   sleeper.wait().expect("reap the sleeper");
+}
+
+/// A server shutdown ends only the in-process waiter. The detached `--cmd` wrapper keeps running, the next boot's
+/// recovery starts a fresh waiter from the pending file, and that waiter reads the exit file when the command later
+/// ends: the wake is `completed`, not `watch failed`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn restart_recovers_a_pending_cmd_watch_and_fires_when_the_command_exits() {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let before_restart = manager_over(&features);
+  let launch_dir = home.path().join("launch-restart-fire");
+  let command = ControlledCmd::start(&launch_dir).await;
+  let trigger = save_timed_cmd_trigger(
+    &before_restart,
+    "synthetic-cmd-restart-fire",
+    command.pid(),
+    command.start_tick(),
+    &launch_dir,
+  )
+  .await;
+  assert!(before_restart.start_task(trigger.clone(), false), "the first boot starts the waiter");
+
+  stop_waiters(&before_restart);
+  sleep(Duration::from_millis(30)).await;
+  drop(before_restart);
+  assert!(
+    read_pid_stat(command.pid()).is_some_and(|stat| stat.state != "Z"),
+    "the detached wrapper outlives the server's waiter"
+  );
+  assert!(scheduled_inputs(&features).is_empty(), "the shutdown itself fires nothing");
+  drop(features);
+
+  let restarted_features = charliebot_services::test_home::features_over(
+    home.path(),
+    Arc::new(charliebot_services::RuntimeHooks::new()),
+  );
+  install_dispatcher(&restarted_features);
+  let restarted = manager_over(&restarted_features);
+  restarted.recover_pending().await.expect("recover the pending --cmd watch");
+  assert!(
+    restarted.tasks.lock().expect("trigger task map is not poisoned").contains_key(&trigger.id),
+    "the recovered pending file starts a fresh waiter"
+  );
+  sleep(Duration::from_millis(50)).await;
+  assert!(scheduled_inputs(&restarted_features).is_empty(), "recovery alone fires nothing");
+
+  command.release();
+  let fired = wait_until_fired(&restarted, &trigger.id).await;
+  assert_eq!(fired.fire_reason.as_deref(), Some("completed"));
+  assert_eq!(std::fs::read_to_string(launch_dir.join("exit")).expect("the exit file").trim(), "0");
+  let inputs = scheduled_inputs(&restarted_features);
+  assert_eq!(inputs.len(), 1, "{inputs:?}");
+  assert!(inputs[0].contains("[Scheduled trigger fired | completed]"), "{}", inputs[0]);
+  assert!(inputs[0].contains(&format!("{}: exit 0", command.pid())), "{}", inputs[0]);
 }
 
 #[tokio::test]

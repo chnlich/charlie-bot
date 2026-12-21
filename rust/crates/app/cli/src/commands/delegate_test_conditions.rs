@@ -11,6 +11,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git;
 use charliebot_store::metadata::TaskType as StoreTaskType;
 use charliebot_store::requester_quotes::{quote_in_events, session_chat_events};
+use charliebot_store::task_child;
 use charliebot_store::test_conditions::{self, CurrentRef, Source, TestCondition};
 use charliebot_tasks::cold_read;
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
@@ -20,6 +21,21 @@ use serde_json::{Value, json};
 
 /// The exit code of a held dispatch: the code a held web reply and a held draft exit with.
 const HELD_EXIT_CODE: i32 = 3;
+
+/// The `--help` text of a script-run's test conditions, interpolated into the delegate epilog.
+pub const HELP_TEXT: &str = r#"Test Conditions:
+
+  A script-run spec carries `## Test Conditions`: one line per test condition that its results rest on, each ending
+  with its source, or the single line `- (none)`. Any other task type that carries the section gets the same checks.
+  - <condition> | requester: 「<verbatim words>」 (session <36-char session id>, <user|agent|scheduled|thread>)
+  - <condition> | current: <absolute path, or <branch>:<path>>
+  - <condition> | own
+  - (none)
+  charliebot delegate checks each requester quote against its session's events, each current path against this host
+  (a <branch>:<path> against origin, which a task without a repo cannot use), and refuses a script-run spec without the
+  section (exit 2). A script-run spec then gets one model read of its whole text: a read that lists a test condition
+  outside the section exits 3, prints each one and creates no task. A spec file is held at most twice; its third
+  submission dispatches with the findings recorded. A read that gives no answer exits 1 and creates no task."#;
 
 /// Checks the section of a spec: its form, and each source it names. A script-run spec without the section is refused.
 /// One refusal lists every source that fails, each with the line it sits on.
@@ -88,10 +104,32 @@ fn source_failure(condition: &TestCondition<'_>, repo: Option<&Path>, home: &Pat
   }
 }
 
+/// The dispatch gate of `charliebot delegate`. A replayed request returns its existing child and starts no read;
+/// any other script-run spec gets the dispatch read.
+pub fn check_dispatch(
+  lazy_host: &LazyHost,
+  home: &Path,
+  session_id: &str,
+  task_spec_file: &str,
+  task_spec: &str,
+  task_type: &str,
+  request_id: Option<&str>,
+) -> Result<(), CliExit> {
+  let task_type_kind = StoreTaskType::from_name(task_type).expect("clap restricts task_type to the store's names");
+  if task_type_kind != StoreTaskType::ScriptRun {
+    return Ok(());
+  }
+  let replayed = task_child::find_local_task_child(home, session_id, task_spec, Some(task_type), request_id).is_some();
+  if replayed {
+    return Ok(());
+  }
+  check_dispatch_read(lazy_host, session_id, Path::new(task_spec_file), task_spec)
+}
+
 /// The dispatch read of a script-run spec. The spec file's held reads in this run decide the round: the server answers
 /// whether this submission is read, or posts with the findings of its earlier holds recorded. A read with findings
 /// records itself, prints each finding and exits 3; a read that gives no answer records its reason and exits 1.
-pub fn check_dispatch_read(
+fn check_dispatch_read(
   lazy_host: &LazyHost,
   session_id: &str,
   task_spec_path: &Path,

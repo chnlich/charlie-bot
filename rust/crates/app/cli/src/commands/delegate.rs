@@ -108,19 +108,7 @@ Requester Words:
   goal instead.
   - 「<verbatim>」 (session <36-char session id>, <user|agent|scheduled|thread>)
 
-Test Conditions:
-
-  A script-run spec carries `## Test Conditions`: one line per test condition that its results rest on, each ending
-  with its source, or the single line `- (none)`. Any other task type that carries the section gets the same checks.
-  - <condition> | requester: 「<verbatim words>」 (session <36-char session id>, <user|agent|scheduled|thread>)
-  - <condition> | current: <absolute path, or <branch>:<path>>
-  - <condition> | own
-  - (none)
-  charliebot delegate checks each requester quote against its session's events, each current path against this host
-  (a <branch>:<path> against origin, which a task without a repo cannot use), and refuses a script-run spec without the
-  section (exit 2). A script-run spec then gets one model read of its whole text: a read that lists a test condition
-  outside the section exits 3, prints each one and creates no task. A spec file is held at most twice; its third
-  submission dispatches with the findings recorded. A read that gives no answer exits 1 and creates no task.
+{test_conditions}
 
 Backend selection (--backend):
 
@@ -138,6 +126,7 @@ Backend selection (--backend):
   Its failure report names the model and its recovery time.
 "#,
     accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
+    test_conditions = delegate_test_conditions::HELP_TEXT,
     demo_forms = charliebot_tasks::web_demo_spec::DEMO_FORMS
   )
 }
@@ -311,18 +300,15 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   }
   validate_requester_words(&task_spec, &home)?;
   delegate_test_conditions::check_section(&task_spec, task_type_kind, cli.repo.as_deref().map(Path::new), &home)?;
-  // A replayed request returns its existing child and starts no read.
-  let replayed = charliebot_store::task_child::find_local_task_child(
+  delegate_test_conditions::check_dispatch(
+    lazy_host,
     &home,
     &session_id,
+    task_spec_file,
     &task_spec,
-    Some(task_type),
+    task_type,
     cli.request_id.as_deref(),
-  )
-  .is_some();
-  if task_type_kind == StoreTaskType::ScriptRun && !replayed {
-    delegate_test_conditions::check_dispatch_read(lazy_host, &session_id, Path::new(task_spec_file), &task_spec)?;
-  }
+  )?;
 
   let keep_worktree = cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;
   let request = SpawnRequest {

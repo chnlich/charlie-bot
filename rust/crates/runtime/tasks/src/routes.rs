@@ -1377,6 +1377,8 @@ mod tests {
 
   mod send_cost;
 
+  mod test_conditions_contract;
+
   #[test]
   fn matches_claims_each_route_and_refuses_empty_or_extra_segments() {
     let claimed = [
@@ -1727,33 +1729,6 @@ mod tests {
       let post = send(&router, Method::POST, path, post_body).await;
       assert_eq!(post.status(), StatusCode::NOT_FOUND, "POST {path} must reach its handler");
     }
-  }
-
-  #[test]
-  fn a_test_conditions_section_is_checked_for_its_form_and_a_bound_task_is_not() {
-    let script_run = |description: &str| {
-      parse_delegate_request(Some(json!({
-        "session_id": "synthetic-session",
-        "description": description,
-        "task_type": "script-run",
-        "keep_worktree": false,
-      })))
-      .map_err(|_| "the request body is refused")
-      .expect("the body parses")
-    };
-    let malformed = script_run("## Goal\n\nRun.\n\n## Test Conditions\n\n- fee of 2 bps\n");
-    let detail = delegate_field_contract(&malformed).expect_err("a malformed line is refused");
-    assert!(detail.contains("line 7"), "{detail}");
-    delegate_field_contract(&script_run("## Goal\n\nRun.\n")).expect("a spec without the section is accepted");
-    delegate_field_contract(&script_run("## Test Conditions\n\n- (none)\n")).expect("none is accepted");
-    let bound = parse_delegate_request(Some(json!({
-      "session_id": "synthetic-session",
-      "description": "## Test Conditions\n\n- fee of 2 bps\n",
-      "bound_task": "synthetic-cron-task",
-    })))
-    .map_err(|_| "the bound body is refused")
-    .expect("the bound body parses");
-    delegate_field_contract(&bound).expect("a bound task's prompt is not a delegation spec");
   }
 
   #[tokio::test]

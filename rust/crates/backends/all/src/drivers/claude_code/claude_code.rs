@@ -66,7 +66,12 @@ fn receives_agent_tool(run_kind: RunKind) -> bool {
 }
 
 /// The file-editing tools that a conditions check's run denies.
-const CONDITIONS_CHECK_WRITE_TOOLS: [&str; 4] = ["Edit", "MultiEdit", "NotebookEdit", "Write"];
+const CONDITIONS_CHECK_WRITE_TOOLS: [&str; 4] = [
+  event_types::EDIT_TOOL,
+  event_types::MULTI_EDIT_TOOL,
+  event_types::NOTEBOOK_EDIT_TOOL,
+  event_types::WRITE_TOOL,
+];
 
 /// The `--disallowed-tools` value of one headless run kind. `Agent` is disallowed unless `enable_subagents` is set
 /// and the run kind receives it. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies

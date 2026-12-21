@@ -61,7 +61,7 @@ const PAGE_PATH = '/chat';
 // The undo window is five seconds; the wait leaves room for the post.
 const SEND_WAIT_MS = 9000;
 const HEADER = '[Status · Waiting on you]';
-// The window sizes of the Web UI Screenshots rule. A window of 769 px or more lays the Status column beside the sidebar,
+// The window sizes that a web change captures (`dev/window-sizes.json`). A window of 769 px or more lays the Status column beside the sidebar,
 // and the three widest keep the buttons at the line's end; the two touch widths below them draw them under the text.
 const WINDOW_SIZES = require('../../dev/window-sizes.json');
 const WIDE_WIDTHS = [1920, 2560, 3840];

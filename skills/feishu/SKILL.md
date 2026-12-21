@@ -96,7 +96,7 @@ refresh fails, the command exits 1 and leaves `credentials.yaml` unchanged; when
 ## OAuth2 Re-authorization
 
 When the Feishu user token expires or needs new scopes, register a `login:<name>` watch on the Feishu user login row
-of `/host-auth` as Browser login approval in `prompts/task_base.md` states. Once the login completes, a successful `user_info`
+of `/host-auth` as Browser Login Watch in `prompts/task_base.md` states. Once the login completes, a successful `user_info`
 request shows that the new token works:
 
 ```bash

@@ -4,7 +4,8 @@
 # inside the checkout. With --self-test, it also proves on a copy of the tracked sources that the guard passes the
 # tree, fails a re-added predicate, and fails a stale allowlist entry.
 #
-# The rule it enforces is `One general mechanism` in prompts/task_base.md: the execution role alone decides a
+# The rule it enforces is `Serve every backend, tool, field and session origin through one mechanism` in AGENTS.md:
+# the execution role alone decides a
 # session's core capabilities, and the origin attaches only a channel or schedule binding. Two groups of names fail:
 # - banned names: the origin gates of the web and cron kinds, and the web UI check isWebSession. No file may name them;
 # - binding names: the thread-origin predicates. They stay allowed only in the files of BINDING_ALLOWLIST.
@@ -131,7 +132,7 @@ check_root() {  # <root>
   done
 
   if (( status != 0 )); then
-    printf 'Rule: `One general mechanism` in prompts/task_base.md: %s; %s\n' \
+    printf 'Rule: `Serve every backend, tool, field and session origin through one mechanism` in AGENTS.md: %s; %s\n' \
       'the execution role alone decides core capabilities' \
       'the origin attaches only its channel or schedule binding.' >&2
   fi
@@ -144,7 +145,7 @@ expect() {  # <label> <root> <wanted status: 0 or 1> <needle, empty for none>
   local label=$1 root=$2 wanted=$3 needle=$4 got=0 out
   out=$(check_root "$root" 2>&1) || got=$?
   if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; } ||
-    { [[ $wanted -eq 1 ]] && ! grep -qF -- 'One general mechanism' <<< "$out"; }; then
+    { [[ $wanted -eq 1 ]] && ! grep -qF -- 'Serve every backend, tool, field and session origin through one mechanism' <<< "$out"; }; then
     printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
     return 1
   fi

@@ -9,7 +9,7 @@
 # `dev/check-key-file-growth.sh <base-ref>`. With --self-test, it also proves on synthetic repositories that the guard
 # passes a diff that keeps the rule and fails a diff that breaks it.
 #
-# The rule it enforces is `New code in its own module` in prompts/task_base.md. The guard counts lines, so it cannot
+# The rule it enforces is `Keep key files small` in AGENTS.md. The guard counts lines, so it cannot
 # tell whether a piece of code could stand as its own module; the reviewer judges that.
 #
 # Test code is out of scope: test directories and files whose names mark them as tests. Upstream release files under
@@ -128,7 +128,7 @@ check_root() {  # <root> <base>
   done <<< "$numstat"
 
   if (( status != 0 )); then
-    printf 'Rule: `New code in its own module` in prompts/task_base.md: %s\n' \
+    printf 'Rule: `Keep key files small` in AGENTS.md: %s\n' \
       'new code that can stand as its own module goes into that module, and the key file keeps short calls to it.' >&2
   fi
   return "$status"
@@ -140,7 +140,7 @@ expect() {  # <label> <root> <base> <wanted status: 0 or 1> <needle, empty for n
   local label=$1 root=$2 base=$3 wanted=$4 needle=$5 got=0 out
   out=$(check_root "$root" "$base" 2>&1) || got=$?
   if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; } ||
-    { [[ $wanted -eq 1 ]] && ! grep -qF -- 'New code in its own module' <<< "$out"; }; then
+    { [[ $wanted -eq 1 ]] && ! grep -qF -- 'Keep key files small' <<< "$out"; }; then
     printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
     return 1
   fi

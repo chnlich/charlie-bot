@@ -201,12 +201,12 @@
     // session with no stored position computes a 'none' spec and draws nothing.
     computeNewSince(items) {
       if (!registered.newSince || this.newSinceSeq == null) return null;
-      return registered.newSince.spec(items, {
+      return registered.newSince.specOrReport(items, {
         lastSeenSeq: this.newSinceSeq,
         seenCount: this.newSinceCount,
         hasMoreOlder: this.hasMoreOlder,
         openEnd: this.newSinceOpenEnd,
-      });
+      }, this.sessionId);
     },
     // The item the divider sits above: a covered divider's anchor, or — while
     // older pages load — the top of the loaded rows, so the count shows at once.

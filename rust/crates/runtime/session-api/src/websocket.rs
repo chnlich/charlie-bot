@@ -325,12 +325,15 @@ impl CatchupWalk {
     for (index, event) in indexed_window {
       let event = event.event();
       // A stamped event's index is its absolute place in the log; the cache's parallel index vec names an
-      // unstamped one's, and the fed position is the last fallback a dense transcript still satisfies.
+      // unstamped one's. The worker transcript's events carry neither, and number by their dense position.
       let global_index = event
         .get(event_types::EVENT_INDEX)
         .and_then(|index| index.as_u64())
         .map(|index| index as usize)
-        .or_else(|| indices.and_then(|indices| indices.get(index).copied()))
+        .or_else(|| {
+          indices
+            .map(|indices| *indices.get(index).expect("the index vec runs parallel to the events"))
+        })
         .unwrap_or(self.event_index_offset + index);
       let deltas = self.aggregator.feed_at_absolute(&event, global_index)?;
       if (global_index as i128) < self.cursor {

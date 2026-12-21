@@ -22,8 +22,7 @@ impl Store {
 }
 
 /// The start of the window `[start, end)` moved back until every delivery row in `[start, end)` has its user row inside
-/// the window. `load(from, to)` returns the events at `[from, to)`, each stamped with its global `event_index`; an
-/// unstamped event takes its dense position, `floor + offset`, which is the index space a fixture's events live in.
+/// the window. `load(from, to)` returns the events at `[from, to)`, each stamped with its global `event_index`.
 /// The scan reads at most `CUT_SCAN_LIMIT` events above `start`. A delivery row whose user row lies further up, or
 /// nowhere, is left out, so the start moves as it would without that row.
 fn receipt_safe_start<F>(mut load: F, start: usize, end: usize) -> StoreResult<usize>
@@ -38,16 +37,15 @@ where
   let mut span = load(floor, start)?;
   span.extend(window);
   // `span` holds the events of `[floor, end)` in index order. A blank or malformed log line leaves a gap between a
-  // vec position and an index, so positions never stand in for indices: each event's index is its stamp, and an
-  // unstamped event takes its dense position `floor + offset`, the space a fixture's events live in.
+  // vec position and an index, so positions never stand in for indices: each event's index is its stamp.
   let indices: Vec<usize> = span
     .iter()
-    .enumerate()
-    .map(|(position, event)| {
+    .map(|event| {
       event
         .get(event_types::EVENT_INDEX)
         .and_then(|index| index.as_u64())
-        .map_or(floor + position, |index| index as usize)
+        .map(|index| index as usize)
+        .expect("receipt_safe_start's load returns events stamped with event_index")
     })
     .collect();
   let mut cut = start;
@@ -144,6 +142,19 @@ mod tests {
     rows
   }
 
+  /// The fixture events stamped with their dense positions — the index space `receipt_safe_start`'s load contract
+  /// names, which a fixture's events live in.
+  fn stamped(events: Vec<ChatEvent>) -> Vec<ChatEvent> {
+    events
+      .into_iter()
+      .enumerate()
+      .map(|(index, mut event)| {
+        event.insert(event_types::EVENT_INDEX, Value::from(index));
+        event
+      })
+      .collect()
+  }
+
   /// The messages of every page of `limit` events, walked from the newest page to the oldest and read in order.
   fn walk_pages(events: &[ChatEvent], limit: usize) -> Vec<Value> {
     let mut pages = Vec::new();
@@ -161,7 +172,7 @@ mod tests {
   fn page_walk_matches_the_live_feed_for_every_page_size() {
     for batch in [&["u-a", "u-b"][..], &["u-a", "u-b", "u-c"][..]] {
       let values = batch_turn(batch);
-      let events = compact_events(&values);
+      let events = stamped(compact_events(&values));
       let live = events_to_messages(&events, 0, HashMap::new(), BackendsConfig::default()).unwrap();
       for id in batch {
         let message = live.iter().find(|message| message["id"] == *id).unwrap();
@@ -182,7 +193,7 @@ mod tests {
       values.extend((1..distance).map(|n| json!({"type": "session_attached", "session_id": format!("s-{n}")})));
       values.push(delivered("u-held"));
       values.push(assistant_event("answer", "s-answer"));
-      let events = compact_events(&values);
+      let events = stamped(compact_events(&values));
       let start = distance;
       let mut reads = Vec::new();
       let got = receipt_safe_start(

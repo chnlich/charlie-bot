@@ -208,6 +208,29 @@ test('rows that arrive after the open leave the marker as the open drew it', () 
   assert.equal(counted.count, 1);
 });
 
+test('a count mismatch draws no marker, reports it once, and the open still renders', () => {
+  const root = new FakeElement('DIV', {id: 'messages', className: 'space-y-3'});
+  root.clientHeight = 900;
+  installScrollTopClamp(root);
+  const stream = new FakeElement('DIV', {id: 'streaming-msg'});
+  root.appendChild(stream);
+  const {context, timers} = nsContext(root, stream);
+  const errors = [];
+  context.console.error = (...args) => errors.push(args.join(' '));
+  // The server counted none after the stored position, yet a counted row is
+  // loaded: spec throws, and the open must still render with no marker.
+  const engine = context.Chat.TurnEngine.mountIfAvailable(
+      root, [...seenTurn(), eMsg('web_reply', 'w1', 'reply', {event_index: 5})],
+      'sess-mismatch', {view: 'foryou', newSinceSeq: SEEN, newSinceCount: 0});
+  assert.ok(engine && engine.alive, 'the open renders despite the mismatch');
+  settle(timers);
+  assert.equal(markerNodes(root).length, 0, 'no marker draws on a mismatch');
+  assert.ok(root.querySelector('[data-message-id="w1"]'), 'the messages still render');
+  assert.equal(errors.length, 1, 'the mismatch reports once however often the spec runs');
+  assert.match(errors[0], /sess-mismatch/);
+  assert.match(errors[0], /exceed the server's count 0/);
+});
+
 // ---- the server's count ------------------------------------------------------
 // `new_since_seen_count` names the rows the whole history holds after the
 // stored position, so the spec never has to guess from the window: 0 proves

@@ -105,6 +105,26 @@ function spec(items, state) {
   return {kind: 'divider', anchor: atOpen[0], count};
 }
 
+// The page's call into spec. spec stays pure for the replay tool, which reads
+// its throws; inside a projection a throw would stop the session page's
+// render, so the engine asks through this form instead. A failure — the
+// loaded rows contradicting the server's count — draws no marker and reports
+// the mismatch once per session and message; the render goes on without it.
+const reportedSpecErrors = new Set();
+
+function specOrReport(items, state, sessionId) {
+  try {
+    return spec(items, state);
+  } catch (error) {
+    const key = sessionId + '\n' + error.message;
+    if (!reportedSpecErrors.has(key)) {
+      reportedSpecErrors.add(key);
+      console.error('new-since marker failed for session ' + sessionId + ': ' + error.message);
+    }
+    return null;
+  }
+}
+
 // The open's recorded state per session id: {lastSeenSeq, seenCount, hasMoreOlder, openEnd}.
 // noteOpen overwrites it on every open render, so a switch or a re-render of
 // the same open keeps one value; entries outlive the open only as long as the
@@ -185,6 +205,7 @@ Chat.NewSince = {
   isNewRow,
   isOpenNewRow,
   spec,
+  specOrReport,
   noteOpen,
   stateFor,
   noteHasMore,

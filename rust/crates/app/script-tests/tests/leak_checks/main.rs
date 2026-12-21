@@ -1877,6 +1877,12 @@ fn the_installed_checkouts_hooks_check_the_committers_tree() {
   let commit = leak_run(&repo, &env, &["commit", "-m", "add clean file"]);
   assert_eq!(commit.code, 0, "{}", commit.describe());
 
+  // The landing's leak rules reach the message through the scanner of the hooks checkout.
+  let commit =
+    leak_run(&repo, &env, &["commit", "--allow-empty", "-m", &format!("note {SESSION_ID}")]);
+  assert_ne!(commit.code, 0, "{}", commit.describe());
+  assert!(commit.stderr.contains("commit message"), "{}", commit.describe());
+
   std::fs::write(repo.join("clean2.txt"), "clean\n").unwrap();
   assert_eq!(leak_run(&repo, &env, &["add", "clean2.txt"]).code, 0);
   let commit = leak_run(&repo, &env, &["commit", "-m", "note secretmarker"]);
@@ -1895,6 +1901,98 @@ fn the_installed_checkouts_hooks_check_the_committers_tree() {
   let commit = leak_run(&repo, &env, &["commit", "-m", "add notes"]);
   assert_ne!(commit.code, 0, "{}", commit.describe());
   assert!(commit.stderr.contains("notes.txt"), "{}", commit.stderr);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_commit_msg_hook_refuses_the_landing_leak_rules_and_names_the_repair() {
+  let sandbox = Sandbox::new();
+  let (repo, env) = leak_repo(&sandbox);
+  std::fs::write(repo.join("note.txt"), "clean\n").unwrap();
+  assert_eq!(leak_run(&repo, &env, &["add", "note.txt"]).code, 0);
+
+  // A full session or run id in the body is refused when the commit is made, and nothing is committed.
+  let commit = leak_run(&repo, &env, &["commit", "-m", &format!("fix run {SESSION_ID}")]);
+  assert_ne!(commit.code, 0, "{}", commit.describe());
+  assert!(commit.stderr.contains("commit message"), "{}", commit.stderr);
+  assert!(commit.stderr.contains(SESSION_ID), "{}", commit.stderr);
+  assert!(commit.stderr.contains("first eight"), "{}", commit.stderr);
+  assert_ne!(leak_run(&repo, &env, &["rev-parse", "--verify", "HEAD"]).code, 0);
+
+  // The first eight characters of the id commit, and so does a View line's session value. A clean
+  // commit prints nothing new: the scanner's summary stays out of the hook's output.
+  let commit = leak_run(&repo, &env, &["commit", "-m", &format!("fix run {}", &SESSION_ID[..8])]);
+  assert_eq!(commit.code, 0, "{}", commit.describe());
+  assert!(!commit.stdout.contains("Summary: 0 matches"), "{}", commit.describe());
+  assert!(!commit.stderr.contains("Summary: 0 matches"), "{}", commit.describe());
+  let commit = leak_run(
+    &repo,
+    &env,
+    &["commit", "--allow-empty", "-m", "subject", "-m", &format!("View: /?session={SESSION_ID}")],
+  );
+  assert_eq!(commit.code, 0, "{}", commit.describe());
+
+  // A home path is refused the same way.
+  let commit = leak_run(&repo, &env, &["commit", "--allow-empty", "-m", HOME_PATH_TEXT]);
+  assert_ne!(commit.code, 0, "{}", commit.describe());
+  assert!(commit.stderr.contains("commit message"), "{}", commit.stderr);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_commit_msg_hook_scans_comment_lines_the_message_keeps() {
+  let sandbox = Sandbox::new();
+  let (repo, env) = leak_repo(&sandbox);
+  std::fs::write(repo.join("note.txt"), "clean\n").unwrap();
+  assert_eq!(leak_run(&repo, &env, &["add", "note.txt"]).code, 0);
+
+  // Git's whitespace cleanup keeps a `#` line of a `-F` message, so a full id on one is refused.
+  let message = sandbox.root().join("message.txt");
+  std::fs::write(&message, format!("subject\n# note run {SESSION_ID}\n")).unwrap();
+  let commit = leak_run(&repo, &env, &["commit", "-F", message.to_str().unwrap()]);
+  assert_ne!(commit.code, 0, "{}", commit.describe());
+  assert!(commit.stderr.contains("commit message"), "{}", commit.stderr);
+  assert!(commit.stderr.contains(SESSION_ID), "{}", commit.stderr);
+
+  // A `#` line without a leak commits, and git stores it as written.
+  std::fs::write(&message, "subject\n# a plain comment\n").unwrap();
+  let commit = leak_run(&repo, &env, &["commit", "-F", message.to_str().unwrap()]);
+  assert_eq!(commit.code, 0, "{}", commit.describe());
+  let stored = git(&env, &repo, &["log", "-1", "--format=%B"]);
+  assert!(stored.contains("# a plain comment"), "{stored}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_commit_msg_hook_scans_only_the_text_git_stores() {
+  let sandbox = Sandbox::new();
+  let (repo, mut env) = leak_repo(&sandbox);
+
+  // An editor that prepends the subject and keeps the template, as a `git commit --verbose` session
+  // and a plain `git commit` leave it: the status comments and the diff sit in the hook's file.
+  let editor = sandbox.root().join("prepend-editor.sh");
+  harness::write_executable(
+    &editor,
+    "#!/bin/sh\n{ printf 'verbose subject\\n'; cat \"$1\"; } > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+  );
+  env.insert("GIT_EDITOR".to_string(), editor.display().to_string());
+
+  // A full id in the diff below the scissors line never reaches the stored message, so it commits.
+  std::fs::write(repo.join("diffed.txt"), format!("id {SESSION_ID}\n")).unwrap();
+  assert_eq!(leak_run(&repo, &env, &["add", "diffed.txt"]).code, 0);
+  let commit = leak_run(&repo, &env, &["commit", "-v"]);
+  assert_eq!(commit.code, 0, "{}", commit.describe());
+  let stored = git(&env, &repo, &["log", "-1", "--format=%B"]);
+  assert!(stored.contains("verbose subject"), "{stored}");
+  assert!(!stored.contains(SESSION_ID), "{stored}");
+
+  // The strip cleanup drops each comment line of an editor's message, pattern text and all: a staged
+  // file named for a host pattern commits, because its template line never reaches the message.
+  std::fs::write(repo.join("secretmarker.txt"), "clean\n").unwrap();
+  assert_eq!(leak_run(&repo, &env, &["add", "secretmarker.txt"]).code, 0);
+  let commit = leak_run(&repo, &env, &["commit"]);
+  assert_eq!(commit.code, 0, "{}", commit.describe());
+  assert!(!commit.stderr.contains("Summary: 0 matches"), "{}", commit.describe());
 }
 
 #[test]

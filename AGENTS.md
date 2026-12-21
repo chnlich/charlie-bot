@@ -77,6 +77,10 @@ quick-edit that would alter a page stops and reports that.
   compiles and tests does not reach this class. On a host without the CLI (a build host, the execution
   endpoint itself) the command runs directly. The improve kit's serve trials are the kit's mechanism on
   the round host (`dev/improve/landing.md`), not this verification.
+- A test or experiment about process parents, signals, service managers or restarts runs in its own PID
+  namespace, in a throwaway user manager, or on a build host; on the live host it signals only a pid that
+  the test itself started and recorded, because an orphaned process's parent is the nearest subreaper,
+  which can be the user manager itself.
 - Use a trial home with `charliebot-server` to test real delayed triggers, through `dev/remote-run/`.
 - Copy a session directory with its CLI continuity files when staging it in another home.
 - Child agents inherit the server's environment through `agent_environment` (`rust/crates/runtime/agents/src/agent_environment.rs`).

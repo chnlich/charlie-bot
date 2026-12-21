@@ -29,7 +29,9 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
-use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED};
+use charliebot_tasks::land::{
+  LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED, read_landing_record,
+};
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
@@ -3631,7 +3633,24 @@ async fn script_run_checked_against(spec: &str, conclusion: &str) -> anyhow::Res
   assert_eq!(check.backend.as_deref(), Some("fake2"), "the check runs on the other member");
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review), "no review run follows");
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_conditions_check_run_chain(&stack, &worker.id, "run-work", &check.id)?;
   Ok((reports, check.id, stack))
+}
+
+/// The task holds its work run and conditions check only, and has no landing record.
+fn assert_conditions_check_run_chain(
+  stack: &Stack,
+  task_id: &str,
+  work_run_id: &str,
+  check_run_id: &str,
+) -> anyhow::Result<()> {
+  let runs = stack.run_records(task_id)?;
+  assert_eq!(runs.len(), 2, "the task holds exactly its work run and conditions check: {runs:?}");
+  assert!(runs.iter().any(|run| run.id == work_run_id && run.kind == RunKind::Work), "{runs:?}");
+  assert!(runs.iter().any(|run| run.id == check_run_id && run.kind == RunKind::ConditionsCheck), "{runs:?}");
+  let landing = read_landing_record(&stack.store().session_dir(task_id))?;
+  assert!(landing.is_none(), "the task holds no landing record: {landing:?}");
+  Ok(())
 }
 
 /// The conditions check of the work run `work_run_id`, once it has ended successfully.
@@ -3735,6 +3754,7 @@ async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() ->
   let check = wait_for_conditions_check(&stack, &guard, &worker.id, "run-work").await?;
   assert_eq!(check.backend.as_deref(), Some("fake"), "the only selectable backend is the work run's");
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_conditions_check_run_chain(&stack, &worker.id, "run-work", &check.id)?;
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");

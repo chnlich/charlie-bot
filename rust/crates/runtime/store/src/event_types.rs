@@ -21,6 +21,15 @@ pub type ChatEvent = CompactValue;
 /// A reference counted parsed event shared by the live cache and task facts.
 pub type SharedChatEvent = Arc<ChatEvent>;
 
+/// The event as its log line stores it, without the read-time `event_index` stamp an append's returned event
+/// carries. Test comparisons against stored history read events through this form.
+#[cfg(test)]
+pub(crate) fn stored_form(event: &ChatEvent) -> ChatEvent {
+  let mut event = event.clone();
+  event.remove(charliebot_core::event_types::EVENT_INDEX);
+  event
+}
+
 /// The identity of a live event log on disk: its inode, size and modification time.
 /// An append moves the size, and a rewrite publishes a new inode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

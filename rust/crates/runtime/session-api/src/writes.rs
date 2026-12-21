@@ -114,6 +114,9 @@ async fn delete_group(
 /// The query parameter a click's read carries: whether the page showed the session's unread dot.
 const PAGE_DOT: &str = "page_dot";
 
+/// The query parameter a read carries: the event index of the newest chat event the page had rendered.
+const SEEN_SEQ: &str = "seen_seq";
+
 async fn mark_session_read(
   State(features): State<Arc<FeatureContext>>,
   State(handles): State<SessionRouteState>,
@@ -125,6 +128,13 @@ async fn mark_session_read(
     None => None,
     Some(_) => match query.parse_bool(PAGE_DOT, false) {
       Ok(page_dot) => Some(page_dot),
+      Err(response) => return *response,
+    },
+  };
+  let seen_seq = match query.get(SEEN_SEQ) {
+    None => None,
+    Some(_) => match query.parse_int(SEEN_SEQ, None, Some(0), None) {
+      Ok(seq) => Some(seq as u64),
       Err(response) => return *response,
     },
   };
@@ -142,7 +152,7 @@ async fn mark_session_read(
     }
   }
   let completion = Arc::clone(&handles.0.tasks.completion);
-  match features.store.mark_read(&session_id).await {
+  match features.store.mark_read_seen(&session_id, seen_seq).await {
     Ok(Some(_)) => match completion.recheck_after_user_view(&session_id).await {
       Ok(()) => responses::fast_json(
         StatusCode::OK,
@@ -469,6 +479,20 @@ mod tests {
       .collect();
     assert_eq!(read_logs, ["session_read_compared", "unread_dot_diverged"]);
     let (status, _) = send(&router, Method::POST, &read_with_dot("maybe"), None, None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A read's seen_seq lands as the session's stored position, forward-only.
+    let read_with_seq =
+      |seen_seq: &str| format!("/api/sessions/{SESSION_ID}/read?seen_seq={seen_seq}");
+    let (status, _) = send(&router, Method::POST, &read_with_seq("42"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = features.store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
+    assert_eq!(stored.last_seen_seq, Some(42));
+    let (status, _) = send(&router, Method::POST, &read_with_seq("9"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = features.store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
+    assert_eq!(stored.last_seen_seq, Some(42), "a lower report keeps the position");
+    let (status, _) = send(&router, Method::POST, &read_with_seq("-1"), None, None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     let (status, body) =

@@ -153,7 +153,7 @@ impl Store {
         .min(FOR_YOU_SCAN_MAX_READ_LINES - read)
         .min(end);
       let start = end - lines;
-      let (events, _) = self.load_chat_events_range(session_id, start, end)?;
+      let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
       let progress = events.iter().filter(|event| run_logs::is_thinking_tokens_event(*event)).count();
       rendered += lines - progress;
       read += lines;

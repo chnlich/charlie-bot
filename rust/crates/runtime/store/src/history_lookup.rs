@@ -460,6 +460,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::event_types::stored_form;
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{create_node, make_store};
 
@@ -491,9 +492,10 @@ mod tests {
     let wanted =
       vec!["archived-close".to_string(), "stale-close".to_string(), "live-close".to_string(), escaped_id.to_string()];
     let found = store.chat_events_by_ids_sync(&node.id, &wanted).unwrap();
-    assert_eq!(found.get("archived-close"), Some(&archived));
-    assert_eq!(found.get("live-close"), Some(&live));
-    assert_eq!(found.get(escaped_id), Some(&escaped), "JSON-escaped ids still match");
+    // The lookups answer the stored lines, so the appended events compare without their read-time index stamps.
+    assert_eq!(found.get("archived-close"), Some(&stored_form(&archived)));
+    assert_eq!(found.get("live-close"), Some(&stored_form(&live)));
+    assert_eq!(found.get(escaped_id), Some(&stored_form(&escaped)), "JSON-escaped ids still match");
     assert!(!found.contains_key("stale-close"), "an event beyond archive_offset is not in history");
     let prefix = scan_file_prefix(&archive, 2, Some(&["task_closed"]), None, |_| true).unwrap();
     assert_eq!(prefix.event_lines, 2, "the scanner stops at the archived prefix");
@@ -533,7 +535,7 @@ mod tests {
       )
       .unwrap();
 
-    assert_eq!(events, [first_z, input_a, tail]);
+    assert_eq!(events, [stored_form(&first_z), stored_form(&input_a), stored_form(&tail)]);
     let after = store.history_work();
     assert_eq!(after.file_reads - before.file_reads, 0, "indexed selection reads no whole chat log");
     assert_eq!(after.full_folds - before.full_folds, 0, "indexed selection uses the sealed facts");

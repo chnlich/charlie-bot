@@ -91,6 +91,9 @@ pub const PROMPT_RULES_FIELD: &str = "prompt_rules";
 pub const SCHEMA_VERSION_FIELD: &str = "schema_version";
 /// The session-metadata field saying whether the session has output the user has not read.
 pub const HAS_UNREAD: &str = "has_unread";
+/// The session-metadata field holding the event index of the newest chat event the page had rendered when it last
+/// reported the session read. The session routes and the chat page carry the same name, so it is spelled once, here.
+pub const LAST_SEEN_SEQ: &str = "last_seen_seq";
 /// The session-metadata field saying whether the session has a run in flight. The session routes, the sidebar state
 /// and the running-changed broadcast carry the same name, so it is spelled once, here.
 pub const HAS_RUNNING_TASKS: &str = "has_running_tasks";
@@ -569,6 +572,7 @@ pub const SESSION_DECLARED_FIELDS: &[&str] = &[
   "name",
   STATUS_FIELD,
   HAS_UNREAD,
+  LAST_SEEN_SEQ,
   HAS_RUNNING_TASKS,
   WORK_STATE,
   HAS_PENDING_TRIGGER,
@@ -640,6 +644,10 @@ pub struct SessionMetadata {
   pub status: SessionStatus,
   #[serde(default)]
   pub has_unread: bool,
+  /// The event index of the newest chat event the page had rendered at its last read report. It only moves
+  /// forward: a report carrying a lower index keeps the stored one. `None` until the first read report.
+  #[serde(default)]
+  pub last_seen_seq: Option<u64>,
   #[serde(default)]
   pub has_running_tasks: bool,
   #[serde(default)]
@@ -727,6 +735,7 @@ impl SessionMetadata {
       name: name.into(),
       status: SessionStatus::Active,
       has_unread: false,
+      last_seen_seq: None,
       has_running_tasks: false,
       work_state: None,
       has_pending_trigger: false,
@@ -812,6 +821,7 @@ impl SessionMetadata {
     push(&mut declared, "name", &self.name);
     push(&mut declared, STATUS_FIELD, &self.status);
     push(&mut declared, HAS_UNREAD, &self.has_unread);
+    push(&mut declared, LAST_SEEN_SEQ, &self.last_seen_seq);
     if !exclude_transient {
       push(&mut declared, HAS_RUNNING_TASKS, &self.has_running_tasks);
       push(&mut declared, WORK_STATE, &self.work_state);
@@ -1136,6 +1146,7 @@ mod tests {
       "name",
       "status",
       "has_unread",
+      "last_seen_seq",
       "has_running_tasks",
       "work_state",
       "has_pending_trigger",
@@ -1187,6 +1198,7 @@ mod tests {
       ("name", json!("Synthetic")),
       ("status", json!("active")),
       ("has_unread", json!(false)),
+      ("last_seen_seq", Value::Null),
       ("has_running_tasks", json!(false)),
       ("work_state", Value::Null),
       ("has_pending_trigger", json!(false)),

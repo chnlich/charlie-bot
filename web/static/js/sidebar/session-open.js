@@ -480,6 +480,21 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   // selection the session remembers on top of it.
   const view = Chat.ForYou.viewFor(session);
   const mountOptions = view === Chat.ForYou.FOR_YOU ? null : openMountOptions(session, data, messages);
+  // The "new since your last visit" marker's inputs, recorded before the mount
+  // reads them: the position stored before this open (the bootstrap's session
+  // object), the server's exact count of new rows after it, the index the open
+  // left next (event_count: rows at or past it arrived after this open), and
+  // whether older pages remain. This open's own read may advance the stored
+  // position; the marker keeps drawing against these values.
+  if (Chat.NewSince) {
+    Chat.NewSince.noteOpen(
+      session.id,
+      session.last_seen_seq ?? null,
+      data.new_since_seen_count ?? null,
+      viewState.sessionHasMore,
+      data.event_count,
+    );
+  }
   const turnEngine = globalThis.Chat && Chat.TurnEngine
     ? Chat.TurnEngine.mountIfAvailable(container, messages, session.id, Object.assign({
         view,
@@ -488,6 +503,7 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
         // A stored copy (switchSession) builds its first window before the paint, so the catch-up that follows
         // replaces no node of the paint (turn-engine.js materialize).
         useSyncFirstWindow: stored,
+        scrollToNewSince: true,
       }, mountOptions))
     : null;
   if (!turnEngine) renderMessagesIntoContainer(container, messages, session.id);

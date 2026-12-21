@@ -169,7 +169,16 @@ pub(crate) type MetadataStatHook = Arc<dyn Fn(&Path) + Send + Sync>;
 pub(crate) struct CachedChatEvents {
   pub(crate) generation: u64,
   pub(crate) identity: Arc<()>,
+  /// The parsed live events in stored form: no `event_index` stamp, so fact folds share these payloads with the
+  /// history readers. `indices[i]` is the global event index of `events[i]`.
   pub(crate) events: Arc<Vec<SharedChatEvent>>,
+  /// Each cached event's global event index, parallel to `events`: the archive offset plus the event's physical
+  /// line in the live log. A blank or malformed line takes an index and yields no event, so the two vecs differ
+  /// in length from the log's line count but never from each other.
+  pub(crate) indices: Arc<Vec<usize>>,
+  /// The global event index the next appended line takes: the archive offset plus the live log's
+  /// physical line count.
+  pub(crate) next_event_index: usize,
 }
 
 /// Work done on node histories since the store opened, read through [`Store::history_work`].
@@ -1250,22 +1259,7 @@ impl Store {
 
   /// Clear the unread flag without changing activity time and notify the sidebar only after a flip.
   pub async fn mark_read(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
-    let meta = {
-      let _guard = self.lock_for(session_id).await;
-      let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
-      if !meta.has_unread {
-        return Ok(Some(meta));
-      }
-      meta.has_unread = false;
-      self.save_metadata_locked(&mut meta, false)?;
-      self.invalidate_tree_index_session(session_id);
-      self.read_metadata_fresh(session_id)?
-    };
-    let Some(meta) = meta else { return Ok(None) };
-    let mut fields = Map::new();
-    fields.insert(HAS_UNREAD.to_string(), Value::Bool(false));
-    self.broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields).await?;
-    Ok(Some(meta))
+    self.mark_read_seen(session_id, None).await
   }
 
   /// Remove a session directory and its empty cgroup, then clear its runtime state.

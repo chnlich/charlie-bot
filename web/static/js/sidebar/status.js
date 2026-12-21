@@ -606,7 +606,15 @@ function refreshTreeIndicators() {
 function markSessionRead(sessionId, pageDot) {
   recordUnreadFact(sessionId, false);
   refreshSessionIndicator(sessionId);
-  const query = pageDot === null ? '' : '?page_dot=' + pageDot;
+  const params = [];
+  if (pageDot !== null) params.push('page_dot=' + pageDot);
+  // The read also reports the position the page had displayed: the newest
+  // event index the engine holds. The server stores it forward-only as
+  // last_seen_seq, which the next open's "new since your last visit" marker
+  // draws against. No engine (a legacy render) reports no position.
+  const seenSeq = globalThis.Chat && Chat.NewSince ? Chat.NewSince.maxSeenSeq(sessionId) : null;
+  if (seenSeq != null) params.push('seen_seq=' + seenSeq);
+  const query = params.length ? '?' + params.join('&') : '';
   fetch('/api/sessions/' + sessionId + '/read' + query, {method: 'POST'}).catch((err) => {
     console.error('markSessionRead failed:', err);
   });

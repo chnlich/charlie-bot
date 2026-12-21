@@ -89,7 +89,7 @@ async fn an_append_and_an_async_fill_both_count_toward_the_bound() {
   write_live_log(&store, "app-a", 3);
   write_live_log(&store, "app-b", 2);
   store.load_chat_events_sync("app-a").unwrap();
-  assert_eq!(store.load_chat_events_shared_async("app-b").await.unwrap().len(), 2);
+  assert_eq!(store.load_chat_events_shared_async("app-b").await.unwrap().0.len(), 2);
   assert_eq!(store.event_cache_ledger.lock().unwrap().events(), 5, "the async fill is recorded");
 
   store.append_chat_event("app-a", json!({"type": "user", "content": "appended"})).await.unwrap();

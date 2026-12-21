@@ -215,7 +215,7 @@ mod tests {
     assert_eq!(log.stored_path(), compressed_path(&plain));
     assert!(log.is_compressed());
     assert_eq!(log.read_to_string().unwrap().as_bytes(), content);
-    assert_eq!(log.read_bytes().unwrap().unwrap().as_ref(), content);
+    assert_eq!(&*log.read_bytes().unwrap().unwrap(), content.as_slice());
   }
 
   #[test]

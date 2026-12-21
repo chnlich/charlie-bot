@@ -87,6 +87,7 @@
         this.restoreReadingAnchor(anchor);
         if (returning) this.followNextTurn = false;
       }
+      if (this.newSinceScrollArmed) this.applyNewSinceScroll();
     },
     // The list's children, in order: the pagination sentinel, the summary card
     // or the empty-state row, the shown rows, and the stream holder (hidden: the
@@ -97,13 +98,31 @@
     // an open panel's slot follows the reply.
     syncForYouChildren() {
       const children = [];
-      const sentinel = registered.forYouRules.isWorker() ? null : document.getElementById('load-more-sentinel');
+      const worker = registered.forYouRules.isWorker();
+      const sentinel = worker ? null : document.getElementById('load-more-sentinel');
       if (sentinel) children.push(sentinel);
       const shown = registered.forYouRules.items(this.forYouHead.concat(this.entries));
-      if (registered.forYouRules.isWorker()) children.push(registered.forYouRules.summaryCard());
+      // A worker's For you shows none of the counted rows — its replies and
+      // errors live in Everything — and the view cannot page older history
+      // (session-older.js refuses it). Its spec reads the whole loaded
+      // transcript, so the count stays the server's exact one, no seek arms,
+      // and the divider holds the top of the list: no shown row can anchor it.
+      const newSince = this.computeNewSince(worker ? this.entries : shown);
+      if (!worker) this.syncNewSinceSeek(newSince);
+      const dividerAbove = worker ? null : this.newSinceDividerAnchor(newSince, shown);
+      if (worker && newSince && (newSince.kind === 'divider' || newSince.kind === 'seek')) {
+        children.push(this.newSinceDividerNode(newSince));
+      }
+      // The summary card's renderer answers null while no summary is showing;
+      // a null child would throw inside setChildren's insertBefore.
+      if (worker) {
+        const card = registered.forYouRules.summaryCard();
+        if (card) children.push(card);
+      }
       else if (!shown.length) children.push(this.forYouEmptyNode());
       const roundEnds = registered.forYouRules.roundButtonRows(this.forYouHead.concat(this.entries));
       for (const entry of shown) {
+        if (dividerAbove && entry === dividerAbove) children.push(this.newSinceDividerNode(newSince));
         children.push(this.forYouEntryNode(entry));
         const roundEnd = roundEnds.get(entry);
         if (!roundEnd) continue;
@@ -111,6 +130,7 @@
         const slot = this.forYouPanelSlots.get(String(roundEnd.id));
         if (slot) children.push(slot);
       }
+      if (newSince && newSince.kind === 'icon') children.push(this.newSinceMarkNode());
       children.push(this.forYouHolderNode());
       setChildren(this.container, children);
       if (shown.length && !this.forYouFirstRowReported) {
@@ -173,6 +193,198 @@
         this.forYouHolder.className = 'hidden';
       }
       return this.forYouHolder;
+    },
+    // ---- "new since your last visit" marker ----------------------------------
+    // chat/new-since.js owns the rule (what counts as new, the stored position,
+    // the server's count). The engine owns placement: For you lists it inside
+    // the flat children, Everything places it against the window's segments. A
+    // session with no stored position computes a 'none' spec and draws nothing.
+    computeNewSince(items) {
+      if (!registered.newSince || this.newSinceSeq == null) return null;
+      return registered.newSince.spec(items, {
+        lastSeenSeq: this.newSinceSeq,
+        seenCount: this.newSinceCount,
+        hasMoreOlder: this.hasMoreOlder,
+        openEnd: this.newSinceOpenEnd,
+      });
+    },
+    // The item the divider sits above: a covered divider's anchor, or — while
+    // older pages load — the top of the loaded rows, so the count shows at once.
+    newSinceDividerAnchor(ns, items) {
+      if (!ns) return null;
+      if (ns.kind === 'divider') return ns.anchor;
+      if (ns.kind === 'seek') return items[0] || null;
+      return null;
+    },
+    // The item list the view's spec reads: For you shows the head rows and the
+    // rules' pick of the store, Everything the store alone. The seek's covered
+    // check rebuilds it, so a landed page counts the rows it brought.
+    newSinceItems() {
+      return this.view === VIEW_FOR_YOU
+        ? registered.forYouRules.items(this.forYouHead.concat(this.entries))
+        : this.entries;
+    },
+    // The server's count says new rows sit below the loaded window: the page's
+    // older-page seek lands pages until the spec's coverage holds or the
+    // history ends. The seek is sidebar/session-older.js's (registered.olderSeek);
+    // a draft link's seek owns the slot while it runs, and this one re-arms on
+    // the next projection after it clears. Each request asks for the gap the
+    // count still hides, so a deep open lands in a request or two.
+    syncNewSinceSeek(ns) {
+      if (!ns || ns.kind !== 'seek' || !registered.olderSeek || registered.olderSeek.pending()) return;
+      registered.olderSeek.seek(this.container, () => {
+        const cur = this.computeNewSince(this.newSinceItems());
+        return !cur || cur.kind !== 'seek';
+      }, () => this.reproject('new-since'), (cursor) => this.newSinceSeekLimit(cursor));
+    },
+    // The page size the older-page seek asks for at `cursor`. A manager's cursor
+    // and stored position share the event index space, so the ask is the gap
+    // between them (session-older.js clamps it to one page). A worker's cursor
+    // counts transcript messages while the position counts transcript events,
+    // so the gap cannot be measured — the ask is the whole transcript, whose
+    // message count the open's event_count bounds.
+    newSinceSeekLimit(cursor) {
+      if (registered.forYouRules && typeof registered.forYouRules.isWorker === 'function'
+          && registered.forYouRules.isWorker()) {
+        return this.newSinceOpenEnd || Number.MAX_SAFE_INTEGER;
+      }
+      return cursor - this.newSinceSeq;
+    },
+    // The divider node, rebuilt only when its count changes.
+    newSinceDividerNode(ns) {
+      const key = String(ns.count);
+      if (!this.newSinceDivider || this.newSinceSpecKey !== key) {
+        if (this.newSinceDivider) this.newSinceDivider.remove();
+        this.newSinceDivider = registered.newSince.buildDividerNode(ns);
+        this.newSinceSpecKey = key;
+      }
+      return this.newSinceDivider;
+    },
+    newSinceMarkNode() {
+      if (!this.newSinceMark) this.newSinceMark = registered.newSince.buildMarkNode();
+      return this.newSinceMark;
+    },
+    // Everything's marker pass, run at the end of every Everything projection.
+    // The anchor entry's segment decides the place: inside an open turn or a
+    // flat segment the marker sits on the message itself; a folded turn shows
+    // its one row, so the marker rides above it. A segment the window evicted
+    // still leaves the marker at the window's edge on the anchor's side, so a
+    // reader scrolling through history meets it where the new content begins.
+    syncNewSinceEverything() {
+      const ns = this.computeNewSince(this.entries);
+      this.syncNewSinceSeek(ns);
+      if (!ns || ns.kind === 'none') {
+        if (this.newSinceDivider) this.newSinceDivider.remove();
+        if (this.newSinceMark) this.newSinceMark.remove();
+        return;
+      }
+      if (ns.kind === 'icon') {
+        if (this.newSinceDivider) this.newSinceDivider.remove();
+        this.placeNewSinceMark();
+        return;
+      }
+      if (this.newSinceMark) this.newSinceMark.remove();
+      this.placeNewSinceDivider(ns);
+    },
+    placeNewSinceDivider(ns) {
+      const node = this.newSinceDividerNode(ns);
+      let before = null;
+      if (this.window && ns.kind === 'seek') {
+        // Older pages are still loading: the count waits at the top of the loaded rows.
+        before = this.domBySeg.get(this.segments[this.window.start]) || null;
+      } else if (this.window) {
+        const hit = this.newSinceWindowAnchor();
+        if (hit) {
+          const seg = this.segments[hit.segIndex];
+          const segEl = this.domBySeg.get(seg);
+          if (segEl) {
+            before = seg.kind === 'turn' && !this.effectiveOpen(seg)
+              ? segEl
+              : (this.visibleAnchorNode(hit.entry, segEl) || segEl);
+          }
+        } else {
+          // No new row inside the window: the marker waits at the edge on the
+          // side the new content lies — above the window when the first new
+          // row is older than it, below when newer.
+          const anchorIndex = this.segments.findIndex((seg) => seg.entries.includes(ns.anchor));
+          before = anchorIndex >= 0 && anchorIndex < this.window.start
+            ? (this.domBySeg.get(this.segments[this.window.start]) || null)
+            : this.bottomSpacer;
+        }
+      }
+      if (!before || !before.parentNode) {
+        node.remove();
+        return;
+      }
+      before.parentNode.insertBefore(node, before);
+    },
+    // The earliest counted row the window actually shows: the spec's anchor can
+    // sit above the window when the new content outgrows it, and the marker
+    // belongs on the first row the reader can reach, not on an evicted one. Only
+    // rows the open counted qualify: a reply that arrived during the visit never
+    // takes the marker from its open place.
+    newSinceWindowAnchor() {
+      for (let i = this.window.start; i <= this.window.end; i++) {
+        const seg = this.segments[i];
+        const hit = seg.entries.find((entry) => registered.newSince.isOpenNewRow(
+            entry.msg, this.newSinceSeq, this.newSinceOpenEnd));
+        if (hit) return {entry: hit, segIndex: i};
+      }
+      return null;
+    },
+    // The node the marker inserts before when the anchor message is on the
+    // page inside its segment: the message's own node, or — when a collapsed
+    // "N steps" band hides it — the band's bar, the band's visible edge.
+    // Anything else answers null and the caller places the marker on the
+    // segment's row instead. The walks are manual so a harness without
+    // Element.closest still places the marker.
+    visibleAnchorNode(entry, segEl) {
+      const node = entry.node;
+      if (!node || !node.parentNode) return null;
+      let inside = false;
+      let fold = null;
+      for (let n = node.parentNode; n; n = n.parentNode) {
+        if (n === segEl) { inside = true; break; }
+        if (n === this.container) break;
+        if (!fold && n.classList && n.classList.contains('turn-fold-content')) fold = n;
+      }
+      if (!inside) return null;
+      if (fold && fold.classList.contains('hidden')) {
+        const bar = fold.previousElementSibling;
+        return bar && bar.classList && bar.classList.contains('turn-fold-bar') ? bar : null;
+      }
+      return node;
+    },
+    // The nothing-new sign ends the list. It shows only while the window
+    // reaches the last segment: deeper in history the list's end is not on the
+    // page, and a mark parked at the window's edge would lie about where it sits.
+    placeNewSinceMark() {
+      const node = this.newSinceMarkNode();
+      const lastSeg = this.segments[this.segments.length - 1];
+      const atEnd = this.window && lastSeg && this.window.end === this.segments.length - 1
+        && this.domBySeg.get(lastSeg);
+      if (!atEnd || !this.bottomSpacer || !this.bottomSpacer.parentNode) {
+        node.remove();
+        return;
+      }
+      this.bottomSpacer.parentNode.insertBefore(node, this.bottomSpacer);
+    },
+    // An older page landed: the window reached further back, so the marker's
+    // coverage may settle. session-older.js calls this before prependMessages.
+    setHasMoreOlder(hasMore) {
+      this.hasMoreOlder = hasMore === true;
+      if (registered.newSince) registered.newSince.noteHasMore(this.sessionId, this.hasMoreOlder);
+    },
+    // The event index of the newest message the engine holds: the seen_seq the
+    // read POST reports. Messages only — an event that rendered no row has no
+    // index the page could have shown.
+    maxEventIndex() {
+      let max = null;
+      for (const entry of this.entries) {
+        const index = entry.msg.event_index;
+        if (index != null && (max === null || index > max)) max = index;
+      }
+      return max;
     },
     // Whether a node carries a layout box. A display:none row (a collapsed
     // N-steps band's messages, the hidden stream holder) has none: its rect
@@ -723,6 +935,25 @@
     registered.projectionCheck = check;
   }
   Chat.registerProjectionCheck = registerProjectionCheck;
+
+  // The "new since your last visit" marker's module (chat/new-since.js)
+  // registers once when that script loads, the same hand-off as the For-you
+  // rules: this file names no later file.
+  function registerNewSince(module) {
+    if (registered.newSince) throw new Error('New-since module is already registered');
+    registered.newSince = module;
+  }
+  Chat.registerNewSince = registerNewSince;
+
+  // The older-page seek (sidebar/session-older.js) registers once when that
+  // script loads. The engine asks it to land pages while the marker's spec is
+  // 'seek'; the module answers pending() while its own page load or a draft
+  // link's seek owns the history, so the two never race.
+  function registerOlderSeek(seek) {
+    if (registered.olderSeek) throw new Error('Older-page seek is already registered');
+    registered.olderSeek = seek;
+  }
+  Chat.registerOlderSeek = registerOlderSeek;
 
   // options.view picks the first projection (Everything when omitted, the page's
   // unchanged view). Pinned and readingAnchor place the reader as mount does.

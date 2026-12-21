@@ -1,6 +1,15 @@
 use super::*;
+use crate::StoreError;
+use crate::event_state::{LINE_INDEX_STRIDE, LineIndex, TAIL_WINDOW_SIZE};
+use crate::events_lines::{
+  MAX_COUNT_CORES, count_lines_in_ranges, parse_live_lines, raw_line_spans, read_ndjson_tail_lines,
+  read_ndjson_tail_lines_from_step,
+};
+use crate::read_memos::file_signature;
 use crate::store::test_support::make_test_store;
+use memchr::memchr_iter;
 use serde_json::json;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -25,38 +34,38 @@ fn archive_path_uses_the_cutoff_iso_week() {
 }
 
 #[test]
-fn raw_line_spans_split_on_newlines_and_lone_carriage_returns() {
-  assert_eq!(raw_line_spans(b"a\nb\rc\r\nd"), (vec![(0, 1), (2, 3), (4, 5), (7, 8)], false));
+fn raw_line_spans_split_on_lf_only() {
+  assert_eq!(raw_line_spans(b"a\nb\rc\r\nd"), (vec![(0, 1), (2, 6), (7, 8)], false));
   assert_eq!(raw_line_spans(b"a\nb\n"), (vec![(0, 1), (2, 3)], true));
-  assert_eq!(raw_line_spans(b"a\r\nb\r"), (vec![(0, 1), (3, 4)], true), "a trailing CR is a boundary");
-  assert_eq!(raw_line_spans(b"a\r\nb\rc"), (vec![(0, 1), (3, 4), (5, 6)], false));
+  assert_eq!(raw_line_spans(b"a\r\nb\r"), (vec![(0, 2), (3, 5)], false), "a lone CR is line content");
   assert_eq!(raw_line_spans(b""), (Vec::<(usize, usize)>::new(), true));
 }
 
 #[test]
-fn universal_newline_lines_fold_crlf_and_a_lone_cr() {
-  let path = Path::new("synthetic-events.jsonl");
+fn live_lines_split_on_lf_and_keep_a_slot_for_every_line() {
   let contents = |bytes: &[u8]| -> Vec<String> {
-    parse_universal_newline_lines(path, bytes)
-      .unwrap()
-      .into_iter()
+    parse_live_lines(bytes)
+      .iter()
       .map(|event| {
         event
-          .map(|event| event.to_value()["content"].as_str().expect("every segment parses an object").to_string())
+          .as_ref()
+          .and_then(|event| event.get("content"))
+          .and_then(CompactValue::as_str)
           .unwrap_or_default()
+          .to_string()
       })
       .collect()
   };
-  assert_eq!(contents(b"{\"content\":\"a\"}\r\n{\"content\":\"b\"}\n{\"content\":\"c\"}"), ["a", "b", "c"]);
-  assert_eq!(contents(b"{\"content\":\"a\"}\r{\"content\":\"b\"}"), ["a", "b"], "a lone CR terminates a line");
+  assert_eq!(contents(b"{\"content\":\"a\"}\n{\"content\":\"b\"}\n{\"content\":\"c\"}"), ["a", "b", "c"]);
+  assert_eq!(
+    contents(b"{\"content\":\"a\"}\r\n{\"content\":\"b\"}\n"),
+    ["a", "b"],
+    "a CR before LF is trailing whitespace"
+  );
+  assert_eq!(contents(b"{\"content\":\"a\"}\r{\"content\":\"b\"}"), [""], "a lone CR is line content, not a boundary");
   assert_eq!(contents(b"\n\n{\"content\":\"x\"}\n"), ["", "", "x"], "blank lines stay as skipped slots");
   assert_eq!(contents(b"{\"content\":\"a\"}\n"), ["a"], "a trailing terminator opens no extra line");
-}
-
-#[test]
-fn universal_newline_lines_reject_invalid_utf8() {
-  let path = Path::new("synthetic-events.jsonl");
-  assert!(parse_universal_newline_lines(path, b"{\"content\": \"\xff\"}").is_err());
+  assert_eq!(contents(b"{\"content\": \"\xff\"}"), ["\u{fffd}"], "invalid UTF-8 repairs to U+FFFD inside the line");
 }
 
 #[test]
@@ -129,12 +138,24 @@ async fn event_count_tail_and_global_range_reads_agree() {
   assert_eq!(total, 5);
   assert!(has_more);
 
-  let (range, has_earlier) = store.load_chat_events_range("synthetic", 1, 4).unwrap();
+  let (range, has_earlier) = store.load_chat_events_range_indexed("synthetic", 1, 4).unwrap();
   assert_eq!(range, expected[1..4]);
   assert!(has_earlier);
-  let (full, has_earlier) = store.load_chat_events_range("synthetic", 0, 5).unwrap();
+  let (full, has_earlier) = store.load_chat_events_range_indexed("synthetic", 0, 5).unwrap();
   assert_eq!(full, expected);
   assert!(!has_earlier);
+
+  // The plain range returns the stored form: the same events with no index stamp.
+  let stored: Vec<_> = expected
+    .iter()
+    .map(|event| {
+      let mut event = event.clone();
+      event.remove(event_types::EVENT_INDEX);
+      event
+    })
+    .collect();
+  let (plain, _) = store.load_chat_events_range("synthetic", 0, 5).unwrap();
+  assert_eq!(plain, stored);
 }
 
 #[tokio::test]
@@ -737,10 +758,10 @@ mod parity {
     }
   }
 
-  /// The unarchived cold path numbers physical lines (`ndjson.parse_ndjson_range`'s islice),
-  /// and the warm cache numbers its own parsed-event indices.
+  /// The unarchived range read numbers physical lines whether the event cache is warm or cold: a
+  /// blank or malformed line consumes its index and parses to nothing either way.
   #[tokio::test]
-  async fn unarchived_range_reads_cold_numbers_physical_lines_and_warm_numbers_parsed_events() {
+  async fn unarchived_range_reads_number_physical_lines_warm_or_cold() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     let session_id = "synthetic-session";
@@ -757,10 +778,12 @@ mod parity {
     assert!(cold_head.is_empty());
 
     store.load_chat_events_sync(session_id).unwrap();
+    // The warm cache answers the same physical indices: line 1 is the blank, lines 2-4 the malformed
+    // line and the two events.
     let (warm, _) = store.load_chat_events_range(session_id, 1, 2).unwrap();
-    assert_eq!(ids(&warm), vec!["b"]);
+    assert!(warm.is_empty());
     let (warm_end, _) = store.load_chat_events_range(session_id, 2, 6).unwrap();
-    assert_eq!(ids(&warm_end), vec!["c"]);
+    assert_eq!(ids(&warm_end), vec!["b", "c"]);
   }
 
   /// A page that ends at the log's end reads the tail window. A page far inside the log seeks to its line index. Each

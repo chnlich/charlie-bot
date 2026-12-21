@@ -168,7 +168,7 @@
   // The registries the engine and the page scripts share. Each keeps its state in one object or const array, so every
   // part of the engine reads the same value. The register functions below write them.
   const separatorPanels = [];
-  const registered = {forYouRules: null, projectionCheck: null};
+  const registered = {forYouRules: null, projectionCheck: null, newSince: null, olderSeek: null};
   class TurnEngine {
     constructor(container, sessionId, view) {
       this.container = container;
@@ -197,6 +197,25 @@
       // The first For-you row this view paints calls the mount's onForYouFirstRow once; null when no caller asks.
       this.onForYouFirstRow = null;
       this.forYouFirstRowReported = false;
+      // The "new since your last visit" marker's inputs, fixed at mount: the
+      // stored position the bootstrap delivered (null draws no marker), the
+      // server's exact count of new rows after it, the index the open left
+      // next (rows at or past it arrived after the open), and whether older
+      // pages remain unloaded. The open's own read may advance the stored
+      // position mid-visit; the marker keeps drawing against this mount's value.
+      this.newSinceSeq = null;
+      this.newSinceCount = null;
+      this.newSinceOpenEnd = null;
+      this.hasMoreOlder = false;
+      // The marker's two cached nodes. syncForYouChildren and the Everything
+      // projection re-place them on every pass; a spec of 'none' removes them.
+      this.newSinceDivider = null;
+      this.newSinceMark = null;
+      this.newSinceSpecKey = null;
+      // The open's scroll-to-divider stays armed until the reader's own scroll
+      // takes over: each projection re-applies it so the marker rests at the
+      // top edge once the window's real heights land, not the estimates.
+      this.newSinceScrollArmed = false;
       // True only inside the mount that builds its first window before the paint (mount, useSyncFirstWindow).
       this.buildWindowNow = false;
       // A worker page's pagination sentinel (holdWorkerSentinel), or null.

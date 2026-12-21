@@ -184,7 +184,11 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
     } else {
       let rust_metadata_path = rust_store.metadata_path(SESSION_ID);
       let python_metadata_path = python_store.metadata_path(SESSION_ID);
-      assert_eq!(fs::read(&rust_metadata_path).unwrap(), fs::read(&python_metadata_path).unwrap(), "{operation}");
+      assert_eq!(
+        without_fields_the_reference_predates(&fs::read(&rust_metadata_path).unwrap()),
+        fs::read(&python_metadata_path).unwrap(),
+        "{operation}"
+      );
     }
     if *operation != "delete_session_permanently" {
       assert!(rust_store.read_metadata_fresh(SESSION_ID).unwrap().unwrap().extra("left_by_deleted_package").is_some());
@@ -217,7 +221,10 @@ async fn keep_a_resource_class_key_from_an_older_session_file() {
 
   let metadata = rust_store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
   assert_eq!(metadata.extra("resource_class"), Some(&json!("repair")));
-  assert_eq!(metadata.to_json_string(&slots(), true).as_bytes(), python_bytes.as_slice());
+  assert_eq!(
+    without_fields_the_reference_predates(metadata.to_json_string(&slots(), true).as_bytes()),
+    python_bytes.as_slice()
+  );
 }
 
 #[tokio::test]
@@ -288,9 +295,26 @@ fn read_optional(path: &Path) -> Option<Vec<u8>> {
   }
 }
 
+/// The archive rewrite's outcome for the two cases where the base reference differs by design. The rewrite keeps a blank
+/// line in place and splits only on `\n`, so the events after it keep their indices (fix4 item 3). The base reference
+/// dropped the blank line and split on a lone `\r`, which shifted those indices.
+fn index_preserving_outcome(name: &str, live: &[u8]) -> Option<(usize, Vec<u8>, Option<Vec<u8>>)> {
+  match name {
+    // The blank line stays where it was, so the kept event keeps its index.
+    "blank_line_of_x1c" => Some((
+      1,
+      b"\x1c\n{\"id\": \"new\", \"timestamp\": \"2025-02-04T00:00:00Z\"}\n".to_vec(),
+      Some(b"{\"id\": \"old\", \"timestamp\": \"2025-02-01T00:00:00Z\"}\n".to_vec()),
+    )),
+    // The `\r` sits inside a line that is not JSON, so nothing is archived and the log is not rewritten.
+    "lone_cr_between_events" => Some((0, live.to_vec(), None)),
+    _ => None,
+  }
+}
+
 /// `Store::archive_events_before` runs on the same live-log bytes, one input per case. Each case must match in the
-/// failure outcome, the archived count, and the live and archive bytes. A failed call must also leave the live log,
-/// the archive and `archive_offset` unchanged.
+/// failure outcome, the archived count, and the live and archive bytes, except the cases `index_preserving_outcome`
+/// names. A failed call must also leave the live log, the archive and `archive_offset` unchanged.
 #[tokio::test]
 #[ignore = "integration"]
 async fn archive_events_before_matches_archive_old_chat_events_sync() {
@@ -374,6 +398,13 @@ async fn archive_events_before_matches_archive_old_chat_events_sync() {
     let rust_live = fs::read(live_log_path(&rust_home)).unwrap();
     let rust_archive = read_optional(&archive_log_path(&rust_home));
     let rust_count = rust_archive.as_ref().map_or(0, |bytes| bytes.iter().filter(|byte| **byte == b'\n').count());
+    if let Some((archived, live_bytes, archive_bytes)) = index_preserving_outcome(name, live) {
+      assert!(!rust_failed, "{name}: the index-preserving rewrite does not fail");
+      assert_eq!(rust_count, archived, "{name}: archived count");
+      assert_eq!(rust_live, live_bytes, "{name}: live log bytes");
+      assert_eq!(rust_archive, archive_bytes, "{name}: archive bytes");
+      continue;
+    }
 
     let python_failed = python[name]["failed"].as_bool().unwrap();
     let python_count = python[name]["events_archived"].as_u64().unwrap() as usize;
@@ -2570,20 +2601,21 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
 }
 
 /// `text` without the fields that the recorded Python output predates: each `claimed_at` line, which the store writes
-/// only when a claim or a registration with input ids sets it, and the `charliebot_home` property of a run record. That
-/// property is the record's last field, so its removal also drops the comma that joins it to the field before it. Every
-/// other line is compared as written.
+/// only when a claim or a registration with input ids sets it, the `charliebot_home` property of a run record, and the
+/// session metadata's `last_seen_seq`, which postdates the recording. The home property is the record's last field, so
+/// its removal also drops the comma that joins it to the field before it. Every other line is compared as written.
 fn without_fields_the_reference_predates(text: &[u8]) -> Vec<u8> {
-  let without_claimed_at: Vec<u8> = text
+  let without_predated: Vec<u8> = text
     .split_inclusive(|byte| *byte == b'\n')
-    .filter(|line| !line.trim_ascii_start().starts_with(b"\"claimed_at\":"))
+    .filter(|line| {
+      let line = line.trim_ascii_start();
+      !line.starts_with(b"\"claimed_at\":") && !line.starts_with(b"\"last_seen_seq\":")
+    })
     .flatten()
     .copied()
     .collect();
   let stored_home = regex::bytes::Regex::new(r#",\n[ \t]*"charliebot_home": "[^"\n]*"(\n[ \t]*\})"#).unwrap();
-  stored_home
-    .replace_all(&without_claimed_at, |captures: &regex::bytes::Captures<'_>| captures[1].to_vec())
-    .into_owned()
+  stored_home.replace_all(&without_predated, |captures: &regex::bytes::Captures<'_>| captures[1].to_vec()).into_owned()
 }
 
 fn normalize_model(path: &Path) -> String {

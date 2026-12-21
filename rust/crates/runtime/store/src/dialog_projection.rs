@@ -15,18 +15,18 @@ use crate::projection::messages_of;
 use crate::{Store, StoreResult};
 
 impl Store {
-  /// The live log's event count, in the index domain that the page reads of `dialog_page` number their events in.
+  /// The live log's physical line count, in the index domain that the page reads of `dialog_page` number their events
+  /// in: a blank or malformed line takes an index and no event, so the count is lines, not parsed events.
   ///
-  /// An archived log numbers physical lines: `load_chat_events_range` reads it that way, so a blank or malformed line
-  /// takes an index and no event. The count is then the physical count of `load_chat_events_tail`. An unarchived log
-  /// numbers its events as its cache holds them. A warm cache answers with its length, so an answer does not recount a
-  /// log that grew since its last count; a cold cache counts the physical lines, the domain its uncached reads use.
+  /// An archived log's pages read `archive_offset + live lines`, so this count stays live-only. A warm cache answers
+  /// with its stamped extent, so an answer does not recount a log that grew since its last count; a cold cache counts
+  /// the physical lines.
   pub fn dialog_live_event_count(&self, session_id: &str) -> StoreResult<usize> {
     if self.read_archive_offset(session_id)? > 0 {
       return Ok(self.load_chat_events_tail(session_id, 0)?.1);
     }
     match self.live_history(session_id)? {
-      LiveHistory::Cached { events, .. } => Ok(events.len()),
+      LiveHistory::Cached { .. } => self.load_chat_events_shared_with_extent_sync(session_id).map(|(_, extent)| extent),
       LiveHistory::Cold(_) => Ok(self.load_chat_events_tail(session_id, 0)?.1),
     }
   }

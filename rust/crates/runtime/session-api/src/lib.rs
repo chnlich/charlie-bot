@@ -33,4 +33,8 @@ mod write_route_archive_tests;
 mod write_routes;
 mod writes;
 
+// The replay bin rebuilds a worker session's transcript per recorded open; the transcript type and its loader
+// are the route's own, so the bin reads the same projection the page's older pages serve.
+pub use worker_transcript::{TranscriptEntry, load_worker_transcript};
+
 pub use entry::{register, routes};

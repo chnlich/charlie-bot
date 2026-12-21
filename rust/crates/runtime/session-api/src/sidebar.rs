@@ -716,6 +716,7 @@ mod tests {
       name: "Archived synthetic session".to_string(),
       status: SessionStatus::Archived,
       has_unread: false,
+      last_seen_seq: None,
       has_running_tasks: false,
       work_state: None,
       has_pending_trigger: false,

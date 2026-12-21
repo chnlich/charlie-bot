@@ -404,6 +404,16 @@ impl CompactValue {
     matches!(self, Self::Null)
   }
 
+  /// Remove one object field, keeping the other entries' order. Returns whether the field was present.
+  pub fn remove(&mut self, name: &str) -> bool {
+    let Self::Object(entries) = self else { return false };
+    let Some(position) = entries.iter().position(|entry| entry.key.as_str() == name) else { return false };
+    let mut kept = std::mem::take(entries).into_vec();
+    kept.remove(position);
+    *entries = kept.into_boxed_slice();
+    true
+  }
+
   /// Insert or replace one object field in insertion order: an existing key keeps its position.
   ///
   /// # Panics

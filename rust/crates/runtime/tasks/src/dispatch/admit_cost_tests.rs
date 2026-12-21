@@ -33,7 +33,7 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   let before = features.store.history_work().event_history_views;
   let (sent, laps) = time_steps(send("new-request")).await;
   let parses = features.store.history_work().checkpoint_parses;
-  assert_eq!(send("archived-request").await, archived, "a retry returns the stored event");
+  assert_eq!(send("archived-request").await, test_fixtures::stored_form(&archived), "a retry returns the stored event");
   assert_eq!(features.store.history_work().event_history_views, before, "no send loads the history");
   assert_eq!(
     features.store.history_work().checkpoint_parses,
@@ -45,7 +45,7 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   let messages = history.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE);
   let request_ids: Vec<_> = messages.filter_map(|event| event["request_id"].as_str()).collect();
   assert_eq!(request_ids, ["archived-request", "new-request"], "each request is stored once and in order");
-  assert_eq!(history.iter().next_back().unwrap(), &sent);
+  assert_eq!(history.iter().next_back().unwrap(), &test_fixtures::stored_form(&sent));
   // The steps that the log line of a slow send names.
   assert_eq!(laps.steps().collect::<Vec<_>>(), ["lock", "state", "replay", "append", "announce"]);
 }

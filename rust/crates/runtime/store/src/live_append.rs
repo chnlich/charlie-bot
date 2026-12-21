@@ -99,7 +99,7 @@ impl Store {
   /// Whether the build that published the session's live aggregator fed `event`: the event's place in the live log is
   /// below the events that the build had fed at its publish. The caller holds the event lock.
   async fn build_fed(&self, session_id: &str, event: &ChatEvent) -> StoreResult<bool> {
-    let events = self.load_chat_events_shared_async(session_id).await?;
+    let (events, _) = self.load_chat_events_shared_async(session_id).await?;
     let position = events.iter().rposition(|stored| stored.get("id") == event.get("id"));
     let fed = lock(&self.session_events.build_fed_events, "build fed events mutex").get(session_id).copied();
     Ok(position.zip(fed).is_some_and(|(position, fed)| position < fed))
@@ -113,19 +113,20 @@ impl Store {
     session_id: &str,
     epoch: u64,
     loaded: usize,
-    archive_offset: usize,
     mut aggregator: MessageAggregator,
   ) -> StoreResult<Option<Arc<Mutex<MessageAggregator>>>> {
     let _event_guard = self.event_lock(session_id).await;
     if self.epoch(session_id) != epoch {
       return Ok(None);
     }
-    let events = self.load_chat_events_shared_async(session_id).await?;
+    let (events, indices) = self.load_chat_events_shared_async(session_id).await?;
     if events.len() < loaded {
       return Err(StoreError::new(format!("the chat log of {session_id} shrank during its aggregator build")));
     }
     for (position, event) in events.iter().enumerate().skip(loaded) {
-      let index = archive_offset + position;
+      // The cache's parallel index vec names each event's absolute index; a blank or malformed line leaves a
+      // gap a position cannot see.
+      let index = indices.get(position).copied().expect("the index vec runs parallel to the events");
       let event = event.to_value();
       let deltas = aggregator.feed_at_absolute(&event, index)?;
       self.broadcast_deltas(session_id, &event, index, deltas).await?;

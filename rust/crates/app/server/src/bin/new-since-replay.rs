@@ -36,15 +36,16 @@
 //! `queued`, not `running` — so the worker answers carry that one documented approximation.
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
 use charliebot_core::config::{CharlieBotConfig, SESSIONS_DIR_NAME, sessions_dir_in};
 use charliebot_core::event_types;
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
+use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataSlot};
 use charliebot_services::RuntimeHooks;
 use charliebot_session_api::api::HAS_MORE_FIELD;
 use charliebot_session_api::detail::build_bootstrap_payload;
@@ -122,7 +123,7 @@ fn main() {
   let slots = registry.metadata_slots();
 
   let out_path = out_dir.join("opens.jsonl");
-  let mut out = BufWriter::new(fs::File::create(&out_path).expect("opens.jsonl is created"));
+  let mut out = BufWriter::new(File::create(&out_path).expect("opens.jsonl is created"));
   let mut summary = json!({"sessions": {}, "skipped": {}});
   let replay = Replay {
     registry: &registry,
@@ -155,9 +156,9 @@ fn main() {
 /// The run's shared context: the package registry, the scratch home's config and metadata slots, and the
 /// real and scratch home roots.
 struct Replay<'a> {
-  registry: &'a std::sync::Arc<RuntimeHooks>,
+  registry: &'a Arc<RuntimeHooks>,
   cfg: &'a CharlieBotConfig,
-  slots: &'a [charliebot_core::metadata_slot::MetadataSlot],
+  slots: &'a [MetadataSlot],
   home: &'a Path,
   scratch_home: &'a Path,
 }
@@ -168,7 +169,7 @@ impl Replay<'_> {
     sid: &str,
     record: &Value,
     max_open_mb: u64,
-    out: &mut BufWriter<fs::File>,
+    out: &mut BufWriter<File>,
     summary: &mut Value,
   ) -> Result<(), String> {
     let open_strings: Vec<String> = record["opens"]
@@ -475,7 +476,7 @@ fn prepare_session_dir(
     match plan {
       FilePlan::Whole => link_into(&file.source, &target),
       FilePlan::Span => {
-        fs::File::create(&target).expect("the spanning archive file is created");
+        File::create(&target).expect("the spanning archive file is created");
       }
       FilePlan::Absent => {}
     }
@@ -486,13 +487,13 @@ fn prepare_session_dir(
     match plans[index] {
       FilePlan::Whole => link_into(&file.source, &live_target),
       FilePlan::Span => {
-        fs::File::create(&live_target).expect("the live log file is created");
+        File::create(&live_target).expect("the live log file is created");
       }
       FilePlan::Absent => {}
     }
   } else {
     // No live log in the recording's window: the session still reads, with an empty tail.
-    fs::File::create(&live_target).expect("an empty live log is created");
+    File::create(&live_target).expect("an empty live log is created");
   }
   scratch_session
 }
@@ -514,7 +515,7 @@ fn write_metadata(
 }
 
 /// Write one open's record as a JSONL line.
-fn write_open_record(out: &mut BufWriter<fs::File>, record: &Value) -> Result<(), String> {
+fn write_open_record(out: &mut BufWriter<File>, record: &Value) -> Result<(), String> {
   serde_json::to_writer(&mut *out, record).map_err(|error| error.to_string())?;
   out.write_all(b"\n").map_err(|error| error.to_string())
 }

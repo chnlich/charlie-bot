@@ -6,7 +6,8 @@
 //! is the transcript-position predicate the bootstrap's `new_since_seen_count` counts by.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -80,7 +81,7 @@ pub(super) fn prepare_worker_runs(
   let mut runs = Vec::new();
   let entries = match fs::read_dir(real_runs) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(runs),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(runs),
     Err(error) => return Err(format!("{}: {error}", real_runs.display())),
   };
   for entry in entries.flatten() {
@@ -177,7 +178,7 @@ fn run_created_ts(run_dir: &Path) -> u64 {
 }
 
 /// A file's mtime in the opens' microsecond clock.
-fn mtime_micros(metadata: &fs::Metadata) -> u64 {
+fn mtime_micros(metadata: &Metadata) -> u64 {
   metadata
     .modified()
     .ok()

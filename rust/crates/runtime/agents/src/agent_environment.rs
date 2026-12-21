@@ -121,10 +121,6 @@ pub fn spawn_base_environment(features: &FeatureContext) -> anyhow::Result<Agent
 
 /// Log the cgroup startup line and sweep the empty session cgroups under an injectable base. Negative limits are logged
 /// as they are. Each spawn applies them as well.
-pub fn run_session_cgroup_startup(base_dir: &Path, server: &ServerConfig) -> anyhow::Result<()> {
-  run_session_cgroup_startup_inner(base_dir, server, None)
-}
-
 fn run_session_cgroup_startup_inner(
   base_dir: &Path,
   server: &ServerConfig,
@@ -602,7 +598,7 @@ mod tests {
         enable_offline_shell: false,
       };
 
-      run_session_cgroup_startup(base.path(), &server).unwrap();
+      run_session_cgroup_startup_inner(base.path(), &server, None).unwrap();
 
       assert!(!stale.exists(), "limits {memory} {swap} {tasks}");
       assert!(retained.is_dir(), "limits {memory} {swap} {tasks}");

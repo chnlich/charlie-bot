@@ -1,12 +1,13 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::RangeInclusive;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // The hold module serves two test binaries. Each uses part of it, so the rest is not dead code there.
 #[path = "../common/hold.rs"]
@@ -1053,4 +1054,242 @@ impl Drop for ProcessGroup {
     self.pipe.take();
     self.watchdog.wait().expect("reap the watchdog");
   }
+}
+
+/// Writes `contents` to `path` and sets its last write `days` days back.
+fn write_aged(path: &Path, contents: &str, days: u64) {
+  fs::write(path, contents).expect("write the fixture log");
+  let when = SystemTime::now() - Duration::from_secs(days * 86_400);
+  fs::OpenOptions::new()
+    .write(true)
+    .open(path)
+    .and_then(|file| file.set_modified(when))
+    .expect("age the fixture log");
+}
+
+/// The retention script keeps each server log and switch record inside the 40-day window, and keeps the newest switch
+/// record whose preflight passed at any age, since check_prior_switch reads that record.
+#[test]
+#[ignore = "integration"]
+fn server_log_retention_keeps_the_window_and_the_newest_passing_switch_record() {
+  let sandbox = Sandbox::new();
+  let logs = sandbox.dir("logs");
+  write_aged(&logs.join("server_20261001_000000.log"), "past the window\n", 41);
+  write_aged(&logs.join("server_20261110_000000.log"), "inside the window\n", 35);
+  write_aged(&logs.join("server_20261218_000000.log"), "recent\n", 3);
+  write_aged(
+    &logs.join("switch_20261001_000000.log"),
+    "switch: preflight passed: an older record\n",
+    60,
+  );
+  write_aged(&logs.join("switch_20261001_000000.runs"), "run\n", 60);
+  write_aged(
+    &logs.join("switch_20261005_000000.log"),
+    "switch: preflight passed: the prior switch\n",
+    50,
+  );
+  write_aged(&logs.join("switch_20261005_000000.runs"), "run\n", 50);
+  write_aged(&logs.join("switch_20261006_000000.log"), "switch: preflight refused\n", 45);
+  symlink("server_20261218_000000.log", logs.join("server-latest.log"))
+    .expect("the newest-log pointer");
+
+  let mut command = harness::command("bash", &sandbox.env());
+  command.arg(harness::repo_root().join("scripts/server-log-retention.sh")).arg(&logs);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+
+  for kept in [
+    "server_20261110_000000.log",
+    "server_20261218_000000.log",
+    "switch_20261005_000000.log",
+    "switch_20261005_000000.runs",
+  ] {
+    assert!(logs.join(kept).is_file(), "{kept} was pruned: {}", run.describe());
+  }
+  for pruned in [
+    "server_20261001_000000.log",
+    "switch_20261001_000000.log",
+    "switch_20261001_000000.runs",
+    "switch_20261006_000000.log",
+  ] {
+    assert!(!logs.join(pruned).exists(), "{pruned} was kept: {}", run.describe());
+  }
+  let pointer =
+    fs::symlink_metadata(logs.join("server-latest.log")).expect("the newest-log pointer");
+  assert!(pointer.file_type().is_symlink(), "the pointer was replaced");
+}
+
+/// Sets the last change of the directory at `path` `days` days back.
+fn age_dir(path: &Path, days: u64) {
+  let when = SystemTime::now() - Duration::from_secs(days * 86_400);
+  fs::File::open(path).and_then(|dir| dir.set_modified(when)).expect("age the fixture directory");
+}
+
+/// The retention script removes a live-capture stage whose directory is past the window and keeps the recent stage and
+/// the live-screenshots directory itself.
+#[test]
+#[ignore = "integration"]
+fn server_log_retention_prunes_live_capture_stages_past_the_window() {
+  let sandbox = Sandbox::new();
+  let logs = sandbox.dir("logs");
+  let stages = logs.join("live-screenshots");
+  for (name, days) in [("switch_20261001_000000", 41), ("switch_20261218_000000", 3)] {
+    let commit = stages.join(name).join("commit");
+    fs::create_dir_all(&commit).expect("the stage's commit directory");
+    write_aged(&commit.join("view.png"), "capture\n", days);
+    age_dir(&commit, days);
+    age_dir(&stages.join(name), days);
+  }
+
+  let mut command = harness::command("bash", &sandbox.env());
+  command.arg(harness::repo_root().join("scripts/server-log-retention.sh")).arg(&logs);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+
+  assert!(!stages.join("switch_20261001_000000").exists(), "{}", run.describe());
+  assert!(stages.join("switch_20261218_000000").is_dir(), "{}", run.describe());
+  assert!(stages.is_dir(), "{}", run.describe());
+}
+
+/// A launch prunes the server logs past the window before it writes its own log, so the directory stays bounded.
+#[test]
+#[ignore = "integration"]
+fn launcher_prunes_server_logs_past_the_window_before_it_writes_its_log() {
+  let sandbox = Sandbox::new();
+  sandbox.install_systemd_stubs();
+  let releases = sandbox.dir("releases");
+  install_release(&releases, FAKE_RELEASE_BINARY);
+  let stale = sandbox.dir("logs").join("server_20260101_000000.log");
+  write_aged(&stale, "stale\n", 60);
+
+  let (run, log_dir) = run_launcher(&sandbox, &releases);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!stale.exists(), "the launch kept a log past the window: {}", run.describe());
+  assert!(run.stdout.contains("server_20260101_000000.log"), "{}", run.describe());
+  assert!(read_log(&log_dir).contains("fake_release_ready"), "{}", run.describe());
+}
+
+/// Runs the legacy log move between two sandbox directories, with the release lock in the sandbox. Without `apply`
+/// the run prints its plan only.
+fn run_log_move(sandbox: &Sandbox, legacy: &Path, new: &Path, apply: bool) -> Run {
+  let mut env = sandbox.env();
+  env.insert("CHARLIEBOT_HOME".to_string(), sandbox.root().join("profile").display().to_string());
+  env.insert(
+    "CHARLIEBOT_RELEASE_LOCK".to_string(),
+    sandbox.root().join("run/release.lock").display().to_string(),
+  );
+  let mut command = harness::command("bash", &env);
+  command
+    .arg(harness::repo_root().join("scripts/server-log-move.sh"))
+    .arg("--from")
+    .arg(legacy)
+    .arg("--to")
+    .arg(new);
+  if apply {
+    command.arg("--apply");
+  }
+  harness::run(&mut command)
+}
+
+/// Waits until the file at `path` holds `needle`, with the writer tests' deadline.
+fn wait_for_file_text(path: &Path, needle: &str) {
+  let deadline = Instant::now() + LOG_WRITER_WAIT;
+  loop {
+    if fs::read_to_string(path).is_ok_and(|text| text.contains(needle)) {
+      return;
+    }
+    assert!(Instant::now() < deadline, "{} never held {needle:?}", path.display());
+    thread::sleep(Duration::from_millis(20));
+  }
+}
+
+/// A server that still appends to its legacy log while the move runs keeps appending to the same file, through the old
+/// name. The lines written before, during and after the move all reach the new file, and the legacy names read the same
+/// content. A rerun moves nothing and changes nothing.
+#[test]
+#[ignore = "integration"]
+fn server_log_move_hands_a_live_writer_to_the_new_directory_without_losing_a_line() {
+  let sandbox = Sandbox::new();
+  let legacy = sandbox.dir("legacy");
+  let new = sandbox.dir("profile/logs/server");
+  let live = legacy.join("server_20261220_095541.log");
+  fs::write(&live, "launch line\n").expect("the legacy server log");
+  fs::write(legacy.join("switch_20261219_141536.log"), "switch: preflight passed: prior\n")
+    .expect("the switch record");
+  symlink(&live, legacy.join("server-latest.log")).expect("the legacy pointer");
+
+  let mut command = harness::command(log_writer(), &sandbox.env());
+  command.arg(&live);
+  let (mut writer, _console) = spawn_log_writer(&mut command);
+  let mut stdin = writer.stdin.take().expect("the writer's stdin");
+  writeln!(stdin, "before the move").expect("write to the writer");
+  stdin.flush().expect("flush the writer's input");
+  wait_for_file_text(&live, "before the move");
+
+  let run = run_log_move(&sandbox, &legacy, &new, true);
+  assert_eq!(run.code, 0, "{}", run.describe());
+
+  writeln!(stdin, "after the move").expect("write to the writer");
+  stdin.flush().expect("flush the writer's input");
+  drop(stdin);
+  let status = wait_for_exit(&mut writer);
+  assert!(status.success(), "the writer failed: {status:?}");
+
+  let moved = new.join("server_20261220_095541.log");
+  let text = fs::read_to_string(&moved).expect("the moved server log");
+  assert_eq!(text, "launch line\nbefore the move\nafter the move\n", "{}", run.describe());
+  // A link at the legacy name would be aged by its own timestamp and removed by the /tmp sweep while the server writes.
+  let legacy_meta = fs::symlink_metadata(&live).expect("the legacy name");
+  assert!(legacy_meta.file_type().is_file(), "the legacy name is not a regular file");
+  let moved_meta = fs::metadata(&moved).expect("the moved server log");
+  assert_eq!(
+    (legacy_meta.dev(), legacy_meta.ino()),
+    (moved_meta.dev(), moved_meta.ino()),
+    "the legacy name is not the moved file"
+  );
+  assert_eq!(fs::read_to_string(&live).expect("the legacy name reads"), text);
+  assert_eq!(
+    fs::read_to_string(legacy.join("server-latest.log")).expect("the legacy pointer"),
+    text
+  );
+  assert!(new.join("switch_20261219_141536.log").is_file(), "the switch record did not move");
+
+  let rerun = run_log_move(&sandbox, &legacy, &new, true);
+  assert_eq!(rerun.code, 0, "{}", rerun.describe());
+  assert_eq!(fs::read_to_string(&moved).expect("the moved server log"), text);
+}
+
+/// A name that already exists in the new directory stops the move before any file moves. A run without `apply` changes
+/// nothing either.
+#[test]
+#[ignore = "integration"]
+fn server_log_move_refuses_a_name_that_exists_in_the_new_directory() {
+  let sandbox = Sandbox::new();
+  let legacy = sandbox.dir("legacy");
+  let new = sandbox.dir("profile/logs/server");
+  let first = legacy.join("server_20261201_000000.log");
+  let clashing = legacy.join("server_20261202_000000.log");
+  fs::write(&first, "first legacy\n").expect("the first legacy log");
+  fs::write(&clashing, "clashing legacy\n").expect("the clashing legacy log");
+  fs::write(new.join("server_20261202_000000.log"), "already here\n")
+    .expect("the clashing new log");
+
+  let dry = run_log_move(&sandbox, &legacy, &new, false);
+  assert_eq!(dry.code, 0, "{}", dry.describe());
+  assert!(dry.stdout.contains("would move 2 records"), "{}", dry.describe());
+  assert!(fs::symlink_metadata(&first).expect("the first name").file_type().is_file());
+
+  let run = run_log_move(&sandbox, &legacy, &new, true);
+  assert_ne!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("already exists"), "{}", run.describe());
+  assert!(
+    fs::symlink_metadata(&first).expect("the first name").file_type().is_file(),
+    "the first name moved before the check failed: {}",
+    run.describe()
+  );
+  assert_eq!(fs::read_to_string(&first).expect("the first name"), "first legacy\n");
+  assert_eq!(
+    fs::read_to_string(new.join("server_20261202_000000.log")).expect("the clashing new log"),
+    "already here\n"
+  );
 }

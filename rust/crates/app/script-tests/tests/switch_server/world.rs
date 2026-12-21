@@ -200,6 +200,7 @@ impl World {
       .expect("the fake mountinfo");
 
     copy_repo_file("scripts/start-server.sh", &scripts.join("start-server.sh"));
+    copy_repo_file("scripts/server-log-retention.sh", &scripts.join("server-log-retention.sh"));
     copy_repo_file("scripts/log-writer.sh", &scripts.join("log-writer.sh"));
     copy_repo_file("scripts/switch-server.sh", &scripts.join("switch-server.sh"));
     fs::write(clone.join(".gitignore"), "*.log\n").expect("the ignored switch link");

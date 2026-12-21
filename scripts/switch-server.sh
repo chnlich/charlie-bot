@@ -137,7 +137,7 @@
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
 # variable before any step. CHARLIEBOT_HOME (default ~/.charliebot),
 # CHARLIEBOT_RELEASES_DIR (default ~/tools/charliebot-releases),
-# CHARLIEBOT_LOG_DIR (default /tmp/charliebot-logs), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
+# CHARLIEBOT_LOG_DIR (default profile logs/server), CHARLIEBOT_TMUX_SOCKET (a tmux -L socket; unset means the default
 # server, where the production pane runs). CHARLIEBOT_SWITCH_CTRL_C_WAIT_S, CHARLIEBOT_SWITCH_STOP_WAIT_S and
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
 # CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits. CHARLIEBOT_SWITCH_PREWARM_WAIT_S
@@ -214,7 +214,7 @@ SYSTEMD_USER="$SCRIPT_DIR/systemd-user.sh"
 HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
 TARGET_HOME="$HOME_DIR"
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
-LOG_DIR="${CHARLIEBOT_LOG_DIR:-/tmp/charliebot-logs}"
+LOG_DIR="${CHARLIEBOT_LOG_DIR:-$CHARLIEBOT_SERVER_LOG_HOME}"
 CURRENT="$RELEASES_DIR/current"
 CTRL_C_WAIT_S="${CHARLIEBOT_SWITCH_CTRL_C_WAIT_S:-60}"
 STOP_WAIT_S="${CHARLIEBOT_SWITCH_STOP_WAIT_S:-60}"

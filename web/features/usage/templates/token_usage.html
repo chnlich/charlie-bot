@@ -147,6 +147,9 @@
     /* A cell with no label reserves no gutter: an empty-state row's sentence and an expanded
        row's full-width detail cell use the whole phone width. */
     table.data.stack td:not([data-l])::before { content:none }
+    /* A total row holds empty cells for the columns that have no total. A stacked empty cell would show its
+       column label on a line of its own. */
+    table.data.stack td:empty { display:none }
     table.data.stack tr.mrow td.mdl { white-space:normal; padding:0 0 4px }
   }
 </style>

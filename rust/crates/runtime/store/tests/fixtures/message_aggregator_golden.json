@@ -225,8 +225,8 @@
     {
       "type": "message",
       "message": {
-        "role": "system",
-        "content": "Served by a, b, c (configured synthetic-model)",
+        "role": "model_fallback_notice",
+        "content": "Answered by a, b, c instead of synthetic-model until this turn ends. Reason: not reported.",
         "timestamp": null,
         "event_index": 6,
         "id": "legacy:6"

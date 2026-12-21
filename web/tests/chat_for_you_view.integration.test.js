@@ -258,6 +258,43 @@ test('For you shows only the user, web reply, notice and error rows, in order', 
   assert.deepEqual(rowsOf(rig.root), FIXTURE_ROWS);
 });
 
+// A model fallback notice is a system pill the For-you layer keeps, for a manager and a worker, in For you and in
+// Everything. The stored message carries only its role and text.
+const FALLBACK_NOTICE = 'Answered by claude-opus-4-8 instead of claude-opus-5-6 until this turn ends. '
+  + 'Reason: safeguard refusal (cyber).';
+
+function fallbackMessages() {
+  return [
+    eMsg('user', 'fu', 'question'),
+    eMsg('model_fallback_notice', 'fm', FALLBACK_NOTICE),
+    eMsg('assistant', 'fa', 'working'),
+    eMsg('separator', 'fs', '', {event_index: 801}),
+  ];
+}
+
+test('For you shows the model fallback notice for a manager and a worker', () => {
+  const manager = forYouRig(fallbackMessages());
+  assert.ok(rowsOf(manager.root).includes('model_fallback_notice'), 'the manager For you keeps the notice');
+  const notice = manager.root.querySelector('[data-message-role="model_fallback_notice"]');
+  assert.ok(notice.textContent.includes(FALLBACK_NOTICE), 'the notice text shows');
+
+  const worker = forYouRig(fallbackMessages(), {
+    profile: 'worker',
+    workerSummary: OPEN_WORKER_SUMMARY,
+  });
+  assert.ok(rowsOf(worker.root).includes('model_fallback_notice'), 'the worker For you keeps the notice');
+});
+
+test('Everything shows the model fallback notice for a manager and a worker', () => {
+  for (const options of [{}, {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY}]) {
+    const rig = forYouRig(fallbackMessages(), {...options, view: 'everything'});
+    settle(rig.timers);
+    const notice = rig.root.querySelector('[data-message-role="model_fallback_notice"]');
+    assert.ok(notice, `the notice row shows in Everything (${JSON.stringify(options)})`);
+    assert.ok(notice.textContent.includes(FALLBACK_NOTICE), 'the notice text shows');
+  }
+});
+
 function replyRound() {
   return [
     eMsg('user', 'round-u', 'question'),

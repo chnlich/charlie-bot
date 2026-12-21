@@ -934,7 +934,18 @@ fn render_builtin<E: EventFields>(
       let configured =
         event.field(event_types::CONFIGURED_MODEL).filter(|value| is_truthy(*value)).map(event_str).unwrap_or_default();
       let served = join_strings(event.field(event_types::SERVED_MODELS), event_types::SERVED_MODELS)?;
-      json!({"role": "system", "content": format!("Served by {served} (configured {configured})")})
+      let reason = event
+        .field(event_types::FALLBACK_NOTICE_REASON)
+        .and_then(EventFields::as_str_field)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("not reported");
+      let subagent = event.field(event_types::FALLBACK_NOTICE_SUBAGENT).is_some_and(is_truthy);
+      let content = if subagent {
+        format!("A subagent was answered by {served} instead of {configured}. Reason: {reason}.")
+      } else {
+        format!("Answered by {served} instead of {configured} until this turn ends. Reason: {reason}.")
+      };
+      json!({"role": event_types::MODEL_FALLBACK_NOTICE, "content": content})
     }
     ChatEventType::ChildReport => json!({
       "role": event_types::CHILD_REPORT,

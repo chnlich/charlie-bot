@@ -7217,3 +7217,133 @@ async fn an_exit_zero_verify_run_with_a_refusal_and_no_result_trailer_cools_its_
   assert!(cooled_until(&stack.pool, &backend)?.is_some(), "the member is out of the pool now");
   Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The model fallback notice: a worker run whose process falls back writes one
+// `model_fallback_notice` while the run is live, and a cancelled run keeps it.
+// ---------------------------------------------------------------------------
+
+/// The scripted backend type whose lifecycle is the real Claude Code fallback detector.
+const FALLBACK_BACKEND_TYPE: &str = "fallback_script";
+/// Lines 1-18 of the captured Claude Code fallback stream: a session-scope refusal fallback to
+/// `claude-opus-4-8` and the substitute's answer.
+const FALLBACK_EVENTS: &str = include_str!("fixtures/cli_fallback_events.ndjson");
+
+/// The lifecycle of `fallback_script`: the real detector, so a run's events exercise the detection a cc-claude
+/// process's events do.
+struct FallbackLifecycle;
+
+impl charliebot_services::backend::BackendLifecycle for FallbackLifecycle {
+  fn fallback_detector(
+    &self,
+    option: &BackendOption,
+  ) -> Option<Box<dyn charliebot_services::backend::FallbackDetector>> {
+    charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector::new(option)
+      .map(|detector| Box::new(detector) as Box<dyn charliebot_services::backend::FallbackDetector>)
+  }
+}
+
+fn register_fallback_backend(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  registry.backend_type(scripted_type(
+    FALLBACK_BACKEND_TYPE,
+    charliebot_services::backend::BackendTraits {
+      resume: charliebot_services::backend::ResumeStyle::CliFlag,
+      restart_reattach: false,
+      preassigned_session_id: false,
+      family_prefix: None,
+      manual_compact: false,
+      compact_hint: None,
+      resume_reloads_instructions: true,
+      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+    },
+    Some(Arc::new(FallbackLifecycle)),
+  ))
+}
+
+/// A `/bin/sh` script that prints the first `count` lines of the captured stream, then runs `tail`.
+fn fallback_events_script(count: usize, tail: &str) -> String {
+  let events = FALLBACK_EVENTS.lines().take(count).map(|line| format!("{line}\n")).collect::<String>();
+  format!("cat <<'CB_FALLBACK_EVENTS'\n{events}CB_FALLBACK_EVENTS\n{tail}\n")
+}
+
+/// A stack whose `fake` option runs `fallback_script` processes, with the fallback lifecycle registered.
+async fn fallback_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
+  let mut option = scripts.option(BACKEND_ID, FALLBACK_BACKEND_TYPE);
+  option.model = "claude-opus-5-6".to_string();
+  let stack = Stack::start_with_package(
+    vec![option],
+    vec![BACKEND_ID.to_string()],
+    ("test.fallback_backend", register_fallback_backend),
+  )
+  .await?;
+  stack.write_access_key()?;
+  Ok(stack)
+}
+
+/// The `model_fallback_notice` facts of a run's events log.
+fn fallback_notices(log: &[Value]) -> Vec<&Value> {
+  log.iter().filter(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).collect()
+}
+
+/// A worker run whose process falls back writes one `model_fallback_notice` while the run is live: the notice is
+/// stored before the substitute's first message and before the run exits.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_worker_run_writes_the_fallback_notice_before_the_substitute_answers() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![fallback_events_script(18, "exit 0")]);
+  let stack = fallback_stack(&scripts).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  let worker = stack.node("w", None, TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let mut run = work_run(&worker.id, "run-work", None);
+  run.model = Some("claude-opus-5-6".to_string());
+  register_run(&stack, run, "do the work").await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let log = run_log(&stack, &worker.id, "run-work")?;
+  let notices = fallback_notices(&log);
+  assert_eq!(notices.len(), 1, "one fallback pair announces once: {log:?}");
+  let notice = notices[0];
+  assert_eq!(notice["configured_model"], "claude-opus-5-6");
+  assert_eq!(notice["served_models"], json!(["claude-opus-4-8"]));
+  assert_eq!(notice["reason"], "safeguard refusal (cyber)");
+  assert!(notice.get("subagent").is_none());
+  let notice_at = log.iter().position(|event| event["type"] == event_types::MODEL_FALLBACK_NOTICE).unwrap();
+  let first_substitute = log
+    .iter()
+    .position(|event| event["type"] == "assistant" && event["message"]["model"] == "claude-opus-4-8")
+    .context("the substitute answers in the run's stream")?;
+  assert!(notice_at < first_substitute, "the notice is stored before the substitute's first message");
+  process_guard.track_all()?;
+  Ok(())
+}
+
+/// A worker run cancelled while its process still runs keeps the fallback notice the live stream already wrote.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_cancelled_worker_run_keeps_the_fallback_notice() -> anyhow::Result<()> {
+  // The stream ends before its `result` event, so the run stays live until the stop lands.
+  let scripts = Scripts::new(vec![fallback_events_script(17, "sleep 300")]);
+  let stack = fallback_stack(&scripts).await?;
+  let process_guard = StackProcessGuard::new(&stack);
+  let worker = stack.node("w", None, TaskProfile::Worker, Some(spec("do the work", None))).await?;
+  let mut run = work_run(&worker.id, "run-work", None);
+  run.model = Some("claude-opus-5-6".to_string());
+  register_run(&stack, run, "do the work").await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+  launched_pid(&stack, &worker.id, "run-work").await?;
+
+  settle_until(|| {
+    let Ok(log) = run_log(&stack, &worker.id, "run-work") else { return Ok(false) };
+    Ok(fallback_notices(&log).len() == 1)
+  })
+  .await?;
+
+  let requested = charliebot_tasks::chat_cancel::stop_live_runs(&stack.features, &worker.id).await?;
+  assert_eq!(requested, 1, "the live run takes the stop");
+  assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
+  let log = run_log(&stack, &worker.id, "run-work")?;
+  assert_eq!(fallback_notices(&log).len(), 1, "the cancelled run keeps its notice: {log:?}");
+  process_guard.track_all()?;
+  Ok(())
+}

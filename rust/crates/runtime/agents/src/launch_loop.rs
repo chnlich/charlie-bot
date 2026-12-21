@@ -132,11 +132,6 @@ fn apply_overlay(values: &mut Env, overlay: &Env) {
   }
 }
 
-/// True when the lifecycle can produce notices from a completed round.
-pub fn has_round_notices(lifecycle: &dyn BackendLifecycle) -> bool {
-  lifecycle.has_round_notices()
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;

@@ -535,18 +535,6 @@ fn option_reading_limits_declare_the_option_window() {
 }
 
 #[test]
-fn out_of_family_detector_uses_visible_main_chain_text_models_once() {
-  let events = [
-    serde_json::json!({"type":"assistant","message":{"model":"claude-fable-5-1","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","message":{"model":"claude-opus-4-8","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","message":{"model":"claude-opus-4-8","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","parent_tool_use_id":"tool","message":{"model":"claude-haiku-4-5","content":[{"type":"text"}]}}),
-    serde_json::json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text"}]}}),
-  ];
-  assert_eq!(out_of_family_served_models(&events, "claude-fable-5-1"), ["claude-opus-4-8"]);
-}
-
-#[test]
 fn cli_native_one_shot_uses_text_mode_and_no_session_persistence() {
   let command = one_shot_argv(
     &["--model".to_string(), "claude-fable-5-1".to_string()],

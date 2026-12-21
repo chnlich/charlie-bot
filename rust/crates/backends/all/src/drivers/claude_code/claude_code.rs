@@ -36,7 +36,6 @@ use charliebot_core::proc_status;
 use charliebot_core::run_token;
 use charliebot_core::subagent::AGENT_TOOL;
 use charliebot_core::tempdir::{TempDir, mkdtemp};
-use charliebot_core::text_repr::is_truthy;
 use charliebot_core::web_search::{MCP_PATH, MCP_SERVER_NAME, TOOL_NAME};
 
 use super::claude_debug_log;
@@ -56,7 +55,6 @@ pub const DISALLOWED_TOOLS_FLAG: &str = "--disallowed-tools";
 pub const MCP_CONFIG_FLAG: &str = "--mcp-config";
 pub const INSTRUCTIONS_WRITTEN_EVENT: &str = "claude_code_wrote_claude_md";
 pub const EXCLUDE_DYNAMIC_SECTIONS_FLAG: &str = "--exclude-dynamic-system-prompt-sections";
-const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// The run kinds that receive Claude Code's `Agent` tool when subagents are enabled are the manager turn, work runs
 /// and improve iterations. Work runs are implement, quick-edit, script-run, verify, cold read and unstepped cron
@@ -896,61 +894,6 @@ impl AgentBackend for AnthropicEndpointBackend {
       )
       .await
     }))
-  }
-}
-
-/// Detect visible replies authored by a model outside the configured model family.
-pub fn out_of_family_served_models(events: &[Value], configured_model: &str) -> Vec<String> {
-  if configured_model.is_empty() {
-    return Vec::new();
-  }
-  let mut seen = HashSet::new();
-  let mut served = Vec::new();
-  for event in events {
-    if event.get(event_types::PARENT_TOOL_USE_ID).is_some_and(is_truthy)
-      || event.get("type").and_then(Value::as_str) != Some(event_types::ASSISTANT)
-    {
-      continue;
-    }
-    let Some(message) = event.get("message").and_then(Value::as_object) else {
-      continue;
-    };
-    let Some(model) = message.get("model").and_then(Value::as_str) else {
-      continue;
-    };
-    if model.is_empty() || model == SYNTHETIC_MODEL {
-      continue;
-    }
-    let Some(blocks) = message.get("content").and_then(Value::as_array) else {
-      continue;
-    };
-    if !blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("text")) {
-      continue;
-    }
-    if same_model_family(model, configured_model) || !seen.insert(model.to_string()) {
-      continue;
-    }
-    served.push(model.to_string());
-  }
-  served
-}
-
-fn same_model_family(served: &str, configured: &str) -> bool {
-  let served = strip_date_suffix(served);
-  let configured = strip_date_suffix(configured);
-  let (shorter, longer) =
-    if served.len() <= configured.len() { (served, configured) } else { (configured, served) };
-  longer == shorter || longer.strip_prefix(shorter).is_some_and(|tail| tail.starts_with('-'))
-}
-
-fn strip_date_suffix(model: &str) -> &str {
-  if let Some((prefix, suffix)) = model.rsplit_once('-')
-    && suffix.len() == 8
-    && suffix.bytes().all(|byte| byte.is_ascii_digit())
-  {
-    prefix
-  } else {
-    model
   }
 }
 

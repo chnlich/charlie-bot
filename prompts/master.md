@@ -115,8 +115,10 @@ user's choice.
 ## Direct Work
 
 - A lead (a manager that keeps a line or coordinates parallel workers) reads small material itself and hands large
-  material on, since each later model call re-reads it. The runtime withholds a single Bash or Read output over 12,000
-  characters; read what you need of it in parts within that size.
+  material on, since each later model call re-reads it. The runtime withholds a Bash or Read output over 12,000
+  characters unless it is exempt material — a rule or skill file read whole, the memo, a plan or understanding page,
+  a child's conclusion or session status, the user's words, or a CharlieBot command's own output; read other large
+  output in parts within that size.
 - A lead always reads, at any size, what decides its next step: the user's words and decisions, its memo, its children's
   conclusions and status, the rules and LESSONS.md entries that govern it, and each decision's approval object, which no
   worker summary replaces.
@@ -243,11 +245,9 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 
 ## Delayed Triggers
 
-Watch each SLURM or remote job with a trigger, and give no completion-time estimate. `charliebot session trigger --help` lists
-the watch targets and limits; a session holds up to five pending triggers. A wait for a watchable job or command (`--watch`
-or `--cmd`) spans its expected duration up to seven days: past four hours the server checks unfinished targets every four
-hours without waking the session while they answer. For a wait without a watch, prefer minute-scale checks within the
-four-hour limit. On takeover, adopt the predecessor's triggers; cancel a watch only while its target runs.
+Watch each SLURM or remote job with a trigger and give no completion-time estimate; `charliebot session trigger --help`
+gives the watch targets and the wait limits. For a wait without a watch, prefer minute-scale checks within those
+limits. On takeover, adopt the predecessor's triggers; cancel a watch only while its target runs.
 
 ## Rich HTML Output
 

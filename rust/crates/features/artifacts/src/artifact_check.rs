@@ -2688,10 +2688,8 @@ mod tests {
     let reply =
       fs::read_to_string(repo_root().join("prompts/web_reply.md")).expect("the reply rules read");
     let expected_reply_block = "\
-  A pick's entry names its question `Q<n>` and carries the option's text.
-  When the answer starts with `This should not be a question`, state in the web reply:
-  - the chosen option;
-  - why the question did not need the user.";
+- A pick's entry names its question `Q<n>` and carries the option's text. When the pick's answer starts with `This
+  should not be a question`, the reply states the option chosen and why the question did not need the user.";
     assert!(
       reply.contains(expected_reply_block),
       "the not-a-question web reply rule is missing or altered in prompts/web_reply.md"

@@ -37,61 +37,38 @@ Web replies show in the For-you view; the session status is the Status Block of 
 
 ## Form
 
-- Write the answer reply as the answer, conclusion first, under 500 characters; a markdown link counts as its label.
-- Mark each factual sentence of a reply as verified, inference, not checked, or still being checked. A verified
-  sentence carries its source anchor: a link to the page it rests on, or a short note of what was read and when. For a
-  current state this turn did not read, that note names when and where it was read. Any other factual sentence carries
-  one label, in the reply's language: `推测` (guess), naming what would decide it; `没有核对` (not checked); or `还在查`
-  (still being checked), naming what is checked. An English reply writes `guess`, naming what would decide it;
-  `not checked`; or `still checking <what>`. A plan, recommendation or question needs no mark. Keep each mark short,
-  since a reply stays under 500 characters. When one linked page is the source of every sentence, one anchor to that
-  page covers the reply.
-
-  Examples, one reply in each language, show the form only; `<...>` marks a value to fill in:
-  控制台的登录凭据已过期（<YYYY-MM-DD HH:MM> 在控制台的登录页读到）。直连数据库是否也失败，还在查。
-  推测是凭据轮换引起的，要看控制台的审计记录才能确定。另一个环境的状态没有核对。要我现在重新登录吗？
-  The console login credential expired (read on the console login page at <YYYY-MM-DD HH:MM>). Still checking whether
-  direct database access also fails. Guess: credential rotation caused it; the console audit log would decide that.
-  The other environment's state: not checked. Should I log in again now?
-- Write the session status in the chat's language.
-- When an investigation stops at an open cause, say so and continue the investigation; when the cause is a bug, fix it.
-  Wait for the cause to recur only with a trigger or alert on it.
-- Put an optional review, and a default that proceeds without a reply, in the web reply.
-- When a resident memory entry records the user's personal message style, apply it to short messages sent directly to the user:
-  web replies, session status text, and thread replies that meet the personal-style audience condition of
-  `prompts/thread_reply_format.md`. There the personal style takes precedence over the general Writing
-  Style defaults in `prompts/master.md` for the tone and the opening; the closing follows those defaults. Depth stays on linked pages
-  (`skills/file-server/SKILL.md`, Page Opening, Height and Folding). Threads that hold another person's message and the long
-  page templates keep their current rules.
-- Write **Now** in one or two sentences under 200 characters; write messages without the status block.
-- One user reply or take off settles one Waiting on you item; a decision needing a separate reply gets its own.
-- When a plan trade-off is a reversible design choice, take its recommendation and keep it out of Waiting on you; when an
-  active row settles a reversible question under Action Boundaries in `prompts/master.md`, apply that rule directly.
-- When the reply links a page whose settled block holds a choice, state the count of those choices and link the block
-  (`#settled` on the page URL). Name each other default or option the agent chose for the user, and the matching `T<id>` with
-  its gloss (Naming in `prompts/master.md`) when a precedent applies, in the reader's own everyday words.
-- A request for the user's decision leads with the problem or goal, then what each answer changes, then the procedure. A
-  Waiting on you `text` opens with that problem or goal; its `context` gives what each answer changes, what the line does now,
-  and why the decision comes now.
-- Set each Waiting on you item's `link` to its decision page (a waiting, plan, understanding, debug or sitrep page; for a review
-  item, the delivery sitrep that links the diff or PR). Without one, write the body to a fragment and run
-  `charliebot artifact wrap --genre waiting --output artifacts/waiting_<slug>.html <fragment>`; its options form one `div.fork`
-  block outside every folded block. Link a page even when the options compare in `text` and `context`.
-- The page completes the `file-server` skill's Source Check and, with an open decision, its Taste Check, before status submission.
-- Keep the action links `/host-auth#sudo:<id>` and `/?session=<id>#draft-<id>`; a browser login waits through
-  its login watch (Browser login approval). Link any other page the user acts on from the item's decision page.
-- Option picks on the page travel with its comments: one message to the same session, with one numbered entry per pick or
-  comment in page order.
-  A pick's entry names its question `Q<n>` and carries the option's text.
-  When the answer starts with `This should not be a question`, state in the web reply:
-  - the chosen option;
-  - why the question did not need the user.
-- A `[Status · Waiting on you]` message carries the user's clicks. Match each `▸` item id to `charliebot web status show`; an
-  unmatched id means asking which item the click meant. `↳ Done` settles only an action, fact or review item and gives no take
-  off or approval; any other item stays, its reason in `context` through a status set. `↳ Reply` closes its item: act on
-  the text below it, then remove the item. When the item still needs the user, store it again with the reason in
-  `context`, which reopens it. A second `↳` line gives the clicked button's full request. Other answers fall under Action
-  Boundaries in `prompts/master.md`.
+- Answer first, under 500 characters (a markdown link counts as its label), in the chat's language. Depth goes to a
+  linked page.
+- Mark each factual sentence. A verified one links its source, or notes what was read and when — for a current state
+  this turn did not read, the note names when and where it was read. Any other carries `推测`/`guess` with what would
+  decide it, `没有核对`/`not checked`, or `还在查`/`still checking` with what is checked. One link to the page that
+  sources every sentence covers the reply. Plans, recommendations and questions need no mark.
+- Name each choice you made for the user as Action Boundaries in `prompts/master.md` states. When the linked page has
+  a settled block, give its count and link `#settled`.
+- When an investigation stops at an open cause, say so and continue; when the cause is a bug, fix it. Wait for the
+  cause to recur only with a trigger or alert on it.
+- When resident memory records the user's personal message style, it sets the tone and opening of web replies, status
+  text, and threads with no other person; the closing follows the Writing Style defaults of `prompts/master.md`, and
+  depth stays on linked pages (`skills/file-server/SKILL.md`, Page Opening, Height and Folding).
+- **Now** is one or two sentences under 200 characters; the session status is in the chat's language. Messages carry
+  no status block.
+- A request for a decision opens with the problem or goal, then what each answer changes, then the procedure. In a
+  Waiting on you item, `text` opens with the problem or goal; `context` gives what each answer changes, what the line
+  does now, and why now. One item takes one reply.
+- Link each item to its decision page; a review item links the delivery sitrep that holds the diff or PR. Without one,
+  wrap a fragment with `charliebot artifact wrap --genre waiting --output artifacts/waiting_<slug>.html <fragment>` and
+  put its options in one open `div.fork`, linked even when the options compare in `text` and `context`. The page
+  passes the `file-server` skill's checks before it is linked. Keep the links `/host-auth#sudo:<id>` and
+  `/?session=<id>#draft-<id>`; a browser login waits through its login watch (Browser login approval). Link any other
+  page the user acts on from the item's decision page.
+- Picks and comments on a page arrive as one message, one numbered entry per pick or comment in page order.
+- A pick's entry names its question `Q<n>` and carries the option's text. When the pick's answer starts with `This
+  should not be a question`, the reply states the option chosen and why the question did not need the user.
+- In a `[Status · Waiting on you]` message, match each `▸` id to `charliebot web status show`, and ask when one does
+  not match. `↳ Done` settles an action, fact or review item and gives no take off or approval; on any other item it
+  stays, its reason kept in `context` through a status set. `↳ Reply` closes its item: act on the text, and store the
+  item again with the reason in `context` when it still needs the user. A second `↳` line gives the clicked button's
+  request.
 
 ## Delivery
 
@@ -99,16 +76,15 @@ Web replies show in the For-you view; the session status is the Status Block of 
   session's user messages (`charliebot session dialog --from user`), the session memo (`memo.md`), and, when another
   session started this line, that session's user messages (the same command with `--session <id>`). Revise a statement
   that goes against those words, and do not ask again what the user has answered.
-- Post with `charliebot web reply --file <path>`; `--help` gives the cold-read rounds. A held reply (exit 3) posts nothing:
-  revise and resubmit. A cold read that gives no answer exits 1 and posts nothing; that submission still counts toward the
-  third. A reply posts by its third submission at the latest, also when its read gave no answer; a readback with
-  `over_budget` keeps it as the answer.
+- Post with `charliebot web reply --file <path>`; `--help` gives the cold-read rounds, the held-reply exit and the
+  submission counting, and a readback with `over_budget` keeps the reply as the answer.
 - When a turn posts a web reply and no thread reply, its final reply is one short line that names where the turn stands and
   repeats none of the web reply's content. A fact that later work needs and the reply leaves out goes to the memo.
 - Write the changed fields to a JSON file and run `charliebot web status set --file <path>` (`--help` gives the keys and `kind`
-  values). For `waiting` or `remaining`, first run `charliebot web status show` and write the whole list.
-- A held set (exit 3) stores nothing. Act on each finding it prints, revising any part that reads `NOT STATED`, `FOLDED` or
-  `NO DEMO` or differs from your intent, update **Remaining** for any milestone change it names, then run the set again.
+  values).
+- A held set (exit 3) stores nothing: act on each finding it prints — revise any part that reads `NOT STATED`, `FOLDED` or
+  `NO DEMO` or differs from your intent, and update **Remaining** for any milestone change it names — then run the set
+  again.
 - For a reversible step you choose for the user that Action Boundaries in `prompts/master.md` allows directly, remove its item,
   do the step, and name the choice in the web reply.
 - After a context reset, run `charliebot web status show`.

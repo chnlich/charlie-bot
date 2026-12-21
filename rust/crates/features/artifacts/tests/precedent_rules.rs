@@ -1,4 +1,4 @@
-//! The precedent-delegation contract: its rule in `prompts/master.md` (Action Boundaries) and the two pointers to it in
+//! The precedent-delegation contract: its rule in `prompts/master.md` (Action Boundaries) and the pointers to it in
 //! `skills/plan-approval/SKILL.md` and `prompts/web_reply.md`. It also pins the `## External System Writes` draft gates:
 //! a new pull request opens directly with `gh`, while the other user-name writes keep the draft click.
 //!
@@ -203,21 +203,12 @@ fn the_plan_approval_established_practice_bullet_yields_to_a_settling_row() {
 }
 
 #[test]
-fn the_web_reply_points_to_action_boundaries_and_names_the_t_id() {
+fn the_web_reply_points_user_choices_to_action_boundaries() {
   let reply = repo_file("prompts/web_reply.md");
   assert_carries(
-    &bullet(&reply, "- When a plan trade-off is a reversible design choice"),
-    &["an active row settles a reversible question under Action Boundaries in `prompts/master.md`"],
-    "the trade-off bullet of prompts/web_reply.md",
-  );
-  assert_carries(
-    &bullet(&reply, "- When the reply links a page whose settled block holds a choice"),
-    &[
-      "`#settled` on the page URL",
-      "the matching `T<id>` with its gloss (Naming in `prompts/master.md`) when a precedent applies",
-      "in the reader's own everyday words",
-    ],
-    "the settled-block bullet of prompts/web_reply.md",
+    &bullet(&reply, "- Name each choice you made for the user"),
+    &["Action Boundaries in `prompts/master.md`", "give its count and link `#settled`"],
+    "the user-choice bullet of prompts/web_reply.md",
   );
 }
 
@@ -226,7 +217,6 @@ fn the_web_reply_points_to_action_boundaries_and_names_the_t_id() {
 fn the_precedent_sites_point_to_the_naming_gloss() {
   let sites = [
     ("prompts/master.md (Action Boundaries)", squeeze(&action_boundaries_section())),
-    ("prompts/web_reply.md", squeeze(&repo_file("prompts/web_reply.md"))),
     ("prompts/plan_template.html", squeeze(&repo_file("prompts/plan_template.html"))),
     (
       "rust/crates/features/taste/src/store.rs",

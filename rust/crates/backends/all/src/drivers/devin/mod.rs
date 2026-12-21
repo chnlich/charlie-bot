@@ -13,6 +13,7 @@ mod factory;
 mod lifecycle;
 mod logins;
 mod options;
+pub(crate) mod preamble;
 mod quota_state;
 mod usage_quota;
 

@@ -3,6 +3,7 @@ use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{
   inherited_env, recorded_env, recorded_lines, stage_fake_claude,
 };
+use crate::drivers::devin::preamble;
 use crate::shared::test_support::backend_option;
 use charliebot_core::event_types::SKILL_TOOL;
 
@@ -20,6 +21,28 @@ fn worker_session_start_json() -> String {
     })
     .collect();
   format!(r#""SessionStart":[{{"matcher":"compact","hooks":[{}]}}]"#, slots.join(","))
+}
+
+#[test]
+fn a_claude_code_manager_turn_carries_no_devin_preamble_rule() {
+  let backend = ClaudeCodeBackend::from_launch(
+    Some("claude-fable-5-1".to_string()),
+    None,
+    true,
+    false,
+    None,
+    LaunchArgs {
+      cgroup_session_id: Some("manager-session".to_string()),
+      backend_kwargs: worker_run_kwargs(),
+      manager_turn: true,
+      ..Default::default()
+    },
+    SessionCgroupConfig::disabled(),
+  )
+  .unwrap();
+  let command = backend.build_command("prompt").unwrap();
+  assert!(!command.iter().any(|arg| arg.contains(preamble::PREAMBLE_RULE)));
+  assert_eq!(AgentBackend::stdin_prompt(&backend, "prompt").as_deref(), Some("prompt"));
 }
 
 #[test]

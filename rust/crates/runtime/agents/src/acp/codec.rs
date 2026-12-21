@@ -68,7 +68,8 @@ pub struct AcpCodec {
   outstanding: BTreeSet<u64>,
   /// Input requests written and not yet delivered; the next error-free response delivers them.
   undelivered: Vec<u64>,
-  /// The agent text, keyed by the latest prompt id written when each chunk arrived.
+  /// The agent text since the prompt's latest tool call, keyed by the latest prompt id written when each chunk arrived.
+  /// The turn's result is the final prompt's entry, so text before a tool call is narration and is not the answer.
   texts: BTreeMap<u64, String>,
   /// The highest prompt id whose response was error-free: it names the turn's final answer.
   final_prompt: Option<u64>,
@@ -230,6 +231,13 @@ impl AcpCodec {
     let Some(update) = raw.pointer("/params/update") else {
       return Vec::new();
     };
+    // A tool call ends the text before it: the result carries only the answer after the turn's last tool call, as a
+    // cc-* result does. The check runs before a dialect that claims the update reads it.
+    if update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")
+      && let Some(latest) = self.latest_prompt()
+    {
+      self.texts.remove(&latest);
+    }
     if let Some(dialect) = self.dialect.as_mut()
       && let Some(output) = dialect.update(update)
     {
@@ -285,7 +293,8 @@ impl AcpCodec {
     (self.next_id > FIRST_PROMPT_ID).then(|| self.next_id - 1)
   }
 
-  /// The turn's result event: the final answer and the summed usage.
+  /// The turn's result event: the final answer, which is the final prompt's text after its last tool call, and the
+  /// summed usage.
   fn result_event(&self) -> Value {
     let answer = self.final_prompt.and_then(|id| self.texts.get(&id)).cloned().unwrap_or_default();
     let mut event = make_result_event(
@@ -468,6 +477,11 @@ mod tests {
   fn chunk(text: &str) -> Value {
     json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "session-1",
       "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+  }
+
+  fn tool_call(id: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "session-1",
+      "update": {"sessionUpdate": "tool_call", "toolCallId": id, "name": "exec", "rawInput": {}}}})
   }
 
   fn usage(input: i64, output: i64, cached: i64) -> Value {
@@ -702,6 +716,22 @@ mod tests {
       codec.observe(&json!({"jsonrpc": "2.0", "id": 4, "error": {"message": "bad"}})).unwrap();
     let result = failed.events.iter().find(|event| event["type"] == event_types::RESULT).unwrap();
     assert_eq!(result[event_types::IS_ERROR], json!(true));
+  }
+
+  /// A preamble before a tool call streams as text, and the result carries only the answer after the tool call.
+  #[test]
+  fn the_result_is_the_text_after_the_last_tool_call() {
+    let mut codec = codec();
+    codec.encode_prompt("Check the codec").unwrap();
+    let preamble = codec.observe(&chunk("I will check the codec.")).unwrap();
+    assert_eq!(preamble.events, vec![make_text_event("I will check the codec.")]);
+    codec.observe(&tool_call("call-1")).unwrap();
+    codec.observe(&chunk("The codec is ")).unwrap();
+    codec.observe(&chunk("fine.")).unwrap();
+    let ended = codec.observe(&response(4, usage(1, 1, 0))).unwrap();
+    assert_eq!(ended.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
+    assert_eq!(ended.events[0]["type"], event_types::RESULT);
+    assert_eq!(ended.events[0]["result"], "The codec is fine.");
   }
 
   #[test]

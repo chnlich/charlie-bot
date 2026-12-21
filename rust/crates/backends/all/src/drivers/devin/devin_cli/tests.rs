@@ -378,6 +378,34 @@ fn an_acp_turn_writes_the_config_and_frames_the_prompt_for_stdin() {
 }
 
 #[test]
+fn a_manager_turn_frames_the_preamble_rule_after_its_instructions_and_a_worker_run_does_not() {
+  let manager = backend(LaunchArgs {
+    instructions_content: Some("Build stuff.".to_string()),
+    manager_turn: true,
+    ..Default::default()
+  });
+  assert_eq!(
+    CliDriver::stdin_prompt(&manager, "do the work").unwrap(),
+    frame_system_prompt(&format!("Build stuff.\n\n{}", preamble::PREAMBLE_RULE), "do the work")
+  );
+
+  let bare_manager = backend(LaunchArgs { manager_turn: true, ..Default::default() });
+  assert_eq!(
+    CliDriver::stdin_prompt(&bare_manager, "do the work").unwrap(),
+    frame_system_prompt(preamble::PREAMBLE_RULE, "do the work")
+  );
+
+  let worker = backend(LaunchArgs {
+    instructions_content: Some("Build stuff.".to_string()),
+    ..Default::default()
+  });
+  assert_eq!(
+    CliDriver::stdin_prompt(&worker, "do the work").unwrap(),
+    frame_system_prompt("Build stuff.", "do the work")
+  );
+}
+
+#[test]
 fn a_captured_turn_writes_the_prompt_file_and_keeps_the_print_argv() {
   let root = tempfile::tempdir().unwrap();
   let run_dir = session_run_dir(root.path(), "run-1");
@@ -732,7 +760,8 @@ async fn an_acp_turn_runs_devin_acp_and_streams_its_events() {
   assert_eq!(usage[event_types::USAGE_INPUT_TOKENS], 29797, "{results:?}");
   assert_eq!(usage[event_types::USAGE_OUTPUT_TOKENS], 207, "{results:?}");
   assert_eq!(usage[event_types::USAGE_CACHE_READ_INPUT_TOKENS], 21376, "{results:?}");
-  assert_eq!(results[0]["result"], "The answer is DONE");
+  // "The answer is " is narration before the tool call, so the result is the answer after it.
+  assert_eq!(results[0]["result"], "DONE");
 }
 
 #[ignore = "integration"]
@@ -821,7 +850,8 @@ async fn acp_mid_turn_input_joins_the_turn_as_its_own_prompt() {
   let usage = &results[0]["usage"];
   assert_eq!(usage[event_types::USAGE_INPUT_TOKENS], 29797, "{results:?}");
   assert_eq!(usage[event_types::USAGE_OUTPUT_TOKENS], 207, "{results:?}");
-  assert_eq!(results[0]["result"], "The answer is DONE");
+  // "The answer is " is narration before the tool call, so the result is the answer after it.
+  assert_eq!(results[0]["result"], "DONE");
 }
 
 #[ignore = "integration"]

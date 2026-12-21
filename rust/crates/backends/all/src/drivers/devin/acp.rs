@@ -437,4 +437,42 @@ mod tests {
     assert_eq!(result["usage"][event_types::USAGE_OUTPUT_TOKENS], 207);
     assert_eq!(result["usage"][event_types::USAGE_CACHE_READ_INPUT_TOKENS], 21376);
   }
+
+  /// The result of a Devin turn is the text after its last tool call. The dialect claims the tool call itself, and the
+  /// codec still ends the preamble before it.
+  #[test]
+  fn a_devin_result_is_the_text_after_its_last_tool_call() {
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+    codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "session-1"}}))
+      .unwrap();
+    codec.encode_prompt("check the codec").unwrap();
+    codec
+      .observe(&update(
+        "agent_message_chunk",
+        json!({"content": {"type": "text", "text": "I will check."}}),
+      ))
+      .unwrap();
+    codec
+      .observe(&update(
+        "tool_call",
+        json!({"toolCallId": "call-1", "rawInput": {"command": "ls"},
+          "_meta": {"cognition.ai/inferenceToolName": "exec"}}),
+      ))
+      .unwrap();
+    codec
+      .observe(&update(
+        "agent_message_chunk",
+        json!({"content": {"type": "text", "text": "It is fine."}}),
+      ))
+      .unwrap();
+    let ended = codec
+      .observe(
+        &json!({"jsonrpc": "2.0", "id": FIRST_PROMPT_ID, "result": {"stopReason": "end_turn"}}),
+      )
+      .unwrap();
+    let result = ended.events.iter().find(|event| event["type"] == "result").unwrap();
+    assert_eq!(result["result"], "It is fine.");
+  }
 }

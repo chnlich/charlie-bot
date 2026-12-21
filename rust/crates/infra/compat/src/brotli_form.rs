@@ -1,9 +1,10 @@
 //! The brotli forms of a dynamic response body, for a client whose `Accept-Encoding` names `br`.
 //!
 //! A memoized body compresses once per body version at [`MEMO_QUALITY`], and every repeat request reads the stored
-//! bytes. A body built per request, or streamed, compresses at [`FAST_QUALITY`] on every request. A brotli stream
-//! cannot be continued after its end, so a page's shared tail cannot be built once and appended as the zstd and gzip
-//! forms are: a brotli page body compresses whole.
+//! bytes. A body built per request, or streamed, compresses at [`FAST_QUALITY`] on every request. The chat page's body
+//! counts as built per request: the page memo keeps it, but it carries the live sidebar and bootstrap texts. A brotli
+//! stream cannot be continued after its end, so a page's shared tail cannot be built once and appended as the zstd and
+//! gzip forms are: a brotli page body compresses whole.
 //!
 //! The qualities were measured with Node's brotli encoder (libbrotli 1.0.9, window 2^22) on the saved bodies of the
 //! mock home survey (DATA_VERSION 14):

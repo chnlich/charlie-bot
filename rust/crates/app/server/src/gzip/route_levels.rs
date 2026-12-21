@@ -292,10 +292,10 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
 }
 
 /// The chat page's body is keyed by its session, sidebar and bootstrap texts, so the zstd-only header takes the data
-/// level, 9, and the browser list takes brotli at the memo quality. The test takes longer than the unit-test time bound
-/// in a debug build, so it runs in the Integration lane. The Integration workflow selects it through the
-/// `dev/integration-paths.toml` entry for `rust/crates/app/server/**` that names
-/// `charliebot-server::bin/charliebot-server`.
+/// level, 9. The browser list takes brotli at the per-request quality, since those texts make the body rarely repeat.
+/// The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane. The
+/// Integration workflow selects it through the `dev/integration-paths.toml` entry for `rust/crates/app/server/**`
+/// that names `charliebot-server::bin/charliebot-server`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_chat_page_answers_its_table_coding_through_the_composed_app() {
@@ -304,7 +304,7 @@ async fn the_chat_page_answers_its_table_coding_through_the_composed_app() {
     "chat page",
     format!("/?session={}", fixture.session),
     Wire::Zstd(9),
-    Wire::Brotli(brotli_form::MEMO_QUALITY),
+    Wire::Brotli(brotli_form::FAST_QUALITY),
   )];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));

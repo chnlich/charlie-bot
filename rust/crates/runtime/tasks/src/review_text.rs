@@ -160,18 +160,19 @@ pub fn review_rules_text() -> String {
   format!("{ROLE_TEXT}\n\n{checklist}{stable_rules}")
 }
 
-/// The conditions check's contract: the read-only comparison of a finished script-run task's listed test conditions
-/// with its scripts, and the first line of its conclusion (`conditions_check_rules_text`). The check has no git step.
+/// The conditions check's contract: the comparison of a finished script-run task's listed test conditions with its
+/// scripts, and the first line of its conclusion (`conditions_check_rules_text`). The check has no git step.
 pub fn conditions_check_rules_text() -> String {
   "You check a finished script-run task against its spec. Read the spec, the work run's report, and each script \
 the report names. Your conclusion begins with one line that is exactly one of `CONDITIONS: all match`, \
 `CONDITIONS: mismatch` or `CONDITIONS: unlisted only`. Then write one table row for each line of the spec's \
 `## Test Conditions` section, stating: its source kind; whether the source supports the condition (the quote says it, \
 or the cited file does it); what the script does, with its file and line; and whether the script matches the \
-condition. Use `mismatch` when a script differs from a listed condition or a source does not support its condition. \
-Use `unlisted only` when every listed condition matches and the scripts fix or vary a condition that the section does \
-not list; then list each such condition after the table. Change no file, commit nothing, rerun no script and start no \
-other run."
+condition. A line whose source is `own` has no source to check: it counts as supported, so judge only whether the \
+script matches it. Use `mismatch` when a script differs from a listed condition or a source does not support its \
+condition. Use `unlisted only` when every listed condition matches and the scripts fix or vary a condition that the \
+section does not list; then list each such condition after the table. Change no file, commit nothing, rerun no script \
+and start no other run."
     .to_string()
 }
 

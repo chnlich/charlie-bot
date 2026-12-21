@@ -1,8 +1,9 @@
 //! The conditions check of a finished script-run task: the tasks it applies to, the first lines its conclusion may begin
 //! with, and the delivery that each conclusion gives the work run.
 //!
-//! The check run is a read-only run of the work run's sandbox (`RunKind::ConditionsCheck`). It has no fix round and no
-//! landing: its end is judged here, never by the review chain.
+//! The check run's rules say that it changes no file, commits nothing, reruns no script and starts no other run
+//! (`RunKind::ConditionsCheck`). In code it has no landing path and no fix round: its end is judged here, never by the
+//! review chain.
 
 use charliebot_store::metadata::{TaskSpec, TaskType};
 use charliebot_store::test_conditions;

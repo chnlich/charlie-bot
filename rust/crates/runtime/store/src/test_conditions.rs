@@ -35,28 +35,29 @@ pub enum CurrentRef<'a> {
   Branch { branch: &'a str, path: &'a str },
 }
 
-/// One line of the section: the condition, and its source.
+/// One line of the section: the condition, its source, and the 1-based line it sits on in the spec file.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TestCondition<'a> {
   pub text: &'a str,
   pub source: Source<'a>,
+  pub line: usize,
 }
 
 /// The section's conditions: `None` when the spec has no `## Test Conditions` section, an empty list for `- (none)`,
 /// and the listed conditions otherwise. A malformed line refuses the whole section, and the error names that line.
 pub fn parse(spec: &str) -> Result<Option<Vec<TestCondition<'_>>>, String> {
-  let Some(lines) = section_lines(spec) else {
+  let Some((heading_line, lines)) = section_lines(spec) else {
     return Ok(None);
   };
   let mut conditions = Vec::new();
-  let mut saw_none = false;
+  let mut none_line = None;
   for (number, line) in lines {
     let line = line.trim();
     if line.is_empty() {
       continue;
     }
     if line == NONE_LINE {
-      saw_none = true;
+      none_line = Some(number);
       continue;
     }
     let refuse = |reason: &str| {
@@ -73,16 +74,16 @@ pub fn parse(spec: &str) -> Result<Option<Vec<TestCondition<'_>>>, String> {
       return Err(refuse("names no condition"));
     }
     let source = parse_source(source).map_err(|reason| refuse(&reason))?;
-    conditions.push(TestCondition { text, source });
+    conditions.push(TestCondition { text, source, line: number });
   }
-  if saw_none && !conditions.is_empty() {
+  if let Some(none_line) = none_line.filter(|_| !conditions.is_empty()) {
     return Err(format!(
-      "## {TEST_CONDITIONS_HEADING} lists `{NONE_LINE}` beside a condition; write one or the other. Accepted forms: {ACCEPTED_FORMS}"
+      "## {TEST_CONDITIONS_HEADING} line {none_line} lists `{NONE_LINE}` beside a condition; write one or the other. Accepted forms: {ACCEPTED_FORMS}"
     ));
   }
-  if !saw_none && conditions.is_empty() {
+  if none_line.is_none() && conditions.is_empty() {
     return Err(format!(
-      "## {TEST_CONDITIONS_HEADING} section lists no condition; write `{NONE_LINE}` when there is none. Accepted forms: {ACCEPTED_FORMS}"
+      "## {TEST_CONDITIONS_HEADING} line {heading_line} section lists no condition; write `{NONE_LINE}` when there is none. Accepted forms: {ACCEPTED_FORMS}"
     ));
   }
   Ok(Some(conditions))
@@ -93,19 +94,18 @@ pub fn lists_conditions(spec: &str) -> Result<bool, String> {
   Ok(parse(spec)?.is_some_and(|conditions| !conditions.is_empty()))
 }
 
-/// The numbered lines of the section's body, from the line after its heading to the next heading. `None` when the spec
-/// has no such heading.
-fn section_lines(spec: &str) -> Option<Vec<(usize, &str)>> {
+/// The heading's 1-based line number and the numbered lines of the section's body, from the line after its heading to
+/// the next heading. `None` when the spec has no such heading.
+fn section_lines(spec: &str) -> Option<(usize, Vec<(usize, &str)>)> {
   let mut lines = spec.lines().enumerate();
-  lines.by_ref().find(|(_, line)| {
+  let (heading, _) = lines.by_ref().find(|(_, line)| {
     line.strip_prefix("## ").is_some_and(|name| name.trim_end_matches([' ', '\t']) == TEST_CONDITIONS_HEADING)
   })?;
-  Some(
-    lines
-      .take_while(|(_, line)| !(line.starts_with("## ") && line.len() > 3))
-      .map(|(index, line)| (index + 1, line))
-      .collect(),
-  )
+  let body = lines
+    .take_while(|(_, line)| !(line.starts_with("## ") && line.len() > 3))
+    .map(|(index, line)| (index + 1, line))
+    .collect();
+  Some((heading + 1, body))
 }
 
 /// Splits a line body at the first ` | ` that a source form follows, so a condition may itself hold a ` | `.
@@ -190,6 +190,7 @@ mod tests {
     assert_eq!(conditions[1].source, Source::Current(CurrentRef::Absolute("/srv/code/rank.py")));
     assert_eq!(conditions[2].source, Source::Current(CurrentRef::Branch { branch: "main", path: "src/universe.py" }));
     assert_eq!(conditions[3].source, Source::Own);
+    assert_eq!(conditions.iter().map(|condition| condition.line).collect::<Vec<_>>(), [7, 8, 9, 10]);
   }
 
   #[test]
@@ -213,14 +214,16 @@ mod tests {
   }
 
   #[test]
-  fn none_beside_a_condition_is_refused() {
+  fn none_beside_a_condition_is_refused_naming_its_line() {
     let error = parse(&spec("- (none)\n- fee | own")).unwrap_err();
+    assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("beside a condition"), "{error}");
   }
 
   #[test]
-  fn an_empty_section_is_refused_with_the_none_form() {
+  fn an_empty_section_is_refused_naming_the_heading_line_and_the_none_form() {
     let error = parse(&spec("")).unwrap_err();
+    assert!(error.contains("line 5"), "{error}");
     assert!(error.contains(NONE_LINE), "{error}");
   }
 

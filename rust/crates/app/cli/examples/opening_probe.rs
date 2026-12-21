@@ -21,6 +21,9 @@
 //! threadreply <text_file> <turn_file>   the thread reply check's production read (thread_reply_probe_input and the
 //!                                      row's questions) through read_probe on the cold-read call class; prints the
 //!                                      answer, the backend, the failed attempts, the parsed findings, or the error
+//! spec <spec_file>                     the dispatch read of a task spec: the section's form and sources, then the
+//!                                      cold read through the functions `charliebot delegate` calls; creates no task
+//!                                      and records no round
 //! remaining <list_json> <waiting_json> <turn_file>
 //!                                      the Remaining check's production input (remaining_probe_input)
 //! segments <page>                      the quoted segments of a page's opening, one per line
@@ -60,6 +63,7 @@ fn main() -> anyhow::Result<()> {
     Some("turn") if args.len() == 3 => turn(&args[2]),
     Some("threadturn") if args.len() == 3 => thread_turn(&args[2]),
     Some("threadreply") if args.len() == 4 => thread_reply(&args[2], &args[3]),
+    Some("spec") if args.len() == 3 => spec(&args[2]),
     Some("remaining") if args.len() == 5 => remaining(&args[2], &args[3], &args[4]),
     Some("segments") if args.len() == 3 => segments(&args[2]),
     Some("segment") if args.len() >= 3 => segment(&args[2..]),
@@ -69,8 +73,8 @@ fn main() -> anyhow::Result<()> {
        logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> <turn_file> <message_file|-> \
        <goal_file|-> | now <text_file> | \
        ask <item_json> <linked_page|-> | settle <items_json> <turn_file> | turn <session_dir> | \
-       threadturn <events_file> | threadreply <text_file> <turn_file> | remaining <list_json> <waiting_json> \
-       <turn_file> | segments <page> | segment <text>... | judge <page> <candidates_file>"
+       threadturn <events_file> | threadreply <text_file> <turn_file> | spec <spec_file> | remaining <list_json> \
+       <waiting_json> <turn_file> | segments <page> | segment <text>... | judge <page> <candidates_file>"
     ),
   }
 }
@@ -380,6 +384,38 @@ fn thread_reply(text_file: &str, turn_file: &str) -> anyhow::Result<()> {
     Err(error) => json!({"secs": secs, "error": format!("{error:#}")}),
   };
   println!("{line}");
+  Ok(())
+}
+
+/// The dispatch read of a task spec: the section's form and sources, then one cold read of the whole text, through the
+/// functions that `charliebot delegate` calls. Prints a refusal, or the answer, the backend that gave it and the parsed
+/// findings. It creates no task and records no round.
+fn spec(spec_file: &str) -> anyhow::Result<()> {
+  let host = charliebot_cli::host::compose()?;
+  let task_spec = std::fs::read_to_string(spec_file)?;
+  let section = charliebot_cli::commands::delegate_test_conditions::check_section(
+    &task_spec,
+    charliebot_store::metadata::TaskType::ScriptRun,
+    Some(host.repo_root.path()),
+    &host.cfg.charliebot_home,
+  );
+  if let Err(refusal) = section {
+    println!("{}", json!({"code": refusal.code, "refused": refusal.body}));
+    return Ok(());
+  }
+  let started = Instant::now();
+  match charliebot_tasks::task_conditions_check::read_spec(&host, &task_spec) {
+    Ok(reading) => println!(
+      "{}",
+      json!({
+        "secs": started.elapsed().as_secs_f64(),
+        "backend": reading.backend,
+        "answer": reading.answer,
+        "findings": reading.findings,
+      })
+    ),
+    Err(reason) => println!("{}", json!({"secs": started.elapsed().as_secs_f64(), "error": reason})),
+  }
   Ok(())
 }
 

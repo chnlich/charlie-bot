@@ -13,7 +13,7 @@ pub enum RunKind {
   Review,
   Iteration,
   ScheduledStep,
-  /// The read-only check of a finished script-run task's work against its listed test conditions.
+  /// The check of a finished script-run task's work against its listed test conditions.
   ConditionsCheck,
 }
 

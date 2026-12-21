@@ -1,6 +1,7 @@
-//! The conditions check that a finished script-run task's work run starts: a read-only run of the work run's sandbox that
-//! compares the spec's listed test conditions with the scripts. Its end decides how the work run delivers; the check
-//! never lands and never starts a fix round (`conditions_check`).
+//! The conditions check that a finished script-run task's work run starts: a run of the work run's sandbox that
+//! compares the spec's listed test conditions with the scripts. Its rules say that it changes no file, commits nothing,
+//! reruns no script and starts no other run. In code it has no landing path and no fix round, and its end decides how
+//! the work run delivers (`conditions_check`).
 
 use std::collections::HashSet;
 
@@ -144,6 +145,10 @@ impl TaskExecutionAdapter {
         }
       }
       Delivery::Blocked(summary) => {
+        // A blocked report is posted with its summary as it stands, so the work run's own report is appended here. A
+        // complete one is judged against the same report by `evaluate_automatic_completion`, which prepends the check.
+        let report = crate::expected_outputs::assess_delivery(&self.features.store, meta, work_run).await;
+        let summary = format!("{summary}\n\n{}", report.summary);
         self.report_failure_to_parent_with_refs(session_id, work_run, "blocked", &summary, &refs).await
       }
     }

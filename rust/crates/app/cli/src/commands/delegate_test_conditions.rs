@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 const HELD_EXIT_CODE: i32 = 3;
 
 /// Checks the section of a spec: its form, and each source it names. A script-run spec without the section is refused.
-/// One refusal lists every source that fails.
-pub(super) fn check_section(
+/// One refusal lists every source that fails, each with the line it sits on.
+pub fn check_section(
   task_spec: &str,
   task_type: StoreTaskType,
   repo: Option<&Path>,
@@ -43,7 +43,12 @@ pub(super) fn check_section(
   let mut failures = Vec::new();
   for condition in &conditions {
     if let Some(failure) = source_failure(condition, repo, home)? {
-      failures.push(format!("- {}: {failure}", condition.text));
+      failures.push(format!(
+        "- line {}: {}: {failure}. Accepted forms: {}",
+        condition.line,
+        condition.text,
+        test_conditions::ACCEPTED_FORMS
+      ));
     }
   }
   if failures.is_empty() {
@@ -86,7 +91,7 @@ fn source_failure(condition: &TestCondition<'_>, repo: Option<&Path>, home: &Pat
 /// The dispatch read of a script-run spec. The spec file's held reads in this run decide the round: the server answers
 /// whether this submission is read, or posts with the findings of its earlier holds recorded. A read with findings
 /// records itself, prints each finding and exits 3; a read that gives no answer records its reason and exits 1.
-pub(super) fn check_dispatch_read(
+pub fn check_dispatch_read(
   lazy_host: &LazyHost,
   session_id: &str,
   task_spec_path: &Path,
@@ -120,8 +125,8 @@ pub(super) fn check_dispatch_read(
   Err(CliExit::contract(
     json!({"error": concat!(
       "Nothing was dispatched: the cold read lists test conditions outside the spec's ## Test Conditions section. ",
-      "Add each listed condition to the section with its source, or state why it is not a test condition, ",
-      "then run the command again; the third submission dispatches with the findings recorded."
+      "Add each listed condition to the section with its source, then run the command again; ",
+      "a spec file held twice dispatches on its third submission with the findings recorded."
     )}),
     HELD_EXIT_CODE,
   ))
@@ -212,11 +217,13 @@ mod tests {
   }
 
   #[test]
-  fn a_requester_quote_the_session_does_not_hold_is_refused() {
+  fn a_requester_quote_the_session_does_not_hold_is_refused_naming_its_line_and_the_forms() {
     let home = home_with_chat_log(b"{\"type\": \"user\", \"content\": \"keep the fee at 2 bps\"}\n");
     let text = spec(&format!("- fee | requester: 「charge 5 bps」 (session {SESSION}, user)"));
     let message = refusal(check_section(&text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
+    assert!(message.contains("line 7"), "{message}");
     assert!(message.contains("charge 5 bps"), "{message}");
+    assert!(message.contains("Accepted forms"), "{message}");
   }
 
   #[test]
@@ -227,12 +234,14 @@ mod tests {
   }
 
   #[test]
-  fn a_current_file_that_does_not_exist_is_refused() {
+  fn a_current_file_that_does_not_exist_is_refused_naming_its_line_and_the_forms() {
     let home = tempfile::tempdir().expect("a temp home");
     let missing = home.path().join("missing.py");
     let text = spec(&format!("- rank | current: {}", missing.display()));
     let message = refusal(check_section(&text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
+    assert!(message.contains("line 7"), "{message}");
     assert!(message.contains("does not exist"), "{message}");
+    assert!(message.contains("Accepted forms"), "{message}");
   }
 
   #[test]

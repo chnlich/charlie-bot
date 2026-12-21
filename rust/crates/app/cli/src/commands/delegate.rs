@@ -24,13 +24,12 @@ use serde_json::{Map, Value, json};
 
 #[path = "delegate_origin_check.rs"]
 mod delegate_origin_check;
-#[path = "delegate_test_conditions.rs"]
-mod delegate_test_conditions;
 
 use charliebot_tasks::delegate_sources::{self, SourceCheckError};
 use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
 
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
+use crate::commands::delegate_test_conditions;
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
 /// and the refusal name the same forms.

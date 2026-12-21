@@ -69,6 +69,23 @@ fn result_script(summary: &str) -> String {
   format!("printf '%s\\n' '{}'", serde_json::to_string(&event).expect("JSON event serializes"))
 }
 
+/// A script that answers its first call with `first` and each later call with `later`, counting its calls in
+/// `control_dir`.
+fn counted_result_script(control_dir: &Path, first: &str, later: &str) -> String {
+  let control = control_dir.display();
+  let event = |summary: &str| {
+    serde_json::to_string(&json!({"type": "result", "subtype": "success", "result": summary}))
+      .expect("JSON event serializes")
+  };
+  format!(
+    "counter=0; if [ -f '{control}/count' ]; then counter=$(/bin/cat '{control}/count'); fi; counter=$((counter + 1)); \
+     printf '%s' \"$counter\" > '{control}/count'; if [ \"$counter\" -eq 1 ]; then printf '%s\\n' '{}'; else printf \
+     '%s\\n' '{}'; fi",
+    event(first),
+    event(later)
+  )
+}
+
 /// A CLI whose balance is spent: one errored `result` event with the aigw line, then exit 1.
 fn spent_quota_script() -> String {
   let event = json!({
@@ -3609,19 +3626,29 @@ async fn script_run_checked_against(spec: &str, conclusion: &str) -> anyhow::Res
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", spec).await?;
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
-  let check_id = control_events::stable_run_id(&worker.id, "conditions_check:run-work");
-  let deadline = Instant::now() + TEST_DEADLINE;
-  while stack.store().read_run_sync(&worker.id, &check_id)?.is_none() {
-    anyhow::ensure!(Instant::now() < deadline, "the work run did not register its conditions check");
-    tokio::time::sleep(Duration::from_millis(20)).await;
-  }
-  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &check_id).await?, RunOutcomeKind::Success);
-  let check = stack.store().read_run_sync(&worker.id, &check_id)?.context("the check run record exists")?;
+  let check = wait_for_conditions_check(&stack, &guard, &worker.id, "run-work").await?;
   assert_eq!(check.kind, RunKind::ConditionsCheck);
   assert_eq!(check.backend.as_deref(), Some("fake2"), "the check runs on the other member");
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review), "no review run follows");
   let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
-  Ok((reports, check_id, stack))
+  Ok((reports, check.id, stack))
+}
+
+/// The conditions check of the work run `work_run_id`, once it has ended successfully.
+async fn wait_for_conditions_check(
+  stack: &Stack,
+  guard: &ProcessGroupGuard,
+  session_id: &str,
+  work_run_id: &str,
+) -> anyhow::Result<RunRecord> {
+  let check_id = control_events::stable_run_id(session_id, &format!("conditions_check:{work_run_id}"));
+  let deadline = Instant::now() + TEST_DEADLINE;
+  while stack.store().read_run_sync(session_id, &check_id)?.is_none() {
+    anyhow::ensure!(Instant::now() < deadline, "the work run did not register its conditions check");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  assert_eq!(wait_for_run(stack, guard, session_id, &check_id).await?, RunOutcomeKind::Success);
+  stack.store().read_run_sync(session_id, &check_id)?.context("the check run record exists")
 }
 
 #[tokio::test]
@@ -3636,6 +3663,7 @@ async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
+  assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
   assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
   Ok(())
 }
@@ -3652,6 +3680,24 @@ async fn a_listed_condition_that_matches_completes_the_script_run_with_the_check
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");
+  assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
+  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_condition_the_section_does_not_list_completes_the_script_run_as_unlisted_only() -> anyhow::Result<()> {
+  let (reports, check_id, _stack) = script_run_checked_against(
+    LISTED_SPEC,
+    "CONDITIONS: unlisted only\n| fee | own | script charges 2 bps (run.py:12) | yes |\n- universe: A-shares",
+  )
+  .await?;
+  assert_eq!(reports.len(), 1);
+  assert_eq!(reports[0]["outcome"], "completed");
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with("CONDITIONS: unlisted only"), "{summary}");
+  assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
   assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
   Ok(())
 }
@@ -3663,6 +3709,36 @@ async fn a_check_without_a_first_line_completes_the_script_run_as_not_checked() 
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: not checked"), "{summary}");
+  assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() -> anyhow::Result<()> {
+  let control = tempfile::tempdir()?;
+  let script = counted_result_script(
+    control.path(),
+    "scripts ran",
+    "CONDITIONS: all match\n| fee | own | script charges 2 bps (run.py:12) | yes |",
+  );
+  let stack = Stack::start_with(vec![script_option("fake", &script)], vec!["fake".to_string()]).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run = TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(LISTED_SPEC, None) };
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", LISTED_SPEC).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let check = wait_for_conditions_check(&stack, &guard, &worker.id, "run-work").await?;
+  assert_eq!(check.backend.as_deref(), Some("fake"), "the only selectable backend is the work run's");
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_eq!(reports[0]["outcome"], "completed");
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");
+  let note = summary.find("ran on the work run's backend").context("the fallback note is in the summary")?;
+  let report = summary.find("scripts ran").context("the work run's report is in the summary")?;
+  assert!(note < report, "the fallback note stays with the check's part: {summary}");
   Ok(())
 }
 

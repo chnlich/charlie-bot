@@ -61,12 +61,12 @@ The status head pins the PR head that the land step names.
 Land the PR at that head.
 The land then moves the live store to exactly the version that this run committed and linted.
 Use these fields in the landed-day header:
-- `landed`: the landed range
 - `commits`: the commit count
 - `diff_path`: the diff link
-The header names this run's landed range and links to its diff.
+The landed range goes into the page's folded block, not its open text.
 When the command refuses, keep the PR as it stands.
-Quote the refusal on the page and in your final message.
+The page's folded block holds the refusal verbatim; the page's open text and your final message name its cause in
+plain words.
 The next run's land carries these commits, and the user learns why the day did not land.
 
 Step 5: render the PR page.
@@ -77,15 +77,19 @@ Replace every placeholder and delete the BLOCK comments.
 Write the filled prose in the report language that the instance's own rules name.
 The template fixes the page layout, so every PR page reads alike.
 The page names every PR commit (`git log <base>..<head>` subjects with their proof lines), today's
-rewrites, the recorded conflicts, and the candidates rejected since the PR opened.
-Fill the header from the `land` output:
-- the `landed` range
+rewrites, the recorded conflicts, and the candidates rejected since the PR opened. The open text names each commit,
+conflict and candidate by its content, and it shows no identifier. Identifiers follow the Naming section of
+`prompts/master.md`: each goes into a link target or into the folded block at the page end.
+Fill the landed-day header from the `land` output:
 - the `commits` count
 - the `diff_path` link
-After a refusal, fill the header with:
-- the `head` SHA and `diff_path` link from the Step 4 `status` output
-- the quoted refusal from the `land` output
-The refusal header links to the pending version and explains why it stayed pending.
+Fill the folded block with the landed range from the `land` output, and with each PR commit's short SHA and each
+listed candidate's staging filename.
+After a refusal, fill the refusal header with:
+- the `diff_path` link from the Step 4 `status` output
+- the refusal's cause in plain words, from the `land` output
+Fill the folded block with the `head` SHA from the Step 4 `status` output and the refusal verbatim from the `land` output.
+The refusal header explains in plain words why the PR stayed pending.
 Start the rejected-candidates block at the Step 4 `opened` date.
 This block lists only the rejections that this PR has held.
 Write `memory_report_<YYYY-MM-DD>.html` to the session's artifacts directory, `../../artifacts/`
@@ -95,9 +99,10 @@ The user opens the page from that directory, and the root-relative link opens th
 
 Your final message gives:
 - the page path
-- the landed range, or the quoted refusal
+- the landed commit count, or the refusal's cause in plain words
 - the diff link
 - the day's disposition counts (`admit N, revise N, reject N`)
+The final message's text shows no identifier; an identifier appears only inside a link target.
 The user reads this outcome before opening the page.
 Write the diff link in the form that the skill's "Proposal review and landing" chapter states.
 That form sends the user's diff-page comments to this curator session.

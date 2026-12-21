@@ -16,10 +16,13 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::acp::recovery::Recovery;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
 };
-use crate::event_builders::{make_error_event, make_result_event, make_text_event};
+use crate::event_builders::{
+  make_error_event, make_result_event, make_system_message_event, make_text_event,
+};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
 use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
@@ -47,11 +50,15 @@ pub struct DialectOutput {
 
 /// An agent's own reading of its `session/update` kinds and prompt-response usage. `None` from `update` keeps the
 /// codec's standard reading of that update. `counts_response_usage` decides whether a prompt response's `usage`
-/// counts; the default counts it.
+/// counts; the default counts it. `recovery_prompt` names the text that continues the session after a rejected
+/// prompt, or `None` when the rejection ends the prompt; the default recovers nothing.
 pub trait AcpDialect: Send {
   fn update(&mut self, update: &Value) -> Option<DialectOutput>;
   fn counts_response_usage(&self) -> bool {
     true
+  }
+  fn recovery_prompt(&self, _error: &Value) -> Option<&'static str> {
+    None
   }
 }
 
@@ -73,8 +80,9 @@ pub struct AcpCodec {
   texts: BTreeMap<u64, String>,
   /// The highest prompt id whose response was error-free: it names the turn's final answer.
   final_prompt: Option<u64>,
-  /// Whether the initial prompt's response was error-free: the turn's status.
+  /// Whether the initial prompt, or the continuation that recovered it, was answered error-free: the turn's status.
   initial_succeeded: Option<bool>,
+  recovery: Recovery,
   usage: Usage,
   ended: bool,
   dialect: Option<Box<dyn AcpDialect>>,
@@ -98,6 +106,7 @@ impl AcpCodec {
       texts: BTreeMap::new(),
       final_prompt: None,
       initial_succeeded: None,
+      recovery: Recovery::default(),
       usage: Usage::default(),
       ended: false,
       dialect,
@@ -189,7 +198,17 @@ impl AcpCodec {
     if !self.outstanding.remove(&id) {
       return Observed { events, signals };
     }
+    let recovery_prompt = error.and_then(|error| self.dialect.as_ref()?.recovery_prompt(error));
     match error {
+      Some(error) if recovery_prompt.is_some_and(|text| self.recovery.take_over(text)) => {
+        // The request's message stays undelivered: the session holds it, and the continuation's answer delivers it.
+        if emit {
+          let cause = error.get("message").and_then(Value::as_str).unwrap_or_default();
+          events.push(make_system_message_event(&format!(
+            "The agent rejected the prompt ({cause}). Continuing the same session once."
+          )));
+        }
+      }
       Some(error) => {
         if emit {
           events.push(error_event(error));
@@ -209,12 +228,14 @@ impl AcpCodec {
           self.usage.add_response(raw);
         }
         self.final_prompt = Some(self.final_prompt.map_or(id, |last| last.max(id)));
-        if id == FIRST_PROMPT_ID {
+        if id == FIRST_PROMPT_ID
+          || (self.initial_succeeded.is_none() && self.recovery.is_continuation(id))
+        {
           self.initial_succeeded = Some(true);
         }
       }
     }
-    if self.outstanding.is_empty() && !self.ended {
+    if self.turn_may_end() && !self.ended {
       self.ended = true;
       let succeeded = self.initial_succeeded == Some(true);
       signals.push(MidturnSignal::TurnEnded { succeeded });
@@ -361,8 +382,27 @@ impl MidturnCodec for AcpCodec {
     Ok(())
   }
 
+  fn take_system_input(&mut self) -> anyhow::Result<Option<EncodedInput>> {
+    let Some(text) = self.recovery.owed() else {
+      return Ok(None);
+    };
+    let id = self.next_id;
+    let line = self.prompt_line(id, text)?;
+    self.next_prompt();
+    self.recovery.written(id);
+    Ok(Some(EncodedInput { key: id.to_string(), line }))
+  }
+
+  fn restore_system_input(&mut self, key: &str) -> anyhow::Result<()> {
+    let id = key
+      .parse::<u64>()
+      .with_context(|| format!("the input log names request {key}, not a JSON-RPC id"))?;
+    self.recovery.written(id);
+    Ok(())
+  }
+
   fn turn_may_end(&self) -> bool {
-    self.outstanding.is_empty()
+    self.outstanding.is_empty() && self.recovery.owed().is_none()
   }
 
   fn resume(

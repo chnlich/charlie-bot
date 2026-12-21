@@ -26,6 +26,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch::{self, Receiver, Sender};
 
 mod delivery_event;
+mod system_input;
 
 /// The `backend_kwargs` key that turns the live user-input path on for one Run. The backend's
 /// `midturn_launch_kwargs` writes it, and the task dispatcher reads it before binding the process, so both match this
@@ -87,6 +88,17 @@ pub trait MidturnCodec: Send {
   fn encode_input(&mut self, input_id: &str, content: &str)
   -> anyhow::Result<Option<EncodedInput>>;
 
+  /// The next write the codec itself owes the agent, such as a prompt that continues a failed one. It carries no user
+  /// input. A codec that owes none keeps the default.
+  fn take_system_input(&mut self) -> anyhow::Result<Option<EncodedInput>> {
+    Ok(None)
+  }
+
+  /// Names a system write that the input log holds, before `resume` reads the output again.
+  fn restore_system_input(&mut self, _key: &str) -> anyhow::Result<()> {
+    Ok(())
+  }
+
   /// Removes a write from codec state when logging or writing it failed, so later output cannot acknowledge it.
   fn write_failed(&mut self, key: &str);
 
@@ -112,7 +124,8 @@ pub trait MidturnCodec: Send {
   fn restore_undelivered(&mut self, undelivered: &[String]) -> anyhow::Result<()>;
 }
 
-/// One input-log record: a write's key, and the input event ids it carries (none for the initial prompt).
+/// One input-log record: a write's key, and the input event ids it carries (none for the initial prompt and for a
+/// system write).
 #[derive(Serialize, Deserialize)]
 struct LedgerLine {
   key: String,
@@ -193,6 +206,7 @@ impl DeliveryState {
   pub fn resume(&self, transport_dir: &Path, cursor: u64) -> anyhow::Result<()> {
     let logged = self.read_input_log()?;
     let keys = logged.iter().map(|line| line.key.clone()).collect::<Vec<_>>();
+    self.restore_system_inputs(&logged)?;
     {
       let mut ledger = self.ledger.lock().expect("mid-turn ledger mutex is not poisoned");
       for line in logged {
@@ -311,7 +325,7 @@ impl DeliveryState {
     writer.exited = Some(exited);
     writer.stdin = Some(stdin);
     self.initial_written.0.send_replace(true);
-    Ok(())
+    self.write_system_inputs(&mut writer).await
   }
 
   /// Writes the Run's initial prompt with its stdin left open. `exited` reports the child's exit.
@@ -386,7 +400,9 @@ impl DeliveryState {
       writer.write_error = Some(error.to_string());
     }
     self.initial_written.0.send_replace(true);
-    result
+    result?;
+    // The agent can reject the prompt before this commit, while no stdin is held for the system write it owes.
+    self.write_system_inputs(&mut writer).await
   }
 
   /// Settles a staged prompt whose write failed: its input-log line is rolled back and its record marked failed.
@@ -495,12 +511,13 @@ impl DeliveryState {
     Ok(events)
   }
 
-  /// Applies a candidate turn end under the write lock. The input closes only when no written request still awaits its
+  /// Writes the codec's owed system inputs, then applies a candidate turn end under the write lock. The input closes only when no written request still awaits its
   /// answer; otherwise the candidate lapses, and the answer that clears the last request signals it again.
   ///
   /// When a resumed or drained Run holds no open stdin handle, settling still records the closed state and status so
   /// post-restart follows and scans observe the turn end.
   pub async fn settle_turn(&self) -> anyhow::Result<()> {
+    self.write_system_inputs(&mut *self.writer.lock().await).await?;
     let Some(succeeded) =
       self.turn.lock().expect("mid-turn turn mutex is not poisoned").candidate.take()
     else {

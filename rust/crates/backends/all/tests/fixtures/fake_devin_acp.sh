@@ -3,7 +3,8 @@
 # requests.log. Marker files beside it steer the script: `hold` holds the first session/prompt until a second one
 # arrives (the mid-turn shape), `reject` answers session/prompt with an error, `crash` exits 3 mid-prompt, and `gate`
 # holds each turn after its tool call until the host has projected that call (the `tool-seen` marker), or 20 seconds
-# pass; `gate-result` then records `projected` or `timeout`.
+# pass; `gate-result` then records `projected` or `timeout`. `empty-once` rejects the first session/prompt as a turn
+# the model ended without a response, after some output; `empty-always` rejects every one that way.
 set -u
 dir=$(dirname "$0")
 printf '%s\n' "$@" >"$dir/argv.txt"
@@ -42,6 +43,13 @@ emit_prompt() {
   printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":15009,"outputTokens":16,"cachedReadTokens":10752}}}\n' "$id"
 }
 
+# A rejected prompt of a turn the model ended without a response: some text and one inference, then the error.
+emit_empty() {
+  emit_update '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$session_id'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before-empty"}}}}'
+  emit_update '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$session_id'","update":{"sessionUpdate":"usage_update","used":110,"size":262144,"_meta":{"cognition.ai/inputTokens":100,"cognition.ai/outputTokens":10,"cognition.ai/cachedReadTokens":0}}}}'
+  printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32021,"message":"The model ended its turn without a response. Send a message to continue.","data":{"cognition.ai/errorKind":"empty_response","cognition.ai/retryable":true}}}\n' "$1"
+}
+
 # A held prompt's late answer: the response alone, no updates.
 emit_bare() {
   printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$1"
@@ -72,6 +80,8 @@ while IFS= read -r line; do
       : >"$dir/prompt.$id"
       if [ -e "$dir/reject" ]; then
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"prompt refused"}}\n' "$id"
+      elif [ -e "$dir/empty-always" ] || { [ -e "$dir/empty-once" ] && [ "$id" = "4" ]; }; then
+        emit_empty "$id"
       elif [ -e "$dir/crash" ]; then
         printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$session_id'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}'
         exit 3

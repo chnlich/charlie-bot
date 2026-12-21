@@ -46,6 +46,9 @@ pub const SETTLE_QUESTIONS_SECTION: &str = "settle_questions";
 /// The Remaining prompt pair under `prompts/cold_read.md`.
 pub const REMAINING_SYSTEM_SECTION: &str = "remaining_system_prompt";
 pub const REMAINING_QUESTIONS_SECTION: &str = "remaining_questions";
+/// The task-conditions prompt pair under `prompts/cold_read.md`.
+pub const TASK_CONDITIONS_SYSTEM_SECTION: &str = "task_conditions_system_prompt";
+pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
 /// The opening check's judge prompt pair under `prompts/cold_read.md`: the registry row's pair.
 const OPENING_SYSTEM_SECTION: &str = "opening_judge_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
@@ -75,6 +78,9 @@ pub const REMAINING: &str = "remaining";
 pub const DRAFT: &str = "draft";
 pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
+/// The read of a task spec before it dispatches: the test conditions that the spec states outside its
+/// `## Test Conditions` section.
+pub const TASK_CONDITIONS: &str = "task_conditions";
 
 /// What a caller does with a cold read's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +112,7 @@ pub struct ColdReadRow {
 
 /// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
 /// reads the reply questions, so it is named by `DRAFT` and has no row here.
-pub const REGISTRY: [ColdReadRow; 9] = [
+pub const REGISTRY: [ColdReadRow; 10] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
@@ -161,6 +167,12 @@ pub const REGISTRY: [ColdReadRow; 9] = [
     questions_section: OPENING_QUESTIONS_SECTION,
     refusal: RefusalRule::RefuseOnFindings,
   },
+  ColdReadRow {
+    name: TASK_CONDITIONS,
+    system_section: TASK_CONDITIONS_SYSTEM_SECTION,
+    questions_section: TASK_CONDITIONS_QUESTIONS_SECTION,
+    refusal: RefusalRule::HoldOnFindings,
+  },
 ];
 
 /// The registry row named `name`, or `None` for a name no row carries.
@@ -176,7 +188,7 @@ impl ColdReadRow {
 }
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
-pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW];
+pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS];
 /// The event field that hashes a cold-read reply's text.
 pub const REPLY_SHA256_FIELD: &str = "reply_sha256";
 /// The placeholder in the questions that the trigger message replaces.
@@ -785,6 +797,7 @@ mod tests {
       (REMAINING, RefusalRule::HoldPerListRound),
       (NOW, RefusalRule::RefuseOnFindings),
       (OPENING, RefusalRule::RefuseOnFindings),
+      (TASK_CONDITIONS, RefusalRule::HoldOnFindings),
     ];
     assert_eq!(REGISTRY.len(), expected.len());
     let expected_and_registered = expected.into_iter().zip(REGISTRY.iter());
@@ -794,7 +807,7 @@ mod tests {
       assert_eq!((registered.name, registered.refusal), (name, refusal));
     }
     assert!(row("unknown-check").is_none());
-    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW]);
+    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS]);
   }
 
   /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.

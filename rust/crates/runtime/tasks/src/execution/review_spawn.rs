@@ -122,6 +122,37 @@ impl TaskExecutionAdapter {
     })
   }
 
+  /// The reviewer backend that a review of `work_run`, or its conditions check, runs on: a backend other than the work
+  /// run's when one is selectable, else the work run's own (`review::select_reviewer_backend`).
+  pub(super) async fn select_reviewer(
+    &self,
+    session_id: &str,
+    work_run: &RunRecord,
+    tried_backends: &[String],
+    used_backends: &HashSet<String>,
+  ) -> anyhow::Result<ReviewerBackendDecision> {
+    let cfg = self.features.config.get()?;
+    let selector = self.pool.selector(&cfg);
+    let meta = self.features.store.load_meta(session_id).await?;
+    let route = meta
+      .as_ref()
+      .and_then(|meta| meta.extra("route"))
+      .filter(|value| !value.is_null())
+      .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
+      .transpose()?;
+    review::select_reviewer_backend(
+      &cfg,
+      &selector,
+      ReviewScope {
+        route: route.as_ref(),
+        worker_backend: work_run.backend.as_deref().unwrap_or_default(),
+        worker_model: work_run.model.as_deref(),
+        tried_backends,
+        used_backends,
+      },
+    )
+  }
+
   /// Starts the one retry of a moved-head review that `run` ended without a verdict, while it read the head that the
   /// landing records as `review-needed`, and no other review of `work_run` reads that head yet. Returns whether the
   /// run's follow-up ends here. `false` leaves the end to the caller, which reports it to the parent as it does for
@@ -221,26 +252,10 @@ impl TaskExecutionAdapter {
     );
     let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
     let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
-    let cfg = self.features.config.get()?;
-    let selector = self.pool.selector(&cfg);
-    let meta = store.load_meta(session_id).await?;
-    let route = meta
-      .as_ref()
-      .and_then(|meta| meta.extra("route"))
-      .filter(|value| !value.is_null())
-      .map(|value| serde_json::from_value::<BackendRoute>(value.clone()))
-      .transpose()?;
-    let (backend, model, _tried) = match review::select_reviewer_backend(
-      &cfg,
-      &selector,
-      ReviewScope {
-        route: route.as_ref(),
-        worker_backend: work_run.backend.as_deref().unwrap_or_default(),
-        worker_model: work_run.model.as_deref(),
-        tried_backends: &tried_backends,
-        used_backends: &used_backends,
-      },
-    )? {
+    let (backend, model, _tried) = match self
+      .select_reviewer(session_id, work_run, &tried_backends, &used_backends)
+      .await?
+    {
       ReviewerBackendDecision::Selected(selection) => selection,
       ReviewerBackendDecision::Unavailable { reason } => {
         tracing::warn!(target: "charliebot_tasks", session_id, work_run = %work_run.id, "reviewer_backends_exhausted");

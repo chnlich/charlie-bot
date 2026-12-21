@@ -30,6 +30,7 @@ use charliebot_store::metadata::{
   REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType,
 };
 use charliebot_store::run_records::RunOutcomeKind;
+use charliebot_store::test_conditions;
 use charliebot_store::{CreateTask, RunKind, RunRecord, SESSION_NOT_FOUND_DETAIL, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -260,6 +261,9 @@ fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
       control_events::CRON_REQUEST_ID_PREFIX
     ));
   }
+  // The server checks the form of a section that is present; the command also checks the sources and requires the
+  // section of a script-run.
+  test_conditions::parse(&request.description)?;
   let task_type = request.task_type.as_str();
   if request.task_type == TaskType::ColdRead && request.cold_read.is_none() {
     return Err("cold-read delegations require cold_read".to_string());
@@ -1723,6 +1727,25 @@ mod tests {
       let post = send(&router, Method::POST, path, post_body).await;
       assert_eq!(post.status(), StatusCode::NOT_FOUND, "POST {path} must reach its handler");
     }
+  }
+
+  #[test]
+  fn a_test_conditions_section_is_checked_for_its_form_and_a_bound_task_is_not() {
+    let script_run = |description: &str| {
+      parse_delegate_request(Some(json!({
+        "session_id": "synthetic-session",
+        "description": description,
+        "task_type": "script-run",
+        "keep_worktree": false,
+      })))
+      .map_err(|_| "the request body is refused")
+      .expect("the body parses")
+    };
+    let malformed = script_run("## Goal\n\nRun.\n\n## Test Conditions\n\n- fee of 2 bps\n");
+    let detail = delegate_field_contract(&malformed).expect_err("a malformed line is refused");
+    assert!(detail.contains("line"), "{detail}");
+    delegate_field_contract(&script_run("## Goal\n\nRun.\n")).expect("a spec without the section is accepted");
+    delegate_field_contract(&script_run("## Test Conditions\n\n- (none)\n")).expect("none is accepted");
   }
 
   #[tokio::test]

@@ -3589,3 +3589,101 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   Ok(())
 }
+
+/// A script-run spec that lists one test condition.
+const LISTED_SPEC: &str = "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- fee of 2 bps | own\n";
+
+/// A script-run task whose spec is `spec`: its work run succeeds on `fake`, and the conditions check that
+/// follows runs on `fake2`, the only pool member, with `conclusion` as its conclusion. Returns the parent's child
+/// reports, the check run's id, and the stack, so each test reads the delivery it expects.
+async fn script_run_checked_against(spec: &str, conclusion: &str) -> anyhow::Result<(Vec<Value>, String, Stack)> {
+  let stack = Stack::start_with(
+    vec![script_option("fake", &result_script("scripts ran")), script_option("fake2", &result_script(conclusion))],
+    vec!["fake2".to_string()],
+  )
+  .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run = TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(spec, None) };
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", spec).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let check_id = control_events::stable_run_id(&worker.id, "conditions_check:run-work");
+  let deadline = Instant::now() + TEST_DEADLINE;
+  while stack.store().read_run_sync(&worker.id, &check_id)?.is_none() {
+    anyhow::ensure!(Instant::now() < deadline, "the work run did not register its conditions check");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &check_id).await?, RunOutcomeKind::Success);
+  let check = stack.store().read_run_sync(&worker.id, &check_id)?.context("the check run record exists")?;
+  assert_eq!(check.kind, RunKind::ConditionsCheck);
+  assert_eq!(check.backend.as_deref(), Some("fake2"), "the check runs on the other member");
+  assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::Review), "no review run follows");
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  Ok((reports, check_id, stack))
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check_ref() -> anyhow::Result<()> {
+  let (reports, check_id, _stack) = script_run_checked_against(
+    LISTED_SPEC,
+    "CONDITIONS: mismatch\n| fee | own | script charges 0 bps (run.py:12) | no |",
+  )
+  .await?;
+  assert_eq!(reports.len(), 1);
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
+  assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
+  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_listed_condition_that_matches_completes_the_script_run_with_the_check_ref() -> anyhow::Result<()> {
+  let (reports, check_id, _stack) = script_run_checked_against(
+    LISTED_SPEC,
+    "CONDITIONS: all match\n| fee | own | script charges 2 bps (run.py:12) | yes |",
+  )
+  .await?;
+  assert_eq!(reports.len(), 1);
+  assert_eq!(reports[0]["outcome"], "completed");
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");
+  assert!(reports[0]["result_refs"].as_array().context("refs")?.contains(&json!(format!("review:{check_id}"))));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_check_without_a_first_line_completes_the_script_run_as_not_checked() -> anyhow::Result<()> {
+  let (reports, _check_id, _stack) = script_run_checked_against(LISTED_SPEC, "The scripts look right.").await?;
+  assert_eq!(reports[0]["outcome"], "completed");
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with("CONDITIONS: not checked"), "{summary}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_script_run_that_lists_none_starts_no_conditions_check() -> anyhow::Result<()> {
+  let spec = "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- (none)\n";
+  let stack = Stack::start_with(
+    vec![script_option("fake", &result_script("scripts ran")), script_option("fake2", &result_script("unused"))],
+    vec!["fake2".to_string()],
+  )
+  .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run = TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(spec, None) };
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", spec).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_eq!(reports[0]["outcome"], "completed");
+  assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::ConditionsCheck));
+  Ok(())
+}

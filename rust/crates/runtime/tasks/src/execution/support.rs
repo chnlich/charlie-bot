@@ -32,7 +32,10 @@ pub(super) fn launch_error_class(error: &anyhow::Error, call_site: &'static str)
 }
 
 pub(super) fn is_worker_kind(kind: RunKind) -> bool {
-  matches!(kind, RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep)
+  matches!(
+    kind,
+    RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep | RunKind::ConditionsCheck
+  )
 }
 
 pub(super) fn worker_binding(run_id: &str, session_id: &str, run: &RunRecord) -> ThreadMetadata {

@@ -41,7 +41,11 @@ fn memory_selection_for(
     .with_context(|| format!("unknown run kind {kind:?}: no memory contribution serves it"))?;
   match kind {
     RunKind::ManagerTurn => memory::select_master_memory(&memory_dir),
-    RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
+    RunKind::Work
+    | RunKind::Review
+    | RunKind::Iteration
+    | RunKind::ScheduledStep
+    | RunKind::ConditionsCheck => {
       Ok(Some(memory::select_worker_memory(&memory_dir, repo_basename(meta))?))
     }
   }

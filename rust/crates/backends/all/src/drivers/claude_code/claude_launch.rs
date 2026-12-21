@@ -50,7 +50,8 @@ pub fn declared_window_by_run_kind(run_kind: RunKind) -> u64 {
     | RunKind::Work
     | RunKind::Review
     | RunKind::Iteration
-    | RunKind::ScheduledStep => AUTO_COMPACT_DEFAULT,
+    | RunKind::ScheduledStep
+    | RunKind::ConditionsCheck => AUTO_COMPACT_DEFAULT,
   }
 }
 
@@ -99,7 +100,11 @@ struct PreToolUseGuards {
 /// The guards a run kind runs under. Scheduled steps run the scan and kill guards only.
 fn pre_tool_use_guards(run_kind: RunKind) -> PreToolUseGuards {
   match run_kind {
-    RunKind::ManagerTurn | RunKind::Work | RunKind::Review | RunKind::Iteration => {
+    RunKind::ManagerTurn
+    | RunKind::Work
+    | RunKind::Review
+    | RunKind::Iteration
+    | RunKind::ConditionsCheck => {
       PreToolUseGuards { wait_guard: true, scan_guard: true, kill_guard: true }
     }
     RunKind::ScheduledStep => {
@@ -249,7 +254,11 @@ fn headless_claude_settings_for(
       };
       settings.extend(compaction_context_hook_settings(session_id));
     }
-    RunKind::Work | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
+    RunKind::Work
+    | RunKind::Review
+    | RunKind::Iteration
+    | RunKind::ScheduledStep
+    | RunKind::ConditionsCheck => {
       let Some(session_id) = session_id else {
         anyhow::bail!("worker Claude settings require a CharlieBot session id");
       };

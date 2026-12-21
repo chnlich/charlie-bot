@@ -270,6 +270,9 @@ pub(super) async fn replay_followups_with_records(
         continue;
       }
       adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
+    } else if run.kind == RunKind::ConditionsCheck {
+      counters.followups += 1;
+      adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
     } else if run.kind == RunKind::Review {
       counters.followups += 1;
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);

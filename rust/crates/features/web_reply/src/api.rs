@@ -33,6 +33,7 @@ use crate::reply::{self, WebReplyError};
 use crate::reply_bound;
 use crate::reply_post;
 use crate::status;
+use crate::task_conditions_rounds;
 
 /// `POST /api/internal/web/reply`: records the body's text as the session's web reply.
 pub async fn post_reply(
@@ -154,6 +155,36 @@ pub async fn post_draft_unread(
     Err(response) => return *response,
   };
   answer(draft_rounds::unread(&features, &model.session_id, &model.text).await)
+}
+
+/// The body of `POST /api/internal/task-conditions/round`: the calling session's id and the spec file's absolute path.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskConditionsRoundBody {
+  session_id: String,
+  target: String,
+}
+
+/// `POST /api/internal/task-conditions/round`: whether the spec file's submission is read, or posts with its findings.
+pub async fn post_task_conditions_round(
+  State(features): State<Arc<FeatureContext>>,
+  request: Request<Body>,
+) -> Response {
+  let (parts, stream) = request.into_parts();
+  let json = match extract::read_json(&parts.headers, stream).await {
+    Ok(json) => json,
+    Err(response) => return *response,
+  };
+  let ValidatedJson(model) = match ValidatedJson::<TaskConditionsRoundBody>::from_json(json) {
+    Ok(model) => model,
+    Err(response) => return *response,
+  };
+  let identity = match caller::resolve_caller(&parts.headers, &features) {
+    Ok(identity) => identity,
+    Err(response) => return response,
+  };
+  let run_id = identity.claims().map(|claims| claims.run_id.as_str());
+  answer(task_conditions_rounds::round(&features, &model.session_id, &model.target, run_id).await)
 }
 
 /// `POST /api/internal/web/reply/unread`: returns whether the reply text has not been cold-read yet.
@@ -322,6 +353,7 @@ impl ColdReadCheckBody {
       }
       cold_read::DRAFT => (&["item", "page", "target"], &["text", "findings", "answer"]),
       cold_read::PAGE => (&["text", "item", "findings", "target"], &["page", "answer"]),
+      cold_read::TASK_CONDITIONS => (&["item", "page", "text"], &["target", "findings"]),
       _ => (&["text", "findings", "page", "target"], &["item", "answer"]),
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
@@ -393,6 +425,18 @@ async fn dispatch(
       )
       .await?;
       Ok(json!({ cold_read::REPLY_SHA256_FIELD: digest }))
+    }
+    cold_read::TASK_CONDITIONS => {
+      task_conditions_rounds::record(
+        features,
+        &model.session_id,
+        model.target.as_deref().expect("a validated task-conditions check carries its target"),
+        run_id,
+        &model.backend,
+        model.answer.as_deref(),
+        model.findings.as_deref().expect("a validated task-conditions check carries its findings"),
+      )
+      .await
     }
     cold_read::PAGE => {
       page_read::record_check(

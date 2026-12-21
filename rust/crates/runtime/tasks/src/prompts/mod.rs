@@ -33,8 +33,8 @@ pub use coherent::{
   capture_session_goals, resolve_launch_overlay,
 };
 pub use render::{
-  binding_intro, render_session_info, render_task_body, render_worktree_bindings, render_worktree_persistence,
-  repo_less_review_task_context, review_task_context,
+  binding_intro, conditions_check_task_context, render_session_info, render_task_body, render_worktree_bindings,
+  render_worktree_persistence, repo_less_review_task_context, review_task_context,
 };
 pub use run_context::{ContextReadError, read_run_context};
 pub use snapshot::{PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change};
@@ -89,8 +89,13 @@ pub fn prompt_doc_path(file: &str) -> String {
 /// The run kinds that take the manager contract (`MANAGER_KINDS`).
 pub const MANAGER_KINDS: [&str; 1] = [RunKind::ManagerTurn.as_str()];
 /// The run kinds that take the worker contract (`WORKER_KINDS`).
-pub const WORKER_KINDS: [&str; 4] =
-  [RunKind::Work.as_str(), RunKind::Review.as_str(), RunKind::Iteration.as_str(), RunKind::ScheduledStep.as_str()];
+pub const WORKER_KINDS: [&str; 5] = [
+  RunKind::Work.as_str(),
+  RunKind::Review.as_str(),
+  RunKind::Iteration.as_str(),
+  RunKind::ScheduledStep.as_str(),
+  RunKind::ConditionsCheck.as_str(),
+];
 
 /// The bounded number of coherence passes the launch-time recheck runs (`_COHERENCE_PASSES`).
 pub const COHERENCE_PASSES: usize = 3;

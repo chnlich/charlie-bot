@@ -12,6 +12,7 @@ use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::str_repr;
 use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NODE, SCOPE_SUBTREE};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, requester_words_heading_line};
+use charliebot_store::test_conditions;
 
 use super::{
   HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE, MODEL_OVERLAYS_DIR_NAME,
@@ -289,7 +290,12 @@ fn worker_kind_rule_segments(
   let repo = env.checkout;
   let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &WORKER_BASE_SECTIONS)?;
   let mut segments = vec![segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)])];
-  if kind == RunKind::Review.as_str() {
+  if kind == RunKind::ConditionsCheck.as_str() {
+    segments.push(segment(
+      review_text::conditions_check_rules_text(),
+      vec![base_source("rust/crates/runtime/tasks/src/review_text.rs:conditions_check_rules_text")],
+    ));
+  } else if kind == RunKind::Review.as_str() {
     segments.push(segment(
       review_text::review_rules_text(),
       vec![base_source("rust/crates/runtime/tasks/src/review_text.rs:review_rules_text")],
@@ -315,6 +321,16 @@ fn worker_kind_rule_segments(
       let decisions =
         sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::USER_DECISIONS_SECTION])?;
       segments.push(segment(decisions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+    }
+    // A script-run spec that lists a test condition gives its worker the rule that runs and reports the listed
+    // conditions; every other worker's contract stays as it was.
+    if let Some(task) = task
+      && prompt_task_type(Some(task)) == TaskType::ScriptRun
+      && test_conditions::lists_conditions(&task.goal).map_err(anyhow::Error::msg)?
+    {
+      let conditions =
+        sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::TEST_CONDITIONS_SECTION])?;
+      segments.push(segment(conditions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     }
   }
   Ok(segments)

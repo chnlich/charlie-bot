@@ -101,6 +101,23 @@ pub fn review_task_context(
   .join("\n\n")
 }
 
+/// The conditions check's context: the spec, the work report's paths, and the log pointer. The check reads the work
+/// run's sandbox and changes nothing (`conditions_check_task_context`).
+pub fn conditions_check_task_context(worker_log_path: &Path, spec_text: &str, work_report: Option<&str>) -> String {
+  let report = work_report
+    .filter(|report| !report.trim().is_empty())
+    .unwrap_or("(the work Run left no final report; read the scripts the spec's Test Conditions name)");
+  format!(
+    "## Context\n\
+This is a conditions check of a finished script-run task. Read the spec, the work report and each script it names; \
+change no file and rerun no script.\n\n\
+### Task spec\n{spec_text}\n\n\
+### Work report (every script that produced a result, and each condition it fixed)\n{report}\n\n\
+{}",
+    review_text::review_log_pointer(worker_log_path)
+  )
+}
+
 /// The repo-less review run's context: the spec, the later messages when the work claimed input after it, the work
 /// report's paths, and the note that there is no git to read (`repo_less_review_task_context`).
 pub fn repo_less_review_task_context(

@@ -538,6 +538,28 @@ async fn implement_work_harness_keeps_the_reviewer_stop_line() {
   assert!(!worker.contains(sections["workflow_no_reviewer"].trim()), "{worker}");
 }
 
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_script_run_that_lists_a_test_condition_gets_the_test_conditions_rule() {
+  let harness = Harness::new();
+  let tree = harness.tree().await;
+  let rule = charliebot_tasks::spawner_prompt::load_worker_prompt_sections(&harness.repo_root)
+    .expect("worker sections")[charliebot_tasks::spawner_prompt::TEST_CONDITIONS_SECTION]
+    .trim()
+    .to_string();
+  let listed = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- fee of 2 bps | own\n");
+  let listed = harness.node("w-listed", Some(&tree.low), TaskProfile::Worker, Some(listed), "WL").await;
+  let none = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- (none)\n");
+  let none = harness.node("w-none", Some(&tree.low), TaskProfile::Worker, Some(none), "WN").await;
+  assert!(harness.snapshot_for(&listed.id, "work").await.instructions_text().contains(&rule));
+  assert!(!harness.snapshot_for(&none.id, "work").await.instructions_text().contains(&rule));
+}
+
+/// A script-run task with no repo, whose spec is `goal`.
+fn script_run_task(goal: &str) -> TaskSpec {
+  TaskSpec { task_type: Some(TaskType::ScriptRun), ..worker_task(goal, None) }
+}
+
 /// The repo task of each type this test renders: a repo is set, so the repo workflow applies.
 fn repo_task(task_type: Option<TaskType>) -> TaskSpec {
   TaskSpec {

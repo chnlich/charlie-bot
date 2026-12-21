@@ -72,6 +72,8 @@ Spec precision follows the task kind. A judgment task is one whose deliverable c
 
 A spec for a kind of work listed under Requester Words in `charliebot delegate --help` carries that section.
 
+A script-run spec carries `## Test Conditions`: one line per test condition its results rest on, each ending with its source (a requester's verbatim words, a current file, or `own`), or the single line `- (none)`. `charliebot delegate` refuses a script-run spec without the section (exit 2) and checks each source. It then reads the spec once: a test condition that the spec states outside the section holds the dispatch (exit 3, no task, each finding printed). A held spec file dispatches on its third submission with the findings recorded. Once the work run of a script-run task with a listed condition succeeds, a check run compares each listed condition with the scripts; a mismatch reports the task as blocked.
+
 ### Task-spec amendments
 
 - `charliebot delegate` stores each task spec as JSON in `<child-session>/data/runs/<run>/task_spec.md`. The `goal` field holds the Markdown task text that the worker receives in its launch prompt.

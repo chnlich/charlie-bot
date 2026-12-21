@@ -104,6 +104,7 @@ mod task_state_tail;
 mod task_tree;
 mod task_tree_state;
 mod task_tree_wake;
+pub mod test_conditions;
 mod thinking;
 mod tool_rows;
 mod tree_index_flight;

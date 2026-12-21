@@ -6,6 +6,7 @@ use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
 use crate::completion::{CompletionEvidence, LandingEvidence};
+use crate::conditions_check;
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
 use crate::later_run::{EndSource, later_run_claims_report_in_store, recovered_end_waits_in_store};
@@ -213,6 +214,9 @@ impl TaskExecutionAdapter {
     if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed)) {
       self.record_empty_verify_verdict(meta, run).await?;
     }
+    if run.kind == RunKind::ConditionsCheck {
+      return self.after_conditions_check_run(meta, run, durable_outcome).await;
+    }
     if run.kind == RunKind::Review {
       return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left, false, source).await;
     }
@@ -227,6 +231,13 @@ impl TaskExecutionAdapter {
       && matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed))
     {
       return self.after_cold_read_run(meta, run, durable_outcome).await;
+    }
+    // A script-run work run whose spec lists a test condition waits for its conditions check, which decides its delivery.
+    if run.kind == RunKind::Work
+      && durable_outcome == RunOutcomeKind::Success.as_str()
+      && conditions_check::requires_check(meta.task.as_ref()).map_err(anyhow::Error::msg)?
+    {
+      return self.start_conditions_check(meta, run).await;
     }
     if durable_outcome == RunOutcomeKind::Success.as_str() {
       if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {

@@ -54,6 +54,15 @@ impl RequesterKind {
   }
 }
 
+/// Split a requester source `「quote」 (session <id>, <kind>)` at its last ` (session ` tag, so a quote may itself hold a
+/// 」. Returns the quote, the session id and the kind name.
+pub fn parse_requester_quote(text: &str) -> Option<(&str, &str, &str)> {
+  let body = text.strip_prefix('「')?;
+  let (quote, tail) = body.rsplit_once("」 (session ")?;
+  let (session_id, kind) = tail.strip_suffix(')')?.split_once(", ")?;
+  Some((quote, session_id, kind))
+}
+
 /// The events of a session's chat log, its archives and its live log in reading order, or `None` when the session has
 /// no chat log under `home`.
 pub fn session_chat_events(home: &Path, session_id: &str) -> anyhow::Result<Option<Vec<Value>>> {

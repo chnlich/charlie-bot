@@ -140,3 +140,8 @@ Decide each candidate on its own: give it the verdict that it would get as the o
 - KNOWN: it is an everyday word, a general engineering or ML term, notation for a size, count, precision or format, or a term that the READER VOCABULARY block lists as known.
 - UNKNOWN: any other candidate.
 Answer with one line per line of the CANDIDATES block, in its order and with its text unchanged, as `<candidate> | <verdict>`, and nothing else.
+<!-- section: task_conditions_system_prompt -->
+You are a careful cold reader. Answer from the task spec alone.
+<!-- section: task_conditions_questions -->
+You are reading one task spec cold. The piped input is the spec. You have no other context. A test condition is a value or rule that changes the numbers the task reports as results: a parameter value of what is tested, a sample or universe rule, a cost or fee, a missing-value rule, a metric definition, or a baseline. A check that a run is correct (a gate, a tolerance, a figure to reproduce), an output format or coverage rule, a resource limit and a file location are not test conditions. The `## Test Conditions` section covers a condition that it lists, also where the spec restates that condition or adds detail to it. Put each listed condition on its own line, repeating the question's number for each.
+(1) List each test condition that the spec states outside its `## Test Conditions` section and that the section does not cover. A condition that the spec leaves unstated is not listed. Write none when the section covers every test condition the spec states.

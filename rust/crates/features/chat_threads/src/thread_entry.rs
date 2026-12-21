@@ -96,6 +96,7 @@ pub use file_links::{application_route_links, assert_no_file_server_links, opera
 mod turn_end;
 pub use turn_end::clear_turn_acks;
 mod thread_reply;
+use thread_reply::reply_receipt;
 pub(crate) use thread_reply::{check_reply_to_thread, recorded_findings_for, target_key};
 mod pictures;
 mod quiet_round;
@@ -820,28 +821,6 @@ pub async fn post_reply_with_request_id(
 ) -> Result<Value, ThreadReplyError> {
   let _features = &handles.features;
   post_reply_with_caller_context(adapter, handles, session_id, text, request_id, None).await
-}
-
-fn reply_receipt(
-  event: &Value,
-  operator_only_links: &[String],
-  platform: &ThreadPlatform,
-) -> Value {
-  let payload = event
-    .get(platform.reply_event_type)
-    .expect("a stored thread reply contains its platform payload");
-  let chars = payload
-    .get("chars")
-    .and_then(Value::as_u64)
-    .expect("a stored reply contains its character count");
-  json!({
-    "posted": true,
-    "text": event["content"],
-    "operator_only_note": operator_only_note(operator_only_links),
-    "chars": chars,
-    "chunks": payload["chunks"],
-    (OVER_BUDGET_FIELD): is_over_budget(chars as usize),
-  })
 }
 
 async fn persist_request_event(

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use charliebot_core::event_types::COLD_READ_CHECK;
+use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
@@ -14,9 +15,8 @@ use serde_json::{Value, json};
 
 use crate::listener::reply::{self, stored_message_id};
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
-use crate::thread_entry::{
-  ThreadAdapter, ThreadReplyError, application_route_links, load_chat_events, reply_receipt,
-};
+use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events};
+use crate::thread_entry::file_links::{application_route_links, operator_only_note};
 use crate::thread_event::ThreadEventData;
 
 /// Whether a command-side reply needs a cold read and, when it does, the turn record the reader receives.
@@ -133,4 +133,26 @@ fn check_records(
       })
       .collect(),
   )
+}
+
+pub(super) fn reply_receipt(
+  event: &Value,
+  operator_only_links: &[String],
+  platform: &ThreadPlatform,
+) -> Value {
+  let payload = event
+    .get(platform.reply_event_type)
+    .expect("a stored thread reply contains its platform payload");
+  let chars = payload
+    .get("chars")
+    .and_then(Value::as_u64)
+    .expect("a stored reply contains its character count");
+  json!({
+    "posted": true,
+    "text": event["content"],
+    "operator_only_note": operator_only_note(operator_only_links),
+    "chars": chars,
+    "chunks": payload["chunks"],
+    (OVER_BUDGET_FIELD): is_over_budget(chars as usize),
+  })
 }

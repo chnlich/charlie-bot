@@ -36,8 +36,9 @@ Write this text at the level of outcomes, boundaries, and contracts so the agent
 Delegate each change to repo rule text in `prompts/` or `skills/` of the charlie-bot checkout as
 `charliebot delegate --task-type implement`, and include these three checks in its Reviewer Checklist:
 
-1. Outcome and boundary: each rule states a target outcome, safety boundary, or external contract,
-   and leaves execution steps, command pipelines, slot layouts, and phrasing templates to the agent.
+1. Outcome and boundary: each rule states, as what to do, a target outcome, safety boundary, or
+   external contract, and leaves execution steps, command pipelines, slot layouts, and phrasing
+   templates to the agent.
 2. Category and in-place revision: each rule states a category-level invariant and revises or
    replaces existing rules in place.
 3. Harness enforcement: deterministic checks live in code or CLI assertions, and the prompt states

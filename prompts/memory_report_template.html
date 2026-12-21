@@ -1,10 +1,14 @@
 <!--
 USAGE: The daily reviewer renders the memory PR page from this skeleton. Keep one header form, the landed-day
-form or the refusal-day form, and delete the other form's markup. One <section> per PR commit lists the commit subject
-(`git log <base>..<head>`) with the three proof lines from its commit body, each headed by the
-question it answers as the llm-context-guideline skill words it. Filled prose is in the report language that the
-instance's own rules name; the skeleton's static text stays as written; code, paths, and commands stay English. Each
-proof line is one sentence; verification runs before rendering and leaves no receipt on the page.
+form or the refusal-day form, and delete the other form's markup. The open body text shows no identifier (no commit
+id, session id or staging filename): each one appears only in a link target or in the folded block at the page end.
+One <section> per PR commit lists the commit subject (`git log <base>..<head>`) with the three proof lines from its
+commit body, each headed by the question it answers as the llm-context-guideline skill words it. The folded block at the
+page end (closed by default) holds every identifier: on a landed day the landed range, on a refusal day the pending
+head and the verbatim refusal; then each PR commit's short SHA and each listed candidate's staging filename. Filled prose
+is in the report language that the instance's own rules name; the skeleton's static text stays as written; code, paths,
+and commands stay English. Each proof line is one sentence; verification runs before rendering and leaves no receipt on
+the page.
 -->
 <!DOCTYPE html>
 <html lang="{{language-tag}}">
@@ -29,29 +33,33 @@ proof line is one sentence; verification runs before rendering and leaves no rec
   .chip.scaffold { background: light-dark(#fff1e5, #3a230f); color: light-dark(#bc4c00, #f0883e); }
   ul.proof { margin: .2rem 0 .5rem; padding-left: 1.2rem; font-size: .92rem; }
   table { border-collapse: collapse; width: 100%; margin: .6rem 0; font-size: .9rem; }
-  th, td { border: 1px solid light-dark(#d0d7de, #30363d); padding: .4rem .6rem; vertical-align: top; text-align: left; }
+  th, td { border: 1px solid light-dark(#d0d7de, #30363d); padding: .4rem .6rem; vertical-align: top; text-align: left; overflow-wrap: anywhere; }
   th { background: light-dark(#f6f8fa, #1d2127); }
   footer { margin: 1.6rem 0; font-size: .9rem; color: light-dark(#57606a, #8b949e); }
+  h1, h2, p, li { overflow-wrap: anywhere; }
+  details { margin: 1.6rem 0; font-size: .9rem; color: light-dark(#57606a, #8b949e); }
+  details summary { cursor: pointer; }
+  details pre { white-space: pre-wrap; }
 </style>
 </head>
 <body>
 <!-- BLOCK: landed-day header, kept when `land` landed a range. -->
 <h1>Memory PR · {{YYYY-MM-DD}}</h1>
-<p>Landed <code>{{landed range}}</code> · {{N}} commits ·
-<a href="{{diff_path}}">line-comment diff page</a></p>
-<!-- BLOCK: refusal-day header, kept when `land` refused. -->
+<p>Landed {{N}} commits · <a href="{{diff_path}}">line-comment diff page</a></p>
+<!-- BLOCK: refusal-day header, kept when `land` refused. The blockquote names the refusal's cause in plain words;
+the verbatim refusal and the pending head sit in the folded block at the page end. -->
 <h1>Memory PR · {{YYYY-MM-DD}}</h1>
-<p>PR version <code>{{head SHA}}</code> · <a href="{{diff_path}}">line-comment diff page</a></p>
-<blockquote>{{quoted refusal}}</blockquote>
+<p>Not landed · <a href="{{diff_path}}">line-comment diff page</a></p>
+<blockquote>{{the refusal's cause, in plain words}}</blockquote>
 
 <!-- BLOCK: one <section> per commit in the PR, in `git log <base>..<head>` order. Placeholders:
 {{admit|revise|migrate|remove|scaffold}} and {{prefix}} (the commit subject's prefix),
-{{topic/slug (title)}} (the rest of the subject), {{short SHA}} (the commit),
+{{topic/slug (title)}} (the rest of the subject),
 {{the first question, as the guideline words it}}, {{the second question, as the guideline words it}},
 {{the third question, as the guideline words it}} (each headed by the question it answers as the
 llm-context-guideline skill words it), {{one sentence}} (each proof line, from the commit body). -->
 <section>
-<h2><span class="chip {{admit|revise|migrate|remove|scaffold}}">{{prefix}}</span> {{topic/slug (title)}} <code>{{short SHA}}</code></h2>
+<h2><span class="chip {{admit|revise|migrate|remove|scaffold}}">{{prefix}}</span> {{topic/slug (title)}}</h2>
 <ul class="proof">
 <li><b>{{the first question, as the guideline words it}}</b>: {{one sentence}}</li>
 <li><b>{{the second question, as the guideline words it}}</b>: {{one sentence}}</li>
@@ -62,32 +70,53 @@ llm-context-guideline skill words it), {{one sentence}} (each proof line, from t
 <!-- BLOCK: a commit without proof lines (a `topics` scaffold or a comment fix), when present,
 reuses the section shape with a one-line justification in place of the proof lines. -->
 <section>
-<h2><span class="chip scaffold">{{prefix}}</span> {{description}} <code>{{short SHA}}</code></h2>
+<h2><span class="chip scaffold">{{prefix}}</span> {{description}}</h2>
 <ul class="proof"><li>{{one-line justification}}</li></ul>
 </section>
 
 <!-- BLOCK: today's reviewer rewrites, when present; one row per rewrite recorded in Step 1. -->
 <h2>Today's reviewer rewrites ({{N}})</h2>
 <table>
-<tr><th style="width:14rem">Entry</th><th>Rewrite</th><th>Reason</th></tr>
+<tr><th style="width:30%">Entry</th><th>Rewrite</th><th>Reason</th></tr>
 <tr><td>{{entries/topic/slug.md}}</td><td>{{the change}}</td><td>{{one line}}</td></tr>
 </table>
 
 <!-- BLOCK: conflicts between new candidates and existing PR lines, when present; one row per
-conflict recorded at a refused `charliebot memory proposal commit`. -->
+conflict recorded at a refused `charliebot memory proposal commit`. The candidate column names the
+candidate by its content in plain words; its staging filename goes to the folded block. -->
 <h2>Conflicts with existing PR lines ({{N}})</h2>
 <table>
-<tr><th style="width:22rem">Candidate</th><th>Candidate's intent</th><th>Existing PR line</th></tr>
-<tr><td>{{staging filename}}</td><td>{{the candidate's intent, one line}}</td><td>{{the existing PR line, quoted}}</td></tr>
+<tr><th style="width:30%">Candidate</th><th>Candidate's intent</th><th>Existing PR line</th></tr>
+<tr><td>{{the candidate, by its content in plain words}}</td><td>{{the candidate's intent, one line}}</td><td>{{the existing PR line, quoted}}</td></tr>
 </table>
 
 <!-- BLOCK: candidates rejected since the PR opened, when present; one row per archive
-`README.md` row dated on or after `opened`. -->
+`README.md` row dated on or after `opened`. The candidate column names the candidate by its content
+in plain words; its staging filename goes to the folded block. -->
 <h2>Candidates rejected since the PR opened ({{N}})</h2>
 <table>
-<tr><th style="width:8rem">Date</th><th style="width:22rem">Candidate</th><th>Unanswered question / reason</th></tr>
-<tr><td>{{YYYY-MM-DD}}</td><td>{{staging filename stem}}</td><td>{{the question left unanswered or the one-line reason}}</td></tr>
+<tr><th style="width:14%">Date</th><th style="width:30%">Candidate</th><th>Unanswered question / reason</th></tr>
+<tr><td>{{YYYY-MM-DD}}</td><td>{{the candidate, by its content in plain words}}</td><td>{{the question left unanswered or the one-line reason}}</td></tr>
 </table>
+
+<!-- BLOCK: the folded identifiers, the one block at the page end, closed by default. A landed day keeps the
+landed-range line and deletes the pending-head and refusal lines; a refusal day keeps those two and deletes the
+landed-range line. The commit table holds one row per PR commit (its subject and short SHA); the candidate table
+holds one row per candidate listed in the conflicts and rejected tables (its content name and staging filename). -->
+<details>
+<summary>Identifiers</summary>
+<p>Landed range: <code>{{landed range}}</code></p>
+<p>Pending head: <code>{{head SHA}}</code></p>
+<pre>{{verbatim refusal}}</pre>
+<table>
+<tr><th>Commit</th><th style="width:30%">Short SHA</th></tr>
+<tr><td>{{prefix topic/slug (title)}}</td><td><code>{{short SHA}}</code></td></tr>
+</table>
+<table>
+<tr><th>Candidate</th><th>Staging file</th></tr>
+<tr><td>{{the candidate, by its content in plain words}}</td><td><code>{{staging filename}}</code></td></tr>
+</table>
+</details>
 
 <footer>To change a landed line, reply in the curator session or comment on the diff page.</footer>
 </body>

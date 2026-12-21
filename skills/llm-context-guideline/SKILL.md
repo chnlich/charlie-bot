@@ -161,7 +161,8 @@ candidates and existing PR lines, and the candidates rejected since the PR opene
 The user reviews each landed range through its diff page and the PR page. When a reply reports a curation run, it gives the
 diff page as an absolute markdown link, `[diff](<base_url><diff_path>&session=<curator session id>)`, beside the PR page
 link. Resolve `<base_url>` as the file-server skill states. The `session` parameter routes diff-page comments to the
-curator session. When a reply reports a refusal, it quotes the refusal and names its cause.
+curator session. When a reply reports a refusal, it names the refusal's cause in plain words, and the PR page's
+folded block holds the refusal verbatim.
 
 A diff-page comment on a landed range is a user-directed fix. A delegated worker edits only the commented lines and commits
 them to the live store's base branch, so the fix stays on the lines the user commented on. When a fix or a prose-check

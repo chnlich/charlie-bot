@@ -120,6 +120,8 @@ pub const WEB_REPLY: &str = "web_reply";
 pub const WEB_REPLY_NOTICE: &str = "web_reply_notice";
 /// The role of a reply a chat thread received. Its `platform` names the platform and its `content` is the reply.
 pub const THREAD_REPLY_ROLE: &str = "thread_reply";
+/// The name of a thread reply's cold-read check. A `cold_read_check` event carries it.
+pub const THREAD_REPLY_CHECK: &str = "thread_reply";
 pub const SLACK_REPLY: &str = "slack_reply";
 pub const DISCORD_REPLY: &str = "discord_reply";
 pub const FEISHU_REPLY: &str = "feishu_reply";

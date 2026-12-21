@@ -5,6 +5,7 @@
 //! same lines.
 
 use charliebot_core::RepoRoot;
+use charliebot_core::event_types;
 use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
@@ -67,7 +68,7 @@ pub const REPLY_UNDO_QUESTION_NUMBER: usize = 12;
 pub const PAGE: &str = "page";
 pub const REPLY: &str = "reply";
 /// A thread reply's cold read against the current turn record.
-pub const THREAD_REPLY: &str = "thread_reply";
+pub const THREAD_REPLY: &str = event_types::THREAD_REPLY_CHECK;
 pub const ASK: &str = "ask";
 pub const ASK_OPTIONAL: &str = "ask_optional";
 /// Advisory: the answers of `settle` and `remaining` are recorded as the probe returns them, outside the reread path.

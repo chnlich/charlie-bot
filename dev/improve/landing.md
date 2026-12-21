@@ -40,8 +40,7 @@ and names each failure with its run link,
 refuses a diff whose claim on a listed path the round's change newly conflicts with, as Step 3's merge test states,
 refuses a web page change whose evidence directory fails the screenshot check, whose pull request body names no
 `View:` line, or whose review record shows no read of a screenshot that the body names, and carries the `View:` lines
-into the squash commit message. Each `View:` line follows the View contract of the Web UI Screenshots rule in
-`prompts/task_base.md`.
+into the squash commit message. Each `View:` line follows the View contract that `charliebot land --help` states.
 Calls that carry no round-written text stay bare `gh` calls: the `gh` on the round's PATH is the shim that `remote-runner.sh` installs from `gh-shim.sh`, and it checks their arguments. This includes:
 
 - `gh api --hostname "${IMPROVE_REPOSITORY%%/*}" -X PUT "repos/${IMPROVE_REPOSITORY#*/}/pulls/<PR>/update-branch"`;
@@ -98,7 +97,7 @@ write boundary. No round changes `HOME` to find a browser.
 ## Web page evidence
 
 A round takes the screenshots of a web page change from serve trials of its before and after trees on the shared mock
-home, at the widths that the Web UI Screenshots rule in `prompts/task_base.md` sets, each under the input profile that
+home, at the widths in `dev/window-sizes.json`, each under the input profile that
 `dev/improve/ux-input-profile.mjs` gives its width. A web page change runs without a CharlieBot server on the round's
 host: each serve trial runs its own server, and the screenshot check and the merge check read none.
 
@@ -110,8 +109,7 @@ Input profile rule below.
 ### The View session
 
 A `/?session=<id>` View line opens on the live server after the release switch, so its session must be one that the
-live server knows, unless the line carries the `View (not-found):` marker that the Web UI Screenshots rule in
-`prompts/task_base.md` defines; a marked line's session must be one that the live server does not know. The launcher
+live server knows, unless the line carries the `View (not-found):` marker that `charliebot land --help` defines; a marked line's session must be one that the live server does not know. The launcher
 reads the live server's task tree, including archived rows, when the round launches and writes the sessions the tree
 lists to `live-sessions.tsv` in the round's launch directory. The tree lists the sessions that `charliebot land`
 resolves for a View line, so the record and the live server judge "known" alike (dev/improve/live-sessions.sh). The runner keeps a copy
@@ -295,7 +293,7 @@ A WebSocket is not answered with a stub, because a stub that stops the socket's 
 
 ### Screenshots
 
-For each width that the Web UI Screenshots rule names, the driver takes a before and an after screenshot of each state
+For each width in `dev/window-sizes.json`, the driver takes a before and an after screenshot of each state
 the change alters, and an after screenshot of each state the change adds. Each pair shows the same view before and after
 the change, so the reader can see the user-facing difference. The driver starts the browser that `$IMPROVE_BROWSER`
 names (The round's browser, above).
@@ -583,7 +581,7 @@ The round keeps every side record, including the records of sides it discards.
 A timing side writes all of its raw output, the trial's own output included, to `IMPROVE_SIDE_OUTPUT`, so no later side overwrites it.
 The record fields are listed in the header of `$IMPROVE_KIT_DIR/dev/improve/trial-side.sh`.
 
-The pull request names each screenshot by its file name and width, at the widths and states that the Web UI Screenshots rule in `prompts/task_base.md` sets.
+The pull request names each screenshot by its file name and width, at the widths and states that the Web UI Changes rule in `AGENTS.md` sets.
 The pull request names no link to an evidence file and no host path; the evidence text stands on its own.
 A pull request that cites a timing or memory figure names each record that produced the figure: a side record for a serve trial side, or a poor-network run for a poor-network bench figure.
 A poor-network run is one run directory that `dev/poor-network/run.sh` writes.

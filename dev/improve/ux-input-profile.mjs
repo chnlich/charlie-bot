@@ -28,7 +28,7 @@
 // dev/improve/ux-input-profile.test.mjs` runs its tests against a fake page;
 // `dev/improve/ux-input-profile-browser.test.mjs` runs them against the pinned Chrome that `IMPROVE_BROWSER` names.
 
-// The window sizes that `charliebot land --help` lists for the Web UI Screenshots rule, each with its device's input
+// The window sizes that `charliebot land --help` lists, each with its device's input
 // mode. The list is dev/window-sizes.json, which `charliebot land` reads too.
 import windowSizes from '../window-sizes.json' with { type: 'json' };
 

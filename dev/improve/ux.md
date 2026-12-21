@@ -36,8 +36,8 @@ The round edits a template only after the claim check passes for that template's
 
 ## Topics
 
-Choose a defect at a required window size on the shared mock home. Use the widths in the Web UI Screenshots
-rule in `prompts/task_base.md`, and apply the screen-space rule in `AGENTS.md` to each chosen defect.
+Choose a defect at a required window size on the shared mock home. Use the widths in `dev/window-sizes.json`,
+and apply the screen-space rule in `AGENTS.md` to each chosen defect.
 
 A defect is one of four kinds:
 
@@ -169,8 +169,8 @@ without writing it. The note holds the standing checklist, the Reported candidat
 
 ### Standing checklist
 
-Each round checks every row of the standing checklist (rows SC-n) on the shared mock home, at the widths in the Web UI
-Screenshots rule in `prompts/task_base.md`. A row that fails and names `ux` as its fix party is a defect that the round
+Each round checks every row of the standing checklist (rows SC-n) on the shared mock home, at the sizes in
+`dev/window-sizes.json`. A row that fails and names `ux` as its fix party is a defect that the round
 fixes. A fix to such a row that changes how a page looks follows the rule in Appearance fixes above. A row that names a
 session is checked and reported, and the round does not fix it.
 

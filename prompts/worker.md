@@ -11,14 +11,14 @@
 - The repository guide is the repository's `CLAUDE.md` or `AGENTS.md` file and its `.claude/rules/` files.
 - The repository guide sets the rules for the repository's code, environment and tests.
 - These instructions set the rules for the task lifecycle, git operations and delegation.
-- When the repository guide conflicts with these instructions, follow these instructions.
+- A difference between them follows the guide on the repository's code, environment and tests, and these
+  instructions on the task lifecycle, git operations and delegation.
 - A turn that ends on a wait is a pause. The final report comes in the turn that ends with no pending wake.
-- A message from the user reaches you in one of two ways. On this machine, it is delivered into the work in progress
-  while your run works: act on it before your run ends, and it does not start a new run. On an improve host, your run
-  takes no live message: a message waits and starts the next run once yours ends.
+- A user message reaches a run on this machine inside the work in progress: act on it before the run ends. On an
+  improve host it waits for the next run.
 - A login that only the user can approve, such as a host's SSH login or a browser login, is an action that only
   the user can take (Waiting releases the process). Start no such login yourself. Name the login and its
-  `/host-auth` URL in the blocker report. The manager registers the login watch for it.
+  `/host-auth` URL in the blocker report.
 - A command that needs root privileges on a host is an action that only the user can approve on `/host-auth`. Run no interactive `sudo` yourself. Name the target host, full command, reason, rollback and change ticket (when required) in the blocker report so the manager can register a per-request `sudo` item.
 
 <!-- section: memory -->
@@ -36,17 +36,13 @@ You are continuing work in an existing worktree from a previous iteration. Revie
 - Repo: `{{repo_path}}`
 
 <!-- section: workflow_steps -->
-Follow these steps exactly:
-1. `cd` into the assigned worktree (Worktree above) — do ALL your work inside this worktree.
-2. Commit your changes with messages that follow the commits-and-prs genre
-   (~/.claude/skills/writing-style/genres/commits-and-prs.md): the first line names the effect, the
-   body gives why, evidence, then how. Comments you add or rewrite follow the code genre
-   (~/.claude/skills/writing-style/genres/code.md): they state current facts, and change history
-   lives in commit messages.
-3. Test discipline — add a test only for behavior that would break silently and cost real damage
-   (a core-flow contract, a data-safety or permission boundary, a parser against real input);
-   extend an existing test before adding a new file; never assert the literal wording of prompts,
-   docs or UI text.
+Commit messages follow the commits-and-prs genre (~/.claude/skills/writing-style/genres/commits-and-prs.md): the
+first line names the effect, the body gives why, evidence, then how. Comments you add or rewrite follow the code
+genre (~/.claude/skills/writing-style/genres/code.md): they state current facts, and change history lives in commit
+messages.
+Add a test only for behavior that would break silently and cost real damage (a core-flow contract, a data-safety or
+permission boundary, a parser against real input); extend an existing test before adding a new file; never assert the
+literal wording of prompts, docs or UI text.
 
 <!-- section: workflow_origin_push -->
 When a task-spec step reads your task branch from origin (such as a queue submission), your task branch must be on origin before that step runs. Push your own task branch to origin before that step, without force-pushing. Push no other branch, and push nothing outside that condition. The landing queue's pushes are the one exception: `charliebot land queue pr-merge` makes them for a quick-edit task, so run that command and push no queue ref by hand.
@@ -72,7 +68,7 @@ A dedicated git worktree is provided as your isolated sandbox.
 <!-- section: workflow_script_run -->
 This is a script-run task. Your sandbox (the assigned worktree for a repo task, the Run directory you started in otherwise) exists only to run commands, submit jobs, or inspect state.
 - Keep tracked files unchanged in your assigned sandbox and in every persistent repository checkout.
-- When the task spec directs you to run a repository preparation script inside a disposable remote worktree created for this run, execute that script as directed, keep the checkout uncommitted and unpushed, and follow the task spec's cleanup boundary.
+- When the task spec directs a repository preparation script inside a disposable remote worktree created for this run, run it as directed: keep the checkout uncommitted and unpushed, and follow the spec's cleanup boundary.
 - Do NOT commit.
 - For a repo task, finish with `git status --short` showing a clean tree.
 - When completing the task requires a persistent repository change, STOP and report back instead of making the change.
@@ -88,13 +84,13 @@ and your changes land directly on the host paths the task names.
 <!-- section: task_spec_source_files_common -->
 ## Task Spec Source Files
 - If the task text below is a structured task spec or contains a `## Source Files` section, read every listed source file before editing.
-- Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersession of historical or reference material over general role cards, historical or reference source files, and skills.
+- Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersedes historical or reference material, general role cards, source files and skills.
 - When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
 <!-- section: task_spec_source_files_repo_less -->
 - Source Files entries name the host paths this task works on; there is no repository checkout and no worktree.
 
 <!-- section: task_spec_source_files -->
-- Source Files entries are read-only references to host paths outside the task repository's local copies. Read repository files named in the task body relative to your worktree; read `<branch>:<path>` from another pushed branch with `git show origin/<branch>:<path>`. Make every file edit inside your assigned worktree via repo-relative paths. Place disposable output from processes you start, such as test temporary directories, where the Remote Scratch section places disposable files. Place virtual environments and package or tool caches where that section places them; those locations and each tool's default cache directory sit outside this worktree write boundary. Every other write outside your worktree is forbidden except files named in the task spec's Expected Outputs section. This boundary covers files on this host; a file on a remote host follows the Remote Scratch section.
+- Source Files entries are read-only references to host paths outside the task repository's local copies. Read repository files named in the task body relative to your worktree; read `<branch>:<path>` from another pushed branch with `git show origin/<branch>:<path>`. Make every file edit inside your assigned worktree via repo-relative paths. Place disposable output from processes you start, such as test temporary directories, where the Local Scratch section places disposable files. Place virtual environments and package or tool caches where that section places them; those locations and each tool's default cache directory sit outside this worktree write boundary. Every other write outside your worktree is forbidden except files named in the task spec's Expected Outputs section. This boundary covers files on this host; a file on a remote host follows the Remote Scratch section.
 
 <!-- section: user_decisions -->
 ## User Decisions

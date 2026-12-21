@@ -4,7 +4,8 @@
 // of the title, in a lead slot whose width every row shares. Each status mark sits on the title line right before its
 // name, on the line's middle, and the name truncates before any mark does. A row without marks starts its title at the
 // lead slot's end, the same x in a tree level and in the flat search paint; a row with marks starts its title after
-// them. A cron row's Last line wraps inside its box and shows its whole text. The phone drawer's width and its close
+// them. Every row is one 44 px row, scheduled and pool rows included: each second line holds its date and label on one
+// line, and a label that is too long is cut at its end. The phone drawer's width and its close
 // control are measured on the sidebar's head: the logo row over the New Session row.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
@@ -164,7 +165,7 @@ function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
 const MEASURE_ROWS = `(() => {
   const rect = (el) => el.getBoundingClientRect();
   const shown = (el) => getComputedStyle(el).display !== 'none' && rect(el).width > 0;
-  const isLeadKeep = (el) => el.matches('[data-tree-toggle], [data-tree-child-count], span.w-3.h-3');
+  const isLeadKeep = (el) => el.matches('[data-tree-toggle], [data-tree-child-count], svg.cb-icon');
   return [...document.querySelectorAll('#session-list .session-row')]
     .filter((row) => row.getClientRects().length > 0)
     .map((row) => {
@@ -246,15 +247,20 @@ for (const width of SIDEBAR_WIDTHS) {
       }
     });
 
-  test(`every search result without a status mark starts its title at one x at a ${width} px sidebar`,
+  test(`a search result with no status mark and no lead glyph starts its title at one x at a ${width} px sidebar`,
     {timeout: 120000}, async () => {
       const rows = await measureRows(width, searchRows(), 'search');
       assert.equal(rows.length, searchRows().length, 'every search result paints');
-      const bare = rows.filter((row) => row.marks.length === 0);
-      assert.equal(bare.length, 2, 'the worker leaf and the plain session paint without marks');
+      const bare = rows.filter((row) => row.marks.length === 0 && row.leadKeepRight.length === 0);
+      assert.ok(bare.length >= 1, 'the plain session paints with neither a mark nor a lead glyph');
       const xs = new Set(bare.map((row) => Math.round(row.titleX)));
       assert.equal(xs.size, 1,
         `search title x differs by bare row: ${bare.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
+      // The worker leaf's glyph leads its title, so its title starts after the bare title.
+      for (const row of rows.filter((r) => r.marks.length === 0 && r.leadKeepRight.length > 0)) {
+        assert.ok(row.titleX > bare[0].titleX,
+          `${row.id}: its title starts at ${row.titleX}, not after its glyph past ${bare[0].titleX}`);
+      }
     });
 
   test(`the tree marker and count stay left of every title at a ${width} px sidebar`, {timeout: 120000}, async () => {
@@ -286,6 +292,42 @@ for (const width of SIDEBAR_WIDTHS) {
         assert.ok(row.titleX - lastRight <= MARK_NAME_GAP_PX,
           `${row.id}: the last mark ends ${row.titleX - lastRight} px before its name, over ${MARK_NAME_GAP_PX} px`);
       }
+    });
+}
+
+// The three row shapes the lead slot decides between: a row with a tree chevron and two marks, a leaf with the same two
+// marks and no chevron, and a bare leaf with neither. The chevron row's child sits collapsed under it.
+function leadShapeRows() {
+  return [
+    session('chevron', {name: 'Chevron row', has_unread: true, has_pending_trigger: true, pending_trigger_count: 1}),
+    session('chevron-child', {task_parent_id: 'chevron', name: 'Chevron child'}),
+    session('leaf', {
+      name: 'Leaf row with marks', has_unread: true, has_pending_trigger: true, pending_trigger_count: 1,
+    }),
+    session('bare', {name: 'Bare row'}),
+  ];
+}
+
+for (const width of SIDEBAR_WIDTHS) {
+  test(`a leaf row with marks and no chevron lines its marks and name up with a chevron row at a ${width} px sidebar`,
+    {timeout: 120000}, async () => {
+      const rows = await measureRows(width, leadShapeRows());
+      const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+      const chevron = byId['session-chevron'];
+      const leaf = byId['session-leaf'];
+      const bare = byId['session-bare'];
+      assert.ok(chevron && leaf && bare, 'all three row shapes paint');
+      assert.equal(chevron.marks.length, 2, 'the chevron row carries its two marks');
+      assert.equal(leaf.marks.length, 2, 'the leaf row carries its two marks');
+      assert.equal(bare.marks.length, 0, 'the bare row carries no mark');
+      assert.ok(chevron.leadKeepRight.length >= 1, 'the chevron row leads with its tree marker');
+      assert.equal(leaf.leadKeepRight.length, 0, 'the leaf row leads with nothing');
+      assert.ok(Math.abs(chevron.marks[0].left - leaf.marks[0].left) <= 2,
+        `first mark: chevron row at ${chevron.marks[0].left}, leaf row at ${leaf.marks[0].left}`);
+      assert.ok(Math.abs(chevron.titleX - leaf.titleX) <= 2,
+        `title x: chevron row at ${chevron.titleX}, leaf row at ${leaf.titleX}`);
+      assert.ok(bare.titleX < leaf.marks[0].left,
+        `the bare row's title at ${bare.titleX} starts past the leaf's first mark at ${leaf.marks[0].left}`);
     });
 }
 
@@ -343,14 +385,12 @@ test('a title badge stays on its name line at a phone-width title line', {timeou
     `the badge starts at ${m.badgeTop}, below the name's line that ends at ${m.nameBottom}`);
 });
 
-// A cron row's Last line for each status the sidebar colours. The fire's time is fixed, so each line reads as the
-// review's did: "Last: delivered, Nov 28, 5:00 AM".
+// A scheduled row for each Last status the sidebar colours, and a pool-bound row: the rows whose second line holds the
+// most text. Every row's box is one row high whichever of these lines it carries.
 const LAST_STATUSES = ['running', 'success', 'skipped', 'delivered'];
-const LAST_FIRE_TEXT = 'Nov 28, 5:00 AM';
 
-function cronRowHtml(lastRunStatus) {
+function scheduledRowHtml(lastRunStatus) {
   const context = loadGroupsWithCron();
-  context.formatBubbleTime = () => LAST_FIRE_TEXT;
   const scheduleTask = `backup-${lastRunStatus}`;
   return context.Sidebar.renderSessionItem({
     id: `cron-${lastRunStatus}`,
@@ -366,22 +406,23 @@ function cronRowHtml(lastRunStatus) {
   }, 'all');
 }
 
-// Each Last line: its text, and whether its box holds all of it. A truncated line overflows its box sideways; a
-// wrapped one grows down inside it.
-const MEASURE_LAST_LINES = `(() => [...document.querySelectorAll('#session-list .session-row span')]
-  .filter((el) => el.textContent.startsWith('Last:'))
-  .map((el) => ({
-    text: el.textContent,
-    clientWidth: el.clientWidth,
-    scrollWidth: el.scrollWidth,
-    clientHeight: el.clientHeight,
-    scrollHeight: el.scrollHeight,
-  })))()`;
+function poolRowHtml() {
+  return loadGroupsWithCron().Sidebar.renderSessionItem({
+    id: 'pool-row',
+    name: 'Pool-bound session',
+    updated_at: UPDATED,
+    backend: 'cheap',
+    pool_member: 'codex-gpt-luna',
+    native_model: 'gpt-6-luna',
+  }, 'all');
+}
 
-// The sidebar widths at which the Last line's box is the 180 px the review measured at 1536x900 and the 190 px it
-// measured at 1400x1000 (before-measurements.json in the review's evidence). The row's box is 70 px narrower than the
-// sidebar in this harness. At both widths the delivered line is 196 px of text, so a truncated line is cut.
-const LAST_LINE_SIDEBAR_WIDTHS = [250, 260];
+// Each shown session row's box height, and its id, in the page's list. A folded child has no box, so it is skipped.
+const MEASURE_ROW_HEIGHTS = `(() => [...document.querySelectorAll('#session-list a.session-row')]
+  .filter((el) => el.getClientRects().length > 0)
+  .map((el) => ({id: el.id, height: el.getBoundingClientRect().height})))()`;
+
+const ROW_HEIGHT_PX = 44;
 
 const NEW_SESSION_ROW_CASES = [
   {name: '1536 px default sidebar', viewportWidth: 1536, sidebarWidth: 320, mobile: false},
@@ -516,16 +557,15 @@ test('at a phone width the ✕ closes the drawer in the same document and the me
     }
   });
 
-for (const width of LAST_LINE_SIDEBAR_WIDTHS) {
-  test(`every cron row's Last line shows its whole text at a ${width} px sidebar`, {timeout: 120000}, async () => {
-    const lines = await measureList(LAST_STATUSES.map(cronRowHtml).join(''), width, MEASURE_LAST_LINES);
-    assert.equal(lines.length, LAST_STATUSES.length, 'each cron row paints its Last line');
-    for (const line of lines) {
-      assert.ok(line.text.endsWith(LAST_FIRE_TEXT), `${line.text}: the fire's time is cut`);
-      assert.ok(line.scrollWidth <= line.clientWidth,
-        `${line.text}: ${line.scrollWidth} px of text in a ${line.clientWidth} px box`);
-      assert.ok(line.scrollHeight <= line.clientHeight,
-        `${line.text}: ${line.scrollHeight} px of text in a ${line.clientHeight} px box`);
-    }
-  });
+for (const width of SIDEBAR_WIDTHS) {
+  test(`every session row is ${ROW_HEIGHT_PX} px tall, scheduled and pool rows included, at a ${width} px sidebar`,
+    {timeout: 120000}, async () => {
+      const listHtml = paintedList(sidebarRows(), 'all')
+        + LAST_STATUSES.map(scheduledRowHtml).join('') + poolRowHtml();
+      const rows = await measureList(listHtml, width, MEASURE_ROW_HEIGHTS);
+      assert.ok(rows.length > LAST_STATUSES.length, 'the scheduled and pool rows paint');
+      for (const row of rows) {
+        assert.equal(row.height, ROW_HEIGHT_PX, `${row.id} is ${row.height} px tall`);
+      }
+    });
 }

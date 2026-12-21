@@ -137,34 +137,8 @@ pub(crate) fn resolve_sidebar_state(
   let mut active = Vec::new();
   for meta in sessions {
     if meta.status == SessionStatus::Archived {
-      let mut entry = Map::new();
-      if include_running {
-        entry.insert(HAS_RUNNING_TASKS.to_string(), Value::Bool(false));
-      }
-      if include_trigger {
-        let triggers_dir = layout::triggers_dir(&store.session_dir(&meta.id));
-        let (pending_count, next_trigger) =
-          charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
-        let (sidebar_count, _) =
-          charliebot_store::trigger_files::sidebar_trigger_state(&triggers_dir);
-        entry.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(pending_count > 0));
-        entry.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(sidebar_count));
-        entry.insert(
-          NEXT_TRIGGER_AT.to_string(),
-          next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
-        );
-      }
-      if include_plan {
-        entry.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(false));
-      }
-      if include_waiting {
-        let waiting_items = registry
-          .sidebar_contributions()
-          .flat_map(|contribution| contribution.row_flags(store, &meta.id))
-          .any(|(name, value)| name == HAS_WAITING_ITEMS && value);
-        entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting_items));
-      }
-      insert_listener(&mut entry, &listeners, &meta.id);
+      let waiting = include_waiting && archived_waiting(store, registry, &meta.id);
+      let entry = archived_row_fields(store, &meta.id, fields, &listeners, waiting);
       derived.insert(meta.id.clone(), Arc::new(entry));
     } else {
       active.push(Arc::clone(meta));
@@ -227,46 +201,147 @@ pub(crate) fn resolve_sidebar_state(
   }
 
   for meta in active {
-    let snapshot = charliebot_store::sidebar_state::snapshot_entry(&meta.id).unwrap_or_default();
-    let mut entry = Map::new();
-    let activity = snapshot.get(TASK_TREE_ACTIVITY).and_then(Value::as_array);
-    if include_running {
-      entry.insert(
-        HAS_RUNNING_TASKS.to_string(),
-        activity.and_then(|value| value.first()).cloned().unwrap_or(Value::Bool(false)),
-      );
-    }
-    if include_trigger {
-      let count = snapshot.get(PENDING_TRIGGER_COUNT).cloned().unwrap_or(Value::from(0));
-      let has_pending = snapshot.get(HAS_PENDING_TRIGGER).cloned().unwrap_or(Value::Bool(false));
-      entry.insert(HAS_PENDING_TRIGGER.to_string(), has_pending);
-      entry.insert(PENDING_TRIGGER_COUNT.to_string(), count);
-      entry.insert(
-        NEXT_TRIGGER_AT.to_string(),
-        snapshot.get(NEXT_TRIGGER_AT).cloned().unwrap_or(Value::Null),
-      );
-    }
-    if include_plan {
-      entry.insert(
-        HAS_PENDING_PLAN_APPROVAL.to_string(),
-        snapshot.get(HAS_PENDING_PLAN_APPROVAL).cloned().unwrap_or(Value::Bool(false)),
-      );
-    }
-    if include_waiting {
-      entry.insert(
-        HAS_WAITING_ITEMS.to_string(),
-        snapshot.get(HAS_WAITING_ITEMS).cloned().unwrap_or(Value::Bool(false)),
-      );
-    }
-    if let Some(work_state) = activity.and_then(|value| value.get(1)) {
-      entry.insert(WORK_STATE.to_string(), work_state.clone());
-    }
-    insert_listener(&mut entry, &listeners, &meta.id);
+    let entry = active_row_fields(&meta.id, fields, &listeners);
     derived.insert(meta.id.clone(), Arc::new(entry));
   }
   let derived = Arc::new(derived);
   charliebot_store::sidebar_state::store_derived_map(key, Arc::clone(&derived));
   Ok(derived)
+}
+
+/// The sidebar fields every search answer puts on its rows.
+pub(crate) const SEARCH_ROW_FIELDS: SidebarFields =
+  SidebarFields { running: true, trigger: true, plan: true, waiting: true };
+
+/// The derived fields of `sessions` from the stored probe snapshots and the trigger files, with no probe and no sweep,
+/// so a caller reads no session's history. A row that no probe has stored gets no active fields, and an archived row
+/// gets no waiting flag. The title phase answers with this state alone, and the full answer takes its title rows from
+/// the state the title phase answered, so a title row carries the same marks in both answers.
+pub(crate) fn snapshot_sidebar_state(
+  store: &Store,
+  registry: &RuntimeHooks,
+  sessions: &[Arc<SessionMetadata>],
+  fields: SidebarFields,
+) -> StoreResult<Arc<DerivedSidebarMap>> {
+  let listeners =
+    listener_overlay::listeners_by_session(registry, &store.config().charliebot_home)?;
+  let derived: DerivedSidebarMap = sessions
+    .iter()
+    .map(|meta| {
+      let entry = if meta.status == SessionStatus::Archived {
+        archived_row_fields(store, &meta.id, fields, &listeners, false)
+      } else {
+        active_row_fields(&meta.id, fields, &listeners)
+      };
+      (meta.id.clone(), Arc::new(entry))
+    })
+    .collect();
+  Ok(Arc::new(derived))
+}
+
+/// The derived fields of a full answer's rows. The full answer probes every row, as it always did, so each row keeps
+/// the snapshot the next title phase reads. A title row takes the state its title phase answered, which `title_phase`
+/// holds, so the two answers agree; a title row it does not hold takes the probed state.
+pub(crate) fn search_answer_state(
+  store: &Arc<Store>,
+  registry: &Arc<RuntimeHooks>,
+  rows: &[Arc<SessionMetadata>],
+  title_count: usize,
+  title_phase: &DerivedSidebarMap,
+) -> StoreResult<Arc<DerivedSidebarMap>> {
+  let (titles, _) = rows.split_at(title_count);
+  let probed = resolve_sidebar_state(store, registry, rows, SEARCH_ROW_FIELDS, false)?;
+  let mut derived = (*probed).clone();
+  derived.extend(titles.iter().filter_map(|meta| {
+    title_phase.get(&meta.id).map(|entry| (meta.id.clone(), Arc::clone(entry)))
+  }));
+  Ok(Arc::new(derived))
+}
+
+/// The fields of an active row from the snapshot its last probe stored. A row no probe has stored has none.
+fn active_row_fields(
+  session_id: &str,
+  fields: SidebarFields,
+  listeners: &HashMap<String, Value>,
+) -> Map<String, Value> {
+  let snapshot = charliebot_store::sidebar_state::snapshot_entry(session_id).unwrap_or_default();
+  let mut entry = Map::new();
+  let activity = snapshot.get(TASK_TREE_ACTIVITY).and_then(Value::as_array);
+  if fields.running {
+    entry.insert(
+      HAS_RUNNING_TASKS.to_string(),
+      activity.and_then(|value| value.first()).cloned().unwrap_or(Value::Bool(false)),
+    );
+  }
+  if fields.trigger {
+    let count = snapshot.get(PENDING_TRIGGER_COUNT).cloned().unwrap_or(Value::from(0));
+    let has_pending = snapshot.get(HAS_PENDING_TRIGGER).cloned().unwrap_or(Value::Bool(false));
+    entry.insert(HAS_PENDING_TRIGGER.to_string(), has_pending);
+    entry.insert(PENDING_TRIGGER_COUNT.to_string(), count);
+    entry.insert(
+      NEXT_TRIGGER_AT.to_string(),
+      snapshot.get(NEXT_TRIGGER_AT).cloned().unwrap_or(Value::Null),
+    );
+  }
+  if fields.plan {
+    entry.insert(
+      HAS_PENDING_PLAN_APPROVAL.to_string(),
+      snapshot.get(HAS_PENDING_PLAN_APPROVAL).cloned().unwrap_or(Value::Bool(false)),
+    );
+  }
+  if fields.waiting {
+    entry.insert(
+      HAS_WAITING_ITEMS.to_string(),
+      snapshot.get(HAS_WAITING_ITEMS).cloned().unwrap_or(Value::Bool(false)),
+    );
+  }
+  if let Some(work_state) = activity.and_then(|value| value.get(1)) {
+    entry.insert(WORK_STATE.to_string(), work_state.clone());
+  }
+  insert_listener(&mut entry, listeners, session_id);
+  entry
+}
+
+/// The fields of an archived row. Its waiting flag is the caller's, because reading it reads the session's history.
+fn archived_row_fields(
+  store: &Store,
+  session_id: &str,
+  fields: SidebarFields,
+  listeners: &HashMap<String, Value>,
+  waiting: bool,
+) -> Map<String, Value> {
+  let mut entry = Map::new();
+  if fields.running {
+    entry.insert(HAS_RUNNING_TASKS.to_string(), Value::Bool(false));
+  }
+  if fields.trigger {
+    let triggers_dir = layout::triggers_dir(&store.session_dir(session_id));
+    let (pending_count, next_trigger) =
+      charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
+    let (sidebar_count, _) = charliebot_store::trigger_files::sidebar_trigger_state(&triggers_dir);
+    entry.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(pending_count > 0));
+    entry.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(sidebar_count));
+    entry.insert(
+      NEXT_TRIGGER_AT.to_string(),
+      next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
+    );
+  }
+  if fields.plan {
+    entry.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(false));
+  }
+  if fields.waiting {
+    entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting));
+  }
+  insert_listener(&mut entry, listeners, session_id);
+  entry
+}
+
+/// Whether any sidebar contribution reports a waiting item for the session. Reading one may read the session's history.
+fn archived_waiting(store: &Store, registry: &RuntimeHooks, session_id: &str) -> bool {
+  registry
+    .sidebar_contributions()
+    .flat_map(|contribution| contribution.row_flags(store, session_id))
+    .any(|(name, value)| name == HAS_WAITING_ITEMS && value)
 }
 
 fn insert_listener(
@@ -801,5 +876,45 @@ mod tests {
     let snapshot = probe_session(&features.store, &features.hooks, &mixed.id).unwrap();
     assert_eq!(snapshot.get(HAS_PENDING_TRIGGER), Some(&Value::Bool(true)));
     assert_eq!(snapshot.get(PENDING_TRIGGER_COUNT), Some(&Value::from(1)));
+  }
+
+  // The rows are one more than the split threshold, so the first read's probes run as a split batch. The waiting
+  // row's "!" is set by that probe, read by the title phase, and kept by the full answer.
+  #[tokio::test]
+  async fn a_waiting_row_keeps_its_mark_from_the_title_phase_to_the_full_answer() {
+    let (_home, handles) = crate::test_support::feature_context();
+    let features = Arc::clone(&handles.features);
+    let mut rows: Vec<Arc<SessionMetadata>> = Vec::new();
+    for index in 0..=SIDEBAR_PROBE_SPLIT_MIN {
+      let meta = crate::test_support::create_node(
+        &features.store,
+        &format!("split-probe-waiting-row-{index}"),
+        None,
+        charliebot_store::metadata::TaskProfile::Manager,
+      )
+      .await;
+      rows.push(Arc::new(meta));
+    }
+    let waiting_id = rows[0].id.clone();
+    fs::write(
+      features.store.session_dir(&waiting_id).join(crate::test_support::WAITING_MARKER),
+      "",
+    )
+    .unwrap();
+
+    // A sidebar poll's first read probes each row and stores its snapshot.
+    resolve_sidebar_state(&features.store, &features.hooks, &rows, SEARCH_ROW_FIELDS, false)
+      .unwrap();
+    let title_phase =
+      snapshot_sidebar_state(&features.store, &features.hooks, &rows, SEARCH_ROW_FIELDS).unwrap();
+    let waiting_flag = |state: &DerivedSidebarMap| {
+      state.get(&waiting_id).and_then(|entry| entry.get(HAS_WAITING_ITEMS)).cloned()
+    };
+    assert_eq!(waiting_flag(&title_phase), Some(Value::Bool(true)));
+
+    let full_answer =
+      search_answer_state(&features.store, &features.hooks, &rows, rows.len(), &title_phase)
+        .unwrap();
+    assert_eq!(waiting_flag(&full_answer), Some(Value::Bool(true)));
   }
 }

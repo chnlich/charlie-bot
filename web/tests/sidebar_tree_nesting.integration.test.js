@@ -146,22 +146,20 @@ test('a row whose parent is absent from the list renders as a root', () => {
 
   assert.deepEqual(anchorIdsInOrder(nav.innerHTML), ['orphan', 'legacy']);
   assert.doesNotMatch(nav.innerHTML, /data-tree-children/);
-  // The childless logical root leads with the inert marker slot; the worker
-  // root leads with the worker glyph and never a chevron.
-  assert.match(rowHtml(nav.innerHTML, 'legacy'), /<span class="w-3 h-3 flex-shrink-0" aria-hidden="true"><\/span>/);
+  // The childless logical root has an empty lead: no slot, no glyph, no chevron.
+  assert.match(rowHtml(nav.innerHTML, 'legacy'), /<span class="session-lead">\s*<\/span>/);
   assert.doesNotMatch(rowHtml(nav.innerHTML, 'legacy'), /data-tree-toggle/);
   assert.doesNotMatch(rowHtml(nav.innerHTML, 'orphan'), /data-tree-toggle/);
 });
 
-test('a childless logical tree row leads with an inert slot and no children container', () => {
+test('a childless logical tree row leads with nothing and has no children container', () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
 
   context.renderSessionList([meta('legacy')], 'all');
 
   const row = rowHtml(nav.innerHTML, 'legacy');
-  const slotAt = row.indexOf('<span class="w-3 h-3 flex-shrink-0" aria-hidden="true"></span>');
-  const nameAt = row.indexOf('class="truncate flex-1 min-w-0 session-name"');
-  assert.ok(slotAt !== -1 && nameAt !== -1 && slotAt < nameAt, 'the inert slot precedes the name');
+  assert.match(row, /<span class="session-lead">\s*<\/span>/, 'a childless row without marks reserves no lead');
+  assert.doesNotMatch(row, /w-3 h-3/);
   assert.doesNotMatch(row, /data-tree-toggle/);
   assert.doesNotMatch(row, /title="0 child tasks"/);
   assert.doesNotMatch(nav.innerHTML, /data-tree-children/);
@@ -180,12 +178,12 @@ test('a worker tree row leads with the worker glyph instead of a chevron', () =>
   assert.doesNotMatch(leaf, /data-tree-toggle/);
 });
 
-test('a starred paint renders the childless inert slot like the All paint', () => {
+test('a starred paint leads a childless row with nothing, like the All paint', () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
 
   context.renderSessionList([meta('legacy', {starred: true})], 'starred');
 
-  assert.match(rowHtml(nav.innerHTML, 'legacy'), /<span class="w-3 h-3 flex-shrink-0" aria-hidden="true"><\/span>/);
+  assert.match(rowHtml(nav.innerHTML, 'legacy'), /<span class="session-lead">\s*<\/span>/);
   assert.doesNotMatch(rowHtml(nav.innerHTML, 'legacy'), /data-tree-toggle/);
   assert.doesNotMatch(nav.innerHTML, /data-tree-children/);
 });

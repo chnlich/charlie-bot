@@ -10,6 +10,7 @@ use charliebot_compat::compression::{gzip_memoized_body, zstd_dynamic_body};
 use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
+use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 
 use super::*;
 
@@ -794,4 +795,266 @@ fn the_status_form_compresses_with_the_memo_unlocked() {
     gzip_memoized_body(bytes)
   });
   assert_eq!(form.as_ref(), gzip_memoized_body(&plain).as_slice());
+}
+
+/// A chat file that is a FIFO with no writer, so a read of it waits in `open` until a writer arrives. Dropping the
+/// guard opens that writer without waiting, and only a read parked on the FIFO accepts it.
+struct ParkedChatFile(std::path::PathBuf);
+
+impl Drop for ParkedChatFile {
+  fn drop(&mut self) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let writer =
+      std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.0);
+    match writer {
+      // The parked reader sees end of file once this writer closes.
+      Ok(_) => {}
+      // No read is parked on the FIFO: the search never reached the sweep, so there is nothing to release.
+      Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+      Err(error) => eprintln!("releasing the parked chat file failed: {error}"),
+    }
+  }
+}
+
+/// Replaces the session's chat file with a FIFO that has no writer. A reader of that file waits until the guard drops.
+fn park_chat_file(store: &charliebot_store::Store, session_id: &str) -> ParkedChatFile {
+  let events = store.chat_events_path(session_id);
+  // Creating the task wrote the session's first chat event; the FIFO takes that file's place.
+  std::fs::remove_file(&events).unwrap();
+  let c_path = std::ffi::CString::new(events.as_os_str().as_encoded_bytes()).unwrap();
+  // SAFETY: `c_path` is a NUL-terminated path that lives through the call.
+  let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+  assert_eq!(made, 0, "the chat file FIFO is created");
+  ParkedChatFile(events)
+}
+
+/// A title search answers from the session metadata and the probe snapshots, so it returns while a read of a chat
+/// file is parked. Both the matching session's chat file and an unrelated session's are parked: a title phase that
+/// read the history of its rows, or of any other session, would wait on the FIFO.
+#[tokio::test]
+async fn a_title_search_answers_while_chat_file_reads_are_parked() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let titled =
+    crate::test_support::create_node(&features.store, "zqx-titled", None, TaskProfile::Manager)
+      .await;
+  let _parked_titled = park_chat_file(&features.store, &titled.id);
+  let blocked = crate::test_support::create_node(
+    &features.store,
+    "blocked-session",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  let _parked_blocked = park_chat_file(&features.store, &blocked.id);
+
+  let request =
+    Request::builder().uri("/api/sessions/search?q=zqx&phase=titles").body(Body::empty()).unwrap();
+  let response = tokio::time::timeout(
+    std::time::Duration::from_secs(5),
+    session_search(State(Arc::clone(&features)), request),
+  )
+  .await
+  .expect("the title phase waited on a chat file read");
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  assert!(String::from_utf8_lossy(&body).contains("\"zqx-titled\""));
+}
+
+/// A search answer's body, parsed.
+async fn search_answer(features: &Arc<charliebot_services::FeatureContext>, uri: &str) -> Value {
+  search_answer_with_state(features, uri).await.0
+}
+
+/// A search answer's body, parsed, and the title state its response names, when it names one.
+async fn search_answer_with_state(
+  features: &Arc<charliebot_services::FeatureContext>,
+  uri: &str,
+) -> (Value, Option<String>) {
+  let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+  let response = session_search(State(Arc::clone(features)), request).await;
+  let state =
+    response.headers().get("x-search-title-state").map(|value| value.to_str().unwrap().to_string());
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  (serde_json::from_slice(&body).unwrap(), state)
+}
+
+/// Each row of a search answer's column body, keyed by the row's name: the row's cell in every column.
+fn search_rows_by_name(body: &Value) -> std::collections::BTreeMap<String, Value> {
+  let columns = body.as_object().expect("the search answer is a column object");
+  let names = body["name"].as_array().expect("the name column is an array");
+  names
+    .iter()
+    .enumerate()
+    .map(|(row, name)| {
+      let cells = columns
+        .iter()
+        .filter(|(field, _)| !field.starts_with('$'))
+        .map(|(field, column)| (field.clone(), column[row].clone()))
+        .collect();
+      (name.as_str().expect("a name cell is a string").to_string(), Value::Object(cells))
+    })
+    .collect()
+}
+
+/// A title row carries the same cells, its status marks included, in the title phase and in the full answer. The
+/// active row has a pending trigger and no stored probe: the full answer's probe would mark it, so the title row must
+/// not gain that mark when the full answer arrives. The archived row has no waiting history. The waiting row's flag
+/// comes from the waiting source a probe reads, and a probe stores that flag between the two requests, as the sweep or
+/// a poll does; the full answer still shows the cells its title phase showed.
+#[tokio::test]
+async fn a_title_row_has_the_same_marks_in_both_search_answers() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let active = crate::test_support::create_node(
+    &features.store,
+    "zqx-marks-active",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  let trigger = PendingTrigger {
+    id: "zqx-marks-trigger".to_string(),
+    session_id: active.id.clone(),
+    fire_at: UtcDateTime::parse("2026-12-18T12:00:00Z").unwrap(),
+    message: "zqx wake".to_string(),
+    created_at: UtcDateTime::parse("2026-12-18T09:00:00Z").unwrap(),
+    status: TriggerStatus::Pending,
+    fired_at: None,
+    watch_targets: Vec::new(),
+    fire_reason: None,
+    renewed_at: Vec::new(),
+  };
+  charliebot_store::trigger_files::write_trigger(&features.store.session_dir(&active.id), &trigger)
+    .unwrap();
+  let archived = crate::test_support::create_node(
+    &features.store,
+    "zqx-marks-archived",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  features.store.archive_session(&archived.id).await.unwrap();
+  let waiting = crate::test_support::create_node(
+    &features.store,
+    "zqx-marks-waiting",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  std::fs::write(
+    features.store.session_dir(&waiting.id).join(crate::test_support::WAITING_MARKER),
+    "",
+  )
+  .unwrap();
+
+  let (title_body, state) =
+    search_answer_with_state(&features, "/api/sessions/search?q=zqx&phase=titles").await;
+  let titles = search_rows_by_name(&title_body);
+  assert_eq!(titles.len(), 3, "the title phase answers the three zqx rows");
+  assert_eq!(
+    titles["zqx-marks-waiting"]["has_waiting_items"],
+    json!(false),
+    "no probe has read the row yet"
+  );
+  // A probe stores the waiting row's state after the title phase read it, as the sweep or a poll does.
+  let rows: Vec<Arc<SessionMetadata>> =
+    features.store.load_session_metas(None).unwrap().into_iter().map(Arc::new).collect();
+  crate::sidebar::resolve_sidebar_state(
+    &features.store,
+    &features.hooks,
+    &rows,
+    crate::sidebar::SEARCH_ROW_FIELDS,
+    true,
+  )
+  .unwrap();
+  let probed =
+    search_rows_by_name(&search_answer(&features, "/api/sessions/search?q=zqx&phase=titles").await);
+  assert_eq!(
+    probed["zqx-marks-waiting"]["has_waiting_items"],
+    json!(true),
+    "the probe stores the waiting state"
+  );
+
+  // The full request names the title state the title phase named.
+  let full_uri = match &state {
+    Some(state) => format!("/api/sessions/search?q=zqx&title_state={state}"),
+    None => "/api/sessions/search?q=zqx".to_string(),
+  };
+  let full = search_rows_by_name(&search_answer(&features, &full_uri).await);
+  for (name, cells) in &titles {
+    assert_eq!(full.get(name), Some(cells), "{name} carries the same cells in both answers");
+  }
+}
+
+/// A waiting row that no sidebar poll reads, because the sidebar lists only unscheduled sessions, gets its waiting
+/// flag from the full answer's probe. The full answer keeps its title rows at the state their title phase answered,
+/// so the first query shows no mark in either answer; the next title phase then reads the probe's stored state, as
+/// base's full answer did for every row.
+#[tokio::test]
+async fn a_full_answer_probes_its_title_rows_for_the_next_title_phase() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let waiting = crate::test_support::create_node(
+    &features.store,
+    "zqx-probe-waiting",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  std::fs::write(
+    features.store.session_dir(&waiting.id).join(crate::test_support::WAITING_MARKER),
+    "",
+  )
+  .unwrap();
+
+  let (title_body, state) =
+    search_answer_with_state(&features, "/api/sessions/search?q=zqx-probe&phase=titles").await;
+  assert_eq!(
+    search_rows_by_name(&title_body)["zqx-probe-waiting"]["has_waiting_items"],
+    json!(false),
+    "no probe has read the row yet"
+  );
+  let state = state.expect("the title phase names its state");
+  let full = search_rows_by_name(
+    &search_answer(&features, &format!("/api/sessions/search?q=zqx-probe&title_state={state}"))
+      .await,
+  );
+  assert_eq!(
+    full["zqx-probe-waiting"]["has_waiting_items"],
+    json!(false),
+    "the full answer keeps the state its title phase answered"
+  );
+  let next = search_rows_by_name(
+    &search_answer(&features, "/api/sessions/search?q=zqx-probe&phase=titles").await,
+  );
+  assert_eq!(
+    next["zqx-probe-waiting"]["has_waiting_items"],
+    json!(true),
+    "the full answer's probe stores the waiting state for the next title phase"
+  );
+}
+
+/// A title state token names the process that issued it. Before the boot id a token was the counter alone, and a server
+/// that restarted holds that counter for whichever search it answers first. A full answer that names the bare counter
+/// is refused, not read from the state this process holds under it.
+#[tokio::test]
+async fn a_full_answer_refuses_a_title_state_token_without_this_boot() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  crate::test_support::create_node(&features.store, "zqx-boot-state", None, TaskProfile::Manager)
+    .await;
+  let (_, state) =
+    search_answer_with_state(&features, "/api/sessions/search?q=zqx-boot&phase=titles").await;
+  let state = state.expect("the title phase names its state");
+  let counter = state.rsplit_once('-').map_or(state.as_str(), |(_, counter)| counter);
+  let request = Request::builder()
+    .uri(format!("/api/sessions/search?q=zqx-boot&title_state={counter}"))
+    .body(Body::empty())
+    .unwrap();
+  let response = session_search(State(Arc::clone(&features)), request).await;
+  assert_eq!(
+    response.status(),
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "a counter without this process's boot id names no title state"
+  );
 }

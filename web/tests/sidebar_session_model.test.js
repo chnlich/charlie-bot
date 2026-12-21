@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const {loadGroupsWithCron, row} = require('./sidebar_groups_context_stub');
+const {loadGroupsWithCron, row, modelSpan} = require('./sidebar_groups_context_stub');
 
 // The model element must be a sibling of .session-time, never inside it.
 // updateRelativeTimes() (web/static/js/utils.js) rewrites .session-time's
@@ -14,10 +14,6 @@ function sessionTimeInnerHtml(html) {
   const end = html.indexOf('</span></span>', start);
   assert.ok(end > -1, '.session-time span is unterminated');
   return html.slice(start, end + '</span>'.length);
-}
-
-function modelSpan(html) {
-  return html.match(/<span class="session-backend([^"]*)" title="([^"]*)">([^<]*)<\/span>/);
 }
 
 test('row shows the backend label without its family prefix, next to the time', () => {
@@ -89,6 +85,26 @@ test('a bound node row shows its cron lines in place of the time line, in every 
      schedule_enabled: true, schedule_next_run: '2026-07-30T09:00:00Z'}, 'starred')), null);
 });
 
+test('a bound row whose last scheduled run failed shows the failed icon on its title line, before the name', () => {
+  const bound = (slot, extra = {}) => loadGroupsWithCron().Sidebar.renderSessionItem(
+    {id: 's1', name: 'nightly demo', updated_at: '2026-07-29T17:12:00Z', backend: 'claude-opus-5',
+     schedule_task: 'nightly', schedule_cron: '0 9 * * *', schedule_timezone: 'PT',
+     schedule_enabled: true, schedule_next_run: '2026-07-30T09:00:00Z', ...extra,
+     task_schedule_slots: {nightly: slot}},
+    'all'
+  );
+  const failed = bound({last_run_status: 'failed', last_scheduled_run: '2026-07-29T16:00:00Z'});
+  const iconAt = failed.indexOf('title="Last scheduled run failed"');
+  const nameAt = failed.indexOf('class="truncate flex-1 min-w-0 session-name"');
+  const lineAt = failed.indexOf('text-xs text-blue-300');
+  assert.ok(iconAt !== -1 && iconAt < nameAt, 'the failed icon sits before the name on the title line');
+  assert.ok(nameAt < lineAt, 'the schedule line stays below the title line');
+  assert.match(failed, /class="cb-icon flex-shrink-0 text-red-400"[^>]*title="Last scheduled run failed"/);
+  assert.match(bound({last_run_status: 'failed'}, {schedule_allow_failure: true}),
+    /class="cb-icon flex-shrink-0 text-amber-400"[^>]*title="Last scheduled run failed \(review needed\)"/);
+  assert.equal(bound({last_run_status: 'success'}).includes('Last scheduled run failed'), false);
+});
+
 // The scheduled-task view: the bound node's schedule lines name the member and
 // model the session's records carry — `backend_from_pool: false` gates nothing.
 // The fixture mirrors the speedup-h2-wake records: backend cheap, pool_member and
@@ -112,19 +128,18 @@ test('a pool-bound task row shows the pool, its recorded member and its model', 
   assert.ok(model, 'bound row is missing its backend line');
   assert.equal(model[3], 'Cheap → Codex GPT Luna · gpt-6-luna');
   assert.equal(model[2], 'Cheap → Codex GPT Luna · gpt-6-luna');
-  assert.ok(html.includes('17 */4 * * *'), 'the cron line stays');
-  assert.ok(html.includes('Last: success'), 'the Last line stays');
+  assert.ok(html.includes('17 */4 * * *'), 'the cron text stays in the row title');
+  assert.ok(html.includes('Last: success'), 'the Last status stays in the row title');
 });
 
-test('a delivered fire shows its Last line in the neutral class, not the success, running or failure class', () => {
-  const html = boundPoolRow({
-    task_schedule_slots: {
-      'speedup-h2-wake': {last_run_status: 'delivered', last_scheduled_run: '2026-07-29T17:12:00Z'},
-    },
-  });
-  const last = /class="block ([^"]*)"[^>]*>Last: delivered/.exec(html);
-  assert.ok(last, 'the Last line names the delivered status');
-  assert.match(last[1], /\btext-slate-300\b/);
+test('a scheduled row puts its Next run and its backend label on one flex line', () => {
+  const html = boundPoolRow({});
+  assert.match(html, /<span class="flex items-center gap-1\.5 text-xs text-blue-300"/);
+  assert.match(html, /<span class="flex-shrink-0">Next: /);
+  // The pool's stub, the arrow and the member text are their own spans; the member cuts at its end.
+  assert.match(html, /<span class="session-backend-pool">Cheap<\/span><span class="session-backend-tail">/);
+  assert.match(html, /<span class="session-backend-member truncate">Codex GPT Luna · gpt-6-luna<\/span>/);
+  assert.doesNotMatch(html, /class="block /);
 });
 
 test('a pool-bound task that has not run shows the pool label alone', () => {

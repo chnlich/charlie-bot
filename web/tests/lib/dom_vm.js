@@ -51,6 +51,21 @@ function createElement(overrides = {}) {
     id: overrides.id || '',
     children: [],
     options: [],
+    // The fake keeps one HTML string per element, so only the end position can append to it. Any other position
+    // throws: the fake cannot place markup before an existing child.
+    insertAdjacentHTML(position, html) {
+      if (position !== 'beforeend') {
+        throw new Error(`insertAdjacentHTML('${position}') is not modelled by the fake DOM`);
+      }
+      innerHTML += html;
+    },
+    // Only the no-argument form, which empties the element; a node argument is not modelled.
+    replaceChildren(...nodes) {
+      if (nodes.length) throw new Error('replaceChildren(nodes) is not modelled by the fake DOM');
+      innerHTML = '';
+      element.children = [];
+      element.options = [];
+    },
     parentNode: null,
     // The DOM's element-only view of the parent link: a node whose parent is
     // not an element (the document) has no parentElement.

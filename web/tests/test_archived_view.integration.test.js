@@ -586,7 +586,10 @@ function liveArchivedContext(dataset, {search = []} = {}) {
   const {context, fetchCalls} = buildContext({
     elements,
     fetch: async (url) => {
-      if (url.startsWith('/api/sessions/search')) return {ok: true, async json() { return search; }};
+      if (url.startsWith('/api/sessions/search')) {
+        const headers = {get: () => (url.includes('phase=titles') ? 'title-state-1' : null)};
+        return {ok: true, headers, async json() { return search; }};
+      }
       const page = endpoint(url);
       return {ok: true, async json() { return page; }};
     },

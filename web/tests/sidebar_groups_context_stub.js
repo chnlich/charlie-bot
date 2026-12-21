@@ -126,4 +126,16 @@ function row(session) {
   );
 }
 
-module.exports = {loadGroups, loadGroupsWithCron, row};
+// The model label of a rendered row as [markup, classes, title, text]. A pool label is a stub span and a tail span; the
+// tail holds the arrow and the member text as spans. The text reads with a space between the parts.
+const MODEL_SPAN = new RegExp(
+  '<span class="session-backend([^"]*)" title="([^"]*)">'
+  + '((?:<span class="[^"]*">(?:[^<]*|(?:<span class="[^"]*">[^<]*</span>)+)</span>)+|[^<]*)</span>');
+function modelSpan(html) {
+  const match = html.match(MODEL_SPAN);
+  if (!match) return null;
+  const parts = [...match[3].matchAll(/<span class="[^"]*">([^<]*)<\/span>/g)].map((part) => part[1]);
+  return [match[0], match[1], match[2], parts.length ? parts.filter(Boolean).join(' ') : match[3]];
+}
+
+module.exports = {loadGroups, loadGroupsWithCron, row, modelSpan};

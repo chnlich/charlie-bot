@@ -7,7 +7,8 @@ version: 1.0.0
 # Prompt review for a new model
 
 Make every instruction CharlieBot gives an agent worth reading for the model
-that runs now, in the repository and on this host.
+that runs now: prompts, skills, page templates, memory and scheduled prompts, in
+the repository and on this host.
 
 Good instruction text gives the agent the goal, the limits, and the facts only
 we know. It is short, true today, and said once, and it trusts the agent with

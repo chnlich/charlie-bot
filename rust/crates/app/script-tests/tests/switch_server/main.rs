@@ -1052,6 +1052,200 @@ fn test_prior_switch_refuses_a_run_killed_before_the_old_server_stopped_with_no_
 
 #[test]
 #[ignore = "integration"]
+fn test_prior_switch_accepts_runs_interrupted_after_the_rollback_with_successors() {
+  // The 2026-12-19 switch went live, failed its delegation check and rolled itself back in one log: the forward stop,
+  // the failed readback, then the switch back's own stop of the new server, which check A reads as the last stop.
+  // Four live runs the restored server never reattached ended by themselves and were settled interrupted after that
+  // stop; each session went on in a retry run. Check A accounts for each by its own record and successor, with no
+  // flag. The other runs are accounted by the present classes.
+  let mut world = World::new();
+  let lost: [(&str, &str, &str, &str); 4] = [
+    (
+      "run-lost-1",
+      "2025-01-01T00:00:07.100000Z",
+      "run-lost-1-retry",
+      "2025-01-01T00:00:08.100000Z",
+    ),
+    (
+      "run-lost-2",
+      "2025-01-01T00:00:07.200000Z",
+      "run-lost-2-retry",
+      "2025-01-01T00:00:08.200000Z",
+    ),
+    (
+      "run-lost-3",
+      "2025-01-01T00:00:07.300000Z",
+      "run-lost-3-retry",
+      "2025-01-01T00:00:08.300000Z",
+    ),
+    (
+      "run-lost-4",
+      "2025-01-01T00:00:07.400000Z",
+      "run-lost-4-retry",
+      "2025-01-01T00:00:08.400000Z",
+    ),
+  ];
+  for (run, ended, successor, started) in lost {
+    world.seed_interrupted_run(run, ended);
+    world.seed_retry_started_at(run, successor, started);
+  }
+  world.seed_succeeded_run("run-success");
+  world.seed_cancelled_run("run-cancelled", "2025-01-01T00:00:00.500000Z");
+  world.seed_failed_run("run-quota");
+  world.seed_quota_rejection("run-quota");
+  world.seed_retry("run-quota", "run-quota-retry");
+  world.seed_prior_switch_rolled_back(
+    "2025-01-01 00:00:06.000",
+    &["readback: the delegation check failed; switching back"],
+    &[
+      "run-resumed",
+      "run-success",
+      "run-cancelled",
+      "run-quota",
+      "run-lost-1",
+      "run-lost-2",
+      "run-lost-3",
+      "run-lost-4",
+    ],
+  );
+  world.seed_server_log_launched_at(
+    "2025-01-01 00:00:06.500",
+    &[("task_recovery_resume", "run-resumed")],
+  );
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  for (lost_run, _, successor, _) in lost {
+    let accounted = format!(
+      "check A: run {lost_run} ended interrupted after the prior switch's last server stop, successor run {successor}"
+    );
+    assert!(run.stdout.contains(&accounted), "{}", world.report(&run));
+  }
+  assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_accepts_runs_a_later_server_start_took_back() {
+  // A rolled-back switch whose restored server took back only some of the live runs. A plain restart then reattached
+  // one that still ran and drained one that had ended, recording it failed. Check A refuses both until that later
+  // server's log exists. A run with no end and no reattachment on any server stays refused, and so does a run the
+  // first server drained as failed: that is how a run the switch killed ends.
+  let mut world = World::new();
+  world.seed_live_run("run-silent", None);
+  world.seed_failed_run("run-drained");
+  world.seed_failed_run("run-killed");
+  world.seed_prior_switch_rolled_back(
+    "2025-01-01 00:00:06.000",
+    &["readback: run run-later was not adopted"],
+    &["run-first", "run-later", "run-drained", "run-silent", "run-killed"],
+  );
+  world.seed_server_log_launched_at(
+    "2025-01-01 00:00:06.500",
+    &[("task_recovery_resume", "run-first"), ("task_recovery_drain", "run-killed")],
+  );
+  let running = format!("rust {}", world.old_sha);
+
+  let before = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(before.code, 1, "{}", world.report(&before));
+  assert!(
+    before.stdout.contains("unaccounted: run-later run-drained run-silent run-killed;"),
+    "{}",
+    world.report(&before)
+  );
+
+  world.seed_server_log_launched_at(
+    "2025-01-01 00:10:00.000",
+    &[("task_recovery_resume", "run-later"), ("task_recovery_drain", "run-drained")],
+  );
+
+  let after = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(after.code, 1, "{}", world.report(&after));
+  assert!(after.stdout.contains("unaccounted: run-silent run-killed;"), "{}", world.report(&after));
+  let drained =
+    "check A: run run-drained ended unattended, and a later server recorded its outcome failed";
+  assert!(after.stdout.contains(drained), "{}", world.report(&after));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_refuses_an_interrupted_run_with_no_later_run() {
+  // The run's record ends interrupted after the prior switch's last stop, but no run of its session started after
+  // that end, so nothing carried the session's work on.
+  let mut world = World::new();
+  world.seed_interrupted_run("run-lost", "2025-01-01T00:00:02.000000Z");
+  world.seed_prior_switch(&[], &["run-lost"]);
+  world.seed_new_server_log(&[]);
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("unaccounted: run-lost;"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_refuses_an_interrupted_run_whose_process_still_runs() {
+  // The record says the run ended interrupted after the stop and a later run of its session started, but the process
+  // instance it names still runs, so the record's end is not a settled loss.
+  let mut world = World::new();
+  world.seed_interrupted_run_with_live_process("run-lost", "2025-01-01T00:00:02.000000Z");
+  world.seed_retry_started_at("run-lost", "run-lost-retry", "2025-01-01T00:00:03.000000Z");
+  world.seed_prior_switch(&[], &["run-lost"]);
+  world.seed_new_server_log(&[]);
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("unaccounted: run-lost;"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_refuses_a_run_with_no_terminal_record() {
+  // The run's record ended after the stop and its session went on in a retry, but no run_finished fact names a
+  // terminal outcome for it, so no class can account for it.
+  let world = World::new();
+  world.seed_ended_run_without_outcome("run-silent");
+  world.seed_retry_started_at("run-silent", "run-silent-retry", "2026-11-27T00:00:00.000000Z");
+  world.seed_prior_switch(&[], &["run-silent"]);
+  world.seed_new_server_log(&[]);
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("unaccounted: run-silent;"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_fails_on_a_run_whose_records_cannot_be_read() {
+  // The run's metadata file is not JSON: the outcome read fails hard and names the run, as before this class.
+  let world = World::new();
+  world.seed_unreadable_run("run-broken");
+  world.seed_prior_switch(&[], &["run-broken"]);
+  world.seed_new_server_log(&[]);
+  let running = format!("rust {}", world.old_sha);
+
+  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(
+    run.stdout.contains("cannot read the outcome of run run-broken"),
+    "{}",
+    world.report(&run)
+  );
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_prior_switch_refuses_a_host_with_no_switch_record_without_the_flag() {
   let world = World::new();
   world.remove_switch_records();
@@ -1291,6 +1485,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "release/executor.sh",
     "switch/live-runs.sh",
     "switch/readback.sh",
+    "switch/prior-check.sh",
     "switch/config.sh",
     "switch/delegation-removal.sh",
     "switch/check-request.sh",

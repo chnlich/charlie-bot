@@ -7,7 +7,7 @@
 # A server_*.log whose last write is more than SERVER_LOG_RETAIN_DAYS days old is removed. The window covers the 30-day
 # audit window with margin, and the 7-day speed metrics read inside it. A switch record (switch_*.log) and its .runs
 # file follow the same window, except the newest switch record whose preflight passed: check_prior_switch in
-# scripts/switch-server.sh reads that record for the switch that last moved the server, so it stays at any age. A
+# scripts/switch/prior-check.sh reads that record for the switch that last moved the server, so it stays at any age. A
 # live-capture stage directory under live-screenshots/ (scripts/live-capture.sh) goes past the same window: the stages
 # moved with the logs, so nothing else bounds them. Other entries, such as the server-latest.log pointer, are left alone.
 set -euo pipefail

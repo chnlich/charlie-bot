@@ -231,6 +231,7 @@ impl World {
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
+    copy_repo_file("scripts/switch/prior-check.sh", &scripts.join("switch/prior-check.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
     copy_repo_file("scripts/switch/cleanup.sh", &scripts.join("switch/cleanup.sh"));
@@ -1347,6 +1348,24 @@ preflight
     self.write_prior_switch(&lines[..1], runs);
   }
 
+  /// The record of a prior switch that went live, failed its readback and rolled itself back in one log: the forward
+  /// switch's stop, the `readback` lines of the failed check, then the switch back's own stop of the new server at
+  /// `back_stop` and its restore. Check A reads the last stop — the back run's — as the prior switch's last server
+  /// stop. Its runs file lists `runs` as live.
+  pub fn seed_prior_switch_rolled_back(&self, back_stop: &str, readback: &[&str], runs: &[&str]) {
+    let mut lines = self.prior_switch_start_and_stop(PRIOR_SWITCH_STOP);
+    lines.extend(readback.iter().map(|line| format!("{PRIOR_SWITCH_READBACK} switch: {line}")));
+    lines.push(format!(
+      "{back_stop} switch: stopping the old server, pid 1 (rust {}): SIGTERM, 60s budget",
+      self.rust_sha
+    ));
+    lines.push(format!(
+      "{PRIOR_SWITCH_END} switch: switched back: rust {} serves port {}; clone at {}",
+      self.old_sha, self.port, self.old_sha
+    ));
+    self.write_prior_switch(&lines, runs);
+  }
+
   fn prior_switch_start_and_stop(&self, stop: &str) -> Vec<String> {
     vec![
       format!(
@@ -1680,6 +1699,68 @@ preflight
     self.record_outcome(run_id, "interrupted");
   }
 
+  /// The record of a run that a settlement closed at `ended_at`, as the runs a rolled-back switch left were: the stop
+  /// request and the interrupted outcome are in the session's events, exit 143, and the pid and start tick of the
+  /// process instance it recorded, which has ended by the time check A reads it.
+  pub fn seed_interrupted_run(&mut self, run_id: &str, ended_at: &str) {
+    let (pid, start) = self.ended_process();
+    self.write_interrupted_run(run_id, ended_at, Some((pid, start)));
+  }
+
+  /// The record of a run a settlement closed at `ended_at` whose recorded process still runs: the same facts as
+  /// `seed_interrupted_run`, but the process instance it names is alive.
+  pub fn seed_interrupted_run_with_live_process(&mut self, run_id: &str, ended_at: &str) {
+    let pid = self.spawn_live();
+    let start = pid_start(pid);
+    self.write_interrupted_run(run_id, ended_at, Some((pid, start)));
+  }
+
+  /// A `(pid, pid_start)` pair of a process that has ended: spawned for the record and killed and reaped at once, so
+  /// the pid's instance is gone when check A reads it.
+  fn ended_process(&mut self) -> (u32, String) {
+    let mut command = harness::command("sleep", &self.env);
+    command.arg("300").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = harness::spawn(&mut command);
+    let pid = child.id();
+    let start = pid_start(pid);
+    assert_eq!(
+      unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) },
+      0,
+      "kill the seeded process"
+    );
+    child.wait().expect("reap the seeded process");
+    (pid, start)
+  }
+
+  /// The record of a run settled interrupted at `ended_at`, naming the process instance `process` when given.
+  fn write_interrupted_run(&self, run_id: &str, ended_at: &str, process: Option<(u32, String)>) {
+    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
+    fs::create_dir_all(&run_dir).expect("the run directory");
+    let mut record = json!({
+      "id": run_id,
+      "session_id": SESSION,
+      "kind": "work",
+      "backend": "claude-haiku",
+      "started_at": "2026-11-26T16:20:25.188443Z",
+      "ended_at": ended_at,
+      "exit_code": 143,
+    });
+    if let Some((pid, start)) = process {
+      record["pid"] = json!(pid);
+      record["pid_start"] = json!(start);
+    }
+    fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the run record");
+    record_stop_request(&self.home, run_id);
+    self.record_outcome(run_id, "interrupted");
+  }
+
+  /// The record of a run whose metadata file is not JSON, so no helper can read the run's facts.
+  pub fn seed_unreadable_run(&self, run_id: &str) {
+    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
+    fs::create_dir_all(&run_dir).expect("the run directory");
+    fs::write(run_dir.join("metadata.json"), "{ not json").expect("the run record");
+  }
+
   /// The record of a run that ended at `ended_at` with `exit_code`, with no outcome fact yet.
   fn write_ended_run(&self, run_id: &str, ended_at: &str, exit_code: i64) {
     let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
@@ -1756,6 +1837,11 @@ preflight
 
   /// The record of a run the server started as the retry of `failed_run`: it names the failed run and has started.
   pub fn seed_retry(&self, failed_run: &str, run_id: &str) {
+    self.seed_retry_started_at(failed_run, run_id, "2026-11-26T17:27:26.173585Z");
+  }
+
+  /// The record of a run the server started as the retry of `failed_run`, with `started_at` as its start stamp.
+  pub fn seed_retry_started_at(&self, failed_run: &str, run_id: &str, started_at: &str) {
     let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
     fs::create_dir_all(&run_dir).expect("the retry's run directory");
     let record = json!({
@@ -1764,7 +1850,7 @@ preflight
       "kind": "work",
       "retry_of_run_id": failed_run,
       "backend": "codex-gpt-luna",
-      "started_at": "2026-11-26T17:27:26.173585Z",
+      "started_at": started_at,
       "ended_at": null,
     });
     fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the retry's run record");

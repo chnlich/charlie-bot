@@ -62,7 +62,7 @@ fn close_bound() -> Duration {
 }
 
 /// Runs one frame's send. A test build marks it in flight, so a test can wait until a send stands still.
-async fn in_flight<F: std::future::Future>(send: F) -> F::Output {
+async fn in_flight<F: Future>(send: F) -> F::Output {
   #[cfg(test)]
   let _mark = hooks::SendMark::new();
   send.await

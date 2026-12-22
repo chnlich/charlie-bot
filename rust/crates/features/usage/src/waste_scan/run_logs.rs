@@ -14,6 +14,7 @@ use charliebot_core::event_types::{
   USAGE_OUTPUT_TOKENS, WRITE_TOOL,
 };
 use charliebot_core::list_price::TokenCounts;
+use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
@@ -231,7 +232,7 @@ fn assistant_event(
   let Some(message) = event.get("message") else { return Ok(()) };
   let Some(id) = message.get("id").and_then(Value::as_str) else { return Ok(()) };
   let model = message.get("model").and_then(Value::as_str).unwrap_or("");
-  if model == "<synthetic>" {
+  if model == SYNTHETIC_MODEL {
     return Ok(());
   }
   let null = Value::Null;

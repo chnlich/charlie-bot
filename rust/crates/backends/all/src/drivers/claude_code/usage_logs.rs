@@ -11,6 +11,7 @@
 //! The registry passes the loaded config to `logs`, so this source reads `accounts.claude` through that config.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use charliebot_core::model_id::SYNTHETIC_MODEL;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -186,7 +187,7 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
       continue;
     };
     let model = value_str(model);
-    if model == "<synthetic>" {
+    if model == SYNTHETIC_MODEL {
       continue;
     }
     let key = usage_key(message, &line);

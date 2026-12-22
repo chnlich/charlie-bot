@@ -2006,6 +2006,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "<synthetic>",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::model_id::SYNTHETIC_MODEL`.",
+  },
+  OwnerRow {
     name: "cooldowns",
     owner: "runtime/services",
     hint: "Use `charliebot_services::usage::PANEL_COOLDOWNS`.",

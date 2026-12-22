@@ -88,7 +88,7 @@ the subject, name each decision you rely on with its session id, and report each
 {{description}}
 <!-- section: iteration_reports -->
 ## Iteration Reports
-Previous iteration reports are the iter_*.md files in {{loop_dir}}/; treat them as advisory evidence.
+Before you start, read the previous iteration reports, the iter_*.md files in {{loop_dir}}/, as advisory evidence.
 When you finish, write yours to {{loop_dir}}/iter_{{iteration_number_padded}}.md:
 ```
 ## Iter {{iteration_number}} — {completed|failed}

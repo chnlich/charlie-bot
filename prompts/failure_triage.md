@@ -16,7 +16,8 @@ Each fire of the failure-triage cron task is one batch.
 - Start a recommended bug fix directly and report it in the batch's reply. Every other item, and each high-consequence step
   of a fix, waits for the user.
 - While items wait, keep one Waiting on you item for all of them: it asks for one accepting reply to every recommended
-  action and links a page listing each waiting item. A per-item answer overrides the recommendation it names.
+  action and links a page listing each waiting item. An accepting reply answers every open item on the linked page with
+  that item's recommended action. A per-item answer overrides the recommendation it names.
 - When the user settles an item without a fix, append a LESSONS.md entry quoting the signature key verbatim, so later
   scans class it known_pattern.
 - Close a fix item when the live release (the commit the release `current` selects) contains the fix. The signature then

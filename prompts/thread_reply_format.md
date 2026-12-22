@@ -39,8 +39,8 @@ every summoner, the operator included; the summon line and this contract set no 
   finished operator request and each requested result: what waits or finished, the contract's operator mention, and the
   published page or application-route URL to act on. A same-turn post covering it counts. Every other line addressed to
   the operator stays in the session.
-- On Slack, `--image <path>` attaches a picture of what the thread asked for; capture one when the session has none, and
-  when you cannot, say so.
+- On Slack, `--image <path>` attaches a picture of what the thread asked for; capture one when the session has none; when
+  you cannot, say so and post the text alone.
 - A `stale_thread` (412) refusal posts nothing and lists unread messages: read them through the platform's contract, then
   send the same reply.
 

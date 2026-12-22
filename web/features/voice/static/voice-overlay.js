@@ -152,6 +152,7 @@ function releaseVoiceRun(run, end) {
 // teardown path can both call it. The later call only sees nulls.
 function abortVoiceRun(run) {
   run.startRequest.cancelled = true;
+  run.startRequest.stopWatching?.();
   cleanupVoiceCapture(run);
   closeVoiceRelay(run);
   abortVoiceUpload(run);

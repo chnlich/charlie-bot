@@ -30,10 +30,14 @@ function buildHarness() {
       this.sampleRate = 48000;
       audioContexts.push(this);
     }
+    addEventListener() {}
+    removeEventListener() {}
     resume() { calls.push('resume'); return Promise.resolve(); }
     close() { this.closed = true; return Promise.resolve(); }
   }
   const sandbox = {
+    setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
+    clearTimeout,
     console: {error: () => {}, warn: () => {}},
     localStorage: {getItem: () => null},
     SESSION_ID: 'synthetic-session',

@@ -881,6 +881,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_agents::backend_run::RAW_EVENTS_FILE_NAME`.",
   },
   OwnerRow {
+    name: "task_spec.md",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::RUN_TASK_SPEC_NAME`.",
+  },
+  OwnerRow {
     name: "report.md",
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_conclusion::REPORT_FILE_NAME`.",

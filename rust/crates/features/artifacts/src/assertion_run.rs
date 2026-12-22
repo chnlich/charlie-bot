@@ -5,12 +5,13 @@
 use std::path::PathBuf;
 
 use anyhow::Context as AnyhowContext;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::RuntimeHooks;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 
-use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE, Genre};
+use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE};
 use crate::headless_render;
 use crate::taste_gate;
 

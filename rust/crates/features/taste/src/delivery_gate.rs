@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_compat::file_urls;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::config::sessions_dir_in;
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::Store;
@@ -23,10 +24,6 @@ use crate::item_verdicts::{self, ItemVerdict};
 use crate::page_rounds;
 use crate::store::{self, RowStatus, Store as TasteRows};
 use crate::verdict_report::Category;
-
-/// The file-name prefixes of the page genres this gate judges.
-const GENRE_PREFIXES: [&str; 6] =
-  ["plan_", "understanding_", "debug_", "waiting_", "sitrep_", "explain_"];
 
 /// The reason a reply text's links name a page that may not go out yet, or `None` when every local page it links may.
 /// Each local file the text links runs the page gate.
@@ -251,7 +248,7 @@ fn in_scope(home: &Path, session_id: &str, page: &Path) -> anyhow::Result<Option
   let gated = canonical
     .file_name()
     .and_then(OsStr::to_str)
-    .is_some_and(|name| GENRE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)));
+    .is_some_and(|name| Genre::ALL.iter().any(|genre| name.starts_with(genre.file_prefix())));
   Ok(gated.then_some(canonical))
 }
 

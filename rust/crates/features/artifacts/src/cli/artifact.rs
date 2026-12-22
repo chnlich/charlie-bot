@@ -17,6 +17,7 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::SESSION_ID;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::{event_types, paths, text_repr, timefmt};
@@ -36,7 +37,6 @@ use tokio::runtime::{Builder, Runtime};
 
 use super::kept_read::{self, ProbeResult};
 use super::wrap::WrapArgs;
-use crate::artifact_check::Genre;
 use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
@@ -63,7 +63,7 @@ struct CheckArgs {
   /// Artifact path as an ordinary filesystem path (absolute or cwd-relative)
   file: String,
   /// Genre the page claims to follow
-  #[arg(long, value_enum)]
+  #[arg(long, value_parser = artifact_check::genre_value_parser())]
   genre: Genre,
   /// Chat message that triggered the page (question 6 verbatim). Required unless --assertions-only, except for a
   /// waiting page, whose cold read runs at `web status set`
@@ -698,7 +698,7 @@ mod tests {
     std::fs::copy(waiting_page, &artifact).unwrap();
     let args = CheckArgs {
       file: artifact.display().to_string(),
-      genre: artifact_check::Genre::Waiting,
+      genre: Genre::Waiting,
       trigger: None,
       assertions_only: true,
     };
@@ -739,7 +739,7 @@ mod tests {
     std::fs::write(&artifact, plan_page("The internal id is zz123.")).unwrap();
     let args = CheckArgs {
       file: artifact.display().to_string(),
-      genre: artifact_check::Genre::Plan,
+      genre: Genre::Plan,
       trigger: None,
       assertions_only: true,
     };
@@ -806,7 +806,7 @@ mod tests {
     fs::write(&artifact, "<p>Pick.</p>").unwrap();
     let args = CheckArgs {
       file: artifact.display().to_string(),
-      genre: artifact_check::Genre::Waiting,
+      genre: Genre::Waiting,
       trigger: None,
       assertions_only: false,
     };
@@ -928,7 +928,7 @@ mod tests {
     write_manager_session(home, "sess-w");
     let args = CheckArgs {
       file: artifact.display().to_string(),
-      genre: artifact_check::Genre::Waiting,
+      genre: Genre::Waiting,
       trigger: None,
       assertions_only,
     };
@@ -989,7 +989,7 @@ mod tests {
     let host = test_host(home.path(), &repo_root());
     let args = CheckArgs {
       file: page.display().to_string(),
-      genre: artifact_check::Genre::Waiting,
+      genre: Genre::Waiting,
       trigger: None,
       assertions_only: false,
     };

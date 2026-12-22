@@ -1,11 +1,11 @@
 use std::collections::HashSet;
-use std::fmt::{Display, Formatter};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods;
@@ -18,6 +18,7 @@ use charliebot_html::{EscapeContext, unescape};
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use fancy_regex::Regex;
 #[cfg(test)]
 use serde::Serialize;
@@ -61,46 +62,14 @@ const SESSION_LINKED: &str = user_text_checks::SESSION_LINKED;
 const LINK_RENDERABLE: &str = user_text_checks::LINK_RENDERABLE;
 pub(crate) const TASTE_CITED: &str = "taste-cited";
 
-/// An artifact genre: the page kind that `charliebot artifact` checks and wraps. Its `as_str` name is the `--genre`
-/// value, the file-name prefix and the cold-read task value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum Genre {
-  Plan,
-  Understanding,
-  Sitrep,
-  Debug,
-  Explain,
-  Waiting,
-}
-
-impl Genre {
-  /// Every registered genre, in the order the parser states them. `waiting` exists only here.
-  pub const ALL: [Genre; 6] = [
-    Genre::Plan,
-    Genre::Understanding,
-    Genre::Sitrep,
-    Genre::Debug,
-    Genre::Explain,
-    Genre::Waiting,
-  ];
-
-  /// The genre's name in file names, CLI flags and task records.
-  pub fn as_str(self) -> &'static str {
-    match self {
-      Genre::Plan => "plan",
-      Genre::Understanding => "understanding",
-      Genre::Sitrep => "sitrep",
-      Genre::Debug => "debug",
-      Genre::Explain => "explain",
-      Genre::Waiting => "waiting",
-    }
-  }
-}
-
-impl Display for Genre {
-  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-    f.write_str(self.as_str())
-  }
+/// The clap parser of a `--genre` value: one of the registered genre names.
+pub(crate) fn genre_value_parser() -> impl TypedValueParser<Value = Genre> {
+  PossibleValuesParser::new(Genre::ALL.map(Genre::as_str)).map(|name| {
+    Genre::ALL
+      .into_iter()
+      .find(|genre| genre.as_str() == name)
+      .expect("clap admits only the registered genre names")
+  })
 }
 
 /// The shape and text elements that `explain-figures` counts in an svg figure. A `div.flow` box strip is not a figure.
@@ -909,19 +878,17 @@ fn header_names_understanding(context: &Context<'_>) -> bool {
       .attrs
       .values()
       .flatten()
-      .any(|value| value.contains("understanding_") && value.contains(".html"));
-    (text.contains("understanding_") && text.contains(".html")) || attributes
+      .any(|value| value.contains(Genre::Understanding.file_prefix()) && value.contains(".html"));
+    (text.contains(Genre::Understanding.file_prefix()) && text.contains(".html")) || attributes
   })
 }
 
 /// Whether the paragraph carries a link to an `understanding_*.html` page.
 fn paragraph_links_understanding(context: &Context<'_>, paragraph: usize) -> bool {
   find(&context.nodes, paragraph, "a", &[]).iter().any(|&link| {
-    context.nodes[link]
-      .attrs
-      .get("href")
-      .and_then(Option::as_deref)
-      .is_some_and(|href| href.contains("understanding_") && href.contains(".html"))
+    context.nodes[link].attrs.get("href").and_then(Option::as_deref).is_some_and(|href| {
+      href.contains(Genre::Understanding.file_prefix()) && href.contains(".html")
+    })
   })
 }
 

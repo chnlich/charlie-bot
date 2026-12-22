@@ -5,6 +5,7 @@
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 use url::Url;
@@ -14,7 +15,8 @@ use crate::metadata::WaitingItem;
 use crate::reply::WebReplyError;
 
 /// The genres whose page decides a Waiting on you item, by file-name prefix. An `explain` page decides nothing.
-const DECISION_GENRES: [&str; 5] = ["waiting", "plan", "understanding", "debug", "sitrep"];
+const DECISION_GENRES: [Genre; 5] =
+  [Genre::Waiting, Genre::Plan, Genre::Understanding, Genre::Debug, Genre::Sitrep];
 /// The session route that a draft card names: `/?session=<id>#draft-<id>`.
 const DRAFT_FRAGMENT_PREFIX: &str = "draft-";
 /// The page that each refused item needs, named once after the refused items.
@@ -83,7 +85,7 @@ pub(crate) fn decision_page_reason(link: &str, page_genre: PageGenreFn) -> Resul
   match file_urls::host_file(Some(link)) {
     Err(error) => Err(format!("links {link:?}, which cannot be read as a link: {error}")),
     Ok(Some(page)) => match page_genre(&page) {
-      Some(genre) if DECISION_GENRES.contains(&genre) => Ok(()),
+      Some(genre) if DECISION_GENRES.iter().any(|decision| decision.as_str() == genre) => Ok(()),
       Some(genre) => {
         Err(format!("links {link:?}, a page of genre {genre}, which is not a decision page"))
       }

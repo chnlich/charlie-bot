@@ -11,13 +11,14 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use charliebot_core::artifact_genre::Genre;
 use charliebot_core::{posix_path, str_methods, text_repr, timefmt};
 use charliebot_services::FeatureContext;
 use charliebot_store::sidebar_state;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::artifact_check::{self, Genre};
+use crate::artifact_check;
 use crate::plan_diff;
 use crate::plan_paths;
 use crate::plans::{self, EscapedError, PLANS_FILE, PlanCloseMode};

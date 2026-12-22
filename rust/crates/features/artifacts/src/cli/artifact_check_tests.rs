@@ -34,7 +34,7 @@ fn an_id_in_a_link_target_or_a_closed_fold_passes_the_assertions_only_check() {
   std::fs::write(&artifact, page).unwrap();
   let args = CheckArgs {
     file: artifact.display().to_string(),
-    genre: artifact_check::Genre::Plan,
+    genre: Genre::Plan,
     trigger: None,
     assertions_only: true,
   };
@@ -72,7 +72,7 @@ fn a_sitrep_statement_without_a_label_fails_the_assertions_only_check_and_names_
   std::fs::write(&artifact, &broken).unwrap();
   let args = CheckArgs {
     file: artifact.display().to_string(),
-    genre: artifact_check::Genre::Sitrep,
+    genre: Genre::Sitrep,
     trigger: None,
     assertions_only: true,
   };

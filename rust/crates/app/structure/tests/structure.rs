@@ -866,6 +866,36 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "plan_",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",
+  },
+  OwnerRow {
+    name: "understanding_",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",
+  },
+  OwnerRow {
+    name: "sitrep_",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",
+  },
+  OwnerRow {
+    name: "debug_",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",
+  },
+  OwnerRow {
+    name: "explain_",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",
+  },
+  OwnerRow {
+    name: "waiting_",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::artifact_genre::Genre::file_prefix`.",
+  },
+  OwnerRow {
     name: "agent.raw.ndjson",
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_records::RAW_LOG_NAME`.",

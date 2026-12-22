@@ -427,9 +427,10 @@ fn write_home(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_artifacts::artifact_check::{Genre, run_assertions_with_chrome};
+  use charliebot_artifacts::artifact_check::run_assertions_with_chrome;
   use charliebot_artifacts::cli::plan as plan_cli;
   use charliebot_artifacts::plans::{self, PLANS_FILE};
+  use charliebot_core::artifact_genre::Genre;
   use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_user_text_checks::UserTextChecksConfig;

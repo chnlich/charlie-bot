@@ -17,6 +17,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use charliebot_agents::cli_host::CliHost;
+use charliebot_core::artifact_genre::Genre;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
 use tokio::runtime::Builder;
 
@@ -29,17 +30,15 @@ use crate::cold_read_probe;
 use crate::cold_read_reread::{self, ReadBudget};
 use crate::reader_vocabulary;
 
-/// The file-name prefix of a plan page: the plan genre's `<genre>_` file name.
-pub const PLAN_FILE_PREFIX: &str = "plan_";
 /// Whether `file_name` names a plan page, whose section 1 the first registration already checked.
 pub fn is_plan_page(file_name: &str) -> bool {
-  file_name.rsplit('/').next().unwrap_or(file_name).starts_with(PLAN_FILE_PREFIX)
+  file_name.rsplit('/').next().unwrap_or(file_name).starts_with(Genre::Plan.file_prefix())
 }
 
 /// The page's opening content: plan section 1, or the opening conclusion selected by the page genre.
 pub fn page_opening<'a>(page: &'a str, file_name: &str) -> anyhow::Result<&'a str> {
   let file_name = file_name.rsplit('/').next().unwrap_or(file_name);
-  if file_name.starts_with("sitrep_") || file_name.starts_with("debug_") {
+  if file_name.starts_with(Genre::Sitrep.file_prefix()) || file_name.starts_with(Genre::Debug.file_prefix()) {
     return first_element_source(page, "header", "p", Some("sub"));
   }
   first_section(page)

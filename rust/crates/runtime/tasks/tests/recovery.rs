@@ -1647,6 +1647,95 @@ async fn a_drained_worker_run_lands_its_result_and_raw_end_time() -> anyhow::Res
   Ok(())
 }
 
+/// The opening of the error a drained run records when it left no exit status, result or failure message.
+const UNWATCHED_END: &str = "The agent process ended while no server watched it";
+
+/// A dead work run and a dead manager turn whose raw logs end without a result record that their process ended unseen,
+/// ahead of the stderr tail, and the work run's parent hears the same text.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_drained_run_without_a_result_records_that_its_process_ended_unseen() -> anyhow::Result<()>
+{
+  const INFO: &str = "INFO synthetic progress line";
+  let stack = Stack::start(&recovery_support::result_script("report noted")).await?;
+  let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&parent.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  for (node, kind, stderr) in
+    [(&worker, RunKind::Work, Some(INFO)), (&manager, RunKind::ManagerTurn, None)]
+  {
+    stack.queue_run(&node.id, "run-unseen", kind).await?;
+    stack.launch(&node.id, "run-unseen", DEAD_PID, DEAD_PID_START).await?;
+    let run_dir = stack.store().run_dir(&node.id, "run-unseen");
+    std::fs::create_dir_all(&run_dir)?;
+    std::fs::write(
+      run_dir.join(RAW_LOG_NAME),
+      "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+    )?;
+    if let Some(stderr) = stderr {
+      std::fs::write(run_dir.join(run_records::STDERR_LOG_NAME), format!("{stderr}\n"))?;
+    }
+
+    stack.node_pass(&node.id).await?;
+    assert_eq!(stack.wait_terminal(&node.id, "run-unseen").await?, RunOutcomeKind::Failed);
+    let run = stack.store().read_run_sync(&node.id, "run-unseen")?.expect("the run is recorded");
+    let error = run.error.expect("the unseen end records an error");
+    assert!(error.starts_with(UNWATCHED_END), "{kind:?}: {error}");
+    if let Some(stderr) = stderr {
+      assert!(error.ends_with(stderr), "{kind:?}: {error}");
+    }
+  }
+  settle_until(|| Ok(!stack.child_reports(&parent.id)?.is_empty())).await?;
+  let summary = stack.child_reports(&parent.id)?[0]["summary"].to_string();
+  assert!(summary.contains(UNWATCHED_END), "{summary}");
+  Ok(())
+}
+
+/// A captured run whose supervisor stored no wait status reports the unseen end, not the backend's account of an exit
+/// code it never had.
+#[tokio::test]
+#[ignore = "integration"]
+async fn final_stdout_recovery_without_a_wait_status_records_the_unseen_end() -> anyhow::Result<()>
+{
+  use charliebot_agents::transport::{cgroup, final_stdout, spawn};
+  let mut option = script_option("capture", "exit 0");
+  option.type_fields.insert("final_stdout".into(), true.into());
+  let stack = Stack::start_with(
+    vec![script_option(BACKEND_ID, "exit 0"), option],
+    vec![BACKEND_ID.to_string()],
+  )
+  .await?;
+  let node = stack.node("captured", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  stack
+    .register(RunRecord {
+      backend: Some("capture".into()),
+      model: Some("capture-model".into()),
+      ..synthetic_run(&node.id, "captured", RunKind::Work)
+    })
+    .await?;
+  stack.launch(&node.id, "captured", DEAD_PID, DEAD_PID_START).await?;
+  let directory = stack.store().run_dir(&node.id, "captured");
+  std::fs::create_dir_all(&directory)?;
+  let spec = spawn::SpawnSpec::new(
+    "/bin/true",
+    Vec::new(),
+    Some(directory.clone()),
+    std::collections::HashMap::new(),
+    None,
+    cgroup::SessionCgroupConfig::disabled(),
+  );
+  final_stdout::prepare(&spec, &directory, &LaunchArgs::default(), None)?;
+
+  stack.node_pass(&node.id).await?;
+  assert_eq!(stack.wait_terminal(&node.id, "captured").await?, RunOutcomeKind::Failed);
+  let run = stack.store().read_run_sync(&node.id, "captured")?.expect("the run is recorded");
+  let error = run.error.expect("the unseen end records an error");
+  assert!(error.starts_with(UNWATCHED_END), "{error}");
+  assert!(!error.contains("exited -1"), "{error}");
+  Ok(())
+}
+
 /// A drained worker run whose end fails out of space is handed to the end-landing retry. The pass does not wait for the
 /// drain's follow, so the follow's failure reaches the retry, which completes the run's follow-up.
 #[tokio::test]

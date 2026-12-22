@@ -358,7 +358,7 @@ impl AgentBackend for ScriptBackend {
     let events = if exit_code == 0 {
       serde_json::from_str(stdout).expect("a scripted success writes its events as a JSON array")
     } else {
-      Vec::new()
+      vec![serde_json::json!({"type": "error", "message": format!("scripted exited {exit_code}")})]
     };
     charliebot_services::backend::FinalStdoutOutcome { events, exit_code, guard_error: None }
   }

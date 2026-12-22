@@ -139,8 +139,11 @@ pub fn materialize(
     None => {
       let stdout = fs::read(directory.join(STDOUT_LOG_NAME))?;
       let stderr = spawn::read_stderr_tail(&directory.join(STDERR_LOG_NAME))?;
-      let code = process_exit_code(directory, observed_exit)?;
-      let outcome = backend.finish_final_stdout(&String::from_utf8_lossy(&stdout), &stderr, code);
+      // Without a wait status there is no exit for the backend to describe, so its parser does not run.
+      let outcome = match exit_status(directory, observed_exit)? {
+        Some(code) => backend.finish_final_stdout(&String::from_utf8_lossy(&stdout), &stderr, code),
+        None => FinalStdoutOutcome { events: Vec::new(), exit_code: -1, guard_error: None },
+      };
       write_json(&directory.join(OUTCOME_NAME), &outcome)?;
       outcome
     }
@@ -211,12 +214,14 @@ pub fn read_outcome(directory: &Path) -> anyhow::Result<Option<FinalStdoutOutcom
   }
 }
 
-/// The agent's wait status, using the observed group exit when the supervisor could not record it.
-/// A recovered process with no status ends with minus one.
-pub fn process_exit_code(directory: &Path, observed_exit: Option<i32>) -> anyhow::Result<i32> {
+/// The agent's wait status, using the observed group exit when the supervisor could not record it. `None` when neither
+/// holds one.
+pub fn exit_status(directory: &Path, observed_exit: Option<i32>) -> anyhow::Result<Option<i32>> {
   match fs::read(directory.join(EXIT_NAME)) {
-    Ok(bytes) => serde_json::from_slice::<Result<i32, String>>(&bytes)?.map_err(anyhow::Error::msg),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(observed_exit.unwrap_or(-1)),
+    Ok(bytes) => {
+      serde_json::from_slice::<Result<i32, String>>(&bytes)?.map(Some).map_err(anyhow::Error::msg)
+    }
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(observed_exit),
     Err(error) => Err(error.into()),
   }
 }

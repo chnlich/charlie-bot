@@ -24,6 +24,9 @@ pub const PANEL_WINDOWS: &str = "windows";
 pub const PANEL_FETCHED_AT: &str = "fetched_at";
 pub const PANEL_PROVIDER: &str = "provider";
 pub const PANEL_PROVIDER_LABEL: &str = "provider_label";
+/// The provider id of the Claude logins: the `provider` part of their quota bucket keys and the `PANEL_PROVIDER`
+/// value of their quota panel. The usage reader matches it. The browser's `ext_usage.js` spells the same value.
+pub const CLAUDE_PROVIDER_ID: &str = "claude";
 /// The plan an account is on, as the provider's event names it. A row shows this string verbatim.
 pub const PANEL_PLAN_TYPE: &str = "plan_type";
 pub const PANEL_WINDOW_MINUTES: &str = "window_minutes";

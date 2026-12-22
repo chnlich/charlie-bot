@@ -6,8 +6,8 @@
 
 use anyhow::{Context, anyhow};
 use charliebot_services::usage::{
-  PANEL_EXPIRED, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+  CLAUDE_PROVIDER_ID, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL,
+  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
 };
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
@@ -101,7 +101,7 @@ pub(crate) fn read(
       .get(PANEL_PROVIDER)
       .and_then(Value::as_str)
       .ok_or_else(|| anyhow!("ext_usage: entry {key} has no provider"))?;
-    if provider != "claude" {
+    if provider != CLAUDE_PROVIDER_ID {
       continue;
     }
     any_claude = true;

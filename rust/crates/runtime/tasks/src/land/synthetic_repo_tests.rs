@@ -1357,6 +1357,10 @@ struct QueueRemote {
   ci_pending: bool,
   /// The check name of each job that the landing reran, in the order it reran them.
   reruns: Mutex<Vec<String>>,
+  /// The annotation messages of each job, by check name; a check with no entry answers a failed read.
+  annotations: HashMap<String, Vec<String>>,
+  /// The check name of each job whose annotations the landing read, in the order it read them.
+  annotation_reads: Mutex<Vec<String>>,
   /// Each `close_task_prs` call as `(sha, reads of sha)`: the close follows the write to main with no check read
   /// between them, so the reads count is the reads the landing made before the write.
   closed_prs: Mutex<Vec<(String, usize)>>,
@@ -1389,6 +1393,8 @@ impl QueueRemote {
       pr_text: None,
       ci_pending: false,
       reruns: Mutex::new(Vec::new()),
+      annotations: HashMap::new(),
+      annotation_reads: Mutex::new(Vec::new()),
       closed_prs: Mutex::new(Vec::new()),
       ready_prs: Mutex::new(Vec::new()),
       ready_error: Mutex::new(None),
@@ -1491,6 +1497,12 @@ impl LandRemote for QueueRemote {
       anyhow::bail!("{error}");
     }
     Ok(())
+  }
+
+  async fn job_annotations(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<PagedRead> {
+    self.annotation_reads.lock().expect("the annotation reads lock").push(run.name.clone());
+    let messages = self.annotations.get(&run.name).with_context(|| format!("no annotations of {}", run.name))?;
+    Ok(PagedRead::Items(messages.iter().map(|message| serde_json::json!({ "message": message })).collect()))
   }
 
   async fn rerun_job(&self, _ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<()> {

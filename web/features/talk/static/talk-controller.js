@@ -1,6 +1,8 @@
 // The talk page's controller: the live connection, the reply reader and the send to the chief. It has no DOM. The page
 // hands it the browser's parts (fetch, socket, microphone, speaker, cue sounds, screen, wake lock, clock), so the
-// browser tests run it with fakes. The model proposes a text through its call; the page decides whether it is sent.
+// browser tests run it with fakes. The model proposes a text through its call, and the page proposes the transcript of
+// words that led to no call. The page says the proposed text back itself (talk-readback.js) and decides whether it is
+// sent. The model's speech plays only while it reads a reply.
 
 // Quiet seconds before the socket closes; the page then listens without a connection.
 const TALK_QUIET_MS = 8000;
@@ -15,6 +17,13 @@ const TALK_READ_START_MS = 15000;
 // A socket with no `interaction.connected` within this time counts as dropped. A healthy answer takes under a second;
 // this leaves a slow phone network over ten times that, and each further failure waits longer before the next try.
 const TALK_CONNECT_MS = 10000;
+// A waiting message whose speech has not begun within this time is dropped, since the person has not heard it.
+const TALK_SAY_START_MS = 10000;
+// The quiet after the person's words that the model has for its call, before the page proposes their transcript. The
+// call takes a few seconds; the quiet close (TALK_QUIET_MS) comes later.
+const TALK_NO_MESSAGE_MS = 6000;
+// Speech this long counts as words even before the service writes any: a bump or a cue tone is shorter.
+const TALK_WORDS_MS = 500;
 // The tool the model calls to propose a text to the chief.
 const TALK_SEND_TOOL = 'send_to_chief';
 // The close code the gateway sends when its pod moves. The page reconnects without a notice.
@@ -36,15 +45,25 @@ function createTalkController(deps) {
   const table = deps.table;
   const book = createReplyBook();
   const detector = talkSpeechDetector();
-  const preBuffer = talkPreBuffer();
+  // Words said while a connection opens are kept for as long as one attempt may take.
+  const preBuffer = talkPreBuffer(TALK_CONNECT_MS);
   const names = new Map();
-  const notes = [];
   const lines = [];
   let mode = 'idle';
   let chief = null;
   let conn = null;
-  // The text the page said back last, waiting for a yes. It lives only as long as its connection, and any other speech ends it.
+  // The message waiting for a yes. It lives only as long as its connection, and any other speech ends it. `playedAt` is
+  // when its speech began to play, or null before that.
   let proposal = null;
+  // The person's words that have led to no call yet, with when they ended, or null.
+  let unheard = null;
+  // Whether the speech detector heard words since the last finished transcript or call.
+  let unwritten = false;
+  // The start of the speech last counted, so that each stretch of speech counts once: a transcript that finishes before
+  // the detector's quiet must not be undone by the same speech.
+  let countedSpeechAt = -Infinity;
+  // When the speech detector last heard speech begin.
+  let speechStartedAt = -Infinity;
   // Whether pause dropped a waiting proposal. Resume says so, since a sound or a line while hidden
   // would not reach the person.
   let unsentWhileHidden = false;
@@ -85,9 +104,49 @@ function createTalkController(deps) {
   // Clears the waiting proposal, if one waits, and reports whether one did. A caller that raises its own notice for the
   // drop carries the not-sent sentence in that notice (see unsentSentence).
   function dropProposal() {
-    const waiting = proposal !== null;
+    const waiting = proposal;
     proposal = null;
-    return waiting;
+    if (waiting && waiting.readback) waiting.readback.stop();
+    return waiting !== null;
+  }
+
+  // Drops the words that end with `record`, the connection or null when none is open: those that wait for a call, and,
+  // unless it reads a reply, those with no finished transcript yet. Reports whether there were any.
+  function dropWords(record) {
+    let words = unheard !== null;
+    unheard = null;
+    if (!record || record.listening) {
+      words = words || unwritten || Boolean(record && hearingUser(record));
+      unwritten = false;
+      // Counted here, so the close that follows does not report them again. The record takes no further frames.
+      if (record) record.utterances.clear();
+    }
+    return words;
+  }
+
+  // Says the waiting message back. A yes answers it only once its speech has begun to play.
+  function readBack(waiting) {
+    showState('waiting');
+    waiting.saidAt = deps.now();
+    waiting.readback = talkReadback({
+      fetchFn: deps.fetchFn,
+      playback: deps.playback,
+      text: waiting.text,
+      speaking: () => detector.speaking(),
+      onAudible: () => {
+        waiting.playedAt = deps.now();
+        addLine(text.log.page, `${waiting.text} ${table.sentences.confirm}`);
+      },
+      onFail: (error) => failReadback(waiting, error),
+    });
+  }
+
+  function failReadback(waiting, error) {
+    if (proposal !== waiting) return;
+    reportError(error);
+    dropProposal();
+    showState(mode);
+    notify('readbackFailed', {}, 'notice');
   }
 
   // A waiting proposal that can no longer be sent: the label goes, and the page says on the screen that the words were
@@ -152,11 +211,10 @@ function createTalkController(deps) {
     };
   }
 
-  // The context the next connection carries: the newest lines of the talk, and the notes the page has for the model.
+  // The context the next connection carries: the newest lines of the talk.
   function contextText() {
     const recent = lines.slice(-TALK_CONTEXT_LINES).map((entry) => `${entry.label}: ${entry.line}`).join('\n');
-    const joined = [...notes, recent].filter(Boolean).join('\n');
-    return joined.slice(-TALK_CONTEXT_CHARS);
+    return recent.slice(-TALK_CONTEXT_CHARS);
   }
 
   function reportError(error) {
@@ -193,7 +251,11 @@ function createTalkController(deps) {
   function closeConnection(record) {
     if (conn !== record) return;
     conn = null;
-    endProposal();
+    // A yes and a call are heard only on the connection that had the words. One notice covers both kinds of loss.
+    const words = dropWords(record);
+    const waiting = dropProposal();
+    if (waiting) showState(mode);
+    if (words || waiting) notify('notSent', {}, 'notice');
     if (record.ready) record.socket.send(talkCompleteFrame());
     if (record.socket) record.socket.close();
   }
@@ -203,32 +265,60 @@ function createTalkController(deps) {
     showState('refused');
   }
 
+  // Puts a text to the person: refused when it holds an approval word, else said back to wait for a yes. It answers the
+  // words that waited for a call and the utterance still open. Returns whether the text now waits.
+  function propose(record, proposed) {
+    unheard = null;
+    for (const utterance of record.utterances.values()) utterance.answered = true;
+    if (talkContainsApprovalWord(proposed, table.approvalWords)) {
+      // The refusal's own notice says the message was not sent, and carries the one sound.
+      dropProposal();
+      refuse();
+      return false;
+    }
+    endProposal();
+    proposal = {text: proposed, requestId: talkRequestId(deps.random), playedAt: null};
+    readBack(proposal);
+    return true;
+  }
+
   // A new call ends the waiting proposal before anything else, so a refused or empty call leaves none
   // waiting. A new text ends an earlier one with the same sign as any other end, since the earlier text
-  // can no longer be sent.
+  // can no longer be sent. A call for words whose transcript the page already proposed changes nothing:
+  // the person has heard that text, and a yes sends it.
   function onCall(record, call) {
+    unwritten = false;
+    const answer = (result) => record.socket.send(talkResultFrame(call, result));
+    if (record.pageProposed) {
+      answer({status: 'the page has already taken these words'});
+      return;
+    }
     if (call.name !== TALK_SEND_TOOL) {
       endProposal();
-      record.socket.send(talkResultFrame(call, {error: `unknown tool ${call.name}`}));
+      answer({error: `unknown tool ${call.name}`});
       return;
     }
     const proposed = String(call.args.text || '').trim();
     if (!proposed) {
       endProposal();
-      record.socket.send(talkResultFrame(call, {error: 'text is empty'}));
+      answer({error: 'text is empty'});
       return;
     }
-    if (talkContainsApprovalWord(proposed, table.approvalWords)) {
-      // The refusal's own notice says the message was not sent, and carries the one sound.
-      dropProposal();
-      refuse();
-      record.socket.send(talkResultFrame(call, {status: 'refused', reason: 'approval word; the person approves on the screen'}));
+    answer(propose(record, proposed)
+      ? {status: 'waiting for the person to say yes'}
+      : {status: 'refused', reason: 'approval word; the person approves on the screen'});
+  }
+
+  // The model made no call for the person's words in time, so their transcript is the proposed text.
+  function proposeUnheard() {
+    const said = unheard.text;
+    unheard = null;
+    if (!talkNormalize(said)) {
+      notify('nothingTaken', {}, 'notice');
       return;
     }
-    endProposal();
-    proposal = {text: proposed, requestId: talkRequestId(deps.random)};
-    showState('waiting');
-    record.socket.send(talkResultFrame(call, {status: 'waiting for the person to say yes'}));
+    conn.pageProposed = true;
+    propose(conn, said);
   }
 
   // The yes sends the text the page holds. A text with an approval word is refused here too, so a stored text the
@@ -280,7 +370,7 @@ function createTalkController(deps) {
   // A skip word leaves the reply it names unread for good: the reading in progress, or else the reply the speech cut off.
   function skipReply(record) {
     const target = record.item || lastCut;
-    if (!target) return;
+    if (!target) return false;
     lastCut = null;
     book.markLeft(target);
     if (record.item === target) {
@@ -288,6 +378,7 @@ function createTalkController(deps) {
       closeConnection(record);
     }
     notify('skipped', {}, null);
+    return true;
   }
 
   // One more piece of an utterance's words: the utterance has one line, which grows as they arrive.
@@ -299,28 +390,41 @@ function createTalkController(deps) {
     else utterance.rewrite = addLine(utterance.source === 'user' ? text.log.you : text.log.page, line);
   }
 
-  // The person's words are judged whole, once their utterance has ended. It answers only the proposal that was waiting
-  // when it started: one that arrived while the person spoke is neither confirmed nor ended.
+  // The person's words are judged whole, once their utterance has ended. A yes answers only the message that was waiting
+  // and already playing when the utterance started. Other words end the message that was waiting when they started, and
+  // wait for a call unless one has answered them. Words said before an earlier utterance got its call join them.
   function onUserUtterance(record, utterance) {
     const said = utterance.text;
+    const yes = talkIsWord(said, table.yesWords);
+    unwritten = false;
+    let ended = false;
     if (proposal && proposal === utterance.heard) {
-      if (talkIsWord(said, table.yesWords)) {
+      if (yes && utterance.answers) {
         const sent = proposal;
-        proposal = null;
+        dropProposal();
         confirm(sent);
         return;
       }
-      // Any other words end the waiting proposal: it was for the text said back, not for what the person says now.
-      endProposal();
+      if (!yes) {
+        endProposal();
+        ended = true;
+      }
     }
     // A yes that gets here sends nothing. A driver does not look at the screen, so it must sound unlike a send.
-    if (talkIsWord(said, table.yesWords)) notify(proposal ? 'yesStillWaiting' : 'yesSentNothing', {}, 'notice');
-    if (talkIsWord(said, table.skipWords)) {
-      skipReply(record);
-      return;
-    }
+    if (yes) notify(proposal ? 'yesStillWaiting' : 'yesSentNothing', {}, 'notice');
+    const skip = talkIsWord(said, table.skipWords);
+    if (skip && skipReply(record)) return;
+    // A skip word that found nothing to skip, and ended no message, still gets its sign.
+    if (skip && !ended && !proposal) notify('nothingTaken', {}, 'notice');
     // Other words end the exchange that cut a reply off, so a skip word said later skips nothing from that reply.
     lastCut = null;
+    if (yes || skip || utterance.answered || proposal) return;
+    // One word alone may be a misheard yes, so it is never proposed. After the notice that it ended a message it needs
+    // no second one; otherwise it waits for a call like any words and ends in the "nothing taken" notice.
+    const single = talkIsOneWord(said);
+    if (single && ended) return;
+    const words = [unheard?.text, single ? '' : said.trim()].filter(Boolean).join(' ');
+    unheard = {text: words, endedAt: deps.now()};
   }
 
   // Whether the person has an utterance on this connection that has not ended yet.
@@ -330,7 +434,8 @@ function createTalkController(deps) {
 
   // A connection that failed: the notice with its sound, and the next try waits longer after each failure.
   function failConnection(record) {
-    notify('connectionDropped', {unsent: unsentSentence(dropProposal())}, 'notice');
+    const unsent = [dropWords(record), dropProposal()].includes(true);
+    notify('connectionDropped', {unsent: unsentSentence(unsent)}, 'notice');
     showState('offline', {reason: text.reason.unknown});
     openAttempt += 1;
     nextOpenAt = deps.now() + talkRetryDelay(openAttempt);
@@ -362,28 +467,33 @@ function createTalkController(deps) {
           showState('reading', {name: record.item.name});
         } else {
           showState('listening');
+          // A message restored from before a reload or a drop is said back like a new one.
+          if (proposal && !proposal.readback) readBack(proposal);
         }
         return;
       case 'audio':
-        // Audio of a turn the person cut off is dropped; the next turn of the model is the answer, and it plays.
-        if (record.muted) return;
+        // The model speaks only a reply it reads. On a connection that listens its speech is never played.
         // Silence is the model holding its line: it plays nothing and is not the model's speech.
-        if (talkIsSilent(event.data)) return;
+        if (!record.item || talkIsSilent(event.data)) return;
         record.lastOutputAt = deps.now();
         record.heardOutput = true;
         deps.playback.play(event.data);
-        if (!record.item) showState('saying');
         return;
       case 'interrupted':
-        deps.playback.stop();
+        if (record.item) deps.playback.stop();
         return;
       case 'transcriptStart':
-        if (event.source === 'model') record.muted = false;
-        record.utterances.set(event.id, {source: event.source, text: '', rewrite: null, heard: proposal});
+        record.utterances.set(event.id, {source: event.source, text: '', rewrite: null, heard: proposal, answered: false,
+          answers: Boolean(proposal && proposal.playedAt !== null && speechStartedAt > proposal.playedAt)});
         return;
-      case 'transcriptDelta':
-        hearPiece(record.utterances.get(event.id), event.text);
+      case 'transcriptDelta': {
+        const utterance = record.utterances.get(event.id);
+        // What the model says on a listening connection is not heard, so it enters no log and no context.
+        if (utterance.source === 'user' || record.item) hearPiece(utterance, event.text);
+        // Words other than a yes are new words, so a call after them is theirs.
+        if (utterance.source === 'user' && !talkBeginsWord(utterance.text, table.yesWords)) record.pageProposed = false;
         return;
+      }
       case 'transcriptStop': {
         const utterance = record.utterances.get(event.id);
         record.utterances.delete(event.id);
@@ -417,24 +527,24 @@ function createTalkController(deps) {
       return;
     }
     conn = null;
-    notify('connectionDropped', {unsent: unsentSentence(dropProposal())}, 'notice');
+    const unsent = [dropWords(record), dropProposal()].includes(true);
+    notify('connectionDropped', {unsent: unsentSentence(unsent)}, 'notice');
     showState('offline', {reason: text.reason.offline});
   }
 
   // Opens one live session. A session with a token connects to the live service with the token in its URL; a session
   // without one connects to the server's relay, which holds the key. A reply makes the session read it first.
   async function openConnection(item) {
-    const record = {id: null, socket: null, ready: false, item, utterances: new Map(), lastOutputAt: -Infinity,
-      heardOutput: false, readyAt: 0, socketAt: 0};
+    const record = {id: null, socket: null, ready: false, item, listening: !item, utterances: new Map(), lastOutputAt: -Infinity,
+      heardOutput: false, readyAt: 0, socketAt: 0, pageProposed: false};
     conn = record;
     let session;
     if (!item) restoreStored();
     const context = contextText();
-    notes.length = 0;
     try {
       session = await talkCreateSession(deps.fetchFn, item ? `${item.name}: ${item.text}` : '', context);
     } catch (error) {
-      // A connection that never opened ends its waiting proposal too: the model never said that text back.
+      // A connection that never opened ends its waiting proposal too: nothing said that text back.
       if (conn === record) conn = null;
       proposal = null;
       reportError(error);
@@ -459,15 +569,14 @@ function createTalkController(deps) {
   }
 
   // A stored message the server has not taken is put to the person again on each listening connection, until a yes
-  // sends it under its stored request id. Its readback goes to the model, so the model can read it back.
+  // sends it under its stored request id. It is said back once the connection is up.
   function restoreStored() {
     if (proposal || !chief) return;
     const stored = readPendingSends(chief);
     if (!stored.length) return;
     const last = stored[stored.length - 1];
     const readback = talkReadbackOf(last.content, table);
-    proposal = {text: readback, content: last.content, requestId: last.request_id, stored: true};
-    notes.push(talkFormat(table.notes.pending, {text: readback}));
+    proposal = {text: readback, content: last.content, requestId: last.request_id, stored: true, playedAt: null};
   }
 
   function openFor(item) {
@@ -481,18 +590,25 @@ function createTalkController(deps) {
     const event = detector.feed(resampled, now);
     if (event === 'start') {
       lastSpeechAt = now;
+      speechStartedAt = now;
       deps.playback.stop();
-      if (conn) conn.muted = true;
+      // Speech cuts the message's speech off once it plays; before that the speech waits for quiet.
+      if (proposal && proposal.playedAt !== null) proposal.readback.stop();
       if (conn && conn.item) cutReading(conn);
       if (!conn && now >= nextOpenAt) openFor(null);
     }
+    if (detector.loudMs() >= TALK_WORDS_MS && countedSpeechAt !== speechStartedAt) {
+      countedSpeechAt = speechStartedAt;
+      unwritten = true;
+    }
     if (detector.speaking()) lastSpeechAt = now;
+    else if (proposal && proposal.readback) proposal.readback.flush();
     // The model hears the person's speech and silence, not the room: steady road noise kept the model from starting a
     // reply, so a reading under noise went unread. The speech detector decides what the model hears.
     const frame = talkFloatToPcm16Base64(detector.speaking() ? resampled : new Float32Array(resampled.length));
     const durationMs = (resampled.length * 1000) / TALK_MIC_RATE;
     if (conn && conn.ready) conn.socket.send(talkAudioFrame(frame));
-    else preBuffer.push(frame, durationMs);
+    else preBuffer.push(frame, durationMs, detector.speaking());
   }
 
   function startReading() {
@@ -506,7 +622,8 @@ function createTalkController(deps) {
   // the page is not playing.
   function maybeStartReading(now) {
     const idle = now - lastSpeechAt > TALK_USER_IDLE_MS && !deps.playback.busy();
-    if (idle && !proposal && (!conn || (conn.ready && !conn.item && !hearingUser(conn))) && book.next() && now >= nextOpenAt) startReading();
+    const free = !conn || (conn.ready && !conn.item && !hearingUser(conn) && !unwritten);
+    if (idle && !proposal && !unheard && free && book.next() && now >= nextOpenAt) startReading();
   }
 
   // Reads the open sessions and queues their new replies. Each session is read on its own: one that fails is named in
@@ -615,7 +732,9 @@ function createTalkController(deps) {
     stop() {
       mode = 'idle';
       if (conn) closeConnection(conn);
+      unwritten = false;
       deps.mic.stop();
+      preBuffer.drain();
       deps.playback.stop();
       deps.wakeLock.release();
       showState('idle');
@@ -625,9 +744,10 @@ function createTalkController(deps) {
     pause() {
       if (mode !== 'listening') return;
       mode = 'paused';
-      unsentWhileHidden = dropProposal();
+      unsentWhileHidden = [dropWords(conn), dropProposal()].includes(true);
       if (conn) closeConnection(conn);
       deps.mic.stop();
+      preBuffer.drain();
       deps.playback.stop();
       deps.wakeLock.release();
       showState('paused');
@@ -637,7 +757,6 @@ function createTalkController(deps) {
       if (mode !== 'paused') return;
       mode = 'listening';
       deps.wakeLock.acquire();
-      notes.push(table.notes.resumed);
       notify('resumed', {unsent: unsentSentence(unsentWhileHidden)}, 'notice');
       unsentWhileHidden = false;
       try {
@@ -665,7 +784,19 @@ function createTalkController(deps) {
       if (mode !== 'listening') return;
       const now = deps.now();
       if (conn && conn.socket && !conn.ready && now - conn.socketAt > TALK_CONNECT_MS) failConnection(conn);
-      if (conn && conn.ready && !conn.item && now - Math.max(lastSpeechAt, conn.lastOutputAt, conn.readyAt) > TALK_QUIET_MS) {
+      const notYetSaid = Boolean(proposal && proposal.readback && proposal.playedAt === null);
+      if (notYetSaid && now - proposal.saidAt > TALK_SAY_START_MS) {
+        failReadback(proposal, new Error('the speech did not begin in time'));
+      }
+      // The quiet window for the yes runs from the end of the message's speech.
+      if (conn && !conn.item && deps.playback.busy()) conn.lastOutputAt = now;
+      if (unheard && !hearingUser(conn) && !detector.speaking() &&
+        now - Math.max(unheard.endedAt, lastSpeechAt) > TALK_NO_MESSAGE_MS) {
+        proposeUnheard();
+      }
+      // Words that wait for a call hold the connection too: a late transcript can end after the quiet window began.
+      if (conn && conn.ready && !conn.item && !unheard && !(proposal && proposal.readback && proposal.playedAt === null) &&
+        now - Math.max(lastSpeechAt, conn.lastOutputAt, conn.readyAt) > TALK_QUIET_MS) {
         closeConnection(conn);
       }
       if (conn && conn.item && conn.ready) {

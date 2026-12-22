@@ -90,8 +90,8 @@ for (const dbfs of NOISE_LEVELS_DBFS) {
 }
 
 // Speech 10 and 15 dB above each noise level: twenty utterances at each, each started in noise and then quiet. A
-// start is heard when the page stops its speaker. The first word is kept when the start comes within the prebuffer
-// (1.5 s), since the audio kept while the socket was down is sent first on connection.
+// start is heard when the page stops its speaker. The first word is kept when the start comes within 1.5 s
+// (the lead the page keeps in silence), since the audio kept while the socket was down is sent first on connection.
 for (const db of [10, 15]) {
   for (const dbfs of NOISE_LEVELS_DBFS) {
     test(`speech ${db} dB above ${dbfs} dBFS noise is heard at once, in twenty utterances`, async (t) => {

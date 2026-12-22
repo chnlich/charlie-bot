@@ -257,6 +257,11 @@ mod tests {
       assert_eq!(get(path, &pairs), expected, "{path} {pairs:?}");
     }
     // A non-GET HTML request gets the JSON 401; no key configured lets everything through.
+    // The talk page's speech route spends the voice key, so it takes the login like every other API route.
+    assert_eq!(
+      decide(&Method::POST, "/api/voice/talk/speak", &HeaderMap::new(), Some(KEY)).unwrap(),
+      Decision::JsonUnauthorized
+    );
     let html = headers(&[(&header::ACCEPT, "text/html")]);
     assert_eq!(
       decide(&Method::POST, "/api/x", &html, Some(KEY)).unwrap(),

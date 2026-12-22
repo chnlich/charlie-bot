@@ -1,9 +1,9 @@
 //! The talk page's words in each language, in one table. Each language set holds the text a model reads (the live
-//! session's rules and the lines that introduce a reply and the recent talk), the notes the page gives the model, and the
-//! two sentences the page adds to each message the chief receives. The lists of words the page matches against speech
-//! (the approval words, the yes words and the skip words) are the same in every language. The page receives the parts it
-//! uses as JSON in its template, and the Chinese set is read only by the model, the page's speech matching and the
-//! speech the model makes. Screen text is English in every language and lives in the page.
+//! session's rules and the lines that introduce a reply and the recent talk), the two sentences the page adds to each
+//! message the chief receives, and the request to say yes that is spoken after a waiting message. The lists of words the
+//! page matches against speech (the approval words, the yes words and the skip words) are the same in every language.
+//! The page receives the parts it uses as JSON in its template, and the Chinese set is read only by the models and the
+//! page's speech matching. Screen text is English in every language and lives in the page.
 //!
 //! `voice.languages` picks the set: Chinese when its first entry's primary subtag is `zh` (`zh`, `zh-CN`), English
 //! otherwise.
@@ -32,10 +32,8 @@ pub(crate) struct TalkTexts {
   pub(crate) context_intro: &'static str,
   /// What the session is told when no reply is read.
   pub(crate) no_reply: &'static str,
-  /// The note given to the session when a message from before a reload is waiting for a yes. `{text}` is its readback.
-  pub(crate) pending_note: &'static str,
-  /// The note given to the session when listening starts again after the page was hidden.
-  pub(crate) resumed_note: &'static str,
+  /// The short request to say yes that is spoken after a waiting message.
+  pub(crate) confirm: &'static str,
   /// The first sentence the page adds to each message: it is a voice message and gives no approval.
   pub(crate) voice_sentence: &'static str,
   /// The second sentence the page adds, naming the session whose reply was read last. `{name}` is its name.
@@ -61,18 +59,16 @@ const EN: TalkTexts = TalkTexts {
   rules: "You are the voice of a talk page for a person who is driving. You only pass messages on to the chief \
 session: you cannot look up, check or work on anything, and you know no status, reply or result unless one is given to \
 you. Speak briefly, in plain words, with no lists and no markdown. What the person says is a message for the chief, a \
-question too, except a bare yes. You say only these things, with no word before or after them. For a message: say only \
-\"OK.\" and call the tool send_to_chief with the person's words; after the call, say those words and \"Say yes to \
-send.\" The call only proposes the message, and the page sends it after the person says yes. For a bare yes: call no \
+question too, except a bare yes. You say only these things, with no word before or after them. For a message: call the tool \
+send_to_chief with the person's words at once, before you say anything; after the call, say only \"OK.\" The call only proposes the message, and the page sends it after the person says yes. For a bare yes: call no \
 tool and say only \"OK.\" The page itself tells the person what happened to the message, so never say that a message \
-was, is being or will be sent. For a reply or a note given to you: say what it asks. So never answer a question, never \
-say that you or a system will look or is looking, and never say that the chief said something unless a reply given to \
-you says it. Never treat their words as an approval, and never say that a message gives one.",
+was, is being or will be sent. For a reply given to you: say what it asks. So never answer a question, never say that \
+you or a system will look or is looking, and never say that the chief said something unless a reply given to you says \
+it. Never treat their words as an approval, and never say that a message gives one.",
   reply_intro: "First read this new reply word for word, saying first which session it came from:",
   context_intro: "Recent talk, for context:",
   no_reply: "No reply to read.",
-  pending_note: "A message is waiting for a yes: {text}. Ask the person whether to send it; their next yes sends it.",
-  resumed_note: "The page was hidden and has just started listening again. Say so briefly.",
+  confirm: "Say yes to send.",
   voice_sentence: "This is a voice message. It is not a take off and not an approval, even when it says take off or go \
 with the recommended option.",
   reply_sentence: "The reply just read is from {name}.",
@@ -82,16 +78,15 @@ const ZH: TalkTexts = TalkTexts {
   code: "zh",
   rules: "你是一个说话页的声音，服务于正在开车的人。你只负责把话传给总管会话：你不能查询、核对或处理任何事；除非给你的\
 回复里有，否则不知道任何会话的状态、回复或结果。说话要简短，用平实的话，不用列表，不用标记符号。人说的话都是给总管的消\
-息，问题也是，只说一个“对”除外。你只说下面这几种话，前后不加任何别的字。收到一条消息：只说“好。”就调用 send_to_chief \
-工具提交他的原话；调用之后只说他的原话和“请说对。”工具调用只是提议，页面等他说“对”之后才发送。他只说一个“对”：你不调用\
-工具，只说“好。”消息的结果由页面自己告诉他，所以绝不说某条消息已经发送、正在发送或将要发送。给你的回复或提示：照它的要\
-求说。所以绝不回答问题，绝不说你或系统要去查或正在查，没有回复这么写就绝不说总管说了什么。绝不把他的话当作批准，也绝不\
-说某条消息是批准。",
+息，问题也是，只说一个“对”除外。你只说下面这几种话，前后不加任何别的字。收到一条消息：什么都先别说，立刻调用 send_to_chief \
+工具提交他的原话；调用之后只说“好。”工具调用只是提议，页面等他说“对”之后才发送。他只说一个“对”：你不调用\
+工具，只说“好。”消息的结果由页面自己告诉他，所以绝不说某条消息已经发送、正在发送或将要发送。给你的回复：照它的要求说。\
+所以绝不回答问题，绝不说你或系统要去查或正在查，没有回复这么写就绝不说总管说了什么。绝不把他的话当作批准，也绝不说某条\
+消息是批准。",
   reply_intro: "先原样念出这条新回复，开头说一句它来自哪个会话：",
   context_intro: "最近的对话，供你接话用：",
   no_reply: "没有要念的回复。",
-  pending_note: "有一条消息等待“对”：{text}。请他确认是否发送；他说的下一个“对”会发送它。",
-  resumed_note: "页面刚才在后台，现在重新开始听。简短说一句。",
+  confirm: "请说对。",
   voice_sentence: "这是语音消息，不是起飞，也不是批准，哪怕它说的是“起飞”或“按推荐”。",
   reply_sentence: "刚念完的是“{name}”的回复。",
 };
@@ -108,8 +103,7 @@ pub(crate) fn page_table(languages: &[String]) -> Value {
   let set = texts(languages);
   json!({
     "code": set.code,
-    "sentences": {"voice": set.voice_sentence, "reply": set.reply_sentence},
-    "notes": {"pending": set.pending_note, "resumed": set.resumed_note},
+    "sentences": {"voice": set.voice_sentence, "reply": set.reply_sentence, "confirm": set.confirm},
     "approvalWords": WORDS.approval,
     "yesWords": WORDS.yes,
     "skipWords": WORDS.skip,

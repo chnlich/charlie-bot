@@ -1,6 +1,6 @@
 // The page's calls to the routes it uses. Each call takes the fetch function it runs with, so the browser tests answer
 // them without a server. A failed response throws with the server's detail and the status.
-async function talkRequestJson(fetchFn, path, init) {
+async function talkRequest(fetchFn, path, init) {
   const response = await fetchFn(path, init);
   if (!response.ok) {
     let body;
@@ -18,7 +18,11 @@ async function talkRequestJson(fetchFn, path, init) {
     error.status = response.status;
     throw error;
   }
-  return response.json();
+  return response;
+}
+
+async function talkRequestJson(fetchFn, path, init) {
+  return (await talkRequest(fetchFn, path, init)).json();
 }
 
 // The live session the page opens: its token works for that one session. `text` is the reply to read first, with its
@@ -28,6 +32,15 @@ function talkCreateSession(fetchFn, text, context) {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({text, context}),
+  });
+}
+
+// The speech of a waiting message: the response's body is raw PCM, which the caller reads as it arrives.
+function talkSpeak(fetchFn, text) {
+  return talkRequest(fetchFn, '/api/voice/talk/speak', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({text}),
   });
 }
 

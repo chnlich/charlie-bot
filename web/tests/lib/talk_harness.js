@@ -15,6 +15,7 @@ const TALK_MODULES = [
   'talk-send.js',
   'talk-live.js',
   'talk-audio.js',
+  'talk-readback.js',
   'talk-sessions.js',
   'talk-controller.js',
 ];
@@ -22,8 +23,7 @@ const TALK_MODULES = [
 // The server's table for the English set, as the page receives it (`page_table` in talk/languages.rs).
 const TABLE = {
   code: 'en',
-  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.'},
-  notes: {pending: 'A message is waiting for a yes: {text}', resumed: 'The page was hidden and listens again.'},
+  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.', confirm: 'Say yes to send.'},
   approvalWords: ['起飞', '起飛', '按推荐', '按推薦', 'take off', 'go with the recommended', 'go with the recommendation'],
   yesWords: ['对', '對', 'yes'],
   skipWords: ['跳过', '下一条', 'skip', 'next'],
@@ -47,6 +47,15 @@ async function settle() {
 
 function json(body, status = 200) {
   return {ok: status < 400, status, json: async () => body};
+}
+
+// A speech answer whose body hands out `chunks` of PCM bytes one read at a time.
+function speech(chunks) {
+  const queue = [...chunks];
+  return {ok: true, status: 200, body: {getReader: () => ({
+    read: async () => (queue.length ? {done: false, value: queue.shift()} : {done: true}),
+    cancel: async () => {},
+  })}};
 }
 
 // The page's scripts in order, in one context. The browser's localStorage is a Map behind the same two methods.
@@ -79,6 +88,9 @@ function fakeServer() {
     // The detail the read mark answers with while it is set, so the mark fails.
     readFailure: null,
     chatReply: async () => json({}),
+    // The texts the speech route was asked to say, and its answer.
+    spoken: [],
+    speechReply: async () => speech([new Uint8Array(Buffer.from(SPEECH_CHUNK, 'base64'))]),
     beforeRead: null,
     // When set, the task tree answers only after this promise settles: a read that the start must not wait for.
     treeHold: null,
@@ -144,6 +156,10 @@ function fakeServer() {
       if (server.relayMode) return json({id: `live-${n}`, url: '/ws/talk/relay'});
       return json({id: `live-${n}`, token: `token-${n}`, url: 'wss://live.test/interactions/live'});
     }
+    if (url.pathname === '/api/voice/talk/speak' && method === 'POST') {
+      server.spoken.push(JSON.parse(init.body).text);
+      return server.speechReply();
+    }
     const chat = url.pathname.match(/^\/api\/chat\/([^/]+)\/message$/);
     if (chat && method === 'POST') {
       const body = JSON.parse(init.body);
@@ -164,6 +180,9 @@ function fakeSocket(url) {
     url,
     sent: [],
     closed: false,
+    // Set by `build`: the person's speech reaches the microphone, which is how the live service comes to hear it.
+    onPersonStarts: () => {},
+    onPersonStops: () => {},
     onopen: null,
     onmessage: null,
     onclose: null,
@@ -274,6 +293,18 @@ function build({storeItems = {}} = {}) {
     fetchFn: server.fetchFn,
     openSocket: (url) => {
       const socket = fakeSocket(url);
+      // Only while a message waits: speech during a reading cuts it off, which the tests drive through the mic.
+      socket.onPersonStarts = () => {
+        if (!mic.onChunk || !controller.state().proposal) return;
+        mic.feed(false);
+        clock.t += 1;
+        mic.feed(true);
+      };
+      socket.onPersonStops = () => {
+        if (!mic.onChunk || !controller.state().proposal) return;
+        clock.t += 800;
+        mic.feed(false);
+      };
       sockets.push(socket);
       return socket;
     },
@@ -312,6 +343,7 @@ async function started(h, rows = []) {
 
 // The start of one utterance, and one frame for each piece of its words.
 function speaking(socket, pieces, id = 'u1', source = 'user') {
+  if (source === 'user') socket.onPersonStarts();
   socket.emit({event_type: 'output.transcript.start', transcript_id: id, source});
   for (const text of pieces) {
     socket.emit({event_type: 'output.transcript.delta', transcript_id: id, transcription_type: 'final', text});
@@ -319,6 +351,7 @@ function speaking(socket, pieces, id = 'u1', source = 'user') {
 }
 
 function ended(socket, id = 'u1') {
+  socket.onPersonStops();
   socket.emit({event_type: 'output.transcript.stop', transcript_id: id});
 }
 
@@ -328,8 +361,10 @@ function utterance(socket, said, id = 'u1') {
   ended(socket, id);
 }
 
-function proposal(socket, text, callId = 'c1') {
+// The model's call, and the time for the page to fetch and start the message's speech.
+async function proposal(socket, text, callId = 'c1') {
   socket.emit({event_type: 'function_call', name: 'send_to_chief', arguments: {text}, call_id: callId});
+  await settle();
 }
 
 function results(socket) {
@@ -358,5 +393,5 @@ async function hear(h, samples) {
 
 module.exports = {
   CHIEF, TALK_MODULES, TABLE, stamp, noticeText, settle, json, loadTalkContext, fakeServer, SPEECH_CHUNK,
-  SILENT_CHUNK, fakeSocket, build, started, speaking, ended, utterance, proposal, results, CHUNK_SAMPLES, CHUNK_MS, hear,
+  SILENT_CHUNK, fakeSocket, speech, build, started, speaking, ended, utterance, proposal, results, CHUNK_SAMPLES, CHUNK_MS, hear,
 };

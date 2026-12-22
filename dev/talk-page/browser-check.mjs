@@ -101,10 +101,10 @@ const transcript = (id, source, said) => [
 ];
 
 async function say(page, id, source, said) {
+  // What the person says reaches the microphone first, which is how the voice service comes to hear it.
+  if (source === 'user') await page.evaluate('window.__voice().then(() => true)');
   for (const f of transcript(id, source, said)) await page.evaluate(`window.__emit(${JSON.stringify(f)}); true`);
 }
-// A short silent chunk of 24 kHz PCM16, long enough for the page to count the model as speaking.
-const SILENCE_CHUNK = Buffer.alloc(4800).toString('base64');
 // Audible model audio: silence is not speech, so a reply is read to its end only on audible output.
 const SPEECH_CHUNK = Buffer.from(Int16Array.from({length: 480}, (_, i) => (i % 2 ? 3000 : -3000)).buffer).toString('base64');
 
@@ -192,15 +192,21 @@ async function runPageA(chrome) {
     await page.evaluate(`JSON.stringify(Object.keys(window.__fake.lastTalkBody).sort()) === '["context","text"]' && window.__fake.tokens === 1`));
   await shot(page, 'listening');
 
-  // The model says the user's words back and proposes them through its call.
+  // The model proposes the person's words through its call. The page says them back itself; the model's own words are
+  // neither played nor logged.
   const said = 'Re-run last night benchmark on another machine.';
-  const readback = `${said} Say yes to send it.`;
+  const readback = 'The benchmark has passed. Say yes to send it.';
   await say(page, 'u1', 'user', said);
   await say(page, 'm1', 'model', readback);
-  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'output.audio.append', data: SILENCE_CHUNK})}); true`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
     arguments: {text: said}, call_id: 'c1'})}); true`);
   await waitFor(page, `${stateKey} === 'waiting'`, 'the waiting state');
+  const spokenLine = `${said} ${await page.evaluate('window.TALK_TABLE.sentences.confirm')}`;
+  const logged = `[...document.querySelectorAll('#talk-log li')].map((li) => li.lastElementChild.textContent)`;
+  await waitFor(page, `${logged}.includes(${JSON.stringify(spokenLine)})`, 'the speech of the waiting message');
+  check('the page asks for the speech of the exact proposed text and logs what it said, not the model\'s words',
+    await page.evaluate(`window.__fake.spoken.join() === ${JSON.stringify(said)}
+      && !${logged}.includes(${JSON.stringify(readback)})`));
   check('a said-back text waits for the yes: nothing reaches the chief yet',
     await page.evaluate(`window.__fake.chat.length === 0`));
   await shot(page, 'saying-back');
@@ -218,9 +224,7 @@ async function runPageA(chrome) {
   check('a second yes sends nothing more', await page.evaluate(`window.__fake.chat.length === 1`));
 
   // A proposal with an approval word never reaches the chief, whatever the model proposes.
-  // The model says the proposal back first, as it does in a real turn, so the log shows the words that were refused.
   const risky = 'Take off the plan now.';
-  await say(page, 'm3', 'model', `${risky} Say yes to send it.`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
     arguments: {text: risky}, call_id: 'c2'})}); true`);
   await waitFor(page, `${stateKey} === 'refused'`, 'the refused state');
@@ -232,10 +236,10 @@ async function runPageA(chrome) {
   // A yes the network cannot carry stays on the phone under its request id. The recovered send carries that same id
   // once, and the store is cleared only then.
   const queued = 'Ask for the queue length.';
-  await say(page, 'm4', 'model', `${queued} Say yes to send it.`);
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
     arguments: {text: queued}, call_id: 'c3'})}); true`);
   await waitFor(page, `${stateKey} === 'waiting'`, 'the waiting state for the queued send');
+  await waitFor(page, `window.__fake.spoken.includes(${JSON.stringify(queued)})`, 'the speech of the queued message');
   const sentBefore = await page.evaluate(`window.__fake.chat.length`);
   await page.evaluate(`window.__fake.chatDown = true; true`);
   await say(page, 'u5', 'user', 'Yes.');
@@ -342,6 +346,7 @@ async function runYesFragments(chrome) {
     await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
       arguments: {text: 'Re-run last night benchmark on another machine.'}, call_id: 'c1'})}); true`);
     await waitFor(page, `${stateKey} === 'waiting'`, 'the waiting state');
+    await waitFor(page, `document.querySelectorAll('#talk-log li').length === 1`, 'the speech of the waiting message');
     await say(page, `u${n}`, 'user', parts);
     await sleep(300);
     const sent = await page.evaluate('window.__fake.chat.length');
@@ -369,8 +374,8 @@ async function runLongLog(chrome) {
     await say(page, `u${n}`, 'user', pieces(asked));
     await say(page, `m${n}`, 'model', pieces(answered));
   }
-  check('each long utterance is one line of the log', await page.evaluate(
-    `document.querySelectorAll('#talk-log li').length === 4`));
+  check('each long utterance is one line of the log, and the model\'s words enter none', await page.evaluate(
+    `document.querySelectorAll('#talk-log li').length === 2`));
   await shot(page, 'long-log');
   await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'function_call', name: 'send_to_chief',
     arguments: {text: asked}, call_id: 'c5'})}); true`);

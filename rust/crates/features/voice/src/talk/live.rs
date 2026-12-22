@@ -51,8 +51,8 @@ pub(crate) fn instruction(texts: &TalkTexts, reply: &str, context: &str) -> Stri
   format!("{}\n\n{reply_text}{context_text}", texts.rules)
 }
 
-const TOOL_DESCRIPTION: &str = "Propose one message to the chief session: the words you read back to the person. The \
-page sends it only after the person says yes. Never call it for that yes.";
+const TOOL_DESCRIPTION: &str = "Propose one message to the chief session: the person's words. The page says them back \
+and sends them only after the person says yes. Never call it for that yes.";
 
 /// The tools the session is opened with.
 fn tools() -> Value {
@@ -62,7 +62,7 @@ fn tools() -> Value {
     "description": TOOL_DESCRIPTION,
     "parameters": {
       "type": "object",
-      "properties": {"text": {"type": "string", "description": "The words you read back to the person."}},
+      "properties": {"text": {"type": "string", "description": "The person's words."}},
       "required": ["text"],
     },
   }])
@@ -197,6 +197,7 @@ mod tests {
       },
       use_relay: false,
       session: None,
+      speech_model: None,
     }
   }
 

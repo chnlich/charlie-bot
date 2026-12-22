@@ -153,7 +153,7 @@ const TALK_CARD_COPY = {
     screen.state.dataset.key = key;
     screen.retry.hidden = key !== 'offline';
     syncPending(key);
-    if (key === 'reading' || key === 'saying' || (key === 'listening' && previous === 'offline')) {
+    if (key === 'reading' || key === 'waiting' || (key === 'listening' && previous === 'offline')) {
       screen.notice.hidden = true;
     }
   }

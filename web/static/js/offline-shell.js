@@ -237,6 +237,7 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/features/talk/talk-send.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk-live.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk-audio.js': 'talk tab: the voice session and its microphone run on the server',
+  '/static/features/talk/talk-readback.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk-sessions.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk-controller.js': 'talk tab: the voice session and its microphone run on the server',
   '/static/features/talk/talk-page.js': 'talk tab: the voice session and its microphone run on the server',

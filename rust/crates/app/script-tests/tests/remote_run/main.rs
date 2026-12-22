@@ -80,6 +80,9 @@ const TWO_HOSTS_NO_FLOOR: &str = concat!(
 const ROOMY_KIB: u64 = 1024 * 1024 * 1024;
 /// Free space in KiB below the default floor: 45 GiB, a level that a build host's root can reach.
 const LOW_KIB: u64 = 45 * 1024 * 1024;
+/// MemAvailable in MiB above the runner's memory floor of 25,000 MiB, and below it.
+const ROOMY_MIB: u64 = 100_000;
+const LOW_MIB: u64 = 12_000;
 
 /// The fake ssh answers the runner's remote queries and plays the cases the connectivity check
 /// must tell apart. Its behavior comes from the environment, one case per variable. With
@@ -172,7 +175,8 @@ case "$last" in
     if [[ "$last" == *remote-run-probe* ]]; then
       # The probe runs in the host's probe home, and its df reports the free space that the test set for the host.
       probe_home="${FAKE_PROBE_ROOT:?}/$check_host"
-      FAKE_DF_KIB=$(cat -- "$probe_home/free-kib") HOME="$probe_home" eval "$last"
+      # The probe reads the host's memory from the file that the test set in its probe home.
+      FAKE_DF_KIB=$(cat -- "$probe_home/free-kib") HOME="$probe_home" eval "${last//\/proc\/meminfo/$probe_home/meminfo}"
       exit $?
     fi
     ;;
@@ -332,6 +336,7 @@ fn run_env(sandbox: &Sandbox, config: &str) -> Env {
   fs::write(home.join("config.yaml"), config).expect("write the config");
   for host in ["build-host", "build-a", "build-b"] {
     set_free_kib(sandbox, host, ROOMY_KIB);
+    set_available_mib(sandbox, host, ROOMY_MIB);
   }
   let mut env = sandbox.env();
   // A run started on a build host exports this variable into its test process (the build-host prelude), so the
@@ -355,6 +360,14 @@ fn set_free_kib(sandbox: &Sandbox, host: &str, kib: u64) {
   let home = sandbox.root().join("probe").join(host);
   fs::create_dir_all(&home).expect("the probe home");
   fs::write(home.join("free-kib"), format!("{kib}\n")).expect("the free space");
+}
+
+/// Sets the MemAvailable, in MiB, that the fake probe reads on `host`.
+fn set_available_mib(sandbox: &Sandbox, host: &str, mib: u64) {
+  let home = sandbox.root().join("probe").join(host);
+  fs::create_dir_all(&home).expect("the probe home");
+  fs::write(home.join("meminfo"), format!("MemAvailable: {} kB\n", mib * 1024))
+    .expect("the available memory");
 }
 
 /// The state base of `host`'s probe home, private as remote-exec.pl requires. Its trees, owner records and last-use
@@ -1528,7 +1541,6 @@ fn a_zero_floor_removes_nothing_and_asks_no_build_host_for_room() {
   assert!(build.exists(), "a zero floor removed a build directory: {}", run.describe());
   let log = ssh_log(&sandbox);
   assert!(!log.contains("--make-room"), "a zero floor asked for room: {log}");
-  assert!(!log.contains("remote-run-probe"), "a zero floor probed the hosts: {log}");
 }
 
 #[test]
@@ -6173,4 +6185,127 @@ fn pick_host_names_each_host_without_the_executable_and_exits_87() {
   assert!(run.stderr.contains("build-a: no executable ~/.local/bin/claude"), "{}", run.describe());
   assert!(run.stderr.contains("build-b: no executable ~/.local/bin/claude"), "{}", run.describe());
   assert!(!ssh_log(&sandbox).contains("make-room"), "a host made room: {}", ssh_log(&sandbox));
+}
+
+/// Runs `arguments` through the runner on two listed hosts, with `available` MiB of memory on build-a and build-b and a
+/// removable build directory on build-a, which is short of disk.
+fn run_with_memory(
+  arguments: &[&str],
+  available: [u64; 2],
+  pinned: bool,
+) -> (Sandbox, harness::Run, PathBuf) {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let mut env = build_env(&sandbox, TWO_HOSTS);
+  if pinned {
+    env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  }
+  let build = install_caller_tree(&sandbox, "build-a", "tree-a", now_epoch() - 30 * 3600);
+  set_shown_free(&sandbox, "build-a", 90 * GIB_KIB, 1);
+  set_available_mib(&sandbox, "build-a", available[0]);
+  set_available_mib(&sandbox, "build-b", available[1]);
+  let run = run_runner(&env, &project, arguments);
+  (sandbox, run, build)
+}
+
+const PASSED_OVER_A: &str =
+  "passed over build host build-a: MemAvailable 12000 MiB < floor 25000 MiB";
+const DISK_ALONE: &str = "the disk rule alone chooses";
+
+#[test]
+#[ignore = "integration"]
+fn a_first_host_short_of_memory_is_passed_over_and_not_cleaned() {
+  let (sandbox, run, build) = run_with_memory(&["cargo", "build"], [LOW_MIB, ROOMY_MIB], false);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(PASSED_OVER_A), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  assert!(build.exists(), "the passed-over host was cleaned: {}", run.describe());
+  assert!(
+    !ssh_log(&sandbox).lines().any(|l| l.contains("build-a") && l.contains("--make-room")),
+    "build-a was asked for room: {}",
+    ssh_log(&sandbox)
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_tree_host_short_of_memory_is_passed_over() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  install_remote_tree(&sandbox, "build-b", &tree_name(&project));
+  set_available_mib(&sandbox, "build-b", LOW_MIB);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("passed over build host build-b"), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn hosts_all_short_of_memory_leave_the_choice_to_the_disk_rule() {
+  let (_sandbox, run, build) = run_with_memory(&["cargo", "build"], [LOW_MIB, LOW_MIB], false);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(DISK_ALONE), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+  assert!(!build.exists(), "the disk rule did not clean the chosen host: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unreadable_memory_value_does_not_pass_a_host_over() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  fs::write(sandbox.root().join("probe/build-a/meminfo"), "MemTotal: 1 kB\n").expect("meminfo");
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("cannot read MemAvailable of build host build-a"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pinned_run_short_of_memory_stays_and_reports_it() {
+  let (_sandbox, run, _build) = run_with_memory(&["cargo", "build"], [LOW_MIB, ROOMY_MIB], true);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("low on memory"), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn pick_host_passes_over_a_first_host_short_of_memory() {
+  let (_sandbox, run, build) = run_with_memory(&["--pick-host"], [LOW_MIB, ROOMY_MIB], false);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "build-b\n", "{}", run.describe());
+  assert!(run.stderr.contains(PASSED_OVER_A), "{}", run.describe());
+  assert!(build.exists(), "the passed-over host was cleaned: {}", run.describe());
+}
+
+/// The command and its grandchild run at oom_score_adj 500, and the runner, the command's parent, keeps the value it
+/// started with.
+#[test]
+#[ignore = "integration"]
+fn a_command_and_its_grandchild_run_at_the_command_oom_score() {
+  let sandbox = Sandbox::new();
+  let base = install_fake_build_home(&sandbox);
+  install_room_tree(&base, "tree-a", &sandbox.dir("local-a"), now_epoch());
+  let env = room_env(&sandbox, &sandbox.root().join("build-home"), 200, 0, &empty_hook(&sandbox));
+  let script = "cat /proc/$$/oom_score_adj; sh -c 'cat /proc/$$/oom_score_adj; true'; \
+                cat /proc/$PPID/oom_score_adj";
+  let run = spawn_driver(&env, &base.join("trees/tree-a"), "", &["sh", "-c", script])
+    .wait_with_output()
+    .expect("wait for the driver");
+  let own = fs::read_to_string("/proc/self/oom_score_adj").expect("the test's own score");
+  assert_eq!(
+    String::from_utf8_lossy(&run.stdout),
+    format!("500\n500\n{own}"),
+    "{}",
+    String::from_utf8_lossy(&run.stderr)
+  );
 }

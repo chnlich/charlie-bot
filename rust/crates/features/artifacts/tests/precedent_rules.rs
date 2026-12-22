@@ -157,7 +157,10 @@ fn the_ask_the_user_list_holds_its_three_kinds() {
       "assigned to the user by resident memory",
       "needs the user's approval under a rule",
     ],
-    &["an action or a fact that only the user has", "the review of a delivered product"],
+    &[
+      "an action or a fact that only the user has",
+      "the review of a product that affects other people or cannot be undone",
+    ],
     &[
       "earlier choices that disagree",
       "differ from the recommendation",

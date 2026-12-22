@@ -1,23 +1,23 @@
 //! The `discord:` config section: the account map of the summon entrypoint. The `discord` section of
 //! `credentials.yaml` has the same name, and its readers are here too.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use charliebot_core::config::{ConfigError, ConfigSection, SectionValue};
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// The name of the `discord:` config section, and of the `discord` section of `credentials.yaml`.
 pub(crate) const NAME: &str = "discord";
 
 /// The `discord:` section. `allowed_users` maps a Discord user id to the person that account belongs to.
-/// An empty map admits nobody.
+/// The first entry is the operator a session's direct message goes to. An empty map admits nobody.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscordConfig {
   #[serde(default)]
-  pub allowed_users: BTreeMap<String, String>,
+  pub allowed_users: IndexMap<String, String>,
 }
 
 pub fn section() -> ConfigSection {
@@ -53,4 +53,18 @@ fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
   let settings: DiscordConfig =
     serde_yaml::from_value(raw.clone()).map_err(|error| format!("discord: {error}"))?;
   Ok(Arc::new(settings))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_allowed_users_keep_the_order_the_file_lists_them_in() {
+    let raw = serde_yaml::from_str("allowed_users:\n  \"9\": operator\n  \"1\": colleague\n")
+      .expect("the fixture is YAML");
+    let value = parse_section(&raw).expect("the section parses");
+    let config = value.downcast_ref::<DiscordConfig>().expect("the Discord section");
+    assert_eq!(config.allowed_users.keys().collect::<Vec<_>>(), ["9", "1"]);
+  }
 }

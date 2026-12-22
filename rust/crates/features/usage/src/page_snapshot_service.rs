@@ -2,6 +2,7 @@
 
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use futures_util::future::BoxFuture;
+use std::thread::Builder;
 
 use crate::capture::host_name;
 use crate::ledger::default_ledger_path;
@@ -23,7 +24,7 @@ impl Service for PageSnapshotRefresh {
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let config = ctx.features.config.get()?;
-      std::thread::Builder::new().name("usage-page-snapshot".to_string()).spawn(move || {
+      Builder::new().name("usage-page-snapshot".to_string()).spawn(move || {
         let refreshed = host_name().and_then(|host| {
           page_snapshot::refresh(&default_ledger_path(&config.charliebot_home), &host)
         });

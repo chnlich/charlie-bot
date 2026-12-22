@@ -2006,6 +2006,21 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "sensitive",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::auto_reply_row::RowReason::Sensitive`, a reason an `auto_reply_skipped` row stores.",
+  },
+  OwnerRow {
+    name: "external",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::auto_reply_row::RowReason::External`, a reason an `auto_reply_skipped` row stores.",
+  },
+  OwnerRow {
+    name: "undecided",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::auto_reply_row::RowReason::Undecided`, a reason an `auto_reply_skipped` row stores.",
+  },
+  OwnerRow {
     name: "<synthetic>",
     owner: "infra/core",
     hint: "Use `charliebot_core::model_id::SYNTHETIC_MODEL`.",

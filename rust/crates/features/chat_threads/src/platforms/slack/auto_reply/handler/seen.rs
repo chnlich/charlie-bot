@@ -3,6 +3,7 @@
 //! the run's search (`posts`) mark a row, so a row costs no read of its conversation.
 
 use anyhow::Result;
+use charliebot_core::auto_reply_row::RowReason;
 use serde_json::Value;
 
 use super::super::message;
@@ -54,7 +55,10 @@ fn is_open(log: &Log, record: &Record) -> bool {
   match &record.outcome {
     Outcome::Draft { draft_id, needs_operator, .. } => *needs_operator || !log.is_sent(draft_id),
     Outcome::Skipped { reason } => {
-      matches!(reason.as_str(), "sensitive" | "external" | "undecided")
+      matches!(
+        RowReason::from_stored(reason),
+        Some(RowReason::Sensitive | RowReason::External | RowReason::Undecided)
+      )
     }
   }
 }

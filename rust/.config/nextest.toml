@@ -53,7 +53,8 @@ path = "junit.xml"
 # The profile a round runs the improve_remote suite with:
 #   cargo nextest run --profile improve-round --run-ignored only --test improve_remote
 # Its default filter excludes the tests that need a host privilege the round's write boundary withholds: creating
-# cgroups and reading a real cgroup. Most excluded tests start a round. The runner creates the round cgroup at line 1358
+# cgroups, reading a real cgroup and writing under /proc, which the round's own OOM score raise does. Most excluded
+# tests start a round. The runner creates the round cgroup at line 1358
 # of remote-runner.sh, before it starts the round's scope, and the boundary refuses that mkdir (line 21 of
 # dev/improve/round-cgroup.sh). A round's end then reads the round cgroup's cgroup.procs (remote-runner.sh line 1110),
 # which only a real cgroup has. The review test that outlives its agent makes a real cgroup itself, and the
@@ -148,6 +149,7 @@ binary_id(=charliebot-script-tests::improve_remote) and not (
   test(=the_runners_own_checkout_contributes_no_files) or
   test(=the_scan_calls_origin_as_often_with_three_clones_as_with_one) or
   test(=the_settled_items_section_of_the_prompt_reaches_the_round_launch_verbatim) or
+  test(=oom_score::a_round_scope_runs_its_processes_at_oom_score_adj_500) or
   test(=two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home)
 )
 '''

@@ -4,12 +4,13 @@
 
 use super::*;
 
-/// The assertion that the launch stopped at the preflight: the host saw its ssh answer and the load read, and
+/// The assertion that the launch stopped at the preflight: the host saw its ssh answer and the capacity read, and
 /// nothing after them — no payload, no runner, no agent, no scope.
-fn assert_stopped_at_preflight(world: &World) {
+pub(crate) fn assert_stopped_at_preflight(world: &World) {
   let calls = world.ssh_arguments();
   assert!(calls.contains("\ntrue\n"), "the preflight did not reach ssh:\n{calls}");
   assert!(calls.contains("/proc/loadavg"), "the load read did not reach the host:\n{calls}");
+  assert!(calls.contains("/proc/meminfo"), "the memory read did not reach the host:\n{calls}");
   assert!(!calls.contains("improve/launch"), "a launch input reached the host:\n{calls}");
   assert!(!calls.contains("remote-runner.sh"), "the runner started:\n{calls}");
   assert!(world.launch_directory().is_none(), "the host holds a launch directory");
@@ -51,13 +52,13 @@ fn an_unparseable_load_average_exits_3_and_sends_no_round_input() {
   assert_stopped_at_preflight(&world);
 }
 
-/// A load read whose ssh call fails reports through the same preflight failure form and starts no round.
+/// The capacity read whose ssh call fails reports through the same preflight failure form and starts no round.
 #[test]
 #[ignore = "integration"]
 fn a_failed_load_read_exits_3_and_sends_no_round_input() {
   let world = World::new();
   let mut env = world.env();
-  env.insert("FAKE_REMOTE_LOADAVG_FAIL".to_string(), "1".to_string());
+  env.insert("FAKE_REMOTE_CAPACITY_FAIL".to_string(), "1".to_string());
   let run = world.run(&env);
   assert_eq!(run.code, 3, "{}", run.describe());
   let text = stderr(&run);

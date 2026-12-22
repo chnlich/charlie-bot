@@ -41,6 +41,7 @@ done
 # it: the marker exists, and the hand-over is gone.
 STUBS=$TMP_ROOT/stubs.sh
 cat >"$STUBS" <<'EOF'
+choom() { :; }
 round_memory_record() { :; }
 trim_target_cache() { :; }
 prepare_scope_tmpdir() { :; }

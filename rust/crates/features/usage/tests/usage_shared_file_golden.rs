@@ -96,7 +96,7 @@ fn write_database(fixture: &Value, path: &Path, temp_root: &Path) {
 fn trigger_and_aggregate(path: &Path) -> Value {
   let connection = Connection::open(path).unwrap();
   let triggers = connection
-    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_agg_%' ORDER BY name")
     .unwrap()
     .query_map([], |row| Ok(json!([row.get::<_, String>(0)?, row.get::<_, String>(1)?])))
     .unwrap()

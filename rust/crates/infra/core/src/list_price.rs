@@ -14,6 +14,7 @@
 use std::fmt::{self, Display, Formatter};
 
 /// One model's standard rates, USD per million tokens.
+#[derive(Debug)]
 pub struct ListPrice {
   /// The model name as the ledger spells it, in lower case.
   pub model: &'static str,
@@ -37,6 +38,7 @@ pub struct ListPrice {
 
 /// The rates of a request whose prompt is over `above_tokens` tokens. Every field has the meaning of the same field of
 /// [`ListPrice`].
+#[derive(Debug)]
 pub struct LongPrompt {
   pub above_tokens: f64,
   pub input: f64,
@@ -171,6 +173,12 @@ pub fn lookup(model: &str) -> Option<&'static ListPrice> {
   let name =
     ALIASES.iter().find(|(alias, _)| *alias == lowered).map_or(lowered.as_str(), |(_, name)| *name);
   LIST_PRICES.iter().find(|price| price.model == name)
+}
+
+/// The whole table and its aliases as text. Two builds that give the same text price every request alike under the same
+/// pricing code, so a caller that keeps priced figures can tell when a rate moved.
+pub fn table_text() -> String {
+  format!("{LIST_PRICES:?}{ALIASES:?}")
 }
 
 /// The model names the price table lists, in table order. A tool that needs the names the ledger owns reads them here.

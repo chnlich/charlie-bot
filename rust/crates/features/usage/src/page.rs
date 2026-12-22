@@ -32,6 +32,7 @@ use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{Listed, Unlisted, WindowUsd};
 use crate::page_memo::{PageInputs, PageMemo, exception};
 use crate::page_rows::{self, PageRow, canonical_model, compact, group_thousands};
+use crate::page_snapshot::{self, SnapshotSource};
 use crate::run_fields::CHARLIE_BOT_SOURCE;
 use crate::usd::{self, UsdWeeks};
 
@@ -93,7 +94,6 @@ fn view(features: &FeatureContext, request: &Parts) -> Result<Response, Failure>
   let ledger_path = default_ledger_path(&config.charliebot_home);
   let inputs = PageInputs {
     host: host_name().map_err(exception)?,
-    week: this_week.monday.to_string(),
     config: Arc::clone(&config),
     template_revision: templating.revision(),
     asset_version: asset_version.clone(),
@@ -103,8 +103,16 @@ fn view(features: &FeatureContext, request: &Parts) -> Result<Response, Failure>
     let mut memo = PAGE_MEMO.lock().expect("the page memo mutex is not poisoned");
     memo
       .body(&ledger_path, inputs, |ledger| {
-        let read = read_in_ledger(ledger, now, this_week, &config).map_err(exception)?;
-        render_html(features, &read, request, &asset_version)
+        let (read, source) = read_in_ledger(ledger, now, this_week, &config).map_err(exception)?;
+        let rendering = Instant::now();
+        let html = render_html(features, &read, request, &asset_version)?;
+        tracing::info!(
+          snapshot = source.name(),
+          read_ms = read.elapsed.as_millis() as u64,
+          render_ms = rendering.elapsed().as_millis() as u64,
+          "usage_page_body_built"
+        );
+        Ok(html)
       })?
       .to_string()
   };
@@ -141,23 +149,23 @@ fn read_ledger(features: &FeatureContext) -> anyhow::Result<LedgerRead> {
 fn read_ledger_at(features: &FeatureContext, now: Timestamp) -> anyhow::Result<LedgerRead> {
   let config = features.config.get()?;
   let mut ledger = UsageLedger::open(default_ledger_path(&config.charliebot_home))?;
-  let read = read_in_ledger(&mut ledger, now, Week::containing(now)?, &config)?;
+  let (read, _) = read_in_ledger(&mut ledger, now, Week::containing(now)?, &config)?;
   ledger.close()?;
   Ok(read)
 }
 
-/// The page's read through a ledger connection the caller holds open. `this_week` is the calendar week the render falls
-/// in. The read returns the all-time rows, the last calendar week and the week before it, this week to date, each
-/// source's native start, and the last capture of this host.
+/// The page's read through a ledger connection the caller holds open: the stored snapshot, whose weeks are the ones the
+/// page names. `this_week` is the calendar week the render falls in; it sets the weeks only of a snapshot computed here,
+/// when the ledger stores none.
 fn read_in_ledger(
   ledger: &mut UsageLedger,
   now: Timestamp,
   this_week: Week,
   config: &Arc<CharlieBotConfig>,
-) -> anyhow::Result<LedgerRead> {
+) -> anyhow::Result<(LedgerRead, SnapshotSource)> {
   let started = Instant::now();
-  let snapshot = ledger.read_page(this_week, &host_name()?)?;
-  Ok(LedgerRead {
+  let (snapshot, source) = page_snapshot::for_page(ledger, this_week, &host_name()?)?;
+  let read = LedgerRead {
     now,
     week: snapshot.week,
     rows: snapshot.rows,
@@ -170,7 +178,8 @@ fn read_in_ledger(
     last_capture: snapshot.last_capture,
     elapsed: started.elapsed(),
     config: Arc::clone(config),
-  })
+  };
+  Ok((read, source))
 }
 
 /// The page from one ledger read, rendered through the shared template engine.

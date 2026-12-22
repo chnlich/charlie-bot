@@ -17,13 +17,17 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
 
-use super::{LedgerRead, read_ledger, read_ledger_at, render, routes, token_usage_context};
+use super::{
+  LedgerRead, read_in_ledger, read_ledger, read_ledger_at, render, routes, token_usage_context,
+};
 use crate::calendar::{self, Week};
-use crate::capture::host_name;
+use crate::capture::{capture_usage, host_name};
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{UsdMap, WindowUsd};
 use crate::page_rows::compact;
+use crate::page_snapshot::SnapshotSource;
+use crate::run_split::mark_keep_whole;
 use crate::test_support::{feature_context_at, registry};
 
 const CC: &str = "Claude Code";
@@ -1288,4 +1292,65 @@ fn one_request_each(rows: &[LedgerRow]) -> UsdMap {
     }
   }
   map
+}
+
+/// After a capture, a page build reads the stored snapshot, and its page equals the one a fresh computation gives. The
+/// next write of a row drops the stored snapshot.
+#[test]
+#[ignore = "integration"]
+fn the_stored_snapshot_renders_the_page_a_computation_renders() {
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  let now = Timestamp::now();
+  let this_week = Week::containing(now).expect("the week resolves");
+  let in_week =
+    |week: Week| format!("{}+00:00", Week::utc_text(week.start + Duration::from_secs(3600)));
+  let last = in_week(this_week.previous().expect("the week resolves"));
+  let current = in_week(this_week);
+  let priced = |record_id: &str, model: &str, ts: &str| UsageRecord {
+    cache_write: 4_000,
+    cache_write_1h: Some(1_000),
+    ..record(record_id, CC, model, ts, 500, "acct-a")
+  };
+  add_records(
+    home.path(),
+    "/logs/cc.jsonl",
+    "sig-cc",
+    &[
+      priced("claude:native", "claude-sonnet-5", &last),
+      UsageRecord { in_fresh: 200_000, ..priced("claude:long", "claude-haiku-5-5", &current) },
+      UsageRecord { cache_write_1h: None, ..priced("claude:unknown", "claude-opus-5", &last) },
+      priced("run:whole", "claude-sonnet-5", &last),
+      priced("run:kept", "claude-sonnet-5", &current),
+      UsageRecord { in_unsplit: 9, ..priced("claude:unsplit", "claude-sonnet-5", &last) },
+      priced("claude:unpriced", "no-such-model", &last),
+      fallback("thread:fb", CODEX, "gpt-6-luna", &last, 70, &["sess-pruned"]),
+    ],
+  );
+  let host = host_name().expect("the host has a name");
+  let ledger_path = default_ledger_path(home.path());
+  let ledger = UsageLedger::open(&ledger_path).expect("the ledger opens");
+  mark_keep_whole(&ledger, &["kept".to_string()]).expect("the mark writes");
+
+  let config = features.config.get().expect("the config loads");
+  let build = || {
+    let mut ledger = UsageLedger::open(&ledger_path).expect("the ledger opens");
+    let (read, source) =
+      read_in_ledger(&mut ledger, now, this_week, &config).expect("the ledger reads");
+    let mut context = token_usage_context(&read, &features.hooks).expect("the context builds");
+    context["ctx"].as_object_mut().expect("the context is an object").remove("elapsed_s");
+    (context, source)
+  };
+  let (computed, source) = build();
+  assert_eq!(source, SnapshotSource::Computed);
+
+  let mut ledger = UsageLedger::open(&ledger_path).expect("the ledger opens");
+  capture_usage(&mut ledger, &host, &config.sessions_dir(), &config, &features.hooks)
+    .expect("the capture runs");
+  let (stored, source) = build();
+  assert_eq!(source, SnapshotSource::Stored);
+  assert_eq!(stored, computed);
+
+  add_records(home.path(), "/logs/new.jsonl", "sig-new", &[priced("claude:new", "o3", &current)]);
+  assert_eq!(build().1, SnapshotSource::Computed, "a new row drops the stored snapshot");
 }

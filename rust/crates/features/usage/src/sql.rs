@@ -310,5 +310,37 @@ pub const CAPTURED_FILE_UPSERT_SQL: &str = "INSERT INTO captured_files (host, pa
 
 pub const LEDGER_META_UPSERT_SQL: &str = "INSERT INTO ledger_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
+/// The ledger_meta key of the stored page snapshot (`page_snapshot`).
+pub(crate) const PAGE_SNAPSHOT_KEY: &str = "page_snapshot";
+
+/// Triggers that drop the stored page snapshot when an input of its figures changes: a usage row, the sessions that
+/// decide whether a fallback row counts, or a keep-whole mark. They live in the ledger, so they hold for every writer,
+/// a release that knows no snapshot included.
+pub(crate) fn snapshot_trigger_sql() -> String {
+  let mut statements = String::new();
+  for (table, event, condition) in [
+    ("usage", "INSERT", ""),
+    ("usage", "UPDATE", ""),
+    ("usage", "DELETE", ""),
+    ("native_sessions", "INSERT", ""),
+    ("native_sessions", "DELETE", ""),
+    ("fallback_sessions", "INSERT", ""),
+    ("fallback_sessions", "DELETE", ""),
+    ("ledger_meta", "INSERT", "WHEN substr(new.key, 1, {len}) = '{prefix}' "),
+    ("ledger_meta", "UPDATE", "WHEN substr(new.key, 1, {len}) = '{prefix}' "),
+    ("ledger_meta", "DELETE", "WHEN substr(old.key, 1, {len}) = '{prefix}' "),
+  ] {
+    let condition = condition
+      .replace("{len}", &KEEP_WHOLE_PREFIX.len().to_string())
+      .replace("{prefix}", KEEP_WHOLE_PREFIX);
+    let name = format!("page_snapshot_after_{table}_{}", event.to_lowercase());
+    statements.push_str(&format!(
+      "CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {table} {condition}\
+       BEGIN DELETE FROM ledger_meta WHERE key = '{PAGE_SNAPSHOT_KEY}'; END;\n"
+    ));
+  }
+  statements
+}
+
 /// The ledger_meta key prefix of a run that stays whole: `keep_whole:<run id>`.
 pub(crate) const KEEP_WHOLE_PREFIX: &str = "keep_whole:";

@@ -1,7 +1,7 @@
 //! The token usage page's memo: the last finished body, kept while the ledger and the page's inputs hold their value.
 //!
-//! A page view reads every row of the ledger's page snapshot, renders the document and deflates it, and the ledger
-//! moves only when a capture commits. The memo keeps the finished body and the ledger version it was built at. A
+//! A page view reads the ledger's page snapshot, renders the document and deflates it, and the ledger moves only when a
+//! writer commits. The memo keeps the finished body and the ledger version it was built at. A
 //! repeat view pays one version check instead of the read, the render and the deflate.
 
 use std::fs;
@@ -22,8 +22,6 @@ pub(crate) fn exception(error: anyhow::Error) -> Failure {
 pub struct PageInputs {
   /// The host whose capture stamp the page names.
   pub host: String,
-  /// The calendar week the page renders in, as its Monday. The Monday sets the last-week and the to-date windows.
-  pub week: String,
   /// The config the rows' accounts attribute against.
   pub config: Arc<CharlieBotConfig>,
   /// The revision of the template and static trees the document was built from.
@@ -38,7 +36,6 @@ impl PageInputs {
   /// Whether a body built from these inputs still answers a request with `current`.
   fn holds(&self, current: &PageInputs) -> bool {
     self.host == current.host
-      && self.week == current.week
       && Arc::ptr_eq(&self.config, &current.config)
       && self.template_revision == current.template_revision
       && self.asset_version == current.asset_version
@@ -109,6 +106,8 @@ impl PageMemo {
     if reads_this_file {
       return Ok(());
     }
+    // The old connection closes first: it can hold the log files of the file the path no longer names.
+    self.ledger = None;
     self.ledger = Some(UsageLedger::open(ledger_path)?);
     self.file = file_id(ledger_path);
     self.entry = None;
@@ -144,7 +143,6 @@ mod tests {
     );
     let inputs = |query: &str| PageInputs {
       host: "host-a".to_string(),
-      week: "2026-11-02 → 2026-11-08".to_string(),
       config: Arc::clone(&config),
       template_revision: 1,
       asset_version: "v1".to_string(),

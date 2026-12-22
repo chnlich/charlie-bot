@@ -3,6 +3,8 @@
 
 use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 
+use super::burst::WAIT_SECS;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
   Chinese,
@@ -37,9 +39,7 @@ pub fn rest_over(language: Language, operator: &str) -> String {
   }
 }
 
-/// The sentence that says the answer is being looked up and will follow in the same place. The live
-/// handler sends it, and that handler lands in its own task, so nothing on this branch calls it.
-#[allow(dead_code)]
+/// The sentence that says the answer is being looked up and will follow in the same place.
 pub fn checking(language: Language) -> &'static str {
   match language {
     Language::Chinese => "我在查，查到了会在这里回复。",
@@ -47,9 +47,17 @@ pub fn checking(language: Language) -> &'static str {
   }
 }
 
-/// A reply as it is posted: the AI mark, a space, then the text.
-pub fn marked(text: &str) -> String {
-  format!("{AI_AUTO_REPLY_PREFIX} {text}")
+/// A reply as it is posted: an opening line that starts with the AI mark and says why the reply was sent, an empty line,
+/// then the text. `language` is that of the message the reply answers.
+pub fn marked(text: &str, language: Language, operator: &str) -> String {
+  let minutes = WAIT_SECS / 60;
+  let why = match language {
+    Language::Chinese => format!("这是AI自动回复，因为 {operator} 超过{minutes}分钟没有回应。"),
+    Language::English => format!(
+      "This is an automatic AI reply, because {operator} has not responded for over {minutes} minutes."
+    ),
+  };
+  format!("{AI_AUTO_REPLY_PREFIX} {why}\n\n{text}")
 }
 
 /// Whether a post is an AI reply, by its opening mark.
@@ -87,8 +95,8 @@ mod tests {
     assert_eq!(hand_over(Language::English, "Op Test"), "This needs Op Test. I have passed it on.");
     assert_eq!(checking(Language::Chinese), "我在查，查到了会在这里回复。");
     assert_eq!(checking(Language::English), "I am looking into it and will post the answer here.");
-    assert!(marked("hi").starts_with("[AI auto reply] "));
-    assert!(is_ai_reply(&marked("hi")));
+    assert!(is_ai_reply(&marked("hi", Language::English, "Op Test")));
+    assert!(is_ai_reply(&marked("hi", Language::Chinese, "Op Test")));
     assert!(!is_ai_reply("hi [AI auto reply]"));
   }
 }

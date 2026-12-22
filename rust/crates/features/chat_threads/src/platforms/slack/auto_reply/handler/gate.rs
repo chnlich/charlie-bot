@@ -100,11 +100,11 @@ pub(super) fn automatic_allowed(run: &Run<'_>, place: Place) -> Result<bool> {
   Ok(enabled(run)? && places(run)?.contains(&place))
 }
 
-/// The fixed interim sentence, in either language.
-pub fn is_interim(text: &str) -> bool {
+/// Whether a post is the interim sentence as it is posted in `operator`'s name, in either language.
+pub fn is_interim(text: &str, operator: &str) -> bool {
   [Language::English, Language::Chinese]
     .into_iter()
-    .any(|language| text == fixed_text::marked(fixed_text::checking(language)))
+    .any(|language| text == fixed_text::marked(fixed_text::checking(language), language, operator))
 }
 
 /// The verdict on a draft that the send path would send now. A draft that Slack already holds is recorded as sent
@@ -133,7 +133,10 @@ async fn check_draft(
       "the cron task is disabled or the place is not in slack.auto_send_places".to_string(),
     )));
   }
-  if posts.iter().any(|(_, text)| !is_interim(text)) {
+  let operator_name = run.pipeline.operator_display_name();
+  if operator_answer::reacted(run.pipeline.operator_id(), &burst)?
+    || posts.iter().any(|(_, text)| !is_interim(text, operator_name))
+  {
     return Ok(Checked::settled(Verdict::Hold(
       "the operator answered after the burst".to_string(),
     )));
@@ -148,7 +151,7 @@ async fn check_draft(
 }
 
 /// Posts the interim sentence in the burst's place, when the place allows automatic sends, the burst still stands, the
-/// operator has posted nothing after it, and the day has room. The sentence is not logged: whether it was posted is
+/// operator has neither posted after it nor put an emoji on it, and the day has room. The sentence is not logged: whether it was posted is
 /// read from Slack.
 pub async fn post_interim(
   run: &Run<'_>,
@@ -156,7 +159,11 @@ pub async fn post_interim(
   place: Place,
   language: Language,
 ) -> Result<()> {
-  let sentence = fixed_text::marked(fixed_text::checking(language));
+  let sentence = fixed_text::marked(
+    fixed_text::checking(language),
+    language,
+    run.pipeline.operator_display_name(),
+  );
   if !interim_may_post(run, burst, place).await? {
     return Ok(());
   }
@@ -173,8 +180,8 @@ pub async fn post_interim(
 }
 
 /// Whether the interim sentence may go out now: the place allows automatic sends, the burst still reads as it did, the
-/// operator has posted nothing after it (the sentence already posted counts as a post, so it is not posted twice), and
-/// the conversation has room under the daily cap. The sentence does not count toward the cap.
+/// operator has put no emoji on it and posted nothing after it (the sentence already posted counts as a post, so it is
+/// not posted twice), and the conversation has room under the daily cap. The sentence does not count toward the cap.
 async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<bool> {
   if !automatic_allowed(run, place)? {
     return Ok(false);
@@ -183,7 +190,8 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
   let Some(fresh) = burst_read::read(slack, &burst.last, run.now).await? else {
     return Ok(false);
   };
-  if fresh.text()? != burst.text()? {
+  if fresh.text()? != burst.text()? || operator_answer::reacted(run.pipeline.operator_id(), &fresh)?
+  {
     return Ok(false);
   }
   let answers = operator_answer::answers_after(slack, run.pipeline.operator_id(), &fresh).await?;
@@ -241,7 +249,7 @@ async fn automatic_today(run: &Run<'_>, channel: &str) -> Result<usize> {
     let ts = message::ts(post)?;
     if post.pointer("/channel/id").and_then(Value::as_str) == Some(channel)
       && ts >= start
-      && is_automatic(post, operator)?
+      && is_automatic(post, operator, run.pipeline.operator_display_name())?
     {
       automatic.insert(ts);
     }
@@ -256,12 +264,12 @@ pub(super) async fn cap_reached(run: &Run<'_>, channel: &str) -> Result<bool> {
 }
 
 /// Whether a message is an automatic reply of the operator's: the operator's, labelled, and not the interim sentence.
-fn is_automatic(message: &Value, operator: &str) -> Result<bool> {
+fn is_automatic(message: &Value, operator: &str, operator_name: &str) -> Result<bool> {
   if message::user(message) != Some(operator) {
     return Ok(false);
   }
   let text = message::text(message)?;
-  Ok(fixed_text::is_ai_reply(text) && !is_interim(text))
+  Ok(fixed_text::is_ai_reply(text) && !is_interim(text, operator_name))
 }
 
 /// The thread a draft's target names: its thread parent's time, or None for a top-level target.

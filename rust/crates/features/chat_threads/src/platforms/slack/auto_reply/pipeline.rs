@@ -352,7 +352,7 @@ impl<'a> Pipeline<'a> {
     };
     let answered = Decision {
       kind: Kind::Answer,
-      reply: Some(fixed_text::marked(&reply)),
+      reply: Some(self.marked(&reply, language)),
       sources,
       skip_reason: None,
       job_info_missing: false,
@@ -366,7 +366,7 @@ impl<'a> Pipeline<'a> {
     let rest = fixed_text::rest_over(language, &self.operator_name);
     Ok(Decision {
       kind: Kind::NeedsOperator,
-      reply: Some(fixed_text::marked(&format!("{reply}\n{rest}"))),
+      reply: Some(self.marked(&format!("{reply}\n{rest}"), language)),
       skip_reason: Some(SkipReason::NeedsOperator),
       ..answered
     })
@@ -643,13 +643,22 @@ impl<'a> Pipeline<'a> {
   ) -> Decision {
     Decision {
       kind: Kind::NeedsOperator,
-      reply: Some(fixed_text::marked(&fixed_text::hand_over(language, &self.operator_name))),
+      reply: Some(self.marked(&fixed_text::hand_over(language, &self.operator_name), language)),
       sources: Vec::new(),
       skip_reason: Some(reason),
       job_info_missing: false,
       newer_source_kinds,
       elapsed: started.elapsed(),
     }
+  }
+
+  /// The operator's name from `ui.user_name`, as replies state it.
+  pub fn operator_display_name(&self) -> &str {
+    &self.operator_name
+  }
+
+  fn marked(&self, text: &str, language: Language) -> String {
+    fixed_text::marked(text, language, &self.operator_name)
   }
 
   fn operator_name(&self) -> OperatorName<'_> {
@@ -692,8 +701,6 @@ impl Lookup<'_> {
   }
 }
 
-/// Admits one issue or pull request when its repository is readable, and records a newer one by
-/// kind. Says whether it was admitted.
 /// One writing of the reply and its checks.
 enum Round {
   /// The reply passed the checks. `left_for_operator` says that a part of the message still waits for the operator.
@@ -718,6 +725,8 @@ fn checker_reasons(verdict: &Verdict, unsupported: &[&String]) -> Vec<String> {
   reasons
 }
 
+/// Admits one issue or pull request when its repository is readable, and records a newer one by
+/// kind. Says whether it was admitted.
 fn admit_issue(material: &mut Material, lookup: &Lookup<'_>, hit: Hit) -> bool {
   if !lookup.reads(&hit.full_name) {
     return false;

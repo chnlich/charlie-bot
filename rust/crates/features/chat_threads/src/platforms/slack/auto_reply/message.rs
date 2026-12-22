@@ -74,6 +74,22 @@ pub fn speaker(message: &Value) -> Result<&str> {
   }
 }
 
+/// Whether `user` has any emoji reaction on the message. Slack leaves `reactions` out of a message that has none. A
+/// reaction whose `users` list Slack shortened past `user` does not count.
+pub fn has_reaction_of(message: &Value, user: &str) -> Result<bool> {
+  let Some(reactions) = message.get("reactions") else {
+    return Ok(false);
+  };
+  for reaction in reactions.as_array().context("Slack message's reactions are not a list")? {
+    let users =
+      reaction.get("users").and_then(Value::as_array).context("Slack reaction has no users")?;
+    if users.iter().any(|reacted| reacted.as_str() == Some(user)) {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
 /// A boolean field of a Slack object. A missing or non-boolean field is an error.
 pub fn flag(object: &Value, name: &str) -> Result<bool> {
   object

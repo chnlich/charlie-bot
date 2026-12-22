@@ -9,7 +9,8 @@ use crate::DataVersion;
 /// usage ledger without the calls of the model with no list price, a synthetic Claude credential at the root, and the
 /// artifact page that the fixture session's bubble names. It also names `UNHOSTED_HOME_ROOT` as its final home in its
 /// artifact links and run records, so the session files that held the output path (`metadata.json` and
-/// `chat_events.jsonl`) differ from version 18's. Version 18 is selectable and is not the default: it adds
+/// `chat_events.jsonl`) differ from version 18's. Version 20 is selectable and is not the default: it adds the card target
+/// session (`card_target`) to version 19. Version 18 is selectable and is not the default: it adds
 /// one synthetic serve session (`bubble_and_pending`), whose id is a UUID v5 derived from the version that added it,
 /// with one artifact-comment bubble and one open sudo request. Apart from that session's files, the request file, and
 /// the manifest's `data_version`, session list and byte counts, a version 18 home's files equal those of version 17

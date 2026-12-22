@@ -577,6 +577,7 @@ mod tests {
     task_tree::write_home(
       &home,
       &home,
+      &home,
       12,
       1,
       Language::Mixed,
@@ -612,6 +613,7 @@ mod tests {
     let home = dir.path().join("home");
     fs::create_dir(&home).expect("the home directory");
     task_tree::write_home(
+      &home,
       &home,
       &home,
       2000,

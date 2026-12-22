@@ -129,7 +129,11 @@ pub(crate) fn write_session(
     encode_line(&json!({"type": USER, "content": bubble_text(&id), "timestamp": timestamp}));
   let log = layout::chat_events_path(&session_dir);
   fs::write(&log, row.as_bytes()).with_context(|| format!("cannot write {}", log.display()))?;
-  session::write_json(&layout::metadata_path(&session_dir), &metadata(&id, &stamp), b"  ")?;
+  session::write_json(
+    &layout::metadata_path(&session_dir),
+    &metadata(&id, SESSION_NAME, &stamp),
+    b"  ",
+  )?;
   session::set_session_times(&session_dir, moment)?;
   if data_version.seeds_fixture_artifact_page() {
     write_artifact_page(&session_dir, &id)?;
@@ -138,12 +142,12 @@ pub(crate) fn write_session(
   Ok(Some(FixtureSession { id, event_log_bytes: row.len() as u64 }))
 }
 
-/// The metadata record of the fixture session `session_id`, created and last updated at `stamp`: a manager session with
-/// no task, in the keys every generated session's metadata holds.
-fn metadata(session_id: &str, stamp: &str) -> Value {
+/// The metadata record of a serve fixture session, created and last updated at `stamp`: a manager session with no task,
+/// in the keys every generated session's metadata holds.
+pub(crate) fn metadata(session_id: &str, name: &str, stamp: &str) -> Value {
   json!({
     "id": session_id,
-    "name": SESSION_NAME,
+    "name": name,
     "status": "active",
     "profile": "manager",
     "backend": SESSION_BACKEND,

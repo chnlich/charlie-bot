@@ -1,7 +1,8 @@
 //! The privacy checks of a generated home, which run as tests. No file of a version 19 home carries a value of the host
 //! that generated it: its login name, its host name or its home path. The scan reads every file of the home, so the
 //! files that version 19 carries over from earlier versions count with the files it adds. Its Claude credential holds
-//! only synthetic values, and no token of a real credential file on this host appears in any file of the home.
+//! only synthetic values, and no token of a real credential file on this host appears in any file of the home. A version
+//! 20 home names its output path in one chat log (`card_target`), and the same checks hold for every other value.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -74,8 +75,11 @@ mod tests {
   use std::fs;
 
   use super::*;
+  use charliebot_store::layout;
+
   use crate::claude_credential;
   use crate::generate::generate;
+  use crate::manifest::Manifest;
   use crate::{DataVersion, Language, Shape};
 
   /// The count and seed of the homes these tests generate: the serve-task-tree shape at the size its token-usage test
@@ -133,6 +137,29 @@ mod tests {
     values.push(("API key prefix", "sk-ant-".to_string()));
     let leaks = leaks_in_home(&home, &values).unwrap();
     assert!(leaks.is_empty(), "a file of the home carries a real credential value: {leaks:#?}");
+  }
+
+  /// A version 20 home carries the path it was written to in one file, the card target's chat log, whose links must name
+  /// real files. Every other file carries no value of the generating host, and no file carries a real credential.
+  #[test]
+  #[ignore = "integration"]
+  fn version_20_names_its_output_path_in_the_card_target_log_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    generate(&home, SESSIONS, SEED, Shape::ServeTaskTree, Language::Mixed, DataVersion::V20)
+      .unwrap();
+    let target = Manifest::read(&home).unwrap().sessions.pop().unwrap().id;
+    let target_log = layout::chat_events_path(&home.join(target));
+    let output = vec![("output path", fs::canonicalize(&home).unwrap().display().to_string())];
+    assert_eq!(
+      leaks_in_home(&home, &output).unwrap(),
+      [format!("{}: output path", target_log.display())]
+    );
+    let mut values = generating_host_values().unwrap();
+    values.extend(real_credential_tokens().unwrap());
+    values.push(("API key prefix", "sk-ant-".to_string()));
+    let leaks = leaks_in_home(&home, &values).unwrap();
+    assert!(leaks.is_empty(), "a file of the home carries a value of this host: {leaks:#?}");
   }
 
   /// A version 18 home still names its output path in its files, as every version before 19 does. Its bytes therefore

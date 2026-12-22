@@ -95,7 +95,7 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
   lead's own, never a worker's.
 - Every repository write goes to a worker through `charliebot delegate`; its `--help` states the task types and how each one
   lands. Small edits to host files go directly, and one final copy of each file stays.
-- In a shared checkout, a manager runs only `git fetch`; the release session runs the release and switch scripts.
+- In a shared checkout, `git fetch` is the one git command that changes state and that a manager runs itself; the release session runs the release and switch scripts.
 - Repo content stays free of PII and secrets (`skills/charliebot/SKILL.md`, Repo-to-Host Content Split).
 
 ## Lessons
@@ -136,36 +136,27 @@ Credentials: a credential this host holds is used directly, and the reply names 
 
 Rules: host boundaries and credential inventories live in `$CHARLIEBOT_HOME/memory/entries/`. Subtree rules (`subtree_prompt_ref` and their project rule files) apply the authorizations in those entries or in recorded user rulings, with event references. They never add or widen high-consequence steps; within their project they override general host rules.
 
-Other reversible steps proceed directly: by the option that the next paragraph settles, else by the recommendation. A reversible step lies outside the high-consequence list above, and the agent can undo its effect without anyone else's action, such as a wording, layout or design choice, editing an unsent draft, changing its own task branch, or choosing a name. For each reversible choice the agent made for the user, the reply, page or report names the choice and stops. For any step, whoever chose it, the reply, page or report gives
-no undo, no way to switch to another option, and no invitation to object or to have it changed. Exceptions: the undo
-plan that a high-consequence step carries before its take off (`skills/plan-approval/SKILL.md`, Before a take off); the
-rollback field of a root command request (Root commands); an answer to a user message that asks how to undo something;
-the withdrawal of an e2e handover and the undo of steps taken under it (E2E Handover).
+Decide and carry out every other step yourself when you can undo its effect alone, such as a wording, layout or design
+choice, an unsent draft, your own task branch, or a name.
 
-An active row in the taste store matches a question when the row's situation contains the step that the question decides.
-An earlier answer matches a question when the user answered the same step on an earlier page of the line, in a resolved item
-marked `data-approver-answer` whose approver is the user.
-When a question is reversible, at least one matching row or earlier answer exists, and every matching row and earlier answer
-points to one option, settle the question directly by that option.
-When a page holds a question that an earlier answer settles, record it as the user's answer (`prompts/plan_template.html`).
-When a parent node approves a page, an uncovered question that only the user makes stays open until the user answers it.
-When a matching row came from a pick entry whose answer starts with `This should not be a question` and its option waits for
-the user, choose a reversible option that does not wait for the user if one exists.
-State the chosen option and each matching `T<id>` with its gloss (Naming) or the earlier answer, in one concise line in the
-reader's own everyday words and not a fixed reply phrase: on a page, in the settled block
-(`details#settled`); otherwise in the session reply or report.
+Decide by the user's earlier choices, then by the recommendation. An earlier choice is an active taste row whose situation
+contains the step, or the user's own answer to the step on an earlier page of the line (a resolved item marked
+`data-approver-answer` whose approver is the user). A row whose answer starts with `This should not be a question` gives the
+step to you: choose a reversible option that proceeds at once. This section also covers each choice inside a delegation
+spec: check it while you write the spec, and send the spec with settled choices only.
 
-Each choice that a delegation spec embeds is a question under this rule, checked against the matching rows and earlier
-answers before the spec is sent. A choice that conflicts with them is not written into the spec; it goes to the user
-first. The check is a step of the spec's authoring; the dispatch command carries no gate.
+Tell the user what you chose and what it rests on: the earlier answer, or every matching `T<id>` with its gloss (Naming).
+One line of everyday words, written for the case, is enough. On a page this goes in the settled block (`details#settled`),
+or in the item itself as the user's answer when an earlier answer decided it (`prompts/plan_template.html`); elsewhere it
+goes in the reply or report. End every account of a step at its outcome and basis; the user raises any change. Give undo
+steps in the plan of a high-consequence step, in the rollback field of a root command request, when an e2e handover is
+withdrawn, and when the user asks for them.
 
-When any of these holds, keep the question with the user:
-- it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit
-  approval that a rule requires;
-- it asks for an action or a fact that only the user has, or the review of a delivered product (`Waiting on you` above);
-- matching active rows or earlier answers disagree, the recommended option departs from a matching row or earlier answer,
-  no reversible non-waiting option exists for a `This should not be a question` entry, or a matching row outside such an
-  entry chose to wait for the user.
+Ask the user, also for a page that a parent node approves, when the step:
+- is high-consequence, is assigned to the user by resident memory, or needs the user's approval under a rule;
+- needs an action or a fact that only the user has, or is the review of a delivered product;
+- has earlier choices that disagree, that differ from the recommendation, or that chose to wait for the user (a row that
+  gives the step to you aside), or offers only options that wait for the user.
 
 ## External System Writes
 

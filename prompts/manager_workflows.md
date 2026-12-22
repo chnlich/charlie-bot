@@ -9,10 +9,11 @@ below the reading threshold the page is short and does not wait.
 |---|---|---|---|
 | understanding | New capability, cross-file mechanism, or several readings | `artifacts/understanding_<slug>_v<n>.html` | Above the reading threshold the approver answers; below it the recommended reading proceeds |
 | direct | Clear reading, small change, no new mechanism | Short understanding page, then a worker delegation | Waits only when host rules require a tracking issue |
-| plan | Plan-scale work with an aligned reading; bounded fixes; revisions | Registered plan (`charliebot plan present`) | Improve round and verify |
+| plan | Plan-scale work with an aligned reading; bounded fixes; revisions | `artifacts/plan_<NN>.html`, next free number, registered with `charliebot plan present` | Improve round and verify |
 | sitrep | State of completed, in-flight or blocked work | `artifacts/sitrep_<slug>_v<n>.html` | Closes the exchange |
 | debugging | What happened and why | `artifacts/debug_<slug>_v<n>.html` | Closes the exchange |
 | explain | A mechanism, reason or meaning | `artifacts/explain_<slug>_v<n>.html` | A further question gets a new linked page |
+| waiting | A Waiting on you item whose decision needs its own page | `artifacts/waiting_<slug>.html` | The user's answer on the page settles the item |
 
 `skills/plan-approval/SKILL.md` holds the format of understanding pages and plans; each other genre has its template in
 `prompts/`.
@@ -30,8 +31,9 @@ below the reading threshold the page is short and does not wait.
 
 ## Delegation
 
-A spec's choices are precedent-checked before it is sent, under Action Boundaries in `prompts/master.md`. A task that explains,
-measures or reviews a deliverable starts once that deliverable exists, and names its URL, revision and path.
+A spec's choices are precedent-checked while the spec is written, under Action Boundaries in `prompts/master.md`; it goes
+out with settled choices only. A task that explains, measures or reviews a deliverable starts once that deliverable
+exists, and names its URL, revision and path.
 
 Cross-project work keeps one child session per project under a coordinating session that owns the shared design. Each project
 session settles its own questions with its approver.

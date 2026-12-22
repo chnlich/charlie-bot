@@ -85,7 +85,7 @@ the lead to write the page from.
 
 - The plan is written under the authorship rule of the Understanding section, from a read of the codebase, as a
   decision surface on the template block kit: numbered Trade-offs for the questions that Action Boundaries in
-  `prompts/master.md` keep with the user, and each other reversible design choice as an Other Details entry with its
+  `prompts/master.md` asks the user about, and each other reversible design choice as an Other Details entry with its
   reason.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task specs) is in the
   standing-reality form before presentation and passes the three prompt-admission checks in
@@ -201,7 +201,7 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   waiting understanding page.
 - When reality forces a change that leaves the approval object intact, make it, log it as a deviation, and keep going.
 - Between plan approval and the report, return to the user only at a question that Action Boundaries in
-  `prompts/master.md` keep with the user, or at a blocking failure.
+  `prompts/master.md` asks the user about, or at a blocking failure.
 
 ## Report
 

@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
+use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CLAUDE_CREDENTIALS_FILE_NAME};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -50,13 +51,13 @@ pub(crate) fn leaks_in_home(home: &Path, values: &[(&'static str, String)]) -> R
 /// The token values of the real Claude credential files on this host: the default login directory's file under `HOME`,
 /// and the one under `CLAUDE_CONFIG_DIR` when that is set. A host with no such file contributes none.
 pub(crate) fn real_credential_tokens() -> Result<Vec<(&'static str, String)>> {
-  let mut dirs = vec![PathBuf::from(std::env::var("HOME")?).join(".claude")];
+  let mut dirs = vec![PathBuf::from(std::env::var("HOME")?).join(CLAUDE_CONFIG_DIR_NAME)];
   if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
     dirs.push(PathBuf::from(dir));
   }
   let mut tokens = Vec::new();
   for dir in dirs {
-    let path = dir.join(".credentials.json");
+    let path = dir.join(CLAUDE_CREDENTIALS_FILE_NAME);
     if !path.exists() {
       continue;
     }

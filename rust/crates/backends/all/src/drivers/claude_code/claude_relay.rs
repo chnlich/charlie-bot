@@ -404,13 +404,13 @@ pub fn login_required_event(account: &ClaudeAccount, reason: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
   use std::sync::Arc;
 
   use charliebot_core::config::BackendOption;
   use charliebot_services::account_usage::ALL_MODELS;
 
   use crate::drivers::claude_code::account_provider::account_bucket;
-  use crate::drivers::claude_code::login_dirs;
   use crate::drivers::claude_code::test_support::PoolFixture;
 
   use super::*;
@@ -485,7 +485,7 @@ mod tests {
     let login = home.path().join("login");
     std::fs::create_dir_all(&login).unwrap();
     std::fs::write(
-      login.join(login_dirs::CREDENTIALS_FILE),
+      login.join(CLAUDE_CREDENTIALS_FILE_NAME),
       r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
     )
     .unwrap();

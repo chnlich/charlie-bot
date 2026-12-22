@@ -5,6 +5,7 @@
 //! quota ledger and the reservation table. This module supplies the Claude-specific inputs those read, and no selection
 //! of its own.
 
+use charliebot_core::home::CLAUDE_CREDENTIALS_FILE_NAME;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use glob::Pattern;
 use std::cmp::Reverse;
@@ -177,7 +178,7 @@ pub fn credentials_present(account: &ClaudeAccount) -> bool {
 /// The `claudeAiOauth` object of a login's credentials, when the file is readable JSON that holds an access token.
 /// `None` covers each case that `credentials_present` reports as absent.
 pub(crate) fn oauth_with_access_token(account: &ClaudeAccount) -> Option<Value> {
-  let path = Path::new(&account.config_dir).join(login_dirs::CREDENTIALS_FILE);
+  let path = Path::new(&account.config_dir).join(CLAUDE_CREDENTIALS_FILE_NAME);
   let contents = fs::read_to_string(path).ok()?;
   let data = serde_json::from_str::<Value>(&contents).ok()?;
   let oauth = data.get("claudeAiOauth")?;

@@ -191,8 +191,11 @@ fn a_pool_login_without_credentials_is_marked_and_expired_windows_mark_only_the_
   invite.annotate(&mut emitted, UtcDateTime::now()).unwrap();
   assert_eq!(emitted["login_required"], json!(pool_dir.display().to_string()));
   fs::create_dir_all(&pool_dir).unwrap();
-  fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-    .unwrap();
+  fs::write(
+    pool_dir.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+  )
+  .unwrap();
   let mut emitted = entry.clone();
   invite.annotate(&mut emitted, UtcDateTime::now()).unwrap();
   assert!(!emitted.contains_key("login_required"));
@@ -238,8 +241,11 @@ fn the_login_mark_follows_the_credentials_and_the_reason_of_an_active_all_models
 
   assert!(is_marked(), "absent credentials need a login");
   fs::create_dir_all(&pool_dir).unwrap();
-  fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-    .unwrap();
+  fs::write(
+    pool_dir.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+  )
+  .unwrap();
   assert!(!is_marked(), "present credentials and no hold need no login");
 
   for reason in [
@@ -275,8 +281,11 @@ fn only_a_quota_hold_lists_as_a_cooldown_and_only_a_refused_authentication_marks
   let logins = accounts().derive(&host, &cfg).unwrap();
   let invite = &logins[1];
   fs::create_dir_all(&pool_dir).unwrap();
-  fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-    .unwrap();
+  fs::write(
+    pool_dir.join(CLAUDE_CREDENTIALS_FILE_NAME),
+    r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+  )
+  .unwrap();
   let ledger = QuotaLedger::open(root.path());
   let hold = account_bucket("invite-1", ALL_MODELS);
   let now = UtcDateTime::now();
@@ -354,7 +363,7 @@ fn a_stale_reading_names_the_refresh_refusal_that_keeps_it_or_says_stale() {
 #[tokio::test]
 async fn a_token_that_a_peer_already_renewed_is_reused_without_a_refresh_call() {
   let root = tempfile::tempdir().unwrap();
-  let path = root.path().join(CREDENTIALS_FILE);
+  let path = root.path().join(CLAUDE_CREDENTIALS_FILE_NAME);
   fs::write(&path, r#"{"claudeAiOauth":{"accessToken":"renewed-by-peer","refreshToken":"r"}}"#)
     .unwrap();
   let account = ClaudeQuotaAccount::new(
@@ -392,7 +401,7 @@ fn unauthorized_usage_endpoint() -> String {
 #[tokio::test]
 async fn a_401_leaves_a_login_that_a_live_keyed_round_uses_unrenewed() {
   let root = tempfile::tempdir().unwrap();
-  let credentials = root.path().join(CREDENTIALS_FILE);
+  let credentials = root.path().join(CLAUDE_CREDENTIALS_FILE_NAME);
   let before =
     r#"{"claudeAiOauth":{"accessToken":"tok-held","refreshToken":"ref-held","expiresAt":1000}}"#;
   fs::write(&credentials, before).unwrap();

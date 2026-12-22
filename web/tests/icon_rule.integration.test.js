@@ -270,8 +270,7 @@ const EXCEPTIONS = [
   ]),
   ...byFile('rust/crates/runtime/store/src/aggregator.rs', [
     ['t!("Backend switched: {} → {}", string_default(event, "from", ""),', PROSE_REASON],
-    ['Subscription quota reset: switched {from_backend} → {to_backend}")', PROSE_REASON],
-    ['push_str(&format!(" — {} → {} tokens", format_k_tokens(pre_tokens)', PROSE_REASON],
+    ['" — {} → {} tokens"', PROSE_REASON],
   ]),
   ...byFile('rust/crates/runtime/store/src/aggregator_tests.rs', [
     ['"Subscription quota reset: switched from CC · Member A (member-a) to Pool A → CC · Member B (member-b); \\', PROSE_REASON],

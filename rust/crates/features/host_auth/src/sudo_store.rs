@@ -109,9 +109,9 @@ mod tests {
     SudoRecord {
       id: id.to_string(),
       session_id: "s1".to_string(),
-      host: "blanc".to_string(),
+      host: "host-a".to_string(),
       command: "swapon --show".to_string(),
-      sha256: fingerprint("blanc", "swapon --show"),
+      sha256: fingerprint("host-a", "swapon --show"),
       reason: "r".to_string(),
       rollback: "r".to_string(),
       change_ticket: None,

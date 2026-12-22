@@ -103,7 +103,7 @@ test('the pending sudo card shows its facts and no Expires row, with the decisio
   const card = renderSudoCard({
     id: 'sr_0123456789ab',
     session_id: 'session-1',
-    host: 'blanc',
+    host: 'host-a',
     command: 'journalctl --since "1 hour ago" --no-pager -u review-queue',
     sha256: 'a'.repeat(64),
     reason: 'read the queue log',

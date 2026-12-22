@@ -340,10 +340,10 @@ mod tests {
 
   #[test]
   fn a_remote_host_runs_the_quoted_command_over_ssh() {
-    let (program, args) = invocation("blanc", "local-host", "echo 'hi' $(id)", 60);
+    let (program, args) = invocation("host-a", "local-host", "echo 'hi' $(id)", 60);
     assert_eq!(program, "/usr/bin/ssh");
     assert_eq!(&args[..6], ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--"]);
-    assert_eq!(args[6], "blanc");
+    assert_eq!(args[6], "host-a");
     assert_eq!(
       args[7],
       "sudo -k -S -p '__CHARLIEBOT_SUDO_PROMPT__' -- /usr/bin/timeout --kill-after=5s 60s /bin/sh -c 'echo '\\''hi'\\'' $(id)'"

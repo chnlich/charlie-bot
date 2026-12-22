@@ -278,7 +278,7 @@ mod tests {
   fn a_malformed_line_is_refused_naming_its_line() {
     let home = tempfile::tempdir().expect("a temp home");
     let message = refusal(
-      check_section(&spec("- fee of 2 bps"), StoreTaskType::ScriptRun, None, home.path())
+      check_section(&spec("- timeout of 30 seconds"), StoreTaskType::ScriptRun, None, home.path())
         .unwrap_err(),
     );
     assert!(message.contains("line 7"), "{message}");
@@ -288,22 +288,27 @@ mod tests {
 
   #[test]
   fn a_requester_quote_the_session_does_not_hold_is_refused_naming_its_line_and_the_forms() {
-    let home =
-      home_with_chat_log(b"{\"type\": \"user\", \"content\": \"keep the fee at 2 bps\"}\n");
-    let text = spec(&format!("- fee | requester: 「charge 5 bps」 (session {SESSION}, user)"));
+    let home = home_with_chat_log(
+      b"{\"type\": \"user\", \"content\": \"the page timeout is 30 seconds\"}\n",
+    );
+    let text = spec(&format!(
+      "- timeout | requester: 「the page timeout is 60 seconds」 (session {SESSION}, user)"
+    ));
     let message =
       refusal(check_section(&text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
     assert!(message.contains("line 7"), "{message}");
-    assert!(message.contains("charge 5 bps"), "{message}");
+    assert!(message.contains("the page timeout is 60 seconds"), "{message}");
     assert!(message.contains("Accepted forms"), "{message}");
   }
 
   #[test]
   fn a_requester_quote_the_session_holds_passes() {
-    let home =
-      home_with_chat_log(b"{\"type\": \"user\", \"content\": \"keep the fee at 2 bps\"}\n");
-    let text =
-      spec(&format!("- fee | requester: 「keep the fee at 2 bps」 (session {SESSION}, user)"));
+    let home = home_with_chat_log(
+      b"{\"type\": \"user\", \"content\": \"the page timeout is 30 seconds\"}\n",
+    );
+    let text = spec(&format!(
+      "- timeout | requester: 「the page timeout is 30 seconds」 (session {SESSION}, user)"
+    ));
     check_section(&text, StoreTaskType::ScriptRun, None, home.path())
       .expect("the quote is in the session");
   }
@@ -312,7 +317,7 @@ mod tests {
   fn a_current_file_that_does_not_exist_is_refused_naming_its_line_and_the_forms() {
     let home = tempfile::tempdir().expect("a temp home");
     let missing = home.path().join("missing.py");
-    let text = spec(&format!("- rank | current: {}", missing.display()));
+    let text = spec(&format!("- page load | current: {}", missing.display()));
     let message =
       refusal(check_section(&text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
     assert!(message.contains("line 7"), "{message}");
@@ -323,9 +328,9 @@ mod tests {
   #[test]
   fn a_current_file_that_exists_passes() {
     let home = tempfile::tempdir().expect("a temp home");
-    let present = home.path().join("rank.py");
+    let present = home.path().join("page_load_check.py");
     std::fs::write(&present, "print(1)\n").expect("the file is written");
-    let text = spec(&format!("- rank | current: {}", present.display()));
+    let text = spec(&format!("- page load | current: {}", present.display()));
     check_section(&text, StoreTaskType::ScriptRun, None, home.path()).expect("the file exists");
   }
 
@@ -334,7 +339,7 @@ mod tests {
     let home = tempfile::tempdir().expect("a temp home");
     let message = refusal(
       check_section(
-        &spec("- universe | current: main:src/u.py"),
+        &spec("- pages without a title are left out | current: main:src/page_load_check.py"),
         StoreTaskType::ScriptRun,
         None,
         home.path(),

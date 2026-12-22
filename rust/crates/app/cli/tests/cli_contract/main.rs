@@ -341,7 +341,7 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
 
 #[test]
 #[ignore = "integration"]
-fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
+fn delegate_origin_reading_entry_push_ban_replays_page_check_and_pass_cases() {
   use std::fs;
 
   let tmp = tempfile::tempdir().unwrap();
@@ -354,29 +354,29 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   );
   let stub = start_stub(&responses);
   let configured = format!(
-    "server:\n  port: {}\ndelegate:\n  origin_reading_entries: [job-queue submit]\n",
+    "server:\n  port: {}\ndelegate:\n  origin_reading_entries: [page-check run]\n",
     stub.port
   );
   fs::write(home.join("config.yaml"), &configured).unwrap();
 
-  let incident = home.join("incident.md");
-  fs::write(&incident, include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md"))
+  let page_check = home.join("page-check.md");
+  fs::write(&page_check, include_str!("../fixtures/delegate_origin/page_load_check_task_spec.md"))
     .unwrap();
-  // The incident text names no host path, so a repo-less dispatch of it is refused. This copy adds one and is the
-  // repo-less case; the origin-reading ban applies only to a dispatch that names a repository.
-  let host_incident = home.join("host_incident.md");
+  // The task spec names no host path, so a repo-less dispatch is refused. This copy adds one and is the repo-less case;
+  // the origin-reading ban applies only to a dispatch that names a repository.
+  let page_check_with_result_path = home.join("page-check-with-result-path.md");
   fs::write(
-    &host_incident,
+    &page_check_with_result_path,
     format!(
-      "{}\nRecord the result in `$CHARLIEBOT_HOME/results/incident.md`.\n",
-      include_str!("../fixtures/delegate_origin/incident_23568_task_spec.md")
+      "{}\nRecord the result in `$CHARLIEBOT_HOME/results/page-check.md`.\n",
+      include_str!("../fixtures/delegate_origin/page_load_check_task_spec.md")
     ),
   )
   .unwrap();
   let positive = home.join("positive.md");
   fs::write(
     &positive,
-    "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh job-queue submit` and report the job id.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",
+    "## Goal\nRun the page-load check.\n\n## Source Files\n- (none)\n\n## Required Behavior\nRun the page-load check through `page-check run` and report the check id.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nThe check id is reported.\n\n## Reviewer Checklist\nThe check was submitted.\n\n## Out of Scope\nRepeated checks.\n",
   )
   .unwrap();
 
@@ -397,11 +397,11 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
     command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap()
   };
 
-  let output = run_delegate(&incident, true);
+  let output = run_delegate(&page_check, true);
   assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
   let stderr = String::from_utf8(output.stderr).unwrap();
   for needle in [
-    "job-queue submit",
+    "page-check run",
     "Do not change any repository content and do not push.",
     "delegate.origin_reading_entries",
     "remove the prohibition sentence",
@@ -415,11 +415,11 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
-  let output = run_delegate(&incident, true);
+  let output = run_delegate(&page_check, true);
   assert!(output.status.success(), "empty config: {}", String::from_utf8_lossy(&output.stderr));
 
   fs::write(home.join("config.yaml"), configured).unwrap();
-  let output = run_delegate(&host_incident, false);
+  let output = run_delegate(&page_check_with_result_path, false);
   assert!(output.status.success(), "repo-less: {}", String::from_utf8_lossy(&output.stderr));
 
   assert_eq!(stub.requests.lock().unwrap().len(), 3);

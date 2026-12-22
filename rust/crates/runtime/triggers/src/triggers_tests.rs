@@ -2154,14 +2154,14 @@ fn unsettled_target_labels_distinguishes_settled_and_waiting() {
     WatchTarget::LocalPid { pid: 42, exit_file: None, log: None, pid_start: None },
     WatchTarget::LocalPid { pid: 43, exit_file: None, log: None, pid_start: None },
     WatchTarget::RemotePid {
-      host: "neptune".to_string(),
+      host: "host-a".to_string(),
       pid: 10,
       exit_file: None,
       log: None,
       pid_start: None,
     },
     WatchTarget::RemotePid {
-      host: "neptune".to_string(),
+      host: "host-a".to_string(),
       pid: 11,
       exit_file: None,
       log: None,
@@ -2171,10 +2171,10 @@ fn unsettled_target_labels_distinguishes_settled_and_waiting() {
     WatchTarget::SlurmJob { host: None, job_id: 123 },
   ];
   let finished =
-    vec!["42".to_string(), "neptune:10".to_string(), "slurm:123: COMPLETED 0:0".to_string()];
+    vec!["42".to_string(), "host-a:10".to_string(), "slurm:123: COMPLETED 0:0".to_string()];
   let held = vec!["slurm:12: PENDING (JobHeldUser)".to_string()];
   let unsettled = unsettled_target_labels(&targets, &finished, &held);
-  assert_eq!(unsettled, ["43", "neptune:11"]);
+  assert_eq!(unsettled, ["43", "host-a:11"]);
 }
 
 #[tokio::test]

@@ -633,7 +633,8 @@ async fn a_script_run_that_lists_a_test_condition_gets_the_test_conditions_rule(
     .expect("worker sections")[charliebot_tasks::spawner_prompt::TEST_CONDITIONS_SECTION]
     .trim()
     .to_string();
-  let listed = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- fee of 2 bps | own\n");
+  let listed =
+    script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- timeout of 30 seconds | own\n");
   let listed =
     harness.node("w-listed", Some(&tree.low), TaskProfile::Worker, Some(listed), "WL").await;
   let none = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- (none)\n");

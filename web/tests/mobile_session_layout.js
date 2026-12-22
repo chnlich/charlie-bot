@@ -11,11 +11,11 @@ const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
 const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html'), 'utf8');
 const SESSION_ID = 'mobile-layout-session';
-const SESSION_TITLE = 'E874: 续奏kiko音色替换 · 百年好合 · 移动端折叠屏布局验证与会话控件空间优化';
+const SESSION_TITLE = 'Page-load timing checks · responsive layout and session controls';
 const TRIGGER = {
   id: 'pending-trigger-1',
   session_id: SESSION_ID,
-  message: '检查歌声工作各项任务的唤醒来源，消息到达后继续核对运行结果与会话状态',
+  message: '检查页面加载用例的运行状态，消息到达后继续核对采样结果与会话状态',
   fire_at: '2026-12-20T17:17:00Z',
   watch_targets: [],
 };
@@ -181,9 +181,9 @@ function pageHtml() {
     '<!-- end tab content wrapper -->'));
   column = column.replace('id="pending-triggers-tray" class="hidden px-4 pt-3"',
     'id="pending-triggers-tray" class="px-4 pt-3 tray-reserved"');
-  const messages = `<div class="flex justify-end" data-message-role="user"><div class="max-w-[90%] bg-blue-600 rounded-2xl rounded-br-md px-4 py-2.5 text-sm">换声这段听起来有点怪，原唱和换声对照看看问题在哪？</div></div>
-    <div class="flex justify-start" data-message-role="assistant"><div class="max-w-[90%] bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm space-y-3"><p>《百年好合》同一句的原唱和换声，见第 2 节。播放器第 3 秒左右有个“屑”字。换声时，原唱已经唱好了这个字。再一次按错重唱，我把它的时长也写进了谱子，从 106.14 秒到 106.62 秒，共 0.48 秒。</p><p>下一个实验会换用账号里的另一句独唱，留着真唱对照。即使一个字总共只唱半秒，字头占多久、元音拖多长，仍然可以有不同唱法。</p><div class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-blue-300">explain_singing_style_v1.html　Expand　Open in tab</div></div></div>
-    <div class="flex justify-end" data-message-role="user"><div class="max-w-[90%] bg-blue-600 rounded-2xl rounded-br-md px-4 py-2.5 text-sm">好，下一个实验先跑 3 个样本给我听一下对照。</div></div>`;
+  const messages = `<div class="flex justify-end" data-message-role="user"><div class="max-w-[90%] bg-blue-600 rounded-2xl rounded-br-md px-4 py-2.5 text-sm">这页加载有点慢，能对照三次运行的时间吗？</div></div>
+    <div class="flex justify-start" data-message-role="assistant"><div class="max-w-[90%] bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm space-y-3"><p>结果已整理：页面超时为 30 秒，三次有效运行的中位数是 2.4 秒。没有标题的页面未纳入样本。</p><p>下一轮会再测三个页面并记录加载时间，方便和这次结果对照。</p><div class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-blue-300">page_load_summary.html　Expand　Open in tab</div></div></div>
+    <div class="flex justify-end" data-message-role="user"><div class="max-w-[90%] bg-blue-600 rounded-2xl rounded-br-md px-4 py-2.5 text-sm">好，下一个实验再测三个页面，比较加载时间。</div></div>`;
   column = column.replace('<div id="messages" class="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-3">',
     `<div id="messages" class="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-3">${messages}`);
   column = column.replace('<button onclick="sendMessage()" id="send-btn"',
@@ -217,9 +217,9 @@ function pageHtml() {
         <aside id="sidebar" class="flex-shrink-0 bg-slate-850 border-r border-slate-700 flex flex-col" style="width:320px">
           <div class="p-4 border-b border-slate-700"><h1 class="font-semibold">CharlieBot</h1><button class="mt-3 rounded bg-blue-600 px-3 py-1.5 text-sm">+ New</button></div>
           <div class="p-3"><div class="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-sm text-slate-400">Search sessions...</div></div>
-          <div class="mx-2 rounded-lg bg-blue-600/20 p-3 text-sm"><strong>E874: 续奏kiko 音色替换</strong><div class="mt-1 text-xs text-slate-400">Codex GPT Astra · 2m</div></div>
+          <div class="mx-2 rounded-lg bg-blue-600/20 p-3 text-sm"><strong>Page-load timing checks</strong><div class="mt-1 text-xs text-slate-400">Codex GPT Astra · 2m</div></div>
           <div class="mx-2 mt-2 rounded-lg p-3 text-sm text-slate-300">移动端 UI 优化<div class="mt-1 text-xs text-slate-400">Antigravity · just now</div></div>
-          <div class="mx-2 rounded-lg p-3 text-sm text-slate-300">Surpass 总管<div class="mt-1 text-xs text-slate-400">CC · Opus 5.5 · 12m</div></div>
+          <div class="mx-2 rounded-lg p-3 text-sm text-slate-300">Build assistant<div class="mt-1 text-xs text-slate-400">CC · Opus 5.5 · 12m</div></div>
         </aside>
         <div id="resize-handle" class="resize-handle" style="width:6px;flex:0 0 6px"></div>
         <main class="flex-1 flex flex-col min-w-0">

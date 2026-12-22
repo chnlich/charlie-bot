@@ -76,7 +76,7 @@ mod tests {
     TaskSpec { task_type: Some(task_type), goal: body.to_string(), ..TaskSpec::default() }
   }
 
-  const LISTED: &str = "## Test Conditions\n\n- fee | own\n";
+  const LISTED: &str = "## Test Conditions\n\n- timeout of 30 seconds | own\n";
 
   #[test]
   fn a_script_run_that_lists_a_condition_gets_a_check() {

@@ -75,7 +75,7 @@ mod tests {
       "Merge through `scripts/merge-dev.sh`.",
       "Run `scripts/merge_to_dev.sh` to merge the reviewed branch.",
       "Merge via scripts/merge_to_dev.sh.",
-      "Land via nepscript/merge_to_dev.sh.",
+      "Land via tools/merge_to_dev.sh.",
       "Use `scripts/merge_to_main.sh` to land the change.",
       "修改完成后经 `scripts/merge_to_dev.sh` 合入。",
       "走 `scripts/merge_to_main.sh` 落地。",

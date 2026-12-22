@@ -213,17 +213,18 @@ mod tests {
 
   #[test]
   fn an_empty_whitelist_refuses_every_host() {
-    let error = new_record(request("blanc", "swapon --show"), &settings(&[], &[]), now(), new_id())
-      .unwrap_err();
+    let error =
+      new_record(request("host-a", "swapon --show"), &settings(&[], &[]), now(), new_id())
+        .unwrap_err();
     assert!(error.contains("sudo_hosts"), "{error}");
   }
 
   #[test]
   fn a_whitelisted_host_records_the_fingerprint_and_the_default_timeout_with_no_expiry() {
     let record =
-      new_record(request("blanc", "swapon --show"), &settings(&["blanc"], &[]), now(), new_id())
+      new_record(request("host-a", "swapon --show"), &settings(&["host-a"], &[]), now(), new_id())
         .unwrap();
-    assert_eq!(record.sha256, sha256_hex("blanc\nswapon --show"));
+    assert_eq!(record.sha256, sha256_hex("host-a\nswapon --show"));
     assert_eq!(record.timeout_sec, SUDO_DEFAULT_TIMEOUT_SEC);
     assert_eq!(record.status, Status::Pending);
     assert!(record.expires_at.is_none());
@@ -233,7 +234,7 @@ mod tests {
 
   #[test]
   fn a_record_from_before_the_expiry_removal_still_reads_and_keeps_its_old_expired_status() {
-    let legacy = r#"{"id":"sr_a1b2c3d4e5f6","session_id":"s","host":"blanc","command":"true",
+    let legacy = r#"{"id":"sr_a1b2c3d4e5f6","session_id":"s","host":"host-a","command":"true",
       "sha256":"x","reason":"r","rollback":"r","change_ticket":null,"timeout_sec":300,
       "status":"expired","created_at":"2026-12-01T00:00:00Z","expires_at":"2026-12-01T00:30:00Z",
       "decided_at":null,"finished_at":"2026-12-01T00:30:00Z","exit_code":null,"output_summary":null}"#;
@@ -244,41 +245,41 @@ mod tests {
 
   #[test]
   fn the_timeout_is_checked_at_both_ends_of_its_range() {
-    let mut zero = request("blanc", "true");
+    let mut zero = request("host-a", "true");
     zero.timeout_sec = Some(0);
-    assert!(new_record(zero, &settings(&["blanc"], &[]), now(), new_id()).is_err());
-    let mut over = request("blanc", "true");
+    assert!(new_record(zero, &settings(&["host-a"], &[]), now(), new_id()).is_err());
+    let mut over = request("host-a", "true");
     over.timeout_sec = Some(SUDO_MAX_TIMEOUT_SEC + 1);
-    assert!(new_record(over, &settings(&["blanc"], &[]), now(), new_id()).is_err());
-    let mut max = request("blanc", "true");
+    assert!(new_record(over, &settings(&["host-a"], &[]), now(), new_id()).is_err());
+    let mut max = request("host-a", "true");
     max.timeout_sec = Some(SUDO_MAX_TIMEOUT_SEC);
-    assert!(new_record(max, &settings(&["blanc"], &[]), now(), new_id()).is_ok());
+    assert!(new_record(max, &settings(&["host-a"], &[]), now(), new_id()).is_ok());
   }
 
   #[test]
   fn a_production_host_or_a_kernel_command_needs_a_change_ticket() {
-    let production = settings(&["neptune"], &["neptune"]);
-    assert!(new_record(request("neptune", "true"), &production, now(), new_id()).is_err());
-    let mut with_ticket = request("neptune", "true");
+    let production = settings(&["host-a"], &["host-a"]);
+    assert!(new_record(request("host-a", "true"), &production, now(), new_id()).is_err());
+    let mut with_ticket = request("host-a", "true");
     with_ticket.change_ticket = Some("CHG-42".to_string());
     assert_eq!(
       new_record(with_ticket, &production, now(), new_id()).unwrap().change_ticket.as_deref(),
       Some("CHG-42")
     );
 
-    let open = settings(&["blanc"], &[]);
-    assert!(new_record(request("blanc", "sudo reboot"), &open, now(), new_id()).is_err());
-    let mut blank = request("blanc", "update-initramfs -u");
+    let open = settings(&["host-a"], &[]);
+    assert!(new_record(request("host-a", "sudo reboot"), &open, now(), new_id()).is_err());
+    let mut blank = request("host-a", "update-initramfs -u");
     blank.change_ticket = Some("   ".to_string());
     assert!(new_record(blank, &open, now(), new_id()).is_err(), "a blank ticket is no ticket");
     assert!(
-      new_record(request("blanc", "swapon --show"), &open, now(), new_id())
+      new_record(request("host-a", "swapon --show"), &open, now(), new_id())
         .unwrap()
         .change_ticket
         .is_none()
     );
 
-    let mut optional_blank = request("blanc", "swapon --show");
+    let mut optional_blank = request("host-a", "swapon --show");
     optional_blank.change_ticket = Some(String::new());
     assert!(
       new_record(optional_blank, &open, now(), new_id()).is_err(),
@@ -288,13 +289,13 @@ mod tests {
 
   #[test]
   fn an_empty_or_oversized_field_is_refused() {
-    let open = settings(&["blanc"], &[]);
+    let open = settings(&["host-a"], &[]);
     assert!(new_record(request("", "true"), &open, now(), new_id()).is_err());
     assert!(new_record(request("   ", "true"), &open, now(), new_id()).is_err());
-    assert!(new_record(request("blanc", "  "), &open, now(), new_id()).is_err());
+    assert!(new_record(request("host-a", "  "), &open, now(), new_id()).is_err());
     let long = "x".repeat(MAX_COMMAND_BYTES + 1);
-    assert!(new_record(request("blanc", &long), &open, now(), new_id()).is_err());
-    let mut no_reason = request("blanc", "true");
+    assert!(new_record(request("host-a", &long), &open, now(), new_id()).is_err());
+    let mut no_reason = request("host-a", "true");
     no_reason.reason = String::new();
     assert!(new_record(no_reason, &open, now(), new_id()).is_err());
   }
@@ -313,7 +314,7 @@ mod tests {
   #[test]
   fn a_create_body_naming_a_ttl_fails_to_parse() {
     let parsed: Result<CreateRequest, _> = serde_json::from_str(
-      r#"{"session_id":"s","host":"blanc","command":"true","reason":"r","rollback":"r","ttl_sec":60}"#,
+      r#"{"session_id":"s","host":"host-a","command":"true","reason":"r","rollback":"r","ttl_sec":60}"#,
     );
     assert!(parsed.is_err());
   }

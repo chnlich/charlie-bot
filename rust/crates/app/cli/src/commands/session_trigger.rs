@@ -669,16 +669,16 @@ mod tests {
   fn watch_specs_take_the_dict_shape() {
     assert_eq!(parse_watch_target("12345"), Ok(WatchSpec::LocalPid { pid: 12345 }));
     assert_eq!(
-      parse_watch_target("neptune:12345"),
-      Ok(WatchSpec::RemotePid { host: "neptune".to_string(), pid: 12345 })
+      parse_watch_target("host-a:12345"),
+      Ok(WatchSpec::RemotePid { host: "host-a".to_string(), pid: 12345 })
     );
     assert_eq!(
       parse_watch_target("slurm:98765"),
       Ok(WatchSpec::SlurmJob { host: None, job_id: 98765 })
     );
     assert_eq!(
-      parse_watch_target("neptune:slurm:98765"),
-      Ok(WatchSpec::SlurmJob { host: Some("neptune".to_string()), job_id: 98765 })
+      parse_watch_target("host-a:slurm:98765"),
+      Ok(WatchSpec::SlurmJob { host: Some("host-a".to_string()), job_id: 98765 })
     );
     assert_eq!(
       parse_watch_target("login:github-ssh-cert"),
@@ -698,7 +698,7 @@ mod tests {
     );
     assert!(parse_watch_target("0").is_err());
     assert!(parse_watch_target(":12").is_err());
-    assert!(parse_watch_target("neptune:abc").is_err());
+    assert!(parse_watch_target("host-a:abc").is_err());
     assert!(parse_watch_target("login:").is_err());
   }
 

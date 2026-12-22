@@ -765,7 +765,7 @@ fn test_release_refused_after_accept_aborts_the_wrapper_and_exits_3() {
     "--message",
     "m",
     "--host",
-    "neptune",
+    "host-a",
     "--cmd",
     &command,
   ]);

@@ -341,19 +341,15 @@ fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_rea
     json!({"status": 200, "body": {}}),
   ]);
   configure_reader(&sandbox, stub.port);
-  write_reader(&sandbox, "(1) cost of 2 bps stated in the body");
-  let spec_text = script_spec("- fee of 2 bps | own");
+  write_reader(&sandbox, "(1) the page timeout is 60 seconds");
+  let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
 
   let finished = run_delegate(&sandbox, &script_delegate(&spec));
 
   assert_eq!(finished.code, 3, "{}", finished.stderr);
-  assert!(
-    finished.stdout.contains("FAIL: cost of 2 bps stated in the body"),
-    "{}",
-    finished.stdout
-  );
+  assert!(finished.stdout.contains("FAIL: the page timeout is 60 seconds"), "{}", finished.stdout);
   let refusal = finished.stderr_json();
   let message = refusal["error"].as_str().expect("the hold names its error");
   assert!(
@@ -380,7 +376,7 @@ fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_rea
 #[ignore = "integration"]
 fn test_a_spec_file_held_twice_dispatches_on_its_third_submission_with_the_findings() {
   let sandbox = Sandbox::new();
-  let finding = "cost of 2 bps stated in the body";
+  let finding = "the page timeout is 60 seconds";
   let stub = start_stub(&[
     json!({"status": 200, "body": {"read": true, "findings": []}}),
     json!({"status": 200, "body": {}}),
@@ -391,7 +387,7 @@ fn test_a_spec_file_held_twice_dispatches_on_its_third_submission_with_the_findi
   ]);
   configure_reader(&sandbox, stub.port);
   write_reader(&sandbox, &format!("(1) {finding}"));
-  let spec_text = script_spec("- fee of 2 bps | own");
+  let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
   let args = script_delegate(&spec);
@@ -432,7 +428,7 @@ fn test_a_reader_that_fails_exits_one_with_its_reason_and_records_one_round() {
   configure_reader(&sandbox, stub.port);
   sandbox
     .write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
-  let spec_text = script_spec("- fee of 2 bps | own");
+  let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
 
@@ -459,7 +455,7 @@ fn test_a_replayed_request_starts_no_read() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
   configure_reader(&sandbox, stub.port);
-  let spec_text = script_spec("- fee of 2 bps | own");
+  let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
   let request_id =
@@ -538,7 +534,7 @@ fn test_an_implement_spec_with_the_section_has_its_sources_checked() {
   sandbox.configure(stub.port, "");
   let repo = sandbox.directory("home/repo");
   let missing = sandbox.home().join("missing.py");
-  let spec_text = script_spec(&format!("- rank by score | current: {}", missing.display()));
+  let spec_text = script_spec(&format!("- three runs per page | current: {}", missing.display()));
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
 

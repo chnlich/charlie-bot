@@ -29,7 +29,7 @@ use crate::sudo_request::{
   CreateRequest, SUDO_DEFAULT_TIMEOUT_SEC, SUDO_MAX_TIMEOUT_SEC, fingerprint,
 };
 
-const HOST: &str = "blanc";
+const HOST: &str = "host-a";
 const COMMAND: &str = "swapon --show";
 
 const TEST_BACKEND: &str = "sudo-test-backend";

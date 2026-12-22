@@ -95,7 +95,7 @@ mod tests {
 
   use crate::test_support::Home;
 
-  const SPEC: &str = "/synthetic/specs/rank.md";
+  const SPEC: &str = "/synthetic/specs/page-load-check.md";
 
   fn read_of(body: &serde_json::Value) -> bool {
     body["read"].as_bool().expect("the round answers a boolean read")
@@ -111,8 +111,8 @@ mod tests {
       "name": "task_conditions",
       "target": SPEC,
       "backend": "probe",
-      "findings": ["cost of 2 bps stated in the body"],
-      "answer": "(1) cost of 2 bps stated in the body",
+      "findings": ["the page timeout is 60 seconds"],
+      "answer": "(1) the page timeout is 60 seconds",
     });
 
     let (status, body) =
@@ -131,7 +131,7 @@ mod tests {
     let (_, body) =
       home.send(Method::POST, "/api/internal/task-conditions/round", Some(round)).await;
     assert!(!read_of(&body), "the third submission posts");
-    assert_eq!(body["findings"], json!(["cost of 2 bps stated in the body"]));
+    assert_eq!(body["findings"], json!(["the page timeout is 60 seconds"]));
   }
 
   #[tokio::test]
@@ -143,7 +143,7 @@ mod tests {
       "name": "task_conditions",
       "target": "/synthetic/specs/other.md",
       "backend": "probe",
-      "findings": ["fee applied"],
+      "findings": ["pages without a title are left out"],
     });
     home.send(Method::POST, "/api/internal/web/cold-read-check", Some(other)).await;
     let (status, body) = home

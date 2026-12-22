@@ -63,10 +63,10 @@ mod tests {
 
   #[test]
   fn the_findings_are_the_listed_conditions_of_question_one() {
-    let answer = "(1) cost of 2 bps stated in the body\n(1) fee applied to the universe\n";
+    let answer = "(1) the page timeout is 60 seconds\n(1) pages without a title are left out\n";
     assert_eq!(
       findings_of_answer(answer).unwrap(),
-      ["cost of 2 bps stated in the body", "fee applied to the universe"]
+      ["the page timeout is 60 seconds", "pages without a title are left out"]
     );
   }
 

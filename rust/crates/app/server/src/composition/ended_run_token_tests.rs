@@ -66,7 +66,7 @@ async fn ended_run_token_reads_session_detail_but_cannot_change_structure() {
   }
   assert!(features.store.read_run_sync(&session.id, run_id).unwrap().unwrap().ended_at.is_some());
 
-  // DLF nepscript/reviewer_session_check.py reads task_state after the invoking run has ended to check cancellation.
+  // The reviewer reads task_state after the invoking run has ended to check cancellation.
   let path = format!("/api/sessions/{}", session.id);
   let authorization = format!("Bearer {token}");
   let get = Request::builder()

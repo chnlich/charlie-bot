@@ -268,9 +268,9 @@ test('the five watch-target labels render as the --watch spellings', async () =>
   const {context, tray} = buildTrayContext();
   context.setTriggers([
     trigger('t1', at(1, 0), 'local', [{kind: 'local_pid', pid: 123}]),
-    trigger('t2', at(2, 0), 'remote', [{kind: 'remote_pid', host: 'neptune', pid: 456}]),
+    trigger('t2', at(2, 0), 'remote', [{kind: 'remote_pid', host: 'host-a', pid: 456}]),
     trigger('t3', at(3, 0), 'slurm local', [{kind: 'slurm_job', host: null, job_id: 98765}]),
-    trigger('t4', at(4, 0), 'slurm remote', [{kind: 'slurm_job', host: 'neptune', job_id: 122111}]),
+    trigger('t4', at(4, 0), 'slurm remote', [{kind: 'slurm_job', host: 'host-a', job_id: 122111}]),
     trigger('t5', at(5, 0), 'login', [{kind: 'login', name: 'github-ssh-cert'}]),
   ]);
   await context.renderPendingTriggersTray('session-a');
@@ -279,9 +279,9 @@ test('the five watch-target labels render as the --watch spellings', async () =>
 
   const html = tray.innerHTML;
   assert.match(html, />pid 123<\/span> exits/);
-  assert.match(html, />neptune:456<\/span> exits/);
+  assert.match(html, />host-a:456<\/span> exits/);
   assert.match(html, />slurm:98765<\/span> exits/);
-  assert.match(html, />neptune:slurm:122111<\/span> exits/);
+  assert.match(html, />host-a:slurm:122111<\/span> exits/);
   assert.match(html, />login:github-ssh-cert<\/span> exits/);
 });
 

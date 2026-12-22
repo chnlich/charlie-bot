@@ -197,10 +197,10 @@ mod tests {
   #[test]
   fn each_source_form_parses_to_its_source() {
     let section = format!(
-      "- fee of 2 bps | requester: 「扣 2 个基点」 (session {SESSION}, user)\n\
-       - rank by score | current: /srv/code/rank.py\n\
-       - universe is A-shares | current: main:src/universe.py\n\
-       - window is 60 days | own"
+      "- timeout of 30 seconds | requester: 「页面超时为 30 秒」 (session {SESSION}, user)\n\
+       - three runs per page | current: /srv/code/page_load_check.py\n\
+       - pages without a title are left out | current: main:src/page_load_check.py\n\
+       - median load time | own"
     );
     let text = spec(&section);
     let conditions = parse(&text).unwrap().unwrap();
@@ -208,13 +208,18 @@ mod tests {
     assert_eq!(
       conditions[0].source,
       Source::Requester {
-        quote: "扣 2 个基点", session_id: SESSION, kind: RequesterKind::User
+        quote: "页面超时为 30 秒",
+        session_id: SESSION,
+        kind: RequesterKind::User
       }
     );
-    assert_eq!(conditions[1].source, Source::Current(CurrentRef::Absolute("/srv/code/rank.py")));
+    assert_eq!(
+      conditions[1].source,
+      Source::Current(CurrentRef::Absolute("/srv/code/page_load_check.py"))
+    );
     assert_eq!(
       conditions[2].source,
-      Source::Current(CurrentRef::Branch { branch: "main", path: "src/universe.py" })
+      Source::Current(CurrentRef::Branch { branch: "main", path: "src/page_load_check.py" })
     );
     assert_eq!(conditions[3].source, Source::Own);
     assert_eq!(
@@ -232,7 +237,7 @@ mod tests {
 
   #[test]
   fn a_line_in_no_form_names_its_line_and_the_forms() {
-    let error = parse(&spec("- fee of 2 bps")).unwrap_err();
+    let error = parse(&spec("- timeout of 30 seconds")).unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("names no source"), "{error}");
     assert!(error.contains(NONE_LINE), "{error}");
@@ -240,14 +245,14 @@ mod tests {
 
   #[test]
   fn a_prose_line_in_the_section_is_refused_naming_its_line() {
-    let error = parse(&spec("Costs are included.")).unwrap_err();
+    let error = parse(&spec("The timeout is 30 seconds.")).unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("accepted forms"), "{error}");
   }
 
   #[test]
   fn none_beside_a_condition_is_refused_naming_its_line() {
-    let error = parse(&spec("- (none)\n- fee | own")).unwrap_err();
+    let error = parse(&spec("- (none)\n- timeout | own")).unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("beside a condition"), "{error}");
   }
@@ -261,29 +266,31 @@ mod tests {
 
   #[test]
   fn a_requester_session_id_of_the_wrong_length_is_refused() {
-    let error = parse(&spec("- fee | requester: 「扣费」 (session short, user)")).unwrap_err();
+    let error =
+      parse(&spec("- timeout | requester: 「页面超时」 (session short, user)")).unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("36 characters"), "{error}");
   }
 
   #[test]
   fn an_unknown_requester_kind_is_refused() {
-    let error = parse(&spec(&format!("- fee | requester: 「扣费」 (session {SESSION}, friend)")))
-      .unwrap_err();
+    let error =
+      parse(&spec(&format!("- timeout | requester: 「页面超时」 (session {SESSION}, friend)")))
+        .unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("requester kind"), "{error}");
   }
 
   #[test]
   fn a_current_source_that_is_neither_a_path_nor_a_branch_ref_is_refused() {
-    let error = parse(&spec("- fee | current: just-a-name")).unwrap_err();
+    let error = parse(&spec("- timeout | current: just-a-name")).unwrap_err();
     assert!(error.contains("line 7"), "{error}");
     assert!(error.contains("current source"), "{error}");
   }
 
   #[test]
   fn the_section_ends_at_the_next_heading() {
-    let text = spec("- fee | own");
+    let text = spec("- timeout of 30 seconds | own");
     let parsed = parse(&text).unwrap().unwrap();
     assert_eq!(parsed.len(), 1);
   }

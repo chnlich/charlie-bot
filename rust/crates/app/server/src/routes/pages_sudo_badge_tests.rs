@@ -39,7 +39,7 @@ async fn the_home_card_renders_the_pending_sudo_count() {
   let record = serde_json::json!({
     "id": "sr_0123456789ab",
     "session_id": session_id,
-    "host": "blanc",
+    "host": "host-a",
     "command": "swapon --show",
     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "reason": "check swap",

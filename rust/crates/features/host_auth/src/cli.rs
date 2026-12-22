@@ -89,7 +89,7 @@ mod tests {
       "host-auth",
       "sudo-request",
       "--host",
-      "neptune",
+      "host-a",
       "--command",
       "swapon --show",
       "--reason",

@@ -4451,7 +4451,7 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
 
 /// A script-run spec that lists one test condition.
 const LISTED_SPEC: &str =
-  "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- fee of 2 bps | own\n";
+  "## Goal\n\nRun the synthetic scripts.\n\n## Test Conditions\n\n- timeout of 30 seconds | own\n";
 
 /// A script-run task whose spec is `spec`: its work run succeeds on `fake`, and the conditions check that
 /// follows runs on `fake2`, the only pool member, with `conclusion` as its conclusion. Returns the parent's child
@@ -4534,7 +4534,7 @@ async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check
 -> anyhow::Result<()> {
   let (reports, check_id, _stack) = script_run_checked_against(
     LISTED_SPEC,
-    "CONDITIONS: mismatch\n| fee | own | script charges 0 bps (run.py:12) | no |",
+    "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |",
   )
   .await?;
   assert_eq!(reports.len(), 1);
@@ -4557,7 +4557,7 @@ async fn a_listed_condition_that_matches_completes_the_script_run_with_the_check
 -> anyhow::Result<()> {
   let (reports, check_id, _stack) = script_run_checked_against(
     LISTED_SPEC,
-    "CONDITIONS: all match\n| fee | own | script charges 2 bps (run.py:12) | yes |",
+    "CONDITIONS: all match\n| timeout | own | page timeout is 30 seconds (page_load.py:12) | yes |",
   )
   .await?;
   assert_eq!(reports.len(), 1);
@@ -4580,7 +4580,7 @@ async fn a_condition_the_section_does_not_list_completes_the_script_run_as_unlis
 -> anyhow::Result<()> {
   let (reports, check_id, _stack) = script_run_checked_against(
     LISTED_SPEC,
-    "CONDITIONS: unlisted only\n| fee | own | script charges 2 bps (run.py:12) | yes |\n- universe: A-shares",
+    "CONDITIONS: unlisted only\n| timeout | own | page timeout is 30 seconds (page_load.py:12) | yes |\n- pages without a title are left out",
   )
   .await?;
   assert_eq!(reports.len(), 1);
@@ -4625,7 +4625,7 @@ async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() ->
   let script = counted_result_script(
     control.path(),
     "scripts ran",
-    "CONDITIONS: all match\n| fee | own | script charges 2 bps (run.py:12) | yes |",
+    "CONDITIONS: all match\n| timeout | own | page timeout is 30 seconds (page_load.py:12) | yes |",
   );
   let stack =
     Stack::start_with(vec![script_option("fake", &script)], vec!["fake".to_string()]).await?;

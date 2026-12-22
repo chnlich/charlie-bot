@@ -11,7 +11,8 @@
 # - a rust-toolchain.toml's channel with its components and targets, and its targets otherwise;
 # - the environment: the runner's cargo, uv, and node, then ~/.local/go/bin and ~/.pixi/bin, marked
 #   REMOTE_RUN_EXEC=1 as this runner's execution endpoint;
-# - a build slot with sccache for cargo and cargo-capable uv commands.
+# - a build slot with sccache for cargo and cargo-capable uv commands. The run's sccache server listens on a socket in
+#   the run's TMPDIR and ends with the run; every run shares the one cache directory.
 #
 # A command run makes this process a child subreaper, so tmux servers and other daemons are adopted
 # instead of reparented away. It stops descendants when the command exits, receives a signal, or
@@ -62,7 +63,8 @@ my $CARGO_BUILD_JOBS = '4';
 # The name is <prefix><pid>-<start ticks> in hex: at most 16 bytes for pid_max 327680 and a start below 2^36
 # ticks, so TMPDIR is at most 25 bytes. The release trial's default temp root puts Chrome's socket at TMPDIR + 60 bytes
 # and, for a 6-digit uid, tmux's socket at TMPDIR + 43 bytes. A serve test's --tree-root gives Chrome's socket at TMPDIR
-# + 77 bytes. The preflight tests exercise the paths against trial.sh's socket-path limit.
+# + 77 bytes. The preflight tests exercise the paths against trial.sh's socket-path limit. The sccache server's socket
+# is at TMPDIR + 8 bytes.
 my $TEMP_ROOT = '/dev/shm/';
 my $TEMP_PREFIX = 'r';
 
@@ -1142,7 +1144,9 @@ sub run_command_in_tree {
     $env->{RUSTC_WRAPPER} = $sccache;
     $env->{SCCACHE_DIR} = "$base/cache/sccache";
     $env->{SCCACHE_CACHE_SIZE} = $SCCACHE_CACHE_SIZE;
-    $env->{SCCACHE_IDLE_TIMEOUT} = '0';
+    # One server per run: a server compiles under the TMPDIR it started with and dies with its run, so a shared one
+    # fails other runs' builds. The idle timeout stays at sccache's default, which ends a server whose runner was killed.
+    $env->{SCCACHE_SERVER_UDS} = "$temp_dir/sccache";
     $env->{CARGO_BUILD_JOBS} = $CARGO_BUILD_JOBS;
     ($slot_handle, $slot_wait_seconds, $slot_acquired_at) = acquire_slot(monotonic());
     if (!defined $slot_handle) {
@@ -1194,9 +1198,10 @@ sub run_command_in_tree {
     select undef, undef, undef, 0.1;
   }
   if (defined $status) {
-    my $remaining = descendant_pids($$);
-    print STDERR "remote-exec: command left child processes; stopping process ids @$remaining\n"
-      if @$remaining;
+    # The run's sccache server, whose command line is its path alone, is expected to be left.
+    my @remaining = grep { command_line($_) !~ m{/sccache\z} } @{descendant_pids($$)};
+    print STDERR "remote-exec: command left child processes; stopping process ids @remaining\n"
+      if @remaining;
   }
 
   # Every exit after the start stops what the command left running, adopted orphans included.

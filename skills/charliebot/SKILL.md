@@ -86,6 +86,8 @@ executable contract and acceptance assertions.
 A task that gathers or interprets a request carries a `## Requester Words` section quoting the user before alignment,
 and the aligned goal in `## Goal` once aligned (`prompts/master.md`).
 
+A script-run spec carries `## Test Conditions`: one line per result condition with its source, or the single line `- (none)`. A cold read that finds a condition outside the section holds dispatch (exit 3). After a successful script-run with listed conditions, a check compares them with the scripts; a mismatch reports the task as blocked.
+
 ### Task-spec amendments
 
 - `<run>/task_spec.md` is JSON (`goal` holds the task text), the pinned copy the run started with. The expected-outputs

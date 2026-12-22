@@ -135,6 +135,20 @@ impl TaskExecutionAdapter {
     self.report_failure_to_parent_with_decider(session_id, run, outcome, summary, None).await
   }
 
+  /// Reports `run`'s failure to its parent with `result_refs` as the report's refs. The refs name the run first.
+  pub(crate) async fn report_failure_to_parent_with_refs(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    outcome: &str,
+    summary: &str,
+    result_refs: &[String],
+  ) -> anyhow::Result<()> {
+    self
+      .report_failure_to_parent_with_refs_and_decider(session_id, run, outcome, Some(summary), None, result_refs)
+      .await
+  }
+
   /// Report the blocker a worker run declared, and return true when the blocker owns the run's end. A recovered end
   /// keeps the blocker unsent while a later run of its task claims the task's next report
   /// (`later_run_claims_report_in_store`): that run's own end reports.
@@ -177,6 +191,21 @@ impl TaskExecutionAdapter {
     summary: Option<&str>,
     deciding_run: Option<&RunRecord>,
   ) -> anyhow::Result<()> {
+    let result_refs = [format!("run:{}", run.id)];
+    self
+      .report_failure_to_parent_with_refs_and_decider(session_id, run, outcome, summary, deciding_run, &result_refs)
+      .await
+  }
+
+  async fn report_failure_to_parent_with_refs_and_decider(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    outcome: &str,
+    summary: Option<&str>,
+    deciding_run: Option<&RunRecord>,
+    result_refs: &[String],
+  ) -> anyhow::Result<()> {
     let Some(meta) = self.features.store.load_meta(session_id).await? else { return Ok(()) };
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(()) };
     // A closed worker owes no failure report, and the source lookup below reads its whole chat log. The check under
@@ -201,15 +230,7 @@ impl TaskExecutionAdapter {
       }
       self
         .dispatch
-        .deliver_child_report_locked(
-          &guard,
-          session_id,
-          source,
-          outcome,
-          &summary,
-          Some(&[format!("run:{}", run.id)]),
-          Some(parent_id),
-        )
+        .deliver_child_report_locked(&guard, session_id, source, outcome, &summary, Some(result_refs), Some(parent_id))
         .await?
     };
     if report_created {

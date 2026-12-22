@@ -22,6 +22,7 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_cli_common::response::field;
 use charliebot_compat::file_urls;
+use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
@@ -293,7 +294,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         &questions,
       )
       .map_err(anyhow_exit)?;
-      let probe = read_probe(host, &probe_prompt, &system_prompt, |answer| {
+      let probe = read_probe(host, CallClass::Probe, &probe_prompt, &system_prompt, |answer| {
         ask_rounds::holds(item, answer, &vocabulary.known_terms)
       })
       .map_err(anyhow_exit)?;

@@ -182,9 +182,11 @@ fn role_for_run(run: &RunMeta, sessions: &BTreeMap<String, SessionMeta>) -> Stri
       .get(&run.session_id)
       .and_then(|session| session.task_type.as_deref())
       .map_or_else(|| "work:untyped".to_string(), |task| format!("work:{task}")),
-    RunKind::ManagerTurn | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => {
-      run.kind.as_str().to_string()
-    }
+    RunKind::ManagerTurn
+    | RunKind::Review
+    | RunKind::Iteration
+    | RunKind::ScheduledStep
+    | RunKind::ConditionsCheck => run.kind.as_str().to_string(),
   }
 }
 

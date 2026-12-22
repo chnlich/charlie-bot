@@ -30,6 +30,7 @@ use charliebot_store::metadata::{
   REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType,
 };
 use charliebot_store::run_records::RunOutcomeKind;
+use charliebot_store::test_conditions;
 use charliebot_store::{CreateTask, RunKind, RunRecord, SESSION_NOT_FOUND_DETAIL, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -260,6 +261,9 @@ fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
       control_events::CRON_REQUEST_ID_PREFIX
     ));
   }
+  // The server checks the form of a section that is present; the command also checks the sources and requires the
+  // section of a script-run.
+  test_conditions::parse(&request.description)?;
   let task_type = request.task_type.as_str();
   if request.task_type == TaskType::ColdRead && request.cold_read.is_none() {
     return Err("cold-read delegations require cold_read".to_string());
@@ -1372,6 +1376,8 @@ mod tests {
   use super::*;
 
   mod send_cost;
+
+  mod test_conditions_contract;
 
   #[test]
   fn matches_claims_each_route_and_refuses_empty_or_extra_segments() {

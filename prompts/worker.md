@@ -83,6 +83,10 @@ every created, modified and deleted absolute path, plus the result of each accep
 Your conclusion rests on the user's decisions: search the user's messages in your parent session and earlier sessions on
 the subject, name each decision you rely on with its session id, and report each spec fact that a user message contradicts.
 
+<!-- section: test_conditions -->
+## Test Conditions
+The spec's `## Test Conditions` section lists each condition your results rest on, with its source. Run the listed conditions as written. Report the results of a condition whose source is `own` in a group of its own, apart from the main results. When the work needs a condition the section does not list, state it under `Unlisted conditions` at the top of your report, with the value you used. Name each script that produced a result by its absolute path.
+
 <!-- section: task -->
 ## Task
 {{description}}

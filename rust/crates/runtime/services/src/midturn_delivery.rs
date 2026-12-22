@@ -627,7 +627,9 @@ pub fn is_gated_run(meta: &SessionMetadata, run_kind: RunKind) -> bool {
         && !meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead))
         && meta.improve_host().is_none()
     }
-    RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => false,
+    RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep | RunKind::ConditionsCheck => {
+      false
+    }
   }
 }
 

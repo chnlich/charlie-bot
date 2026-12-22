@@ -127,10 +127,10 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "closed-task-roots" => commands::closed_task_roots::main(args),
     "compaction-context" => commands::compaction_context::main(args),
     "config" => commands::config::main(args),
-    "delegate" => commands::delegate::main(args),
-    "discord" => charliebot_chat_threads::platforms::discord::cli::main(args),
+    "delegate" => commands::delegate::main(args, host),
+    "discord" => charliebot_chat_threads::platforms::discord::cli::main(args, host),
     "disk-sweep" => commands::disk_sweep::main(args, host),
-    "feishu" => charliebot_chat_threads::platforms::feishu::cli::main(args),
+    "feishu" => charliebot_chat_threads::platforms::feishu::cli::main(args, host),
     "files" => commands::files::main(args),
     "foreground-call" => {
       commands::foreground::call_main(args);

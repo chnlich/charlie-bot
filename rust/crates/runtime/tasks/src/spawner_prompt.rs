@@ -212,6 +212,9 @@ pub const WORKTREE_PERSISTENCE_SECTION: &str = "worktree_persistence";
 /// The section that states the user-decision search and attribution rule (`USER_DECISIONS_SECTION`).
 pub const USER_DECISIONS_SECTION: &str = "user_decisions";
 
+/// The section that states how a script-run worker runs and reports the listed test conditions (`TEST_CONDITIONS_SECTION`).
+pub const TEST_CONDITIONS_SECTION: &str = "test_conditions";
+
 /// The origin-push section a repo workflow renders for a work run of `task_type`: present only where the push guard
 /// admits that run's push (`task_type_allows_branch_push`), so the prompt never asks for a push the guard refuses.
 fn origin_push_section(task_type: Option<TaskType>) -> Option<&'static str> {
@@ -313,6 +316,7 @@ fn required_worker_sections() -> Vec<&'static str> {
     ITERATION_REPORTS_SECTION,
     WORKTREE_PERSISTENCE_SECTION,
     USER_DECISIONS_SECTION,
+    TEST_CONDITIONS_SECTION,
     "memory",
   ]);
   let mut seen = HashSet::new();

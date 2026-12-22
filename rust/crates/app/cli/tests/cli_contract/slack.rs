@@ -10,6 +10,7 @@ use super::support::{Sandbox, run};
 fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[
+    json!({"status": 200, "body": {"read_required": false, "findings": [], "target": "slack:synthetic-thread"}}),
     json!({"status": 200, "body": {"posted": true, "chars": 10, "chunks": 1, "over_budget": false}}),
   ]);
   sandbox.configure(stub.port, "");
@@ -28,10 +29,17 @@ fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
   let answer: Value = serde_json::from_str(&finished.stdout).expect("the answer is JSON");
   assert_eq!(answer["posted"], true);
-  assert_eq!(stub.routes(), ["POST /api/internal/slack/reply"]);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/slack/reply-check", "POST /api/internal/slack/reply"]
+  );
   let sent = stub.sent();
   assert_eq!(sent[0].body["session_id"], "abc");
   assert_eq!(sent[0].body["text"], "the answer");
+  assert!(sent[0].body.get("pictures").is_none());
+  assert_eq!(sent[1].body["session_id"], "abc");
+  assert_eq!(sent[1].body["text"], "the answer");
+  assert_eq!(sent[1].body["pictures"], json!([]));
 }
 
 #[test]

@@ -235,6 +235,8 @@ impl TaskExecutionAdapter {
         let history = self.features.store.load_all_facts_view_sync(session_id)?;
         self.build_review_context(session_id, &work_run, run, &history).await?
       }
+    } else if run.kind == RunKind::ConditionsCheck {
+      self.build_conditions_check_context(session_id, run).await?
     } else if let Some(sequence_ref) = &run.sequence_ref {
       let Some(controller) = self.owning_controller(&sequence_ref.kind) else {
         // The run fails here, before any process starts.
@@ -338,7 +340,7 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| anyhow!("run {run_id} lost its record while its launch context was built"))?;
-    let worktree = if run.kind == RunKind::Review {
+    let worktree = if matches!(run.kind, RunKind::Review | RunKind::ConditionsCheck) {
       self
         .features
         .store

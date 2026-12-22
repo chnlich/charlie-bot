@@ -34,6 +34,7 @@ struct ReadBody {
 /// The three internal route paths. The `cli` verbs build their requests from these names, so a rename here cannot
 /// leave a verb posting to a path the router no longer serves.
 pub(crate) const REPLY_PATH: &str = "/api/internal/discord/reply";
+pub(crate) const REPLY_CHECK_PATH: &str = "/api/internal/discord/reply-check";
 pub(crate) const READ_PATH: &str = "/api/internal/discord/read";
 pub(crate) const CHECK_PATH: &str = "/api/internal/discord/check";
 
@@ -46,6 +47,7 @@ pub fn routes(handles: &Arc<Handles>) -> Router {
 pub fn routes_at(handles: &Arc<Handles>, base_url: &str) -> Router {
   Router::new()
     .route(REPLY_PATH, post_only(post_reply))
+    .route(REPLY_CHECK_PATH, post_only(check_reply))
     .route(READ_PATH, post_only(post_read))
     .route(CHECK_PATH, post_only(post_check))
     .with_state(Bot::new(Arc::clone(handles), base_url))
@@ -53,7 +55,30 @@ pub fn routes_at(handles: &Arc<Handles>, base_url: &str) -> Router {
 
 /// Whether a path is one of the Discord routes, whatever the method (the trailing-slash redirect asks this).
 pub fn matches(path: &str) -> bool {
-  matches!(path, REPLY_PATH | READ_PATH | CHECK_PATH)
+  matches!(path, REPLY_PATH | REPLY_CHECK_PATH | READ_PATH | CHECK_PATH)
+}
+
+async fn check_reply(State(bot): State<Bot>, request: Request<Body>) -> Response {
+  let features = Arc::clone(&bot.handles.features);
+  let adapter = bot.adapter();
+  let handles = Arc::clone(&bot.handles);
+  channel_service::check_reply_response(
+    &features,
+    request,
+    "discord reply",
+    move |session_id, text, thread, request_id| async move {
+      crate::thread_entry::check_reply_to_thread(
+        &adapter,
+        &handles,
+        &session_id,
+        &text,
+        thread.as_deref(),
+        request_id.as_deref(),
+      )
+      .await
+    },
+  )
+  .await
 }
 
 /// `POST /api/internal/discord/reply`: checks the thread is fresh, then posts the text to it.

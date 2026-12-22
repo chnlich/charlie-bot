@@ -298,6 +298,7 @@ async fn legacy_ask_read(
     findings: None,
     run: None,
     link,
+    target: None,
   };
   cold_read_record::record(&home.features, session_id, read)
     .await

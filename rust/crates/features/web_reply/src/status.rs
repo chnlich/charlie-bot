@@ -530,6 +530,7 @@ pub async fn record_item_check(
       findings: findings.as_deref(),
       run: None,
       link: item.link.as_deref(),
+      target: None,
     },
   )
   .await?;
@@ -566,6 +567,7 @@ pub async fn record_remaining_check(
       findings: Some(&findings),
       run: None,
       link: None,
+      target: None,
     },
   )
   .await?;

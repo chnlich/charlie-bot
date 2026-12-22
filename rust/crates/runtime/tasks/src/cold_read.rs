@@ -9,6 +9,12 @@ use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
+pub use crate::cold_read_checks::{
+  ColdReadRow, REPLY_SHA256_FIELD, RefusalRule, TASK_CONDITIONS, TASK_CONDITIONS_QUESTIONS_SECTION,
+  TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY, THREAD_REPLY_QUESTIONS_SECTION, THREAD_REPLY_SYSTEM_SECTION,
+  TURN_RECORD_HEADER, thread_reply_probe_input,
+};
+use crate::cold_read_checks::{TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
 use crate::cold_read_format::ITEM_JSON;
 use crate::cold_read_lines::join_lines;
 use crate::cold_read_links::Links;
@@ -71,38 +77,9 @@ pub const REMAINING: &str = "remaining";
 pub const DRAFT: &str = "draft";
 pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
-
-/// What a caller does with a cold read's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefusalRule {
-  /// The answer is recorded for the page gate, which holds a share once a single read lists a code.
-  RecordForGate,
-  /// Findings hold the first and the second submission. The third submission posts with its findings recorded, and the
-  /// round limit lives in the web reply's `reply_rounds` and in a draft card's `draft_rounds`.
-  HoldOnFindings,
-  /// The answer is recorded and the command refuses to store until the record exists.
-  RequireRecord,
-  /// The answer is recorded for each kept item and the store is refused until a record follows the turn's last input.
-  RequireRecordSinceInput,
-  /// Findings refuse the command; nothing is recorded.
-  RefuseOnFindings,
-  /// The ownership findings hold the submitted list for two reads per list content. The third submission of that
-  /// content stores it with the findings of its reads recorded.
-  HoldPerListRound,
-}
-
-/// One row of the cold-read registry: the check's name, its prompt pair under `prompts/cold_read.md`, and what a
-/// caller does with its answer.
-pub struct ColdReadRow {
-  pub name: &'static str,
-  pub system_section: &'static str,
-  pub questions_section: &'static str,
-  pub refusal: RefusalRule,
-}
-
 /// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
 /// reads the reply questions, so it is named by `DRAFT` and has no row here.
-pub const REGISTRY: [ColdReadRow; 8] = [
+pub const REGISTRY: [ColdReadRow; 10] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
@@ -115,6 +92,7 @@ pub const REGISTRY: [ColdReadRow; 8] = [
     questions_section: REPLY_QUESTIONS_SECTION,
     refusal: RefusalRule::HoldOnFindings,
   },
+  THREAD_REPLY_ROW,
   ColdReadRow {
     name: ASK,
     system_section: ASK_SYSTEM_SECTION,
@@ -151,6 +129,7 @@ pub const REGISTRY: [ColdReadRow; 8] = [
     questions_section: OPENING_QUESTIONS_SECTION,
     refusal: RefusalRule::RefuseOnFindings,
   },
+  TASK_CONDITIONS_ROW,
 ];
 
 /// The registry row named `name`, or `None` for a name no row carries.
@@ -166,7 +145,7 @@ impl ColdReadRow {
 }
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
-pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW];
+pub const RECORDED_NAMES: &[&str] = &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS];
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -384,8 +363,6 @@ pub fn text_probe_input(text: &str, vocabulary: &str, rule: &str, questions: &st
   Ok(blocks.join("\n\n"))
 }
 
-/// The header of the TURN RECORD block of a web reply's probe input: the turn's events, one line each.
-pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
 /// The header of the USER MESSAGE block: the user message that woke the turn.
 pub const USER_MESSAGE_HEADER: &str = "USER MESSAGE";
 /// The header of the SESSION GOAL block: the session's own Goal.
@@ -772,12 +749,14 @@ mod tests {
     let expected = [
       (PAGE, RefusalRule::RecordForGate),
       (REPLY, RefusalRule::HoldOnFindings),
+      (THREAD_REPLY, RefusalRule::HoldOnFindings),
       (ASK, RefusalRule::RequireRecord),
       (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
       (SETTLE, RefusalRule::RequireRecordSinceInput),
       (REMAINING, RefusalRule::HoldPerListRound),
       (NOW, RefusalRule::RefuseOnFindings),
       (OPENING, RefusalRule::RefuseOnFindings),
+      (TASK_CONDITIONS, RefusalRule::HoldOnFindings),
     ];
     assert_eq!(REGISTRY.len(), expected.len());
     let expected_and_registered = expected.into_iter().zip(REGISTRY.iter());
@@ -787,7 +766,7 @@ mod tests {
       assert_eq!((registered.name, registered.refusal), (name, refusal));
     }
     assert!(row("unknown-check").is_none());
-    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW]);
+    assert_eq!(RECORDED_NAMES, [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS]);
   }
 
   /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.

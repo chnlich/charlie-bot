@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::Path;
 
+use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args::{self, with_infer_long_args};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
@@ -16,7 +17,9 @@ use charliebot_core::event_types;
 use charliebot_store::metadata::{
   REQUESTER_WORDS_HEADING, TaskType as StoreTaskType, requester_words_heading_line,
 };
-use charliebot_store::requester_quotes::{RequesterKind, quote_in_events, session_chat_events};
+use charliebot_store::requester_quotes::{
+  RequesterKind, parse_requester_quote, quote_in_events, session_chat_events,
+};
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
@@ -25,20 +28,18 @@ use serde_json::{Map, Value, json};
 
 #[path = "delegate_origin_check.rs"]
 mod delegate_origin_check;
-#[path = "delegate_requester_quotes.rs"]
-mod delegate_requester_quotes;
 
 use charliebot_tasks::delegate_sources::{self, SourceCheckError};
 use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
 
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
-use delegate_requester_quotes::parse_requester_line;
+use crate::commands::delegate_test_conditions;
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
 /// and the refusal name the same forms.
 fn delegate_epilog() -> String {
   format!(
-    r#"Task spec (--task-spec-file), seven sections:
+    r#"Task spec (--task-spec-file), seven sections (and `## Test Conditions` for a script-run, see below):
 
   ## Goal - the aligned goal verbatim (`Intent First`); optional understanding-page path outside `## Source Files`.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
@@ -111,6 +112,8 @@ Requester Words:
   goal instead.
   - 「<verbatim>」 (session <36-char session id>, <user|agent|scheduled|thread>)
 
+{test_conditions}
+
 Backend selection (--backend):
 
   Pass --backend only when the user or the line's goal names a backend. Omitted, the router that
@@ -127,6 +130,7 @@ Backend selection (--backend):
   Its failure report names the model and its recovery time.
 "#,
     accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
+    test_conditions = delegate_test_conditions::HELP_TEXT,
     demo_forms = charliebot_tasks::web_demo_spec::DEMO_FORMS
   )
 }
@@ -226,7 +230,7 @@ struct DelegateCli {
   force_push_branch: Option<String>,
 }
 
-pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let mut command = with_infer_long_args(DelegateCli::command());
   let (known_args, unknown_args) = partition_arguments(args);
   let argv = std::iter::once(OsString::from("charliebot delegate")).chain(known_args);
@@ -314,6 +318,21 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     delegate_origin_check::check_task_spec(&task_spec, &home)?;
   }
   validate_requester_words(&task_spec, &home)?;
+  delegate_test_conditions::check_section(
+    &task_spec,
+    task_type_kind,
+    cli.repo.as_deref().map(Path::new),
+    &home,
+  )?;
+  delegate_test_conditions::check_dispatch(
+    lazy_host,
+    &home,
+    &session_id,
+    task_spec_file,
+    &task_spec,
+    task_type,
+    cli.request_id.as_deref(),
+  )?;
 
   let keep_worktree =
     cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;
@@ -655,7 +674,8 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
     if line.is_empty() {
       continue;
     }
-    let Some((quote, session_id, kind)) = parse_requester_line(line) else {
+    let Some((quote, session_id, kind)) = line.strip_prefix("- ").and_then(parse_requester_quote)
+    else {
       return Err(CliExit::usage(format!(
         "## {REQUESTER_WORDS_HEADING} line must read `- 「quote」 (session <id>, <kind>)`: {line}"
       )));
@@ -875,10 +895,10 @@ mod tests {
   fn requester_line_splits_at_the_last_session_tag() {
     let session = "11111111-2222-4333-8444-555555555555";
     assert_eq!(
-      parse_requester_line(&format!("- 「a」b」 (session {session}, user)")),
+      parse_requester_quote(&format!("「a」b」 (session {session}, user)")),
       Some(("a」b", session, "user"))
     );
-    assert_eq!(parse_requester_line("- 「a」 (session 11111111)"), None);
+    assert_eq!(parse_requester_quote("「a」 (session 11111111)"), None);
   }
 
   #[test]

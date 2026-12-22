@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, DRAFT_UNREAD_PATH, PATHS, REPLY_PATH, REPLY_UNREAD_PATH,
-  STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH,
+  STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH, TASK_CONDITIONS_ROUND_PATH,
 };
 use crate::sidebar::WebReplySidebar;
 use crate::status::goal_sweep::GoalSweep;
@@ -54,6 +54,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
     .route(STATUS_CONFIRM_PATH, post_only(api::post_status_confirm))
     .route(STATUS_UNREAD_PATH, post_only(api::post_status_unread))
     .route(DRAFT_UNREAD_PATH, post_only(api::post_draft_unread))
+    .route(TASK_CONDITIONS_ROUND_PATH, post_only(api::post_task_conditions_round))
     .with_state(Arc::clone(features))
 }
 

@@ -64,6 +64,14 @@ fn receives_agent_tool(run_kind: RunKind) -> bool {
   matches!(run_kind, RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration)
 }
 
+/// The file-editing tools that a conditions check's run denies.
+const CONDITIONS_CHECK_WRITE_TOOLS: [&str; 4] = [
+  event_types::EDIT_TOOL,
+  event_types::MULTI_EDIT_TOOL,
+  event_types::NOTEBOOK_EDIT_TOOL,
+  event_types::WRITE_TOOL,
+];
+
 /// The `--disallowed-tools` value of one headless run kind. `Agent` is disallowed unless `enable_subagents` is set
 /// and the run kind receives it. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies
 /// `Read` of image and PDF files unless the backend takes them.
@@ -79,6 +87,11 @@ fn headless_disallowed_tools(
     }
     RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration | RunKind::ScheduledStep => {
       tools.push("ReportFindings".to_string())
+    }
+    // A conditions check's rules say it changes no file. This driver denies its file-editing tools; other drivers do not.
+    RunKind::ConditionsCheck => {
+      tools.push("ReportFindings".to_string());
+      tools.extend(CONDITIONS_CHECK_WRITE_TOOLS.iter().map(|tool| tool.to_string()));
     }
   }
   if !(enable_subagents && receives_agent_tool(run_kind)) {

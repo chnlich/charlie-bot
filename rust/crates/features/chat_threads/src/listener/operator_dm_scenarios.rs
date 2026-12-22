@@ -90,6 +90,21 @@ async fn started<F: DmFixture>() -> (F, String) {
 pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its_thread<
   F: DmFixture,
 >() {
+  // The reply command's preflight passes a session with no place yet: the post is what opens it.
+  let unplaced = F::start().await;
+  unplaced.home().plain_session("s-dm").await;
+  let preflight = thread_entry::check_reply_to_thread(
+    &unplaced.adapter(),
+    &unplaced.home().handles,
+    "s-dm",
+    "the question",
+    None,
+    None,
+  )
+  .await
+  .expect("a reply with no place passes the preflight");
+  assert_eq!(preflight["read_required"], false);
+
   let (fixture, root) = started::<F>().await;
   let posted = fixture.posted();
   assert_eq!(posted.len(), 1, "the first body is the root and posts once");

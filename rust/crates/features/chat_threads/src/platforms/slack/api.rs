@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::channel_service;
 use crate::platforms::slack::pictures::check_pictures;
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError};
@@ -23,6 +24,8 @@ use serde_json::{Value, json};
 /// The internal reply path. The `cli` verb builds its request from this name, so a rename here cannot leave the verb
 /// posting to a path the router no longer serves.
 pub(crate) const REPLY_PATH: &str = "/api/internal/slack/reply";
+/// The reply preflight path, which checks idempotency, thread membership and recorded cold-read rounds.
+pub(crate) const REPLY_CHECK_PATH: &str = "/api/internal/slack/reply-check";
 /// The internal ack path, which the `ack` verb posts to.
 pub(crate) const ACK_PATH: &str = "/api/internal/slack/ack";
 
@@ -30,13 +33,14 @@ pub(crate) const ACK_PATH: &str = "/api/internal/slack/ack";
 pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
   Router::new()
     .route(REPLY_PATH, post_only(reply))
+    .route(REPLY_CHECK_PATH, post_only(check_reply))
     .route(ACK_PATH, post_only(ack))
     .with_state(SessionRouteState(Arc::clone(handles)))
 }
 
 /// Whether the path is one of the Slack internal routes.
 pub(crate) fn matches(path: &str) -> bool {
-  matches!(path, REPLY_PATH | ACK_PATH)
+  matches!(path, REPLY_PATH | REPLY_CHECK_PATH | ACK_PATH)
 }
 
 /// The field of the reply body that names the message a reply to a whole channel answers (`--thread`).
@@ -113,6 +117,30 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
   )
   .await;
   answer(result)
+}
+
+async fn check_reply(State(route): State<SessionRouteState>, request: Request<Body>) -> Response {
+  let handles = Arc::clone(&route.0);
+  let features = Arc::clone(&handles.features);
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  channel_service::check_reply_response(
+    &features,
+    request,
+    "slack reply",
+    move |session_id, text, thread, request_id| async move {
+      thread_entry::check_reply_to_thread(
+        &adapter,
+        &handles,
+        &session_id,
+        &text,
+        thread.as_deref(),
+        request_id.as_deref(),
+      )
+      .await
+    },
+  )
+  .await
 }
 
 async fn ack(State(route): State<SessionRouteState>, request: Request<Body>) -> Response {

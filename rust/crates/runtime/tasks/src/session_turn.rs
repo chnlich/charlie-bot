@@ -158,12 +158,29 @@ fn time_prefix(event: &Value) -> String {
 /// bound cuts a long tool call or result and drops the oldest tool entries until the text fits, then cuts the retained
 /// entries the same way when they alone overflow it.
 pub fn turn_text(turn: &[Value]) -> String {
-  let lines = bound(turn_entries(turn));
+  let lines = bound(turn_entries(turn, ToolBodies::Cut));
   lines.join("\n")
 }
 
-/// The turn's entries, chronological, with each tool body already cut.
-fn turn_entries(turn: &[Value]) -> Vec<Entry> {
+/// The turn's text for the thread reply's cold read: the same entries, but a tool call or result keeps its whole body
+/// while the record fits the bound. Past the bound the longest tool bodies are cut first, each with the cut mark; the
+/// oldest tool entries drop only when every tool body is already cut and the record still does not fit.
+pub fn thread_reply_turn_text(turn: &[Value]) -> String {
+  let lines = bound_whole(turn_entries(turn, ToolBodies::Whole));
+  lines.join("\n")
+}
+
+/// How [`turn_entries`] renders a tool body.
+#[derive(Clone, Copy)]
+enum ToolBodies {
+  /// Each body is cut to its head and tail at the cut length when the entry is built.
+  Cut,
+  /// Each body stays whole; the bound cuts the longest first.
+  Whole,
+}
+
+/// The turn's entries, chronological, with each tool body rendered as `bodies` says.
+fn turn_entries(turn: &[Value], bodies: ToolBodies) -> Vec<Entry> {
   let mut entries = Vec::new();
   for event in turn {
     let at = time_prefix(event);
@@ -184,7 +201,7 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
             Some("tool_use") => {
               let name = block["name"].as_str().unwrap_or_default();
               let input = text_repr::json_dumps(&block["input"], &PYTHON_JSON);
-              entries.push(Entry::cut_tool(format!("{at}tool call {name}: "), input));
+              entries.push(tool_entry(bodies, format!("{at}tool call {name}: "), input));
             }
             _ => {}
           }
@@ -193,7 +210,7 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
       "user" => {
         for block in blocks(event) {
           if block["type"] == "tool_result" {
-            entries.push(Entry::cut_tool(format!("{at}tool result: "), text_of(&block["content"])));
+            entries.push(tool_entry(bodies, format!("{at}tool result: "), text_of(&block["content"])));
           }
         }
       }
@@ -202,10 +219,10 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
       TOOL_USE => {
         let name = event["name"].as_str().unwrap_or_default();
         let input = text_repr::json_dumps(&event["input"], &PYTHON_JSON);
-        entries.push(Entry::cut_tool(format!("{at}tool call {name}: "), input));
+        entries.push(tool_entry(bodies, format!("{at}tool call {name}: "), input));
       }
       TOOL_RESULT => {
-        entries.push(Entry::cut_tool(format!("{at}tool result: "), text_of(&event["content"])));
+        entries.push(tool_entry(bodies, format!("{at}tool result: "), text_of(&event["content"])));
       }
       WEB_REPLY => entries.push(Entry::new(
         Kind::Core,
@@ -237,6 +254,14 @@ pub fn input_body(event: &Value) -> String {
   String::new()
 }
 
+/// The tool entry for `bodies`: cut at the cut length, or whole for the bound to cut longest-first.
+fn tool_entry(bodies: ToolBodies, prefix: String, body: String) -> Entry {
+  match bodies {
+    ToolBodies::Cut => Entry::cut_tool(prefix, body),
+    ToolBodies::Whole => Entry::new(Kind::Tool, prefix, body),
+  }
+}
+
 /// The content blocks of an assistant or user event.
 fn blocks(event: &Value) -> &[Value] {
   match event["message"]["content"].as_array() {
@@ -256,8 +281,36 @@ fn text_of(content: &Value) -> String {
 
 /// The entries under the bound: drop the oldest tool entries until the content fits, then cut the retained entries
 /// over the cut length when they alone still overflow it. A dropped run is marked at the top.
-fn bound(mut entries: Vec<Entry>) -> Vec<String> {
+fn bound(entries: Vec<Entry>) -> Vec<String> {
+  let size = entries.iter().map(|entry| entry.content).sum();
+  bound_tail(entries, size)
+}
+
+/// The entries under the bound with whole tool bodies: while the content overflows, cut the longest tool body still
+/// over the cut length, then hand the entries to [`bound_tail`].
+fn bound_whole(mut entries: Vec<Entry>) -> Vec<String> {
   let mut size: usize = entries.iter().map(|entry| entry.content).sum();
+  while size > TURN_TEXT_BOUND {
+    let Some(index) = entries
+      .iter()
+      .enumerate()
+      .filter(|(_, entry)| entry.kind == Kind::Tool && entry.content > TURN_TEXT_CUT)
+      .max_by_key(|(_, entry)| entry.content)
+      .map(|(index, _)| index)
+    else {
+      break;
+    };
+    let (body, content) = cut(&entries[index].body);
+    size -= entries[index].content - content;
+    entries[index].body = body;
+    entries[index].content = content;
+  }
+  bound_tail(entries, size)
+}
+
+/// Drop the oldest tool entries until `size` fits the bound, cut the retained core entries over the cut length when
+/// they alone still overflow it, and render the lines with a dropped run marked at the top.
+fn bound_tail(mut entries: Vec<Entry>, mut size: usize) -> Vec<String> {
   let mut dropped = 0;
   let mut dropped_chars = 0;
   while size > TURN_TEXT_BOUND {
@@ -444,6 +497,55 @@ mod tests {
     let text = turn_text(&turn(events));
     assert!(text.starts_with('['), "the dropped tool run is marked first: {text}");
     assert!(text.contains("[... "), "the retained input is cut: {text}");
+  }
+
+  #[test]
+  fn the_thread_reply_text_keeps_each_tool_body_whole_while_the_record_fits() {
+    let events = turn(vec![
+      user("go"),
+      json!({"type": "tool_result", "tool_use_id": "call-1", "tool_name": "exec",
+        "content": "a".repeat(1_500), "is_error": false}),
+    ]);
+
+    let text = thread_reply_turn_text(&events);
+    assert!(text.contains(&"a".repeat(1_500)), "{text}");
+    assert!(!text.contains("chars cut"), "{text}");
+  }
+
+  #[test]
+  fn the_thread_reply_text_cuts_the_longest_tool_bodies_first_until_the_record_fits() {
+    let events = turn(vec![
+      user("go"),
+      json!({"type": "tool_result", "tool_use_id": "call-1", "tool_name": "exec",
+        "content": "a".repeat(30_000), "is_error": false}),
+      json!({"type": "tool_result", "tool_use_id": "call-2", "tool_name": "exec",
+        "content": "b".repeat(25_000), "is_error": false}),
+      json!({"type": "tool_result", "tool_use_id": "call-3", "tool_name": "exec",
+        "content": "c".repeat(10_000), "is_error": false}),
+    ]);
+
+    let text = thread_reply_turn_text(&events);
+    assert!(text.contains(&format!("[... {} chars cut ...]", 30_000 - TURN_TEXT_CUT)), "{text}");
+    assert!(text.contains(&format!("[... {} chars cut ...]", 25_000 - TURN_TEXT_CUT)), "{text}");
+    assert!(text.contains(&"c".repeat(10_000)), "the shortest body stays whole: {text}");
+    assert!(!text.contains(&"a".repeat(TURN_TEXT_CUT)), "{text}");
+    assert!(!text.contains(&"b".repeat(TURN_TEXT_CUT)), "{text}");
+    assert!(!text.contains("oldest tool events cut"), "no entry drops: {text}");
+    assert!(text.chars().count() < TURN_TEXT_BOUND + 1_000, "the record fits the bound: {text}");
+  }
+
+  #[test]
+  fn the_thread_reply_text_drops_the_oldest_tool_entries_after_every_body_is_cut() {
+    let mut events = vec![user("go")];
+    for index in 0..35 {
+      events.push(json!({"type": "tool_result", "tool_use_id": format!("call-{index}"),
+        "tool_name": "exec", "content": "x".repeat(2_000), "is_error": false}));
+    }
+
+    let text = thread_reply_turn_text(&turn(events));
+    assert!(text.starts_with("[4 oldest tool events cut, 4000 content chars]"), "{text}");
+    assert!(text.contains("user: go"), "the input stays: {text}");
+    assert!(text.contains("[... 1000 chars cut ...]"), "the kept bodies show their cut: {text}");
   }
 
   #[test]

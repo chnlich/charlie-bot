@@ -13,12 +13,20 @@ pub enum RunKind {
   Review,
   Iteration,
   ScheduledStep,
+  /// The check of a finished script-run task's work against its listed test conditions.
+  ConditionsCheck,
 }
 
 impl RunKind {
   /// Every run kind, in declaration order.
-  pub const ALL: [Self; 5] =
-    [Self::ManagerTurn, Self::Work, Self::Review, Self::Iteration, Self::ScheduledStep];
+  pub const ALL: [Self; 6] = [
+    Self::ManagerTurn,
+    Self::Work,
+    Self::Review,
+    Self::Iteration,
+    Self::ScheduledStep,
+    Self::ConditionsCheck,
+  ];
 
   /// The wire spelling of this run kind: the JSON value `RunRecord.kind` persists and the `kind` a turn
   /// contribution receives. It equals the serde spelling the derive produces.
@@ -29,6 +37,7 @@ impl RunKind {
       Self::Review => "review",
       Self::Iteration => "iteration",
       Self::ScheduledStep => "scheduled_step",
+      Self::ConditionsCheck => "conditions_check",
     }
   }
 

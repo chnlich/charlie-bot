@@ -43,6 +43,10 @@ every summoner, the operator included; the summon line and this contract set no 
   you cannot, say so and post the text alone.
 - A `stale_thread` (412) refusal posts nothing and lists unread messages: read them through the platform's contract, then
   send the same reply.
+- A reply to a thread that holds a message from another person is read against this turn's record before it posts. A
+  held reply (exit 3) is not posted and names each factual sentence that this turn's record does not support: a read of
+  code or data in the record supports a sentence about how that code or data behaves, and only a measured result
+  supports a conclusion about a result.
 
 ## Full and read-only turns
 

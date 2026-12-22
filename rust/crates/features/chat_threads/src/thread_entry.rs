@@ -97,6 +97,8 @@ pub use crate::session_lock::session_lock_for;
 pub use file_links::{application_route_links, assert_no_file_server_links};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
+mod thread_reply;
+pub(crate) use thread_reply::{check_reply_to_thread, recorded_findings_for, target_key};
 mod delivery;
 use delivery::Outgoing;
 pub use delivery::post_with_retry;
@@ -642,6 +644,13 @@ async fn send_reply(
       return Ok(reply_receipt(&existing, &operator_only_links, platform));
     }
   }
+  // A direct message this call just opened has had no read: it holds no message from another person.
+  let thread_reply_findings = if opens_dm {
+    Vec::new()
+  } else {
+    let target = target_key(platform, &reply_target.origin)?;
+    recorded_findings_for(features, session_id, text, &target)?
+  };
 
   // A direct message this call just opened holds only its own root: there is nothing to have read first, and an
   // operator answer that already arrived is the session's next turn.
@@ -670,7 +679,10 @@ async fn send_reply(
   drop(bound);
   // The store appends to its cached event list in place. Release the Arc before the same write.
   drop(chat_events);
-  let payload = json!({"chars": chars, "chunks": bodies.len()});
+  let mut payload = json!({"chars": chars, "chunks": bodies.len()});
+  if !thread_reply_findings.is_empty() {
+    payload["findings"] = json!(thread_reply_findings);
+  }
   let _event = if let (Some(request_id), Some(event_id)) = (request_id, event_id.as_deref()) {
     let event = json!({
       "id": event_id,

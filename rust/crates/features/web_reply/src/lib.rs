@@ -53,6 +53,7 @@ mod status_holds;
 mod status_patch;
 mod status_record;
 mod status_set_readback;
+mod task_conditions_rounds;
 mod taste_delivery;
 #[cfg(test)]
 mod third_submission_large_log;

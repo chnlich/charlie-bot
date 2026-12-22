@@ -391,7 +391,8 @@ impl TaskCompletion {
       }
     } else if let Some(review_id) = result_ref.strip_prefix(REVIEW_REF_PREFIX) {
       match records.get(review_id) {
-        Some(run) if run.kind == RunKind::Review && run.session_id == meta.id => {
+        // A conditions check is the review ref of a script-run that its check ran; a review ref names either run kind.
+        Some(run) if matches!(run.kind, RunKind::Review | RunKind::ConditionsCheck) && run.session_id == meta.id => {
           if facts.run_outcomes.get(review_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
             blockers.push(format!("result ref {result_ref} names a review without a successful run_finished fact"));
           }
@@ -2044,6 +2045,10 @@ impl TaskCompletion {
     }
     if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead)) {
       tracing::info!(target: "charliebot_tasks", session_id, run_id, "cold_read_delivery_awaits_report");
+      return Ok(());
+    }
+    if crate::conditions_check::requires_check(meta.task.as_ref()).map_err(StoreError::new)? {
+      tracing::info!(target: "charliebot_tasks", session_id, run_id, "worker_delivery_awaits_conditions_check");
       return Ok(());
     }
     if self.pause_delivery(session_id, run_id)?.is_some() {

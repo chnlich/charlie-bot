@@ -1,6 +1,6 @@
-//! The channel verbs' shared bodies: reply posts the reply text, read pages a thread, and check probes the bot's
-//! setup. Each verb resolves the session it needs, POSTs to the channel's endpoint, and prints the readback as one
-//! JSON line.
+//! The channel verbs' shared bodies: `ReplyBody` is the reply request body the internal reply routes read, `post_read`
+//! pages a thread, and `post_check` probes the bot's setup. Each verb resolves the session it needs, POSTs to the
+//! channel's endpoint, and prints the readback as one JSON line.
 
 use clap::Args;
 use serde::Deserialize;
@@ -8,8 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client;
 use crate::exit::CliExit;
-use crate::fields::{LIMIT, SESSION_ID, TEXT};
-use crate::files;
+use crate::fields::{LIMIT, SESSION_ID};
 use crate::json_out;
 use crate::resolve;
 
@@ -23,8 +22,8 @@ pub const READ_LIMIT_MAX: i64 = 100;
 /// The page size a read takes when the caller names none: the CLI flag's default and the route's fallback.
 pub const READ_LIMIT_DEFAULT: i64 = 50;
 
-/// The reply request body that `post_reply` builds and a chat channel's internal reply route reads: the calling
-/// session's id, the reply text and an optional channel-listener thread, and no other field.
+/// The reply request body that a chat channel's internal reply and reply-check routes read: the calling session's id,
+/// the reply text and an optional channel-listener thread, and no other field.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyBody {
@@ -43,26 +42,6 @@ pub struct ReplyArgs {
   /// Session ID (optional). Taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment.
   #[arg(long)]
   pub session: Option<String>,
-}
-
-/// The reply POST: the body is the resolved `session_id` and the `text`, then `extra`'s keys when given.
-pub fn post_reply(
-  endpoint: &str,
-  session: Option<&str>,
-  file_arg: &str,
-  extra: Option<Map<String, Value>>,
-) -> Result<(), CliExit> {
-  let session_id = resolve::resolve_from_env(session)?;
-  let text = files::read_reply_text(file_arg)?;
-  let mut payload = Map::new();
-  payload.insert(SESSION_ID.to_string(), json!(session_id));
-  payload.insert(TEXT.to_string(), json!(text));
-  if let Some(extra) = extra {
-    payload.extend(extra);
-  }
-  let readback = client::post(endpoint, Value::Object(payload), None, &[])?;
-  print!("{}", json_out::render(&readback, None));
-  Ok(())
 }
 
 /// The read of one thread: refuse a page size outside the bounds, then post the resolved `session_id`, the `limit`,

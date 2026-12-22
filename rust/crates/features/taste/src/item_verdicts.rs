@@ -167,7 +167,8 @@ fn verdict_index(
 }
 
 /// The verdict text of a completed check: its summary when the summary holds a whole report, else the conclusion of
-/// the child's run. A summary the report parser rejects is judged as it stands.
+/// the child's run: the run the report names, else the delegation's. A summary the report parser rejects is judged as it
+/// stands.
 fn report_text(
   home: &Path,
   check: &TasteCheck,
@@ -176,8 +177,47 @@ fn report_text(
   if verdict_report::is_complete(&report.summary) {
     return Ok(Some(report.summary.clone()));
   }
-  let Some(run) = &check.run else {
+  let Some(run) = report.run.as_ref().or(check.run.as_ref()) else {
     return Ok(None);
   };
   read_run_conclusion(&check_history::child_run_dir(home, &check.child, run))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+
+  use charliebot_core::event_types;
+
+  use super::*;
+  use crate::delivery_gate::check_page;
+  use crate::test_support::{Home, SESSION, delegation, registry, report};
+
+  /// A rerun after a failed first run reports under a new run id, which the report's `result_refs` names. A report that
+  /// names no run reads the delegation's run.
+  #[test]
+  fn the_verdict_is_read_from_the_run_the_report_names_else_the_delegations_run() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let gate =
+      || check_page(&registry(), None, home.path(), SESSION, &page).expect("the gate runs");
+    let conclude = |run: &str| {
+      let dir = check_history::child_run_dir(home.path(), "c1", run);
+      fs::create_dir_all(&dir).unwrap();
+      let clean = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches\nRESULT: clean";
+      fs::write(dir.join("report.md"), clean).unwrap();
+    };
+    let mut rerun = report("c1", "completed", "The check finished.");
+    rerun[event_types::RESULT_REFS] = serde_json::json!(["spec:abc", "run:run-rerun"]);
+    conclude("run-rerun");
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), rerun]);
+    assert_eq!(gate(), None);
+
+    let unnamed = report("c1", "completed", "The check finished.");
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), unnamed]);
+    let reason = gate().expect("the delegation's run holds no conclusion yet");
+    assert!(reason.contains("holds no verdict report"), "{reason}");
+    conclude("run-c1");
+    assert_eq!(gate(), None);
+  }
 }

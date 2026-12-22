@@ -58,13 +58,14 @@ mod page_bootstrap;
 use bootstrap_body_memo::cached_bootstrap_body;
 pub(crate) use bootstrap_payload::response_metadata;
 pub use bootstrap_payload::{
-  ACTIVE_BACKEND_FIELD, ACTIVE_BACKEND_TYPE_FIELD, BootstrapPayload, build_bootstrap_payload,
+  ACTIVE_BACKEND_FIELD, ACTIVE_BACKEND_TYPE_FIELD, BootstrapPayload, NEW_SINCE_SEEN_COUNT_FIELD,
+  OLDER_FOR_YOU_FIELD, build_bootstrap_payload,
 };
 #[cfg(test)]
 use bootstrap_payload::{
-  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD,
-  PLAN_REGISTRY_FIELD, PLAN_REGISTRY_WIRE_CAP_BYTES, displayed_backend_id,
-  fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
+  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, PLAN_REGISTRY_FIELD,
+  PLAN_REGISTRY_WIRE_CAP_BYTES, displayed_backend_id, fit_first_screen_payload,
+  next_bootstrap_read, worker_turn_start_after,
 };
 use bootstrap_payload::{EventLogIdentity, active_backend_payload, live_event_log_identity};
 use events_range::events_range_messages;

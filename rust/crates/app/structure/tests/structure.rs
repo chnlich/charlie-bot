@@ -2042,6 +2042,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            the switch helper read the key there.",
   },
   OwnerRow {
+    name: "older_for_you",
+    owner: "runtime/session-api",
+    hint: "Use `charliebot_session_api::detail::OLDER_FOR_YOU_FIELD`.",
+  },
+  OwnerRow {
+    name: "new_since_seen_count",
+    owner: "runtime/session-api",
+    hint: "Use `charliebot_session_api::detail::NEW_SINCE_SEEN_COUNT_FIELD`.",
+  },
+  OwnerRow {
     name: "event_count",
     owner: "runtime/store",
     hint: "Use `charliebot_store::projection::EVENT_COUNT_FIELD`; the session bootstrap, the chat page's context, the \

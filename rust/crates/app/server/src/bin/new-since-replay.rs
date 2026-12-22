@@ -48,7 +48,9 @@ use charliebot_core::event_types;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataSlot};
 use charliebot_services::RuntimeHooks;
 use charliebot_session_api::api::HAS_MORE_FIELD;
-use charliebot_session_api::detail::build_bootstrap_payload;
+use charliebot_session_api::detail::{
+  NEW_SINCE_SEEN_COUNT_FIELD, OLDER_FOR_YOU_FIELD, build_bootstrap_payload,
+};
 use charliebot_session_api::{TranscriptEntry, load_worker_transcript};
 use charliebot_store::Store;
 use charliebot_store::layout;
@@ -64,10 +66,6 @@ use crate::shared::{
   EventFile, FilePlan, FileScan, SEEK_PAGE_MAX, link_into, materialize_span, message_is_new_row,
   project_messages, ts_key,
 };
-
-/// The bootstrap field of the For-you rows before the first screen. `detail::bootstrap_payload` keeps it private;
-/// the wire name is the contract the page reads.
-const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
 
 const USAGE: &str = "\
 new-since-replay --home <charliebot home> --opens <opens_join.json> --out <dir>
@@ -342,7 +340,7 @@ impl Replay<'_> {
       let has_more = value[HAS_MORE_FIELD].as_bool().unwrap_or(false);
       let max_event_index =
         messages.iter().filter_map(|message| message[event_types::EVENT_INDEX].as_u64()).max();
-      let new_since_seen_count = value["new_since_seen_count"].as_u64();
+      let new_since_seen_count = value[NEW_SINCE_SEEN_COUNT_FIELD].as_u64();
       // The marker's seek lands older pages while the loaded rows cannot cover the server's count. The bin
       // serves the same pages the events route would: the Everything view's event-index pages for a manager,
       // the transcript projection's message-ordinal pages for a worker — bounded on the Everything view,
@@ -364,13 +362,13 @@ impl Replay<'_> {
         "first": open_index == 0,
         "profile": metadata_value["profile"].as_str().unwrap_or("manager"),
         "history_lines": history_lines,
-        "has_more": has_more,
+        HAS_MORE_FIELD: has_more,
         "max_event_index": max_event_index,
         "last_seen_seq": last_seen_for_open,
-        "new_since_seen_count": new_since_seen_count,
+        NEW_SINCE_SEEN_COUNT_FIELD: new_since_seen_count,
         (EVENT_COUNT_FIELD): value[EVENT_COUNT_FIELD].as_u64(),
         "messages": messages,
-        "older_for_you": older,
+        OLDER_FOR_YOU_FIELD: older,
       });
       if let Some(transcript) = &transcript {
         // The transcript positions of the events the marker counts — the worker index space the
@@ -616,7 +614,7 @@ fn older_pages(
     }
     more = page_has_more;
     before = start;
-    pages.push(json!({"messages": projected, "has_more": page_has_more}));
+    pages.push(json!({"messages": projected, HAS_MORE_FIELD: page_has_more}));
   }
   Ok(pages)
 }

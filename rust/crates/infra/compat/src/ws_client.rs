@@ -29,6 +29,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
+use tokio::time::error::Elapsed;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::error::{CapacityError, Error as TungsteniteError};
@@ -729,7 +730,7 @@ async fn sleep_until_some(deadline: Option<Instant>) {
 async fn bounded<T>(
   limit: Option<Duration>,
   future: impl Future<Output = T>,
-) -> Result<T, tokio::time::error::Elapsed> {
+) -> Result<T, Elapsed> {
   timeout(limit.unwrap_or(Duration::MAX), future).await
 }
 

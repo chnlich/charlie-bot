@@ -33,12 +33,20 @@ pub struct ToolLessCall<'a> {
   pub timeout: Duration,
 }
 
+/// What a tool-less call returned, and the `backends.options` id that answered it: a failed member hands the call to the
+/// next one, so the id is not fixed by the config.
+#[derive(Debug)]
+pub struct ToolLessAnswer {
+  pub text: String,
+  pub option_id: String,
+}
+
 /// The answer of the first member of `call.class` that runs its native tool-less one-shot under `system`.
 pub async fn tool_less_text(
   call: &ToolLessCall<'_>,
   prompt: &str,
   system: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<ToolLessAnswer> {
   let key = call.class.key();
   let target = call.cfg.backends.calls.get(call.class);
   if target.is_none() {
@@ -64,7 +72,7 @@ pub async fn tool_less_text(
       slot_environment::with_slot_env(call.base_env, &call.registry, call.cfg, &choice.slot)
         .with_context(|| format!("backend {option_id} account environment failed"))?;
     match native_one_shot_text(built, &env, prompt, system, call.timeout).await {
-      Ok(answer) => return Ok(answer),
+      Ok(text) => return Ok(ToolLessAnswer { text, option_id }),
       Err(error) => {
         record_member_failure(call, &choice, &error)?;
         failed.push(format!("backend {option_id}: {error}"));
@@ -162,7 +170,7 @@ mod tests {
       Arc::new(answer_from_tool_less),
     );
     let answer = tool_less_text(&call_of(&fixture), "prompt", "system").await.unwrap();
-    assert_eq!(answer, "answer from tl");
+    assert_eq!(answer.text, "answer from tl");
     assert_eq!(fixture.record.tool_capable_builds(), 0);
     assert_eq!(fixture.record.calls().len(), 1);
   }
@@ -201,7 +209,7 @@ mod tests {
       responder,
     );
     let answer = tool_less_text(&call_of(&fixture), "prompt", "system").await.unwrap();
-    assert_eq!(answer, "answer from beta");
+    assert_eq!((answer.text.as_str(), answer.option_id.as_str()), ("answer from beta", "beta"));
     let option_ids: Vec<String> =
       fixture.record.calls().into_iter().map(|call| call.option_id).collect();
     assert_eq!(option_ids, ["alpha", "beta"]);

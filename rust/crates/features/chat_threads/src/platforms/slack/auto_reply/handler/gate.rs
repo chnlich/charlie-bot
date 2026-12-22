@@ -186,9 +186,8 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
   if fresh.text()? != burst.text()? {
     return Ok(false);
   }
-  let posts =
-    operator_answer::operator_posts_after(slack, run.pipeline.operator_id(), &fresh).await?;
-  if !posts.is_empty() {
+  let answers = operator_answer::answers_after(slack, run.pipeline.operator_id(), &fresh).await?;
+  if !answers.is_empty() {
     return Ok(false);
   }
   Ok(automatic_today(run, &burst.channel).await? < AUTOMATIC_PER_DAY)

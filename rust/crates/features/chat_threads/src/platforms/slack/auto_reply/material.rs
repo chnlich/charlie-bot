@@ -39,7 +39,7 @@ pub struct Item {
 
 /// One item as the writer and the checker read it: a JSON object, so that the text's quotes and line breaks stay
 /// inside its string and cannot end the list.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Rendered {
   pub n: usize,
   pub kind: &'static str,
@@ -50,11 +50,24 @@ pub struct Rendered {
   pub text: String,
 }
 
-/// The admitted items, and the kinds whose newer material was left out.
+/// One source whose newer material was left out, as the writer and the checker read it: the kind and what identifies
+/// the newer material, so a model can tell which part of the message it could bear on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Newer {
+  pub kind: &'static str,
+  pub hint: String,
+}
+
+/// The most newer-left-out sources the prompts name.
+const MAX_NEWER: usize = 12;
+/// The most characters one newer hint keeps.
+const MAX_HINT_CHARS: usize = 200;
+
+/// The admitted items, and the newer material that was left out.
 #[derive(Default)]
 pub struct Material {
   items: Vec<Item>,
-  newer_kinds: Vec<SourceKind>,
+  newer: Vec<(SourceKind, String)>,
 }
 
 impl Material {
@@ -62,15 +75,32 @@ impl Material {
     self.items.push(item);
   }
 
-  /// Records that a source of `kind` had material newer than the as-of time, which stays out of the items.
-  pub fn note_newer(&mut self, kind: SourceKind) {
-    if !self.newer_kinds.contains(&kind) {
-      self.newer_kinds.push(kind);
+  /// Records that a source of `kind` had material newer than the as-of time, which stays out of the items. `hint`
+  /// identifies the newer material: a file, an issue or a search hit.
+  pub fn note_newer(&mut self, kind: SourceKind, hint: &str) {
+    if self.newer.len() == MAX_NEWER {
+      return;
+    }
+    let hint: String = hint.chars().take(MAX_HINT_CHARS).collect();
+    if !self.newer.iter().any(|(held, text)| *held == kind && *text == hint) {
+      self.newer.push((kind, hint));
     }
   }
 
+  /// The kinds whose newer material was left out, each once, for the decision's record.
   pub fn newer_kinds(&self) -> Vec<SourceKind> {
-    self.newer_kinds.clone()
+    let mut kinds = Vec::new();
+    for (kind, _) in &self.newer {
+      if !kinds.contains(kind) {
+        kinds.push(*kind);
+      }
+    }
+    kinds
+  }
+
+  /// The newer-left-out sources as the writer and the checker read them.
+  pub fn newer_rendered(&self) -> Vec<Newer> {
+    self.newer.iter().map(|(kind, hint)| Newer { kind: kind.label(), hint: hint.clone() }).collect()
   }
 
   /// Whether any item is a source the reply may rest on.
@@ -149,7 +179,7 @@ fn is_shared_source(item: &Item) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{Item, Material};
+  use super::{Item, Material, Newer};
   use crate::platforms::slack::auto_reply::decision::SourceKind;
   use crate::platforms::slack::auto_reply::ts::SlackTs;
 
@@ -203,11 +233,19 @@ mod tests {
   }
 
   #[test]
-  fn newer_kinds_are_recorded_once_and_stay_out_of_the_items() {
+  fn newer_sources_are_recorded_once_and_stay_out_of_the_items() {
     let mut material = Material::default();
-    material.note_newer(SourceKind::SlackSearch);
-    material.note_newer(SourceKind::SlackSearch);
-    assert_eq!(material.newer_kinds(), vec![SourceKind::SlackSearch]);
+    material.note_newer(SourceKind::SlackSearch, "a hit");
+    material.note_newer(SourceKind::SlackSearch, "a hit");
+    material.note_newer(SourceKind::GithubCode, "org/repo file.rs");
+    assert_eq!(material.newer_kinds(), vec![SourceKind::SlackSearch, SourceKind::GithubCode]);
+    assert_eq!(
+      material.newer_rendered(),
+      vec![
+        Newer { kind: "slack_search", hint: "a hit".to_string() },
+        Newer { kind: "github_code", hint: "org/repo file.rs".to_string() },
+      ]
+    );
     assert!(material.rendered().unwrap().is_empty());
   }
 }

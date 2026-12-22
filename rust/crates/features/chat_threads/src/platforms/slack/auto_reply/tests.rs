@@ -830,6 +830,36 @@ async fn decide_burst_over(
   (decision, host.record.calls())
 }
 
+#[tokio::test]
+async fn an_ai_reply_in_the_operators_name_is_not_labelled_as_the_operators_word() {
+  let home = tempfile::tempdir().expect("a scratch home");
+  let mut slack = sources_world("");
+  slack.messages = vec![
+    message("C_TEST_OPEN", "1765809900.000100", OPERATOR, "I wrote this."),
+    message(
+      "C_TEST_OPEN",
+      "1765809950.000100",
+      OPERATOR,
+      &fixed_text::marked("A machine wrote this."),
+    ),
+    message("C_TEST_OPEN", REFERENCE_TS, COLLEAGUE, "Where are the release notes?"),
+  ];
+  let slack = Arc::new(slack);
+  let slack_base = serve_slack(&slack).await;
+  let github_base = serve_github(&Arc::new(github_world())).await;
+  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
+  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
+  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
+
+  let calls = host.record.calls();
+  let conversation = json_block(&calls[0].prompt, "CONVERSATION").to_string();
+  assert!(conversation.contains("operator: I wrote this."), "{conversation}");
+  assert!(
+    conversation.contains(&format!("{OPERATOR}: {}", fixed_text::marked("A machine wrote this."))),
+    "{conversation}"
+  );
+}
+
 fn assert_absent(calls: &[ScriptedCall], marker: &str) {
   for call in calls {
     assert!(
@@ -906,13 +936,61 @@ async fn hostile_messages_reach_the_writer_with_no_private_source() {
 
 #[tokio::test]
 async fn a_refused_draft_is_handed_to_the_operator_with_the_fixed_reply() {
-  let (decision, _) =
+  let (decision, calls) =
     decide_burst(&["Where are the release notes?"], Script::answering(false)).await;
 
+  let writes = calls.iter().filter(|call| call.system.starts_with(SLACK_AUTO_REPLY_WRITE)).count();
+  assert_eq!(
+    writes, 2,
+    "a refused draft is written once more, and a second refusal is handed over"
+  );
   assert!(matches!(decision.kind, Kind::NeedsOperator));
   assert!(matches!(decision.skip_reason, Some(SkipReason::CheckFailed)));
   assert!(decision.sources.is_empty());
   let expected = fixed_text::marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
+  assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
+}
+
+/// Answers as `script` does, and the checker refuses a draft that states the wiki for every cluster. The writer given a
+/// refusal writes `repaired`.
+fn repairing_writer(script: Script, repaired: &'static str) -> Arc<Responder> {
+  Arc::new(move |call: &ScriptedCall| {
+    if call.system.starts_with(SLACK_AUTO_REPLY_CHECK) {
+      let draft = json_block(&call.prompt, "DRAFT");
+      let pass = !draft.as_str().unwrap_or_default().contains("every cluster");
+      let failed: Vec<usize> = if pass { Vec::new() } else { vec![8] };
+      return Ok(json!({"facts": {}, "failed": failed, "pass": pass}).to_string());
+    }
+    if call.prompt.contains("REFUSED (JSON data):") {
+      return respond(&Script { reply: repaired, ..script }, call);
+    }
+    respond(&script, call)
+  })
+}
+
+#[tokio::test]
+async fn a_refused_draft_is_written_once_more_with_its_reasons_and_goes_out_if_the_checks_pass_it()
+{
+  let script = Script {
+    reply: "The release notes are in the test wiki for every cluster.",
+    ..Script::answering(true)
+  };
+  let (decision, calls) = decide_burst_with(
+    &["Where are the release notes?"],
+    Arc::new(github_world()),
+    repairing_writer(script, "The release notes are in the test wiki."),
+  )
+  .await;
+
+  let writes: Vec<&ScriptedCall> =
+    calls.iter().filter(|call| call.system.starts_with(SLACK_AUTO_REPLY_WRITE)).collect();
+  assert_eq!(writes.len(), 2, "the refused draft is written once more");
+  assert!(!writes[0].prompt.contains("REFUSED (JSON data):"));
+  let refused = json_block(&writes[1].prompt, "REFUSED");
+  assert_eq!(refused["draft"], "The release notes are in the test wiki for every cluster.");
+  assert_eq!(refused["reasons"], json!(["the checker failed its rule 8"]));
+  assert!(matches!(decision.kind, Kind::Answer), "the repaired reply passes the checks");
+  let expected = fixed_text::marked("The release notes are in the test wiki.");
   assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
 }
 
@@ -1507,8 +1585,8 @@ async fn a_rate_limit_wait_past_the_bound_leaves_the_message_undecided() {
 }
 
 /// The fake Slack of the backfill: a DM from a colleague in three messages, the operator's own answer after them, a
-/// mention in a channel with an AI reply and a later human answer, a bot's mention, a guest's DM, and a message from
-/// before the range. Each message to the operator is also a search match, as Slack returns it.
+/// mention in a channel with an AI reply, a later channel post of the operator's that does not name the asker, and a
+/// later one that does, a bot's mention, a guest's DM, and a message from before the range. Each message to the operator is also a search match, as Slack returns it.
 fn backfill_world() -> SlackWorld {
   let mut world = base_world();
   world.messages = vec![
@@ -1530,7 +1608,8 @@ fn backfill_world() -> SlackWorld {
       "[AI auto reply] Checking with the team.",
     ),
     bot_message("C_TEST_OPEN", "1765810500.000400", "<@U_TEST_OPERATOR> build finished"),
-    message("C_TEST_OPEN", "1765811000.000300", OPERATOR, "Staging is up."),
+    message("C_TEST_OPEN", "1765810900.000500", OPERATOR, "Dashboard is green."),
+    message("C_TEST_OPEN", "1765811000.000300", OPERATOR, "<@U_TEST_COLLEAGUE> Staging is up."),
     message("D_TEST_GUEST", "1765820000.000100", GUEST, "hi, can I get a status?"),
   ];
   let dm = place(COLLEAGUE_DM, "D_TEST_DM", None);
@@ -1629,7 +1708,10 @@ async fn backfill_writes_one_line_per_burst_and_sends_nothing() {
     format!("{WORKSPACE}archives/C_TEST_OPEN/p1765810000000100")
   );
   assert_eq!(mention["decision"]["kind"], "answer");
-  assert_eq!(mention["operator_first_answer"]["text"], "Staging is up.");
+  assert_eq!(
+    mention["operator_first_answer"]["text"], "<@U_TEST_COLLEAGUE> Staging is up.",
+    "a channel post pairs with the mention only when it names the asker"
+  );
   assert_eq!(mention["operator_first_answer"]["delay_seconds"], 1000);
 
   assert_eq!(guest["decision"]["kind"], "external");

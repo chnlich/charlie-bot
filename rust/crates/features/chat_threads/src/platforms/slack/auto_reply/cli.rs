@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::logging;
 use clap::{Args, Subcommand};
 use tokio::runtime::Builder;
 
@@ -44,6 +45,8 @@ pub fn auto_reply(args: &AutoReplyCommand, host: &LazyHost) -> Result<(), CliExi
     .map_err(|error| CliExit::error(format!("start the runtime: {error}")))?;
   match &args.verb {
     AutoReplyVerb::Backfill(backfill_args) => {
+      // The decision's refusal and malformed-answer events go to stdout, so a run's log names the rule that held a reply.
+      logging::init();
       let summary = runtime
         .block_on(backfill::run(
           host,

@@ -128,6 +128,51 @@ async fn a_screen_request_answers_the_first_screen_form_and_another_form_refuses
   );
 }
 
+/// The list is read before the switch too, so the read after it has a kept body to replace.
+#[tokio::test]
+async fn a_backend_switch_shows_in_the_list_and_keeps_the_session_order() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let older =
+    crate::test_support::create_node(&features.store, "switch-older", None, TaskProfile::Manager)
+      .await;
+  let newer =
+    crate::test_support::create_node(&features.store, "switch-newer", None, TaskProfile::Manager)
+      .await;
+  let list = || async {
+    let request = Request::builder().uri("/api/sessions/").body(Body::empty()).unwrap();
+    let response = list_active(State(Arc::clone(&features)), request).await;
+    let (status, rows) = crate::test_support::answer(response).await;
+    assert_eq!(status, StatusCode::OK);
+    rows
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|row| (row["id"].clone(), row["backend"].clone()))
+      .collect::<Vec<_>>()
+  };
+  assert_eq!(
+    list().await,
+    [(json!(newer.id), json!("synthetic-a")), (json!(older.id), json!("synthetic-a"))]
+  );
+
+  let (headers, body) = crate::test_support::json_request(json!({"backend": "synthetic-b"}));
+  let response = crate::write_routes::switch_backend(
+    State(Arc::clone(&features)),
+    State(SessionRouteState(Arc::clone(&handles))),
+    axum::extract::Path(older.id.clone()),
+    headers,
+    body,
+  )
+  .await;
+  assert_eq!(response.status(), StatusCode::OK);
+
+  assert_eq!(
+    list().await,
+    [(json!(newer.id), json!("synthetic-a")), (json!(older.id), json!("synthetic-b"))]
+  );
+}
+
 /// A row refresh answers the named rows in the compact form, and names each id the Workspace no longer lists.
 #[tokio::test]
 async fn a_row_refresh_answers_the_named_rows_and_the_ids_the_list_no_longer_holds() {

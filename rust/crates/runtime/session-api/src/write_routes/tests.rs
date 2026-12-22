@@ -271,6 +271,7 @@ async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audit
     tokio::time::timeout(std::time::Duration::from_millis(10), session.recv()).await.is_err()
   );
 
+  let updated_at = features.store.read_metadata_fresh(&node.id).unwrap().unwrap().updated_at;
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));
   let (status, result) = answer(
     switch_backend(
@@ -285,6 +286,8 @@ async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audit
   .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-b");
+  let stored = features.store.read_metadata_fresh(&node.id).unwrap().unwrap();
+  assert_eq!(stored.updated_at, updated_at, "a switch is no activity");
   let sidebar_frame: Value =
     serde_json::from_str(&sidebar.recv().await.expect("backend sidebar broadcast")).unwrap();
   assert_eq!(

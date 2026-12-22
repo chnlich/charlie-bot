@@ -65,7 +65,6 @@ const OPS: &[&str] = &[
   "set_group",
   "rename_group",
   "delete_group",
-  "switch_backend",
   "archive_session",
   "unarchive_session",
   "delete_session_permanently",
@@ -165,9 +164,6 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
         }
         "delete_group" => {
           assert_eq!(rust_store.delete_group_at("old-group", fixed).await.unwrap(), 1);
-        }
-        "switch_backend" => {
-          rust_store.switch_backend_at(SESSION_ID, "new-backend", fixed).await.unwrap();
         }
         "archive_session" => {
           rust_store.archive_session_at(SESSION_ID, fixed).await.unwrap();

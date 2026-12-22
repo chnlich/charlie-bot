@@ -1416,31 +1416,18 @@ impl Store {
     Ok(true)
   }
 
-  /// Switch the session's selected backend and update its activity timestamp.
+  /// Switch the session's selected backend. A switch is no activity: `updated_at` stays, so the session keeps its
+  /// place in the list and in search.
   pub async fn switch_backend(
     &self,
     session_id: &str,
     backend: &str,
   ) -> StoreResult<Option<SessionMetadata>> {
-    self.switch_backend_at(session_id, backend, UtcDateTime::now()).await
-  }
-
-  /// Switch backend with an explicit activity timestamp for deterministic replay.
-  pub async fn switch_backend_at(
-    &self,
-    session_id: &str,
-    backend: &str,
-    updated_at: UtcDateTime,
-  ) -> StoreResult<Option<SessionMetadata>> {
     self
-      .update_field(
-        session_id,
-        |meta| {
-          meta.backend = backend.to_string();
-          Ok(())
-        },
-        updated_at,
-      )
+      .mutate_fresh(session_id, false, true, |meta| {
+        meta.backend = backend.to_string();
+        Ok(true)
+      })
       .await
   }
 

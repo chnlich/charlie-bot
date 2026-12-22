@@ -182,7 +182,11 @@ mod tests {
       "turnchat-follow".to_string()
     }
 
-    fn session_reopened<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn session_reopened<'a>(
+      &'a self,
+      _session_id: &'a str,
+      _request_id: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
       Box::pin(async { Ok(()) })
     }
 

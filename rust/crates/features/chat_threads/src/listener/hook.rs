@@ -51,8 +51,12 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
     follow_wake_label(D::platform())
   }
 
-  fn session_reopened<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
-    D::session_reopened(self.handles.get(), session_id)
+  fn session_reopened<'a>(
+    &'a self,
+    session_id: &'a str,
+    request_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    D::session_reopened(self.handles.get(), session_id, request_id)
   }
 
   fn is_operator(&self, sender: &str) -> anyhow::Result<bool> {

@@ -16,6 +16,7 @@ use crate::listener::operator_dm_unreceived::answer_unreceived;
 use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::policy::is_new_message_subtype;
+use crate::listener::reopen;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::ThreadMessage;
@@ -251,7 +252,7 @@ pub async fn backfill_on_connect(
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(&client)));
   let mut places = backfill::catch_up_listened_threads(&adapter, handles).await?;
   for (key, file) in catch_up::channel_listeners(features, &SLACK)? {
-    if catch_up_channel(&client, &adapter, handles, &key, &file).await? > 0 {
+    if catch_up_channel(&client, &adapter, handles, &key, &file, None).await? > 0 {
       places += 1;
     }
   }
@@ -259,8 +260,13 @@ pub async fn backfill_on_connect(
 }
 
 /// The catch-up of one reopened session's listened place, thread or channel. A session that listens to no Slack place
-/// does nothing.
-pub async fn catch_up_session(handles: &Arc<Handles>, session_id: &str) -> anyhow::Result<()> {
+/// does nothing. `request_id` is the request the reopen ran under: a mention's names the message that mentioned the
+/// bot, which the catch-up then stores as the mention it is.
+pub async fn catch_up_session(
+  handles: &Arc<Handles>,
+  session_id: &str,
+  request_id: &str,
+) -> anyhow::Result<()> {
   let features = &handles.features;
   let home = arrival::home_of(features)?;
   let Some((key, file)) = listener_files::listener_of_session(&home, PLATFORM, session_id)? else {
@@ -268,23 +274,26 @@ pub async fn catch_up_session(handles: &Arc<Handles>, session_id: &str) -> anyho
   };
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  let mention_id = reopen::mention_request_message(PLATFORM, request_id);
   if (SLACK.listener.origin_of_key)(&key).is_some() {
-    backfill::catch_up_reopened_thread(&adapter, handles, session_id).await?;
+    backfill::catch_up_reopened_thread(&adapter, handles, session_id, mention_id).await?;
     return Ok(());
   }
   let client = SlackClient::from_features(features)?;
-  catch_up_channel(&client, &adapter, handles, &key, &file).await?;
+  catch_up_channel(&client, &adapter, handles, &key, &file, mention_id).await?;
   Ok(())
 }
 
 /// The catch-up of one channel listener. Its top-level posts after the read point land, and every thread the window
-/// covers catches up from its own read point (`catch_up::catch_up_threads`). Returns the count of messages landed.
+/// covers catches up from its own read point (`catch_up::catch_up_threads`). `mention_id` is the id of the message a
+/// reopen's mention request names. Returns the count of messages landed.
 async fn catch_up_channel(
   client: &SlackClient,
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   key: &str,
   file: &ListenerFile,
+  mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   if !catch_up::takes_catch_up(features, &SLACK, key, file).await? {
@@ -312,7 +321,7 @@ async fn catch_up_channel(
       && is_new_message(post)
     {
       let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): ts});
-      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)?)
+      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)?, mention_id)
         .await?
         .is_some()
       {
@@ -331,11 +340,11 @@ async fn catch_up_channel(
   let threads_landed = catch_up::catch_up_threads(
     adapter,
     handles,
-    &SLACK,
     key,
     file,
     threads,
     |thread| json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread}),
+    mention_id,
   )
   .await?;
   Ok(landed + threads_landed)

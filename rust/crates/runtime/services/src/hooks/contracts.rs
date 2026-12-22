@@ -783,8 +783,13 @@ pub trait ListenerPlatform: Send + Sync {
   fn wake_label(&self) -> String;
 
   /// Catch the session's listened places of this platform up, after the session was reopened from archive. A session
-  /// that listens to no place of the platform does nothing.
-  fn session_reopened<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+  /// that listens to no place of the platform does nothing. `request_id` is the request the reopen ran under; a
+  /// mention's request id names the message that mentioned the bot, so the catch-up can store it as the mention it is.
+  fn session_reopened<'a>(
+    &'a self,
+    session_id: &'a str,
+    request_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// Whether `sender`, the platform user id of a message's author, is the operator's account on this platform. The
   /// turn rule reads a message from any other sender as not the operator's; a bot's post is marked by its stored block,

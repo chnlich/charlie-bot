@@ -1794,7 +1794,7 @@ impl TaskCompletion {
       announcements.push((node_id, event, epoch));
     }
     for node_id in &restored {
-      crate::reopen_catch_up::spawn(&self.features, node_id);
+      crate::reopen_catch_up::spawn(&self.features, node_id, request_id);
     }
     Ok((restored, announcements))
   }

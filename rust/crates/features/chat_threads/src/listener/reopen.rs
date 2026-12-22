@@ -10,12 +10,29 @@ use charliebot_store::metadata::SessionStatus;
 use crate::archive_policy;
 use crate::thread_base::{ThreadPlatform, ThreadReplyError, archived_for_follow};
 
+/// The request id a mention's reopen runs under: `"{platform}-mention:{message_id}"`. The reopen catch-up reads the
+/// message id back out of it (`mention_request_message`), so a catch-up that stores the message first stores it as the
+/// mention it is.
+pub(crate) fn mention_request_id(platform_name: &str, message_id: &str) -> String {
+  format!("{platform_name}-mention:{message_id}")
+}
+
+/// The message id `request_id` names when it is `platform_name`'s mention request, else None.
+pub(crate) fn mention_request_message<'a>(
+  platform_name: &str,
+  request_id: &'a str,
+) -> Option<&'a str> {
+  request_id.strip_prefix(platform_name)?.strip_prefix("-mention:").filter(|id| !id.is_empty())
+}
+
 /// The reopened session's catch-up of its listened places, run before the message moves a read point: the platform's
 /// reopen hook (`ListenerPlatform::session_reopened`), the same catch-up the reopen starts in the background.
+/// `request_id` is the request the reopen ran under.
 pub(crate) async fn catch_up_reopened(
   handles: &Arc<Handles>,
   platform: &ThreadPlatform,
   session_id: &str,
+  request_id: &str,
 ) -> Result<(), ThreadReplyError> {
   let features = &handles.features;
   let hook = features
@@ -26,7 +43,7 @@ pub(crate) async fn catch_up_reopened(
     .ok_or_else(|| {
       ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name))
     })?;
-  hook.session_reopened(session_id).await.map_err(ThreadReplyError::failure)
+  hook.session_reopened(session_id, request_id).await.map_err(ThreadReplyError::failure)
 }
 
 /// Reopen an archived session for a message in its listened place, the steps a summon takes (`accept_summon`): a

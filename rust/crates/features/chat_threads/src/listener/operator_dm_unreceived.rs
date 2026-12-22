@@ -241,7 +241,7 @@ async fn take_pending(
   if takes_reopen(adapter, features, target, origin, message).await? {
     return land_reopened(adapter, handles, target, origin, message).await;
   }
-  if backfill::land_taken(adapter, features, target, origin, message).await?.is_some() {
+  if backfill::land_taken(adapter, features, target, origin, message, None).await?.is_some() {
     let log_fields = adapter.log_fields(&adapter.address_of(origin));
     arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
     return Ok(Some(session_id.to_string()));

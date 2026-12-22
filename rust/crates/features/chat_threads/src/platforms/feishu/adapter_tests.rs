@@ -405,6 +405,38 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     .map(|event| event.to_value().to_string())
     .collect();
   assert!(stored.contains("follow-up without a mention"), "{stored}");
+
+  // The reopening `@` is stored once, as a mention; the follow-up it overtook landed first as a plain arrival.
+  let follow_id = composite_id(&follow_time, "om_follow");
+  let mention_id = composite_id(&mention_time, "om_mention");
+  assert_reopening_mention(&home.events(&session_id), &follow_id, &mention_id);
+}
+
+/// Asserts the reopening `@` `mention_id` is stored once, as a mention, after the follow-up `follow_id` that landed
+/// first as a plain arrival.
+fn assert_reopening_mention(events: &[Value], follow_id: &str, mention_id: &str) {
+  let at = |id: &str| {
+    events
+      .iter()
+      .position(|event| event[FEISHU.name]["message_id"].as_str() == Some(id))
+      .unwrap_or_else(|| panic!("{id} is stored: {events:?}"))
+  };
+  let (follow_at, mention_at) = (at(follow_id), at(mention_id));
+  assert!(follow_at < mention_at, "the follow-up lands before the @: {events:?}");
+  let follow = &events[follow_at];
+  assert_eq!(follow[FEISHU.name]["listener_arrival"].as_str(), Some("thread"), "{follow}");
+  assert!(follow[FEISHU.name].get("mention_id").is_none(), "{follow}");
+  let mentions: Vec<&Value> = events
+    .iter()
+    .filter(|event| event[FEISHU.name]["message_id"].as_str() == Some(mention_id))
+    .collect();
+  assert_eq!(mentions.len(), 1, "the @ is stored once: {events:?}");
+  assert_eq!(
+    mentions[0][FEISHU.name]["listener_arrival"].as_str(),
+    Some("mention"),
+    "{mentions:?}"
+  );
+  assert_eq!(mentions[0][FEISHU.name]["mention_id"].as_str(), Some(mention_id), "{mentions:?}");
 }
 
 #[test]

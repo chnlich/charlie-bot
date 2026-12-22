@@ -304,15 +304,15 @@ pub async fn land_reopened(
   let session_id = target.session_id.as_str();
   let request_id = format!("{}-dm:{}", platform.name, message.id);
   let stored = if reopen_if_archived(handles, session_id, &request_id, false).await? {
-    own_thread::catch_up_reopened(adapter, handles, target, origin).await?;
+    own_thread::catch_up_reopened(adapter, handles, target, origin, &request_id).await?;
     match arrival::stored_arrival(features, platform, session_id, &message.id)? {
       stored @ Some(_) => stored,
       // The catch-up did not hold the message (a platform whose reopen reads nothing of the place, or a read that
       // raced the post): it takes the ordinary land below the moved read points.
-      None => backfill::land_taken(adapter, features, target, origin, message).await?,
+      None => backfill::land_taken(adapter, features, target, origin, message, None).await?,
     }
   } else {
-    backfill::land_taken(adapter, features, target, origin, message).await?
+    backfill::land_taken(adapter, features, target, origin, message, None).await?
   };
   if stored.is_none() {
     return Ok(None);

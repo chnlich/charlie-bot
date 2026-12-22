@@ -13,6 +13,7 @@ use crate::listener::arrival::{self, home_of};
 use crate::listener::attach;
 use crate::listener::reply;
 use crate::listener::turn::is_read_only;
+use crate::listener::{own_thread, reopen};
 use crate::platforms::slack::driver::SlackDriver;
 use crate::thread_base::{ThreadAdapter, ThreadDetail};
 use crate::thread_entry;
@@ -20,9 +21,9 @@ use crate::turn_contribution::ChannelTurn;
 use axum::http::StatusCode;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::Late;
-use charliebot_services::turn::TurnContribution;
+use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_tasks::task_input_prompt::compose_input_prompt;
 use serde_json::{Map, Value, json};
 
@@ -230,7 +231,7 @@ async fn an_archived_listener_is_skipped_at_connect_and_backfilled_at_reopen() {
   );
 
   home.features.store.unarchive_session(&session_id).await.unwrap();
-  catch_up_session(&home.handles, &session_id).await.unwrap();
+  catch_up_session(&home.handles, &session_id, "unarchive").await.unwrap();
   assert!(
     home.stored(&session_id).contains("posted while archived"),
     "the reopen's backfill reads the thread"
@@ -373,6 +374,170 @@ async fn an_at_in_its_own_thread_reopens_an_archived_channel_listener_and_its_mi
   assert!(missed_at < mention_at, "the missed post lands before the @: {stored}");
 }
 
+/// An archived `s-thread` session listening to the thread `root`, whose thread read holds the root, an unread reply
+/// and the reopening `@` at `mention_ts`.
+async fn archived_thread_with_reopening_mention(api: &FakeApi, home: &Home) -> (String, String) {
+  home.archived_under_archived_parent("s-thread").await;
+  let (root, mention_ts) = (recent_ts(1), recent_ts(3));
+  listen_thread(home, "s-thread", &root, Some(&root)).await;
+  api.set_thread_messages(vec![
+    reply_in("U_OTHER", &root, "root words"),
+    reply_in("U_OTHER", &recent_ts(2), "missed while archived"),
+    reply_in("U_ALLOWED", &mention_ts, "<@U_BOT> please answer"),
+  ]);
+  (root, mention_ts)
+}
+
+/// Asserts the reopening `@` at `mention_ts` is stored once, as a mention, after the unread message that landed
+/// before it as a plain arrival.
+fn assert_reopening_mention(home: &Home, session_id: &str, mention_ts: &str) {
+  let events = home.events(session_id);
+  let position = |text: &str| {
+    events
+      .iter()
+      .position(|event| event["content"].as_str().is_some_and(|content| content.contains(text)))
+      .unwrap_or_else(|| panic!("{text:?} is stored: {events:?}"))
+  };
+  let (missed_at, mention_at) = (position("missed while archived"), position("please answer"));
+  assert!(missed_at < mention_at, "the unread message lands before the @: {events:?}");
+  let missed = &events[missed_at];
+  assert_eq!(missed[SLACK.name]["listener_arrival"].as_str(), Some("thread"), "{missed}");
+  assert!(missed[SLACK.name].get("mention_ts").is_none(), "{missed}");
+  let mentions: Vec<&Value> = events
+    .iter()
+    .filter(|event| event[SLACK.name]["message_id"].as_str() == Some(mention_ts))
+    .collect();
+  assert_eq!(mentions.len(), 1, "the @ is stored once: {events:?}");
+  assert_eq!(mentions[0][SLACK.name]["listener_arrival"].as_str(), Some("mention"), "{mentions:?}");
+  assert_eq!(mentions[0][SLACK.name]["mention_ts"].as_str(), Some(mention_ts), "{mentions:?}");
+  assert_eq!(mentions[0][SLACK.name]["sender_role"].as_str(), Some("operator"), "{mentions:?}");
+}
+
+#[tokio::test]
+async fn an_at_in_an_archived_sessions_own_thread_reopens_it_and_the_catch_up_stores_it_once_as_a_mention()
+ {
+  let api = FakeApi::start(&[]).await;
+  // The reopen's catch-up builds its client from the features, so it reads the fake.
+  let home = Home::with_api(&api);
+  let (root, mention_ts) = archived_thread_with_reopening_mention(&api, &home).await;
+
+  let (message, app_mention) = at_events(&root, &mention_ts);
+  assert_eq!(
+    hand_over(&home, &api, &app_mention).await.as_deref(),
+    Some("s-thread"),
+    "the @ reopens the archived listener"
+  );
+  // Slack sends the same `@` as a `message` too; the stored mention takes nothing from it.
+  assert_eq!(hand_over(&home, &api, &message).await, None);
+  wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+  // Each event delivered again adds nothing.
+  hand_over(&home, &api, &app_mention).await;
+  hand_over(&home, &api, &message).await;
+  settle().await;
+
+  assert_eq!(home.archived_with_parent("s-thread"), (false, false), "the @ reopens");
+  assert_reopening_mention(&home, "s-thread", &mention_ts);
+  assert_eq!(home.launches().len(), 1, "one round");
+  assert_eq!(reactions(&api).len(), 1, "one eyes reaction");
+}
+
+#[tokio::test]
+async fn a_reopen_catch_up_that_stores_the_at_first_still_marks_it_a_mention() {
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  let (root, mention_ts) = archived_thread_with_reopening_mention(&api, &home).await;
+  let request_id = reopen::mention_request_id(SLACK.name, &mention_ts);
+
+  // The reopen the mention runs spawns the background catch-up under the mention's request id; here it runs to the
+  // end before the mention's own catch-up.
+  assert!(reopen::reopen_if_archived(&home.handles, "s-thread", &request_id, true).await.unwrap());
+  wait_until(|| !stored_for_message(&home, "s-thread", &mention_ts).is_empty()).await;
+  let origin = json!({"team_id": TEAM, "channel_id": CHANNEL, "thread_ts": root});
+  let target = arrival::resolve(&home.features, &SLACK, &origin).unwrap().unwrap();
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  own_thread::catch_up_reopened(&adapter, &home.handles, &target, &origin, &request_id)
+    .await
+    .unwrap();
+
+  assert_eq!(home.archived_with_parent("s-thread"), (false, false));
+  assert_reopening_mention(&home, "s-thread", &mention_ts);
+}
+
+#[tokio::test]
+async fn the_reopening_at_counts_for_the_reply_check_and_its_eyes_clear_after_the_reply() {
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  let (root, mention_ts) = archived_thread_with_reopening_mention(&api, &home).await;
+  let (_, app_mention) = at_events(&root, &mention_ts);
+  hand_over(&home, &api, &app_mention).await;
+  wait_until(|| home.launches().len() == 1 && reactions(&api).len() == 1).await;
+
+  // The round claims the catch-up's arrivals, the `@` among them.
+  let events = home.events("s-thread");
+  let event_id = |text: &str| {
+    events
+      .iter()
+      .find(|event| event["content"].as_str().is_some_and(|content| content.contains(text)))
+      .and_then(|event| event["id"].as_str())
+      .expect("the message is stored")
+      .to_string()
+  };
+  let (missed_id, mention_id) = (event_id("missed while archived"), event_id("please answer"));
+  home.launch_run(
+    "s-thread",
+    "run-reopen",
+    &[&missed_id, &mention_id],
+    &UtcDateTime::now().to_str(),
+  );
+  let check = |home: &Home| {
+    let turn = charliebot_tasks::session_turn::current_turn(&home.features, "s-thread").unwrap();
+    let input = TurnInput {
+      session_id: "s-thread".to_string(),
+      run_id: "run-reopen".to_string(),
+      colleague_read_only: false,
+      parent_approved: false,
+      exit_code: 0,
+      continuation_failed: false,
+      status: Value::Null,
+      status_checked_at: None,
+      status_checks: true,
+      last_input_provenance: None,
+      turn,
+    };
+    thread_entry::check_thread_reply(&SLACK, &input).unwrap()
+  };
+  assert!(
+    matches!(check(&home), CheckResult::Block(_)),
+    "the reopening @ is the turn's summon the reply check counts"
+  );
+
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  let posted = thread_entry::post_reply_to_thread(
+    &adapter,
+    &home.handles,
+    "s-thread",
+    "the answer",
+    None,
+    None,
+    None,
+    &[],
+    None,
+  )
+  .await
+  .unwrap();
+  assert_eq!(posted["posted"], json!(true));
+  wait_until(|| {
+    api
+      .calls()
+      .iter()
+      .any(|call| call.1 == "/api/reactions.remove" && call.2["timestamp"] == mention_ts)
+  })
+  .await;
+  assert!(matches!(check(&home), CheckResult::Pass), "the reply answers the @");
+}
+
 #[tokio::test]
 async fn an_at_outside_its_threads_opens_a_new_session_and_leaves_an_archived_channel_listener_archived()
  {
@@ -435,7 +600,7 @@ async fn an_at_outside_its_threads_opens_a_new_session_and_leaves_an_archived_ch
       api.set_channel_history(vec![message.clone()]);
       // The fake serves one reply list for every thread, and the `@` has no replies.
       api.set_thread_messages(Vec::new());
-      catch_up_session(&home.handles, "s-channel").await.unwrap();
+      catch_up_session(&home.handles, "s-channel", "unarchive").await.unwrap();
       assert!(!home.stored("s-channel").contains("please answer"), "{case}");
     }
   }

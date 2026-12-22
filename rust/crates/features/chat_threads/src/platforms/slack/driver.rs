@@ -80,9 +80,11 @@ impl ChannelDriver for SlackDriver {
   fn session_reopened<'a>(
     handles: Arc<Handles>,
     session_id: &'a str,
+    request_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      crate::platforms::slack::listener_intake::catch_up_session(&handles, session_id).await
+      crate::platforms::slack::listener_intake::catch_up_session(&handles, session_id, request_id)
+        .await
     })
   }
 

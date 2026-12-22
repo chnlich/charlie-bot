@@ -23,6 +23,7 @@ const OTHER_CHAT: &str = "oc_dm_other";
 const OPERATOR: &str = "ou_0000000000000000000000000000000000000001";
 const PERSON: &str = "ou_synthetic_person";
 const APP: &str = "cli_synthetic";
+const TOPIC: &str = "omt_dm_topic";
 const TENANT: &str = "tk_synthetic";
 
 type Messages = Arc<Mutex<Vec<Value>>>;
@@ -96,7 +97,15 @@ fn answer(messages: &Messages, request: &Recorded) -> Answer {
     ("GET", None) if rest.is_empty() => {
       let mut items: Vec<Value> = messages
         .iter()
-        .filter(|message| query.contains(message["chat_id"].as_str().unwrap()))
+        .filter(|message| {
+          // A topic is its own container, and the chat listing leaves out its replies.
+          if query.contains("container_id_type=thread") {
+            message["thread_id"].as_str().is_some_and(|thread| query.contains(thread))
+          } else {
+            (message["thread_id"].is_null() || message["root_id"].is_null())
+              && query.contains(message["chat_id"].as_str().unwrap())
+          }
+        })
         .cloned()
         .collect();
       items.sort_by_key(|message| message["create_time"].as_str().unwrap().to_string());
@@ -130,6 +139,22 @@ impl FeishuDm {
       messages.retain(|held| held["message_id"] != id);
       messages.push(message);
     }
+    self.route(channel, sender, millis, id, text, root, parent, None).await
+  }
+
+  /// Delivers the event of one message.
+  #[allow(clippy::too_many_arguments)]
+  async fn route(
+    &self,
+    channel: &str,
+    sender: &str,
+    millis: &str,
+    id: &str,
+    text: &str,
+    root: Option<&str>,
+    parent: Option<&str>,
+    topic: Option<&str>,
+  ) -> Option<String> {
     let mut event = json!({
       "message_id": id,
       "chat_id": channel,
@@ -141,6 +166,9 @@ impl FeishuDm {
     if let Some(root) = root {
       event["root_id"] = json!(root);
       event["parent_id"] = json!(parent.map_or(root, om));
+    }
+    if let Some(topic) = topic {
+      event["thread_id"] = json!(topic);
     }
     let payload = json!({
       "header": {"event_type": RECEIVE_EVENT, "tenant_key": TENANT},
@@ -261,6 +289,80 @@ impl DmFixture for FeishuDm {
 }
 
 operator_dm_scenarios!(FeishuDm);
+
+#[tokio::test]
+async fn a_failure_after_the_post_names_the_posted_message() {
+  for (missing, names_id) in [
+    ("/message_id", false),
+    ("/create_time", true),
+    ("/chat_id", true),
+    ("/sender/tenant_key", true),
+  ] {
+    let stub = serve(move |request| {
+      let mut message = item("om_posted", DM_CHAT, APP, 1, "q", None);
+      let (parent, name) = missing.rsplit_once('/').unwrap();
+      message.pointer_mut(parent).unwrap().as_object_mut().unwrap().remove(name);
+      assert_eq!(request.method, "POST");
+      Answer::json(json!({"code": 0, "data": message}))
+    })
+    .await;
+    let home = Home::with_api(&stub);
+    let adapter = FeishuThreadAdapter::new(Bot::new(Arc::clone(&home.handles), &stub.base_url));
+
+    let error = adapter.open_operator_dm("q", "key#1", "s-dm").await.unwrap_err().to_string();
+
+    assert!(error.contains("posted"), "{missing}: {error}");
+    assert_eq!(error.contains("om_posted"), names_id, "{missing}: {error}");
+  }
+}
+
+#[tokio::test]
+async fn an_answer_in_a_topic_of_the_dm_reaches_the_chains_session() {
+  let (fixture, root) = started().await;
+
+  let id = fixture.message_id(1);
+  let (millis, id) = id.split_once('-').unwrap();
+  let mut answered =
+    item(id, DM_CHAT, OPERATOR, millis.parse().unwrap(), "in the topic", Some(om(&root)));
+  answered["thread_id"] = json!(TOPIC);
+  {
+    let mut messages = fixture.messages.lock().unwrap();
+    // "Reply in topic" opens a topic on the root, so the root names it too.
+    messages[0]["thread_id"] = json!(TOPIC);
+    messages.push(answered);
+  }
+  let landed = fixture
+    .route(DM_CHAT, OPERATOR, millis, id, "in the topic", Some(om(&root)), None, Some(TOPIC))
+    .await;
+
+  assert_eq!(landed.as_deref(), Some("s-dm"));
+  assert!(fixture.home.stored("s-dm").contains("in the topic"));
+}
+
+#[tokio::test]
+async fn an_empty_allowed_users_refuses_the_reply_and_posts_nothing() {
+  let (fixture, _) = started().await;
+  fixture.home.plain_session("s-new").await;
+  let home = fixture.home.features.config.get().unwrap().charliebot_home.clone();
+  std::fs::write(home.join("config.yaml"), "feishu:\n  allowed_users: {}\n").unwrap();
+
+  for (session, request) in [("s-new", "opening"), ("s-dm", "in-place")] {
+    let refused = thread_entry::post_reply_to_thread(
+      &fixture.adapter(),
+      &fixture.home.handles,
+      session,
+      "anyone?",
+      None,
+      Some(request),
+      None,
+      &[],
+      None,
+    )
+    .await;
+    assert!(refused.is_err(), "{session}");
+  }
+  assert_eq!(fixture.posted().len(), 1, "only the earlier root is posted");
+}
 
 /// A home whose session `s-dm` has started its operator DM, and the root message's id.
 async fn started() -> (FeishuDm, String) {

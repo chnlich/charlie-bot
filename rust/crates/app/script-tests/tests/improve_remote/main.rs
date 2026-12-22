@@ -7,6 +7,8 @@
 
 mod evidence_age;
 mod load_gate;
+mod memory_gate;
+mod oom_score;
 #[path = "../common/world.rs"]
 mod shared_world;
 mod side_binary;
@@ -1614,6 +1616,13 @@ fi
 # round's evidence directory, as an agent does.
 if [[ -d $HOME/improve/$1/evidence/$IMPROVE_ROUND_START ]]; then
   printf 'the final report\n' >"$HOME/improve/$1/evidence/$IMPROVE_ROUND_START/report.md"
+fi
+# The round's OOM priority, when a test asks for it: FAKE_OOM_SCORE_LOG names a file that records this process's
+# /proc/self/oom_score_adj and the score of a process in a nested scope the stub starts, as `self` and `nested`.
+if [[ -n ${FAKE_OOM_SCORE_LOG:-} ]]; then
+  printf 'self %s\n' "$(cat "/proc/$$/oom_score_adj")" >>"$FAKE_OOM_SCORE_LOG"
+  /usr/bin/systemd-run --user --scope --quiet --collect -- \
+    bash -c 'printf "nested %s\n" "$(cat "/proc/$$/oom_score_adj")" >>"$1"' _ "$FAKE_OOM_SCORE_LOG"
 fi
 exit 0
 "#;

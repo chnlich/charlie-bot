@@ -141,15 +141,18 @@ if [[ ${SSH_FAIL_SEND:-0} == 1 && $remote == *'umask 077; mkdir -p'* ]]; then
   printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
   exit 255
 fi
-# The improve host's load average, which the launcher's preflight reads from /proc/loadavg: FAKE_REMOTE_LOADAVG holds
-# the host's loadavg line, and FAKE_REMOTE_LOADAVG_FAIL makes the read fail at the transport. The default stays under
-# the launcher's gate, so no test depends on the load of the host it runs on.
+# The improve host's capacity answer, which the launcher's preflight reads with one call for /proc/loadavg and
+# /proc/meminfo: FAKE_REMOTE_LOADAVG holds the host's loadavg line, FAKE_REMOTE_MEMAVAILABLE its MemAvailable in kB,
+# and FAKE_REMOTE_CAPACITY_FAIL makes the read fail at the transport. The defaults stay under the launcher's gates,
+# so no test depends on the load or memory of the host it runs on.
 if [[ $remote == *'/proc/loadavg'* ]]; then
-  if [[ ${FAKE_REMOTE_LOADAVG_FAIL:-0} == 1 ]]; then
+  if [[ ${FAKE_REMOTE_CAPACITY_FAIL:-0} == 1 ]]; then
     printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
     exit 255
   fi
   printf '%s\n' "${FAKE_REMOTE_LOADAVG:-0.10 0.20 0.30 1/100 1000}"
+  printf 'MemTotal:       131072000 kB\nMemFree:        33554432 kB\nMemAvailable:   %s kB\n' \
+    "${FAKE_REMOTE_MEMAVAILABLE:-33554432}"
   exit 0
 fi
 if [[ ${SSH_FAIL_EVIDENCE_LISTING:-0} == 1 && $remote == *'-printf "%y\0%s'* ]]; then
@@ -660,6 +663,14 @@ if (( index >= ${#sizes[@]} )); then
   index=$((${#sizes[@]} - 1))
 fi
 printf '%s\t%s\n' "${sizes[index]}" "$path"
+"#;
+
+/// The `choom` of a test round. The write boundary of a round refuses the write under `/proc` that `choom` makes,
+/// so the stub succeeds without it. `FAKE_CHOOM=real` runs the host's `choom`, and `FAKE_CHOOM=fail` refuses.
+const CHOOM_STUB: &str = r#"case ${FAKE_CHOOM:-} in
+  real) exec /usr/bin/choom "$@" ;;
+  fail) printf 'stub choom: failed to set score adjust value: Permission denied\n' >&2; exit 1 ;;
+esac
 "#;
 
 /// The stub `systemctl` of the cache trim, which reads the `ActiveState` of each direction's scope. A scope reads as
@@ -1199,10 +1210,12 @@ impl World {
     let remote_bin = sandbox.dir("remote/.local/bin");
     write_executable(&remote_bin.join("claude"), cli_script(CLAUDE, HOST_CLAUDE_LINE));
     write_executable(&remote_bin.join("codex"), codex_script(HOST_CODEX_LINE));
-    // The runner's cache trim reads through `du` and `df`. These stubs stand first on the remote PATH, ahead of the host's.
+    // The runner's cache trim reads through `du` and `df`, and its scope raises the OOM score through `choom`. These stubs
+    // stand first on the remote PATH and the in-scope PATH, ahead of the host's.
     let trim_bin = sandbox.dir("trim-bin");
     write_executable(&trim_bin.join("du"), format!("#!/usr/bin/env bash\n{DU_STUB}"));
     write_executable(&trim_bin.join("df"), format!("#!/usr/bin/env bash\n{DF_STUB}"));
+    write_executable(&trim_bin.join("choom"), format!("#!/usr/bin/env bash\n{CHOOM_STUB}"));
     let vendor_root = sandbox.dir("vendor");
     let curl_log = sandbox.root().join("curl.log");
     let origin_call_log = sandbox.root().join("origin-calls.log");

@@ -1,23 +1,39 @@
-//! The `PreToolUse` hook that refuses a Bash command which ends processes by name or pattern, or one that
-//! feeds a process-table scan to `kill`, for Claude Code, codex and Devin.
+//! The `PreToolUse` hook that refuses a Bash command which ends processes by name or pattern, feeds a
+//! process-table scan to `kill`, or kills a pid that can reach the user's service manager, for Claude Code, codex
+//! and Devin.
 //!
 //! A name or pattern match reaches every process of the same user, so it can end other sessions' jobs and
 //! watch triggers. The guard refuses `killall`, which has no scope. It refuses `pkill` unless a scope option
 //! limits the match. It also refuses an unscoped `pgrep` or `ps` in a command that runs `kill`, because that
 //! `kill` can receive the scan's matches. The scope options of `pkill` and `pgrep` are `-P`, `-g`, `-s` and
 //! `--cgroup`; `ps` is scoped by `-p`/`--pid` or bare `p`, `-q`/`--quick-pid` or bare `q`, `--ppid`, or
-//! `--sid`. A kill by PID or by process group passes, since it names its target. A command that names one of
-//! these commands and that the reader cannot parse is refused, so a parse failure never lets such a command
-//! through.
+//! `--sid`. A kill by PID or by process group names its target.
+//!
+//! A `kill` that can reach a process the agent did not start is refused too:
+//!
+//! - A command that reads a parent pid and runs a `kill`. The parent reads are `$PPID` and `${PPID}`, a `ps`
+//!   output format with a `ppid` column, and `PPid` read from a `/proc/<pid>/status` file. An orphan's parent
+//!   can be the user's service manager, so the pid can name it.
+//! - A `kill` whose operand is `-1`, with or without a signal and with or without `--`: it signals every
+//!   process of the user. `kill -1 <pid>` sends SIGHUP to one pid and passes.
+//! - A `kill` whose operand is a literal pid whose `/proc/<pid>/cmdline` names `systemd --user`. A pid that
+//!   is gone or cannot be read passes.
+//!
+//! A `kill` that sends no signal — `kill -0`, `kill -l`, or a signal of `0` or `EXIT` — is left alone by these
+//! rules. The guard reads the Bash command text, so a kill inside a script file or another language's runtime
+//! is not seen. A command that names `ps`, `pkill`, `pgrep` or `killall` and that the reader cannot read is
+//! refused, so a parse failure never lets such a command through. A command that names only `kill` is judged by
+//! the calls the reader can read, so a kill of a recorded pid passes beside a `case` or a `"$python" x.py`.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
 
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::proc_identity::{process_dir, read_cmdline};
 
 use super::hook_io::run_bash_guard;
 use super::shell_commands::{Invocation, Killer, invocations, killer_named};
-use super::shell_lexer::{Bodies, base_name};
+use super::shell_lexer::{Bodies, base_name, commands};
 
 /// The command names whose presence sends a command to the reader. A command with none of them passes unread.
 /// `ps` is matched as a whole word by `names_ps`, because a substring match would send every `https` to the reader.
@@ -58,7 +74,7 @@ enum OptionKind {
 }
 
 /// The refusal. It leads with the working alternative, the PID the caller recorded when it started the process.
-const DENY_REASON: &str = "Kill the PID you recorded instead: start the process, keep `pid=$!`, and run `kill \"$pid\"`. To match by name, scope `pkill` or `pgrep` with `-P <parent pid>`, `-g <process group>`, `-s <session id>` or `--cgroup <path>`; `killall` has no scope. Scope `ps` by `-p`, `-q`, `--ppid` or `--sid` when its output feeds a kill. An unscoped match also ends other sessions' jobs and watch triggers.";
+const DENY_REASON: &str = "Kill the PID you recorded instead: start the process, keep `pid=$!`, and run `kill \"$pid\"`. A `kill` of `-1` signals every process of the user, and a parent pid read at run time — `$PPID`, a `ps` `ppid` column, or `PPid` in `/proc/<pid>/status` — can name the user's service manager, because an orphan's parent can be the user's service manager. To match by name, scope `pkill` or `pgrep` with `-P <parent pid>`, `-g <process group>`, `-s <session id>` or `--cgroup <path>`; `killall` has no scope. Scope `ps` by `-p`, `-q`, `--ppid` or `--sid` when its output feeds a kill. An unscoped match also ends other sessions' jobs and watch triggers.";
 
 /// Read one agent hook event and emit a deny decision when its Bash command ends processes by name or pattern.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
@@ -72,22 +88,38 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
   run_bash_guard(input, output, |_event, command| Ok(refuses(command).then_some(DENY_REASON))).map_err(CliExit::error)
 }
 
-/// Whether a Bash command ends processes by name or pattern without a scope that limits them to the caller's processes.
-/// A command that the reader cannot read is refused when it names one of the commands.
+/// Whether a Bash command ends processes by name or pattern without a scope that limits them to the caller's
+/// processes, or kills a pid that can reach the user's service manager. A command that the reader cannot read
+/// is refused when it names `ps` or one of `KILL_NAMES`.
 fn refuses(command: &str) -> bool {
-  if !names_ps(command) && !KILL_NAMES.iter().any(|name| command.contains(name)) {
+  refuses_with_proc(command, proc_cmdline)
+}
+
+/// `refuses` with the `/proc/<pid>/cmdline` reader passed in, so the service-manager check is tested without a
+/// live process table.
+fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> bool {
+  let names_scan = names_ps(command) || KILL_NAMES.iter().any(|name| command.contains(name));
+  if !names_scan && !names_kill(command) {
     return false;
   }
   let Ok(found) = invocations(command, Bodies::Data, &["ps"]) else {
-    return true;
+    return names_scan;
   };
   let mut scan_unscoped = false;
   let mut kill_seen = false;
+  let mut kill_armed = false;
+  let mut ps_ppid = false;
   for invocation in &found {
-    let Invocation::Call { words, .. } = invocation else { return true };
+    let Invocation::Call { words, .. } = invocation else {
+      if names_scan {
+        return true;
+      }
+      continue;
+    };
     let args = &words[1..];
     if base_name(&words[0]) == "ps" {
       scan_unscoped |= !ps_scoped(args);
+      ps_ppid |= ps_outputs_ppid(args);
       continue;
     }
     let Some(killer) = killer_named(&words[0]) else { continue };
@@ -99,17 +131,236 @@ fn refuses(command: &str) -> bool {
         }
       }
       Killer::Pgrep => scan_unscoped |= !scoped(args),
-      Killer::Kill => kill_seen = true,
+      Killer::Kill => {
+        kill_seen = true;
+        let kill = kill_args(args);
+        kill_armed |= kill.armed;
+        if kill.hits_all || (kill.armed && kill.pids.iter().any(|pid| is_user_systemd(cmdline(*pid)))) {
+          return true;
+        }
+      }
     }
   }
-  scan_unscoped && kill_seen
+  if scan_unscoped && kill_seen {
+    return true;
+  }
+  kill_armed && (ps_ppid || reads_parent_pid_text(command))
+}
+
+/// The argument bytes of a process as text, `None` when the pid is gone or its cmdline cannot be read.
+fn proc_cmdline(pid: u32) -> Option<String> {
+  read_cmdline(&process_dir(pid)).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether a `/proc/<pid>/cmdline` text names the user's service manager: `systemd` with a `--user` argument.
+fn is_user_systemd(cmdline: Option<String>) -> bool {
+  let Some(text) = cmdline else { return false };
+  let mut args = text.split('\0').filter(|arg| !arg.is_empty());
+  args.next().is_some_and(|program| base_name(program) == "systemd") && args.any(|arg| arg == "--user")
+}
+
+/// What one `kill` invocation can do, read from its arguments.
+struct KillArgs {
+  /// The call is not a signal query (`-l`) and its signal is not `0` or `EXIT`, so it can send a signal. A
+  /// `kill` with no operand still counts: a wrapper such as `xargs` can give it operands the text does not show.
+  armed: bool,
+  /// The call targets pid `-1`: an operand `-1`, or a lone `-1` before `--` with no operand after it, which
+  /// `kill` can read as the pid -1 that signals every process of the user.
+  hits_all: bool,
+  /// The literal pid operands.
+  pids: Vec<u32>,
+}
+
+/// Reads the arguments of one `kill` call. The first `-` word before `--` is the signal, as `-9`, `-TERM`,
+/// `-s KILL` or `-n 9`; every later word and every word after `--` is an operand. `kill -1 <pid>` keeps `-1`
+/// as its signal, so it passes; `kill -1` alone has no operand that proves `-1` is the signal, so `-1` is also
+/// read as the pid -1.
+fn kill_args(args: &[String]) -> KillArgs {
+  let mut operands: Vec<&str> = Vec::new();
+  let mut signal_sends = true;
+  let mut lists = false;
+  let mut dash_one_signal = false;
+  let mut signal_done = false;
+  let mut after_ddash = false;
+  let mut i = 0;
+  while i < args.len() {
+    let arg = args[i].as_str();
+    i += 1;
+    if after_ddash {
+      operands.push(arg);
+      continue;
+    }
+    if arg == "--" {
+      after_ddash = true;
+      continue;
+    }
+    if !signal_done {
+      signal_done = true;
+      if arg.starts_with('-') && arg != "-" {
+        match arg {
+          "-l" | "-L" | "--list" => lists = true,
+          "-s" | "-n" => {
+            if let Some(value) = args.get(i) {
+              signal_sends &= !no_signal(value);
+              i += 1;
+            }
+          }
+          _ => {
+            dash_one_signal = arg == "-1";
+            signal_sends &= !no_signal(arg);
+          }
+        }
+        continue;
+      }
+    }
+    operands.push(arg);
+  }
+  let armed = !lists && signal_sends;
+  let hits_all = armed && (operands.contains(&"-1") || (dash_one_signal && operands.is_empty()));
+  let pids = operands
+    .iter()
+    .filter(|operand| !operand.is_empty() && operand.bytes().all(|byte| byte.is_ascii_digit()))
+    .filter_map(|operand| operand.parse::<u32>().ok())
+    .collect();
+  KillArgs { armed, hits_all, pids }
+}
+
+/// Whether a kill signal word sends no signal: `0` or `EXIT`, with an optional sign and `SIG` prefix.
+fn no_signal(text: &str) -> bool {
+  let name = text.trim_start_matches('-').to_ascii_uppercase();
+  let name = name.strip_prefix("SIG").unwrap_or(name.as_str());
+  name == "EXIT" || (!name.is_empty() && name.bytes().all(|byte| byte == b'0'))
+}
+
+/// Whether the command text reads a parent pid outside a `ps` format: `$PPID` or `${PPID}`, or `PPid` read from
+/// a `/proc/<pid>/status` file.
+fn reads_parent_pid_text(command: &str) -> bool {
+  let Ok(found) = commands(command) else {
+    return true;
+  };
+  let mut status_path = false;
+  let mut ppid_field = false;
+  for simple in &found {
+    for word in simple.words.iter().chain(simple.redirects.iter().map(|redirect| &redirect.target)) {
+      if reads_ppid_variable(word) {
+        return true;
+      }
+      status_path |= is_proc_status_path(word);
+      ppid_field |= word.contains("PPid");
+    }
+  }
+  status_path && ppid_field
+}
+
+/// Whether a word reads `$PPID` or `${PPID...}`, not a longer name such as `$PPIDX`.
+fn reads_ppid_variable(word: &str) -> bool {
+  word.match_indices("PPID").any(|(at, _)| {
+    let before = &word[..at];
+    (before.ends_with('$') || before.ends_with("${") || before.ends_with("${!"))
+      && !word[at + 4..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+  })
+}
+
+/// Whether a word names a `/proc/<pid>/status` file, with anything between `proc` and `status`. The word can be a
+/// whole command text, such as a shell's `-c` argument, so more text can follow the path.
+fn is_proc_status_path(word: &str) -> bool {
+  let Some(at) = word.find("proc/") else { return false };
+  let rest = &word[at + "proc".len()..];
+  rest
+    .match_indices("/status")
+    .any(|(at, path)| !rest[at + path.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Whether a `ps` invocation's output format selects the `ppid` column: an `-o`, bare `o`, `-O` or `--format`
+/// argument that names it.
+fn ps_outputs_ppid(args: &[String]) -> bool {
+  let mut i = 0;
+  while i < args.len() {
+    let arg = args[i].as_str();
+    i += 1;
+    if arg == "--" {
+      break;
+    }
+    if let Some(long) = arg.strip_prefix("--") {
+      let (name, attached) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value)));
+      if name == "format" {
+        let format = match attached {
+          Some(value) => Some(value),
+          None => {
+            i += 1;
+            args.get(i - 1).map(String::as_str)
+          }
+        };
+        if format.is_some_and(format_names_ppid) {
+          return true;
+        }
+      } else if attached.is_none() && PS_LONG_ARGUMENT_OPTIONS.contains(&name) {
+        i += 1;
+      }
+      continue;
+    }
+    let is_dash = arg.starts_with('-') && arg.len() > 1;
+    let cluster = if is_dash { &arg[1..] } else { arg };
+    let mut chars = cluster.chars();
+    while let Some(letter) = chars.next() {
+      let rest = chars.as_str();
+      let takes_next = rest.is_empty();
+      if letter == 'o' || (is_dash && letter == 'O') {
+        // Each takes the rest of its cluster, or the next word, as the output format.
+        let format = if takes_next {
+          i += 1;
+          args.get(i - 1).map(String::as_str)
+        } else {
+          Some(rest)
+        };
+        if format.is_some_and(format_names_ppid) {
+          return true;
+        }
+        break;
+      }
+      // A letter that takes an argument consumes the rest of its cluster, or the next word when it ends the
+      // cluster, so a later letter is never read as an option.
+      let takes_argument = if is_dash {
+        matches!(letter, 'p' | 'q') || PS_ARGUMENT_OPTIONS.contains(&letter)
+      } else {
+        matches!(letter, 'p' | 'q' | 't' | 'U' | 'O' | 'k')
+      };
+      if takes_argument {
+        if takes_next {
+          i += 1;
+        }
+        break;
+      }
+    }
+  }
+  false
+}
+
+/// Whether a `ps` output format names the `ppid` column, as `pid,ppid` or `ppid=` does, case-insensitively.
+fn format_names_ppid(format: &str) -> bool {
+  let lower = format.to_ascii_lowercase();
+  lower.match_indices("ppid").any(|(at, _)| {
+    !lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphabetic())
+      && !lower[at + 4..].chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+  })
 }
 
 /// Whether a command has a word whose base name is `ps`. A word that only contains the letters, such as the `https`
 /// of a URL, does not name `ps`.
 fn names_ps(command: &str) -> bool {
+  names_command(command, "ps")
+}
+
+/// Whether a command has a word whose base name is `kill`.
+fn names_kill(command: &str) -> bool {
+  names_command(command, "kill")
+}
+
+/// Whether a command has a word whose base name is `name`. A word that only contains the letters, such as the
+/// `https` of a URL, does not name it.
+fn names_command(command: &str, name: &str) -> bool {
   let is_separator = |c: char| c.is_whitespace() || ";&|()<>`\"'$={}".contains(c);
-  command.split(is_separator).any(|word| base_name(word) == "ps")
+  command.split(is_separator).any(|word| base_name(word) == name)
 }
 
 /// Whether `ps` selects only explicit processes or a parent or session scope. Another selection adds to its
@@ -288,6 +539,17 @@ mod tests {
     (result, output)
   }
 
+  /// `refuses` with a `/proc` reader that finds no process, so a literal pid passes as a gone one does and no
+  /// test reads the live process table.
+  fn refuses(command: &str) -> bool {
+    refuses_with_proc(command, |_| None)
+  }
+
+  /// Writes each `@` as `-`, so that a test source holds no form that `charliebot kill-check` refuses.
+  fn fixture(template: &str) -> String {
+    template.replace('@', "-")
+  }
+
   #[test]
   fn refuses_name_based_kills_without_a_scope() {
     for command in [
@@ -441,6 +703,135 @@ mod tests {
   fn a_redirection_does_not_hide_the_command() {
     assert!(refuses("2>/dev/null pkill -f x"));
     assert!(!refuses("pkill -P $$ -f x 2>/dev/null"));
+  }
+
+  /// A parent-pid read plus a `kill` is refused: an orphan's parent can be the user's service manager, so the
+  /// pid can name it.
+  #[test]
+  fn refuses_a_kill_of_a_parent_pid_read_at_run_time() {
+    for command in [
+      "p=$(ps -o ppid= -p \"$x\"); kill \"$p\"",
+      "kill $PPID",
+      "kill ${PPID}",
+      "kill ${PPID:-1}",
+      "p=$PPID; kill $p",
+      "ppid=$(awk '/PPid/{print $2}' /proc/$x/status); kill $ppid",
+      "grep PPid /proc/1/status; kill 5",
+      "ps -o pid,ppid -p 1 | awk '{print $2}' | xargs kill",
+      "ps --format=ppid -p 1 | xargs kill",
+      "ps -eo user,ppid | awk '{print $2}' | xargs kill",
+      "ps u -o ppid | xargs kill",
+      "ps o ppid= -p 1 | xargs kill",
+      "ps -O ppid -p 1 | xargs kill",
+      "bash -c 'p=$PPID; kill $p'",
+      "eval 'p=$PPID; kill $p'",
+      "kill $PPID; sleep 1",
+      "bash -c 'p=$(grep PPid /proc/5/status); kill $p'",
+      "eval 'grep PPid /proc/5/status; kill 5'",
+    ] {
+      assert!(refuses(command), "{command}");
+    }
+  }
+
+  /// A parent-pid read with no `kill`, and a `kill` that sends no signal, pass.
+  #[test]
+  fn passes_a_parent_pid_read_without_a_kill_and_a_kill_that_sends_no_signal() {
+    for command in [
+      "p=$PPID; echo $p",
+      "echo $PPID; ps -p 1 -o pid=",
+      "awk '/PPid/{print $2}' /proc/1/status",
+      "cat /proc/1/status; kill 5",
+      "ps -o pid= -p 123; kill $x",
+      "ps --ppid 123 -o pid=; kill $children",
+      "p=$PPID; kill -0 $p",
+      "p=$PPID; kill -l",
+      "kill -0 $PPID",
+      "p=$PPIDX; kill $p",
+    ] {
+      assert!(!refuses(command), "{command}");
+    }
+  }
+
+  /// A command that names only `kill` keeps passing beside a command word or syntax the reader cannot resolve.
+  #[test]
+  fn passes_a_kill_of_a_recorded_pid_beside_an_unreadable_command() {
+    for command in [
+      "\"$VENV/bin/python\" x.py & pid=$!; kill \"$pid\"",
+      "nohup \"$BIN\" & pid=$!; kill $pid",
+      "case $1 in stop) kill \"$pid\" ;; esac",
+      "echo ) ; kill 5",
+    ] {
+      assert!(!refuses(command), "{command}");
+    }
+    assert!(refuses(&fixture("\"$BIN\" & kill @9 @1")));
+  }
+
+  /// A `kill` whose target is `-1` signals every process of the user, with or without a signal and with or
+  /// without `--`.
+  #[test]
+  fn refuses_a_kill_of_every_process_of_the_user() {
+    for command in [
+      "kill @1",
+      "kill @9 @1",
+      "kill @@ @1",
+      "kill @s KILL @1",
+      "kill @TERM @@ @1",
+      "kill @1 @@",
+      "kill @1 @1",
+      "kill @n 9 @@ @1",
+      "xargs kill @1",
+    ] {
+      assert!(refuses(&fixture(command)), "{command}");
+    }
+  }
+
+  /// `kill -1 <pid>` sends SIGHUP to one pid, a process-group kill names its group, and a `kill` that sends no
+  /// signal is left alone.
+  #[test]
+  fn passes_a_kill_of_one_pid_a_group_or_no_signal() {
+    for command in [
+      "kill @1 12345",
+      "kill @1 $$",
+      "kill @@ @4321",
+      "kill @9 @@ @4321",
+      "kill @0 12345",
+      "kill @0 @1",
+      "kill @s 0 @1",
+      "kill @l",
+      "kill @l 9",
+      "kill @EXIT 123",
+    ] {
+      assert!(!refuses(&fixture(command)), "{command}");
+    }
+  }
+
+  /// A literal pid whose `/proc/<pid>/cmdline` names `systemd --user` is refused.
+  #[test]
+  fn refuses_a_kill_of_the_user_service_manager() {
+    let reader = |pid: u32| match pid {
+      4321 => Some("/usr/lib/systemd/systemd\0--user\0".to_string()),
+      _ => None,
+    };
+    for command in ["kill 4321", "kill -9 4321", "kill 1111 4321", "sudo kill -TERM 4321", "kill -s KILL 4321"] {
+      assert!(refuses_with_proc(command, reader), "{command}");
+    }
+  }
+
+  /// A pid that is gone or cannot be read, a pid that is not `systemd --user`, a non-literal target, a
+  /// process-group target and a `kill` that sends no signal all pass.
+  #[test]
+  fn passes_a_kill_of_a_pid_that_is_gone_or_not_the_user_manager() {
+    let reader = |pid: u32| match pid {
+      4321 => Some("/usr/lib/systemd/systemd\0--user\0".to_string()),
+      4322 => Some("systemd\0--system\0".to_string()),
+      4323 => Some("/usr/bin/bash\0-c\0x".to_string()),
+      _ => None,
+    };
+    for command in
+      ["kill 4322", "kill 4323", "kill 9999", "kill -0 4321", "kill $pid", "kill -- -4321", "kill -0 -- -4321"]
+    {
+      assert!(!refuses_with_proc(command, reader), "{command}");
+    }
   }
 
   #[test]

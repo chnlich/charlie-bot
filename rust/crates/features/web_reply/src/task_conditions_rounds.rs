@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::cold_read_record::cold_read_record_name;
 use crate::reply_history;
-use crate::reply_rounds::{self, Round};
+use crate::reply_rounds::{self, CheckRecord, Round};
 use crate::reply_shared::WebReplyError;
 
 /// Whether the submission of the spec file `target` reads, or posts with its recorded findings: `{"read": bool,
@@ -27,7 +27,7 @@ pub(crate) async fn round(
 ) -> Result<Value, WebReplyError> {
   require_session(features, session_id).await?;
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
-  let records: Vec<reply_rounds::CheckRecord> = events
+  let records: Vec<CheckRecord> = events
     .iter()
     .filter(|event| is_held_read_of(event, target, run_id))
     .map(reply_rounds::check_record_of)

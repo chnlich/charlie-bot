@@ -25,7 +25,7 @@ use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::cold_read_record;
+use crate::cold_read_record::{self, CheckRecord};
 use crate::draft_rounds;
 use crate::now_rounds;
 use crate::remaining_reminder;
@@ -409,7 +409,7 @@ async fn dispatch(
       cold_read_record::record(
         features,
         &model.session_id,
-        cold_read_record::CheckRecord {
+        CheckRecord {
           name: cold_read::THREAD_REPLY,
           backend: &model.backend,
           answer: model.answer.as_deref(),

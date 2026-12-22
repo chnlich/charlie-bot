@@ -779,7 +779,7 @@ impl AgentRunner {
     let observed_exit = wait_for_exit(&active, request.cleanup_timeout).await?;
     let outcome =
       final_stdout::materialize(self.backend.lock().await.as_mut(), log_dir, observed_exit)?;
-    let process_exit_code = final_stdout::process_exit_code(log_dir, observed_exit)?;
+    let process_exit_code = final_stdout::exit_status(log_dir, observed_exit)?.unwrap_or(-1);
     self.record_exit_code(outcome.exit_code);
     let raw_path = log_dir.join(RAW_LOG_NAME);
     let cursor_path = log_dir.join(charliebot_store::run_records::CURSOR_NAME);

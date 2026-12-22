@@ -1,14 +1,17 @@
 //! The error text that a finished run writes on its run record: the error that ended the run, or, for a worker process
-//! that exited non-zero with no error of its own, the failure its events and stderr name.
+//! that exited non-zero with no error of its own, the failure its events and stderr name. A run that ended while no
+//! server watched it, and left no outcome, says so.
 
 use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
-use charliebot_agents::runs::select_run_error;
+use charliebot_agents::runs::{failure_messages, select_error_hint, select_run_error};
+use charliebot_agents::transport::{final_stdout, recovery};
+use charliebot_core::{event_types, timefmt};
 use charliebot_store::run_event_scan::parse_event_line;
 use charliebot_store::run_records::{
-  EventReadError, RUN_EVENTS_NAME, STDERR_LOG_NAME, read_event_lines_lossy,
+  EventReadError, RAW_LOG_NAME, RUN_EVENTS_NAME, STDERR_LOG_NAME, read_event_lines_lossy,
 };
 use serde_json::Value;
 
@@ -18,11 +21,13 @@ use crate::run_support::read_stderr_tail;
 const RUN_ERROR_MAX_CHARS: usize = 2000;
 
 /// The error text of a worker run that ended with `process_error` and `exit_code`. The error that raised the end is
-/// the text; otherwise a non-zero exit takes the failure its events and stderr name. A clean exit records none.
+/// the text; otherwise a non-zero exit takes the failure its events and stderr name. A clean exit records none. A
+/// `drained` run, one whose process a recovery pass found already dead, may take `unwatched_end_error` instead.
 pub(crate) async fn worker_error_text(
   run_dir: &Path,
   process_error: &str,
   exit_code: i32,
+  drained: bool,
 ) -> anyhow::Result<Option<String>> {
   if !process_error.is_empty() {
     return Ok(Some(clip(process_error)));
@@ -36,7 +41,39 @@ pub(crate) async fn worker_error_text(
     .await
     .context("joining run events reader")??;
   let stderr = read_stderr_tail(&stderr_path).await?;
+  if drained && let Some(message) = unwatched_end_error(run_dir, &events, &stderr)? {
+    return Ok(Some(message));
+  }
   Ok(select_run_error(&events, &stderr).map(|message| clip(&message)))
+}
+
+/// The error text of a drained run that left no exit status, no result event and no structured failure message: the
+/// process ended unseen, followed by the stderr hint. `None` when the run left any of the three.
+pub(crate) fn unwatched_end_error(
+  run_dir: &Path,
+  events: &[Value],
+  stderr: &str,
+) -> anyhow::Result<Option<String>> {
+  let has_result = events
+    .iter()
+    .any(|event| event.get("type").and_then(Value::as_str) == Some(event_types::RESULT));
+  if has_result
+    || !failure_messages(events).is_empty()
+    || final_stdout::exit_status(run_dir, None)?.is_some()
+  {
+    return Ok(None);
+  }
+  let last_output = match recovery::raw_completion_time(&run_dir.join(RAW_LOG_NAME)) {
+    Some(moment) => format!("it last wrote output at {}", timefmt::isoformat(moment)),
+    None => "it left no output to date its end".to_string(),
+  };
+  let sentence = format!(
+    "The agent process ended while no server watched it, so its exit status is unknown; {last_output}."
+  );
+  Ok(Some(clip(&match select_error_hint(&[], stderr) {
+    Some(hint) => format!("{sentence} {hint}"),
+    None => sentence,
+  })))
 }
 
 /// The run's events, one JSON value per line, under the store's skip contract: a line that is not one JSON value is
@@ -96,7 +133,7 @@ mod tests {
       format!("{progress}{failure}\n{exit_line}\n"),
     )
     .expect("the stderr log is writable");
-    let error = worker_error_text(directory.path(), "", 1)
+    let error = worker_error_text(directory.path(), "", 1, false)
       .await
       .expect("the run record reads its stderr")
       .expect("a non-zero exit records its failure");
@@ -116,7 +153,7 @@ mod tests {
     let exit_line = "improve launch: exited 1 during the round end";
     std::fs::write(directory.path().join(STDERR_LOG_NAME), format!("{failure}\n{exit_line}\n"))
       .expect("the stderr log is writable");
-    let error = worker_error_text(directory.path(), "", 1)
+    let error = worker_error_text(directory.path(), "", 1, false)
       .await
       .expect("the run record reads its stderr")
       .expect("a non-zero exit records its failure");

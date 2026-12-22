@@ -35,6 +35,7 @@ use crate::launch_stop::is_stopped_stdin_write;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::midturn_delivery::FreshTranslate;
 use crate::refused_turn;
+use crate::run_error;
 use crate::run_support::{
   extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel,
   subprocess_buffer_bytes,
@@ -1205,6 +1206,8 @@ pub(crate) async fn resume_cc(
   let cursor_path = log_dir.join(CURSOR_NAME);
   let stderr_path = log_dir.join(STDERR_LOG_NAME);
   let option = resolve_run_option(item)?;
+  // A process already dead here is drained: no server watched it end.
+  let drained = !is_alive();
   tracing::info!(target: "charliebot_tasks", session = %metadata.id, pid = record.pid, raw_log = %raw_path.display(), "{}", MASTER_CC_RESUMING_EVENT);
   let backend_type = option.backend_type.as_str();
   let model = Some(option.model.as_str());
@@ -1492,7 +1495,10 @@ pub(crate) async fn resume_cc(
       tracing::warn!(target: "charliebot_tasks", session = %metadata.id, stderr, "master_cc_stderr");
     }
     if exit_code != 0 && error_msg.is_none() {
-      error_msg = charliebot_agents::runs::select_run_error(&events, &stderr);
+      if drained && !features.store.run_stop_requested(&session_id, &resume_run_id)? {
+        error_msg = run_error::unwatched_end_error(&log_dir, &events, &stderr)?;
+      }
+      error_msg = error_msg.or_else(|| charliebot_agents::runs::select_run_error(&events, &stderr));
     }
     if let Some(pid) = record.pid {
       let host_boot =

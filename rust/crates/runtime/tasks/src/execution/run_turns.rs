@@ -471,7 +471,7 @@ impl TaskExecutionAdapter {
         exit_code == 0,
       )
       .await?;
-      self.finalize_worker_run(meta, run, option, exit_code, &error_text, ended_at).await
+      self.finalize_worker_run(meta, run, option, exit_code, &error_text, ended_at, source).await
     }
     .await;
     charliebot_services::midturn_delivery::release_run(&run.id);

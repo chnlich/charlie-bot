@@ -1,6 +1,8 @@
 use super::*;
+use crate::later_run::EndSource;
 
 impl TaskExecutionAdapter {
+  #[allow(clippy::too_many_arguments)]
   pub(super) async fn finalize_worker_run(
     &self,
     meta: &SessionMetadata,
@@ -9,6 +11,7 @@ impl TaskExecutionAdapter {
     exit_code: i32,
     error: &str,
     ended_at: Option<UtcDateTime>,
+    source: EndSource,
   ) -> anyhow::Result<String> {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
@@ -44,7 +47,10 @@ impl TaskExecutionAdapter {
     let mut finish = RunOutcome::new(outcome_kind);
     finish.exit_code = Some(if error.is_empty() { exit_code } else { -1 });
     finish.ended_at = ended_at;
-    finish.error = run_error::worker_error_text(&run_dir, error, exit_code).await?;
+    // A requested stop explains the end, so it is not reported as unseen.
+    let drained = source == EndSource::Recovered
+      && !self.features.store.run_stop_requested(session_id, run_id)?;
+    finish.error = run_error::worker_error_text(&run_dir, error, exit_code, drained).await?;
     if let Err(finish_error) = self.dispatch.finish_run(session_id, run_id, finish).await {
       tracing::error!(
         target: "charliebot_tasks",

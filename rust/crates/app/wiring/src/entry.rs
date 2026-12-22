@@ -228,4 +228,81 @@ mod tests {
       Err(error) => assert!(!format!("{error:#}").contains("not registered"), "{error:#}"),
     }
   }
+
+  /// The paths a guard of the registered removal hook keeps are kept paths of a successful sweep, counted per guard.
+  #[test]
+  fn the_wired_disk_sweep_counts_each_removal_guard_as_kept_and_succeeds() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+      home.path().join("config.yaml"),
+      "disk_sweep:\n  run_deadline_seconds: 300\n  protected: []\n  classes:\n    run_files: {}\n",
+    )
+    .unwrap();
+    let session = home.path().join("sessions").join("closed");
+    fs::create_dir_all(session.join("data")).unwrap();
+    fs::write(session.join("metadata.json"), "{}").unwrap();
+    fs::write(
+      session.join("data").join("chat_events.jsonl"),
+      "{\"type\":\"task_closed\",\"timestamp\":\"2020-01-01T00:00:00+00:00\"}\n",
+    )
+    .unwrap();
+    let ended = r#"{"id":"r","session_id":"closed","ended_at":"2020-01-01T00:00:00+00:00"}"#;
+    let runs = [
+      ("no-record", None, true),
+      ("not-ended", Some(r#"{"id":"r","session_id":"closed"}"#), true),
+      ("no-conclusion", Some(ended), false),
+      ("uncaptured", Some(ended), true),
+    ];
+    let mut kept_files = Vec::new();
+    for (name, record, has_conclusion) in runs {
+      let run = session.join("data").join("runs").join(name);
+      fs::create_dir_all(&run).unwrap();
+      if let Some(record) = record {
+        fs::write(run.join("metadata.json"), record).unwrap();
+      }
+      if has_conclusion {
+        fs::write(run.join("conclusion.md"), "Done.").unwrap();
+      }
+      fs::write(run.join("agent.raw.ndjson"), "{}\n").unwrap();
+      kept_files.push(run.join("agent.raw.ndjson"));
+    }
+    // The capture's ledger, with nothing captured in it.
+    charliebot_usage_page::ledger::UsageLedger::open(
+      charliebot_usage_page::ledger::default_ledger_path(home.path()),
+    )
+    .unwrap()
+    .close()
+    .unwrap();
+
+    let wired = register_all().expect("the listed packages register");
+    let cfg = wired.hooks.load_config(home.path()).expect("the config loads");
+    let mut roots = SweepRoots::from_config(&cfg);
+    // The guards read the units and crontab of these places, so the test does not depend on the build host's.
+    roots.host_services.user_home = home.path().join("user");
+    roots.host_services.etc_dir = home.path().join("etc");
+    roots.host_services.crontab_command = "true".to_string();
+    let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
+    let remove_worktree = wired.hooks.worktree_remover().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let report = runtime
+      .block_on(run_sweep(
+        roots,
+        SweepMode::Apply,
+        chrono::Utc::now(),
+        deadline,
+        remove_worktree,
+        wired.hooks.session_path_remover(),
+      ))
+      .unwrap();
+    // The handler returns success when the report has no failure and no stop.
+    assert_eq!(report.stopped, None);
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
+    let summary = report.apply_summary();
+
+    for code in ["no-run-record", "run-not-ended", "no-conclusion", "usage-not-captured"] {
+      assert!(summary.contains(&format!("skipped\t{code}\t1\n")), "{summary}");
+    }
+    assert!(summary.contains("deleted=0\tfreed=0\tkept=4\tfailed=0"), "{summary}");
+    assert!(kept_files.iter().all(|file| file.is_file()));
+  }
 }

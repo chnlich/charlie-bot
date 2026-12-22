@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use charliebot_services::session_path_removal::SessionPathRemoval;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -2357,17 +2358,17 @@ const OPEN_CLAUDE_ID: &str = "cccccccc-1111-2222-3333-444444444444";
 const EDGE_CLAUDE_ID: &str = "dddddddd-0000-4444-8888-cccccccccccc";
 
 /// A removal hook as the session path removal hook performs it: a tree whole, anything else as one entry.
-fn remove_session_path(_home: &Path, path: &Path) -> anyhow::Result<()> {
+fn remove_session_path(_home: &Path, path: &Path) -> anyhow::Result<SessionPathRemoval> {
   if fs::symlink_metadata(path)?.is_dir() {
     fs::remove_dir_all(path)?;
   } else {
     fs::remove_file(path)?;
   }
-  Ok(())
+  Ok(SessionPathRemoval::Removed)
 }
 
 /// A removal hook that refuses every path, so a delete through it leaves each path in place.
-fn refuse_session_path(_home: &Path, path: &Path) -> anyhow::Result<()> {
+fn refuse_session_path(_home: &Path, path: &Path) -> anyhow::Result<SessionPathRemoval> {
   anyhow::bail!("refused {}", path.display())
 }
 

@@ -19,7 +19,7 @@ mod test_store;
 mod backend_tests;
 
 pub use backend::{OpenCodeBackend, OpenCodeTranslator};
-pub use entry::{PACKAGE, register, register_usage_source};
+pub use entry::{PACKAGE, register};
 pub use options::OpenCodeOption;
 pub use protocol::reject_permission;
 pub use server::{

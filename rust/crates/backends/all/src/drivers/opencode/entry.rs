@@ -67,14 +67,7 @@ pub(crate) fn register_backend_type(
   )
 }
 
-/// The registration of the opencode usage source, which attributes the `opencode` backend type to it. The database
-/// is the profile's `opencode_db()`, resolved once here.
-pub fn register_usage_source(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let db = home::opencode_db().map_err(|error| HookError(error.to_string()))?;
-  register_source(registry, db)
-}
-
-/// The usage-source registration that [`register_usage_source`] performs, over an explicit database.
+/// The registration of the opencode usage source over `db`, which attributes the `opencode` backend type to it.
 pub(crate) fn register_source(registry: &mut RuntimeHooks, db: PathBuf) -> Result<(), HookError> {
   let quota_state = Arc::new(OpenCodeQuotaState::default());
   registry.account_provider(
